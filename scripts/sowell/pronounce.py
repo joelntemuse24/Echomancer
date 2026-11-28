@@ -6,15 +6,19 @@ Both engines call this before G2P:
 * ``engine.py`` (torch)
 
 Add a word by putting a lowercase key in ``PRONUNCIATIONS``. The value is
-espeak-style American IPA. Then bump ``PRONUNCIATION_ID`` here and
+misaki's phoneme notation, not raw IPA: ``A`` is ``eɪ``, ``I`` is ``aɪ``,
+``ʤ`` is ``dʒ``, and American entries carry no ``ː``. This table overwrites
+misaki's ``golds``, so it skips the espeak-to-misaki conversion in
+``misaki/espeak.py``. Then bump ``PRONUNCIATION_ID`` here and
 ``KOKORO_PRONUNCIATION_ID`` in ``src/lib/tts/kokoro-pronunciation.ts``
 together, so a cached section or preview is not replayed with the old
 phonemes. Nothing in this module is a second model pass.
 
 ``us_gold`` says deterministic as ``dətˌɜɹmənˈɪstɪk``. The entries below
-are the espeak shapes (``dɪtˌɜɹmɪnˈɪstɪk``, ``ˌɪndɪtˈɜɹmᵻnət``). Thiel is
-``tˈil``; espeak's own fallback is ``θˈil``, which is the reading we do
-not want. The other names are the espeak-style forms.
+keep the espeak vowels but write them the way misaki does
+(``dɪtˌɜɹmɪnˈɪstɪk``, ``ˌɪndɪtˈɜɹmᵻnət``). Thiel is ``tˈil``; espeak's own
+fallback is ``θˈil``, which is the reading we do not want. George (British)
+reads ``BRITISH_PRONUNCIATIONS`` instead, so his vowels stay British.
 """
 
 from __future__ import annotations
@@ -22,21 +26,21 @@ from __future__ import annotations
 import re
 
 # Bump with src/lib/tts/kokoro-pronunciation.ts when the table changes.
-PRONUNCIATION_ID = "lex1"
+PRONUNCIATION_ID = "lex2"
 
 PRONUNCIATIONS: dict[str, str] = {
     "thiel": "tˈil",
-    "andreessen": "ændɹˈiːsən",
-    "priceline": "pɹˈaɪslaɪn",
-    "sergey": "sˈɛɹɡeɪ",
-    "assange": "æsˈɑːndʒ",
-    "roelof": "ɹˈuːlɔf",
+    "andreessen": "ændɹˈisən",
+    "priceline": "pɹˈIslIn",
+    "sergey": "sˈɛɹɡA",
+    "assange": "æsˈɑnʤ",
+    "roelof": "ɹˈulɔf",
     "determine": "dɪtˈɜɹmɪn",
     "determined": "dɪtˈɜɹmɪnd",
     "determines": "dɪtˈɜɹmɪnz",
     "determining": "dɪtˈɜɹmɪnɪŋ",
-    "determination": "dɪtˌɜɹmɪnˈeɪʃən",
-    "determinations": "dɪtˌɜɹmɪnˈeɪʃənz",
+    "determination": "dɪtˌɜɹmɪnˈAʃən",
+    "determinations": "dɪtˌɜɹmɪnˈAʃənz",
     "determinate": "dɪtˈɜɹmᵻnət",
     "determinism": "dɪtˈɜɹmɪnˌɪzəm",
     "determinist": "dɪtˈɜɹmɪnɪst",
@@ -44,8 +48,18 @@ PRONUNCIATIONS: dict[str, str] = {
     "deterministically": "dɪtˌɜɹmɪnˈɪstɪkli",
     "indeterminate": "ˌɪndɪtˈɜɹmᵻnət",
     "indeterminacy": "ˌɪndɪtˈɜɹmɪnəsi",
-    "indetermination": "ˌɪndɪtɜɹmɪnˈeɪʃən",
+    "indetermination": "ˌɪndɪtɜɹmɪnˈAʃən",
     "undetermined": "ˌʌndɪtˈɜɹmɪnd",
+}
+
+# George. misaki's British lexicon already says the "determine" family well.
+# These entries are mine, not checked by ear yet.
+BRITISH_PRONUNCIATIONS: dict[str, str] = {
+    "thiel": "tˈiːl",
+    "priceline": "pɹˈIslIn",
+    "sergey": "sˈɛːɡA",
+    "assange": "asˈɑːnʤ",
+    "roelof": "ɹˈuːlɒf",
 }
 
 # Typographic quotes and the two marks this corpus uses as quotes.
@@ -62,7 +76,7 @@ _QUOTE_FOLD = str.maketrans(
 )
 
 _GLUED_LETTER_NUMBER = re.compile(r"\b([A-Za-z]{1,16})(\d{1,8})\b")
-_ROMAN_HEADING = re.compile(r"(?m)(^|\n)([ \t]*)([IVXLCDM]+)(\.)(?=\s|$)")
+_ROMAN_HEADING = re.compile(r"(?m)(^|\n)([ \t]*)([IVXLCDM]+)(\.)(?![ \t]+[A-Z]\.)(?=\s|$)")
 
 _ONES = (
     "",
@@ -209,7 +223,9 @@ def install_pronunciations(g2p: object) -> None:
     golds = getattr(lexicon, "golds", None)
     if not isinstance(golds, dict):
         return
-    for word, ipa in PRONUNCIATIONS.items():
+    british = getattr(lexicon, "british", False)
+    table = BRITISH_PRONUNCIATIONS if british else PRONUNCIATIONS
+    for word, ipa in table.items():
         key = word.lower()
         golds[key] = ipa
         golds[key[:1].upper() + key[1:]] = ipa

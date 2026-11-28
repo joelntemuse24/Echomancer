@@ -375,6 +375,17 @@ describe("sowell voice", () => {
     expect(engine).toContain("kokoro_speed = drew_speed(speed)");
   });
 
+  it("keeps the shared pronunciation table in misaki notation", () => {
+    // The table is the only place a Kokoro take can be given phonemes misaki
+    // would not have written. It needs no misaki, no torch, and no audio.
+    const run = spawnSync(
+      "python3",
+      [path.join(process.cwd(), "scripts/sowell/test_pronounce.py")],
+      { encoding: "utf8" }
+    );
+    expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
+  }, 20_000);
+
   it("splits a 511-phoneme run when Kokoro is installed", () => {
     const probe = spawnSync("python3", ["-c", "import kokoro"], { encoding: "utf8" });
     if (probe.status !== 0) return;

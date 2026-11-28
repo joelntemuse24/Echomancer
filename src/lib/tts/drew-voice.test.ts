@@ -138,12 +138,12 @@ describe("Drew identity", () => {
     ).toBe(DREW_MAX_CHARS);
     expect(DREW_IN_FLIGHT).toBe(2);
     expect(DREW_CACHE_VARIANT).toBe(
-      `drew-kokoro82m-ft-${DREW_WEIGHTS_ID}-style${DREW_FIXED_STYLE_INDEX}-torch-speed0.880-g2plex1`
+      `drew-kokoro82m-ft-${DREW_WEIGHTS_ID}-style${DREW_FIXED_STYLE_INDEX}-torch-speed0.880-g2plex2`
     );
     expect(drewRuntimeLabel({})).toBe("torch");
     expect(drewRuntimeLabel({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toBe("onnx");
     expect(drewCacheIdentity({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toContain(
-      "-onnx-speed0.880-g2plex1"
+      "-onnx-speed0.880-g2plex2"
     );
     expect(drewCacheIdentity({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).not.toBe(
       DREW_CACHE_VARIANT
@@ -246,7 +246,7 @@ describe("Drew provider", () => {
         "x-kokoro-voice": DREW_PROVIDER_VOICE_ID,
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "torch",
-        "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-pronunciation": "lex2",
       });
       res.end(wavBody());
     });
@@ -307,7 +307,7 @@ describe("Drew provider", () => {
         "x-kokoro-prosody": "G",
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "torch",
-        "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-pronunciation": "lex2",
       });
       res.end(wavBody());
     });
@@ -342,7 +342,7 @@ describe("Drew provider", () => {
         new Headers({
           "x-kokoro-speed": "0.88",
           "x-kokoro-runtime": "torch",
-          "x-kokoro-pronunciation": "lex1",
+          "x-kokoro-pronunciation": "lex2",
         }),
         1
       )

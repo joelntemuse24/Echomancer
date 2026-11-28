@@ -72,6 +72,12 @@ class RomanHeadings(unittest.TestCase):
         )
 
 
+class Initials(unittest.TestCase):
+    def test_initials_at_paragraph_start_stay(self) -> None:
+        for text in ("I. A. Richards wrote it.", "V. S. Naipaul wrote it."):
+            self.assertEqual(prepare_kokoro_text(text), text)
+
+
 class Lexicon(unittest.TestCase):
     def test_table_overrides_the_us_gold_shapes(self) -> None:
         self.assertEqual(PRONUNCIATIONS["thiel"], "tˈil")
@@ -79,7 +85,7 @@ class Lexicon(unittest.TestCase):
         self.assertEqual(PRONUNCIATIONS["deterministic"], "dɪtˌɜɹmɪnˈɪstɪk")
         self.assertNotEqual(PRONUNCIATIONS["deterministic"], "dətˌɜɹmənˈɪstɪk")
         self.assertEqual(PRONUNCIATIONS["indeterminate"], "ˌɪndɪtˈɜɹmᵻnət")
-        self.assertEqual(PRONUNCIATIONS["andreessen"], "ændɹˈiːsən")
+        self.assertEqual(PRONUNCIATIONS["andreessen"], "ændɹˈisən")
         for word in ("priceline", "sergey", "assange", "roelof", "determinate", "determinism"):
             self.assertIn(word, PRONUNCIATIONS)
             self.assertTrue(PRONUNCIATIONS[word])
@@ -98,6 +104,22 @@ class Lexicon(unittest.TestCase):
         self.assertEqual(g2p.lexicon.golds["deterministic"], "dɪtˌɜɹmɪnˈɪstɪk")
         self.assertEqual(g2p.lexicon.golds["Thiel"], "tˈil")
         self.assertEqual(g2p.lexicon.golds["thiel"], "tˈil")
+
+    def test_british_lexicon_keeps_british_vowels(self) -> None:
+        class Lexicon:
+            british = True
+
+            def __init__(self) -> None:
+                self.golds = {"determine": "dɪtˈɜːmɪn"}
+
+        class G2P:
+            def __init__(self) -> None:
+                self.lexicon = Lexicon()
+
+        g2p = G2P()
+        install_pronunciations(g2p)
+        self.assertEqual(g2p.lexicon.golds["determine"], "dɪtˈɜːmɪn")
+        self.assertEqual(g2p.lexicon.golds["Thiel"], "tˈiːl")
 
     def test_install_without_a_lexicon_is_a_no_op(self) -> None:
         install_pronunciations(object())
