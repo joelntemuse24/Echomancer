@@ -162,3 +162,11 @@ describe("normalizeNumbersAndAbbreviations", () => {
       .toBe("January one February two March three April four May five June six July seven August eight September nine October ten November eleven December twelve");
   });
 });
+
+describe("ISO dates", () => {
+  it("are read as dates, not year ranges", () => {
+    expect(normalizeNumbersAndAbbreviations("Filed on 2026-12-03.")).toBe(
+      "Filed on December third, two thousand twenty-six."
+    );
+  });
+});

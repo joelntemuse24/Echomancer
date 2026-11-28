@@ -371,6 +371,12 @@ export function normalizeNumbersAndAbbreviations(text: string): string {
   });
   out = out.replace(/\b((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*%/g, (_, n: string) => `${spokenNumber(n)} percent`);
   out = out.replace(/\b(\d+)(?:st|nd|rd|th)\b/gi, (_, n: string) => ordinal(Number(n)));
+  // An ISO date is not a year range. Runs before both range passes.
+  out = out.replace(/\b(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/g,
+    (_, year: string, month: string, day: string) => {
+      const name = new Date(Date.UTC(2000, Number(month) - 1, 1)).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
+      return `${name} ${ordinal(Number(day))}, ${spokenNumber(year, true)}`;
+    });
   out = out.replace(/\b(\d{4})[-–](\d{2}|\d{4})\b/g, (_, from: string, to: string) => {
     const end = to.length === 2 ? from.slice(0, 2) + to : to;
     return `${spokenNumber(from, true)} to ${spokenNumber(end, true)}`;
