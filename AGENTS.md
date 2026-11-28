@@ -471,7 +471,7 @@ second multiplier on the request. On the ONNX graph, 0.88 is only about
 5–6% longer than 1.0 (123.1 s versus 116.4 s on a two-minute passage).
 The take-home cache key names the runtime, the Kokoro speed
 (`-torch-speed0.880` or `-onnx-speed0.880`), and the pronunciation id
-(`-g2plex1`). Drew stores a take only when `x-kokoro-speed` and
+(`-g2plex2`). Drew stores a take only when `x-kokoro-speed` and
 `x-kokoro-runtime` match that key. Every Kokoro voice (Drew, Esther,
 George, Walter) also requires `x-kokoro-pronunciation` to equal
 `PRONUNCIATION_ID`. A missing header is an older image, and that audio
@@ -484,10 +484,28 @@ on every Kokoro path (ONNX and torch). It folds typographic quotes
 (U+2018/2019/201C/201D, and ― ‖ when they are used as quotes) so a curly
 don't stays one word, splits a glued letter-number token (`CS183` → `CS 183`),
 and speaks a roman outline heading at the start of a line (`I.`, `II.`, `IV.`)
-as `One.`, `Two.`, `Four.`. A pronoun I in running text is unchanged.
+as `One.`, `Two.`, `Four.`. A pronoun I in running text is unchanged, and
+a run of initials (`I. A. Richards`, `V. S. Naipaul`) is left alone.
 `PRONUNCIATIONS` is checked before misaki `us_gold`. Add a lowercase key
 there and bump `PRONUNCIATION_ID` together with
 `KOKORO_PRONUNCIATION_ID` in `src/lib/tts/kokoro-pronunciation.ts`.
+
+**The table is misaki notation, not IPA.** `PRONUNCIATIONS` writes straight
+into misaki's `golds`, so it bypasses the espeak-to-misaki conversion in
+`misaki/espeak.py`. Write `A` for `eɪ`, `I` for `aɪ`, `O` for the American
+`oʊ`, `ʤ`/`ʧ` for `dʒ`/`tʃ`, and **no** `ː` in the American table. Raw IPA
+(`eɪ`, `aɪ`, `dʒ`, `iː`) still reaches the model, but as phonemes the model
+was not trained to read: `eɪ` becomes a bare `e` plus `ɪ` rather than one
+diphthong. `scripts/sowell/test_pronounce.py` is run by
+`sowell-voice.test.ts`, so it does not need torch or misaki.
+
+**George gets a British table.** `BRITISH_PRONUNCIATIONS` is installed on
+`lang_code="b"` instead of the American one, selected by `lexicon.british`.
+misaki's British lexicon already says the "determine" family correctly
+(`dɪtˈɜːmɪnd`), so only the names that the American table would otherwise
+override live there. Those spellings are hand-written and have not been
+checked by ear; a wrong one is audible as a mangled name, never as a
+failed render.
 
 **Section joins:** `JOIN_SILENCE_KEEP_MS` is 225 ms per edge on a sentence
 or mid-paragraph join, and `JOIN_PARAGRAPH_SILENCE_KEEP_MS` is 300 ms on a
@@ -506,7 +524,7 @@ edit the F0 tensor that forward already produced. Constants are hardcoded
 rise +7 st). Do not read those from the environment. With the flag off the
 request omits `prosody` and the cache key stays
 `drew-kokoro82m-ft-stageA-step00900-style300-` plus the runtime,
-`speed0.880`, and `-g2plex1`. With it on, the body is
+`speed0.880`, and `-g2plex2`. With it on, the body is
 `prosody: "G"` and the key gains `-prosodyG`. The container applies G only
 when that field is present; its own env cannot rule a take cached as
 unruled. Deploy the Modal app that honors the field before setting the flag.

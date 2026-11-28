@@ -1314,14 +1314,19 @@ Drew's Kokoro pack is pinned to tensor index 300 when the voice loads
 (`pin_style` in `scripts/sowell/style.py`). Infer still reads
 `pack[phoneme_count - 1]` and still receives the app speed. The container
 multiplies by 0.88 once. The take-home cache variant is
-`drew-kokoro82m-ft-stageA-step00900-style300-torch-speed0.880-g2plex1` (or `onnx`
+`drew-kokoro82m-ft-stageA-step00900-style300-torch-speed0.880-g2plex2` (or `onnx`
 when `KOKORO_RUNTIME=onnx`). The provider accepts the take only when
-`x-kokoro-speed` and `x-kokoro-runtime` match that key. The `g2plex1`
+`x-kokoro-speed` and `x-kokoro-runtime` match that key. The `g2plex2`
 suffix is the shared pronunciation lexicon (`scripts/sowell/pronounce.py`),
 checked before misaki `us_gold` on every Kokoro path. The container
 returns `x-kokoro-pronunciation` with that id. Drew, Esther, George, and
 Walter refuse the body when the header is missing or different, so an
-older image is not cached under the new key. After G2P, the spoken-text
+older image is not cached under the new key. The table holds misaki's own
+phoneme notation, not IPA, because it overwrites `golds` after misaki has
+already built them; `A`, `I`, `O`, `ʤ`, and the absence of `ː` in the
+American table are load-bearing. George (`lang_code="b"`) installs
+`BRITISH_PRONUNCIATIONS` instead, selected by `lexicon.british`, so his
+"determine" family keeps misaki's British vowels. After G2P, the spoken-text
 check compares the tokenizer's own tokens with the tokens placed in a
 spoken chunk, using each token's whitespace. Joining stripped chunk
 graphemes with a space rejects a 510-phoneme cut inside a contraction,

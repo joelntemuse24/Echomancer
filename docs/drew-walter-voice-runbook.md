@@ -198,19 +198,25 @@ and reads a roman outline heading at the start of a line (`I.`, `IV.`) as
 `One.`, `Four.`. A pronoun I in a sentence is left alone.
 
 `PRONUNCIATIONS` is written over misaki's `us_gold` after the lexicon loads, so
-those words win. To add a word, put a lowercase key and its IPA in that dict
-and bump `PRONUNCIATION_ID` in the same file together with
+those words win. The value is misaki's phoneme notation, not IPA: `A` for
+`eɪ`, `I` for `aɪ`, `O` for American `oʊ`, `ʤ` for `dʒ`, and no `ː` in the
+American table. The espeak-to-misaki conversion in `misaki/espeak.py` does
+not run on these entries, so raw IPA bypasses it. To add a word, put a
+lowercase key and its misaki-notation value in that dict and bump
+`PRONUNCIATION_ID` in the same file together with
 `KOKORO_PRONUNCIATION_ID` in `src/lib/tts/kokoro-pronunciation.ts`. That suffix
-is on every Kokoro cache key, so old previews are not replayed.
+is on every Kokoro cache key, so old previews are not replayed. British
+voices read `BRITISH_PRONUNCIATIONS` instead; see
+`docs/george-voice-runbook.md`.
 
 ## Cache
 
 Drew sections use `drew-kokoro82m-ft-stageA-step00900-style300-` plus the
-worker runtime, `speed0.880`, and `-g2plex1` (`torch` unless `KOKORO_RUNTIME=onnx`).
+worker runtime, `speed0.880`, and `-g2plex2` (`torch` unless `KOKORO_RUNTIME=onnx`).
 The provider refuses a response whose `x-kokoro-speed`,
 `x-kokoro-runtime`, or `x-kokoro-pronunciation` is anything else, so the
 take is not cached. Esther, George, and Walter use the same pronunciation
-header: a container that omits it is not stored under `-g2plex1`. Andrew's
+header: a container that omits it is not stored under `-g2plex2`. Andrew's
 Edge takes stay under the Edge key and are never replayed as Drew. Bump
 `DREW_WEIGHTS_ID` in `src/lib/tts/drew-voice.ts` when the volume gets a
 different checkpoint — that is a different model, so its audio must not be

@@ -5,7 +5,7 @@ Kokoro speed is **0.88**, applied once in `scripts/sowell/drew.py`
 (`DREW_NATIVE_KOKORO_SPEED`). The app still sends 1.0. On this graph 0.88
 is about 5–6% longer than 1.0 (123.1 s versus 116.4 s on a two-minute
 passage). Style row **300** stays. The take-home cache
-key is `drew-kokoro82m-ft-stageA-step00900-style300-<runtime>-speed0.880-g2plex1`.
+key is `drew-kokoro82m-ft-stageA-step00900-style300-<runtime>-speed0.880-g2plex2`.
 The worker's `KOKORO_RUNTIME` picks `torch` or `onnx`. The provider stores
 the bytes only when `x-kokoro-speed`, `x-kokoro-runtime`, and
 `x-kokoro-pronunciation` match that key. Esther, George, and Walter

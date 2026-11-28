@@ -64,8 +64,19 @@ OpenRouter.
 
 ## Cache
 
-George sections use `kokoro82m-b-bm_george-f3ff3571791e-g2plex1`. Ryan's Edge
+George sections use `kokoro82m-b-bm_george-f3ff3571791e-g2plex2`. Ryan's Edge
 takes stay under the Edge key. They are not replayed as George.
+
+George speaks from a British misaki lexicon (`lang_code="b"`), so
+`install_pronunciations` gives him `BRITISH_PRONUNCIATIONS` from
+`scripts/sowell/pronounce.py`, not the American `PRONUNCIATIONS`. misaki's
+own British golds already say the "determine" family correctly
+(`dɪtˈɜːmɪn`, `dɪtˌɜːmɪnˈAʃᵊn`), so that family is deliberately absent
+from his table: leaving it to misaki is what keeps his vowels British.
+His table holds only the names that the American table would otherwise
+override, and each value uses British-only symbols (`iː`, `ɑː`, `ɒ`, `ɛː`).
+Those spellings are hand-written. Check a changed one by ear before
+shipping it; there is no automated check for whether a name sounds right.
 
 ## Preview
 
