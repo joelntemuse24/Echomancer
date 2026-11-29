@@ -167,19 +167,35 @@ class OnnxEngine:
             self._g2p_lock = threading.Lock()
 
     # ---- loading ---------------------------------------------------------
-    def load_assets(self, stock_dir: Path | None = None, verify: bool = True) -> None:
+    def load_assets(
+        self, stock_dir: Path | None = None, verify: bool = True, require_all: bool = True
+    ) -> None:
         """Packs, vocab, and G2P. No ORT session and no lock.
 
         This is what ``@modal.enter(snap=True)`` may call. ``open_sessions``
         builds the sessions after restore.
+
+        ``require_all`` is the image's rule: every stock voice must be in the
+        directory, because the deployed app promises all of them. The
+        self-hosted server passes ``False`` so a host without Walter's private
+        pack still serves Drew, George, and Heart instead of refusing to boot;
+        a voice whose pack is absent answers a clear error rather than a
+        KeyError.
         """
         if self._vocab:
             return
         folder = stock_dir or STOCK_DIR
         manifest = read_manifest(folder, verify=verify)
         self._vocab = json.loads((folder / "vocab.json").read_text())
+        missing: list[str] = []
         for voice in STOCK_VOICES:
-            self._packs[voice] = np.load(folder / f"{voice}.npy")
+            path = folder / f"{voice}.npy"
+            if path.is_file():
+                self._packs[voice] = np.load(path)
+            elif require_all:
+                missing.append(str(path))
+        if missing:
+            raise OnnxEngineError("ONNX export file missing: " + ", ".join(missing))
         self._stock_onnx = folder / "kokoro-v1_0.onnx"
         self.torch_blocked = block_torch_import()
         from misaki import en, espeak
@@ -284,7 +300,13 @@ class OnnxEngine:
             lang = "b" if voice == GEORGE_VOICE_ID else "a"
         else:
             raise OnnxEngineError(f"voice {voice!r} is not allowed")
-        pack = self._packs[voice]
+        pack = self._packs.get(voice)
+        if pack is None:
+            # The self-hosted server may run without Walter's private pack.
+            # Say which voice is absent; never speak another one in its place.
+            raise OnnxEngineError(
+                f"{voice} is not loaded on this host (no {voice}.npy in the model directory)"
+            )
         runs = self.phoneme_runs(cleaned, lang)
         pieces: list[np.ndarray] = []
         spoken: list[str] = []

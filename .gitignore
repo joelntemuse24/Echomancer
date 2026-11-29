@@ -94,3 +94,12 @@ src/app/dashboard/player-preview/
 # Pinned fish-speech source for the Modal numeric tests
 # (scripts/s2/fetch-fish-source.sh; not vendored, not shipped)
 .fish-speech-src/
+
+# Kokoro model files for the self-hosted server (scripts/kokoro/). The graphs
+# and packs are ~325 MB, Drew's are private, and the pinned stock files are
+# fetched and hash-verified by scripts/kokoro/setup-models.sh. Never commit a
+# weight: .onnx, .npy, .pth, .pt and the export manifest all live under the
+# model directory (default /opt/echomancer/models), not in the checkout.
+/models/
+*.onnx
+*.npy

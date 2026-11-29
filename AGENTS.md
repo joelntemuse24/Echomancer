@@ -401,7 +401,27 @@ Re-record the listed samples when `PREVIEW_TEXT` changes.
 Edge stock Live Listen / Whole book do not spend Fish. A stored Clara
 job still needs `FISH_API_KEY` on the account that owns her reference.
 
-**Kokoro CPU lanes (Drew, Esther, Walter, George):** all four narrators come from one
+**Kokoro on the Contabo box (Modal disabled):** set `KOKORO_LOCAL=1` and point
+`DREW_URL`, `SOWELL_URL`, `GEORGE_URL`, and `HEART_URL` at
+`http://127.0.0.1:8794`. `scripts/kokoro/server.py` answers the **same**
+contract as the Modal class (same path, bearer header, JSON body, WAV or
+mastered bundle, `x-kokoro-runtime: onnx`) from the same
+`onnx_engine.OnnxEngine.speak`, so the audio and the section cache are
+unchanged. It is ONNX Runtime only, models resident, `KOKORO_LOCAL_CONCURRENCY`
+lanes (default **5**) at `KOKORO_ONNX_THREADS` (default **1**) each, never more
+than `cores - 1`; a lane that is busy answers the same 429 `deferred` a
+saturated container answers. `KOKORO_LOCAL=1` is also what lets the worker
+accept a loopback URL under `WORKER=1`, and it makes the `kokoro` provider-slot
+cap the lane count instead of containers × streams. Weight files are local
+(`KOKORO_ONNX_DIR`, `DREW_ONNX_DIR`, verified by SHA-256 at load);
+`scripts/kokoro/setup-models.sh` downloads and verifies the pinned stock files,
+and Drew's export comes from weights supplied out of band. A host without
+Walter's pack or Drew's export serves the voices it has and answers a named
+error for the others — never a substitute voice. See
+`docs/kokoro-local-runbook.md`. Rollback is the four URLs pointing back at the
+Modal hosts and `KOKORO_LOCAL` unset.
+
+**Kokoro CPU lanes (Drew, Esther, Walter, George) on Modal:** all four narrators come from one
 Modal app, `echomancer-sowell` (`modal/sowell_worker.py`, image
 `workers/sowell/Dockerfile`). The fleet is `SOWELL_MAX_CONTAINERS` (default 16,
 clamped 1..16 at deploy) containers at 2 CPU and 6 GB each,

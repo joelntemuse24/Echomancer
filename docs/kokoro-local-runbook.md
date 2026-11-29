@@ -1,0 +1,258 @@
+# Kokoro on the Contabo box
+
+> This is the **Modal-disabled** path. Drew, Walter, George, and Heart are
+> spoken by `scripts/kokoro/server.py` on the same six-core host as the
+> take-home worker. The worker only changes four URL values. Rollback is those
+> four values pointing back at the Modal hosts.
+
+Nothing here deploys to Modal, starts a GPU, or changes the Modal fleet. The
+server is a separate pm2 process bound to `127.0.0.1`, so it is not reachable
+from the internet and does not need a Caddy block.
+
+## What it is
+
+`scripts/kokoro/server.py` is the self-hosted twin of the
+`echomancer-sowell` Modal class (`modal/sowell_worker.py`). It answers the
+**same** contract the worker already speaks:
+
+| | |
+|---|---|
+| Path | `POST /` — the only path the worker uses. `GET /health` is for you. |
+| Auth | `Authorization: Bearer <token>`, same header |
+| Body | `{text, voice?, speed?, prosody?, master?, jobId?, sectionIndex?}` or `{warm: true}` |
+| Audio | `audio/wav`, or the mastered-MP3-then-WAV bundle (`application/x-echomancer-kokoro-bundle`) |
+| Headers | `x-sowell-*` timings, `x-kokoro-voice`, `-speed`, `-pronunciation`, `-runtime: onnx`, `-mp3-bytes`, `-wav-bytes` |
+| Busy | `429` with `{"ok": false, "deferred": true}`, exactly like a saturated container |
+
+Speech is `onnx_engine.OnnxEngine.speak` — the function the Modal ONNX
+container calls. Same misaki G2P, same `pronounce.py` lexicon, same phoneme
+runs, same pinned style row (Drew row 300), same `drew_speed` (0.88 applied
+once), same 16-bit WAV quantisation, same optional ffmpeg mastering from
+`master.py`. **The audio is the same forward**, so no cache variant moves and
+a section already stored is not re-spoken.
+
+`prosody: "G"` is refused with the same 400 the ONNX container gives (G is a
+torch hook). With `DREW_PROSODY_RULES` unset, which is the production default,
+the worker never sends it.
+
+## Concurrency and threads
+
+| Knob | Default | Where |
+|---|---|---|
+| `KOKORO_LOCAL_CONCURRENCY` | **5** | Both the server and the worker. Lanes served at once. |
+| `KOKORO_ONNX_THREADS` | **1** | The server. ORT intra-op threads per session. |
+| Ceiling | 8 lanes, and never more than `cores - 1` | Both sides clamp. |
+
+Five lanes × one thread = five busy cores of the six, which leaves one for the
+worker's own ffmpeg mastering and Node. The server clamps itself to
+`cores - 1`, so a value of 8 on the six-core box still serves 5; the extra
+request gets the 429 the worker already retries.
+
+This is the measured shape on this box: one ORT thread per lane, three lanes
+ran three 6.8 s sections in 2.8 s wall (about 2.4× realtime each) with peak RSS
+1.9 GB for the whole process. One lane alone did 4.45 s of audio in 1.78 s.
+The weights are shared between lanes: five lanes are one copy of the graph,
+not five.
+
+## Install
+
+All commands as the user that runs pm2. `$APP` is the checkout,
+`/opt/echomancer/app` in the current install.
+
+```bash
+APP=/opt/echomancer/app
+MODELS=/opt/echomancer/models
+sudo apt-get update && sudo apt-get install -y espeak-ng ffmpeg
+
+# 1. The serving venv. No torch: RSS stays near 2 GB instead of several.
+python3 -m venv /opt/echomancer/venv
+/opt/echomancer/venv/bin/pip install -r $APP/scripts/kokoro/requirements.txt
+/opt/echomancer/venv/bin/pip uninstall -y spacy-curated-transformers
+
+# 2. The export venv. This one has torch, and is only used to build the graph.
+python3 -m venv /opt/echomancer/export-venv
+/opt/echomancer/export-venv/bin/pip install \
+  --index-url https://download.pytorch.org/whl/cpu 'torch==2.15.0+cpu'
+/opt/echomancer/export-venv/bin/pip install -r $APP/scripts/kokoro/requirements-export.txt
+
+# 3. Models. Downloads the pinned hexgrad/Kokoro-82M files, verifies every
+#    SHA-256, and exports kokoro-v1_0.onnx plus the George and Heart packs.
+sudo mkdir -p $MODELS
+sudo chown "$USER" $MODELS
+KOKORO_MODELS_DIR=$MODELS PYTHON=/opt/echomancer/export-venv/bin/python \
+  bash $APP/scripts/kokoro/setup-models.sh
+```
+
+`setup-models.sh` prints the voices it wrote. George and Heart come from the
+pinned revision and need nothing from us.
+
+### Drew (required — he is the app default)
+
+Drew's weights are supplied out of band and are **not** in this repository.
+Copy them to the host, then export his graph:
+
+```bash
+mkdir -p $MODELS/drew-incoming
+# scp the checkpoint and voice pack here, then:
+DREW_KMODEL=$MODELS/drew-incoming/step00900_kmodel.pth \
+DREW_VOICE_PACK=$MODELS/drew-incoming/step00900_voice.pt \
+KOKORO_MODELS_DIR=$MODELS PYTHON=/opt/echomancer/export-venv/bin/python \
+  bash $APP/scripts/kokoro/setup-models.sh --drew
+```
+
+That writes `$MODELS/drew/drew.onnx`, `drew.npy`, and `manifest.json` (with
+the style row pinned to 300 and `drew_speed` 0.88 unchanged). A host without
+these files still serves the other three voices; Drew's requests answer `503
+DREW_UNAVAILABLE` instead of being spoken by a substitute.
+
+### Walter (optional)
+
+Walter's pack is the private `voices/sowell/am_sowell_avg.pt`, also not in the
+repository. Copy it to `$MODELS/.cache/am_sowell_avg.pt` and re-run
+`setup-models.sh`. Without it, Walter is absent from `/health` and answers a
+named error; nothing else changes.
+
+### Verify before starting
+
+```bash
+/opt/echomancer/export-venv/bin/python $APP/scripts/kokoro/verify_models.py \
+  --stock $MODELS/kokoro --drew $MODELS/drew
+```
+
+Expect `stock: ok (… files, sha256 verified)` and the voice list. Drew reports
+"absent" when you have not exported him yet.
+
+## Start it
+
+```bash
+export KOKORO_TOKEN="$(openssl rand -hex 24)"   # save this value
+cd $APP
+KOKORO_TOKEN=$KOKORO_TOKEN KOKORO_PYTHON=/opt/echomancer/venv/bin/python \
+  pm2 start scripts/kokoro/ecosystem.config.cjs
+pm2 save
+curl -s -H "Authorization: Bearer $KOKORO_TOKEN" http://127.0.0.1:8794/health
+```
+
+`/health` is the check:
+
+```json
+{"ok": true, "runtime": "onnx", "threads": 1, "workers": 5,
+ "voices": ["af_heart", "am_sowell", "bm_george"], "drew": true,
+ "drewError": null, "rssMb": 1900}
+```
+
+`ok` means the graph sessions are open and calls can be served. `workers` is
+the lane count — make the worker's `KOKORO_LOCAL_CONCURRENCY` the same number.
+
+A boot writes one line with the load time and the plan:
+
+```
+[kokoro-local] cores=6 threads=1 workers=5 load_s=3.5 drew=True
+```
+
+The server refuses to bind anything but loopback (`KOKORO_HOST` must be
+`127.0.0.1`, `localhost`, or `::1`), and `ecosystem.config.cjs` never passes
+another host.
+
+## Worker env changes
+
+In `/opt/echomancer/app/.env.worker`, then `pm2 restart echomancer-takehome`.
+
+**Set:**
+
+```bash
+# All four voices now come from this host. The URLs are the origin only:
+# the worker rejects a URL with a path.
+KOKORO_LOCAL=1
+KOKORO_LOCAL_CONCURRENCY=5
+
+DREW_ENABLED=1
+DREW_URL=http://127.0.0.1:8794
+DREW_TOKEN=<the KOKORO_TOKEN value>
+
+SOWELL_ENABLED=1
+SOWELL_URL=http://127.0.0.1:8794
+SOWELL_TOKEN=<the KOKORO_TOKEN value>
+
+GEORGE_ENABLED=1
+GEORGE_URL=http://127.0.0.1:8794
+GEORGE_TOKEN=<the KOKORO_TOKEN value>
+
+HEART_ENABLED=1
+HEART_URL=http://127.0.0.1:8794
+HEART_TOKEN=<the KOKORO_TOKEN value>
+```
+
+`KOKORO_LOCAL=1` is what makes a loopback URL valid: the worker otherwise
+refuses one under `WORKER=1`. It also makes the lane count come from
+`KOKORO_LOCAL_CONCURRENCY` instead of `SOWELL_MAX_CONTAINERS` ×
+`KOKORO_STREAMS_PER_CONTAINER`, so the `kokoro` provider-slot cap is five and
+the worker cannot ask for more calls than the server has lanes.
+
+**Leave alone:**
+`KOKORO_STREAMS_PER_CONTAINER`, `SOWELL_MAX_CONTAINERS` (Modal-only now),
+`SOWELL_BOOK_LANES`, `DREW_PROSODY_RULES`.
+
+The section cache is unchanged. A section is keyed by the voice variant and
+the `x-kokoro-runtime` the server reports (`onnx`), which is what the worker
+already required, so takes recorded on Modal ONNX still match and nothing in
+the library is re-spoken.
+
+## Checks
+
+```bash
+# One section, straight to the server. Expect audio/wav and x-kokoro-runtime: onnx.
+curl -sS -D /tmp/h.txt -o /tmp/one.wav \
+  -H "Authorization: Bearer $KOKORO_TOKEN" -H 'content-type: application/json' \
+  -d '{"text":"The harbor was quiet after the rain.","voice":"drew","speed":1}' \
+  http://127.0.0.1:8794/
+grep -Ei 'content-type|x-kokoro' /tmp/h.txt
+
+# A warm is answered without audio (the worker's "New Book" hold).
+curl -sS -H "Authorization: Bearer $KOKORO_TOKEN" -H 'content-type: application/json' \
+  -d '{"warm":true}' http://127.0.0.1:8794/
+
+# The worker's own view of the four voices.
+cd $APP && npx tsx -e 'import("./src/lib/tts/drew-voice").then(m=>console.log(m.drewEndpoint()))'
+```
+
+Then one short book from the dashboard and read
+`pm2 logs echomancer-takehome` and `pm2 logs echomancer-kokoro`. A section
+line looks the same as it did on Modal, with `x-kokoro-runtime=onnx`.
+
+## Rollback to Modal
+
+Put the four URLs and tokens back to the Modal hosts, remove `KOKORO_LOCAL`,
+and restart the worker. No code change and no cache change: the Modal ONNX app
+reports the same `x-kokoro-runtime` and the same pronunciation id.
+
+```bash
+# In .env.worker
+KOKORO_LOCAL=            # or delete the line
+# KOKORO_LOCAL_CONCURRENCY can stay; it is ignored without the flag
+DREW_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
+SOWELL_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
+GEORGE_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
+HEART_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
+# tokens: back to the echomancer-sowell secret
+```
+
+```bash
+pm2 restart echomancer-takehome
+pm2 stop echomancer-kokoro && pm2 save   # optional: frees five cores
+```
+
+A book that was generating while you switch keeps its stored sections; only
+the ones still to speak are made on the other host.
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| Every call `401` | `KOKORO_TOKEN` is unset in the server's environment. The boot line says so. |
+| `ok: false` on `/health` | The graph did not open: check `KOKORO_ONNX_DIR` and run `verify_models.py`. |
+| `drew: false` | `$MODELS/drew` has no `manifest.json`; run `setup-models.sh --drew`. |
+| `503 DREW_UNAVAILABLE` | Same as above. Drew is never swapped for another voice. |
+| Worker says "take-home VM is refused" | `KOKORO_LOCAL=1` is missing from `.env.worker`. |
+| Frequent `429 deferred` | The worker's `KOKORO_LOCAL_CONCURRENCY` is above the server's `workers`. Make them equal. |
+| A whole book slower than expected | `pm2 logs echomancer-kokoro` shows `workers=`; a value of 1 means `KOKORO_ONNX_THREADS` is eating the budget. |

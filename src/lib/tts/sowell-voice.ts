@@ -10,6 +10,7 @@
  */
 
 import { KOKORO_PRONUNCIATION_SUFFIX } from "@/lib/tts/kokoro-pronunciation";
+import { kokoroLocalConcurrency, kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
 
 export { SOWELL_CATALOG_VOICE_ID };
@@ -104,6 +105,9 @@ export function sowellStreamsPerContainer(env: NodeJS.ProcessEnv = process.env):
  * ONNX: containers × streams, 48 at 12 containers and 64 at 16.
  */
 export function sowellCallCap(env: NodeJS.ProcessEnv = process.env): number {
+  // A local server has lanes, not containers: the cap is its concurrency.
+  const local = kokoroLocalConcurrency(env);
+  if (local != null) return local;
   const containers = sowellFleetContainers(env);
   if (!kokoroRuntimeIsOnnx(env)) return containers;
   return Math.min(
@@ -161,6 +165,7 @@ export function sowellEndpoint(env: NodeJS.ProcessEnv = process.env): string {
   const host = url.hostname.toLowerCase();
   if (
     env.WORKER === "1" &&
+    !kokoroLocalLoopbackAllowed(env) &&
     (host === "localhost" || host === "127.0.0.1" || host === "::1")
   ) {
     throw new SowellNotConfiguredError(

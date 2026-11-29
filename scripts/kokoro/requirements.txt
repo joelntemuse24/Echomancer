@@ -1,0 +1,41 @@
+# The self-hosted Kokoro server (scripts/kokoro/server.py). CPU only.
+#
+# This venv has NO torch. The serving process runs ONNX Runtime, and
+# `onnx_engine.block_torch_import` keeps torch out even if something installs
+# it, which is what keeps RSS near 1.6 GB for the five-lane shape instead of
+# the torch engine's several GB.
+#
+# `kokoro` itself is NOT here: the runtime imports only `phoneme_runs`,
+# `pronounce`, `pack`, and `drew` from scripts/sowell, and none of those needs
+# the package. Only the exporter (onnx_export.py) imports it; that lives in
+# requirements-export.txt.
+#
+#   python3 -m venv /opt/echomancer/venv
+#   /opt/echomancer/venv/bin/pip install -r scripts/kokoro/requirements.txt
+#
+# espeak-ng and ffmpeg are apt packages, not pip:
+#
+#   apt-get install -y espeak-ng ffmpeg
+#
+# ffmpeg is only used when a request carries `master` (the podcast chain).
+# Without it the server returns the plain WAV and the worker masters it, which
+# is the old path.
+
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+onnxruntime==1.20.1
+
+# G2P and the pronunciation lexicon the container uses.
+misaki[en]==0.9.4
+spacy==3.8.2
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+
+# `misaki[en]` pulls spacy-curated-transformers, a spaCy plugin that imports
+# torch on start-up. misaki only uses it for `trf=True`, which Kokoro does not
+# use. The image uninstalls it for the same reason. After installing, run:
+#
+#   /opt/echomancer/venv/bin/pip uninstall -y spacy-curated-transformers
+#
+# and confirm a boot prints `[kokoro-local] ... load_s=...` with RSS well
+# under 2 GB rather than several.
+numpy==1.26.4

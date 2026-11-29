@@ -9,6 +9,7 @@
  */
 
 import { KOKORO_PRONUNCIATION_SUFFIX } from "@/lib/tts/kokoro-pronunciation";
+import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
 
 export const HEART_CATALOG_VOICE_ID = "heart";
 /** The one customer-facing name. Catalog id, pack, and env names stay `heart`. */
@@ -65,6 +66,7 @@ export function heartEndpoint(env: NodeJS.ProcessEnv = process.env): string {
   const host = url.hostname.toLowerCase();
   if (
     env.WORKER === "1" &&
+    !kokoroLocalLoopbackAllowed(env) &&
     (host === "localhost" || host === "127.0.0.1" || host === "::1")
   ) {
     throw new HeartNotConfiguredError(

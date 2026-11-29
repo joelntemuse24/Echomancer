@@ -7,6 +7,7 @@
  */
 
 import { KOKORO_PRONUNCIATION_SUFFIX } from "@/lib/tts/kokoro-pronunciation";
+import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
 
 export const GEORGE_CATALOG_VOICE_ID = "george";
 export const GEORGE_PROVIDER_VOICE_ID = "bm_george";
@@ -57,6 +58,7 @@ export function georgeEndpoint(env: NodeJS.ProcessEnv = process.env): string {
   const host = url.hostname.toLowerCase();
   if (
     env.WORKER === "1" &&
+    !kokoroLocalLoopbackAllowed(env) &&
     (host === "localhost" || host === "127.0.0.1" || host === "::1")
   ) {
     throw new GeorgeNotConfiguredError(
