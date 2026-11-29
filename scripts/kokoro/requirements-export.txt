@@ -1,0 +1,25 @@
+# Building kokoro-v1_0.onnx and Drew's graph (scripts/kokoro/setup-models.sh).
+#
+# The export half only: it needs torch to read the checkpoint and run the ONNX
+# exporter. Kept out of requirements.txt so the serving venv never installs
+# torch.
+#
+#   python3 -m venv /opt/echomancer/export-venv
+#   /opt/echomancer/export-venv/bin/pip install \
+#     --index-url https://download.pytorch.org/whl/cpu 'torch==2.15.0+cpu'
+#   /opt/echomancer/export-venv/bin/pip install -r scripts/kokoro/requirements-export.txt
+#
+# Then run the setup script with that interpreter:
+#
+#   PYTHON=/opt/echomancer/export-venv/bin/python \
+#     bash scripts/kokoro/setup-models.sh
+
+# The package the exporter reads the checkpoint with, and the tokenizer
+# `phoneme_runs.py` is a copy of. `transformers` and `huggingface_hub` are left
+# to kokoro's own resolution: pinning the hub client to the image's 0.36.2
+# breaks a current `transformers`, and the exporter only needs
+# `hf_hub_download(repo_id, filename, revision)`.
+kokoro==0.9.4
+onnx==1.17.0
+scipy==1.14.1
+numpy==1.26.4

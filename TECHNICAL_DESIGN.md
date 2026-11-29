@@ -2287,6 +2287,24 @@ books or doubling provider calls:
   row. A new create after a book that was left failed may insert.
   Overlapping creates that lose the race get `409` if the winner has
   not committed yet, otherwise the existing job id.
+- **Kokoro can be served from this host instead of Modal.**
+  `KOKORO_LOCAL=1` (`src/lib/tts/kokoro-local.ts`) points the four voice
+  endpoints at a loopback server and, in `sowell-voice.ts`'s `sowellCallCap`,
+  makes the `kokoro` provider-slot cap the server's lane count instead of
+  containers × streams. It is also the only thing that lets `drew-`,
+  `sowell-`, `george-`, and `heartEndpoint` accept 127.0.0.1 under `WORKER=1`.
+  `scripts/kokoro/server.py` is a FastAPI wrapper over
+  `scripts/kokoro/contract.py`, which reimplements `Speaker.speak`
+  (`modal/sowell_worker.py`) rule for rule — same path, bearer header, body,
+  status codes, `x-kokoro-*` / `x-sowell-*` headers, the mastered bundle, and
+  the 429 `deferred` when a lane is busy. Speech is
+  `onnx_engine.OnnxEngine.speak`, so the forward and the cache key do not
+  change. `planKokoroBookLanes` is called with `streamsPerContainer: 0` in
+  local mode, because lanes are not containers and the audio cap would
+  otherwise shrink a five-lane book to one. `scripts/kokoro/test_contract.py`
+  and `test_server.py` pin the contract offline against a fake engine;
+  `src/lib/tts/kokoro-local.test.ts` pins the URL guard and the cap. See
+  `docs/kokoro-local-runbook.md`.
 - **Shared permits.** `provider_slots` (`src/lib/tts/provider-slots.ts`) caps
   Fish take-home calls at 5, Edge sections at `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`
   (default 8), and Modal clone HTTP lanes at `MODAL_S2_SECTION_CONCURRENCY`

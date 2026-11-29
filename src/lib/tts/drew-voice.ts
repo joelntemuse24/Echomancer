@@ -17,6 +17,7 @@ import {
   KOKORO_PRONUNCIATION_SUFFIX,
   kokoroPronunciationMismatch,
 } from "@/lib/tts/kokoro-pronunciation";
+import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
 
 export const DREW_CATALOG_VOICE_ID = "drew";
 /** Provider-native id. The worker allowlists this one name only. */
@@ -193,6 +194,7 @@ export function drewEndpoint(env: NodeJS.ProcessEnv = process.env): string {
   const host = url.hostname.toLowerCase();
   if (
     env.WORKER === "1" &&
+    !kokoroLocalLoopbackAllowed(env) &&
     (host === "localhost" || host === "127.0.0.1" || host === "::1")
   ) {
     throw new DrewNotConfiguredError("Drew synthesis on the take-home VM is refused.");

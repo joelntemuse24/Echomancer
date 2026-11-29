@@ -138,6 +138,104 @@ def export_stock(out_dir: Path, pack_path: Path, manifest_file: Path) -> Path:
     return write_manifest(out_dir, files, {"kind": "stock", "styleIndex": {v: fixed_style_index(v) for v in raw}})
 
 
+def _load_stock_pack(voice: str):
+    """A stock voice tensor from a local file or the pinned Kokoro revision.
+
+    No `engine.SowellEngine` here: that path builds the full torch pipeline,
+    which is pointless when only the tensor and the vocab are needed. Walter's
+    private pack is the one voice that must come from a file.
+    """
+    from pack import (
+        GEORGE_VOICE_FILE,
+        GEORGE_VOICE_ID,
+        HEART_VOICE_FILE,
+        HEART_VOICE_ID,
+        PINNED_REPO,
+        PINNED_REVISION,
+        SOWELL_VOICE_ID,
+        check_george_voice,
+        check_heart_voice,
+    )
+
+    if voice == SOWELL_VOICE_ID:
+        raise NotImplementedError(
+            "Walter's pack is private; pass --pack with the am_sowell_avg.pt file"
+        )
+    is_george = voice == GEORGE_VOICE_ID
+    relative = GEORGE_VOICE_FILE if is_george else HEART_VOICE_FILE
+    baked = Path(
+        os.environ.get(
+            "GEORGE_VOICE" if is_george else "HEART_VOICE",
+            "/opt/sowell/voices/" + relative.split("/")[-1],
+        )
+    )
+    path = baked
+    if not path.is_file():
+        from huggingface_hub import hf_hub_download
+
+        path = Path(
+            hf_hub_download(
+                repo_id=PINNED_REPO, filename=relative, revision=PINNED_REVISION
+            )
+        )
+    return check_george_voice(path) if is_george else check_heart_voice(path)
+
+
+def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Path | None = None) -> Path:
+    """Stock graph + whichever voices have a tensor. No torch pipeline.
+
+    This is the export `scripts/kokoro/setup-models.sh` runs for a server on
+    this host. `kokoro-v1_0.onnx` and `vocab.json` always come from the pinned
+    revision; George and Heart come from the pinned voice files; Walter is
+    exported only when `pack_path` names his private pack, because that file
+    is not in the repository. A voice with no `.npy` is absent from the
+    manifest, and the server refuses it instead of speaking something else.
+    """
+    from pack import (
+        GEORGE_VOICE_ID,
+        HEART_VOICE_ID,
+        PINNED_REPO,
+        PINNED_REVISION,
+        SOWELL_VOICE_ID,
+    )
+    from style import fixed_style_index
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    packs: dict = {}
+    if pack_path is not None:
+        from pack import check_pack, load_manifest
+
+        packs[SOWELL_VOICE_ID] = check_pack(pack_path, load_manifest(manifest_file))
+    for voice in (GEORGE_VOICE_ID, HEART_VOICE_ID):
+        packs[voice] = _load_stock_pack(voice)
+
+    files = [STOCK_MODEL_FILE]
+    for voice, pack in packs.items():
+        write_pack(pack, None, out_dir / f"{voice}.npy")
+        files.append(f"{voice}.npy")
+
+    from huggingface_hub import hf_hub_download
+
+    config = hf_hub_download(repo_id=PINNED_REPO, filename="config.json", revision=PINNED_REVISION)
+    vocab = json.loads(Path(config).read_text())["vocab"]
+    (out_dir / "vocab.json").write_text(json.dumps(vocab, ensure_ascii=False, sort_keys=True))
+    files.append("vocab.json")
+
+    # One row of any pack is enough to trace the graph; Kokoro indexes by
+    # phoneme count, and every stock pack is 510 rows of the same width.
+    reference = packs.get(SOWELL_VOICE_ID) or packs[HEART_VOICE_ID]
+    export_kmodel(None, out_dir / STOCK_MODEL_FILE, reference[0])
+    return write_manifest(
+        out_dir,
+        files,
+        {
+            "kind": "stock-local",
+            "styleIndex": {v: fixed_style_index(v) for v in packs},
+            "voices": sorted(packs),
+        },
+    )
+
+
 def export_drew(out_dir: Path) -> Path:
     """Drew's checkpoint and pack from the mounted volume."""
     from drew import DREW_FIXED_STYLE_INDEX, check_drew_assets, load_voice_pack
@@ -160,7 +258,7 @@ def export_drew(out_dir: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("kind", choices=("stock", "drew"))
+    parser.add_argument("kind", choices=("stock", "drew", "local"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--pack", default=os.environ.get("SOWELL_PACK", "/opt/sowell/voices/am_sowell_avg.pt"))
     parser.add_argument("--manifest", default=os.environ.get("SOWELL_MANIFEST", "/opt/sowell/voices/manifest.json"))
@@ -168,6 +266,14 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     if args.kind == "stock":
         path = export_stock(out, Path(args.pack), Path(args.manifest))
+    elif args.kind == "local":
+        # The self-hosted server: Walter only if his pack is on this host.
+        pack = Path(args.pack)
+        path = export_local(
+            out,
+            pack if pack.is_file() else None,
+            Path(args.manifest) if pack.is_file() else None,
+        )
     else:
         path = export_drew(out)
     print(path.read_text())

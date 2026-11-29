@@ -1,0 +1,64 @@
+/**
+ * pm2 app file for the self-hosted Kokoro voice server.
+ *
+ *   pm2 start scripts/kokoro/ecosystem.config.cjs
+ *   pm2 save
+ *
+ * Binds 127.0.0.1 only: `server.py` refuses any other host, and this file
+ * never passes one. Nothing here is reachable from the internet; the
+ * take-home worker on the same box is the only client.
+ *
+ * `PORT` and the model paths are overridable from the shell that starts pm2,
+ * so a second install does not need the file edited. This process does not
+ * read a dotenv file: export `KOKORO_TOKEN` in the shell before `pm2 start`,
+ * or keep it in the pm2 save environment. The default is empty so an unset
+ * token fails closed (every request 401) rather than accepting anonymous
+ * calls.
+ */
+const path = require("node:path");
+
+const repoRoot = path.resolve(__dirname, "../..");
+
+module.exports = {
+  apps: [
+    {
+      name: "echomancer-kokoro",
+      cwd: repoRoot,
+      script: "scripts/kokoro/server.py",
+      // The serving venv from docs/kokoro-local-runbook.md. It has no torch.
+      interpreter: process.env.KOKORO_PYTHON || "/opt/echomancer/venv/bin/python",
+      instances: 1,
+      exec_mode: "fork",
+      autorestart: true,
+      max_restarts: 20,
+      min_uptime: "20s",
+      kill_timeout: 20000,
+      listen_timeout: 120000,
+      exp_backoff_restart_delay: 2000,
+      time: true,
+      env: {
+        PYTHONUNBUFFERED: "1",
+        // Loopback only. server.py exits non-zero on anything else.
+        KOKORO_HOST: "127.0.0.1",
+        KOKORO_PORT: process.env.KOKORO_PORT || "8794",
+        // Five lanes, one ORT thread each: six cores minus one for the
+        // worker's ffmpeg and Node. Keep the worker's KOKORO_LOCAL_CONCURRENCY
+        // equal to this number.
+        KOKORO_LOCAL_CONCURRENCY: process.env.KOKORO_LOCAL_CONCURRENCY || "5",
+        KOKORO_ONNX_THREADS: process.env.KOKORO_ONNX_THREADS || "1",
+        // Model directories. See docs/kokoro-local-runbook.md.
+        KOKORO_ONNX_DIR:
+          process.env.KOKORO_ONNX_DIR || "/opt/echomancer/models/kokoro",
+        DREW_ONNX_DIR: process.env.DREW_ONNX_DIR || "/opt/echomancer/models/drew",
+        // Shared bearer token. The worker sends it as DREW_TOKEN,
+        // SOWELL_TOKEN, GEORGE_TOKEN, and HEART_TOKEN.
+        KOKORO_TOKEN: process.env.KOKORO_TOKEN || "",
+        FFMPEG_BIN: process.env.FFMPEG_BIN || "/usr/bin/ffmpeg",
+        // espeak-ng ships its own data; HF_HOME only matters for a stray
+        // download, and there should not be one at runtime.
+        HF_HOME: process.env.HF_HOME || "/opt/echomancer/models/.hf",
+        HF_HUB_DISABLE_TELEMETRY: "1",
+      },
+    },
+  ],
+};

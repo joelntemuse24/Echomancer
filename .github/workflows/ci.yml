@@ -23,3 +23,19 @@ jobs:
       - run: npm run lint
       - run: npm run test:run
       - run: npm run build
+
+  # The self-hosted Kokoro server answers the same contract as the Modal class
+  # (scripts/kokoro/contract.py). These are offline: a fake engine, no model
+  # files, no ONNX Runtime, no torch. `test_server.py` needs fastapi, so it is
+  # installed here and skipped cleanly anywhere it is absent.
+  kokoro-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install pytest==9.2.0 fastapi==0.115.6 httpx numpy==1.26.4
+      - run: python -m pytest scripts/kokoro -q

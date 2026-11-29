@@ -26,11 +26,16 @@ deploying. `trainerCheckpointSha256` is null until then.
 `verify.json` similarities are not a listening test and are not a claim
 that the voice is better than stock.
 
-## Do not run it on the take-home VM
+## Modal, or this host
 
-`WORKER=1` refuses a loopback `SOWELL_URL`. There is no `/sowell` route
-on the Contabo worker. A book that names Sowell while the endpoint is
-missing fails with `SOWELL_NOT_CONFIGURED` and is not spoken by Andrew.
+`WORKER=1` refuses a loopback `SOWELL_URL`, because the only Kokoro endpoint
+used to be a remote app. With `KOKORO_LOCAL=1` that refusal is lifted and the
+four voice URLs may point at `http://127.0.0.1:8794`, which is
+`scripts/kokoro/server.py` on the worker's own box. That server answers this
+same contract from the same `onnx_engine.OnnxEngine.speak`, so the audio does
+not change. See `docs/kokoro-local-runbook.md` for the install, the env, and
+the rollback. A book that names Sowell while neither endpoint is configured
+fails with `SOWELL_NOT_CONFIGURED` and is not spoken by Andrew.
 
 ## Runtime
 

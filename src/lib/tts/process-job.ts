@@ -167,6 +167,7 @@ import {
   planKokoroBookLanes,
   runRollingRenderPool,
 } from "@/lib/tts/kokoro-pool";
+import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { CpuBacklogError, CpuSaturatedError } from "@/lib/cpu/errors";
 import { cpuYieldSeconds } from "@/lib/cpu/deadlines";
 import { holdBookConcat } from "@/lib/cpu/runner";
@@ -1941,9 +1942,10 @@ async function runClaimedTick(
       remainingSections: total,
       rank: kokoroRank,
       // One container per ~80 s of audio when the ONNX image serves several
-      // calls per container. A 16-minute book is 12 containers.
+      // calls per container. A 16-minute book is 12 containers. A local
+      // server has no containers, so its lanes are not audio-capped.
       remainingChars: kokoroBookChars,
-      streamsPerContainer: kokoroStreamsPerContainer(),
+      streamsPerContainer: kokoroLocalEnabled() ? 0 : kokoroStreamsPerContainer(),
     });
   };
   if (kokoroBook) {
