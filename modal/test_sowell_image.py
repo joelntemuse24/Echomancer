@@ -289,7 +289,10 @@ def test_onnx_runtime_uses_four_streams_and_6144_mb(monkeypatch) -> None:
     master = speak.index("master_wav")
     assert speak.rindex("self.gate.release()", 0, master) < master
     engine = (ROOT / "scripts" / "sowell" / "onnx_engine.py").read_text()
-    assert "enable_mem_pattern = False" in engine
+    # Memory pattern stays off unless KOKORO_ONNX_MEM_PATTERN=1. The measured
+    # Modal peak was 5.0 GB with it off and 5.9 GB with it on.
+    assert 'os.environ.get("KOKORO_ONNX_MEM_PATTERN", "0") == "1"' in engine
+    assert 'options.enable_mem_pattern = knobs["memPattern"]' in engine
     assert 'add_session_config_entry("session.arena_extend_strategy", "1")' in engine
     assert worker.process_high_water_mb() > 0
 
