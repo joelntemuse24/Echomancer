@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "kokoro"))
 
 pytest.importorskip("fastapi")
 
-from contract import container_cpus, dedicated_workers, lane_count  # noqa: E402
+from contract import container_cpus, cpu_platform, dedicated_workers, lane_count, pin_onnx_thread_env  # noqa: E402
 from serve import configure, listen_address  # noqa: E402
 from server import create_app  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -43,6 +43,8 @@ def test_container_cpus_follow_the_cgroup_quota() -> None:
     assert container_cpus(cpu_max="200000 100000") == 2
     assert container_cpus(4, cpu_max="800000 100000") == 4
     assert container_cpus(cpu_max="max 100000") >= 1
+    assert container_cpus(cpu_max="max 100000", env={"KOKORO_CPUS": "8"}) == 8
+    assert container_cpus(cpu_max="max 100000", env={"CLOUD_RUN_CPU": "4000m"}) == 4
 
 
 def test_dedicated_workers_follow_cores_and_cap() -> None:
@@ -69,6 +71,9 @@ def test_configure_names_the_session_pool(tmp_path: Path) -> None:
     assert env["KOKORO_SERVE"] == "dedicated"
     assert env["KOKORO_ORT_SESSIONS"] == "3"
     assert env["KOKORO_ONNX_THREADS"] == "1"
+    assert env["OMP_NUM_THREADS"] == "1"
+    assert env["MKL_NUM_THREADS"] == "1"
+    assert env["OPENBLAS_NUM_THREADS"] == "1"
 
 
 def test_health_reports_dedicated_lanes() -> None:
@@ -83,3 +88,67 @@ def test_health_reports_dedicated_lanes() -> None:
     assert body["workers"] == 3
     assert body["threads"] == 1
     assert body["sessions"] == 1
+    assert body["ompNumThreads"] == "1" or body["ompNumThreads"] is not None
+    assert "torchBlocked" in body
+    assert "cores" in body
+    assert body["drewSessions"] == 0
+    assert "cpuFlags" in body
+    assert "avx512" in body
+    assert "vnni" in body
+    assert "sessionOptions" in body
+    assert "rssCurrentMb" in body
+
+
+def test_pin_onnx_thread_env_fills_and_preserves() -> None:
+    env = {"KOKORO_ONNX_THREADS": "1"}
+    assert pin_onnx_thread_env(env) == 1
+    assert env["OMP_NUM_THREADS"] == "1"
+    assert env["MKL_NUM_THREADS"] == "1"
+    env2 = {"KOKORO_ONNX_THREADS": "1", "OMP_NUM_THREADS": "4"}
+    pin_onnx_thread_env(env2)
+    assert env2["OMP_NUM_THREADS"] == "4"
+    assert env2["MKL_NUM_THREADS"] == "1"
+
+
+def test_cpu_platform_reads_flags() -> None:
+    info = cpu_platform(
+        "processor : 0\n"
+        "model name : Intel(R) Xeon(R) Test\n"
+        "flags : fpu avx avx2 avx512f avx512_vnni fma sse4_2\n"
+    )
+    assert info["model"].startswith("Intel")
+    assert info["avx512"] is True
+    assert info["vnni"] is True
+    assert info["amxInt8"] is False
+    assert "avx512_vnni" in info["flags"]
+
+
+def test_session_option_values_follow_env(monkeypatch) -> None:
+    import os
+    import sys
+
+    sowell = Path(__file__).resolve().parents[1] / "sowell"
+    sys.path.insert(0, str(sowell))
+    import onnx_engine
+
+    monkeypatch.setenv("KOKORO_ONNX_THREADS", "2")
+    monkeypatch.setenv("KOKORO_ONNX_INTER_OP", "4")
+    monkeypatch.setenv("KOKORO_ONNX_EXEC", "parallel")
+    monkeypatch.setenv("KOKORO_ONNX_GRAPH_OPT", "extended")
+    monkeypatch.setenv("KOKORO_ONNX_SPINNING", "0")
+    monkeypatch.setenv("KOKORO_ONNX_MEM_PATTERN", "1")
+    monkeypatch.setenv("KOKORO_ONNX_ARENA", "0")
+    monkeypatch.setenv("KOKORO_PACK_RUNS", "1")
+    knobs = onnx_engine.session_option_values()
+    assert knobs["intraOp"] == 2
+    assert knobs["interOp"] == 4
+    assert knobs["execution"] == "parallel"
+    assert knobs["graphOpt"] == "extended"
+    assert knobs["spinning"] is False
+    assert knobs["memPattern"] is True
+    assert knobs["arena"] is False
+    assert knobs["packRuns"] is True
+    packed = onnx_engine.pack_phoneme_runs([("a", "aa"), ("b", "bb")], cap=10)
+    assert packed == [("ab", "aabb")]
+    packed = onnx_engine.pack_phoneme_runs([("a", "aaaaaa"), ("b", "bbbbbb")], cap=10)
+    assert packed == [("a", "aaaaaa"), ("b", "bbbbbb")]

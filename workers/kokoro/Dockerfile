@@ -36,13 +36,26 @@ ENV HF_HOME=/opt/hf \
     DREW_ONNX_DIR=/opt/kokoro/models/drew \
     KOKORO_ONNX_THREADS=1 \
     KOKORO_SERVE=dedicated \
-    PORT=8080
+    PORT=8080 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    VECLIB_MAXIMUM_THREADS=1 \
+    KMP_BLOCKTIME=0 \
+    OMP_WAIT_POLICY=PASSIVE
 
 WORKDIR /opt/echomancer
 
 COPY scripts/kokoro/requirements.txt /tmp/kokoro-requirements.txt
+# misaki[en] pulls spacy-curated-transformers → torch + CUDA wheels.
+# The serving process is ONNX-only; leaving torch installed lets thinc
+# import it (~several GB RSS, OpenMP pools at os.cpu_count()) and kills
+# the 8×1 packing. Uninstall the whole stack, not just the spaCy plugin.
 RUN pip install --no-cache-dir -r /tmp/kokoro-requirements.txt \
-  && pip uninstall -y spacy-curated-transformers \
+  && pkgs=$(pip freeze | sed -n 's/==.*//p' | grep -E '^(torch|torchvision|torchaudio|triton|curated-transformers|spacy-curated-transformers|nvidia-.+|cuda-toolkit|cuda-bindings|cuda-pathfinder)$' || true) \
+  && if [ -n "$pkgs" ]; then echo "$pkgs" | xargs pip uninstall -y; fi \
+  && python -c "import importlib.util; assert importlib.util.find_spec('torch') is None, 'torch must not remain in the image'" \
   && python -c "import onnxruntime as o; assert 'CPUExecutionProvider' in o.get_available_providers()" \
   && python -c "import en_core_web_sm, spacy; spacy.load('en_core_web_sm')"
 

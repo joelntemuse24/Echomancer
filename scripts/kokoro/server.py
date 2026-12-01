@@ -56,15 +56,21 @@ from contract import (  # noqa: E402
     DEFAULT_PORT,
     Result,
     authorized,
+    container_cpus,
+    cpu_platform,
     env_int,
     handle_speak,
     handle_warm,
     lane_count,
     onnx_threads,
     parse_body,
+    pin_onnx_thread_env,
     process_high_water_mb,
+    process_rss_mb,
     token_configured,
 )
+
+pin_onnx_thread_env()
 
 SCRIPTS_DIR = HERE.parent / "sowell"
 if str(SCRIPTS_DIR) not in sys.path:
@@ -80,7 +86,10 @@ def load_engine():
     # Heart. A voice whose pack is absent answers a named error instead of
     # stopping the boot.
     stock = os.environ.get("KOKORO_ONNX_DIR", "").strip()
-    engine.load_assets(Path(stock) if stock else None, require_all=False)
+    verify = os.environ.get("KOKORO_ONNX_VERIFY", "1") != "0"
+    engine.load_assets(
+        Path(stock) if stock else None, verify=verify, require_all=False
+    )
     engine.open_sessions()
     # Unset keeps the one shared session (Contabo and the Modal ONNX
     # container). The Cloud Run entry sets this to the lane count: one
@@ -93,7 +102,7 @@ def load_engine():
             pool_n = 1
         if pool_n > 1:
             engine.open_session_pool(pool_n)
-    if not engine.ensure_drew():
+    if not engine.ensure_drew(verify=verify):
         print(
             "[kokoro-local] Drew is unavailable: " + str(engine.drew_error),
             flush=True,
@@ -124,11 +133,36 @@ def create_app(engine=None, *, env: dict | None = None):
             )
         started = time.perf_counter()
         engine_now()
+        eng = state["engine"]
+        drew_sessions = 0
+        if eng is not None:
+            if getattr(eng, "_drew_pool", None) is not None:
+                drew_sessions = int(getattr(eng, "_pool_size", 0) or 0)
+            elif getattr(eng, "_drew", None) is not None:
+                drew_sessions = 1
+        try:
+            from onnx_engine import session_option_values
+
+            opts = session_option_values()
+        except Exception:
+            opts = {}
+        cpu = cpu_platform()
         print(
             "[kokoro-local] "
-            f"cores={os.cpu_count()} threads={threads} workers={workers} "
+            f"cores={container_cpus()} host_cpus={os.cpu_count()} "
+            f"threads={threads} workers={workers} "
+            f"omp={os.environ.get('OMP_NUM_THREADS')} "
+            f"torch_blocked={getattr(eng, 'torch_blocked', None)} "
+            f"drew_sessions={drew_sessions} "
             f"load_s={time.perf_counter() - started:.2f} "
-            f"drew={bool(getattr(state['engine'], 'drew_loaded', False))}",
+            f"drew={bool(getattr(eng, 'drew_loaded', False))} "
+            f"rss_mb={process_high_water_mb():.1f} "
+            f"rss_now={process_rss_mb():.1f} "
+            f"cpu_model={cpu.get('model', '')!r} "
+            f"cpu_flags={','.join(cpu.get('flags') or ())} "
+            f"avx512={cpu.get('avx512')} vnni={cpu.get('vnni')} "
+            f"amx_int8={cpu.get('amxInt8')} "
+            f"session_opts={opts}",
             flush=True,
         )
         yield
@@ -168,6 +202,19 @@ def create_app(engine=None, *, env: dict | None = None):
         drew = current is not None and bool(getattr(current, "drew_loaded", False))
         drew_error = getattr(current, "drew_error", None) if current is not None else None
         packs = getattr(current, "_packs", {}) if current is not None else {}
+        drew_sessions = 0
+        if current is not None:
+            if getattr(current, "_drew_pool", None) is not None:
+                drew_sessions = int(getattr(current, "_pool_size", 0) or 0)
+            elif getattr(current, "_drew", None) is not None:
+                drew_sessions = 1
+        try:
+            from onnx_engine import session_option_values
+
+            opts = session_option_values()
+        except Exception:
+            opts = {}
+        cpu = cpu_platform()
         return {
             # Ready means the models are resident and a request can be served.
             "ok": current is not None and getattr(current, "_stock", None) is not None,
@@ -175,10 +222,22 @@ def create_app(engine=None, *, env: dict | None = None):
             "threads": threads,
             "workers": workers,
             "sessions": int(getattr(current, "_pool_size", 1) or 1) if current is not None else 1,
+            "drewSessions": drew_sessions,
+            "cores": container_cpus(),
+            "hostCpus": os.cpu_count(),
+            "ompNumThreads": os.environ.get("OMP_NUM_THREADS"),
+            "torchBlocked": bool(getattr(current, "torch_blocked", False)) if current is not None else False,
             "voices": sorted(name for name in packs if name != "drew"),
             "drew": drew,
             "drewError": None if drew else drew_error,
             "rssMb": round(process_high_water_mb(), 1),
+            "rssCurrentMb": round(process_rss_mb(), 1),
+            "cpuModel": cpu.get("model") or None,
+            "cpuFlags": cpu.get("flags") or [],
+            "avx512": bool(cpu.get("avx512")),
+            "vnni": bool(cpu.get("vnni")),
+            "amxInt8": bool(cpu.get("amxInt8")),
+            "sessionOptions": opts,
         }
 
     def run(item: dict, stop: threading.Event | None = None) -> Response:

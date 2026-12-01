@@ -18,7 +18,11 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from contract import dedicated_workers, env_int  # noqa: E402
+from contract import dedicated_workers, env_int, pin_onnx_thread_env  # noqa: E402
+
+# Before weights/numpy/ORT: OpenMP and MKL size their pools at import.
+pin_onnx_thread_env()
+
 from weights import WeightError, prepare_models  # noqa: E402
 
 
@@ -39,6 +43,7 @@ def configure(env: dict | None = None) -> tuple[str, int, int]:
     source["KOKORO_SERVE"] = "dedicated"
     source.setdefault("KOKORO_STAGE_WEIGHTS", "1")
     source.setdefault("KOKORO_ONNX_THREADS", "1")
+    pin_onnx_thread_env(source)
     prepare_models(source)
     workers = dedicated_workers(source)
     source["KOKORO_CONCURRENCY"] = str(workers)
@@ -54,6 +59,10 @@ def main() -> int:
         print(f"[kokoro] {err}", flush=True)
         return 1
     # Import after configure: ``server.app`` is built at import from the env.
+    # Block torch before server/misaki/spaCy import so thinc cannot load it.
+    from onnx_engine import block_torch_import
+
+    block_torch_import()
     from server import create_app
 
     import uvicorn

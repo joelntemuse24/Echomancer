@@ -124,24 +124,101 @@ def block_torch_import() -> bool:
     return True
 
 
+
+def pack_phoneme_runs(runs: list[tuple[str, str]], cap: int = PHONEME_CAP) -> list[tuple[str, str]]:
+    """Join adjacent short phoneme runs so each ORT call is closer to the cap.
+
+    Off by default: packing changes the style row (``pack[len(phonemes)-1]``)
+    and the join, so the waveform is not bit-identical to unpacked speech.
+    ``KOKORO_PACK_RUNS=1`` turns it on for larger-chunk benches.
+    """
+    packed: list[tuple[str, str]] = []
+    g_buf = ""
+    p_buf = ""
+    for graphemes, phonemes in runs:
+        if p_buf and len(p_buf) + len(phonemes) <= cap:
+            g_buf += graphemes
+            p_buf += phonemes
+            continue
+        if p_buf:
+            packed.append((g_buf, p_buf))
+        g_buf, p_buf = graphemes, phonemes
+    if p_buf:
+        packed.append((g_buf, p_buf))
+    return packed
+
+
+def _env_int(name: str, default: int, *, lo: int = 1, hi: int = 32) -> int:
+    raw = os.environ.get(name, str(default))
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        n = default
+    return max(lo, min(hi, n))
+
+
+def session_option_values() -> dict:
+    """The ORT SessionOptions this process will actually apply.
+
+    Knobs (defaults keep the measured 8×1 sequential layout):
+
+    * ``KOKORO_ONNX_THREADS`` intra-op threads (default 1)
+    * ``KOKORO_ONNX_INTER_OP`` inter-op threads (default 1)
+    * ``KOKORO_ONNX_EXEC`` ``sequential`` or ``parallel``
+    * ``KOKORO_ONNX_GRAPH_OPT`` ``all`` / ``extended`` / ``basic`` / ``disable``
+    * ``KOKORO_ONNX_SPINNING`` ``0`` sets ``session.intra_op.allow_spinning=0``
+    * ``KOKORO_ONNX_MEM_PATTERN`` ``1`` turns memory pattern on
+    * ``KOKORO_ONNX_ARENA`` ``0`` turns the CPU arena off (OOM'd 8×1 on 16Gi)
+    """
+    graph = str(os.environ.get("KOKORO_ONNX_GRAPH_OPT", "all")).strip().lower() or "all"
+    if graph not in {"all", "extended", "basic", "disable"}:
+        graph = "all"
+    execution = str(os.environ.get("KOKORO_ONNX_EXEC", "sequential")).strip().lower() or "sequential"
+    if execution not in {"sequential", "parallel"}:
+        execution = "sequential"
+    return {
+        "intraOp": onnx_threads(),
+        "interOp": _env_int("KOKORO_ONNX_INTER_OP", 1),
+        "execution": execution,
+        "graphOpt": graph,
+        "spinning": os.environ.get("KOKORO_ONNX_SPINNING", "1") != "0",
+        "memPattern": os.environ.get("KOKORO_ONNX_MEM_PATTERN", "0") == "1",
+        "arena": os.environ.get("KOKORO_ONNX_ARENA", "1") != "0",
+        "packRuns": os.environ.get("KOKORO_PACK_RUNS", "0") == "1",
+    }
+
+
 def _session(path: Path):
     import onnxruntime as ort
 
+    knobs = session_option_values()
     options = ort.SessionOptions()
-    options.intra_op_num_threads = onnx_threads()
-    options.inter_op_num_threads = 1
-    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    options.intra_op_num_threads = knobs["intraOp"]
+    options.inter_op_num_threads = knobs["interOp"]
+    if knobs["execution"] == "parallel":
+        options.execution_mode = ort.ExecutionMode.ORT_PARALLEL
+    else:
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    graph_map = {
+        "all": ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
+        "extended": ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED,
+        "basic": ort.GraphOptimizationLevel.ORT_ENABLE_BASIC,
+        "disable": ort.GraphOptimizationLevel.ORT_DISABLE_ALL,
+    }
+    options.graph_optimization_level = graph_map[knobs["graphOpt"]]
     # The CPU arena keeps the largest activation set it ever saw (a 510-phoneme
-    # run) for the life of the process. With four worker processes that is the
-    # difference between sizing the container for four peaks or for one.
-    # Measured on the 4-section bench: arena ON was faster (46 s vs 62 s) AND lower peak (1.5 vs 2.0 GB, malloc fragmentation without it), so it stays on; KOKORO_ONNX_ARENA=0 turns it off.
-    options.enable_cpu_mem_arena = os.environ.get("KOKORO_ONNX_ARENA", "1") != "0"
+    # run) for the life of the process. Measured on the 4-section bench: arena
+    # ON was faster (46 s vs 62 s) AND lower peak (1.5 vs 2.0 GB). Turning it
+    # off on a 16Gi Cloud Run 8×1 (16 sessions) OOM-killed the process under
+    # p8 (SIGKILL 9). Leave it on; KOKORO_ONNX_ARENA=0 still turns it off.
+    options.enable_cpu_mem_arena = knobs["arena"]
     # Measured on Modal with 4 concurrent Drew sections: mem pattern off and
     # the arena growing by the request (not the next power of two) dropped
     # the container peak from 5.9 GB to 5.0 GB. 1 is kSameAsRequested.
-    options.enable_mem_pattern = False
+    options.enable_mem_pattern = knobs["memPattern"]
     options.add_session_config_entry("session.arena_extend_strategy", "1")
+    if not knobs["spinning"]:
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
@@ -235,7 +312,8 @@ class OnnxEngine:
                 missing.append(str(path))
         if missing:
             raise OnnxEngineError("ONNX export file missing: " + ", ".join(missing))
-        self._stock_onnx = folder / "kokoro-v1_0.onnx"
+        stock_name = os.environ.get("KOKORO_STOCK_ONNX", "kokoro-v1_0.onnx").strip() or "kokoro-v1_0.onnx"
+        self._stock_onnx = folder / stock_name
         self.torch_blocked = block_torch_import()
         from misaki import en, espeak
 
@@ -362,7 +440,8 @@ class OnnxEngine:
                 folder = folder or drew_onnx_dir()
                 read_manifest(folder, verify=verify)
                 self._packs[DREW_VOICE_ID] = np.load(folder / "drew.npy")
-                self._drew_onnx = folder / "drew.onnx"
+                drew_name = os.environ.get("DREW_ONNX", "drew.onnx").strip() or "drew.onnx"
+                self._drew_onnx = folder / drew_name
                 self._drew = _session(self._drew_onnx)
                 self._drew_error = None
                 self._fill_drew_pool()
@@ -395,6 +474,8 @@ class OnnxEngine:
                     f"phoneme run is {len(phonemes)}, over {PHONEME_CAP}; refusing to drop text"
                 )
             runs.append((graphemes, phonemes))
+        if os.environ.get("KOKORO_PACK_RUNS", "0") == "1":
+            runs = pack_phoneme_runs(runs, PHONEME_CAP)
         if not spoken_words_match(Tokenizer, tokens):
             raise OnnxEngineError("spoken text does not match the request")
         return runs

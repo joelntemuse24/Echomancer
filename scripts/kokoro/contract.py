@@ -61,6 +61,38 @@ def onnx_threads(env: dict | None = None) -> int:
     return max(1, min(8, env_int(env, "KOKORO_ONNX_THREADS", 1)))
 
 
+# OpenMP/BLAS/MKL read these at import time. Unset, they default to
+# os.cpu_count() — on Cloud Run that is the node (often 10), not the
+# instance quota. Eight 8×1 sessions would then oversubscribe the 8 vCPUs.
+# Fill only missing names so an operator can still override.
+ONNX_THREAD_ENV_NAMES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
+
+
+def pin_onnx_thread_env(env: dict | None = None) -> int:
+    """Set OMP/BLAS/MKL pools to ``KOKORO_ONNX_THREADS`` (default 1).
+
+    Must run before numpy, onnxruntime, or spaCy are imported. Returns the
+    thread count that was applied.
+    """
+    source = env if env is not None else os.environ
+    n = onnx_threads(source)
+    value = str(n)
+    for name in ONNX_THREAD_ENV_NAMES:
+        if not str(source.get(name, "")).strip():
+            source[name] = value
+    if not str(source.get("KMP_BLOCKTIME", "")).strip():
+        source["KMP_BLOCKTIME"] = "0"
+    if not str(source.get("OMP_WAIT_POLICY", "")).strip():
+        source["OMP_WAIT_POLICY"] = "PASSIVE"
+    return n
+
+
 #: Default lanes on a dedicated container. 8×1 (eight single-thread
 #: sessions) was the fastest CPU layout; a bigger machine still starts at 8
 #: and scales out by instances. ``KOKORO_CONCURRENCY`` may ask for up to
@@ -69,13 +101,45 @@ DEDICATED_DEFAULT_CAP = 8
 DEDICATED_CEILING = 16
 
 
-def container_cpus(cores: int | None = None, cpu_max: str | None = None) -> int:
+def _parse_cpu_allocation(raw: str) -> int | None:
+    """``8``, ``8.0``, or Cloud Run millicores ``8000m``."""
+    text = (raw or "").strip().lower()
+    if not text:
+        return None
+    try:
+        if text.endswith("m") and text[:-1].isdigit():
+            millis = int(text[:-1])
+            return max(1, millis // 1000) if millis >= 1000 else 1
+        value = float(text)
+    except ValueError:
+        return None
+    if value <= 0:
+        return None
+    return max(1, int(value))
+
+
+def _allocated_cpus(env: dict | None = None) -> int | None:
+    source = env if env is not None else os.environ
+    for name in ("KOKORO_CPUS", "CLOUD_RUN_CPU"):
+        parsed = _parse_cpu_allocation(str(source.get(name, "")).strip())
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def container_cpus(
+    cores: int | None = None,
+    cpu_max: str | None = None,
+    env: dict | None = None,
+) -> int:
     """vCPUs this container may use.
 
     An explicit ``cores`` is the test seam. Otherwise a cgroup v2 ``cpu.max``
     quota is the instance size. ``os.cpu_count()`` on Cloud Run can be the
     node rather than the instance, which would either start too many sessions
-    or clamp an 8-vCPU service down to 2 lanes.
+    or clamp an 8-vCPU service down to 2 lanes. Gen2 often exposes
+    ``cpu.max`` as ``max <period>``; ``KOKORO_CPUS`` (or ``CLOUD_RUN_CPU``)
+    is then the allocated size.
     """
     if cores is not None:
         return max(1, int(cores))
@@ -85,10 +149,12 @@ def container_cpus(cores: int | None = None, cpu_max: str | None = None) -> int:
         try:
             text = Path("/sys/fs/cgroup/cpu.max").read_text(encoding="utf-8")
         except OSError:
-            return total
+            allocated = _allocated_cpus(env)
+            return allocated if allocated is not None else total
     parts = text.split()
     if len(parts) != 2 or parts[0] == "max":
-        return total
+        allocated = _allocated_cpus(env)
+        return allocated if allocated is not None else total
     try:
         quota = int(parts[0])
         period = int(parts[1])
@@ -150,6 +216,64 @@ def authorized(presented: str, env: dict | None = None) -> bool:
         if expected and hmac.compare_digest(offered, f"Bearer {expected}"):
             return True
     return False
+
+
+# SIMD flags that change whether int8/fp16 ONNX kernels are fast or a loss.
+CPU_FLAG_NAMES = (
+    "avx",
+    "avx2",
+    "fma",
+    "avx512f",
+    "avx512dq",
+    "avx512bw",
+    "avx512vl",
+    "avx512_vnni",
+    "avx512_bf16",
+    "avx_vnni",
+    "amx_tile",
+    "amx_int8",
+    "amx_bf16",
+)
+
+
+def cpu_platform(cpuinfo: str | None = None) -> dict:
+    """Host CPU model and the SIMD flags that matter for ORT CPU kernels.
+
+    ``avx512`` / ``vnni`` / ``amxInt8`` are the short answers for whether
+    a quantized graph is likely to beat fp32 on this host.
+    """
+    text = cpuinfo
+    if text is None:
+        try:
+            text = Path("/proc/cpuinfo").read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+    model = ""
+    flags: set[str] = set()
+    for line in text.splitlines():
+        if line.startswith("model name") and not model:
+            model = line.split(":", 1)[1].strip()
+        elif line.startswith("flags") or line.startswith("Features"):
+            flags.update(line.split(":", 1)[1].split())
+    present = [name for name in CPU_FLAG_NAMES if name in flags]
+    return {
+        "model": model,
+        "flags": present,
+        "avx512": "avx512f" in flags,
+        "vnni": "avx512_vnni" in flags or "avx_vnni" in flags,
+        "amxInt8": "amx_int8" in flags,
+    }
+
+
+def process_rss_mb() -> float:
+    """Current RSS of this process, in MiB (not the high-water mark)."""
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) / 1024
+    except (OSError, ValueError, IndexError):
+        return 0.0
+    return 0.0
 
 
 def process_high_water_mb() -> float:

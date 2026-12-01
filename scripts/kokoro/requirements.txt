@@ -34,8 +34,9 @@ en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_
 # torch on start-up. misaki only uses it for `trf=True`, which Kokoro does not
 # use. The image uninstalls it for the same reason. After installing, run:
 #
-#   /opt/echomancer/venv/bin/pip uninstall -y spacy-curated-transformers
+#   /opt/echomancer/venv/bin/pip uninstall -y spacy-curated-transformers curated-transformers torch triton
+#   (and any nvidia-* / cuda-* wheels pip pulled in)
 #
-# and confirm a boot prints `[kokoro-local] ... load_s=...` with RSS well
-# under 2 GB rather than several.
+# and confirm a boot prints `[kokoro-local] ... load_s=... torch_blocked=True`
+# with RSS well under 2 GB for a small pool, not several GB from torch/CUDA.
 numpy==1.26.4
