@@ -9,7 +9,7 @@ import {
   type KokoroPost,
 } from "@/lib/tts/kokoro-route";
 import { resolveStockAdapter } from "@/lib/tts/providers";
-import { sowellCallCap } from "@/lib/tts/sowell-voice";
+import { sowellBookLanes, sowellCallCap } from "@/lib/tts/sowell-voice";
 
 const CONFIGURED = "https://modal.example";
 const PRIMARY = "https://kokoro.example";
@@ -199,6 +199,20 @@ describe("kokoro routing", () => {
     expect(kokoroPrimaryLanes({ KOKORO_PRIMARY_URL: PRIMARY, KOKORO_PRIMARY_LANES: "500" })).toBe(
       128
     );
+    expect(
+      sowellBookLanes({
+        KOKORO_PRIMARY_URL: PRIMARY,
+        KOKORO_PRIMARY_LANES: "32",
+      })
+    ).toBe(32);
+    expect(
+      sowellBookLanes({
+        KOKORO_PRIMARY_URL: PRIMARY,
+        KOKORO_PRIMARY_LANES: "32",
+        SOWELL_BOOK_LANES: "4",
+      })
+    ).toBe(4);
+    expect(sowellBookLanes({})).toBe(16);
     expect(kokoroPlannerStreams({ KOKORO_RUNTIME: "onnx" })).toBe(4);
     expect(
       kokoroPlannerStreams({

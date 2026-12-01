@@ -25,6 +25,7 @@ import shutil
 import tarfile
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
 
 DEFAULT_MODELS_DIR = "/opt/kokoro/models"
 STAGE_DIR = "/tmp/kokoro-models"
@@ -37,6 +38,11 @@ ALLOWED_ROOTS = ("kokoro", "drew")
 
 class WeightError(RuntimeError):
     pass
+
+
+def log_host(url: str) -> str:
+    """Hostname only. Userinfo, path, and query stay out of the log."""
+    return urlparse(url).hostname or "weights"
 
 
 def models_dir(env: dict | None = None) -> Path:
@@ -98,10 +104,7 @@ def download_weights(env: dict | None = None) -> Path | None:
     if not (url.startswith("https://") or url.startswith("file:")):
         raise WeightError("KOKORO_WEIGHTS_URL must be https or file")
     token = str(source.get("KOKORO_WEIGHTS_TOKEN", "")).strip()
-    host = url.split("?", 1)[0]
-    if "://" in host:
-        host = host.split("://", 1)[1].split("/", 1)[0]
-    print(f"[kokoro] downloading weights from {host}", flush=True)
+    print(f"[kokoro] downloading weights from {log_host(url)}", flush=True)
     dest.mkdir(parents=True, exist_ok=True)
     archive_path = dest / ".weights.tar.gz"
     request = urllib.request.Request(url)

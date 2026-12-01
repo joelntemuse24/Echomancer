@@ -145,6 +145,35 @@ def _session(path: Path):
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
 
+def _arm_cancel(stop: threading.Event | None):
+    """A RunOptions whose ``terminate`` flag flips when the client leaves.
+
+    ``None`` when nothing is watching, so ``session.run`` is called exactly
+    as before. ORT checks the flag during the forward and returns; the
+    session itself stays usable for the next section.
+    """
+    if stop is None:
+        return None
+    try:
+        import onnxruntime as ort
+
+        options = ort.RunOptions()
+    except Exception:
+        options = None
+
+    def arm() -> None:
+        stop.wait()
+        if options is None:
+            return
+        try:
+            options.terminate = True
+        except Exception:
+            return
+
+    threading.Thread(target=arm, name="kokoro-cancel", daemon=True).start()
+    return options
+
+
 def drew_speed(requested: object) -> float:
     from drew import drew_speed as mapped
 
@@ -370,7 +399,14 @@ class OnnxEngine:
             raise OnnxEngineError("spoken text does not match the request")
         return runs
 
-    def speak(self, text: str, voice: str = SOWELL_VOICE_ID, speed: float = 1.0, prosody: str | None = None):
+    def speak(
+        self,
+        text: str,
+        voice: str = SOWELL_VOICE_ID,
+        speed: float = 1.0,
+        prosody: str | None = None,
+        stop: threading.Event | None = None,
+    ):
         started = time.perf_counter()
         cleaned = prepare_kokoro_text(text)
         if not cleaned:
@@ -407,18 +443,26 @@ class OnnxEngine:
             first_audio = 0.0
             render_started = time.perf_counter()
             names = [i.name for i in session.get_inputs()]
+            # A dropped client sets ``stop``. The next run is not started,
+            # and a run already inside ORT is asked to return. Spillover can
+            # then speak the section without this instance finishing it too.
+            cancel = _arm_cancel(stop)
             for graphemes, phonemes in runs:
+                if stop is not None and stop.is_set():
+                    raise OnnxEngineError("client disconnected")
                 ids = [self._vocab[p] for p in phonemes if p in self._vocab]
                 ids = [0, *ids, 0]
                 style = np.asarray(pack[len(phonemes) - 1], dtype=np.float32).reshape(1, -1)
-                out = session.run(
-                    None,
-                    {
-                        names[0]: np.asarray([ids], dtype=np.int64),
-                        names[1]: style,
-                        names[2]: np.asarray([kokoro_speed], dtype=np.float32),
-                    },
-                )[0]
+                feeds = {
+                    names[0]: np.asarray([ids], dtype=np.int64),
+                    names[1]: style,
+                    names[2]: np.asarray([kokoro_speed], dtype=np.float32),
+                }
+                # No cancel handle: the call is the same one Modal and Contabo use.
+                if cancel is None:
+                    out = session.run(None, feeds)[0]
+                else:
+                    out = session.run(None, feeds, cancel)[0]
                 audio = np.asarray(out, dtype=np.float32).reshape(-1)
                 pieces.append(audio)
                 spoken.append(graphemes)

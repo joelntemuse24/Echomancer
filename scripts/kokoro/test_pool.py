@@ -12,7 +12,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "sowell"))
 
-from onnx_engine import OnnxEngine  # noqa: E402
+from onnx_engine import OnnxEngine, OnnxEngineError  # noqa: E402
 
 
 class Session:
@@ -62,6 +62,33 @@ def test_two_calls_hold_two_sessions() -> None:
     assert errors == []
     assert sorted(seen) == ["a", "b"]
     # Both sessions are back in the pool for the next section.
+    assert engine._stock_pool is not None
+    assert engine._stock_pool.qsize() == 2
+
+
+def test_a_disconnect_does_not_start_the_next_run() -> None:
+    stop = threading.Event()
+    calls: list[int] = []
+
+    class Once:
+        def get_inputs(self):
+            return [SimpleNamespace(name=name) for name in ("input_ids", "style", "speed")]
+
+        def run(self, *_args, **_kwargs):
+            calls.append(1)
+            stop.set()
+            return [np.ones(2400, dtype=np.float32)]
+
+    engine = _engine()
+    engine.phoneme_runs = lambda _text, _lang: [("hi", "h"), ("yo", "h")]  # type: ignore[method-assign]
+    engine.use_session_pool([Once(), Once()])
+    try:
+        engine.speak("hello there", "am_sowell", 1.0, stop=stop)
+    except OnnxEngineError as err:
+        assert "disconnected" in str(err)
+    else:
+        raise AssertionError("disconnect should stop the section")
+    assert calls == [1]
     assert engine._stock_pool is not None
     assert engine._stock_pool.qsize() == 2
 

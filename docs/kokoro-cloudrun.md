@@ -134,7 +134,11 @@ KOKORO_PRIMARY_TIMEOUT_MS=120000
 `DREW_URL`, `SOWELL_URL`, `GEORGE_URL`, and `HEART_URL` stay where they are.
 A primary 429, 5xx, timeout, or connection error is retried on that voice's
 URL (Modal for Walter, George, and Heart; the loopback server for Drew while
-`KOKORO_LOCAL=1`). A 400 or 401 is returned as-is.
+`KOKORO_LOCAL=1`). A 400 or 401 is returned as-is. A dropped client sets a
+flag the forward checks between phoneme runs and asks ONNX Runtime to stop
+the run already in progress, so the spillover is not a second full take.
+`KOKORO_PRIMARY_LANES` is the book's fan-out even when `KOKORO_RUNTIME` is
+unset. Unset lanes keep the torch cap of 16.
 
 `KOKORO_PRIMARY_LANES` is what lets a solo book fan out. Without it, a
 worker on `KOKORO_LOCAL=1` still opens 5 calls, and a Modal ONNX worker still

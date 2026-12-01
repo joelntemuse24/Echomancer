@@ -39,6 +39,7 @@ request that finds every lane busy answers 429 `{"ok": false, "deferred":
 true}`, exactly like a saturated container.
 """
 
+import asyncio
 import os
 import sys
 import threading
@@ -180,7 +181,7 @@ def create_app(engine=None, *, env: dict | None = None):
             "rssMb": round(process_high_water_mb(), 1),
         }
 
-    def run(item: dict) -> Response:
+    def run(item: dict, stop: threading.Event | None = None) -> Response:
         if item.get("warm") is True:
             free = take_lane()
             try:
@@ -207,7 +208,11 @@ def create_app(engine=None, *, env: dict | None = None):
         try:
             return answer(
                 handle_speak(
-                    engine_now(), item, lane_free=True, release_lane=hand_back
+                    engine_now(),
+                    item,
+                    lane_free=True,
+                    release_lane=hand_back,
+                    stop=stop,
                 )
             )
         finally:
@@ -224,7 +229,26 @@ def create_app(engine=None, *, env: dict | None = None):
             return JSONResponse(item.json(), status_code=item.status)
         # The forward is CPU work, so it runs off the event loop; the gate in
         # `run` is what bounds it, exactly like a container's streams.
-        return await run_in_threadpool(run, item)
+        # A closed client sets ``stop`` so this instance drops the section
+        # and the worker's spillover is the only synthesis that finishes.
+        stop = threading.Event()
+
+        async def watch_disconnect() -> None:
+            try:
+                while not stop.is_set():
+                    if await request.is_disconnected():
+                        stop.set()
+                        return
+                    await asyncio.sleep(0.2)
+            except asyncio.CancelledError:
+                return
+
+        watcher = asyncio.create_task(watch_disconnect())
+        try:
+            return await run_in_threadpool(run, item, stop)
+        finally:
+            stop.set()
+            watcher.cancel()
 
     return app
 

@@ -17,6 +17,7 @@ are already stdlib-and-numpy).
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import sys
@@ -68,6 +69,36 @@ DEDICATED_DEFAULT_CAP = 8
 DEDICATED_CEILING = 16
 
 
+def container_cpus(cores: int | None = None, cpu_max: str | None = None) -> int:
+    """vCPUs this container may use.
+
+    An explicit ``cores`` is the test seam. Otherwise a cgroup v2 ``cpu.max``
+    quota is the instance size. ``os.cpu_count()`` on Cloud Run can be the
+    node rather than the instance, which would either start too many sessions
+    or clamp an 8-vCPU service down to 2 lanes.
+    """
+    if cores is not None:
+        return max(1, int(cores))
+    total = max(1, os.cpu_count() or 1)
+    text = cpu_max
+    if text is None:
+        try:
+            text = Path("/sys/fs/cgroup/cpu.max").read_text(encoding="utf-8")
+        except OSError:
+            return total
+    parts = text.split()
+    if len(parts) != 2 or parts[0] == "max":
+        return total
+    try:
+        quota = int(parts[0])
+        period = int(parts[1])
+    except ValueError:
+        return total
+    if quota <= 0 or period <= 0:
+        return total
+    return max(1, quota // period)
+
+
 def dedicated_workers(env: dict | None = None, cores: int | None = None) -> int:
     """Lanes for a container that does not share the box with the worker.
 
@@ -75,7 +106,7 @@ def dedicated_workers(env: dict | None = None, cores: int | None = None) -> int:
     count or ``DEDICATED_CEILING``. The Contabo server keeps
     ``effective_workers`` (``cores - 1``) so ffmpeg and Node still have a core.
     """
-    total = max(1, int(cores if cores is not None else (os.cpu_count() or 1)))
+    total = container_cpus(cores)
     default = min(DEDICATED_DEFAULT_CAP, total)
     requested = env_int(env, "KOKORO_CONCURRENCY", default)
     return max(1, min(DEDICATED_CEILING, total, requested))
@@ -113,9 +144,10 @@ def token_configured(env: dict | None = None) -> bool:
 
 def authorized(presented: str, env: dict | None = None) -> bool:
     source = env if env is not None else os.environ
+    offered = presented if isinstance(presented, str) else ""
     for name in TOKEN_ENV_NAMES:
         expected = str(source.get(name, ""))
-        if expected and presented == f"Bearer {expected}":
+        if expected and hmac.compare_digest(offered, f"Bearer {expected}"):
             return True
     return False
 
@@ -205,6 +237,7 @@ def handle_speak(
     *,
     lane_free: bool = True,
     release_lane: Callable[[], None] | None = None,
+    stop=None,
 ) -> Result:
     """One synthesis request. `lane_free` is the caller's concurrency gate.
 
@@ -251,7 +284,7 @@ def handle_speak(
         return _json(429, {"ok": False, "deferred": True})
 
     try:
-        wav, report = engine.speak(text, voice, item.get("speed", 1.0))
+        wav, report = engine.speak(text, voice, item.get("speed", 1.0), stop=stop)
         if len(wav) < 1000:
             return _json(500, {"ok": False, "error": "empty audio"})
         from timing import timing_headers

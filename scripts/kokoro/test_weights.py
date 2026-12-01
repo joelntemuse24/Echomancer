@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "kokoro"))
 
-from weights import WeightError, download_weights, extract_archive, prepare_models  # noqa: E402
+from weights import WeightError, download_weights, extract_archive, log_host, prepare_models  # noqa: E402
 
 
 def _archive(files: dict[str, bytes]) -> bytes:
@@ -23,6 +23,12 @@ def _archive(files: dict[str, bytes]) -> bytes:
             info.size = len(payload)
             archive.addfile(info, io.BytesIO(payload))
     return buffer.getvalue()
+
+
+def test_log_host_keeps_the_secret_out() -> None:
+    url = "https://user:s3cret@storage.example/kokoro.tar.gz?X-Goog-Signature=abc"
+    assert log_host(url) == "storage.example"
+    assert "s3cret" not in log_host(url)
 
 
 def test_extracts_kokoro_and_drew(tmp_path: Path) -> None:

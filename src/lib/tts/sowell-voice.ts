@@ -128,7 +128,10 @@ export function sowellCallCap(env: NodeJS.ProcessEnv = process.env): number {
 export function sowellBookLanes(env: NodeJS.ProcessEnv = process.env): number {
   const cap = sowellCallCap(env);
   const raw = env.SOWELL_BOOK_LANES?.trim();
-  const fallback = kokoroRuntimeIsOnnx(env) ? cap : SOWELL_IN_FLIGHT;
+  // Primary lanes are a flat pool of calls, not one call per Modal
+  // container, so the torch fallback of 16 must not cap them.
+  const fallback =
+    kokoroPrimaryLanes(env) != null || kokoroRuntimeIsOnnx(env) ? cap : SOWELL_IN_FLIGHT;
   const parsed = raw ? Number(raw) : fallback;
   const n = Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
   return Math.min(cap, Math.max(1, n));

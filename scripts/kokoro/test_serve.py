@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "kokoro"))
 
 pytest.importorskip("fastapi")
 
-from contract import dedicated_workers, lane_count  # noqa: E402
+from contract import container_cpus, dedicated_workers, lane_count  # noqa: E402
 from serve import configure, listen_address  # noqa: E402
 from server import create_app  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -36,6 +36,13 @@ def test_listen_address_prefers_port() -> None:
     assert listen_address({"PORT": "9090"}) == ("0.0.0.0", 9090)
     assert listen_address({"KOKORO_PORT": "8794"}) == ("0.0.0.0", 8794)
     assert listen_address({"KOKORO_HOST": "127.0.0.1", "PORT": "1"}) == ("127.0.0.1", 1)
+
+
+def test_container_cpus_follow_the_cgroup_quota() -> None:
+    assert container_cpus(cpu_max="800000 100000") == 8
+    assert container_cpus(cpu_max="200000 100000") == 2
+    assert container_cpus(4, cpu_max="800000 100000") == 4
+    assert container_cpus(cpu_max="max 100000") >= 1
 
 
 def test_dedicated_workers_follow_cores_and_cap() -> None:
