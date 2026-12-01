@@ -27,6 +27,8 @@ import {
   SOWELL_PIECE_IN_FLIGHT,
   sowellEndpoint,
 } from "@/lib/tts/sowell-voice";
+import { fetchKokoroSection } from "@/lib/tts/kokoro-route";
+import { remoteSectionKey } from "@/lib/remote/http";
 import {
   formatSowellRequestLog,
   readSowellTimingHeaders,
@@ -101,77 +103,58 @@ async function onePiece(
   master = false
 ): Promise<KokoroTake> {
   const token = process.env.SOWELL_TOKEN?.trim() || "";
-  let last = "";
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const sentAt = Date.now();
-    const { remoteFetch, remoteSectionKey } = await import("@/lib/remote/http");
-    const res = await remoteFetch({
-        provider: "kokoro",
-        jobId: input.jobId,
-        section: remoteSectionKey(input.sectionIndex, text),
-        estCostUsd: 0.01,
-        url,
-        init: {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "audio/wav",
-            authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            text,
-            speed: 1,
-            // The container masters this take too (one section, one call).
-            ...(master ? { master: kokoroMasterRecipe() } : {}),
-            ...(input.jobId ? { jobId: input.jobId } : {}),
-            ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
-          }),
-          signal: input.signal,
-        },
-      });
-    const headerMs = Date.now() - sentAt;
-    if (res.status === 429 && attempt < 3) {
+  const sentAt = Date.now();
+  const { response: res, attempt, headerMs } = await fetchKokoroSection({
+    label: "Sowell",
+    configuredUrl: url,
+    configuredToken: token,
+    jobId: input.jobId,
+    section: remoteSectionKey(input.sectionIndex, text),
+    signal: input.signal,
+    body: JSON.stringify({
+      text,
+      speed: 1,
+      // The container masters this take too (one section, one call).
+      ...(master ? { master: kokoroMasterRecipe() } : {}),
+      ...(input.jobId ? { jobId: input.jobId } : {}),
+      ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
+    }),
+    onResponse(info) {
+      if (info.status !== 429) return;
       console.info(
         `[sowell] ${formatSowellRequestLog({
           jobId: input.jobId,
           section: input.sectionIndex,
-          attempt,
+          attempt: info.attempt,
           chars: text.length,
           status: 429,
-          headerMs,
+          headerMs: info.headerMs,
           bodyMs: 0,
           bytes: 0,
         })}`
       );
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      continue;
-    }
-    if (!res.ok) {
-      last = await res.text().catch(() => "");
-      throw new Error(`Sowell TTS ${res.status}: ${last.slice(0, 300)}`);
-    }
-    const pronunciation = kokoroPronunciationMismatch(res.headers);
-    if (pronunciation) throw new Error(pronunciation);
-    const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
-    const audio = take.wav;
-    const bodyMs = Date.now() - sentAt - headerMs;
-    console.info(
-      `[sowell] ${formatSowellRequestLog({
-        jobId: input.jobId,
-        section: input.sectionIndex,
-        attempt,
-        chars: text.length,
-        status: res.status,
-        headerMs,
-        bodyMs,
-        bytes: audio.length,
-        ...readSowellTimingHeaders(res.headers),
-      })}`
-    );
-    if (audio.length < 44) throw new Error("Sowell returned empty audio");
-    return take;
-  }
-  throw new Error(`Sowell TTS 429: ${last}`);
+    },
+  });
+  const pronunciation = kokoroPronunciationMismatch(res.headers);
+  if (pronunciation) throw new Error(pronunciation);
+  const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
+  const audio = take.wav;
+  const bodyMs = Date.now() - sentAt - headerMs;
+  console.info(
+    `[sowell] ${formatSowellRequestLog({
+      jobId: input.jobId,
+      section: input.sectionIndex,
+      attempt,
+      chars: text.length,
+      status: res.status,
+      headerMs,
+      bodyMs,
+      bytes: audio.length,
+      ...readSowellTimingHeaders(res.headers),
+    })}`
+  );
+  if (audio.length < 44) throw new Error("Sowell returned empty audio");
+  return take;
 }
 
 async function synthesizeSowell(input: SynthesizeInput): Promise<SynthesizeResult> {

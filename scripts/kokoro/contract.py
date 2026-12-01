@@ -60,6 +60,36 @@ def onnx_threads(env: dict | None = None) -> int:
     return max(1, min(8, env_int(env, "KOKORO_ONNX_THREADS", 1)))
 
 
+#: Default lanes on a dedicated container. 8×1 (eight single-thread
+#: sessions) was the fastest CPU layout; a bigger machine still starts at 8
+#: and scales out by instances. ``KOKORO_CONCURRENCY`` may ask for up to
+#: ``DEDICATED_CEILING`` when the machine has the cores.
+DEDICATED_DEFAULT_CAP = 8
+DEDICATED_CEILING = 16
+
+
+def dedicated_workers(env: dict | None = None, cores: int | None = None) -> int:
+    """Lanes for a container that does not share the box with the worker.
+
+    One lane per vCPU, defaulting to at most 8, and never above the core
+    count or ``DEDICATED_CEILING``. The Contabo server keeps
+    ``effective_workers`` (``cores - 1``) so ffmpeg and Node still have a core.
+    """
+    total = max(1, int(cores if cores is not None else (os.cpu_count() or 1)))
+    default = min(DEDICATED_DEFAULT_CAP, total)
+    requested = env_int(env, "KOKORO_CONCURRENCY", default)
+    return max(1, min(DEDICATED_CEILING, total, requested))
+
+
+def lane_count(env: dict | None = None, cores: int | None = None) -> int:
+    """Which lane plan this process is. Dedicated only when asked."""
+    source = env if env is not None else os.environ
+    mode = str(source.get("KOKORO_SERVE", "")).strip().lower()
+    if mode in ("dedicated", "cloudrun", "container"):
+        return dedicated_workers(source, cores)
+    return effective_workers(source, cores)
+
+
 def effective_workers(env: dict | None = None, cores: int | None = None) -> int:
     """Lanes to serve at once, kept inside `cores - 1` for the worker's CPU.
 

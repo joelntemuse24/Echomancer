@@ -3,13 +3,18 @@
 ``KOKORO_RUNTIME=onnx`` selects this engine. The image default is torch
 (``engine.py``); ONNX is the opt-in.
 
-One process, one ``InferenceSession`` per model, shared by every request.
-ONNX Runtime releases the GIL in ``run`` and a session may be run from
-several threads at once, so N concurrent requests on N vCPUs each get one
-intra-op thread (`KOKORO_ONNX_THREADS`, default 1). Measured on Modal cpu=2
-(4 vCPU): 4 x 1 thread gives 1.57x the audio per second of the torch
-engine's 1 x 4 threads. G2P (misaki + spaCy) is not proven thread-safe, so it
-runs under a lock; it is ~0.2% of a section's time.
+One process, one ``InferenceSession`` per model, shared by every request,
+unless ``open_session_pool`` built one session per lane. ONNX Runtime
+releases the GIL in ``run`` and a session may be run from several threads
+at once, so N concurrent requests on N vCPUs each get one intra-op thread
+(`KOKORO_ONNX_THREADS`, default 1). The measured fast layout on a dedicated
+box is 8 single-thread sessions (8×1): each in-flight section checks out
+its own session, and a full pool answers through the caller's 429 gate.
+Measured on Modal cpu=2 (4 vCPU): 4 x 1 thread gives 1.57x the audio per
+second of the torch engine's 1 x 4 threads. G2P (misaki + spaCy) is not
+proven thread-safe, so it runs under a lock; it is ~0.2% of a section's
+time. The graph is deterministic, so a pooled session and the shared
+session speak the same waveform for the same tokens, style row, and speed.
 
 Chunks are the torch engine's chunks: the same misaki G2P, the same
 ``phoneme_runs.iter_phoneme_runs``, the same vocab, the same pinned style
@@ -22,6 +27,7 @@ import hashlib
 import io
 import json
 import os
+import queue
 import threading
 import time
 import wave
@@ -156,7 +162,11 @@ class OnnxEngine:
         self._vocab: dict[str, int] = {}
         self._stock = None
         self._stock_onnx: Path | None = None
+        self._stock_pool: queue.Queue | None = None
         self._drew = None
+        self._drew_onnx: Path | None = None
+        self._drew_pool: queue.Queue | None = None
+        self._pool_size = 1
         self._packs: dict[str, np.ndarray] = {}
         self._drew_error: str | None = None
         self.init_count = 0
@@ -223,6 +233,82 @@ class OnnxEngine:
             self._stock = _session(self._stock_onnx)
             self.init_count += 1
 
+    def use_session_pool(self, stock: list, drew: list | None = None) -> int:
+        """Install one session per lane. The first stock session stays ``_stock``.
+
+        ``open_session_pool`` builds these with ORT. Tests pass fakes here.
+        A pool of one is the shared session Modal and the Contabo server use.
+        """
+        if not stock:
+            raise OnnxEngineError("session pool is empty")
+        self._stock = stock[0]
+        if len(stock) == 1:
+            self._stock_pool = None
+            self._pool_size = 1
+        else:
+            pooled: queue.Queue = queue.Queue()
+            for session in stock:
+                pooled.put(session)
+            self._stock_pool = pooled
+            self._pool_size = len(stock)
+        if drew:
+            self._drew = drew[0]
+            if len(drew) == 1:
+                self._drew_pool = None
+            else:
+                pooled_drew: queue.Queue = queue.Queue()
+                for session in drew:
+                    pooled_drew.put(session)
+                self._drew_pool = pooled_drew
+        return self._pool_size
+
+    def open_session_pool(self, n: int) -> int:
+        """N independent single-thread sessions of the stock graph.
+
+        ``n <= 1`` leaves the one session from ``open_sessions``. Audio does
+        not change: each session loaded the same file with the same options.
+        """
+        self.open_sessions()
+        n = max(1, int(n))
+        if n <= 1 or self._stock_onnx is None:
+            return 1 if self._stock_pool is None else self._pool_size
+        if self._stock_pool is not None:
+            return self._pool_size
+        sessions = [self._stock]
+        for _ in range(n - 1):
+            sessions.append(_session(self._stock_onnx))
+        self.use_session_pool(sessions)
+        self._fill_drew_pool()
+        return self._pool_size
+
+    def _fill_drew_pool(self) -> None:
+        if self._pool_size <= 1 or self._drew is None or self._drew_pool is not None:
+            return
+        if self._drew_onnx is None:
+            return
+        sessions = [self._drew]
+        for _ in range(self._pool_size - 1):
+            sessions.append(_session(self._drew_onnx))
+        pooled: queue.Queue = queue.Queue()
+        for session in sessions:
+            pooled.put(session)
+        self._drew_pool = pooled
+
+    def _borrow(self, pool: queue.Queue | None, fallback):
+        """A free pooled session, or the shared one when the pool is absent.
+
+        The HTTP gate admits at most one request per session, so ``get``
+        does not block. An empty pool (a gate bug) shares ``fallback``
+        rather than failing the section; that session is not returned to
+        the queue.
+        """
+        if pool is None:
+            return fallback, None
+        try:
+            return pool.get_nowait(), pool
+        except queue.Empty:
+            return fallback, None
+
     def load(self, stock_dir: Path | None = None, verify: bool = True) -> None:
         """Assets and sessions, for a process that is not snapshotted."""
         self.load_assets(stock_dir, verify=verify)
@@ -247,8 +333,10 @@ class OnnxEngine:
                 folder = folder or drew_onnx_dir()
                 read_manifest(folder, verify=verify)
                 self._packs[DREW_VOICE_ID] = np.load(folder / "drew.npy")
-                self._drew = _session(folder / "drew.onnx")
+                self._drew_onnx = folder / "drew.onnx"
+                self._drew = _session(self._drew_onnx)
                 self._drew_error = None
+                self._fill_drew_pool()
                 return True
             except Exception as err:  # missing export → caller decides
                 self._drew = None
@@ -291,74 +379,82 @@ class OnnxEngine:
             raise OnnxEngineError(f"{len(cleaned)} characters exceeds the {MAX_CHARS} cap")
         if self._stock is None:
             raise OnnxEngineError("runtime is not loaded")
-        if voice == DREW_VOICE_ID:
-            if not self.ensure_drew():
-                raise OnnxEngineError(self._drew_error or "Drew ONNX export is not loaded")
-            session, kokoro_speed, lang = self._drew, drew_speed(speed), "a"
-        elif voice in STOCK_VOICES:
-            session, kokoro_speed = self._stock, 1.0
-            lang = "b" if voice == GEORGE_VOICE_ID else "a"
-        else:
-            raise OnnxEngineError(f"voice {voice!r} is not allowed")
-        pack = self._packs.get(voice)
-        if pack is None:
-            # The self-hosted server may run without Walter's private pack.
-            # Say which voice is absent; never speak another one in its place.
-            raise OnnxEngineError(
-                f"{voice} is not loaded on this host (no {voice}.npy in the model directory)"
-            )
-        runs = self.phoneme_runs(cleaned, lang)
-        pieces: list[np.ndarray] = []
-        spoken: list[str] = []
-        chunk_seconds: list[float] = []
-        first_audio = 0.0
-        render_started = time.perf_counter()
-        names = [i.name for i in session.get_inputs()]
-        for graphemes, phonemes in runs:
-            ids = [self._vocab[p] for p in phonemes if p in self._vocab]
-            ids = [0, *ids, 0]
-            style = np.asarray(pack[len(phonemes) - 1], dtype=np.float32).reshape(1, -1)
-            out = session.run(
-                None,
-                {
-                    names[0]: np.asarray([ids], dtype=np.int64),
-                    names[1]: style,
-                    names[2]: np.asarray([kokoro_speed], dtype=np.float32),
-                },
-            )[0]
-            audio = np.asarray(out, dtype=np.float32).reshape(-1)
-            pieces.append(audio)
-            spoken.append(graphemes)
-            chunk_seconds.append(round(audio.size / SAMPLE_RATE, 4))
-            if first_audio == 0.0:
-                first_audio = time.perf_counter() - render_started
-        if not pieces:
-            raise OnnxEngineError("Kokoro returned no audio")
-        joined = " ".join(spoken)
-        audio = np.concatenate(pieces)
-        if audio.size < SAMPLE_RATE // 10 or not bool(np.isfinite(audio).all()):
-            raise OnnxEngineError("audio is empty or non-finite")
-        elapsed = time.perf_counter() - started
-        report = {
-            "chars": len(cleaned),
-            "samples": int(audio.size),
-            "seconds": round(audio.size / SAMPLE_RATE, 3),
-            "wallSeconds": round(elapsed, 3),
-            "loadSeconds": 0.0,
-            "firstAudioSeconds": round(first_audio, 3),
-            "threads": onnx_threads(),
-            "initCount": self.init_count,
-            "initializedThisCall": False,
-            "spokenWords": len(words(joined)),
-            "voice": voice,
-            "speed": kokoro_speed,
-            "styleIndex": None,
-            # G is a torch hook; this runtime speaks the stock forward.
-            "prosody": None,
-            "runtime": "onnx",
-            "chunkSeconds": chunk_seconds,
-        }
-        return wav_bytes(audio), report
+        pool = None
+        session = None
+        try:
+            if voice == DREW_VOICE_ID:
+                if not self.ensure_drew():
+                    raise OnnxEngineError(self._drew_error or "Drew ONNX export is not loaded")
+                session, pool = self._borrow(self._drew_pool, self._drew)
+                kokoro_speed, lang = drew_speed(speed), "a"
+            elif voice in STOCK_VOICES:
+                session, pool = self._borrow(self._stock_pool, self._stock)
+                kokoro_speed = 1.0
+                lang = "b" if voice == GEORGE_VOICE_ID else "a"
+            else:
+                raise OnnxEngineError(f"voice {voice!r} is not allowed")
+            pack = self._packs.get(voice)
+            if pack is None:
+                # The self-hosted server may run without Walter's private pack.
+                # Say which voice is absent; never speak another one in its place.
+                raise OnnxEngineError(
+                    f"{voice} is not loaded on this host (no {voice}.npy in the model directory)"
+                )
+            runs = self.phoneme_runs(cleaned, lang)
+            pieces: list[np.ndarray] = []
+            spoken: list[str] = []
+            chunk_seconds: list[float] = []
+            first_audio = 0.0
+            render_started = time.perf_counter()
+            names = [i.name for i in session.get_inputs()]
+            for graphemes, phonemes in runs:
+                ids = [self._vocab[p] for p in phonemes if p in self._vocab]
+                ids = [0, *ids, 0]
+                style = np.asarray(pack[len(phonemes) - 1], dtype=np.float32).reshape(1, -1)
+                out = session.run(
+                    None,
+                    {
+                        names[0]: np.asarray([ids], dtype=np.int64),
+                        names[1]: style,
+                        names[2]: np.asarray([kokoro_speed], dtype=np.float32),
+                    },
+                )[0]
+                audio = np.asarray(out, dtype=np.float32).reshape(-1)
+                pieces.append(audio)
+                spoken.append(graphemes)
+                chunk_seconds.append(round(audio.size / SAMPLE_RATE, 4))
+                if first_audio == 0.0:
+                    first_audio = time.perf_counter() - render_started
+            if not pieces:
+                raise OnnxEngineError("Kokoro returned no audio")
+            joined = " ".join(spoken)
+            audio = np.concatenate(pieces)
+            if audio.size < SAMPLE_RATE // 10 or not bool(np.isfinite(audio).all()):
+                raise OnnxEngineError("audio is empty or non-finite")
+            elapsed = time.perf_counter() - started
+            report = {
+                "chars": len(cleaned),
+                "samples": int(audio.size),
+                "seconds": round(audio.size / SAMPLE_RATE, 3),
+                "wallSeconds": round(elapsed, 3),
+                "loadSeconds": 0.0,
+                "firstAudioSeconds": round(first_audio, 3),
+                "threads": onnx_threads(),
+                "initCount": self.init_count,
+                "initializedThisCall": False,
+                "spokenWords": len(words(joined)),
+                "voice": voice,
+                "speed": kokoro_speed,
+                "styleIndex": None,
+                # G is a torch hook; this runtime speaks the stock forward.
+                "prosody": None,
+                "runtime": "onnx",
+                "chunkSeconds": chunk_seconds,
+            }
+            return wav_bytes(audio), report
+        finally:
+            if pool is not None and session is not None:
+                pool.put(session)
 
 
 def wav_bytes(audio: np.ndarray) -> bytes:

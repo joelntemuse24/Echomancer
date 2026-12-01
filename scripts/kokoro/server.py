@@ -2,7 +2,9 @@
 
 This is the self-hosted twin of the `echomancer-sowell` Modal class
 (`modal/sowell_worker.py`). It speaks the **same** request and response
-contract, so the take-home worker changes only its four URL values:
+contract, so the take-home worker changes only its four URL values.
+`serve.py` is the same app on `0.0.0.0:$PORT` for Cloud Run and any other
+container host. This file's `main` stays on loopback for the Contabo box.
 
     POST /         one JSON body, Bearer auth (the whole worker contract)
     GET  /health   operator check; the worker never calls it
@@ -53,10 +55,10 @@ from contract import (  # noqa: E402
     DEFAULT_PORT,
     Result,
     authorized,
-    effective_workers,
     env_int,
     handle_speak,
     handle_warm,
+    lane_count,
     onnx_threads,
     parse_body,
     process_high_water_mb,
@@ -76,8 +78,20 @@ def load_engine():
     # A host without Walter's private pack still serves Drew, George, and
     # Heart. A voice whose pack is absent answers a named error instead of
     # stopping the boot.
-    engine.load_assets(require_all=False)
+    stock = os.environ.get("KOKORO_ONNX_DIR", "").strip()
+    engine.load_assets(Path(stock) if stock else None, require_all=False)
     engine.open_sessions()
+    # Unset keeps the one shared session (Contabo and the Modal ONNX
+    # container). The Cloud Run entry sets this to the lane count: one
+    # single-thread session per in-flight section.
+    raw_pool = os.environ.get("KOKORO_ORT_SESSIONS", "").strip()
+    if raw_pool:
+        try:
+            pool_n = int(raw_pool)
+        except ValueError:
+            pool_n = 1
+        if pool_n > 1:
+            engine.open_session_pool(pool_n)
     if not engine.ensure_drew():
         print(
             "[kokoro-local] Drew is unavailable: " + str(engine.drew_error),
@@ -93,7 +107,7 @@ def create_app(engine=None, *, env: dict | None = None):
     from starlette.concurrency import run_in_threadpool
 
     env = env if env is not None else os.environ
-    workers = effective_workers(env)
+    workers = lane_count(env)
     threads = onnx_threads(env)
     state: dict = {"engine": engine, "gate": threading.BoundedSemaphore(workers)}
 
@@ -159,6 +173,7 @@ def create_app(engine=None, *, env: dict | None = None):
             "runtime": "onnx",
             "threads": threads,
             "workers": workers,
+            "sessions": int(getattr(current, "_pool_size", 1) or 1) if current is not None else 1,
             "voices": sorted(name for name in packs if name != "drew"),
             "drew": drew,
             "drewError": None if drew else drew_error,

@@ -3,7 +3,8 @@
 > This is the **Modal-disabled** path. Drew, Walter, George, and Heart are
 > spoken by `scripts/kokoro/server.py` on the same six-core host as the
 > take-home worker. The worker only changes four URL values. Rollback is those
-> four values pointing back at the Modal hosts.
+> four values pointing back at the Modal hosts. The same contract also runs
+> as a portable container; see `docs/kokoro-cloudrun.md`.
 
 Nothing here deploys to Modal, starts a GPU, or changes the Modal fleet. The
 server is a separate pm2 process bound to `127.0.0.1`, so it is not reachable

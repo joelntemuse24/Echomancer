@@ -11,6 +11,7 @@
 
 import { KOKORO_PRONUNCIATION_SUFFIX } from "@/lib/tts/kokoro-pronunciation";
 import { kokoroLocalConcurrency, kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
+import { kokoroPrimaryLanes } from "@/lib/tts/kokoro-route";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
 
 export { SOWELL_CATALOG_VOICE_ID };
@@ -105,6 +106,10 @@ export function sowellStreamsPerContainer(env: NodeJS.ProcessEnv = process.env):
  * ONNX: containers × streams, 48 at 12 containers and 64 at 16.
  */
 export function sowellCallCap(env: NodeJS.ProcessEnv = process.env): number {
+  // An explicit Cloud Run (or other primary) lane budget replaces the
+  // Modal container count and the local lane count. Unset, both stay.
+  const primary = kokoroPrimaryLanes(env);
+  if (primary != null) return primary;
   // A local server has lanes, not containers: the cap is its concurrency.
   const local = kokoroLocalConcurrency(env);
   if (local != null) return local;
