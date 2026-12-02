@@ -98,10 +98,9 @@ image = (
             "TRANSFORMERS_OFFLINE": "1",
             "HF_HUB_ENABLE_HF_TRANSFER": "0",
             "TOKENIZERS_PARALLELISM": "false",
-            # JIT leftovers from a snapshot build land on the volume, not in
-            # a home directory that the next container does not have.
-            "FLASHINFER_CACHE_DIR": "/jit",
-            "XDG_CACHE_HOME": "/jit",
+            # download-kernels already filled /root/.cache/flashinfer in this
+            # image. A volume on that path (or on /jit) makes GPU snapshot
+            # startup fail with "cannot mount volume on non-empty path".
             "OMNIVOICE_GPU_SNAPSHOT": "1" if _GPU_SNAPSHOT else "0",
         }
     )
@@ -111,9 +110,6 @@ image = (
 )
 
 app = modal.App(APP_NAME)
-# FlashInfer cubins are in the image. This volume keeps any JIT the first
-# GPU warmup still writes, so a later container does not compile it again.
-jit_cache = modal.Volume.from_name("echomancer-omnivoice-jit", create_if_missing=True)
 
 # Gettysburg Address, public domain. The bench reference is espeak of the
 # opening sentence, not a customer recording. The batch is the same address
@@ -364,7 +360,6 @@ _cls_kwargs: dict[str, Any] = dict(
     max_containers=max_containers(),
     scaledown_window=scaledown_seconds(),
     secrets=[modal.Secret.from_name(SECRET_NAME)],
-    volumes={"/jit": jit_cache},
     enable_memory_snapshot=True,
 )
 if _GPU_SNAPSHOT:
@@ -387,10 +382,6 @@ class OmniVoiceWorker:
             lambda: _load_omnivoice(device),
             timeout=CONTAINER_TIMEOUT_S,
         )
-        try:
-            jit_cache.commit()
-        except Exception as err:
-            print(f"[omnivoice] jit cache commit skipped ({err})", flush=True)
         self.load_s = round(time.perf_counter() - started, 3)
         self.restore_s = 0.0
         self.boot = "created"
