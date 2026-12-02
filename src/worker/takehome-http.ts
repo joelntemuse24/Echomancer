@@ -280,7 +280,7 @@ export async function routeTakehomeWorkerRequest(
       if (Array.isArray(parsed.pools)) {
         pools = parsed.pools.filter(
           (pool) =>
-            pool === "cpu" || pool === "kokoro" || pool === "s2" || pool === "omnivoice"
+            pool === "cpu" || pool === "kokoro" || pool === "s2"
         );
       }
     } catch {

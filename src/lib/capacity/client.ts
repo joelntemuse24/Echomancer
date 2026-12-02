@@ -10,8 +10,7 @@ import { isKokoroCpuVoiceId } from "@/lib/tts/kokoro-voice-ids";
  * What a picker selection may warm.
  *
  * Kokoro narrators warm their CPU app. A clone does not: Play is a stored
- * MP3, and posting `/api/capacity/warm` for `s2` starts a GPU the preview
- * never uses.
+ * MP3, and a capacity warm must not start a clone GPU.
  */
 export function capacityWarmForVoiceSelect(
   voiceId: string
@@ -36,11 +35,17 @@ export function requestCapacityWarm(input: {
   }).catch(() => {});
 }
 
-/** Warm the shared pools for the saved voice. Navigation does not wait on it. */
+/**
+ * Warm CPU, and Kokoro when that is the saved voice. A saved clone posts
+ * nothing: the GPU starts on the first synthesis after the book is submitted.
+ * Navigation does not wait on it.
+ */
 export function prepareNewAudiobook(): void {
   const pick = readStockVoicePick();
+  const voiceId = pick?.catalogVoiceId ?? null;
+  if (voiceId?.startsWith("clone:")) return;
   requestCapacityWarm({
-    voiceId: pick?.catalogVoiceId ?? null,
+    voiceId,
     reason: "create",
   });
 }

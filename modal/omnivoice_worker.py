@@ -501,15 +501,6 @@ class OmniVoiceWorker:
 
         if not _token_ok(_presented_token(request.headers)):
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
-        if isinstance(body, dict) and body.get("warm") is True:
-            return {
-                "ok": True,
-                "state": "warm",
-                "boot": self.boot,
-                "kernel": self.kernel,
-                "load_s": self.load_s,
-                "restore_s": self.restore_s,
-            }
         try:
             return self._render(body)
         except OmniVoiceRequestError as err:

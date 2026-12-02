@@ -708,8 +708,9 @@ busy-not-cold backstop.
   A10G, `min_containers` 0, idle `scaledown_window` default 10s and clamped
   to at most 10, `max_containers` default 2). The image bakes the weights
   and the FlashInfer kernels, and the class memory-snapshots that load
-  (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). A new-book warm for a
-  clone posts `{warm:true}` on the shared capacity path; the GPU still
+  (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). Selecting a clone,
+  or opening a new book with a saved clone, does not warm that GPU. It
+  starts on the first synthesis after the book is submitted, and still
   scales down 10s after idle. `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
   pinned `modal` stays on S2. An OmniVoice failure rewrites the pin to S2
