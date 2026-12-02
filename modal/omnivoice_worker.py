@@ -89,14 +89,12 @@ image = (
         "from huggingface_hub import snapshot_download; "
         "snapshot_download('k2-fsa/OmniVoice'); "
         "snapshot_download('bosonai/higgs-audio-v2-tokenizer')\"",
-        # transformers 5 pulls kernels-community/rotary (version 2) while
-        # loading. Do that here, online, into the same HF cache runtime reads
-        # with HF_HUB_OFFLINE=1. get_kernel needs an explicit version; the
-        # model load is what actually requests version 2.
+        # transformers asks for kernels-community/rotary version 2 only once
+        # the model is on CUDA, so a CPU load does not cache it. Download every
+        # build of that revision into the same HF cache the runtime reads offline.
         "HF_HOME=/opt/omnivoice/hf HF_HUB_ENABLE_HF_TRANSFER=0 python -c \""
-        "import torch; "
-        "from omnivoice import OmniVoice; "
-        "OmniVoice.from_pretrained('k2-fsa/OmniVoice', device_map='cpu', dtype=torch.float16)\"",
+        "from huggingface_hub import snapshot_download; "
+        "snapshot_download('kernels-community/rotary', repo_type='kernel', revision='v2', allow_patterns=['build/*'])\"",
     )
     .env(
         {

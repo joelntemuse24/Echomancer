@@ -70,7 +70,8 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert "HF_HUB_OFFLINE" in worker
     # A volume mount on the snapshot class fails at startup
     # ("cannot mount volume on non-empty path"). Kernels stay in the image.
-    assert "device_map='cpu'" in worker
+    assert "repo_type='kernel'" in worker
+    assert "revision='v2'" in worker
     assert "echomancer-omnivoice-jit" not in worker
     assert 'volumes={"/jit"' not in worker
     # Reference trim is off unless asked for. There is no second correction.
