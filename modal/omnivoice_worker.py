@@ -46,6 +46,11 @@ from typing import Any, Callable
 
 import modal
 
+try:  # present in the Modal image; absent on a bare deploy host
+    from fastapi import Request
+except ImportError:  # pragma: no cover
+    Request = Any  # type: ignore[assignment,misc]
+
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
     CONTAINER_TIMEOUT_S,
@@ -491,7 +496,7 @@ class OmniVoiceWorker:
         return self._render(body)
 
     @modal.fastapi_endpoint(method="POST", docs=False)
-    def synthesize_batch(self, body: dict, request):
+    def synthesize_batch(self, body: dict, request: Request):
         from fastapi.responses import JSONResponse
 
         if not _token_ok(_presented_token(request.headers)):

@@ -108,3 +108,10 @@ def test_request_preprocess_flag_is_what_the_recipe_names():
     assert parsed["preprocess_prompt"] is True
     assert parsed["num_step"] == 32
     assert parsed["recipe"] == "omnivoice-fp16-step32-trim"
+
+
+def test_endpoint_annotates_request_so_fastapi_reads_headers_not_a_query_param():
+    """An unannotated `request` becomes a required query param and every POST 422s."""
+    src = (Path(__file__).parent / "omnivoice_worker.py").read_text()
+    assert "from fastapi import Request" in src
+    assert "def synthesize_batch(self, body: dict, request: Request):" in src
