@@ -450,7 +450,11 @@ that cap is `SOWELL_MAX_CONTAINERS` (one call per container). On ONNX
 containers × 4: 48 at 12 containers and 64 at 16. The `provider_slots` table
 admits that full cap (`PROVIDER_SLOT_CAP_CEILING`, 64). A ceiling of 32
 admitted 32 calls, which is 8 containers, on a book that had planned 64
-lanes. A 429 from a busy container is retried with backoff,
+lanes. A free slot is shared across the jobs waiting on that provider:
+the job holding more than its share yields, and a job that has not
+started its first two sections on that provider is served before a job
+that already has a backlog. One job alone still uses the whole cap.
+The ffmpeg gate uses the same order. A 429 from a busy container is retried with backoff,
 never failed. The 16-lane / 5 s-idle default is measured: on a 15.7k-char
 text, 16 lanes x 700-char sections finished in 47 s against 74 s for 6 lanes
 x 1.4k, and the idle tail dominated cost. A Kokoro warm is held for 25 s

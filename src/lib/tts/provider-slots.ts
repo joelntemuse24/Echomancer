@@ -19,6 +19,12 @@
 
 import { execute, queryOne } from "@/lib/turso";
 import { currentTakehomeLease } from "@/lib/tts/takehome-lease-context";
+import {
+  beginSlotHold,
+  beginSlotWait,
+  fairClaimAllowed,
+  resetSlotFairnessForTests,
+} from "@/lib/tts/slot-fairness";
 import { SOWELL_ONNX_CALL_CEILING, sowellCallCap } from "@/lib/tts/sowell-voice";
 
 export const PROVIDER_SLOT_PROVIDERS = ["fish", "edge", "modal-clone"] as const;
@@ -80,6 +86,7 @@ export async function ensureProviderSlotTable(db: SlotSql = appSql): Promise<voi
 /** Test seam. */
 export function resetProviderSlotTableCache(): void {
   tableReady = false;
+  resetSlotFairnessForTests();
 }
 
 /**
@@ -187,6 +194,24 @@ export interface HeldProviderSlot {
  * `maxWaitMs` 0 tries once. The sleep is capped at one second so a release
  * is noticed without a background poller.
  */
+async function liveSlotsForJob(
+  db: SlotSql,
+  provider: string,
+  jobId: string
+): Promise<number | null> {
+  try {
+    const row = await db.queryOne<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM provider_slots
+       WHERE provider = ? AND job_id = ? AND expires_at > unixepoch()`,
+      [provider, jobId]
+    );
+    if (!row || !Number.isFinite(Number(row.n))) return null;
+    return Number(row.n);
+  } catch {
+    return null;
+  }
+}
+
 export async function holdProviderSlot(
   opts: {
     provider: string;
@@ -201,40 +226,56 @@ export async function holdProviderSlot(
     new Promise((resolve) => setTimeout(resolve, ms))
 ): Promise<HeldProviderSlot | null> {
   const deadline = Date.now() + Math.max(0, opts.maxWaitMs);
-  for (;;) {
-    const slotId = await tryAcquireProviderSlot(db, opts);
-    if (slotId !== null) {
-      let released = false;
-      // A take-home lease heartbeat already renews every slot it owns.
-      // Anything else (preview, live, stream) has to renew itself or a
-      // 90s TTL expires under a listen that is still speaking.
-      const renewTimer = currentTakehomeLease()
-        ? null
-        : setInterval(() => {
-            void renewProviderSlots(db, {
+  const jobId = opts.jobId ?? null;
+  const endWait = jobId ? beginSlotWait(opts.provider, jobId) : () => {};
+  try {
+    for (;;) {
+      const cap = clampCap(opts.cap);
+      const owned = jobId ? await liveSlotsForJob(db, opts.provider, jobId) : null;
+      // A count we could not read must not park every book. The table cap
+      // still applies inside tryAcquire.
+      const yieldSlot =
+        jobId != null &&
+        owned != null &&
+        !fairClaimAllowed(opts.provider, jobId, cap, owned);
+      const slotId = yieldSlot ? null : await tryAcquireProviderSlot(db, opts);
+      if (slotId !== null) {
+        let released = false;
+        const endHold = jobId ? beginSlotHold(opts.provider, jobId) : () => {};
+        // A take-home lease heartbeat already renews every slot it owns.
+        // Anything else (preview, live, stream) has to renew itself or a
+        // 90s TTL expires under a listen that is still speaking.
+        const renewTimer = currentTakehomeLease()
+          ? null
+          : setInterval(() => {
+              void renewProviderSlots(db, {
+                ownerToken: opts.ownerToken,
+                ttlSeconds: opts.ttlSeconds,
+              }).catch(() => undefined);
+            }, Math.max(5_000, Math.floor(clampTtl(opts.ttlSeconds) * 1000 / 3)));
+        renewTimer?.unref?.();
+        return {
+          slotId,
+          release: async () => {
+            if (released) return;
+            released = true;
+            endHold();
+            if (renewTimer) clearInterval(renewTimer);
+            await releaseProviderSlot(db, {
+              provider: opts.provider,
+              slotId,
               ownerToken: opts.ownerToken,
-              ttlSeconds: opts.ttlSeconds,
-            }).catch(() => undefined);
-          }, Math.max(5_000, Math.floor(clampTtl(opts.ttlSeconds) * 1000 / 3)));
-      renewTimer?.unref?.();
-      return {
-        slotId,
-        release: async () => {
-          if (released) return;
-          released = true;
-          if (renewTimer) clearInterval(renewTimer);
-          await releaseProviderSlot(db, {
-            provider: opts.provider,
-            slotId,
-            ownerToken: opts.ownerToken,
-          }).catch(() => false);
-        },
-      };
+            }).catch(() => false);
+          },
+        };
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      const wait = Math.min(await providerSlotWaitMs(db, opts.provider), remaining);
+      await sleep(wait);
     }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return null;
-    const wait = Math.min(await providerSlotWaitMs(db, opts.provider), remaining);
-    await sleep(wait);
+  } finally {
+    endWait();
   }
 }
 
