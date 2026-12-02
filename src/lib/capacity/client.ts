@@ -36,16 +36,15 @@ export function requestCapacityWarm(input: {
 }
 
 /**
- * Warm CPU, and Kokoro when that is the saved voice. A saved clone posts
- * nothing: the GPU starts on the first synthesis after the book is submitted.
+ * Warm CPU, and Kokoro when that is the saved voice. A saved clone still
+ * posts this create warm: the server answers with CPU only, and the clone
+ * GPU starts on the first synthesis after the book is submitted.
  * Navigation does not wait on it.
  */
 export function prepareNewAudiobook(): void {
   const pick = readStockVoicePick();
-  const voiceId = pick?.catalogVoiceId ?? null;
-  if (voiceId?.startsWith("clone:")) return;
   requestCapacityWarm({
-    voiceId,
+    voiceId: pick?.catalogVoiceId ?? null,
     reason: "create",
   });
 }

@@ -144,12 +144,14 @@ describe("shared capacity warm", () => {  const prior = new Map<string, string |
     });
     writeStockVoicePick({ catalogVoiceId: "clone:abc", delivery: "standard" });
     prepareNewAudiobook();
-    expect(browserFetch).not.toHaveBeenCalled();
+    expect(browserFetch).toHaveBeenCalledTimes(1);
+    const cloneSent = JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body));
+    expect(cloneSent).toEqual({ voiceId: "clone:abc", reason: "create" });
     writeStockVoicePick({ catalogVoiceId: "drew", delivery: "standard" });
     prepareNewAudiobook();
-    expect(browserFetch).toHaveBeenCalledTimes(1);
-    const sent = JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body));
-    expect(sent).toEqual({ voiceId: "drew", reason: "create" });
+    expect(browserFetch).toHaveBeenCalledTimes(2);
+    const drewSent = JSON.parse(String(browserFetch.mock.calls[1]?.[1]?.body));
+    expect(drewSent).toEqual({ voiceId: "drew", reason: "create" });
   });
 
   it("points the Kokoro pool at Drew's endpoint first, then Walter's", () => {

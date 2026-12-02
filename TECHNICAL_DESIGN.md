@@ -3454,8 +3454,8 @@ worker to drain the calls it holds (`requestBookDrain`).
   Requires an existing `ec_session` cookie. `poolsForWarm` maps the reason:
   a voice page with a `clone:` voice → nothing (a preview is a stored MP3;
   `prewarmS2Clone` is not called); a Kokoro voice → `kokoro`; book
-  create → `cpu` (plus `kokoro` for a Kokoro voice). A saved clone does not
-  post that create warm, and a clone id on create still warms only `cpu`.
+  create → `cpu` (plus `kokoro` for a Kokoro voice). A saved clone still
+  posts that create warm, and a clone id on create warms only `cpu`.
   OmniVoice is not a warm pool. The GPU starts on the first synthesis after
   the book is submitted. A clone book does not gain an S2 warm from create.
   Holds are short:
