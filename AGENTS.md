@@ -691,11 +691,26 @@ busy-not-cold backstop.
   process does not cancel it. A missing ready URL stays "not proven
   warm" for a book that has not heard its own container.
 
-- **One narrator per book.** `jobs.provider_pin` (`modal` / `fish`) is written
-  once and wins over `CLONE_TTS_PROVIDER`. A pinned book passes
-  `allowFallback: false`, so a section failure surfaces instead of quietly
-  changing voice. `drama3` is still *read* so a book stored under it keeps
-  working, but it is resolved to `modal` or `fish` and never synthesized.
+- **One narrator per book.** OmniVoice is the default clone engine when
+  `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set (GPU serverless, L4 or
+  A10G, `min_containers` 0, idle `scaledown_window` default 10s and clamped
+  to at most 10, `max_containers` default 2). The image bakes the weights
+  and the FlashInfer kernels, and the class memory-snapshots that load
+  (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). A new-book warm for a
+  clone posts `{warm:true}` on the shared capacity path; the GPU still
+  scales down 10s after idle. `jobs.provider_pin` (`omnivoice` / `modal` /
+  `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
+  pinned `modal` stays on S2. An OmniVoice failure rewrites the pin to S2
+  when that URL is set, else direct Fish, and writes a warning. A client
+  timeout does not: the container keeps rendering until its 600s cap, and
+  the book stays on OmniVoice until that cap has passed (a second POST
+  would be a second GPU). After `MODAL_S2_DEFER_MS` of those timeouts the
+  pin moves. A pinned
+  book passes `allowFallback: false`, so a section call does not quietly
+  change voice; the tick does the rewrite. `drama3` is still *read* so a
+  book stored under it keeps working, but it is resolved to `modal` or
+  `fish` and never synthesized. Explicit `CLONE_TTS_PROVIDER=modal` forces
+  new books onto S2.
 - **There is no substitute voice.** Drama 3 was the old fallback; it re-cloned
   the raw sample through a hosted model, so its take was a neighbour of the
   customer's voice, not that voice. On 2026-11-06 one of its takes was stored

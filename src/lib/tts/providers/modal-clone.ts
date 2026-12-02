@@ -1,15 +1,17 @@
 /**
- * Self-hosted S2-Pro clone synthesis on Modal — the DEFAULT clone path.
+ * Self-hosted S2-Pro clone synthesis on Modal.
  *
- * Any cloned voice goes through here once `MODAL_S2_TTS_URL` and
- * `MODAL_S2_TOKEN` are set. Drama 3 (OpenRouter) remains the fallback, then
- * direct Fish, but only at a boundary the worker chose deliberately — see
- * below.
+ * OmniVoice is the default clone engine when `OMNIVOICE_TTS_URL` and
+ * `OMNIVOICE_TOKEN` are set. This file is the S2 path: an explicit
+ * `CLONE_TTS_PROVIDER=modal`, a book already pinned `modal`, or the
+ * automatic fallback when OmniVoice fails. With no OmniVoice endpoint,
+ * an unset provider still uses S2 when `MODAL_S2_TTS_URL` is set.
  *
  * `CLONE_TTS_PROVIDER`:
- *   unset / "modal"  -> this path (default)
- *   "openrouter"     -> Drama 3 only, for rollback
- *   "fish"           -> direct Fish only
+ *   unset / "omnivoice" -> OmniVoice when that endpoint is set, else this path
+ *   "modal"             -> this path (rollback)
+ *   "openrouter"        -> direct Fish (Drama 3 is gone)
+ *   "fish"              -> direct Fish only
  *
  * ## Cold starts are normal, not a failure
  *
@@ -63,6 +65,7 @@ import {
 } from "@/lib/modal/workspace-disabled";
 import { MODAL_S2_SAMPLING } from "@/lib/tts/providers/s2-sampling";
 import { mapPool } from "@/lib/async-pool";
+import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 import {
   cloneTakeIsTruncated,
   modalCloneBatchItems,
@@ -359,14 +362,20 @@ function cloneProvider(): string {
 }
 
 /**
- * True when a clone should be rendered here. Defaults to on, but only when
- * the endpoint is configured: without a URL there is nothing to call, and the
- * caller should fall through to Drama 3 rather than fail.
+ * True when a clone should be rendered on S2.
+ *
+ * Explicit `modal` always means S2 when that URL is set. An unset provider
+ * means S2 only while OmniVoice is not configured. A stored pin of `modal`
+ * is decided by the caller: this function reads the env, not the row.
  */
 export function usesModalClone(catalogVoiceId?: string | null): boolean {
-  if (!Boolean(catalogVoiceId?.startsWith("clone:"))) return false;
+  if (!catalogVoiceId?.startsWith("clone:")) return false;
   const provider = cloneProvider();
-  if (provider && provider !== "modal") return false;
+  if (provider === "fish" || provider === "openrouter" || provider === "omnivoice") {
+    return false;
+  }
+  if (provider === "modal") return Boolean(process.env.MODAL_S2_TTS_URL?.trim());
+  if (omnivoiceConfigured()) return false;
   return Boolean(process.env.MODAL_S2_TTS_URL?.trim());
 }
 

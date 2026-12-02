@@ -229,10 +229,16 @@ describe("retry epoch", () => {
 
 describe("provider pinning", () => {
   it("accepts the stored pins, with drama3 kept readable for old rows", () => {
-    expect(CLONE_PROVIDER_PIN_VALUES).toEqual(["modal", "drama3", "fish"]);
-    // Only the two real engines may be chosen for a new book.
-    expect(WRITABLE_CLONE_PROVIDER_PINS).toEqual(["modal", "fish"]);
+    expect(CLONE_PROVIDER_PIN_VALUES).toEqual([
+      "modal",
+      "drama3",
+      "fish",
+      "omnivoice",
+    ]);
+    // Drama 3 stays readable. OmniVoice is a real engine a new book may use.
+    expect(WRITABLE_CLONE_PROVIDER_PINS).toEqual(["modal", "fish", "omnivoice"]);
     expect(parseCloneProviderPin("modal")).toBe("modal");
+    expect(parseCloneProviderPin("omnivoice")).toBe("omnivoice");
     expect(parseCloneProviderPin(" Drama3 ")).toBe("drama3");
     expect(parseCloneProviderPin("openrouter")).toBeNull();
     expect(parseCloneProviderPin(null)).toBeNull();
@@ -305,6 +311,51 @@ describe("provider pinning", () => {
     expect(resolveLegacyDramaPin({ modalConfigured: true })).toBe("modal");
     // Without it, direct Fish is the only honest answer: it trained the clone.
     expect(resolveLegacyDramaPin({ modalConfigured: false })).toBe("fish");
+  });
+
+  it("defaults a new book to OmniVoice and leaves a stored S2 pin alone", async () => {
+    const {
+      resolveCloneProviderPin,
+      effectiveClonePin,
+      takehomeCacheVariant,
+      sectionMasterChain,
+      narrationSpeedStaysPut,
+    } = await import("@/lib/tts/process-job");
+    const env = {
+      OMNIVOICE_TTS_URL: "https://acme--echomancer-omnivoice-synthesize-batch.modal.run",
+      OMNIVOICE_TOKEN: "token",
+      MODAL_S2_TTS_URL: "https://acme--echomancer-s2-clone-synthesize-batch.modal.run",
+    } as NodeJS.ProcessEnv;
+    expect(resolveCloneProviderPin({ modalConfigured: true, env })).toBe("omnivoice");
+    expect(
+      resolveCloneProviderPin({
+        modalConfigured: true,
+        env: { ...env, CLONE_TTS_PROVIDER: "modal" },
+      })
+    ).toBe("modal");
+    expect(
+      resolveCloneProviderPin({
+        modalConfigured: true,
+        env: { ...env, CLONE_TTS_PROVIDER: "fish" },
+      })
+    ).toBe("fish");
+    expect(effectiveClonePin("modal", { modalConfigured: true, env })).toBe("modal");
+    expect(effectiveClonePin(null, { modalConfigured: true, env })).toBe("omnivoice");
+    expect(takehomeCacheVariant("fish", "clone:abc", "omnivoice")).toMatch(
+      /^omnivoice-fp16-step16-raw$/
+    );
+    expect(takehomeCacheVariant("fish", "clone:abc", "modal")).toMatch(/^s2-pro-modal-/);
+    expect(takehomeCacheVariant("fish", "clone:abc", "omnivoice")).not.toBe(
+      takehomeCacheVariant("fish", "clone:abc", "modal")
+    );
+    // OmniVoice env makes usesModalClone false. The stored pin still
+    // picks the S2 loudnorm, and a measured take must not move the speed.
+    expect(sectionMasterChain("modal", "clone:abc")).toBe("s2");
+    expect(sectionMasterChain("omnivoice", "clone:abc")).toBe("podcast");
+    expect(sectionMasterChain("fish", "clone:abc")).toBe("podcast");
+    expect(narrationSpeedStaysPut("omnivoice", "fish")).toBe(true);
+    expect(narrationSpeedStaysPut("modal", "fish")).toBe(true);
+    expect(narrationSpeedStaysPut("fish", "fish")).toBe(false);
   });
 });
 

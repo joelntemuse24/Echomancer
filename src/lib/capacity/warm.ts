@@ -12,7 +12,8 @@
  * `echomancer-sowell` idles for 5 s (`SOWELL_SCALEDOWN_SECONDS`),
  * so a warmed container lives about a 20 s boot plus that idle. A Kokoro hold
  * that outlived its container would suppress the next legitimate warm for
- * minutes. min_containers stays 0, and one hold starts **one** container — a
+ * minutes. OmniVoice idles for 10 s. Its hold is 30 s: a snapshot restore
+ * plus that idle, not five minutes. min_containers stays 0, and one hold starts **one** container — a
  * warm never pre-starts the whole sixteen-container fleet.
  */
 
@@ -30,10 +31,16 @@ export const WARM_HOLD_MS = 300_000;
  * container by much: a warm is useful when generation starts within ~25 s.
  */
 export const KOKORO_WARM_HOLD_MS = 25_000;
+/**
+ * OmniVoice scales down after 10 s. A restored container is useful for about
+ * a 20 s restore plus that idle. A longer hold would skip the next new-book
+ * warm after the GPU was already gone.
+ */
+export const OMNIVOICE_WARM_HOLD_MS = 30_000;
 /** One short S2 prewarm. It does not stack, and min_containers stays 0. */
 export const S2_WARM_HOLD_MS = 90_000;
 
-export type WarmPool = "cpu" | "kokoro" | "s2";
+export type WarmPool = "cpu" | "kokoro" | "s2" | "omnivoice";
 export type WarmReason = "create" | "voice";
 export type WarmPostResult = "ready" | "unreachable" | "unconfigured";
 
@@ -68,21 +75,30 @@ export function kokoroWarmLimit(input: {
 export function warmHoldMs(pool: WarmPool): number {
   if (pool === "kokoro") return KOKORO_WARM_HOLD_MS;
   if (pool === "s2") return S2_WARM_HOLD_MS;
+  if (pool === "omnivoice") return OMNIVOICE_WARM_HOLD_MS;
   return WARM_HOLD_MS;
 }
 
-export function poolsForWarm(input: {
-  reason: WarmReason;
-  voiceId?: string | null;
-}): WarmPool[] {
+function omnivoiceWarmConfigured(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(hostUrl(env.OMNIVOICE_TTS_URL) && env.OMNIVOICE_TOKEN?.trim());
+}
+
+export function poolsForWarm(
+  input: {
+    reason: WarmReason;
+    voiceId?: string | null;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): WarmPool[] {
   const voice = (input.voiceId ?? "").trim();
   const kokoro = isKokoroCpuVoiceId(voice);
-  // A clone preview and the voice list do not wake S2. `reason: "create"`
-  // stays on CPU (and Kokoro for those narrators). The clone book's own
-  // tick is what may restore a GPU, and only once a book exists.
-  if (input.reason === "voice" && voice.startsWith("clone:")) return [];
+  const clone = voice.startsWith("clone:");
+  // Selecting a clone on the voice page does not start a GPU. Play is a
+  // stored clip. The new-book page (`reason: "create"`) is the warm.
   if (input.reason === "voice") return kokoro ? ["kokoro"] : [];
-  return kokoro ? ["cpu", "kokoro"] : ["cpu"];
+  const pools: WarmPool[] = kokoro ? ["cpu", "kokoro"] : ["cpu"];
+  if (clone && omnivoiceWarmConfigured(env)) pools.push("omnivoice");
+  return pools;
 }
 
 type WarmRow = { started_at: number };
@@ -173,6 +189,13 @@ export function warmTarget(
     if (!url || !token) return null;
     return { url, token };
   }
+  if (pool === "omnivoice") {
+    const url = hostUrl(env.OMNIVOICE_TTS_URL);
+    const token = env.OMNIVOICE_TOKEN?.trim() || "";
+    if (!url || !token) return null;
+    return { url, token };
+  }
+  if (pool === "s2") return null;
   return kokoroTarget(env);
 }
 

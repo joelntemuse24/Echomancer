@@ -342,5 +342,16 @@ describe("takehome worker HTTP routes", () => {
     });
     expect(ok.status).toBe(200);
     expect(warmCapacity).toHaveBeenCalledWith(["cpu", "kokoro"]);
+    const withClone = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/capacity-warm",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ pools: ["cpu", "omnivoice", "gpu"] }),
+      loop: loop(),
+      startedAt: Date.now(),
+      warmCapacity,
+    });
+    expect(withClone.status).toBe(200);
+    expect(warmCapacity).toHaveBeenLastCalledWith(["cpu", "omnivoice"]);
   });
 });

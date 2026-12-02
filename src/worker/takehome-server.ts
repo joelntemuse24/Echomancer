@@ -360,7 +360,9 @@ async function handle(
         const { postWarm } = await import("@/lib/capacity/warm");
         const results: Record<string, string> = {};
         for (const pool of pools) {
-          if (pool !== "cpu" && pool !== "kokoro" && pool !== "s2") continue;
+          if (pool !== "cpu" && pool !== "kokoro" && pool !== "s2" && pool !== "omnivoice") {
+            continue;
+          }
           results[pool] =
             pool === "s2"
               ? await (await import("@/lib/remote/prewarm")).prewarmS2Clone()
