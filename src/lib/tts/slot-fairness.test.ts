@@ -33,6 +33,15 @@ describe("provider slot fairness", () => {
     endWait();
   });
 
+  it("keeps the new book's second slot when the backlog job holds none", () => {
+    for (let i = 0; i < 4; i++) beginSlotHold("kokoro", "big-book")();
+    beginSlotHold("kokoro", "fresh-book");
+    beginSlotWait("kokoro", "big-book");
+    beginSlotWait("kokoro", "fresh-book");
+    expect(fairClaimAllowed("kokoro", "fresh-book", 4, 1)).toBe(true);
+    expect(fairClaimAllowed("kokoro", "big-book", 4, 0)).toBe(false);
+  });
+
   it("lets one job keep the whole cap", () => {
     const release = beginSlotHold("kokoro", "big-book");
     expect(fairClaimAllowed("kokoro", "big-book", 4, 4)).toBe(true);

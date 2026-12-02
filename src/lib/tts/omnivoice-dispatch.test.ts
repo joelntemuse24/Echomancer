@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { chainOmniVoiceBatches } from "@/lib/tts/omnivoice-dispatch";
 
 describe("OmniVoice batch dispatch", () => {
@@ -41,5 +41,31 @@ describe("OmniVoice batch dispatch", () => {
     });
     expect(result).toBe("park");
     expect(calls).toBe(1);
+  });
+
+  it("does not start another batch after publish fails", async () => {
+    let calls = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const run = chainOmniVoiceBatches({
+      stage: async () => {
+        calls += 1;
+        if (calls === 1) return { staged: [0] };
+        await gate;
+        return { staged: [calls] };
+      },
+      staged: (value) =>
+        value && typeof value === "object" && "staged" in value ? value.staged : null,
+      publish: async () => {
+        throw new Error("lease lost");
+      },
+    });
+    const failed = expect(run).rejects.toThrow("lease lost");
+    await vi.waitUntil(() => calls >= 2);
+    release();
+    await failed;
+    expect(calls).toBe(2);
   });
 });

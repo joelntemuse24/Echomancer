@@ -16,9 +16,10 @@ export async function chainOmniVoiceBatches<T>(opts: {
   if (!indexes || indexes.length === 0) return first;
 
   const seen = new Set(indexes);
+  let stop = false;
   const follow = (async () => {
     let latest: T = first;
-    while (true) {
+    while (!stop) {
       const next = await opts.stage();
       const more = opts.staged(next);
       if (!more || more.length === 0) return next;
@@ -28,12 +29,16 @@ export async function chainOmniVoiceBatches<T>(opts: {
       for (const index of more) seen.add(index);
       latest = next;
     }
+    return latest;
   })();
 
   try {
     await opts.publish(indexes);
     return await follow;
   } catch (err) {
+    // Publish failed, usually because the lease moved. The batch already
+    // in flight finishes and is cached. Do not post the one after it.
+    stop = true;
     await follow.catch(() => undefined);
     throw err;
   }

@@ -84,8 +84,11 @@ export function fairClaimAllowed(
   const selfFirst = selfGrants < FIRST_AUDIO_SECTIONS;
   const waiterFirst = waiting.some(([, demand]) => demand.grants < FIRST_AUDIO_SECTIONS);
   // A new book's opening sections jump a job that already has a backlog,
-  // even when that job just dropped to the same hold count.
+  // even when that job just dropped to the same hold count. The new book
+  // also keeps taking those opening slots: if both sides yielded, the
+  // free slot would sit unused until a wait timed out.
   if (waiterFirst && !selfFirst) return false;
+  if (selfFirst && !waiterFirst) return true;
 
   const waiterHeld = Math.min(...waiting.map(([, demand]) => demand.held));
   // Stay inside the fair share. The larger holder waits until the other

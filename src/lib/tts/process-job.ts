@@ -88,6 +88,7 @@ import {
   omnivoiceSectionChars,
   omnivoiceCacheVariant,
   omnivoiceTimeoutHoldSec,
+  omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
 import {
   OmniVoiceBusyError,
@@ -1127,6 +1128,9 @@ async function stageOmniVoiceWave(opts: {
   pauseStyle?: string | null;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
+  if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
+    throw new LeaseLostError(opts.jobId);
+  }
   const cacheOn =
     process.env.TTS_SECTION_CACHE !== "0" &&
     !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1");
@@ -1162,11 +1166,18 @@ async function stageOmniVoiceWave(opts: {
     if (index === 0) break;
   }
   if (misses.length === 0) return null;
+  // The chain posts every remaining batch in this tick. Past the wave
+  // budget the heartbeat only renews while a cover is open, so each GPU
+  // call keeps the lease or a second worker starts the same book.
+  const cover = coverLeaseUntil(opts.jobId, Date.now() + omnivoiceTimeoutMs() + 30_000);
   try {
     const loaded = opts.earlyReference
       ? await opts.earlyReference
       : await loadCloneReference(opts.catalogVoiceId, opts.voiceId);
     if (loaded instanceof Error) throw loaded;
+    if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
+      throw new LeaseLostError(opts.jobId);
+    }
     const batch = await synthesizeOmniVoiceBatch({
       catalogVoiceId: opts.catalogVoiceId,
       voiceId: opts.voiceId,
@@ -1227,6 +1238,8 @@ async function stageOmniVoiceWave(opts: {
     console.warn(`[Job ${opts.jobId}] OmniVoice failed — ${message}`);
     const next = await moveOmniVoiceBook(opts.jobId, opts.lease);
     return next ?? "park";
+  } finally {
+    cover.end();
   }
 }
 
