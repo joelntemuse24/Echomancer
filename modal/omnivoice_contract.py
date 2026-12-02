@@ -35,11 +35,11 @@ MAX_CONTAINERS_DEFAULT = 2
 MAX_CONTAINERS_MIN = 1
 MAX_CONTAINERS_MAX = 4
 
-# Short idle, inside the 120–300s window Joel asked for. Modal itself allows
-# 2..1200; we do not use that whole range.
-SCALEDOWN_DEFAULT_S = 180
-SCALEDOWN_MIN_S = 120
-SCALEDOWN_MAX_S = 300
+# The GPU is off at most 10s after the last call. Modal's own floor is 2s;
+# an env override cannot sit above 10.
+SCALEDOWN_DEFAULT_S = 10
+SCALEDOWN_MIN_S = 2
+SCALEDOWN_MAX_S = 10
 
 # One HTTP call, several sections. Four is enough to fill an L4 without a
 # wide page of 8,000-character rows.

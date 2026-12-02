@@ -1,8 +1,9 @@
 """OmniVoice zero-shot clone on a serverless GPU. Not the S2 app.
 
 Separate Modal app (`echomancer-omnivoice` by default). GPU only: L4 unless
-`OMNIVOICE_GPU=A10G`. `min_containers` is 0. The idle window is 180s
-(clamped to 120..300). There is no CPU class and no `OMNIVOICE_BACKEND`.
+`OMNIVOICE_GPU=A10G`. `min_containers` is 0. The idle window defaults to
+10s and an `OMNIVOICE_SCALEDOWN_SECONDS` override is clamped to at most 10
+(Modal's floor is 2). There is no CPU class and no `OMNIVOICE_BACKEND`.
 
     # Staging only. Do not point this at production, and do not run it
     # from an agent unless the owner asked for that deploy.
@@ -79,30 +80,14 @@ image = (
 app = modal.App(APP_NAME)
 weights = modal.Volume.from_name("echomancer-omnivoice-weights", create_if_missing=True)
 
-# Gettysburg Address, public domain. About 1,500 characters: roughly a minute
-# and a half at a narration pace. The bench reference is espeak of the first
-# sentence, not a customer recording.
+# Gettysburg Address, public domain. One sentence. The bench reference is
+# espeak of that same sentence, not a customer recording.
 _BENCH_REFERENCE = (
     "Four score and seven years ago our fathers brought forth on this continent, "
     "a new nation, conceived in Liberty, and dedicated to the proposition that "
     "all men are created equal."
 )
-_BENCH_TEXT = (
-    "Four score and seven years ago our fathers brought forth on this continent, "
-    "a new nation, conceived in Liberty, and dedicated to the proposition that "
-    "all men are created equal. Now we are engaged in a great civil war, testing "
-    "whether that nation, or any nation so conceived and so dedicated, can long "
-    "endure. We are met on a great battle-field of that war. We have come to "
-    "dedicate a portion of that field, as a final resting place for those who "
-    "here gave their lives that that nation might live. It is altogether fitting "
-    "and proper that we should do this. But, in a larger sense, we can not "
-    "dedicate, we can not consecrate, we can not hallow this ground. The brave "
-    "men, living and dead, who struggled here, have consecrated it, far above "
-    "our poor power to add or detract. The world will little note, nor long "
-    "remember what we say here, but it can never forget what they did here. "
-    "It is for us the living, rather, to be dedicated here to the unfinished "
-    "work which they who fought here have thus far so nobly advanced."
-)
+_BENCH_TEXT = _BENCH_REFERENCE
 
 # Modal's published L4 rate, used only to turn a measured wall clock into
 # dollars. Confirm against the invoice; this file does not read billing.
@@ -356,7 +341,8 @@ class OmniVoiceWorker:
             }
         )
         infer_s = time.perf_counter() - started
-        audio_s = float(rendered["items"][0]["duration_s"])
+        item = rendered["items"][0]
+        audio_s = float(item["duration_s"])
         rate = L4_USD_PER_HOUR if GPU == "L4" else A10G_USD_PER_HOUR
         rtf = infer_s / audio_s if audio_s else None
         return {
@@ -365,7 +351,10 @@ class OmniVoiceWorker:
             "load_s": self.load_s,
             "infer_s": round(infer_s, 3),
             "audio_s": round(audio_s, 3),
+            "audio_b64": item.get("audio_b64"),
+            "content_type": item.get("content_type"),
             "rtf": None if rtf is None else round(rtf, 4),
+            "audio_s_per_wall_s": None if not infer_s else round(audio_s / infer_s, 4),
             "chars": len(_BENCH_TEXT),
             "opening_section_chars": OPENING_SECTION_CHARS,
             "usd_per_gpu_hour_assumed": rate,
@@ -384,6 +373,12 @@ def bench() -> None:
     wall_started = time.perf_counter()
     result = OmniVoiceWorker().benchmark.remote()
     wall_s = time.perf_counter() - wall_started
+    audio_b64 = result.pop("audio_b64", None)
+    out = os.environ.get("OMNIVOICE_BENCH_OUT", "").strip()
+    if audio_b64 and out:
+        with open(out, "wb") as handle:
+            handle.write(base64.b64decode(audio_b64))
+        result["audio_path"] = out
     audio_s = float(result.get("audio_s") or 0)
     rate = float(result.get("usd_per_gpu_hour_assumed") or 0)
     result["wall_s"] = round(wall_s, 3)

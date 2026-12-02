@@ -693,7 +693,8 @@ busy-not-cold backstop.
 
 - **One narrator per book.** OmniVoice is the default clone engine when
   `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set (GPU serverless, L4 or
-  A10G, `min_containers` 0). `jobs.provider_pin` (`omnivoice` / `modal` /
+  A10G, `min_containers` 0, idle `scaledown_window` default 10s and clamped
+  to at most 10). `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
   pinned `modal` stays on S2. An OmniVoice failure rewrites the pin to S2
   when that URL is set, else direct Fish, and writes a warning. A client

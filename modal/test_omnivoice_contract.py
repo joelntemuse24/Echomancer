@@ -48,9 +48,12 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert gpu_name({"OMNIVOICE_GPU": "A10G"}) == "A10G"
     assert max_containers({}) == MAX_CONTAINERS_DEFAULT == 2
     assert max_containers({"OMNIVOICE_MAX_CONTAINERS": "99"}) == 4
-    assert scaledown_seconds({}) == SCALEDOWN_DEFAULT_S
-    assert SCALEDOWN_MIN_S <= scaledown_seconds({}) <= SCALEDOWN_MAX_S
-    assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "10"}) == SCALEDOWN_MIN_S
+    assert scaledown_seconds({}) == SCALEDOWN_DEFAULT_S == 10
+    assert SCALEDOWN_MAX_S == 10
+    assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "180"}) == 10
+    assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "300"}) == 10
+    assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "5"}) == 5
+    assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "1"}) == SCALEDOWN_MIN_S
     assert num_step({}) == NUM_STEP_DEFAULT == 16
     # Reference trim is off unless asked for. There is no second correction.
     assert preprocess_prompt({}) is False
