@@ -132,6 +132,8 @@ beforeEach(async () => {
   delete process.env.MODAL_S2_SECTION_CONCURRENCY;
   delete process.env.MODAL_S2_DEFER_MS;
   delete process.env.CLONE_TTS_PROVIDER;
+  delete process.env.OMNIVOICE_TTS_URL;
+  delete process.env.OMNIVOICE_TOKEN;
 });
 
 afterEach(() => {
@@ -216,6 +218,72 @@ describe("clone provider pinning", () => {
     // is the account that trained this clone, so it is still the same voice.
     expect((await jobRow(JOB_ID))?.provider_pin).toBe("fish");
     expect(fake.calls.every((call) => call.cloneProviderPin !== "drama3")).toBe(true);
+  });
+
+  it("pins a new book to OmniVoice and moves it to S2 when that call fails", async () => {
+    const { resetModalCloneRuntimeForTests } = await import(
+      "@/lib/tts/providers/modal-clone"
+    );
+    resetModalCloneRuntimeForTests();
+    configureModal();
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      const href = String(url);
+      if (href.includes("omnivoice")) {
+        return new Response(JSON.stringify({ error: "boom" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (endpointOf(href) === "ready") {
+        return new Response(
+          JSON.stringify({ ready: false, warm_containers: 0, build: "abc123" }),
+          { status: 503, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`unexpected ${href}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await seedCloneJob("A sentence. ".repeat(40));
+    await fakeAdapter();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(result.deferred).toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(row?.provider_pin).toBe("modal");
+    expect(String(row?.warning ?? "")).toContain("OmniVoice");
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("omnivoice"))).toBe(
+      true
+    );
+  });
+
+  it("keeps an in-flight S2 pin on S2 when OmniVoice is configured", async () => {
+    const { resetModalCloneRuntimeForTests } = await import(
+      "@/lib/tts/providers/modal-clone"
+    );
+    resetModalCloneRuntimeForTests();
+    configureModal();
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    const fetchMock = coldPool();
+    vi.stubGlobal("fetch", fetchMock);
+    await seedCloneJob("A sentence. ".repeat(40));
+    await execute(`UPDATE jobs SET provider_pin = 'modal' WHERE id = ?`, [JOB_ID]);
+    await fakeAdapter();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(result.deferred).toBe(true);
+    expect((await jobRow(JOB_ID))?.provider_pin).toBe("modal");
+    expect(
+      fetchMock.mock.calls.some((call) => String(call[0]).includes("omnivoice"))
+    ).toBe(false);
   });
 });
 

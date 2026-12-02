@@ -1,0 +1,262 @@
+"""Request rules for the OmniVoice clone app.
+
+Stdlib only, so `python3 -m pytest modal/test_omnivoice_contract.py` can run
+without a GPU, without the OmniVoice package, and without talking to Modal.
+
+The app is GPU-only. There is no CPU backend. `OMNIVOICE_BACKEND=cpu` is not
+a path: the fleet is one L4 (or A10G) class that scales to zero.
+
+Upstream is k2-fsa/OmniVoice at commit 4d5ed0f (2026-11-20). A batch is one
+`OmniVoice.generate` call over several texts that share one reference, which
+is the same shape as `omnivoice-infer-batch`. FlashInfer is applied in the
+container when the package imports; a missing package stays on PyTorch.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+from typing import Any
+
+APP_NAME_DEFAULT = "echomancer-omnivoice"
+
+# Pinned so a later upstream commit cannot change a book's voice without a
+# deliberate image bump. The worker image installs this exact revision.
+UPSTREAM_COMMIT = "4d5ed0f0621507e8aebd4560bde316549e85c553"
+
+# Cheapest GPU that still fits fp16 OmniVoice with a small batch. L4 (24 GB)
+# over A10G. T4 is cheaper and is not the requested class. H100 is not used.
+GPU_CHOICES = ("L4", "A10G")
+GPU_DEFAULT = "L4"
+
+# Modest fleet. A plain deploy must not open a large pool. min_containers
+# stays 0 in the class decorator; this number is only the ceiling.
+MAX_CONTAINERS_DEFAULT = 2
+MAX_CONTAINERS_MIN = 1
+MAX_CONTAINERS_MAX = 4
+
+# Short idle, inside the 120–300s window Joel asked for. Modal itself allows
+# 2..1200; we do not use that whole range.
+SCALEDOWN_DEFAULT_S = 180
+SCALEDOWN_MIN_S = 120
+SCALEDOWN_MAX_S = 300
+
+# One HTTP call, several sections. Four is enough to fill an L4 without a
+# wide page of 8,000-character rows.
+BATCH_DEFAULT = 4
+BATCH_MAX = 8
+
+# Upstream's faster setting. 32 is the paper default; 16 is the documented
+# speed option and is what a cheap book uses until a staging listen says
+# otherwise.
+NUM_STEP_DEFAULT = 16
+NUM_STEP_MIN = 8
+NUM_STEP_MAX = 64
+
+# Section packing on the worker, mirrored here so a test can see the cap the
+# container will accept. Opening stays short so first audio is one row.
+SECTION_CHARS_DEFAULT = 2500
+SECTION_CHARS_MIN = 800
+SECTION_CHARS_MAX = 4000
+OPENING_SECTION_CHARS = 1000
+ITEM_TEXT_MAX_CHARS = 4000
+
+REFERENCE_MAX_BYTES = 15 * 1024 * 1024
+TRANSCRIPT_MAX_CHARS = 2_000
+
+SAMPLE_RATE = 24_000
+
+# Cache identity. fp16, the decode step count, and whether the single
+# upstream reference trim is on. Nothing else: a git SHA would throw away
+# paid audio on a comment-only deploy. `raw` means preprocess_prompt is off.
+def recipe_id(*, num_step: int, preprocess_prompt: bool) -> str:
+    step = _clamp_int(num_step, NUM_STEP_DEFAULT, NUM_STEP_MIN, NUM_STEP_MAX)
+    trim = "trim" if preprocess_prompt else "raw"
+    return f"omnivoice-fp16-step{step}-{trim}"
+
+
+class OmniVoiceRequestError(ValueError):
+    """The body cannot be rendered. The container answers 422."""
+
+
+def gpu_name(env: dict[str, str] | None = None) -> str:
+    import os
+
+    raw = str((env if env is not None else os.environ).get("OMNIVOICE_GPU", GPU_DEFAULT)).strip()
+    if raw not in GPU_CHOICES:
+        return GPU_DEFAULT
+    return raw
+
+
+def max_containers(env: dict[str, str] | None = None) -> int:
+    import os
+
+    source = env if env is not None else os.environ
+    return _clamp_int(
+        _maybe_int(source.get("OMNIVOICE_MAX_CONTAINERS")),
+        MAX_CONTAINERS_DEFAULT,
+        MAX_CONTAINERS_MIN,
+        MAX_CONTAINERS_MAX,
+    )
+
+
+def scaledown_seconds(env: dict[str, str] | None = None) -> int:
+    import os
+
+    source = env if env is not None else os.environ
+    return _clamp_int(
+        _maybe_int(source.get("OMNIVOICE_SCALEDOWN_SECONDS")),
+        SCALEDOWN_DEFAULT_S,
+        SCALEDOWN_MIN_S,
+        SCALEDOWN_MAX_S,
+    )
+
+
+def batch_limit(env: dict[str, str] | None = None) -> int:
+    import os
+
+    source = env if env is not None else os.environ
+    return _clamp_int(
+        _maybe_int(source.get("OMNIVOICE_BATCH_SIZE")),
+        BATCH_DEFAULT,
+        1,
+        BATCH_MAX,
+    )
+
+
+def num_step(env: dict[str, str] | None = None) -> int:
+    import os
+
+    source = env if env is not None else os.environ
+    return _clamp_int(
+        _maybe_int(source.get("OMNIVOICE_NUM_STEP")),
+        NUM_STEP_DEFAULT,
+        NUM_STEP_MIN,
+        NUM_STEP_MAX,
+    )
+
+
+def preprocess_prompt(env: dict[str, str] | None = None) -> bool:
+    """The one optional reference trim (upstream silence removal).
+
+    Off unless `OMNIVOICE_PREPROCESS=1`. There is no second correction stacked
+    on top of it, and output fade/pad stays off so the app's mastering pass
+    is the only loudness chain.
+    """
+
+    import os
+
+    source = env if env is not None else os.environ
+    return str(source.get("OMNIVOICE_PREPROCESS", "")).strip() == "1"
+
+
+def section_chars(env: dict[str, str] | None = None) -> int:
+    import os
+
+    source = env if env is not None else os.environ
+    return _clamp_int(
+        _maybe_int(source.get("OMNIVOICE_SECTION_CHARS")),
+        SECTION_CHARS_DEFAULT,
+        SECTION_CHARS_MIN,
+        SECTION_CHARS_MAX,
+    )
+
+
+def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, Any]:
+    """Validate a synthesize body. Returns the fields the GPU call needs.
+
+    One reference for the whole call. Rows from two books must not share it.
+    """
+
+    if not isinstance(body, dict):
+        raise OmniVoiceRequestError("body must be a JSON object")
+    audio_b64 = body.get("reference_audio_base64")
+    if not isinstance(audio_b64, str) or not audio_b64.strip():
+        raise OmniVoiceRequestError("reference_audio_base64 is required")
+    try:
+        audio = base64.b64decode(audio_b64, validate=True)
+    except (binascii.Error, ValueError) as err:
+        raise OmniVoiceRequestError("reference_audio_base64 is not valid base64") from err
+    if not audio:
+        raise OmniVoiceRequestError("reference audio is empty")
+    if len(audio) > REFERENCE_MAX_BYTES:
+        raise OmniVoiceRequestError("reference audio is over 15 MiB")
+
+    transcript = body.get("reference_transcript")
+    if not isinstance(transcript, str) or not transcript.strip():
+        raise OmniVoiceRequestError(
+            "reference_transcript is required (the worker stores it on the clone)"
+        )
+    transcript = transcript.strip()
+    if len(transcript) > TRANSCRIPT_MAX_CHARS:
+        raise OmniVoiceRequestError("reference_transcript is too long")
+
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        raise OmniVoiceRequestError("items must be a non-empty list")
+    if len(items) > batch_max:
+        raise OmniVoiceRequestError(f"batch is {len(items)} rows; the cap is {batch_max}")
+
+    parsed_items: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise OmniVoiceRequestError("each item must be an object")
+        key = item.get("key")
+        text = item.get("text")
+        if not isinstance(key, str) or not key.strip():
+            raise OmniVoiceRequestError("each item needs a key")
+        if key in seen:
+            raise OmniVoiceRequestError(f"duplicate item key {key}")
+        seen.add(key)
+        if not isinstance(text, str) or not text.strip():
+            raise OmniVoiceRequestError(f"item {key} has no text")
+        if len(text) > ITEM_TEXT_MAX_CHARS:
+            raise OmniVoiceRequestError(
+                f"item {key} is {len(text)} characters; the cap is {ITEM_TEXT_MAX_CHARS}"
+            )
+        parsed_items.append({"key": key, "text": text})
+
+    step = _clamp_int(
+        _maybe_int(body.get("num_step")),
+        NUM_STEP_DEFAULT,
+        NUM_STEP_MIN,
+        NUM_STEP_MAX,
+    )
+    # The request wins over the container env so the worker's cache key and
+    # the audio that was rendered stay the same recipe.
+    if "preprocess_prompt" in body:
+        preprocess = body.get("preprocess_prompt") is True
+    else:
+        preprocess = False
+    seed = body.get("seed")
+    seed_int = int(seed) if isinstance(seed, int) and not isinstance(seed, bool) else 0
+
+    return {
+        "reference_audio": audio,
+        "reference_transcript": transcript,
+        "items": parsed_items,
+        "num_step": step,
+        "preprocess_prompt": preprocess,
+        "seed": seed_int & 0x7FFFFFFF,
+        "recipe": recipe_id(num_step=step, preprocess_prompt=preprocess),
+    }
+
+
+def _maybe_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _clamp_int(value: int | None, fallback: int, low: int, high: int) -> int:
+    chosen = fallback if value is None or value <= 0 else value
+    return max(low, min(high, chosen))

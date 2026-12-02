@@ -85,18 +85,20 @@ export const MODAL_CLONE_USAGE_ACTION = "modal_s2_clone";
  * resolving to a real engine instead of becoming unreadable, but nothing new
  * is ever pinned to it.
  */
-export type CloneProviderChoice = "modal" | "drama3" | "fish";
+export type CloneProviderChoice = "modal" | "drama3" | "fish" | "omnivoice";
 
 export const CLONE_PROVIDER_PIN_VALUES: readonly CloneProviderChoice[] = [
   "modal",
   "drama3",
   "fish",
+  "omnivoice",
 ];
 
 /** Pins a new book may be given. `drama3` is legacy-read-only. */
 export const WRITABLE_CLONE_PROVIDER_PINS: readonly CloneProviderChoice[] = [
   "modal",
   "fish",
+  "omnivoice",
 ];
 
 export function parseCloneProviderPin(
