@@ -77,6 +77,7 @@ import {
   modalLaneCharLimit,
 } from "@/lib/tts/providers/modal-clone-lanes";
 import { cloneNarrationRecipeId } from "@/lib/tts/clone-narration-recipe";
+import { omnivoiceSectionCacheText } from "@/lib/tts/omnivoice-silence";
 import {
   OMNIVOICE_FALLBACK_WARNING,
   OMNIVOICE_OPENING_SECTION_CHARS,
@@ -1129,7 +1130,10 @@ async function stageOmniVoiceWave(opts: {
     !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1");
   const cacheKeyFor = (index: number) =>
     takehomeSectionCacheKey({
-      text: fishSectionCacheText(opts.sections[index] ?? "", opts.spoken(index)),
+      text: omnivoiceSectionCacheText(
+        fishSectionCacheText(opts.sections[index] ?? "", opts.spoken(index)),
+        opts.pauseStyle
+      ),
       voiceId: opts.voiceId,
       model: opts.model,
       index,
@@ -4610,11 +4614,15 @@ async function synthesizeSection(args: {
         : args.provider.id === "drew"
           ? drewSpeedForRequest(ttsOptions.narrationSpeed)
           : fishSpeedForRequest(ttsOptions.narrationSpeed);
+    const cacheSource =
+      args.provider.id === "fish"
+        ? fishSectionCacheText(args.frozen?.text ?? sectionText, synthText)
+        : (args.frozen?.text ?? sectionText);
     const cacheKey = takehomeSectionCacheKey({
       text:
-        args.provider.id === "fish"
-          ? fishSectionCacheText(args.frozen?.text ?? sectionText, synthText)
-          : (args.frozen?.text ?? sectionText),
+        args.clonePin === "omnivoice"
+          ? omnivoiceSectionCacheText(cacheSource, ttsOptions.pauseStyle)
+          : cacheSource,
       voiceId: args.voiceId,
       model: modelId,
       index: args.index,

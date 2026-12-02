@@ -43,7 +43,8 @@ export function omnivoiceFallbackPin(
  * Cache identity. The prefix matches `recipe_id` in
  * `modal/omnivoice_contract.py` (fp16, step count, container reference
  * trim). `-ref10` is the app-side 10s reference window and the pause cap,
- * so a take recorded with the long gaps is not replayed.
+ * so a take recorded with the long gaps is not replayed. Sparse and
+ * normal keeps differ in the hashed section text, not in this string.
  */
 export function omnivoiceCacheVariant(env: NodeJS.ProcessEnv = process.env): string {
   const step = omnivoiceNumStep(env);

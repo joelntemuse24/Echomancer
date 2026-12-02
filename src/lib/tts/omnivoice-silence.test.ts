@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   capOmniVoicePauses,
+  omnivoiceSectionCacheText,
   omnivoiceSilenceFilter,
   referenceCutSec,
+  referenceKeepWindow,
+  silenceSpansFromDetectLog,
   silenceStartsFromDetectLog,
   transcriptForCut,
   trimOmniVoiceReference,
@@ -88,6 +91,31 @@ describe("OmniVoice reference trim", () => {
     expect(transcriptForCut(words, 10, 20)).toBe("one two three four five");
     expect(transcriptForCut("", 10, 20)).toBe("");
     expect(transcriptForCut(words, 19.9, 20)).toBe(words);
+  });
+
+  it("counts words by speech time, and drops a leading silence", () => {
+    const words = Array.from({ length: 60 }, (_, i) => `w${i + 1}`).join(" ");
+    const pause = [{ start: 8, end: 22 }];
+    expect(transcriptForCut(words, 8, 30, pause, 0).split(" ")).toHaveLength(30);
+    const lead = [{ start: 0, end: 8 }];
+    expect(referenceKeepWindow(20, lead)).toEqual({ start: 8, end: 18 });
+    expect(transcriptForCut(words, 18, 20, lead, 8).split(" ")).toHaveLength(50);
+    expect(referenceKeepWindow(28, [{ start: 13.4, end: 14 }])?.end).toBe(13.4);
+  });
+
+  it("reads silence spans and keeps sparse pauses out of the normal cache key", () => {
+    expect(
+      silenceSpansFromDetectLog(
+        "silence_start: 0\nsilence_end: 1.5 | silence_duration: 1.5\nsilence_start: 9.2\n",
+        12
+      )
+    ).toEqual([
+      { start: 0, end: 1.5 },
+      { start: 9.2, end: 12 },
+    ]);
+    expect(omnivoiceSectionCacheText("hello", "normal")).not.toBe(
+      omnivoiceSectionCacheText("hello", "sparse")
+    );
   });
 
   it("reads silence_start lines from ffmpeg", () => {

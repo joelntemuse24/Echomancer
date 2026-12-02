@@ -64,28 +64,107 @@ export function referenceCutSec(durationSec: number, silenceStarts: number[]): n
   if (near.length === 0) return Math.min(OMNIVOICE_REFERENCE_TARGET_SEC, durationSec);
   let best = near[0]!;
   for (const start of near) {
-    if (Math.abs(start - OMNIVOICE_REFERENCE_TARGET_SEC) < Math.abs(best - OMNIVOICE_REFERENCE_TARGET_SEC)) {
+    if (
+      Math.abs(start - OMNIVOICE_REFERENCE_TARGET_SEC) <
+      Math.abs(best - OMNIVOICE_REFERENCE_TARGET_SEC)
+    ) {
       best = start;
     }
   }
   return best;
 }
 
-/** Same fraction of the words as of the audio, so the prompt matches the cut. */
+export type SilenceSpan = { start: number; end: number };
+
+/**
+ * Where the reference audio is kept. A leading silence is dropped, then
+ * the end is the silence nearest 10s of speech. A pause just outside
+ * 7–13s is used so the cut is not in the middle of a word. Null means
+ * the sample is already short enough to send whole.
+ */
+export function referenceKeepWindow(
+  durationSec: number,
+  spans: SilenceSpan[]
+): { start: number; end: number } | null {
+  if (!(durationSec > OMNIVOICE_REFERENCE_KEEP_MAX_SEC)) return null;
+  const lead = spans.find((span) => span.start <= 0.05 && span.end - span.start >= 0.3);
+  const start = lead && lead.end < durationSec - 0.5 ? lead.end : 0;
+  const remain = durationSec - start;
+  if (remain <= OMNIVOICE_REFERENCE_KEEP_MAX_SEC) {
+    if (start <= 0.02) return null;
+    return { start, end: durationSec };
+  }
+  const target = start + OMNIVOICE_REFERENCE_TARGET_SEC;
+  const end = silenceCutSec(spans, start, target, durationSec);
+  if (end - start < 1 || (start <= 0.02 && end >= durationSec - 0.05)) return null;
+  return { start, end };
+}
+
+function silenceCutSec(
+  spans: SilenceSpan[],
+  start: number,
+  target: number,
+  durationSec: number
+): number {
+  const pick = (lo: number, hi: number): number | null => {
+    let best: number | null = null;
+    for (const span of spans) {
+      const at = span.start;
+      if (at < lo || at > hi || at >= durationSec - 0.05 || at <= start + 0.2) continue;
+      if (best == null || Math.abs(at - target) < Math.abs(best - target)) best = at;
+    }
+    return best;
+  };
+  return (
+    pick(start + 7, start + 13) ??
+    pick(start + 5, start + 15) ??
+    Math.min(target, durationSec)
+  );
+}
+
+/** Speech inside [from, to], so a pause does not count as words. */
+export function speechSeconds(from: number, to: number, spans: SilenceSpan[]): number {
+  if (!(to > from)) return 0;
+  let silent = 0;
+  for (const span of spans) {
+    const lo = Math.max(span.start, from);
+    const hi = Math.min(span.end, to);
+    if (hi > lo) silent += hi - lo;
+  }
+  return Math.max(0, to - from - silent);
+}
+
+/**
+ * Same fraction of the words as of the speech in the kept window.
+ * Without silence spans, the fraction is the wall-clock cut.
+ */
 export function transcriptForCut(
   transcript: string,
   cutSec: number,
-  durationSec: number
+  durationSec: number,
+  spans?: SilenceSpan[],
+  startSec = 0
 ): string {
   const words = transcript.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0 || !(durationSec > 0) || cutSec >= durationSec - 0.05) {
     return transcript.trim();
   }
-  const count = Math.max(
-    1,
-    Math.min(words.length, Math.round(words.length * (cutSec / durationSec)))
-  );
+  let fraction = cutSec / durationSec;
+  if (spans && spans.length > 0) {
+    const total = speechSeconds(0, durationSec, spans);
+    const kept = speechSeconds(startSec, cutSec, spans);
+    if (total > 0.3) fraction = kept / total;
+  }
+  const count = Math.max(1, Math.min(words.length, Math.round(words.length * fraction)));
   return words.slice(0, count).join(" ");
+}
+
+/**
+ * The pause length is part of the take. A sparse book and a normal book
+ * of the same text must not share a cached section.
+ */
+export function omnivoiceSectionCacheText(text: string, pauseStyle?: string | null): string {
+  return `${text}\n${omnivoicePauseKeepSec(pauseStyle).toFixed(2)}`;
 }
 
 export function silenceStartsFromDetectLog(log: string): number[] {
@@ -95,6 +174,26 @@ export function silenceStartsFromDetectLog(log: string): number[] {
     if (Number.isFinite(value) && value >= 0) starts.push(value);
   }
   return starts;
+}
+
+/** Pair each silence_start with the following silence_end. An open start runs to `durationSec`. */
+export function silenceSpansFromDetectLog(log: string, durationSec?: number): SilenceSpan[] {
+  const spans: SilenceSpan[] = [];
+  let open: number | null = null;
+  for (const match of log.matchAll(/silence_(start|end):\s*(-?\d+(?:\.\d+)?)/g)) {
+    const value = Number(match[2]);
+    if (!Number.isFinite(value) || value < 0) continue;
+    if (match[1] === "start") {
+      open = value;
+      continue;
+    }
+    if (open != null && value > open) spans.push({ start: open, end: value });
+    open = null;
+  }
+  if (open != null && durationSec != null && durationSec > open) {
+    spans.push({ start: open, end: durationSec });
+  }
+  return spans;
 }
 
 function ffmpegBin(): string {
@@ -220,8 +319,9 @@ export async function trimOmniVoiceReference(
         30_000
       )
     );
-    const cut = referenceCutSec(duration, silenceStartsFromDetectLog(detect.stderr));
-    if (cut == null || cut >= duration - 0.05) return { audio, transcript };
+    const spans = silenceSpansFromDetectLog(detect.stderr, duration);
+    const window = referenceKeepWindow(duration, spans);
+    if (!window) return { audio, transcript };
     const output = path.join(dir, "out.mp3");
     const trimmed = await withFfmpegSlot(() =>
       run(
@@ -231,8 +331,9 @@ export async function trimOmniVoiceReference(
           "-y",
           "-i",
           input,
+          ...(window.start > 0.02 ? ["-ss", window.start.toFixed(3)] : []),
           "-t",
-          cut.toFixed(3),
+          (window.end - window.start).toFixed(3),
           "-ac",
           "1",
           "-ar",
@@ -249,7 +350,10 @@ export async function trimOmniVoiceReference(
     if (trimmed.status !== 0) return { audio, transcript };
     const encoded = await readFile(output);
     if (encoded.length < 128) return { audio, transcript };
-    return { audio: encoded, transcript: transcriptForCut(transcript, cut, duration) };
+    return {
+      audio: encoded,
+      transcript: transcriptForCut(transcript, window.end, duration, spans, window.start),
+    };
   } catch {
     return { audio, transcript };
   } finally {

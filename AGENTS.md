@@ -713,9 +713,13 @@ busy-not-cold backstop.
   new-book click still warms CPU. The GPU starts on the first synthesis
   after the book is submitted, and still scales down 10s after idle. Each
   OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
-  when the pause style is sparse) and trims the ends. The reference
-  sent with that call is cut near 10s on a silence boundary, and the
-  transcript keeps the same fraction of its words. A take that is still
+  when the pause style is sparse) and trims the ends. That keep length
+  is part of the section cache text, so a sparse take is not replayed
+  as a normal one. The reference
+  sent with that call is cut near 10s of speech on a silence boundary,
+  after a leading silence, and the transcript keeps that fraction of
+  the words. A pause just outside that window is the cut, so it is not
+  in the middle of a word. A take that is still
   long after that is kept. A take that is far too short, silent, or
   truncated is spoken again. `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
