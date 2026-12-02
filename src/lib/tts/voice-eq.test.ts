@@ -66,7 +66,8 @@ function measureDelivery(af: string): { integrated: number; truePeak: number } {
       "-f",
       "lavfi",
       "-i",
-      "anoisesrc=color=pink:sample_rate=44100:duration=8,highpass=f=100,lowpass=f=8000,volume=0.4",
+      // One seed, so the on/off comparison is the filter and not a second noise draw.
+      "anoisesrc=color=pink:sample_rate=44100:duration=8:seed=1,highpass=f=100,lowpass=f=8000,volume=0.4",
       "-ac",
       "1",
       "-af",

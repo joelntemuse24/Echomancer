@@ -597,6 +597,12 @@ export async function settleTakeWithoutTranscript(opts: {
   synthesize: () => Promise<CheapTake | null>;
   /** True when this duration is an obvious truncated take. */
   truncated?: (durationSec: number | null) => boolean;
+  /**
+   * A take that runs long is kept. Too-short, silent, and truncated takes
+   * still get the one retry. OmniVoice sets this: the extra time is silence
+   * the model left in, and a second call comes back the same length.
+   */
+  acceptLongDuration?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ audio: Buffer; contentType: string; durationSec: number | null }> {
   const env = opts.env ?? process.env;
@@ -611,7 +617,12 @@ export async function settleTakeWithoutTranscript(opts: {
     if (isEmptyOrSilentAudio(take.audio)) return true;
     if (opts.truncated?.(durationSec)) return true;
     if (durationSec == null) return false;
-    return durationDrift(spokenCharCount(opts.sourceText), durationSec, charsPerSec(opts.rate));
+    const chars = spokenCharCount(opts.sourceText);
+    const rate = charsPerSec(opts.rate);
+    if (opts.acceptLongDuration && chars >= 40 && rate > 0 && durationSec > chars / rate) {
+      return false;
+    }
+    return durationDrift(chars, durationSec, rate);
   };
   const firstDuration = durationOf(opts.first);
   if (!bad(opts.first, firstDuration)) {

@@ -711,7 +711,17 @@ busy-not-cold backstop.
   (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`).   Selecting a clone,
   or opening a new book with a saved clone, does not warm that GPU. The
   new-book click still warms CPU. The GPU starts on the first synthesis
-  after the book is submitted, and still scales down 10s after idle. `jobs.provider_pin` (`omnivoice` / `modal` /
+  after the book is submitted, and still scales down 10s after idle. Each
+  OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
+  when the pause style is sparse) and trims the ends. That keep length
+  is part of the section cache text, so a sparse take is not replayed
+  as a normal one. The reference
+  sent with that call is cut near 10s of speech on a silence boundary,
+  after a leading silence, and the transcript keeps that fraction of
+  the words. A pause just outside that window is the cut, so it is not
+  in the middle of a word. A take that is still
+  long after that is kept. A take that is far too short, silent, or
+  truncated is spoken again. `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
   pinned `modal` stays on S2. An OmniVoice failure rewrites the pin to S2
   when that URL is set, else direct Fish, and writes a warning. A client

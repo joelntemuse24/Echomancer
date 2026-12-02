@@ -13,6 +13,7 @@ import {
   type CloneReference,
 } from "@/lib/tts/providers/modal-clone";
 import type { SynthesizeInput, SynthesizeResult } from "@/lib/tts/types";
+import { capOmniVoicePauses, trimOmniVoiceReference } from "@/lib/tts/omnivoice-silence";
 import { logUsage } from "@/lib/turso/jobs";
 import {
   OMNIVOICE_USAGE_ACTION,
@@ -108,6 +109,8 @@ export async function synthesizeOmniVoiceBatch(opts: {
   seed: number;
   signal?: AbortSignal;
   reference?: CloneReference;
+  /** Sparse keeps a shorter pause. Anything else keeps the normal one. */
+  pauseStyle?: string | null;
 }): Promise<{
   items: { key: string; audio: Buffer; durationSeconds: number }[];
   recipe: string;
@@ -115,9 +118,15 @@ export async function synthesizeOmniVoiceBatch(opts: {
   if (opts.items.length === 0) {
     return { items: [], recipe: omnivoiceCacheVariant() };
   }
-  const reference =
+  const loaded =
     opts.reference ??
     (await loadCloneReference(opts.catalogVoiceId, opts.voiceId));
+  const trimmed = await trimOmniVoiceReference(loaded.audio, loaded.transcript);
+  const reference: CloneReference = {
+    ...loaded,
+    audio: trimmed.audio,
+    transcript: trimmed.transcript,
+  };
   const url = omnivoiceBatchUrl();
   const token = (process.env.OMNIVOICE_TOKEN || "").trim();
   const body = JSON.stringify({
@@ -166,15 +175,22 @@ export async function synthesizeOmniVoiceBatch(opts: {
     if (!key || !b64) {
       throw new OmniVoiceProviderError("OmniVoice row had no audio");
     }
-    const audio = Buffer.from(b64, "base64");
-    if (audio.length < 16) {
+    const raw = Buffer.from(b64, "base64");
+    if (raw.length < 16) {
       throw new OmniVoiceProviderError("OmniVoice row was empty");
     }
-    const duration = Number(record.duration_s);
+    const capped = await capOmniVoicePauses(raw, opts.pauseStyle);
+    const reported = Number(record.duration_s);
+    const duration =
+      capped.durationSec != null && capped.durationSec > 0
+        ? capped.durationSec
+        : Number.isFinite(reported) && reported > 0
+          ? reported
+          : 0;
     items.push({
       key,
-      audio,
-      durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : 0,
+      audio: capped.audio,
+      durationSeconds: duration,
     });
   }
   if (items.length === 0) {

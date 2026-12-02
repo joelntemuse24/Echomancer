@@ -342,7 +342,7 @@ describe("provider pinning", () => {
     expect(effectiveClonePin("modal", { modalConfigured: true, env })).toBe("modal");
     expect(effectiveClonePin(null, { modalConfigured: true, env })).toBe("omnivoice");
     expect(takehomeCacheVariant("fish", "clone:abc", "omnivoice")).toMatch(
-      /^omnivoice-fp16-step16-raw$/
+      /^omnivoice-fp16-step16-raw-ref10$/
     );
     expect(takehomeCacheVariant("fish", "clone:abc", "modal")).toMatch(/^s2-pro-modal-/);
     expect(takehomeCacheVariant("fish", "clone:abc", "omnivoice")).not.toBe(
