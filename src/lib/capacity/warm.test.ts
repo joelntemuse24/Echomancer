@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetCpuWarmKeepalive } from "@/lib/capacity/cpu-warm-keepalive";
-import { capacityWarmForVoiceSelect } from "@/lib/capacity/client";
+import { capacityWarmForVoiceSelect, prepareNewAudiobook } from "@/lib/capacity/client";
+import { writeStockVoicePick } from "@/lib/stock-voice-pick";
 import { execute, queryOne } from "@/lib/turso";
 import { resetDatabase } from "@/test/harness";
 import {
   claimWarmPool,
   KOKORO_WARM_HOLD_MS,
-  OMNIVOICE_WARM_HOLD_MS,
   poolsForWarm,
   postWarm,
   releaseWarmPool,
@@ -100,7 +100,7 @@ describe("shared capacity warm", () => {  const prior = new Map<string, string |
     });
   });
 
-  it("warms OmniVoice on a new book when the saved voice is a clone", async () => {
+  it("does not start a clone GPU when a new book remembers a clone", async () => {
     await resetDatabase();
     setEnv("WORKER_URL", undefined);
     setEnv("WORKER_SECRET", undefined);
@@ -108,15 +108,8 @@ describe("shared capacity warm", () => {  const prior = new Map<string, string |
     setEnv("MODAL_CPU_TOKEN", "cpu-token");
     setEnv("OMNIVOICE_TTS_URL", "https://omnivoice.example.modal.run");
     setEnv("OMNIVOICE_TOKEN", "ov-token");
-    expect(poolsForWarm({ reason: "create", voiceId: "clone:abc" })).toEqual([
-      "cpu",
-      "omnivoice",
-    ]);
-    // The voice page still does not start a GPU. Play is a stored clip.
+    expect(poolsForWarm({ reason: "create", voiceId: "clone:abc" })).toEqual(["cpu"]);
     expect(poolsForWarm({ reason: "voice", voiceId: "clone:abc" })).toEqual([]);
-    expect(warmHoldMs("omnivoice")).toBe(OMNIVOICE_WARM_HOLD_MS);
-    expect(OMNIVOICE_WARM_HOLD_MS).toBe(30_000);
-    expect(warmTarget("omnivoice")?.url).toBe("https://omnivoice.example.modal.run");
     const bodies: unknown[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       bodies.push({ url, body: JSON.parse(String(init?.body)) });
@@ -126,13 +119,39 @@ describe("shared capacity warm", () => {  const prior = new Map<string, string |
       reason: "create",
       voiceId: "clone:abc",
       now: 20,
+      env: process.env,
       fetchImpl: fetchImpl as typeof fetch,
     });
-    expect(result.posted).toEqual(["cpu", "omnivoice"]);
+    expect(result.posted).toEqual(["cpu"]);
     expect(bodies).toEqual([
       { url: "https://cpu.example.modal.run", body: { warm: true } },
-      { url: "https://omnivoice.example.modal.run", body: { warm: true } },
     ]);
+    expect(JSON.stringify(bodies)).not.toContain("omnivoice");
+
+    const browserFetch = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", browserFetch);
+    const store = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+    });
+    writeStockVoicePick({ catalogVoiceId: "clone:abc", delivery: "standard" });
+    prepareNewAudiobook();
+    expect(browserFetch).toHaveBeenCalledTimes(1);
+    const cloneSent = JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body));
+    expect(cloneSent).toEqual({ voiceId: "clone:abc", reason: "create" });
+    writeStockVoicePick({ catalogVoiceId: "drew", delivery: "standard" });
+    prepareNewAudiobook();
+    expect(browserFetch).toHaveBeenCalledTimes(2);
+    const drewSent = JSON.parse(String(browserFetch.mock.calls[1]?.[1]?.body));
+    expect(drewSent).toEqual({ voiceId: "drew", reason: "create" });
   });
 
   it("points the Kokoro pool at Drew's endpoint first, then Walter's", () => {

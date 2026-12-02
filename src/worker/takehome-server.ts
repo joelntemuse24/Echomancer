@@ -328,18 +328,6 @@ async function handle(
             queueWaitingAfterExtract(uploadId, () => loop.drain())
           );
         });
-        if (accepted.started || accepted.queued) {
-          // The read itself is the overlap. A trained clone on this account
-          // starts a restore now, so it can be warm before the voice is chosen.
-          void import("@/lib/tts/providers/modal-clone-pool-warm")
-            .then((mod) => mod.prewarmClonePoolForUpload(uploadId))
-            .catch((err) => {
-              console.warn(
-                "[takehome-worker] clone pool prewarm failed",
-                err instanceof Error ? err.message : err
-              );
-            });
-        }
         return accepted;
       },
       prewarmClonePool: async (userId) => {
@@ -360,7 +348,7 @@ async function handle(
         const { postWarm } = await import("@/lib/capacity/warm");
         const results: Record<string, string> = {};
         for (const pool of pools) {
-          if (pool !== "cpu" && pool !== "kokoro" && pool !== "s2" && pool !== "omnivoice") {
+          if (pool !== "cpu" && pool !== "kokoro" && pool !== "s2") {
             continue;
           }
           results[pool] =

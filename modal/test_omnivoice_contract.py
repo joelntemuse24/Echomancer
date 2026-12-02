@@ -115,3 +115,5 @@ def test_endpoint_annotates_request_so_fastapi_reads_headers_not_a_query_param()
     src = (Path(__file__).parent / "omnivoice_worker.py").read_text()
     assert "from fastapi import Request" in src
     assert "def synthesize_batch(self, body: dict, request: Request):" in src
+    # A warm body is not a start. The GPU starts on a real batch.
+    assert 'body.get("warm")' not in src

@@ -352,6 +352,6 @@ describe("takehome worker HTTP routes", () => {
       warmCapacity,
     });
     expect(withClone.status).toBe(200);
-    expect(warmCapacity).toHaveBeenLastCalledWith(["cpu", "omnivoice"]);
+    expect(warmCapacity).toHaveBeenLastCalledWith(["cpu"]);
   });
 });
