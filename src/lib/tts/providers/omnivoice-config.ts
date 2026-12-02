@@ -40,13 +40,15 @@ export function omnivoiceFallbackPin(
 }
 
 /**
- * Cache identity. Matches `recipe_id` in `modal/omnivoice_contract.py`:
- * fp16, the decode step count, and whether the single reference trim is on.
+ * Cache identity. The prefix matches `recipe_id` in
+ * `modal/omnivoice_contract.py` (fp16, step count, container reference
+ * trim). `-ref10` is the app-side 10s reference window and the pause cap,
+ * so a take recorded with the long gaps is not replayed.
  */
 export function omnivoiceCacheVariant(env: NodeJS.ProcessEnv = process.env): string {
   const step = omnivoiceNumStep(env);
   const trim = omnivoicePreprocess(env) ? "trim" : "raw";
-  return `omnivoice-fp16-step${step}-${trim}`;
+  return `omnivoice-fp16-step${step}-${trim}-ref10`;
 }
 
 export function omnivoiceNumStep(env: NodeJS.ProcessEnv = process.env): number {

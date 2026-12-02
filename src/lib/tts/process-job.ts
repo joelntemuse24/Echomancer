@@ -1121,6 +1121,7 @@ async function stageOmniVoiceWave(opts: {
   spoken: (index: number) => string;
   earlyReference: Promise<Awaited<ReturnType<typeof loadCloneReference>> | Error> | null;
   waitStartedAt?: number | string | null;
+  pauseStyle?: string | null;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
   const cacheOn =
@@ -1173,6 +1174,7 @@ async function stageOmniVoiceWave(opts: {
         misses.map((index) => String(index)),
         cloneSeedEpoch(opts.segments)
       ),
+      pauseStyle: opts.pauseStyle,
     });
     if (cacheOn) {
       for (const row of batch.items) {
@@ -2814,6 +2816,7 @@ async function runClaimedTick(
         spoken: spokenFishSection,
         earlyReference,
         waitStartedAt: job.clone_wait_started_at,
+        pauseStyle: ttsOptions.pauseStyle,
       });
       if (switched === "stopped") {
         return {
@@ -4439,6 +4442,9 @@ async function synthesizeSettled(
           durationSeconds: durationSec,
         }).truncated;
       },
+      // A long OmniVoice take is the model's own silence. Speaking it
+      // again returns the same length and spends another GPU call.
+      acceptLongDuration: args.clonePin === "omnivoice",
       synthesize: async () => {
         const again = await synthesizeSection({
           ...args,
