@@ -447,7 +447,10 @@ as another book's sections finish, and a running book shrinks to its new
 share. The `kokoro` provider-slot rows are the hard cross-process cap. On torch
 that cap is `SOWELL_MAX_CONTAINERS` (one call per container). On ONNX
 (`KOKORO_RUNTIME=onnx`) each container serves 4 calls, so the cap is
-containers × 4: 48 at 12 containers and 64 at 16. A 429 from a busy container is retried with backoff,
+containers × 4: 48 at 12 containers and 64 at 16. The `provider_slots` table
+admits that full cap (`PROVIDER_SLOT_CAP_CEILING`, 64). A ceiling of 32
+admitted 32 calls, which is 8 containers, on a book that had planned 64
+lanes. A 429 from a busy container is retried with backoff,
 never failed. The 16-lane / 5 s-idle default is measured: on a 15.7k-char
 text, 16 lanes x 700-char sections finished in 47 s against 74 s for 6 lanes
 x 1.4k, and the idle tail dominated cost. A Kokoro warm is held for 25 s
@@ -464,7 +467,16 @@ prints the production sections for a given text, voice, and target.
 The take-home tick drives those lanes with a **rolling pool**
 (`src/lib/tts/kokoro-pool.ts` → `runRollingRenderPool`): a lane claims the
 next section the moment it frees, and mastering runs on a detached promise so
-the lane starts speaking again immediately. Do not reintroduce fixed-pair or
+the lane starts speaking again immediately. The live playback join is not
+part of that promise: a section is ready when its audio is stored, and
+`extendLiveJoin` copy-joins up to 16 ready sections per ffmpeg pass on a
+background queue. The next sections render while that queue is behind. Before a tick
+drops the lease it seals the rolling upload: a PUT that has started
+finishes first, and one that has not started does not write `full.mp3`
+after the token is gone. At the end, a rolling file that already covers
+the book is the `full.mp3`; otherwise the queue is superseded and the
+streamed concat writes the file.
+Do not reintroduce fixed-pair or
 fixed-batch dispatch for these voices; the batch version left a lane idle
 until the slower section of its pair finished and serialised mastering behind
 speech. Section order is unaffected: an index is bound before its render

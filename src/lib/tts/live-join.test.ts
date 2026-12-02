@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { playbackChaptersWithTimes } from "@/lib/player/playback-chapters";
 import {
   appendMasteredSection,
+  appendMasteredSections,
   indexMp3Packets,
   joinMasteredMp3s,
   mp3IndexedDuration,
@@ -254,6 +255,130 @@ describe("incremental mastered join", () => {
       expect(new Set(expanded.map((start) => start.toFixed(3))).size).toBe(3);
       expect(foldSectionStarts(expanded[1]!, [shortDur, longDur])[1]).toBeCloseTo(expanded[2]!, 2);
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 180_000);
+
+  it("copy-joins a batch in order and matches the final join", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "live-join-batch-"));
+    try {
+      const files = [220, 330, 440, 550].map((frequency, index) => path.join(root, `s${index}.mp3`));
+      await sine(files[0]!, 220);
+      await sine(files[1]!, 330);
+      await sine(files[2]!, 440);
+      await sine(files[3]!, 550);
+      const joins = ["chapter", "paragraph", "paragraph", "paragraph"] as const;
+      const batchDir = path.join(root, "batch");
+      await mkdir(batchDir, { recursive: true });
+      const batched = await appendMasteredSections({
+        joined: null,
+        cursor: null,
+        previousFile: null,
+        nextFiles: files.slice(0, 2),
+        previousJoin: joins[0],
+        nextJoins: joins.slice(0, 2),
+        crossfadeMs: 120,
+        workDir: batchDir,
+        run: spawnFfmpeg,
+        timeoutMs: 90_000,
+      });
+      expect("rebuild" in batched).toBe(false);
+      if ("rebuild" in batched) return;
+      expect(batched.cursor.sectionStarts).toHaveLength(2);
+      expect(batched.cursor.sectionStarts[0]).toBe(0);
+      expect(batched.cursor.sectionStarts[1]).toBeGreaterThan(0);
+      const published = await publishedPrefix(batched.audio);
+      const restDir = path.join(root, "rest");
+      await mkdir(restDir, { recursive: true });
+      const rest = await appendMasteredSections({
+        joined: batched.audio,
+        cursor: batched.cursor,
+        previousFile: files[1]!,
+        nextFiles: files.slice(2),
+        previousJoin: joins[1],
+        nextJoins: joins.slice(2),
+        crossfadeMs: 120,
+        workDir: restDir,
+        run: spawnFfmpeg,
+        timeoutMs: 90_000,
+      });
+      expect("rebuild" in rest).toBe(false);
+      if ("rebuild" in rest) return;
+      expect(rest.audio.subarray(0, published.length).equals(published)).toBe(true);
+      expect(rest.cursor.sectionStarts).toHaveLength(4);
+      for (let index = 1; index < rest.cursor.sectionStarts.length; index++) {
+        expect(rest.cursor.sectionStarts[index]).toBeGreaterThan(rest.cursor.sectionStarts[index - 1]!);
+      }
+      const finalDir = path.join(root, "final");
+      await mkdir(finalDir, { recursive: true });
+      const outPath = path.join(finalDir, "full.mp3");
+      const joined = await joinMasteredMp3s({
+        files,
+        joins: [...joins],
+        crossfadeMs: 120,
+        outPath,
+        workDir: finalDir,
+        run: spawnFfmpeg,
+        timeoutMs: 90_000,
+      });
+      const finalBytes = await readFile(outPath);
+      expect(rest.audio.equals(finalBytes)).toBe(true);
+      expect(rest.cursor.sectionStarts).toEqual(joined.sectionStarts);
+      expect(rest.cursor.totalSeconds).toBeCloseTo(joined.totalSeconds, 2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 180_000);
+
+  it("covers every section when one extend sees the whole prefix", async () => {
+    const jobId = "live-batch-cover";
+    const root = await mkdtemp(path.join(tmpdir(), "live-batch-cover-"));
+    try {
+      const segments: JobSegment[] = [];
+      for (let index = 0; index < 4; index++) {
+        const file = path.join(root, `s${index}.mp3`);
+        await sine(file, 220 + index * 110);
+        const name = `${String(index).padStart(4, "0")}.mp3`;
+        await uploadFile(
+          `audiobooks/${jobId}/sections`,
+          name,
+          await readFile(file),
+          "audio/mpeg"
+        );
+        segments.push({
+          index,
+          path: `audiobooks/${jobId}/sections/${name}`,
+          status: "ready",
+          mastered: true,
+        });
+      }
+      const joins = ["chapter", "paragraph", "paragraph", "paragraph"] as const;
+      const first = extendLiveJoin({
+        jobId,
+        segments: segments.slice(0, 2),
+        joinKinds: joins.slice(0, 2),
+        crossfadeMs: 120,
+      });
+      const second = extendLiveJoin({
+        jobId,
+        segments,
+        joinKinds: [...joins],
+        crossfadeMs: 120,
+        flush: true,
+      });
+      await Promise.all([first, second]);
+      const covered = await finalizeLiveJoin({ jobId, total: segments.length });
+      expect(covered).not.toBeNull();
+      expect(covered!.joined).toBe(4);
+      expect(covered!.sectionStarts).toHaveLength(4);
+      for (let index = 1; index < covered!.sectionStarts.length; index++) {
+        expect(covered!.sectionStarts[index]).toBeGreaterThan(covered!.sectionStarts[index - 1]!);
+      }
+      const full = await downloadFile(`audiobooks/${jobId}/full.mp3`);
+      const duration = mp3IndexedDuration(await indexMp3Packets(full));
+      expect(duration).toBeGreaterThan(15);
+    } finally {
+      await removeJobScratch(jobId).catch(() => undefined);
       await rm(root, { recursive: true, force: true });
     }
   }, 180_000);

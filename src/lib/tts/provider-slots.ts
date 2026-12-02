@@ -19,7 +19,7 @@
 
 import { execute, queryOne } from "@/lib/turso";
 import { currentTakehomeLease } from "@/lib/tts/takehome-lease-context";
-import { sowellCallCap } from "@/lib/tts/sowell-voice";
+import { SOWELL_ONNX_CALL_CEILING, sowellCallCap } from "@/lib/tts/sowell-voice";
 
 export const PROVIDER_SLOT_PROVIDERS = ["fish", "edge", "modal-clone"] as const;
 export type ProviderSlotName = (typeof PROVIDER_SLOT_PROVIDERS)[number];
@@ -82,9 +82,17 @@ export function resetProviderSlotTableCache(): void {
   tableReady = false;
 }
 
+/**
+ * Most rows one provider may hold. Kokoro ONNX is 16 containers × 4 streams
+ * ({@link SOWELL_ONNX_CALL_CEILING}). A ceiling of 32 admitted 32 calls, which
+ * is 8 containers, so a book that planned 64 lanes still cold-started 8.
+ * Fish, Edge, and clone caps are smaller than this and are unchanged.
+ */
+export const PROVIDER_SLOT_CAP_CEILING = SOWELL_ONNX_CALL_CEILING;
+
 function clampCap(cap: number): number {
   if (!Number.isFinite(cap) || cap < 1) return 1;
-  return Math.min(32, Math.floor(cap));
+  return Math.min(PROVIDER_SLOT_CAP_CEILING, Math.floor(cap));
 }
 
 function clampTtl(ttlSeconds: number): number {

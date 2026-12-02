@@ -1711,3 +1711,137 @@ export async function appendMasteredSection(opts: {
   };
 }
 
+/**
+ * Append several mastered sections in one copy-join.
+ *
+ * One section delegates to {@link appendMasteredSection}. Several sections
+ * are scored together (`joinMasteredMp3s`) and stitched on once, so the
+ * bytes before the previous section's body stay a prefix. `rebuild` means a
+ * short section was folded and the caller must append one file at a time.
+ */
+export async function appendMasteredSections(opts: {
+  joined: Buffer | null;
+  cursor: LiveJoinCursor | null;
+  previousFile: string | null;
+  nextFiles: string[];
+  previousJoin: SectionJoinKind;
+  nextJoins: SectionJoinKind[];
+  crossfadeMs: number;
+  workDir: string;
+  run: Run;
+  timeoutMs: number;
+}): Promise<{ audio: Buffer; cursor: LiveJoinCursor } | { rebuild: true }> {
+  const files = opts.nextFiles.filter((file) => file.length > 0);
+  if (files.length === 0) return { rebuild: true };
+  if (files.length === 1) {
+    return appendMasteredSection({
+      joined: opts.joined,
+      cursor: opts.cursor,
+      previousFile: opts.previousFile,
+      nextFile: files[0]!,
+      previousJoin: opts.previousJoin,
+      nextJoin: opts.nextJoins[0] ?? "paragraph",
+      crossfadeMs: opts.crossfadeMs,
+      workDir: opts.workDir,
+      run: opts.run,
+      timeoutMs: opts.timeoutMs,
+    });
+  }
+  await mkdir(opts.workDir, { recursive: true });
+  if (!opts.joined || !opts.cursor || !opts.previousFile) {
+    const joined = await joinMasteredMp3s({
+      files,
+      joins: files.map((_, index) => opts.nextJoins[index] ?? "paragraph"),
+      crossfadeMs: opts.crossfadeMs,
+      outPath: path.join(opts.workDir, "batch.mp3"),
+      workDir: opts.workDir,
+      run: opts.run,
+      timeoutMs: opts.timeoutMs,
+    });
+    if (joined.absorbed > 0 || joined.sectionStarts.length !== files.length) {
+      return { rebuild: true };
+    }
+    return {
+      audio: await readFile(path.join(opts.workDir, "batch.mp3")),
+      cursor: cursorFromJoined(joined),
+    };
+  }
+  const joined = await joinMasteredMp3s({
+    files: [opts.previousFile, ...files],
+    joins: [
+      opts.previousJoin,
+      ...files.map((_, index) => opts.nextJoins[index] ?? "paragraph"),
+    ],
+    crossfadeMs: opts.crossfadeMs,
+    outPath: path.join(opts.workDir, "batch.mp3"),
+    workDir: opts.workDir,
+    run: opts.run,
+    timeoutMs: opts.timeoutMs,
+  });
+  return stitchOntoPrefix(opts.joined, opts.cursor, joined, files.length);
+}
+
+function cursorFromJoined(joined: JoinedMp3): LiveJoinCursor {
+  let offset = 0;
+  let lastBody = 0;
+  for (const part of joined.parts) {
+    if (part.kind === "body") lastBody = offset;
+    offset += part.bytes.length;
+  }
+  return {
+    sectionStarts: joined.sectionStarts.slice(),
+    totalSeconds: joined.totalSeconds,
+    lastBodyByte: lastBody,
+    lastHeadSeconds: joined.headSeconds[joined.headSeconds.length - 1] ?? 0,
+  };
+}
+
+async function stitchOntoPrefix(
+  existing: Buffer,
+  cursor: LiveJoinCursor,
+  pair: JoinedMp3,
+  newCount: number
+): Promise<{ audio: Buffer; cursor: LiveJoinCursor } | { rebuild: true }> {
+  const tail = pair.tailSeconds[0];
+  if (
+    pair.absorbed > 0 ||
+    tail == null ||
+    pair.sectionStarts.length !== newCount + 1 ||
+    pair.parts.length < 3 ||
+    pair.parts[0]?.kind !== "body"
+  ) {
+    return { rebuild: true };
+  }
+  const rest = pair.parts.slice(1);
+  const lastBody = existing.subarray(cursor.lastBodyByte);
+  const packets = await indexMp3Packets(lastBody);
+  const truncated = slicePackets(lastBody, packets, 0, tail - cursor.lastHeadSeconds);
+  const audio = Buffer.concat([
+    existing.subarray(0, cursor.lastBodyByte),
+    truncated,
+    ...rest.map((part) => part.bytes),
+  ]);
+  const starts = cursor.sectionStarts.slice();
+  const previousStart = starts[starts.length - 1] ?? 0;
+  const origin = pair.sectionStarts[0] ?? 0;
+  for (let index = 1; index < pair.sectionStarts.length; index++) {
+    starts.push(Math.max(0, previousStart + (pair.sectionStarts[index]! - origin)));
+  }
+  const base = cursor.lastBodyByte + truncated.length;
+  let restOffset = 0;
+  let newLastBody = base;
+  for (const part of rest) {
+    if (part.kind === "body") newLastBody = base + restOffset;
+    restOffset += part.bytes.length;
+  }
+  return {
+    audio,
+    cursor: {
+      sectionStarts: starts,
+      totalSeconds: previousStart + pair.totalSeconds,
+      lastBodyByte: newLastBody,
+      lastHeadSeconds: pair.headSeconds[pair.headSeconds.length - 1] ?? 0,
+    },
+  };
+}
+
