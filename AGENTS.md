@@ -696,7 +696,11 @@ busy-not-cold backstop.
   A10G, `min_containers` 0). `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
   pinned `modal` stays on S2. An OmniVoice failure rewrites the pin to S2
-  when that URL is set, else direct Fish, and writes a warning. A pinned
+  when that URL is set, else direct Fish, and writes a warning. A client
+  timeout does not: the container keeps rendering until its 600s cap, and
+  the book stays on OmniVoice until that cap has passed (a second POST
+  would be a second GPU). After `MODAL_S2_DEFER_MS` of those timeouts the
+  pin moves. A pinned
   book passes `allowFallback: false`, so a section call does not quietly
   change voice; the tick does the rewrite. `drama3` is still *read* so a
   book stored under it keeps working, but it is resolved to `modal` or

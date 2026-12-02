@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import pytest
 
 from omnivoice_contract import (
     BATCH_MAX,
+    CONTAINER_TIMEOUT_S,
     GPU_DEFAULT,
     MAX_CONTAINERS_DEFAULT,
     NUM_STEP_DEFAULT,
@@ -36,6 +38,11 @@ def _body(**overrides):
 
 
 def test_defaults_are_a_small_scale_to_zero_gpu():
+    assert CONTAINER_TIMEOUT_S == 600
+    worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
+    assert "min_containers=0" in worker
+    assert "min_containers=1" not in worker
+    assert "timeout=CONTAINER_TIMEOUT_S" in worker
     assert gpu_name({}) == GPU_DEFAULT == "L4"
     assert gpu_name({"OMNIVOICE_GPU": "H100"}) == "L4"
     assert gpu_name({"OMNIVOICE_GPU": "A10G"}) == "A10G"

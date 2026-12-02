@@ -75,6 +75,22 @@ export function omnivoiceTimeoutMs(env: NodeJS.ProcessEnv = process.env): number
   return clampInt(env.OMNIVOICE_TIMEOUT_MS, 420_000, 30_000, 480_000);
 }
 
+/**
+ * Modal class timeout. The same number as `CONTAINER_TIMEOUT_S` in
+ * `modal/omnivoice_contract.py`. The client abort does not stop the GPU.
+ */
+export const OMNIVOICE_CONTAINER_TIMEOUT_MS = 600_000;
+
+/**
+ * Seconds to wait after a client timeout before posting that book again.
+ * The in-flight request still holds the GPU until the class timeout, and
+ * `max_containers` is 2, so an earlier retry starts a second one.
+ */
+export function omnivoiceTimeoutHoldSec(env: NodeJS.ProcessEnv = process.env): number {
+  const gapMs = OMNIVOICE_CONTAINER_TIMEOUT_MS - omnivoiceTimeoutMs(env);
+  return Math.max(30, Math.ceil(Math.max(0, gapMs) / 1000) + 20);
+}
+
 function clampInt(
   raw: string | undefined,
   fallback: number,

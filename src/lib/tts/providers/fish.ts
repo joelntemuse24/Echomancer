@@ -333,7 +333,9 @@ export async function openFishTtsStream(
         })
       : pin;
   let omniFailed = false;
-  if (wantsOmniVoice(engine, input.catalogVoiceId)) {
+  // skipModal means the caller already tried OmniVoice and S2. A second
+  // OmniVoice POST here is another GPU for the same text.
+  if (!opts?.skipModal && wantsOmniVoice(engine, input.catalogVoiceId)) {
     try {
       const taken = await synthesizeOmniVoice(input);
       return new Response(new Uint8Array(taken.audio), {

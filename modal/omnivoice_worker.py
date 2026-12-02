@@ -39,6 +39,7 @@ import modal
 
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
+    CONTAINER_TIMEOUT_S,
     OPENING_SECTION_CHARS,
     SAMPLE_RATE,
     UPSTREAM_COMMIT,
@@ -155,6 +156,7 @@ def _load_reference(raw: bytes) -> tuple[Any, int]:
             input=raw,
             capture_output=True,
             check=False,
+            timeout=60,
         )
         if proc.returncode != 0 or not proc.stdout:
             raise OmniVoiceRequestError("reference audio could not be decoded")
@@ -195,6 +197,7 @@ def _pcm_to_mp3(samples: Any, sample_rate: int) -> tuple[bytes, float]:
         input=buf.getvalue(),
         capture_output=True,
         check=False,
+        timeout=60,
     )
     if proc.returncode != 0 or not proc.stdout:
         raise RuntimeError("mp3 encode failed")
@@ -221,7 +224,7 @@ def _apply_flashinfer(model: Any) -> str:
     gpu=GPU,
     cpu=4,
     memory=16384,
-    timeout=600,
+    timeout=CONTAINER_TIMEOUT_S,
     min_containers=0,
     max_containers=max_containers(),
     scaledown_window=scaledown_seconds(),
@@ -337,6 +340,7 @@ class OmniVoiceWorker:
                 ["espeak-ng", "-w", wav_path, "-s", "150", _BENCH_REFERENCE],
                 check=True,
                 capture_output=True,
+                timeout=30,
             )
             with open(wav_path, "rb") as handle:
                 raw = handle.read()

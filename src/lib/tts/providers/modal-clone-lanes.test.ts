@@ -314,8 +314,13 @@ describe("provider pinning", () => {
   });
 
   it("defaults a new book to OmniVoice and leaves a stored S2 pin alone", async () => {
-    const { resolveCloneProviderPin, effectiveClonePin, takehomeCacheVariant } =
-      await import("@/lib/tts/process-job");
+    const {
+      resolveCloneProviderPin,
+      effectiveClonePin,
+      takehomeCacheVariant,
+      sectionMasterChain,
+      narrationSpeedStaysPut,
+    } = await import("@/lib/tts/process-job");
     const env = {
       OMNIVOICE_TTS_URL: "https://acme--echomancer-omnivoice-synthesize-batch.modal.run",
       OMNIVOICE_TOKEN: "token",
@@ -343,6 +348,14 @@ describe("provider pinning", () => {
     expect(takehomeCacheVariant("fish", "clone:abc", "omnivoice")).not.toBe(
       takehomeCacheVariant("fish", "clone:abc", "modal")
     );
+    // OmniVoice env makes usesModalClone false. The stored pin still
+    // picks the S2 loudnorm, and a measured take must not move the speed.
+    expect(sectionMasterChain("modal", "clone:abc")).toBe("s2");
+    expect(sectionMasterChain("omnivoice", "clone:abc")).toBe("podcast");
+    expect(sectionMasterChain("fish", "clone:abc")).toBe("podcast");
+    expect(narrationSpeedStaysPut("omnivoice", "fish")).toBe(true);
+    expect(narrationSpeedStaysPut("modal", "fish")).toBe(true);
+    expect(narrationSpeedStaysPut("fish", "fish")).toBe(false);
   });
 });
 

@@ -85,6 +85,7 @@ import {
   omnivoiceFallbackPin,
   omnivoiceSectionChars,
   omnivoiceCacheVariant,
+  omnivoiceTimeoutHoldSec,
 } from "@/lib/tts/providers/omnivoice-config";
 import {
   OmniVoiceBusyError,
@@ -1058,7 +1059,44 @@ export function effectiveClonePin(
   return resolveCloneProviderPin(opts);
 }
 
-type OmniVoiceWaveResult = "stopped" | "held" | "park" | "modal" | "fish" | null;
+/**
+ * S2 sections already passed through the container's spectral chain.
+ * They keep the S2 loudnorm. OmniVoice and Fish use the podcast chain.
+ * `usesModalClone` is false once OmniVoice is configured, so the pin is
+ * what decides this — a stored `modal` book must not be mastered as podcast.
+ */
+export function sectionMasterChain(
+  clonePin: CloneProviderChoice | null,
+  catalogVoiceId?: string | null
+): "s2" | "podcast" {
+  if (clonePin === "modal") return "s2";
+  if (clonePin == null && usesModalClone(catalogVoiceId)) return "s2";
+  return "podcast";
+}
+
+/**
+ * A batched clone call stores every row under one speed. Changing it from
+ * a measured take makes the rest of that batch miss the cache and render again.
+ */
+export function narrationSpeedStaysPut(
+  clonePin: CloneProviderChoice | null,
+  providerId: string
+): boolean {
+  return (
+    clonePin === "modal" ||
+    clonePin === "omnivoice" ||
+    providerId === "paradee" ||
+    providerId === "drew"
+  );
+}
+
+type OmniVoiceWaveResult =
+  | "stopped"
+  | "park"
+  | "modal"
+  | "fish"
+  | null
+  | { holdSec: number };
 
 /** One OmniVoice call for the uncached prefix. A failure moves the pin. */
 async function stageOmniVoiceWave(opts: {
@@ -1074,6 +1112,7 @@ async function stageOmniVoiceWave(opts: {
   speed: number | undefined;
   spoken: (index: number) => string;
   earlyReference: Promise<Awaited<ReturnType<typeof loadCloneReference>> | Error> | null;
+  waitStartedAt?: number | string | null;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
   const cacheOn =
@@ -1148,7 +1187,26 @@ async function stageOmniVoiceWave(opts: {
       await stopBook(opts.jobId, opts.lease, err.message, null);
       return "stopped";
     }
-    if (err instanceof OmniVoiceBusyError) return "held";
+    if (err instanceof OmniVoiceBusyError) return { holdSec: 30 };
+    if (err instanceof OmniVoiceColdError && err.timedOut && modalCloneDeferMs() > 0) {
+      // The fetch aborted. The class timeout has not, so another POST would
+      // be a second GPU, and switching to S2 would be a third.
+      const started = Number(opts.waitStartedAt ?? 0);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (started > 0 && (nowSec - started) * 1000 >= modalCloneDeferMs()) {
+        const next = await moveOmniVoiceBook(opts.jobId, opts.lease);
+        return next ?? "park";
+      }
+      if (!started) {
+        await execute(
+          `UPDATE jobs SET clone_wait_started_at = COALESCE(clone_wait_started_at, ?),
+             updated_at = unixepoch()
+           WHERE id = ? AND processing_lease_token = ?`,
+          [nowSec, opts.jobId, opts.lease]
+        ).catch(() => undefined);
+      }
+      return { holdSec: omnivoiceTimeoutHoldSec() };
+    }
     const message = err instanceof Error ? err.message : String(err);
     console.warn(`[Job ${opts.jobId}] OmniVoice failed — ${message}`);
     const next = await moveOmniVoiceBook(opts.jobId, opts.lease);
@@ -1167,7 +1225,8 @@ async function moveOmniVoiceBook(
   await writeWithLease(
     jobId,
     lease,
-    `UPDATE jobs SET provider_pin = ?, warning = COALESCE(warning, ?), updated_at = unixepoch()
+    `UPDATE jobs SET provider_pin = ?, warning = COALESCE(warning, ?),
+       clone_wait_started_at = NULL, updated_at = unixepoch()
      WHERE id = ? AND processing_lease_token = ?`,
     [next, OMNIVOICE_FALLBACK_WARNING]
   );
@@ -1192,6 +1251,8 @@ export interface SynthesisFailure {
   providerFault?: boolean;
   /** Waiting on a call that is already in flight. Not a cold pool. */
   held?: boolean;
+  /** How long to leave the book sealed. A client timeout uses the GPU's remaining cap. */
+  holdSec?: number;
   /** Over the remote-call budget. The book stops. */
   budget?: boolean;
 }
@@ -2344,6 +2405,7 @@ async function runClaimedTick(
      */
     let cloneColdSeen = false;
     let cloneHeld = false;
+    let cloneHoldSec = 30;
     let cloneBudgetStop = false;
     // Set when this tick already rendered and published the clone batch.
     // The generic claim below would otherwise speak the same sections again,
@@ -2449,6 +2511,9 @@ async function runClaimedTick(
           }
           if (synthesized.held) {
             cloneHeld = true;
+            if (synthesized.holdSec && synthesized.holdSec > cloneHoldSec) {
+              cloneHoldSec = synthesized.holdSec;
+            }
             return { result: synthesized, store: async () => {} };
           }
           if (synthesized.cold) {
@@ -2504,12 +2569,10 @@ async function runClaimedTick(
           return { result: synthesized, store: async () => {} };
         }
         if (
-          // Modal never receives narrationSpeed. Calibrating from that
-          // duration moves the cache key and the staged take looks missing,
-          // so the next section pays for the same audio again.
-          clonePin !== "modal" &&
-          provider.id !== "paradee" &&
-          provider.id !== "drew" &&
+          // Modal and OmniVoice never receive narrationSpeed. Calibrating
+          // from that duration moves the cache key and the staged take looks
+          // missing, so the next section pays for the same audio again.
+          !narrationSpeedStaysPut(clonePin, provider.id) &&
           synthesized.durationHintSeconds &&
           synthesized.durationHintSeconds > 0
         ) {
@@ -2560,7 +2623,7 @@ async function runClaimedTick(
           audio: synthesized.audio,
           extension: synthesized.extension,
           contentType: synthesized.contentType,
-          chain: usesModalClone(catalog?.id) ? "s2" : "podcast",
+          chain: sectionMasterChain(clonePin, catalog?.id),
           qaDeferred: synthesized.qaDeferred === true,
           sourceText: sections[index],
           premastered: synthesized.mastered,
@@ -2737,6 +2800,7 @@ async function runClaimedTick(
         speed: fishSpeedForRequest(ttsOptions.narrationSpeed),
         spoken: spokenFishSection,
         earlyReference,
+        waitStartedAt: job.clone_wait_started_at,
       });
       if (switched === "stopped") {
         return {
@@ -2745,8 +2809,9 @@ async function runClaimedTick(
           total: job.total_sections ?? 0,
         };
       }
-      if (switched === "held") {
+      if (switched && typeof switched === "object") {
         cloneHeld = true;
+        cloneHoldSec = Math.max(cloneHoldSec, switched.holdSec);
         modalPrefetchHandled = true;
       } else if (switched === "park") {
         cloneColdSeen = true;
@@ -3608,7 +3673,7 @@ async function runClaimedTick(
     if (cloneHeld && !cloneColdSeen) {
       await releaseLease(jobId, lease, {
         status: "queued",
-        notBeforeSec: 30,
+        notBeforeSec: cloneHoldSec,
         sealLease: true,
       }).catch(() => {});
       return {
@@ -4681,6 +4746,14 @@ async function synthesizeSection(args: {
           return { ok: false, error: err.message, held: true };
         }
         if (err instanceof OmniVoiceColdError) {
+          if (err.timedOut) {
+            return {
+              ok: false,
+              error: err.message,
+              held: true,
+              holdSec: omnivoiceTimeoutHoldSec(),
+            };
+          }
           return { ok: false, error: err.message, cold: true };
         }
         if (err instanceof OmniVoiceProviderError) {

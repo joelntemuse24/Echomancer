@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { downloadFile } from "@/lib/storage";
 import { queryOne } from "@/lib/turso";
+import { logUsage } from "@/lib/turso/jobs";
+import { startFishHttpStream } from "./fish";
 import { usesModalClone } from "./modal-clone";
-import { omnivoiceFallbackPin } from "./omnivoice-config";
-import { synthesizeOmniVoice } from "./omnivoice";
+import { omnivoiceFallbackPin, omnivoiceTimeoutHoldSec } from "./omnivoice-config";
+import { synthesizeOmniVoice, synthesizeOmniVoiceBatch } from "./omnivoice";
 
 vi.mock("@/lib/turso", () => ({
   queryOne: vi.fn(),
@@ -93,5 +95,81 @@ describe("OmniVoice is the default clone engine", () => {
     expect(body.items).toEqual([{ key: "0", text: "A short sentence." }]);
     expect(body.preprocess_prompt).toBe(false);
     expect(body.num_step).toBe(16);
+  });
+
+  it("bills only the rows that came back", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    vi.mocked(queryOne).mockResolvedValue({
+      sample_storage_path: "clones/saved/sample.wav",
+      reference_transcript: "the spoken text of the sample",
+      user_id: "user_a",
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                key: "0",
+                audio_b64: Buffer.concat([
+                  Buffer.from("ID3"),
+                  Buffer.alloc(32, 1),
+                ]).toString("base64"),
+                duration_s: 1,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+
+    await synthesizeOmniVoiceBatch({
+      catalogVoiceId: "clone:saved-id",
+      voiceId: "private-fish-id",
+      items: [
+        { key: "0", text: "One." },
+        { key: "1", text: "Two is longer." },
+      ],
+      seed: 1,
+    });
+
+    expect(vi.mocked(logUsage)).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "omnivoice_clone", charsProcessed: 4 })
+    );
+  });
+
+  it("posts OmniVoice once when live listen falls through", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    vi.stubEnv("MODAL_S2_TTS_URL", "");
+    vi.mocked(queryOne).mockResolvedValue({
+      sample_storage_path: "clones/saved/sample.wav",
+      reference_transcript: "the spoken text of the sample",
+      user_id: "user_a",
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ error: "boom" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      startFishHttpStream({
+        text: "A short sentence.",
+        voiceId: "private-fish-id",
+        catalogVoiceId: "clone:saved-id",
+      })
+    ).rejects.toThrow(/FISH_API_KEY/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(omnivoiceTimeoutHoldSec({ OMNIVOICE_TIMEOUT_MS: "420000" } as NodeJS.ProcessEnv)).toBe(
+      200
+    );
   });
 });

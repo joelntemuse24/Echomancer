@@ -23,9 +23,12 @@ import {
 } from "@/lib/tts/providers/omnivoice-config";
 
 export class OmniVoiceColdError extends Error {
-  constructor(message: string) {
+  /** The client gave up. The container can still be rendering that request. */
+  readonly timedOut: boolean;
+  constructor(message: string, options?: { timedOut?: boolean }) {
     super(message);
     this.name = "OmniVoiceColdError";
+    this.timedOut = options?.timedOut === true;
   }
 }
 
@@ -177,7 +180,13 @@ export async function synthesizeOmniVoiceBatch(opts: {
   if (items.length === 0) {
     throw new OmniVoiceProviderError("OmniVoice returned no rows");
   }
-  const chars = opts.items.reduce((sum, item) => sum + item.text.length, 0);
+  // Bill the rows that came back. The request length would charge again
+  // when a missing row is rendered on the next tick.
+  const returned = new Set(items.map((item) => item.key));
+  const chars = opts.items.reduce(
+    (sum, item) => (returned.has(item.key) ? sum + item.text.length : sum),
+    0
+  );
   const seconds = items.reduce((sum, item) => sum + item.durationSeconds, 0);
   await logUsage({
     userId: reference.userId,
@@ -236,8 +245,11 @@ async function postOmniVoice(
       }
       if (signal?.aborted) throw err;
       if (isTimeout(err)) {
+        // One shot. The container keeps the request until its own timeout,
+        // and a second POST opens another GPU.
         throw new OmniVoiceColdError(
-          err instanceof Error ? err.message : "OmniVoice timed out"
+          err instanceof Error ? err.message : "OmniVoice timed out",
+          { timedOut: true }
         );
       }
       last = err;

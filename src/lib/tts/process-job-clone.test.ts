@@ -261,6 +261,40 @@ describe("clone provider pinning", () => {
     );
   });
 
+  it("does not switch engines when the OmniVoice call times out", async () => {
+    const { resetModalCloneRuntimeForTests } = await import(
+      "@/lib/tts/providers/modal-clone"
+    );
+    resetModalCloneRuntimeForTests();
+    configureModal();
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      const href = String(url);
+      if (href.includes("omnivoice")) {
+        const err = new Error("The operation was aborted due to timeout");
+        err.name = "TimeoutError";
+        throw err;
+      }
+      throw new Error(`unexpected ${href}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await seedCloneJob("A sentence. ".repeat(40));
+    await fakeAdapter();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(result.deferred).toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(row?.provider_pin).toBe("omnivoice");
+    expect(String(row?.warning ?? "")).not.toContain("OmniVoice");
+    const leaseAt = Number(row?.lease_expires_at ?? 0);
+    expect(leaseAt - Math.floor(Date.now() / 1000)).toBeGreaterThan(60);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps an in-flight S2 pin on S2 when OmniVoice is configured", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
