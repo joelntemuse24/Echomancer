@@ -17,8 +17,13 @@ sample), ephemeral so it does not deploy the app:
 The container loads k2-fsa/OmniVoice in fp16, encodes the reference once,
 and calls `generate` on the whole batch (the `omnivoice-infer-batch` path).
 The image installs flashinfer-python 0.7.6 for torch 2.8 CUDA 12.9, with
-the sm89 and sm86 kernels already downloaded, and applies it before the
-first call. A missing package logs and stays on PyTorch. Reference silence-trim is off
+the sm89 and sm86 kernels already downloaded, and bakes the OmniVoice and
+Higgs tokenizer weights under `/opt/omnivoice/hf`. Runtime is offline, so a
+container does not download weights. The class memory-snapshots the load.
+`OMNIVOICE_GPU_SNAPSHOT=0` keeps the CPU snapshot and moves the model to the
+GPU after restore; the default also snapshots GPU memory, including the
+FlashInfer graphs. A missing FlashInfer package logs and stays on PyTorch.
+Reference silence-trim is off
 unless the request sets `preprocess_prompt` (the worker only does that when
 `OMNIVOICE_PREPROCESS=1`). Output fade and pad stay off.
 
@@ -31,11 +36,13 @@ from __future__ import annotations
 import base64
 import io
 import os
+import queue
 import subprocess
 import tempfile
+import threading
 import time
 import wave
-from typing import Any
+from typing import Any, Callable
 
 import modal
 
@@ -58,6 +65,10 @@ APP_NAME = os.environ.get("OMNIVOICE_APP_NAME", APP_NAME_DEFAULT)
 SECRET_NAME = os.environ.get("OMNIVOICE_SECRET_NAME", "echomancer-omnivoice")
 GPU = gpu_name()
 _MODEL_ID = "k2-fsa/OmniVoice"
+# Read at deploy. The image env carries the same bit into the container, so
+# the snapshot the class asks for is the snapshot the load path builds.
+_GPU_SNAPSHOT = os.environ.get("OMNIVOICE_GPU_SNAPSHOT", "1") != "0"
+_HF_HOME = "/opt/omnivoice/hf"
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -72,12 +83,26 @@ image = (
         f"'omnivoice @ git+https://github.com/k2-fsa/OmniVoice.git@{UPSTREAM_COMMIT}' "
         "soundfile==0.13.1 'flashinfer-python==0.7.6'",
         "python -m flashinfer download-kernels --sm sm89 --sm sm86",
+        # Public weights, baked into the image. A container must not fetch them.
+        "mkdir -p /opt/omnivoice/hf && "
+        "HF_HOME=/opt/omnivoice/hf HF_HUB_ENABLE_HF_TRANSFER=0 python -c \""
+        "from huggingface_hub import snapshot_download; "
+        "snapshot_download('k2-fsa/OmniVoice'); "
+        "snapshot_download('bosonai/higgs-audio-v2-tokenizer')\"",
     )
     .env(
         {
-            "HF_HOME": "/weights/hf",
-            "HF_HUB_ENABLE_HF_TRANSFER": "1",
+            "HF_HOME": _HF_HOME,
+            "HF_HUB_CACHE": "/opt/omnivoice/hf/hub",
+            "HF_HUB_OFFLINE": "1",
+            "TRANSFORMERS_OFFLINE": "1",
+            "HF_HUB_ENABLE_HF_TRANSFER": "0",
             "TOKENIZERS_PARALLELISM": "false",
+            # JIT leftovers from a snapshot build land on the volume, not in
+            # a home directory that the next container does not have.
+            "FLASHINFER_CACHE_DIR": "/jit",
+            "XDG_CACHE_HOME": "/jit",
+            "OMNIVOICE_GPU_SNAPSHOT": "1" if _GPU_SNAPSHOT else "0",
         }
     )
     # The contract is a sibling module. Without this, the container imports
@@ -86,7 +111,9 @@ image = (
 )
 
 app = modal.App(APP_NAME)
-weights = modal.Volume.from_name("echomancer-omnivoice-weights", create_if_missing=True)
+# FlashInfer cubins are in the image. This volume keeps any JIT the first
+# GPU warmup still writes, so a later container does not compile it again.
+jit_cache = modal.Volume.from_name("echomancer-omnivoice-jit", create_if_missing=True)
 
 # Gettysburg Address, public domain. The bench reference is espeak of the
 # opening sentence, not a customer recording. The batch is the same address
@@ -225,7 +252,109 @@ def _realtime(audio_s: float, infer_s: float) -> float | None:
     return round(audio_s / infer_s, 3)
 
 
-@app.cls(
+class _GpuLane:
+    """One thread owns CUDA for the life of the process.
+
+    A GPU memory snapshot restores that context onto the thread that created
+    it. A request handler that touches CUDA on Modal's worker thread fails
+    with CUBLAS_STATUS_ALLOC_FAILED. Every generate goes through `submit`.
+    """
+
+    def __init__(self) -> None:
+        self._requests: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(target=self._loop, name="omnivoice-gpu", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while True:
+            item = self._requests.get()
+            if item is None:
+                return
+            fn, box, done = item
+            try:
+                box["value"] = fn()
+            except BaseException as err:
+                box["error"] = err
+            finally:
+                done.set()
+
+    def submit(self, fn: Callable[[], Any], timeout: float) -> Any:
+        box: dict[str, Any] = {}
+        done = threading.Event()
+        self._requests.put((fn, box, done))
+        if not done.wait(timeout):
+            raise TimeoutError("omnivoice gpu thread timed out")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+
+def _warmup_graphs(model: Any) -> None:
+    """One short public-domain take so the CUDA graphs exist before the snapshot."""
+    with tempfile.TemporaryDirectory() as tmp:
+        wav_path = os.path.join(tmp, "warm.wav")
+        subprocess.run(
+            ["espeak-ng", "-w", wav_path, "-s", "150", "Hello."],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        import soundfile as sf
+
+        data, sr = sf.read(wav_path, dtype="float32", always_2d=True)
+        import numpy as np
+        import torch
+
+        wave_t = torch.from_numpy(np.ascontiguousarray(data.mean(axis=1)))
+    prompt = model.create_voice_clone_prompt(
+        ref_audio=(wave_t, int(sr)),
+        ref_text="Hello.",
+        preprocess_prompt=False,
+    )
+    model.generate(
+        text=["Hello."],
+        language=["English"],
+        voice_clone_prompt=prompt,
+        num_step=num_step(),
+        preprocess_prompt=False,
+        postprocess_output=False,
+    )
+
+
+def _load_omnivoice(device: str) -> tuple[Any, str]:
+    import torch
+    from omnivoice import OmniVoice
+
+    model = OmniVoice.from_pretrained(_MODEL_ID, device_map=device, dtype=torch.float16)
+    if not str(device).startswith("cuda"):
+        return model, "cpu"
+    kernel = _apply_flashinfer(model)
+    _warmup_graphs(model)
+    return model, kernel
+
+
+def _move_to_gpu(model: Any) -> tuple[Any, str]:
+    """CPU-snapshot path: the weights are already in memory. Move, then patch."""
+    import torch
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("OmniVoice is GPU-only; this container has no CUDA device")
+    model.to("cuda")
+    torch.cuda.synchronize()
+    kernel = _apply_flashinfer(model)
+    _warmup_graphs(model)
+    return model, kernel
+
+
+def _touch_cuda() -> None:
+    import torch
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("OmniVoice is GPU-only; this container has no CUDA device")
+    torch.cuda.synchronize()
+
+
+_cls_kwargs: dict[str, Any] = dict(
     image=image,
     gpu=GPU,
     cpu=4,
@@ -235,56 +364,100 @@ def _realtime(audio_s: float, infer_s: float) -> float | None:
     max_containers=max_containers(),
     scaledown_window=scaledown_seconds(),
     secrets=[modal.Secret.from_name(SECRET_NAME)],
-    volumes={"/weights": weights},
+    volumes={"/jit": jit_cache},
+    enable_memory_snapshot=True,
 )
+if _GPU_SNAPSHOT:
+    _cls_kwargs["experimental_options"] = {"enable_gpu_snapshot": True}
+
+
+@app.cls(**_cls_kwargs)
 @modal.concurrent(max_inputs=1)
 class OmniVoiceWorker:
-    @modal.enter()
+    @modal.enter(snap=True)
     def load(self) -> None:
-        import torch
-        from omnivoice import OmniVoice
-
         started = time.perf_counter()
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        if self.device != "cuda":
-            raise RuntimeError("OmniVoice is GPU-only; this container has no CUDA device")
-        self.model = OmniVoice.from_pretrained(
-            _MODEL_ID,
-            device_map="cuda:0",
-            dtype=torch.float16,
+        self._snap_mono = time.monotonic()
+        self._lane = _GpuLane()
+        # GPU snapshot: weights, FlashInfer, and the graphs live on the GPU
+        # thread that the snapshot restores. CPU snapshot: weights stay on
+        # CPU here, and the plain enter moves them after restore.
+        device = "cuda:0" if _GPU_SNAPSHOT else "cpu"
+        self.model, self.kernel = self._lane.submit(
+            lambda: _load_omnivoice(device),
+            timeout=CONTAINER_TIMEOUT_S,
         )
-        self.kernel = _apply_flashinfer(self.model)
+        try:
+            jit_cache.commit()
+        except Exception as err:
+            print(f"[omnivoice] jit cache commit skipped ({err})", flush=True)
         self.load_s = round(time.perf_counter() - started, 3)
+        self.restore_s = 0.0
+        self.boot = "created"
         print(
-            f"[omnivoice] loaded fp16 on {GPU} in {self.load_s}s kernel={self.kernel} "
+            f"[omnivoice] snapshot load {self.load_s}s device={device} "
+            f"kernel={self.kernel} gpu_snapshot={int(_GPU_SNAPSHOT)} "
             f"upstream={UPSTREAM_COMMIT[:12]}",
             flush=True,
         )
 
-    def _render(self, body: dict[str, Any]) -> dict[str, Any]:
-        import torch
+    @modal.enter()
+    def open_after_restore(self) -> None:
+        started = time.perf_counter()
+        snap = getattr(self, "_snap_mono", None)
+        now = time.monotonic()
+        restored = isinstance(snap, float) and now + 0.5 < snap
+        self.boot = "restored" if restored else "created"
+        if not _GPU_SNAPSHOT:
+            self.model, self.kernel = self._lane.submit(
+                lambda: _move_to_gpu(self.model),
+                timeout=CONTAINER_TIMEOUT_S,
+            )
+        else:
+            self._lane.submit(lambda: _touch_cuda(), timeout=60)
+        self.restore_s = round(time.perf_counter() - started, 3)
+        print(
+            f"[omnivoice] boot={self.boot} restore_s={self.restore_s} "
+            f"kernel={self.kernel} load_s={self.load_s}",
+            flush=True,
+        )
 
+    def _render(self, body: dict[str, Any]) -> dict[str, Any]:
         # The cap is the contract max, not how many containers the app may open.
         parsed = parse_batch_request(body, batch_max=8)
         waveform, sr = _load_reference(parsed["reference_audio"])
-        torch.manual_seed(parsed["seed"])
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(parsed["seed"])
-        prompt = self.model.create_voice_clone_prompt(
-            ref_audio=(waveform, sr),
-            ref_text=parsed["reference_transcript"],
-            preprocess_prompt=parsed["preprocess_prompt"],
-        )
         texts = [item["text"] for item in parsed["items"]]
         started = time.perf_counter()
-        audios = self.model.generate(
-            text=texts,
-            language=["English"] * len(texts),
-            voice_clone_prompt=prompt,
-            num_step=parsed["num_step"],
-            preprocess_prompt=parsed["preprocess_prompt"],
-            postprocess_output=False,
-        )
+
+        def _speak() -> list[Any]:
+            import torch
+
+            torch.manual_seed(parsed["seed"])
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(parsed["seed"])
+            prompt = self.model.create_voice_clone_prompt(
+                ref_audio=(waveform, sr),
+                ref_text=parsed["reference_transcript"],
+                preprocess_prompt=parsed["preprocess_prompt"],
+            )
+            audios = self.model.generate(
+                text=texts,
+                language=["English"] * len(texts),
+                voice_clone_prompt=prompt,
+                num_step=parsed["num_step"],
+                preprocess_prompt=parsed["preprocess_prompt"],
+                postprocess_output=False,
+            )
+            import numpy as np
+
+            out = []
+            for audio in audios:
+                if hasattr(audio, "detach"):
+                    audio = audio.detach().float().cpu().numpy()
+                out.append(np.asarray(audio, dtype=np.float32))
+            return out
+
+        audios = self._lane.submit(_speak, timeout=CONTAINER_TIMEOUT_S)
         infer_s = time.perf_counter() - started
         rows = []
         audio_s = 0.0
@@ -326,6 +499,15 @@ class OmniVoiceWorker:
 
         if not _token_ok(_presented_token(request.headers)):
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+        if isinstance(body, dict) and body.get("warm") is True:
+            return {
+                "ok": True,
+                "state": "warm",
+                "boot": self.boot,
+                "kernel": self.kernel,
+                "load_s": self.load_s,
+                "restore_s": self.restore_s,
+            }
         try:
             return self._render(body)
         except OmniVoiceRequestError as err:
@@ -336,6 +518,18 @@ class OmniVoiceWorker:
                 {"ok": False, "error": "omnivoice render failed"},
                 status_code=500,
             )
+
+    @modal.method()
+    def probe(self) -> dict[str, Any]:
+        """Boot timing only. The first call builds the snapshot; the next restores it."""
+        return {
+            "gpu": GPU,
+            "boot": self.boot,
+            "kernel": self.kernel,
+            "load_s": self.load_s,
+            "restore_s": self.restore_s,
+            "gpu_snapshot": _GPU_SNAPSHOT,
+        }
 
     @modal.method()
     def benchmark(self) -> dict[str, Any]:
@@ -377,7 +571,10 @@ class OmniVoiceWorker:
         return {
             "gpu": GPU,
             "kernel": self.kernel,
+            "boot": self.boot,
             "load_s": self.load_s,
+            "restore_s": self.restore_s,
+            "gpu_snapshot": _GPU_SNAPSHOT,
             "recipe": single["recipe"],
             "opening_section_chars": OPENING_SECTION_CHARS,
             "usd_per_gpu_hour_assumed": rate,

@@ -6,6 +6,7 @@ import { resetDatabase } from "@/test/harness";
 import {
   claimWarmPool,
   KOKORO_WARM_HOLD_MS,
+  OMNIVOICE_WARM_HOLD_MS,
   poolsForWarm,
   postWarm,
   releaseWarmPool,
@@ -33,6 +34,8 @@ const ENV_KEYS = [
   "WORKER_URL",
   "WORKER_SECRET",
   "WORKER",
+  "OMNIVOICE_TTS_URL",
+  "OMNIVOICE_TOKEN",
 ] as const;
 
 describe("shared capacity warm", () => {  const prior = new Map<string, string | undefined>();
@@ -95,6 +98,41 @@ describe("shared capacity warm", () => {  const prior = new Map<string, string |
       voiceId: "drew",
       reason: "voice",
     });
+  });
+
+  it("warms OmniVoice on a new book when the saved voice is a clone", async () => {
+    await resetDatabase();
+    setEnv("WORKER_URL", undefined);
+    setEnv("WORKER_SECRET", undefined);
+    setEnv("MODAL_CPU_URL", "https://cpu.example.modal.run");
+    setEnv("MODAL_CPU_TOKEN", "cpu-token");
+    setEnv("OMNIVOICE_TTS_URL", "https://omnivoice.example.modal.run");
+    setEnv("OMNIVOICE_TOKEN", "ov-token");
+    expect(poolsForWarm({ reason: "create", voiceId: "clone:abc" })).toEqual([
+      "cpu",
+      "omnivoice",
+    ]);
+    // The voice page still does not start a GPU. Play is a stored clip.
+    expect(poolsForWarm({ reason: "voice", voiceId: "clone:abc" })).toEqual([]);
+    expect(warmHoldMs("omnivoice")).toBe(OMNIVOICE_WARM_HOLD_MS);
+    expect(OMNIVOICE_WARM_HOLD_MS).toBe(30_000);
+    expect(warmTarget("omnivoice")?.url).toBe("https://omnivoice.example.modal.run");
+    const bodies: unknown[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      bodies.push({ url, body: JSON.parse(String(init?.body)) });
+      return new Response("{}", { status: 200 });
+    });
+    const result = await warmSharedCapacity({
+      reason: "create",
+      voiceId: "clone:abc",
+      now: 20,
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(result.posted).toEqual(["cpu", "omnivoice"]);
+    expect(bodies).toEqual([
+      { url: "https://cpu.example.modal.run", body: { warm: true } },
+      { url: "https://omnivoice.example.modal.run", body: { warm: true } },
+    ]);
   });
 
   it("points the Kokoro pool at Drew's endpoint first, then Walter's", () => {

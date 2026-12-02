@@ -63,6 +63,12 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert "whl/cu129" in worker
     assert "download-kernels --sm sm89 --sm sm86" in worker
     assert "enable_cuda_graph=True" in worker
+    assert "enable_memory_snapshot=True" in worker
+    assert '"enable_gpu_snapshot": True' in worker
+    assert worker.count("@modal.enter(snap=True)") == 1
+    assert "snapshot_download('k2-fsa/OmniVoice')" in worker
+    assert "HF_HUB_OFFLINE" in worker
+    assert "FLASHINFER_CACHE_DIR" in worker
     # Reference trim is off unless asked for. There is no second correction.
     assert preprocess_prompt({}) is False
     assert preprocess_prompt({"OMNIVOICE_PREPROCESS": "1"}) is True
