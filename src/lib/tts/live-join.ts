@@ -23,6 +23,7 @@ import {
 } from "@/lib/tts/live-publish";
 import {
   appendMasteredSection,
+  appendMasteredSections,
   COPY_JOIN_MIN_SECONDS,
   indexMp3Packets,
   joinMasteredMp3s,
@@ -63,6 +64,15 @@ type Memory = {
 
 const queues = new Map<string, Promise<unknown>>();
 const memory = new Map<string, Memory>();
+const latest = new Map<string, Parameters<typeof extendLiveJoin>[0]>();
+const superseded = new Set<string>();
+
+/**
+ * Sections scored in one copy-join. One ffmpeg pass over this many files
+ * replaces a serial append per section, which was one `copy-joined` every
+ * few seconds and held the next Kokoro wave until the queue drained.
+ */
+export const LIVE_JOIN_BATCH = 16;
 
 function enqueue<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
   const prev = queues.get(jobId) ?? Promise.resolve();
@@ -195,8 +205,37 @@ async function reencodeTail(held: Buffer, files: string[], workDir: string): Pro
 }
 
 /**
+ * Stop queued live joins for this book. The batch already inside ffmpeg
+ * finishes, then skips its upload. The final streamed concat can replace
+ * the partial file without waiting for every remaining section.
+ */
+export function supersedeLiveJoin(jobId: string): void {
+  superseded.add(jobId);
+  latest.delete(jobId);
+}
+
+/** A later tick may publish again. The completion path is what supersedes. */
+export function resumeLiveJoin(jobId: string): void {
+  superseded.delete(jobId);
+}
+
+/** True when the rolling file already contains every section. */
+export async function liveJoinCovers(jobId: string, total: number): Promise<boolean> {
+  if (total <= 0) return false;
+  const resident = memory.get(jobId);
+  if (resident && resident.joined >= total) return true;
+  const disk = await readState(jobId);
+  return Boolean(disk && disk.joined >= total);
+}
+
+/**
  * Append newly contiguous mastered sections. Short sections are held and
  * folded into the next piece, so bytes already published stay a prefix.
+ *
+ * Calls coalesce: a later snapshot for the same book replaces one that has
+ * not started, and each pass copy-joins up to {@link LIVE_JOIN_BATCH}
+ * sections. The returned promise resolves when this book's queue has caught
+ * up to the newest snapshot, or when the book has been superseded.
  */
 export async function extendLiveJoin(opts: {
   jobId: string;
@@ -206,7 +245,26 @@ export async function extendLiveJoin(opts: {
   flush?: boolean;
   holdsLease?: () => Promise<boolean>;
 }): Promise<LiveJoinResult | null> {
-  return enqueue(opts.jobId, () => extendBody(opts));
+  if (superseded.has(opts.jobId)) return null;
+  latest.set(opts.jobId, opts);
+  return enqueue(opts.jobId, () => drainLiveJoin(opts.jobId));
+}
+
+async function drainLiveJoin(jobId: string): Promise<LiveJoinResult | null> {
+  let last: LiveJoinResult | null = null;
+  while (!superseded.has(jobId)) {
+    const opts = latest.get(jobId);
+    if (!opts) return last;
+    const before = memory.get(jobId)?.joined ?? 0;
+    const ready = masteredPrefix(opts.segments).length;
+    if (before >= ready && opts.flush !== true) return last;
+    const result = await extendBody(opts);
+    if (result) last = result;
+    const after = memory.get(jobId)?.joined ?? before;
+    const still = masteredPrefix((latest.get(jobId) ?? opts).segments).length;
+    if (after <= before || after >= still) return last;
+  }
+  return last;
 }
 
 async function extendBody(opts: {
@@ -217,6 +275,7 @@ async function extendBody(opts: {
   flush?: boolean;
   holdsLease?: () => Promise<boolean>;
 }): Promise<LiveJoinResult | null> {
+  if (superseded.has(opts.jobId)) return null;
   const prefix = masteredPrefix(opts.segments);
   if (prefix.length === 0) return null;
   const crossfadeMs = opts.crossfadeMs ?? resolveConcatCrossfadeMs();
@@ -248,6 +307,7 @@ async function extendBody(opts: {
     totalSeconds: built.cursor.totalSeconds,
   };
   if (delta.length > 0 || opts.flush) {
+    if (superseded.has(opts.jobId)) return null;
     const heldBefore = opts.holdsLease ? await opts.holdsLease() : true;
     if (!heldBefore) throw leaseLost();
     const abort = new AbortController();
@@ -442,7 +502,42 @@ async function joinPrefix(
   let lastPiece = resume?.lastPiece ?? "";
   let pending: string[] = [];
   const start = resume?.joined ?? 0;
-  for (let index = start; index < prefix.length; index++) {
+  let index = start;
+  while (index < prefix.length) {
+    if (
+      pending.length === 0 &&
+      prefix.length - index >= 2 &&
+      (!lastPiece || path.basename(lastPiece).startsWith("sec-"))
+    ) {
+      const count = Math.min(LIVE_JOIN_BATCH, prefix.length - index);
+      const files: string[] = [];
+      for (let offset = 0; offset < count; offset++) {
+        files.push(await sectionFile(jobId, prefix[index + offset]!));
+      }
+      const step = await appendMasteredSections({
+        joined: audio,
+        cursor,
+        previousFile: audio ? lastPiece : null,
+        nextFiles: files,
+        previousJoin: joins[Math.max(0, index - 1)] ?? joins[0]!,
+        nextJoins: files.map((_, offset) => joins[index + offset] ?? "paragraph"),
+        crossfadeMs,
+        workDir: path.join(jobScratchDir(jobId), `batch-${index}`),
+        run: spawnFfmpeg,
+        timeoutMs: 120_000,
+      });
+      if (
+        !("rebuild" in step) &&
+        (audio || step.cursor.totalSeconds >= COPY_JOIN_MIN_SECONDS)
+      ) {
+        audio = step.audio;
+        cursor = step.cursor;
+        lastPiece = files[files.length - 1]!;
+        index += count;
+        // One batch per call so a final concat can supersede the rest.
+        break;
+      }
+    }
     const file = await sectionFile(jobId, prefix[index]!);
     pending.push(file);
     const work = path.join(jobScratchDir(jobId), `fold-${index}`);
@@ -460,8 +555,14 @@ async function joinPrefix(
       run: spawnFfmpeg,
       timeoutMs: 120_000,
     });
-    if ("rebuild" in step) continue;
-    if (!audio && step.cursor.totalSeconds < COPY_JOIN_MIN_SECONDS) continue;
+    if ("rebuild" in step) {
+      index += 1;
+      continue;
+    }
+    if (!audio && step.cursor.totalSeconds < COPY_JOIN_MIN_SECONDS) {
+      index += 1;
+      continue;
+    }
     const folded = [...pending];
     audio = step.audio;
     cursor = step.cursor;
@@ -473,6 +574,7 @@ async function joinPrefix(
     }
     lastPiece = combined;
     pending = [];
+    index += 1;
   }
   if (flush && pending.length > 0 && audio && cursor) {
     const stable = await publishedPrefix(audio, STABLE_HOLD_SECONDS);
@@ -531,7 +633,7 @@ async function joinPrefix(
   return {
     audio,
     cursor,
-    joined: prefix.length - pending.length,
+    joined: index - pending.length,
     lastPiece,
   };
 }

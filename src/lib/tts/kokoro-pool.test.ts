@@ -545,6 +545,23 @@ describe("audio-sized Kokoro lanes", () => {
     expect(kokoroStreamsPerContainer({ KOKORO_STREAMS_PER_CONTAINER: "99" } as NodeJS.ProcessEnv)).toBe(8);
   });
 
+  it("gives one 256-section ONNX book every call in a 16-container fleet", () => {
+    // 92.5k characters is about 97 minutes. The audio cap is far above 64,
+    // and 256 sections fill four waves at 64 lanes, so the book keeps the
+    // whole fleet: 16 containers × 4 streams.
+    expect(
+      planKokoroBookLanes({
+        configured: 64,
+        fleet: 64,
+        activeBooks: 1,
+        remainingSections: 256,
+        remainingChars: 92_500,
+        streamsPerContainer: 4,
+        rank: 0,
+      })
+    ).toBe(64);
+  });
+
   it("sizes a 16-minute book at 12 containers and 48 calls", () => {
     // 16 minutes is 960 s. One container per 80 s is 12 containers, 48 calls.
     expect(kokoroAudioLaneCap(16_000, 4)).toBe(48);

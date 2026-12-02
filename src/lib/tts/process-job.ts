@@ -188,7 +188,14 @@ import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { CpuBacklogError, CpuSaturatedError } from "@/lib/cpu/errors";
 import { cpuYieldSeconds } from "@/lib/cpu/deadlines";
 import { holdBookConcat } from "@/lib/cpu/runner";
-import { awaitLiveJoin, extendLiveJoin, finalizeLiveJoin } from "@/lib/tts/live-join";
+import {
+  awaitLiveJoin,
+  extendLiveJoin,
+  finalizeLiveJoin,
+  liveJoinCovers,
+  resumeLiveJoin,
+  supersedeLiveJoin,
+} from "@/lib/tts/live-join";
 import { commitSectionAudio, promoteFinishedSections, recoverOrphanRawSections } from "@/lib/cpu/section-publish";
 import { requeueExpiredCpuTasks } from "@/lib/cpu/tasks";
 import { runInsideCpuTask } from "@/lib/cpu/task-slot";
@@ -2285,7 +2292,7 @@ async function runClaimedTick(
   }
   let cpuBacklog = promoted.waiting;
   const liveJoinOn = !process.env.VITEST || process.env.TTS_LIVE_JOIN === "1";
-  let liveJoinTail: Promise<unknown> = Promise.resolve();
+  if (liveJoinOn) resumeLiveJoin(jobId);
 
   const provider = resolveStockAdapter({
     provider: providerId,
@@ -2701,10 +2708,14 @@ async function runClaimedTick(
           job.clone_wait_started_at = null;
         });
         if (liveJoinOn && stored.mastered && stored.path.endsWith(".mp3")) {
+          // The section is ready once its file is stored. The rolling
+          // playback file catches up on its own queue, in batches, and
+          // must not hold the next Kokoro call. A lost lease refuses the
+          // upload; the final concat replaces a file that is still behind.
           const snapshot = segments;
           const crossfadeMs =
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
-          liveJoinTail = extendLiveJoin({
+          void extendLiveJoin({
             jobId,
             segments: snapshot,
             joinKinds: packed.map((section) => section.joinKind),
@@ -2727,7 +2738,6 @@ async function runClaimedTick(
                 err instanceof Error ? err.message : err
               );
             });
-          await liveJoinTail;
         }
       } finally {
         endLife();
@@ -3917,25 +3927,32 @@ async function runClaimedTick(
               `not a complete audiobook (${total - doneCount} missing)`
       );
     };
-    if (liveJoinOn) await liveJoinTail.catch(() => undefined);
     let rolling: Awaited<ReturnType<typeof finalizeLiveJoin>> = null;
     if (liveJoinOn && complete && holesLeft === 0) {
       const crossfadeMs =
         typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
-      try {
-        await extendLiveJoin({
-          jobId,
-          segments,
-          joinKinds: packed.map((section) => section.joinKind),
-          crossfadeMs,
-          flush: true,
-          holdsLease: () => liveJoinHoldsLease(jobId, lease),
-        });
-      } catch (err) {
-        console.warn(
-          `[Job ${jobId}] live-join flush:`,
-          err instanceof Error ? err.message : err
-        );
+      const covered = await liveJoinCovers(jobId, total);
+      if (!covered) {
+        // The render is done. A backlog of copy-joins must not delay the
+        // book: drop the queue and let the streamed concat write full.mp3.
+        supersedeLiveJoin(jobId);
+        await awaitLiveJoin(jobId);
+      } else {
+        try {
+          await extendLiveJoin({
+            jobId,
+            segments,
+            joinKinds: packed.map((section) => section.joinKind),
+            crossfadeMs,
+            flush: true,
+            holdsLease: () => liveJoinHoldsLease(jobId, lease),
+          });
+        } catch (err) {
+          console.warn(
+            `[Job ${jobId}] live-join flush:`,
+            err instanceof Error ? err.message : err
+          );
+        }
       }
       try {
         // A flush that throws must not hide a file that already covers

@@ -2161,7 +2161,14 @@ deadline the per-tick claim budget stays at the provider fan-out so a
 deadline-less worker cannot run away. Kokoro's pool width is
 `sowellBookLanes()` (unset: 16 on torch, the ONNX call cap otherwise —
 64 at 16 containers × 4 streams). `TTS_SECTIONS_PER_TICK` does not size
-it. Fair share and the audio cap still do. Claims are in-memory; each finished
+it. Fair share and the audio cap still do. The shared `kokoro` permit uses
+the same call cap. `provider_slots` clamps a requested cap at 64
+(`PROVIDER_SLOT_CAP_CEILING`), not 32: 32 calls is 8 of the 16 containers,
+which is what book `604b9f1d` actually ran. A section store does not wait
+for the live join. `extendLiveJoin` coalesces ready sections into one
+copy-join of up to 16 files. If that file does not cover the book when
+the last section is stored, the worker supersedes the queue and
+`materializeFullAudiobook` streams `full.mp3`. Claims are in-memory; each finished
 section writes `segments_json`, so a restarted worker re-claims only the
 unfinished ones. Direct Fish keeps the batch barrier and uses `withFishSlot`.
 Clone calls use `withCloneBatchSlot`, not the Fish account slot. An Edge 429
@@ -2315,7 +2322,9 @@ books or doubling provider calls:
   raise production `echomancer-s2-clone` above `max_containers` 1; a second
   book queues on that GPU. Rows are renewed by the same
   heartbeat and deleted on tick end, shutdown, or expiry. Slot ids on
-  `provider_slots` are `0 .. cap-1`. Acquire steals a row only after
+  `provider_slots` are `0 .. cap-1`, and the table refuses a cap above 64
+  so the ONNX Kokoro fleet (16 × 4) fits and a Fish or Edge cap does not
+  grow. Acquire steals a row only after
   `expires_at`. Release and renew require the owner token. Renew runs inside
   the existing lease heartbeat (one extra `UPDATE` per beat, not a poller).
   A full cap is tried once. Sections that already hold a slot finish and
