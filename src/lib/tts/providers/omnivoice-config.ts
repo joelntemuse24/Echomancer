@@ -15,7 +15,8 @@ export const OMNIVOICE_FALLBACK_WARNING =
 export const OMNIVOICE_USAGE_ACTION = "omnivoice_clone";
 
 export const OMNIVOICE_NUM_STEP_DEFAULT = 16;
-export const OMNIVOICE_BATCH_DEFAULT = 4;
+/** Sections per GPU call after the opening. Eight is the L4 hard cap. */
+export const OMNIVOICE_BATCH_DEFAULT = 6;
 export const OMNIVOICE_BATCH_MAX = 8;
 export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
 export const OMNIVOICE_SECTION_CHARS_MIN = 800;

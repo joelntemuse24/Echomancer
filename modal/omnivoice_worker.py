@@ -16,8 +16,9 @@ sample), ephemeral so it does not deploy the app:
 
 The container loads k2-fsa/OmniVoice in fp16, encodes the reference once,
 and calls `generate` on the whole batch (the `omnivoice-infer-batch` path).
-FlashInfer is applied when `omnivoice.models.omnivoice_flashinfer` imports.
-A missing package logs and stays on PyTorch. Reference silence-trim is off
+The image installs flashinfer-python 0.7.6 for torch 2.8 CUDA 12.9, with
+the sm89 and sm86 kernels already downloaded, and applies it before the
+first call. A missing package logs and stays on PyTorch. Reference silence-trim is off
 unless the request sets `preprocess_prompt` (the worker only does that when
 `OMNIVOICE_PREPROCESS=1`). Output fade and pad stay off.
 
@@ -63,10 +64,14 @@ image = (
     .apt_install("ffmpeg", "libsndfile1", "espeak-ng", "git")
     .pip_install("fastapi[standard]==0.115.6")
     .run_commands(
-        "pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128",
+        # CUDA 12.9 matches flashinfer-python 0.7.6. The package is a shim;
+        # the next command downloads the L4 (sm89) and A10G (sm86) kernels
+        # so the first book does not compile them.
+        "pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu129",
         "pip install "
         f"'omnivoice @ git+https://github.com/k2-fsa/OmniVoice.git@{UPSTREAM_COMMIT}' "
-        "soundfile==0.13.1",
+        "soundfile==0.13.1 'flashinfer-python==0.7.6'",
+        "python -m flashinfer download-kernels --sm sm89 --sm sm86",
     )
     .env(
         {
@@ -83,13 +88,20 @@ image = (
 app = modal.App(APP_NAME)
 weights = modal.Volume.from_name("echomancer-omnivoice-weights", create_if_missing=True)
 
-# Gettysburg Address, public domain. One sentence. The bench reference is
-# espeak of that same sentence, not a customer recording.
-_BENCH_REFERENCE = (
-    "Four score and seven years ago our fathers brought forth on this continent, "
-    "a new nation, conceived in Liberty, and dedicated to the proposition that "
-    "all men are created equal."
+# Gettysburg Address, public domain. The bench reference is espeak of the
+# opening sentence, not a customer recording. The batch is the same address
+# split into sentences so one warm call can measure a minute of audio.
+_BENCH_SENTENCES = (
+    "Four score and seven years ago our fathers brought forth on this continent, a new nation, conceived in Liberty, and dedicated to the proposition that all men are created equal.",
+    "Now we are engaged in a great civil war, testing whether that nation, or any nation so conceived and so dedicated, can long endure.",
+    "We are met on a great battle-field of that war.",
+    "We have come to dedicate a portion of that field, as a final resting place for those who here gave their lives that that nation might live.",
+    "It is altogether fitting and proper that we should do this.",
+    "But, in a larger sense, we can not dedicate, we can not consecrate, we can not hallow this ground.",
+    "The brave men, living and dead, who struggled here, have consecrated it, far above our poor power to add or detract.",
+    "The world will little note, nor long remember what we say here, but it can never forget what they did here.",
 )
+_BENCH_REFERENCE = _BENCH_SENTENCES[0]
 _BENCH_TEXT = _BENCH_REFERENCE
 
 # Modal's published L4 rate, used only to turn a measured wall clock into
@@ -194,17 +206,23 @@ def _pcm_to_mp3(samples: Any, sample_rate: int) -> tuple[bytes, float]:
 
 def _apply_flashinfer(model: Any) -> str:
     try:
+        import flashinfer
         from omnivoice.models.omnivoice_flashinfer import apply_flashinfer
     except Exception as err:
         print(f"[omnivoice] flashinfer unavailable ({err}); pytorch batch", flush=True)
         return "pytorch"
-    try:
-        apply_flashinfer(model)
-    except Exception as err:
-        print(f"[omnivoice] flashinfer apply failed ({err}); pytorch batch", flush=True)
-        return "pytorch"
-    print("[omnivoice] flashinfer batch path on", flush=True)
+    version = getattr(flashinfer, "__version__", "unknown")
+    # CUDA graphs are the 16-step path upstream documents. A failure here is
+    # a broken patch, so it is not served as a quiet PyTorch fallback.
+    apply_flashinfer(model, enable_cuda_graph=True)
+    print(f"[omnivoice] flashinfer {version} batch path on graphs=1", flush=True)
     return "flashinfer"
+
+
+def _realtime(audio_s: float, infer_s: float) -> float | None:
+    if infer_s <= 0:
+        return None
+    return round(audio_s / infer_s, 3)
 
 
 @app.cls(
@@ -294,6 +312,7 @@ class OmniVoiceWorker:
             "recipe": parsed["recipe"],
             "sample_rate": int(self.model.sampling_rate),
             "infer_s": round(infer_s, 3),
+            "audio_s": round(audio_s, 3),
             "items": rows,
         }
 
@@ -320,7 +339,12 @@ class OmniVoiceWorker:
 
     @modal.method()
     def benchmark(self) -> dict[str, Any]:
-        """One public-domain passage. The reference is espeak, not a user."""
+        """One warm container: a single sentence, then a multi-sentence batch.
+
+        Both generates share the model loaded in enter(). The clip that
+        comes back is the single sentence. The batch stays on the GPU and
+        only its duration is returned.
+        """
 
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = os.path.join(tmp, "ref.wav")
@@ -332,40 +356,47 @@ class OmniVoiceWorker:
             )
             with open(wav_path, "rb") as handle:
                 raw = handle.read()
-        started = time.perf_counter()
-        rendered = self._render(
+        body = {
+            "reference_audio_base64": base64.b64encode(raw).decode("ascii"),
+            "reference_transcript": _BENCH_REFERENCE,
+            "num_step": num_step(),
+            "preprocess_prompt": preprocess_prompt(),
+            "seed": 7,
+        }
+        single = self._render({**body, "items": [{"key": "gettysburg", "text": _BENCH_TEXT}]})
+        batched = self._render(
             {
-                "reference_audio_base64": base64.b64encode(raw).decode("ascii"),
-                "reference_transcript": _BENCH_REFERENCE,
-                "num_step": num_step(),
-                "preprocess_prompt": preprocess_prompt(),
-                "seed": 7,
-                "items": [{"key": "gettysburg", "text": _BENCH_TEXT}],
+                **body,
+                "items": [
+                    {"key": f"s{i}", "text": text} for i, text in enumerate(_BENCH_SENTENCES)
+                ],
             }
         )
-        infer_s = time.perf_counter() - started
-        item = rendered["items"][0]
-        audio_s = float(item["duration_s"])
+        clip = single["items"][0]
         rate = L4_USD_PER_HOUR if GPU == "L4" else A10G_USD_PER_HOUR
-        rtf = infer_s / audio_s if audio_s else None
         return {
             "gpu": GPU,
             "kernel": self.kernel,
             "load_s": self.load_s,
-            "infer_s": round(infer_s, 3),
-            "audio_s": round(audio_s, 3),
-            "audio_b64": item.get("audio_b64"),
-            "content_type": item.get("content_type"),
-            "rtf": None if rtf is None else round(rtf, 4),
-            "audio_s_per_wall_s": None if not infer_s else round(audio_s / infer_s, 4),
-            "chars": len(_BENCH_TEXT),
+            "recipe": single["recipe"],
             "opening_section_chars": OPENING_SECTION_CHARS,
             "usd_per_gpu_hour_assumed": rate,
-            "usd_per_audio_hour_steady": None
-            if rtf is None
-            else round(rtf * rate, 4),
-            "recipe": rendered["recipe"],
             "reference": "espeak-ng of the public-domain Gettysburg opening",
+            "single": {
+                "infer_s": single["infer_s"],
+                "audio_s": single["audio_s"],
+                "realtime": _realtime(float(single["audio_s"]), float(single["infer_s"])),
+                "text_chars": len(_BENCH_TEXT),
+                "audio_b64": clip.get("audio_b64"),
+                "content_type": clip.get("content_type"),
+            },
+            "batch": {
+                "rows": len(_BENCH_SENTENCES),
+                "infer_s": batched["infer_s"],
+                "audio_s": batched["audio_s"],
+                "realtime": _realtime(float(batched["audio_s"]), float(batched["infer_s"])),
+                "text_chars": sum(len(text) for text in _BENCH_SENTENCES),
+            },
         }
 
 
@@ -376,17 +407,12 @@ def bench() -> None:
     wall_started = time.perf_counter()
     result = OmniVoiceWorker().benchmark.remote()
     wall_s = time.perf_counter() - wall_started
-    audio_b64 = result.pop("audio_b64", None)
+    single = result.get("single") or {}
+    audio_b64 = single.pop("audio_b64", None) if isinstance(single, dict) else None
     out = os.environ.get("OMNIVOICE_BENCH_OUT", "").strip()
     if audio_b64 and out:
         with open(out, "wb") as handle:
             handle.write(base64.b64decode(audio_b64))
         result["audio_path"] = out
-    audio_s = float(result.get("audio_s") or 0)
-    rate = float(result.get("usd_per_gpu_hour_assumed") or 0)
-    result["wall_s"] = round(wall_s, 3)
-    result["cold_s"] = round(max(0.0, wall_s - float(result.get("infer_s") or 0)), 3)
-    if audio_s and rate:
-        result["usd_per_audio_hour_including_cold"] = round((wall_s / audio_s) * rate, 4)
-        result["usd_this_run"] = round(wall_s / 3600 * rate, 4)
+    result["client_wall_s"] = round(wall_s, 3)
     print(json.dumps(result, indent=2))

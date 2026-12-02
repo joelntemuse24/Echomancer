@@ -7,9 +7,10 @@ The app is GPU-only. There is no CPU backend. `OMNIVOICE_BACKEND=cpu` is not
 a path: the fleet is one L4 (or A10G) class that scales to zero.
 
 Upstream is k2-fsa/OmniVoice at commit 4d5ed0f (2026-11-20). A batch is one
-`OmniVoice.generate` call over several texts that share one reference, which
-is the same shape as `omnivoice-infer-batch`. FlashInfer is applied in the
-container when the package imports; a missing package stays on PyTorch.
+`OmniVoice.generate` call over several sentences or sections that share one
+reference, which is the same shape as `omnivoice-infer-batch`. The image
+installs flashinfer-python 0.7.6 against torch 2.8 CUDA 12.9 and applies it
+before the first call. A missing package stays on PyTorch.
 """
 
 from __future__ import annotations
@@ -41,9 +42,10 @@ SCALEDOWN_DEFAULT_S = 10
 SCALEDOWN_MIN_S = 2
 SCALEDOWN_MAX_S = 10
 
-# One HTTP call, several sections. Four is enough to fill an L4 without a
-# wide page of 8,000-character rows.
-BATCH_DEFAULT = 4
+# One HTTP call, several sentences or sections, packed into one generate.
+# Six is the L4 default: a page of short sections stays under 24 GB. Eight
+# is the hard cap so a long row cannot open a wide batch on that GPU.
+BATCH_DEFAULT = 6
 BATCH_MAX = 8
 
 # Upstream's faster setting. 32 is the paper default; 16 is the documented

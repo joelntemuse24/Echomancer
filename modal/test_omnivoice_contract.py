@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from omnivoice_contract import (
+    BATCH_DEFAULT,
     BATCH_MAX,
     CONTAINER_TIMEOUT_S,
     GPU_DEFAULT,
@@ -17,6 +18,7 @@ from omnivoice_contract import (
     SCALEDOWN_MAX_S,
     SCALEDOWN_MIN_S,
     OmniVoiceRequestError,
+    batch_limit,
     gpu_name,
     max_containers,
     num_step,
@@ -55,6 +57,12 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "5"}) == 5
     assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "1"}) == SCALEDOWN_MIN_S
     assert num_step({}) == NUM_STEP_DEFAULT == 16
+    assert batch_limit({}) == BATCH_DEFAULT == 6
+    assert batch_limit({"OMNIVOICE_BATCH_SIZE": "99"}) == BATCH_MAX == 8
+    assert "flashinfer-python==0.7.6" in worker
+    assert "whl/cu129" in worker
+    assert "download-kernels --sm sm89 --sm sm86" in worker
+    assert "enable_cuda_graph=True" in worker
     # Reference trim is off unless asked for. There is no second correction.
     assert preprocess_prompt({}) is False
     assert preprocess_prompt({"OMNIVOICE_PREPROCESS": "1"}) is True

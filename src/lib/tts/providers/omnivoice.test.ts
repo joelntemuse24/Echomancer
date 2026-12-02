@@ -4,7 +4,11 @@ import { queryOne } from "@/lib/turso";
 import { logUsage } from "@/lib/turso/jobs";
 import { startFishHttpStream } from "./fish";
 import { usesModalClone } from "./modal-clone";
-import { omnivoiceFallbackPin, omnivoiceTimeoutHoldSec } from "./omnivoice-config";
+import {
+  omnivoiceBatchItems,
+  omnivoiceFallbackPin,
+  omnivoiceTimeoutHoldSec,
+} from "./omnivoice-config";
 import { synthesizeOmniVoice, synthesizeOmniVoiceBatch } from "./omnivoice";
 
 vi.mock("@/lib/turso", () => ({
@@ -31,6 +35,12 @@ describe("OmniVoice is the default clone engine", () => {
     expect(usesModalClone("clone:abc")).toBe(false);
     vi.stubEnv("CLONE_TTS_PROVIDER", "modal");
     expect(usesModalClone("clone:abc")).toBe(true);
+  });
+
+  it("sends six sections per call and stops at eight on an L4", () => {
+    expect(omnivoiceBatchItems({} as NodeJS.ProcessEnv)).toBe(6);
+    expect(omnivoiceBatchItems({ OMNIVOICE_BATCH_SIZE: "99" } as NodeJS.ProcessEnv)).toBe(8);
+    expect(omnivoiceBatchItems({ OMNIVOICE_BATCH_SIZE: "1" } as NodeJS.ProcessEnv)).toBe(1);
   });
 
   it("falls back to S2, then Fish, then nothing", () => {
