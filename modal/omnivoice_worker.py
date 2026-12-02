@@ -89,11 +89,11 @@ image = (
         "from huggingface_hub import snapshot_download; "
         "snapshot_download('k2-fsa/OmniVoice'); "
         "snapshot_download('bosonai/higgs-audio-v2-tokenizer')\"",
-        # transformers 5 pulls kernels-community/rotary while loading. Do that
-        # here, online, into the same HF cache the runtime reads offline.
+        # transformers 5 pulls kernels-community/rotary (version 2) while
+        # loading. Do that here, online, into the same HF cache runtime reads
+        # with HF_HUB_OFFLINE=1. get_kernel needs an explicit version; the
+        # model load is what actually requests version 2.
         "HF_HOME=/opt/omnivoice/hf HF_HUB_ENABLE_HF_TRANSFER=0 python -c \""
-        "from kernels import get_kernel; "
-        "get_kernel('kernels-community/rotary'); "
         "import torch; "
         "from omnivoice import OmniVoice; "
         "OmniVoice.from_pretrained('k2-fsa/OmniVoice', device_map='cpu', dtype=torch.float16)\"",
