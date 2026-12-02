@@ -89,12 +89,12 @@ image = (
         "from huggingface_hub import snapshot_download; "
         "snapshot_download('k2-fsa/OmniVoice'); "
         "snapshot_download('bosonai/higgs-audio-v2-tokenizer')\"",
-        # transformers asks for kernels-community/rotary version 2 only once
-        # the model is on CUDA, so a CPU load does not cache it. Download every
-        # build of that revision into the same HF cache the runtime reads offline.
+        # CUDA load resolves hub kernels that a CPU load never touches. Bake the
+        # ones this model asks for (RoPE, RMSNorm, SiLU) so HF_HUB_OFFLINE holds.
         "HF_HOME=/opt/omnivoice/hf HF_HUB_ENABLE_HF_TRANSFER=0 python -c \""
         "from huggingface_hub import snapshot_download; "
-        "snapshot_download('kernels-community/rotary', repo_type='kernel', revision='v2', allow_patterns=['build/*'])\"",
+        "specs=[('kernels-community/rotary','v2'),('kernels-community/liger-kernels','v4'),('kernels-community/activation','v1')]; "
+        "[snapshot_download(repo, repo_type='kernel', revision=rev, allow_patterns=['build/*']) for repo, rev in specs]\"",
     )
     .env(
         {
