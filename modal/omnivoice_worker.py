@@ -75,6 +75,9 @@ image = (
             "TOKENIZERS_PARALLELISM": "false",
         }
     )
+    # The contract is a sibling module. Without this, the container imports
+    # only the worker file and dies before it loads the model.
+    .add_local_python_source("omnivoice_contract", copy=True)
 )
 
 app = modal.App(APP_NAME)
