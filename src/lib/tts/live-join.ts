@@ -67,6 +67,44 @@ const memory = new Map<string, Memory>();
 const latest = new Map<string, Parameters<typeof extendLiveJoin>[0]>();
 const superseded = new Set<string>();
 
+type UploadSlot = {
+  sealed: boolean;
+  pending: Promise<void> | null;
+};
+
+const uploads = new Map<string, UploadSlot>();
+
+function uploadSlot(jobId: string): UploadSlot {
+  let slot = uploads.get(jobId);
+  if (!slot) {
+    slot = { sealed: false, pending: null };
+    uploads.set(jobId, slot);
+  }
+  return slot;
+}
+
+function openLiveUpload(jobId: string): { finish: () => void } | null {
+  const slot = uploadSlot(jobId);
+  if (slot.sealed || superseded.has(jobId) || slot.pending) return null;
+  let finish!: () => void;
+  slot.pending = new Promise<void>((resolve) => {
+    finish = () => {
+      if (!slot.pending) return;
+      slot.pending = null;
+      resolve();
+    };
+  });
+  return { finish };
+}
+
+/** Wait for a rolling PUT that already started, and refuse one that has not. */
+export async function sealLiveJoinUploads(jobId: string): Promise<void> {
+  const slot = uploadSlot(jobId);
+  slot.sealed = true;
+  const pending = slot.pending;
+  if (pending) await pending.catch(() => undefined);
+}
+
 /**
  * Sections scored in one copy-join. One ffmpeg pass over this many files
  * replaces a serial append per section, which was one `copy-joined` every
@@ -217,6 +255,8 @@ export function supersedeLiveJoin(jobId: string): void {
 /** A later tick may publish again. The completion path is what supersedes. */
 export function resumeLiveJoin(jobId: string): void {
   superseded.delete(jobId);
+  const slot = uploads.get(jobId);
+  if (slot) slot.sealed = false;
 }
 
 /** True when the rolling file already contains every section. */
@@ -307,9 +347,11 @@ async function extendBody(opts: {
     totalSeconds: built.cursor.totalSeconds,
   };
   if (delta.length > 0 || opts.flush) {
-    if (superseded.has(opts.jobId)) return null;
-    const heldBefore = opts.holdsLease ? await opts.holdsLease() : true;
-    if (!heldBefore) throw leaseLost();
+    // The gate opens before the lease read. A tick that seals during that
+    // read waits for this PUT; a seal that already finished makes this
+    // attempt refuse, so a stale `holdsLease` true cannot start a second PUT.
+    const gate = openLiveUpload(opts.jobId);
+    if (!gate) return null;
     const abort = new AbortController();
     const timer = setInterval(() => {
       void opts.holdsLease?.().then((ok) => {
@@ -318,34 +360,48 @@ async function extendBody(opts: {
     }, 400);
     let aborted = false;
     try {
-      if (delta.length > 0) {
-        await uploadFile(
-          `audiobooks/${opts.jobId}`,
-          "full.mp3",
-          published,
-          "audio/mpeg",
-          { abortSignal: abort.signal }
-        );
-        await publishSegment(opts.jobId, remote, delta, abort.signal);
+      if (superseded.has(opts.jobId)) return null;
+      const heldBefore = opts.holdsLease ? await opts.holdsLease() : true;
+      if (!heldBefore) return null;
+      try {
+        if (delta.length > 0) {
+          await uploadFile(
+            `audiobooks/${opts.jobId}`,
+            "full.mp3",
+            published,
+            "audio/mpeg",
+            { abortSignal: abort.signal }
+          );
+          await publishSegment(opts.jobId, remote, delta, abort.signal);
+        }
+        if (opts.flush) await writePlaylistEnd(opts.jobId, published, abort.signal);
+      } catch (err) {
+        aborted = abort.signal.aborted || (err instanceof Error && err.name === "AbortError");
+        if (aborted) throw leaseLost();
+        throw err;
       }
-      if (opts.flush) await writePlaylistEnd(opts.jobId, published, abort.signal);
-    } catch (err) {
-      aborted = abort.signal.aborted || (err instanceof Error && err.name === "AbortError");
-      if (aborted) throw leaseLost();
-      throw err;
+      const heldAfter = opts.holdsLease ? await opts.holdsLease() : true;
+      if (!commitLiveUpload({ heldBefore, aborted, heldAfter })) throw leaseLost();
+      await mkdir(jobScratchDir(opts.jobId), { recursive: true });
+      await writeFile(audioPath(opts.jobId), built.audio);
+      await writeFile(
+        path.join(jobScratchDir(opts.jobId), STATE_FILE),
+        JSON.stringify(state)
+      );
+      memory.set(opts.jobId, { ...built, crossfadeMs });
     } finally {
       clearInterval(timer);
+      gate.finish();
     }
-    const heldAfter = opts.holdsLease ? await opts.holdsLease() : true;
-    if (!commitLiveUpload({ heldBefore, aborted, heldAfter })) throw leaseLost();
+  } else {
+    await mkdir(jobScratchDir(opts.jobId), { recursive: true });
+    await writeFile(audioPath(opts.jobId), built.audio);
+    await writeFile(
+      path.join(jobScratchDir(opts.jobId), STATE_FILE),
+      JSON.stringify(state)
+    );
+    memory.set(opts.jobId, { ...built, crossfadeMs });
   }
-  await mkdir(jobScratchDir(opts.jobId), { recursive: true });
-  await writeFile(audioPath(opts.jobId), built.audio);
-  await writeFile(
-    path.join(jobScratchDir(opts.jobId), STATE_FILE),
-    JSON.stringify(state)
-  );
-  memory.set(opts.jobId, { ...built, crossfadeMs });
   return {
     path: `audiobooks/${opts.jobId}/full.mp3`,
     joined: state.joined,

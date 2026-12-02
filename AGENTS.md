@@ -470,9 +470,12 @@ next section the moment it frees, and mastering runs on a detached promise so
 the lane starts speaking again immediately. The live playback join is not
 part of that promise: a section is ready when its audio is stored, and
 `extendLiveJoin` copy-joins up to 16 ready sections per ffmpeg pass on a
-background queue. The next sections render while that queue is behind. At
-the end, a rolling file that already covers the book is the `full.mp3`;
-otherwise the queue is superseded and the streamed concat writes the file.
+background queue. The next sections render while that queue is behind. Before a tick
+drops the lease it seals the rolling upload: a PUT that has started
+finishes first, and one that has not started does not write `full.mp3`
+after the token is gone. At the end, a rolling file that already covers
+the book is the `full.mp3`; otherwise the queue is superseded and the
+streamed concat writes the file.
 Do not reintroduce fixed-pair or
 fixed-batch dispatch for these voices; the batch version left a lane idle
 until the slower section of its pair finished and serialised mastering behind

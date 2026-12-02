@@ -194,6 +194,7 @@ import {
   finalizeLiveJoin,
   liveJoinCovers,
   resumeLiveJoin,
+  sealLiveJoinUploads,
   supersedeLiveJoin,
 } from "@/lib/tts/live-join";
 import { commitSectionAudio, promoteFinishedSections, recoverOrphanRawSections } from "@/lib/cpu/section-publish";
@@ -2710,8 +2711,10 @@ async function runClaimedTick(
         if (liveJoinOn && stored.mastered && stored.path.endsWith(".mp3")) {
           // The section is ready once its file is stored. The rolling
           // playback file catches up on its own queue, in batches, and
-          // must not hold the next Kokoro call. A lost lease refuses the
-          // upload; the final concat replaces a file that is still behind.
+          // must not hold the next Kokoro call. A PUT that has started is
+          // sealed before this tick drops the lease; one that has not
+          // started is refused. The final concat replaces a file that is
+          // still behind.
           const snapshot = segments;
           const crossfadeMs =
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
@@ -4131,6 +4134,10 @@ async function runClaimedTick(
     return { done: true, nextIndex, total };
   }
 
+  // The next wave claims as soon as this returns. Wait only for a PUT
+  // that has already started; a join still in ffmpeg has not opened the
+  // gate and must not upload after the token is gone.
+  await sealLiveJoinUploads(jobId);
   await writeWithLease(
     jobId,
     lease,
@@ -4210,6 +4217,7 @@ async function stopBook(
   message: string,
   progress: number | null
 ): Promise<void> {
+  await sealLiveJoinUploads(jobId);
   console.error(`[Job ${jobId}] ${message}`);
   const progressSql = progress == null ? "" : ", progress = ?";
   const args =

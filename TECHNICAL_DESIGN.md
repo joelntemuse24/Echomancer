@@ -2166,9 +2166,12 @@ the same call cap. `provider_slots` clamps a requested cap at 64
 (`PROVIDER_SLOT_CAP_CEILING`), not 32: 32 calls is 8 of the 16 containers,
 which is what book `604b9f1d` actually ran. A section store does not wait
 for the live join. `extendLiveJoin` coalesces ready sections into one
-copy-join of up to 16 files. If that file does not cover the book when
-the last section is stored, the worker supersedes the queue and
-`materializeFullAudiobook` streams `full.mp3`. Claims are in-memory; each finished
+copy-join of up to 16 files. Before the tick clears the lease,
+`sealLiveJoinUploads` waits for a `full.mp3` PUT that has already started
+and refuses one that has not, so the next claim cannot overwrite that
+object. Joining ffmpeg is not part of that wait. If the rolling file does
+not cover the book when the last section is stored, the worker supersedes
+the queue and `materializeFullAudiobook` streams `full.mp3`. Claims are in-memory; each finished
 section writes `segments_json`, so a restarted worker re-claims only the
 unfinished ones. Direct Fish keeps the batch barrier and uses `withFishSlot`.
 Clone calls use `withCloneBatchSlot`, not the Fish account slot. An Edge 429
