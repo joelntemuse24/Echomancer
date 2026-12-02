@@ -78,6 +78,7 @@ import {
 } from "@/lib/tts/providers/modal-clone-lanes";
 import { cloneNarrationRecipeId } from "@/lib/tts/clone-narration-recipe";
 import { omnivoiceSectionCacheText } from "@/lib/tts/omnivoice-silence";
+import { chainOmniVoiceBatches } from "@/lib/tts/omnivoice-dispatch";
 import {
   OMNIVOICE_FALLBACK_WARNING,
   OMNIVOICE_OPENING_SECTION_CHARS,
@@ -1105,7 +1106,8 @@ type OmniVoiceWaveResult =
   | "modal"
   | "fish"
   | null
-  | { holdSec: number };
+  | { holdSec: number }
+  | { staged: number[] };
 
 /** One OmniVoice call for the uncached prefix. A failure moves the pin. */
 async function stageOmniVoiceWave(opts: {
@@ -1194,7 +1196,7 @@ async function stageOmniVoiceWave(opts: {
         );
       }
     }
-    return null;
+    return { staged: misses };
   } catch (err) {
     if (err instanceof LeaseLostError) throw err;
     if (err instanceof ModalCloneReferenceError) {
@@ -2806,21 +2808,49 @@ async function runClaimedTick(
     // asynchronous, so "come back in a minute" is strictly better than
     // "different voice from section 7".
     if (clonePin === "omnivoice") {
-      const switched = await stageOmniVoiceWave({
-        jobId,
-        lease,
-        pending: clonePendingIndexes(segments, total),
-        sections,
-        segments,
-        voiceId,
-        model: modelSlug ?? "",
-        providerId: provider.id,
-        catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
-        speed: fishSpeedForRequest(ttsOptions.narrationSpeed),
-        spoken: spokenFishSection,
-        earlyReference,
-        waitStartedAt: job.clone_wait_started_at,
-        pauseStyle: ttsOptions.pauseStyle,
+      const stageOmniVoice = () =>
+        stageOmniVoiceWave({
+          jobId,
+          lease,
+          pending: clonePendingIndexes(segments, total),
+          sections,
+          segments,
+          voiceId,
+          model: modelSlug ?? "",
+          providerId: provider.id,
+          catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
+          speed: fishSpeedForRequest(ttsOptions.narrationSpeed),
+          spoken: spokenFishSection,
+          earlyReference,
+          waitStartedAt: job.clone_wait_started_at,
+          pauseStyle: ttsOptions.pauseStyle,
+        });
+      // The follow-up batch is posted when the previous one returns. Section
+      // 0 is published while that call is in flight, so first audio is not
+      // held for the rest of the book and the GPU does not sit idle until
+      // the next tick.
+      const switched = await chainOmniVoiceBatches({
+        stage: stageOmniVoice,
+        staged: (result) =>
+          result !== null && typeof result === "object" && "staged" in result
+            ? result.staged
+            : null,
+        publish: async (indexes) => {
+          const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
+          await writeWithLease(
+            jobId,
+            lease,
+            `UPDATE jobs SET next_section_index = ?, total_sections = ?,
+               status = 'processing', updated_at = unixepoch()
+             WHERE id = ? AND processing_lease_token = ?`,
+            [nextUnclaimed, total]
+          );
+          await runIndexBoundFanout(
+            indexes,
+            (index) => workSection(index, () => nextUnclaimed),
+            indexes.length
+          );
+        },
       });
       if (switched === "stopped") {
         return {
@@ -2829,7 +2859,7 @@ async function runClaimedTick(
           total: job.total_sections ?? 0,
         };
       }
-      if (switched && typeof switched === "object") {
+      if (switched && typeof switched === "object" && "holdSec" in switched) {
         cloneHeld = true;
         cloneHoldSec = Math.max(cloneHoldSec, switched.holdSec);
         modalPrefetchHandled = true;

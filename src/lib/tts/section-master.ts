@@ -43,6 +43,13 @@ import {
 import { ensureJobScratchRoot } from "@/lib/tts/job-scratch";
 import { CpuSaturatedError } from "@/lib/cpu/errors";
 import { insideCpuTask, tryCpuSlot } from "@/lib/cpu/task-slot";
+import { currentTakehomeLease } from "@/lib/tts/takehome-lease-context";
+import {
+  beginSlotHold,
+  beginSlotWait,
+  fairClaimAllowed,
+  heldSlots,
+} from "@/lib/tts/slot-fairness";
 import {
   MASTER_OUTPUT_MP3_BITRATE,
   MASTER_OUTPUT_SAMPLE_RATE,
@@ -96,27 +103,60 @@ export function ffmpegSlotLimit(): number {
 
 type ChildResult = { stdout: string; stderr: string; status: number | null };
 
+const FFMPEG_GATE = "ffmpeg-gate";
+
 function createSlotGate(limit: number) {
   let active = 0;
-  const waiters: Array<() => void> = [];
+  const waiters: Array<{ jobId: string; grant: () => void }> = [];
+
+  function pump(): void {
+    while (active < limit && waiters.length > 0) {
+      let index = waiters.findIndex((waiter) =>
+        fairClaimAllowed(
+          FFMPEG_GATE,
+          waiter.jobId,
+          limit,
+          heldSlots(FFMPEG_GATE, waiter.jobId)
+        )
+      );
+      // A free CPU is used. Fairness decides who, and never leaves it idle.
+      if (index < 0) index = 0;
+      const waiter = waiters.splice(index, 1)[0];
+      if (!waiter) return;
+      waiter.grant();
+    }
+  }
+
   return async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
+    const jobId = currentTakehomeLease()?.jobId ?? "shared";
+    let releaseHold = () => {};
+    let left = false;
+    const endWait = beginSlotWait(FFMPEG_GATE, jobId);
+    const leave = () => {
+      if (left) return;
+      left = true;
+      endWait();
+    };
     await new Promise<void>((resolve) => {
-      if (active < limit) {
+      const grant = () => {
+        leave();
         active += 1;
+        releaseHold = beginSlotHold(FFMPEG_GATE, jobId);
         resolve();
+      };
+      if (active < limit && waiters.length === 0) {
+        grant();
         return;
       }
-      waiters.push(() => {
-        active += 1;
-        resolve();
-      });
+      waiters.push({ jobId, grant });
+      pump();
     });
     try {
       return await fn();
     } finally {
       active -= 1;
-      const next = waiters.shift();
-      if (next) next();
+      releaseHold();
+      pump();
     }
   };
 }
