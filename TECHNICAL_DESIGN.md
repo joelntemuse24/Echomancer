@@ -3484,14 +3484,18 @@ worker to drain the calls it holds (`requestBookDrain`).
   `scaledown_window` stays at most 10s and `min_containers` stays 0.
   S2 is not that call. A clone book does not gain an S2 warm from create.
   After section 0, an OmniVoice call is one section
-  (`OMNIVOICE_FOLLOWUP_BATCH`, default 1, max 8). The next call starts when
-  the previous response status is in, before that body is read, so the 10s
-  scaledown does not drop the container during the download. Publishing
+  (`OMNIVOICE_FOLLOWUP_BATCH`, default 1, max 8). The next call starts
+  once the previous body has been read and the rows are audio, before
+  pause capping and the cache write. The download is not overlapped:
+  `@modal.concurrent(max_inputs=1)` is still that input until the body
+  arrives, and a second POST then opens another container. Publishing
   still runs beside that one follow-up. A master or the final concat that
-  times out at CPU accept is watched for about 12s (`CPU_LATE_OBJECT_MS`).
-  It is published when `sections/NNNN.mp3` or `full.mp3` was written after
-  that attempt started, including a later master that was still queued.
-  A file left by an earlier take stays `mastering`. A cold CPU
+  times out at CPU accept is watched for about 12s (`CPU_LATE_OBJECT_MS`),
+  including an accept that has not heartbeated yet. It is published when
+  `sections/NNNN.mp3` or `full.mp3` was written after that attempt's
+  `started_at`. A new claim clears `started_at`, so a file from the
+  previous take does not match. A file left by an earlier take stays
+  `mastering`. A cold CPU
   pool masters one section at a time. `live/NNNN.mp3` is one playlist
   entry per section. Those writes share the live-join queue, and a folded
   join does not run once that playlist exists. An OmniVoice attempt updates

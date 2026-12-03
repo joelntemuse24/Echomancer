@@ -28,10 +28,11 @@ export function splitOmniVoicePending(
 
 export type OmniVoiceStageHooks = {
   /**
-   * The HTTP status is in and the body is not read yet. A 2xx starts the
-   * next GPU call now, so the 10s scaledown does not fire during the
-   * body read and the cache write. The indexes are the ones this call
-   * asked for. They are reserved before the follow-up snapshots pending.
+   * The response body is in and the rows are audio. A 2xx starts the
+   * next GPU call now, so the 10s scaledown does not fire during pause
+   * capping and the cache write. The body is already read, so this POST
+   * is not a second input on a busy container. The indexes are reserved
+   * before the follow-up snapshots pending.
    */
   onResponse: (status: number, indexes: number[]) => void;
 };
@@ -43,11 +44,11 @@ type OmniRun<T> = {
 };
 
 /**
- * The next OmniVoice call starts when the previous response status is in,
- * while that body is still being read. Publishing the batch that just
- * landed still runs beside that follow-up. A batch that did not return
- * audio does not start another one. When the stage does not report a
- * status, the follow-up starts as the stage returns, beside publish.
+ * The next OmniVoice call starts once the previous body is read and the
+ * rows are audio, before the slow local work. Publishing the batch that
+ * just landed still runs beside that follow-up. A batch that did not
+ * return audio does not start another one. When the stage does not
+ * report a status, the follow-up starts as the stage returns.
  */
 export async function chainOmniVoiceBatches<T>(opts: {
   stage: (hooks: OmniVoiceStageHooks) => Promise<T>;
@@ -110,8 +111,14 @@ export async function chainOmniVoiceBatches<T>(opts: {
       return latest;
     }
     // The same indexes again means the cache write did not land. Stop
-    // rather than posting that batch until the tick ends.
-    if (indexes.every((index) => seen.has(index))) return latest;
+    // rather than posting that batch until the tick ends. A follow-up
+    // already started has to finish; leaving it running starts the one
+    // after it with nobody waiting.
+    if (indexes.every((index) => seen.has(index))) {
+      stop = true;
+      await finishEarly(run);
+      return latest;
+    }
     for (const index of indexes) seen.add(index);
 
     let follow = run.early();

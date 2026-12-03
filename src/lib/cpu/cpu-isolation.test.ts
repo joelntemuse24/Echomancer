@@ -228,6 +228,7 @@ describe("unmastered audio is not published", () => {
       sectionIndex: 0,
     });
     expect(await claimCpuTask("master:job-beat:0", "owner-a", 30)).toBe(true);
+    expect((await getCpuTask("master:job-beat:0"))?.started_at ?? null).toBeNull();
     expect(await claimCpuTask("master:job-beat:0", "owner-b", 30)).toBe(false);
     await execute(
       `UPDATE cpu_tasks SET lease_expires_at = unixepoch() + 5 WHERE id = ?`,
@@ -242,6 +243,7 @@ describe("unmastered audio is not published", () => {
       "master:job-beat:0",
     ]);
     expect(await claimCpuTask("master:job-beat:0", "owner-b", 30)).toBe(true);
+    expect((await getCpuTask("master:job-beat:0"))?.started_at ?? null).toBeNull();
     expect(await completeCpuTaskStolen("master:job-beat:0", "owner-a")).toBe(false);
   });
 });

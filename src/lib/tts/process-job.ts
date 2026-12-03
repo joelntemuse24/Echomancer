@@ -1258,7 +1258,7 @@ async function stageOmniVoiceWave(opts: {
   userId?: string | null;
   /** Master cached sections while the GPU call for the misses is in flight. */
   publishCached?: (indexes: number[]) => Promise<void>;
-  /** HTTP status of the miss call, before its body is read. */
+  /** The miss call's body is in and its rows are audio. */
   onResponse?: (status: number, indexes: number[]) => void;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
@@ -3153,8 +3153,10 @@ async function runClaimedTick(
           publishCached: publishOmniVoiceIndexes,
           onResponse: hooks.onResponse,
         });
-      // The next GPU call starts when this response's status is in, before
-      // the body is read. Publishing still runs beside that one follow-up.
+      // The next GPU call starts once this body is read, before pause
+      // capping and the cache write. Publishing still runs beside that
+      // one follow-up. The download itself is not overlapped: the
+      // container is still busy until the body arrives.
       let switched: OmniVoiceWaveResult = null;
       try {
         switched = await chainOmniVoiceBatches({

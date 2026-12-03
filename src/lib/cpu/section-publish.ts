@@ -474,12 +474,13 @@ export async function promoteFinishedSections(
       // the section. Watch every accepted or still-queued attempt in this
       // tick, sharing one clock so a later index does not add another wave.
       if (
-        master?.started_at != null &&
-        (ran === "accepted" || master.status === "queued" || master.status === "claimed") &&
-        master.output_path &&
+        master?.output_path &&
         master.status !== "done" &&
         master.status !== "failed" &&
-        master.status !== "cancelled"
+        master.status !== "cancelled" &&
+        (ran === "accepted" ||
+          ((master.status === "queued" || master.status === "claimed") &&
+            master.started_at != null))
       ) {
         if (await waitForLateCpuOutput({
           taskId: masterId,

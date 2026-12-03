@@ -124,7 +124,7 @@ describe("OmniVoice batch dispatch", () => {
     expect(posted[1]).toEqual([2, 3]);
   });
 
-  it("starts the next call when the status arrives, before the body is read", async () => {
+  it("starts the next call when the body is in, before the stage returns", async () => {
     const events: string[] = [];
     let n = 0;
     await chainOmniVoiceBatches({
@@ -134,16 +134,36 @@ describe("OmniVoice batch dispatch", () => {
         if (id > 1) return null;
         await Promise.resolve();
         hooks.onResponse(200, [id]);
-        events.push(`status-${id}`);
-        await new Promise((resolve) => setTimeout(resolve, 20));
         events.push(`body-${id}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        events.push(`local-${id}`);
         return { staged: [id] };
       },
       staged: (value) =>
         value && typeof value === "object" && "staged" in value ? value.staged : null,
       publish: async () => undefined,
     });
-    expect(events.indexOf("status-1")).toBeGreaterThanOrEqual(0);
-    expect(events.indexOf("status-1")).toBeLessThan(events.indexOf("body-0"));
+    expect(events.indexOf("body-1")).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf("body-1")).toBeLessThan(events.indexOf("local-0"));
+  });
+
+  it("waits out a follow-up already started when the same sections come back", async () => {
+    let calls = 0;
+    const result = await chainOmniVoiceBatches({
+      stage: async (hooks) => {
+        const id = calls;
+        calls += 1;
+        if (id === 0) {
+          hooks.onResponse(200, [0]);
+          return { staged: [0] };
+        }
+        return { staged: [0] };
+      },
+      staged: (value) =>
+        value && typeof value === "object" && "staged" in value ? value.staged : null,
+      publish: async () => undefined,
+    });
+    expect(result).toEqual({ staged: [0] });
+    expect(calls).toBe(2);
   });
 });

@@ -151,8 +151,10 @@ export async function synthesizeOmniVoiceBatch(opts: {
   /** Set on a take-home call so the attempt is visible in remote_calls. */
   jobId?: string;
   /**
-   * Fires once the HTTP status is in, before the body is read. A 2xx lets
-   * the caller start the next GPU call while this body is still downloading.
+   * Fires once the response body has been read and the rows are audio.
+   * The next GPU call starts here, before pause capping and the cache
+   * write. It does not start while this body is still downloading:
+   * that input is still the container's one request.
    */
   onResponse?: (status: number, indexes: number[]) => void;
 }): Promise<{
@@ -186,12 +188,11 @@ export async function synthesizeOmniVoiceBatch(opts: {
     sections: opts.items.map((item) => item.key),
   });
   const response = posted.response;
-  if (response.ok) {
-    const indexes = opts.items
-      .map((item) => Number(item.key))
-      .filter((index) => Number.isInteger(index));
-    opts.onResponse?.(response.status, indexes);
-  }
+  // Read the whole body before the next POST. The container is still the
+  // one input until this download finishes (`max_inputs` is 1), so a POST
+  // started on the status line opens a second GPU. Pause capping and the
+  // cache write are the gap that can outlast the 10s scaledown, and they
+  // run after this.
   const payload = (await response.json().catch(() => null)) as {
     recipe?: unknown;
     items?: unknown;
@@ -207,7 +208,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
     throw new OmniVoiceProviderError(message);
   }
   const rows = Array.isArray(payload?.items) ? payload.items : [];
-  const items: { key: string; audio: Buffer; durationSeconds: number }[] = [];
+  const decoded: { key: string; raw: Buffer; duration_s: unknown }[] = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     const record = row as {
@@ -235,8 +236,19 @@ export async function synthesizeOmniVoiceBatch(opts: {
     if (raw.length < 16) {
       throw new OmniVoiceProviderError("OmniVoice row was empty");
     }
-    const capped = await capOmniVoicePauses(raw, opts.pauseStyle);
-    const reported = Number(record.duration_s);
+    decoded.push({ key, raw, duration_s: record.duration_s });
+  }
+  if (decoded.length === 0) {
+    throw new OmniVoiceProviderError("OmniVoice returned no rows");
+  }
+  const indexes = decoded
+    .map((row) => Number(row.key))
+    .filter((index) => Number.isInteger(index));
+  opts.onResponse?.(response.status, indexes);
+  const items: { key: string; audio: Buffer; durationSeconds: number }[] = [];
+  for (const row of decoded) {
+    const capped = await capOmniVoicePauses(row.raw, opts.pauseStyle);
+    const reported = Number(row.duration_s);
     const duration =
       capped.durationSec != null && capped.durationSec > 0
         ? capped.durationSec
@@ -244,13 +256,10 @@ export async function synthesizeOmniVoiceBatch(opts: {
           ? reported
           : 0;
     items.push({
-      key,
+      key: row.key,
       audio: capped.audio,
       durationSeconds: duration,
     });
-  }
-  if (items.length === 0) {
-    throw new OmniVoiceProviderError("OmniVoice returned no rows");
   }
   // Bill the rows that came back. The request length would charge again
   // when a missing row is rendered on the next tick.
