@@ -1999,12 +1999,23 @@ async function postModal(
       (wallExceeded || !isBookHalted(wait?.jobId))
     ) {
       const callId = tracked ? flightCallId(tracked.key) : null;
-      if (callId) await cancelS2Call(callId).catch(() => undefined);
-      throw coldFromWait(
-        kind,
-        `Modal clone fallback exceeded ${Math.round(FALLBACK_CALL_WALL_MS / 1000)}s`,
-        { jobId: wait?.jobId, wallExceeded: true }
-      );
+      // An abort before submit returns an id is still compiling. Marking
+      // that as a finished wall lets the next claim post a second GPU.
+      // The existing abort path keeps the flight still_live.
+      if (callId || wallExceeded) {
+        if (callId) await cancelS2Call(callId).catch(() => undefined);
+        throw coldFromWait(
+          kind,
+          `Modal clone fallback exceeded ${Math.round(FALLBACK_CALL_WALL_MS / 1000)}s`,
+          { jobId: wait?.jobId, wallExceeded: true }
+        );
+      }
+      // No id yet. Keep the flight still_live so the next claim does not
+      // post a second GPU while this submit is still unconfirmed.
+      throw coldFromWait(kind, "Modal clone fallback aborted before a call id", {
+        jobId: wait?.jobId,
+        clientAborted: true,
+      });
     }
     signal?.throwIfAborted();
     if (timedOut) {
