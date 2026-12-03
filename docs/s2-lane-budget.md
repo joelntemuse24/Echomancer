@@ -112,9 +112,9 @@ for one row, ~8.8× at four rows, and the 24-row smoke (~33×, 528 chars/s)
 at 24 rows. Widths between four and 24 are interpolated. A page that is
 not 1, 4, or 24 rows has not been measured on its own. Cold, with 15s of
 idle: a 2-page article is $0.1126 either way (`[1, 1]`); an 11-minute book
-is $0.1889 (`[1, 3]`); a 1-hour book is $0.4045 (`[1, 1, 1, 19]`); a
-10-hour book is $1.725 inline (`[1, 1, 1]` then ten 22-row calls) and
-$1.619 once the MP3s are stored (`[1, 1, 1]` then six 24-row calls).
+is $0.1962 (`[1, 3]`); a 1-hour book is $0.4156 (`[1, 1, 1, 19]`); a
+10-hour book is $1.7363 inline (`[1, 1, 1]` then ten 22-row calls) and
+$1.6304 once the MP3s are stored (`[1, 1, 1]` then six 24-row calls).
 
 ## The previous ramp, kept as the measurement it was
 

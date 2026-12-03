@@ -68,6 +68,7 @@ import {
   type GpuLeaseView,
 } from "@/lib/tts/providers/modal-gpu-lease";
 import { modalCloneAudioTransport } from "@/lib/tts/providers/modal-clone-transport";
+import { FIRST_SECTION_CHARS } from "@/lib/tts/section-size";
 
 export interface LaneLimits {
   /** Concurrent batch calls (containers) this book may fill. */
@@ -542,7 +543,8 @@ export const MODAL_CLONE_RAMP_SLACK_RATIO = 0.1;
  * listener at 1.5× has slack for the next call; that listener may catch
  * the buffer, and the opening stays this size anyway.
  */
-export const MODAL_CLONE_OPENING_SECTION_CHARS = 1_000;
+/** Same opening as every other engine. Later sections use the steady width. */
+export const MODAL_CLONE_OPENING_SECTION_CHARS = FIRST_SECTION_CHARS;
 
 /**
  * Steady section width after section 0.

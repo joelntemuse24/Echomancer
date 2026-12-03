@@ -9,8 +9,8 @@
  */
 
 import {
-  cpuDispatchAcceptMs,
   cpuDispatchBusyMs,
+  cpuDispatchWaitMs,
   cpuPlacementLeaseSeconds,
   cpuWorkBudgetSeconds,
 } from "@/lib/cpu/deadlines";
@@ -285,7 +285,7 @@ async function postCpuPlacement(
   );
   if (!claimed) return resultFromRow(taskId);
   const token = process.env.MODAL_CPU_TOKEN || process.env.WORKER_SECRET || "";
-  const acceptMs = cpuDispatchAcceptMs();
+  const acceptMs = cpuDispatchWaitMs(kind);
   const task = await getCpuTask(taskId);
   let response: Response;
   let remoteCallRefusal: (

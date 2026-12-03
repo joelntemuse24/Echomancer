@@ -65,7 +65,8 @@ function dollars(usd: number): number {
 
 describe("clone section width", () => {
   it("keeps the opening quick and the rest at the steady width", () => {
-    expect(MODAL_CLONE_OPENING_SECTION_CHARS).toBe(1_000);
+    expect(MODAL_CLONE_OPENING_SECTION_CHARS).toBeGreaterThanOrEqual(1_500);
+    expect(MODAL_CLONE_OPENING_SECTION_CHARS).toBeLessThanOrEqual(2_000);
     expect(MODAL_CLONE_SECTION_CHARS_DEFAULT).toBe(4_000);
     expect(MODAL_CLONE_SECTION_CHARS_DEFAULT).toBeGreaterThan(2_000);
     const cold = coldClonePackFitsAbort({
@@ -87,11 +88,11 @@ describe("clone section width", () => {
 
   it("packs an 11-minute book, a 2-page article, and a 10-hour book", () => {
     expect(ELEVEN_MIN_CHARS).toBe(10_461);
-    expect(planCloneSectionChars(ELEVEN_MIN_CHARS)).toEqual([1_000, 3_154, 3_154, 3_153]);
+    expect(planCloneSectionChars(ELEVEN_MIN_CHARS)).toEqual([1_500, 2_987, 2_987, 2_987]);
     expect(TWO_PAGE_CHARS).toBe(1_902);
-    expect(planCloneSectionChars(TWO_PAGE_CHARS)).toEqual([1_000, 902]);
+    expect(planCloneSectionChars(TWO_PAGE_CHARS)).toEqual([1_500, 402]);
     const ten = planCloneSectionChars(TEN_HOUR_CHARS);
-    expect(ten[0]).toBe(1_000);
+    expect(ten[0]).toBe(MODAL_CLONE_OPENING_SECTION_CHARS);
     expect(ten[1]).toBeGreaterThan(1_000);
     expect(ten[1]).toBeLessThan(2_500);
     expect(ten[2]).toBeGreaterThanOrEqual(MODAL_CLONE_SECTION_CHARS_MIN);
@@ -138,8 +139,8 @@ describe("estimated GPU bill", () => {
     const r2 = { MODAL_S2_AUDIO_TRANSPORT: "r2" } as NodeJS.ProcessEnv;
     const lengths = [
       { name: "two pages", chars: TWO_PAGE_CHARS, widths: [1, 1], usd: 0.1126 },
-      { name: "11 minutes", chars: ELEVEN_MIN_CHARS, widths: [1, 3], usd: 0.1889 },
-      { name: "1 hour", chars: ONE_HOUR_CHARS, widths: [1, 1, 1, 19], usd: 0.4045 },
+      { name: "11 minutes", chars: ELEVEN_MIN_CHARS, widths: [1, 3], usd: 0.1962 },
+      { name: "1 hour", chars: ONE_HOUR_CHARS, widths: [1, 1, 1, 19], usd: 0.4156 },
     ] as const;
     for (const env of [inline, r2]) {
       for (const book of lengths) {
@@ -155,13 +156,13 @@ describe("estimated GPU bill", () => {
     const inlineBill = cloneBookGpuBill({ sectionChars: inlineTen, env: inline });
     expect(inlineBill.widths).toEqual([1, 1, 1, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22]);
     expect(inlineBill.calls).toBe(13);
-    expect(dollars(inlineBill.usd)).toBe(1.725);
+    expect(dollars(inlineBill.usd)).toBe(1.7363);
     expect(dollars(inlineBill.usd)).toBeLessThan(2.233);
     const storedTen = planCloneSectionChars(TEN_HOUR_CHARS, r2);
     const storedBill = cloneBookGpuBill({ sectionChars: storedTen, env: r2 });
     expect(storedBill.widths).toEqual([1, 1, 1, 24, 24, 24, 24, 24, 24]);
     expect(storedBill.calls).toBe(9);
-    expect(dollars(storedBill.usd)).toBe(1.619);
+    expect(dollars(storedBill.usd)).toBe(1.6304);
     expect(storedBill.calls).toBeLessThan(BEFORE.tenHour.calls);
     assertCallsFit(inlineTen, inline);
     assertCallsFit(storedTen, r2);

@@ -1,0 +1,76 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetDatabase } from "@/test/harness";
+import { resetSlotFairnessForTests } from "@/lib/tts/slot-fairness";
+import { runWithMasterSlots } from "@/lib/cpu/master-slots";
+
+describe("parallel section masters", () => {
+  afterEach(async () => {
+    resetSlotFairnessForTests();
+    await resetDatabase();
+  });
+
+  it("starts a book's ready masters together and holds the rest at the cap", async () => {
+    const order: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const running = runWithMasterSlots(
+      "book",
+      [0, 1, 2],
+      async (index) => {
+        order.push(`start-${index}`);
+        if (index < 2) await gate;
+        order.push(`end-${index}`);
+      },
+      2
+    );
+    await vi.waitFor(() =>
+      expect(order.filter((entry) => entry.startsWith("start-"))).toEqual([
+        "start-0",
+        "start-1",
+      ])
+    );
+    expect(order).not.toContain("start-2");
+    release();
+    await running;
+    const beforeThird = order.slice(0, order.indexOf("start-2"));
+    expect(beforeThird.some((entry) => entry.startsWith("end-"))).toBe(true);
+    expect(order).toContain("end-2");
+  });
+
+  it("gives a new book's master the next free slot ahead of a backlog", async () => {
+    let releaseBig: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseBig = resolve;
+    });
+    const started: string[] = [];
+    const big = runWithMasterSlots(
+      "big",
+      [0, 1, 2],
+      async (index) => {
+        started.push(`big-${index}`);
+        await gate;
+      },
+      2
+    );
+    await vi.waitFor(() =>
+      expect(started.filter((entry) => entry.startsWith("big-"))).toHaveLength(2)
+    );
+    const fresh = runWithMasterSlots(
+      "fresh",
+      [0],
+      async () => {
+        started.push("fresh");
+      },
+      2
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(started).not.toContain("fresh");
+    releaseBig();
+    await fresh;
+    await big;
+    expect(started.indexOf("fresh")).toBeGreaterThanOrEqual(0);
+    expect(started.indexOf("fresh")).toBeLessThan(started.indexOf("big-2"));
+  });
+});

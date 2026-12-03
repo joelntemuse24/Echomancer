@@ -934,7 +934,7 @@ sequence**, so more text in one row means proportionally more time. The
 The in-book ramp plans from those numbers, 15% slower on wide calls. A
 **full batch** is faster because rows run in parallel — not because a row
 gets faster. A call's wall time is set by its longest row, so section size
-is a hard bound, not a tuning preference. Clone section 0 is 1,000
+is a hard bound, not a tuning preference. Clone section 0 is about 1,500
 characters. Later sections are 4,000. A piece whose rows add no generation
 beyond that opening is one call. A longer second section waits so first
 audio stays the opening.

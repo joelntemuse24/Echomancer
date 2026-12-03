@@ -291,7 +291,7 @@ function rampOutline(count: number): number[] {
 describe("replay through the planner", () => {
   it("finishes the outline in proxy-safe calls", async () => {
     const sections = rampOutline(43);
-    expect(sections[0]).toBe(1_000);
+    expect(sections[0]).toBe(MODAL_CLONE_OPENING_SECTION_CHARS);
     expect(sections[1]).toBe(modalCloneSecondCallChars());
     expect(sections[2]).toBe(modalCloneThirdCallChars());
     expect(sections[2]).toBe(4_000);

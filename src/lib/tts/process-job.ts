@@ -200,6 +200,7 @@ import {
   sealLiveJoinUploads,
   supersedeLiveJoin,
 } from "@/lib/tts/live-join";
+import { masterSlotCap, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { commitSectionAudio, promoteFinishedSections, recoverOrphanRawSections } from "@/lib/cpu/section-publish";
 import { requeueExpiredCpuTasks } from "@/lib/cpu/tasks";
 import { runInsideCpuTask } from "@/lib/cpu/task-slot";
@@ -2461,6 +2462,29 @@ async function runClaimedTick(
         previousText: index > 0 ? (sections[index - 1] ?? "") : "",
         marks: performanceMarks,
       });
+    const omnivoiceSectionCached = async (index: number): Promise<boolean> => {
+      if (!voiceId) return false;
+      if (process.env.TTS_SECTION_CACHE === "0") return false;
+      if (process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1") return false;
+      if (segments.some((segment) => segment.index === index && segment.status === "retry")) {
+        return false;
+      }
+      const key = takehomeSectionCacheKey({
+        text: omnivoiceSectionCacheText(
+          fishSectionCacheText(sections[index] ?? "", spokenFishSection(index)),
+          ttsOptions.pauseStyle
+        ),
+        voiceId,
+        model: modelSlug || catalog?.model || "",
+        index,
+        speed: fishSpeedForRequest(ttsOptions.narrationSpeed),
+        providerId: provider.id,
+        catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
+        clonePin: "omnivoice",
+      });
+      const audio = await readSectionCache(key, "mp3");
+      return Boolean(audio && !isEmptyOrSilentAudio(audio));
+    };
     /**
      * Speech for one section, up to the moment the provider returns audio.
      *
@@ -3660,11 +3684,26 @@ async function runClaimedTick(
         },
       });
     } else if (!modalPrefetchHandled) {
-      const claimed = claimIndexSet({
+      let claimed = claimIndexSet({
         segments,
         total,
         fanout: maxClaim,
       });
+      // OmniVoice speech stays one call at a time. After that call, the
+      // cached sections are only waiting on mastering, and those masters
+      // used to run one per tick. Take a ready prefix, up to the fleet cap,
+      // and master it together. Stop at the first section that still needs
+      // speech so a hole is not mastered past.
+      if (omnivoiceBook && voiceId && masterSlotCap() > 1) {
+        const ready: number[] = [];
+        const cap = masterSlotCap();
+        for (const index of claimableIndexes(segments, total)) {
+          if (ready.length >= cap) break;
+          if (!(await omnivoiceSectionCached(index))) break;
+          ready.push(index);
+        }
+        if (ready.length > claimed.length) claimed = ready;
+      }
 
       if (claimed.length > 0) {
         const nextUnclaimed = lowestUnclaimedAfter(segments, total, claimed);
@@ -3682,12 +3721,23 @@ async function runClaimedTick(
         );
 
         // One bad section must not fail the book — holes stay on the map.
-        await runIndexBoundFanout(
-          claimed,
-          (index) => workSection(index, () => nextUnclaimed),
-          claimed.length,
-          edgeGate ?? undefined
-        );
+        // A cached OmniVoice prefix masters together. Each section is
+        // written when its master finishes; playback still walks indexes.
+        if (omnivoiceBook && claimed.length > 1) {
+          await runWithMasterSlots(
+            jobId,
+            claimed,
+            (index) => workSection(index, () => nextUnclaimed),
+            masterSlotCap()
+          );
+        } else {
+          await runIndexBoundFanout(
+            claimed,
+            (index) => workSection(index, () => nextUnclaimed),
+            claimed.length,
+            edgeGate ?? undefined
+          );
+        }
       }
     }
 

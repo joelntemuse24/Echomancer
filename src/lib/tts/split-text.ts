@@ -11,8 +11,9 @@
  * A chapter heading starts a new section once the open one already holds
  * about {@link MIN_SECTION_CHARS}. A shorter heading stays in the section
  * as a marker (`chapterMarks`), timed from its text offset. The first
- * section is capped near {@link FIRST_SECTION_CHARS} so audio starts
- * quickly, and it still will not close on a 27-character title.
+ * section is capped near {@link FIRST_SECTION_CHARS} (1,500 characters)
+ * so audio starts before a full section, and it still will not close on
+ * a 27-character title.
  */
 
 import {

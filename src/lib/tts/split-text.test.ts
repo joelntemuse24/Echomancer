@@ -172,6 +172,16 @@ describe("splitTextForTts", () => {
     ]);
   });
 
+  it("keeps section 0 near the opening and the next section at the normal size", () => {
+    const sentence = "This sentence is long enough to land on a boundary. ";
+    const text = sentence.repeat(200);
+    const packed = packSpeakableSections(text, 4000);
+    expect(packed[0]!.text.length).toBeGreaterThan(FIRST_SECTION_CHARS - 80);
+    expect(packed[0]!.text.length).toBeLessThanOrEqual(FIRST_SECTION_CHARS);
+    expect(packed[0]!.text.trimEnd().endsWith(".")).toBe(true);
+    expect(packed[1]!.text.length).toBeGreaterThan(packed[0]!.text.length);
+  });
+
   it("uses a ~8k Fish target and keeps Edge near 4k", () => {
     expect(maxCharsForModel({ provider: "fish" })).toBe(FISH_TARGET_CHARS);
     expect(hardMaxCharsForModel({ provider: "fish" })).toBe(FISH_HARD_MAX_CHARS);

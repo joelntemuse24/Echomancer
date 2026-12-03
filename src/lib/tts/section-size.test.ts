@@ -17,6 +17,7 @@ import {
   KOKORO_CPU_SECTION_CHARS_MAX,
   KOKORO_CPU_SECTION_CHARS_MIN,
   kokoroCpuSectionChars,
+  FIRST_SECTION_CHARS,
   kokoroCpuSectionPlan,
   maxCharsForModel,
   streamWindowChars,
@@ -153,6 +154,14 @@ describe("hardMaxCharsForModel", () => {
     expect(hardMaxCharsForModel({ provider: "edge", catalogMax: 4500 })).toBe(4500);
     expect(hardMaxCharsForModel({ model: "zyphra/zonos-v0.1", target: 1000 })).toBe(350);
     expect(hardMaxCharsForModel({ provider: "openai", target: 800 })).toBe(800);
+  });
+});
+
+describe("opening section", () => {
+  it("stays inside 1,500–2,000 characters and under a steady Fish section", () => {
+    expect(FIRST_SECTION_CHARS).toBeGreaterThanOrEqual(1_500);
+    expect(FIRST_SECTION_CHARS).toBeLessThanOrEqual(2_000);
+    expect(FIRST_SECTION_CHARS).toBeLessThan(FISH_TARGET_CHARS);
   });
 });
 

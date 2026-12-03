@@ -8,6 +8,8 @@
  * on S2 for the rest of its sections.
  */
 
+import { FIRST_SECTION_CHARS } from "@/lib/tts/section-size";
+
 /** Shown when a book leaves OmniVoice for S2 (or Fish, if S2 is unset). */
 export const OMNIVOICE_FALLBACK_WARNING =
   "OmniVoice did not finish this book, so the rest was made on the backup clone engine.";
@@ -21,7 +23,8 @@ export const OMNIVOICE_BATCH_MAX = 8;
 export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
 export const OMNIVOICE_SECTION_CHARS_MIN = 800;
 export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
-export const OMNIVOICE_OPENING_SECTION_CHARS = 1000;
+/** Same opening as every other engine. Later sections use the steady width. */
+export const OMNIVOICE_OPENING_SECTION_CHARS = FIRST_SECTION_CHARS;
 
 export function omnivoiceConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.OMNIVOICE_TTS_URL?.trim() && env.OMNIVOICE_TOKEN?.trim());

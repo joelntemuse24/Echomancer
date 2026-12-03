@@ -19,10 +19,14 @@ export const FISH_TARGET_CHARS = 8000;
 export const FISH_HARD_MAX_CHARS = 9200;
 
 /**
- * First take-home section for every provider. About 45–60 seconds, so the
- * first audio arrives quickly without a 27-character title on its own.
+ * First take-home section. 1,500 characters, on a sentence or paragraph
+ * boundary, so the opening is shorter than a steady Fish, Edge, or clone
+ * section. 1,800 was measured past the clone first-light wall (about 82s
+ * against the 75s pack cap), so the opening stays at the low end of that
+ * range. Kokoro's own ramp stays under this, because a Kokoro section is
+ * already 350–700 characters.
  */
-export const FIRST_SECTION_CHARS = 800;
+export const FIRST_SECTION_CHARS = 1500;
 
 /**
  * A heading does not open a new section until the open one holds about this
