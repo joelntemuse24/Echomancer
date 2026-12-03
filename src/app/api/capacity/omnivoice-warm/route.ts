@@ -52,8 +52,9 @@ export async function POST(request: NextRequest) {
     }
     let claim = await claimOmniVoicePrewarm(session.userId);
     if (!claim.claimed) {
-      // A worker restart drops the in-memory warm and leaves this row.
-      // Probe first. An unreachable worker keeps the claim.
+      // A worker restart drops the in-memory slot and leaves this row.
+      // Probe first. An unreachable worker, or one that has not been
+      // restarted onto the status route, keeps the claim.
       const live = await probeOmniVoicePrewarm(session.userId);
       if (live !== false) return NextResponse.json({ ok: true, posted: false });
       await dropOmniVoicePrewarmClaim(session.userId);

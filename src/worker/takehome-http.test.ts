@@ -369,16 +369,16 @@ describe("takehome worker HTTP routes", () => {
     });
     expect(ok.status).toBe(202);
     expect(warmOmniVoice).toHaveBeenCalledWith("user_a");
-    const live = vi.fn(() => false);
+    const tracked = vi.fn(() => false);
     const probe = await routeTakehomeWorkerRequest({
       method: "POST",
-      url: "/omnivoice-warm",
+      url: "/omnivoice-warm-status",
       authorization: "Bearer s3cret",
-      bodyText: JSON.stringify({ userId: "user_a", probe: true }),
+      bodyText: JSON.stringify({ userId: "user_a" }),
       loop: loop(),
       startedAt: Date.now(),
       warmOmniVoice,
-      omnivoicePrewarmLive: live,
+      omnivoicePrewarmTracked: tracked,
     });
     expect(probe.status).toBe(200);
     expect(probe.body).toMatchObject({ ok: true, live: false });

@@ -92,7 +92,7 @@ import {
   omnivoiceTimeoutHoldSec,
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
-import { joinOmniVoicePrewarm } from "@/lib/tts/omnivoice-prewarm";
+import { finishOmniVoicePrewarm, joinOmniVoicePrewarm } from "@/lib/tts/omnivoice-prewarm";
 import { FALLBACK_CALL_WALL_MS } from "@/lib/tts/providers/modal-clone-call";
 import {
   OmniVoiceBusyError,
@@ -3126,29 +3126,36 @@ async function runClaimedTick(
       // Every batch is mastered as soon as it lands, beside the one next
       // call, so playback moves with the GPU instead of waiting for a
       // later tick.
-      const switched = await chainOmniVoiceBatches({
-        stage: stageOmniVoice,
-        staged: (result) =>
-          result !== null && typeof result === "object" && "staged" in result
-            ? result.staged
-            : null,
-        reserve: (indexes) => {
-          for (const index of indexes) publishing.add(index);
-        },
-        release: (indexes) => {
-          for (const index of indexes) publishing.delete(index);
-        },
-        publish: publishOmniVoiceIndexes,
-      });
-      await repairLivePlaylist({
-        jobId,
-        lease,
-        segments,
-        joinKinds: packed.map((section) => section.joinKind),
-        crossfadeMs:
-          typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
-        liveJoinOn,
-      });
+      let switched: OmniVoiceWaveResult = null;
+      try {
+        switched = await chainOmniVoiceBatches({
+          stage: stageOmniVoice,
+          staged: (result) =>
+            result !== null && typeof result === "object" && "staged" in result
+              ? result.staged
+              : null,
+          reserve: (indexes) => {
+            for (const index of indexes) publishing.add(index);
+          },
+          release: (indexes) => {
+            for (const index of indexes) publishing.delete(index);
+          },
+          publish: publishOmniVoiceIndexes,
+        });
+        await repairLivePlaylist({
+          jobId,
+          lease,
+          segments,
+          joinKinds: packed.map((section) => section.joinKind),
+          crossfadeMs:
+            typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
+          liveJoinOn,
+        });
+      } finally {
+        // The render joined the warm. Keep the slot so a restart probe
+        // still sees this process, and let the next claim post again.
+        finishOmniVoicePrewarm(job.user_id);
+      }
       if (switched === "stopped") {
         return {
           done: true,

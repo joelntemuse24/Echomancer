@@ -1265,7 +1265,8 @@ export default function VoiceSelectionPage() {
     }
     if (decision.type === "start-selected") {
       if (!selectedVoice) return;
-      if (selectedVoice.id.startsWith("clone:")) requestOmniVoicePrewarm(selectedVoice.id);
+      // This page already warmed a saved clone. The book joins that
+      // container. A second POST here starts another GPU.
       continueLockRef.current = true;
       try {
         await createStockJob(selectedVoice);

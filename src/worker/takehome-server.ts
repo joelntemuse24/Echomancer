@@ -19,7 +19,7 @@ import {
   runTakehomeUntilSettled,
 } from "@/lib/tts/process-job";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
-import { beginOmniVoicePrewarm, omnivoicePrewarmLive } from "@/lib/tts/omnivoice-prewarm";
+import { beginOmniVoicePrewarm, omnivoicePrewarmTracked } from "@/lib/tts/omnivoice-prewarm";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
 import { prepareUploadForListening } from "@/lib/tts/listen-prep-cache";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
@@ -357,7 +357,7 @@ async function handle(
           );
         });
       },
-      omnivoicePrewarmLive,
+      omnivoicePrewarmTracked,
       warmCapacity: async (pools) => {
         const { postWarm } = await import("@/lib/capacity/warm");
         const results: Record<string, string> = {};

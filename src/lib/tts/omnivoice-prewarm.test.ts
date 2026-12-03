@@ -8,8 +8,10 @@ import {
   beginOmniVoicePrewarm,
   claimOmniVoicePrewarm,
   dispatchOmniVoicePrewarm,
+  finishOmniVoicePrewarm,
   joinOmniVoicePrewarm,
   omnivoicePrewarmDelays,
+  omnivoicePrewarmTracked,
   postOmniVoiceWarm,
   resetOmniVoicePrewarmForTests,
 } from "@/lib/tts/omnivoice-prewarm";
@@ -83,6 +85,33 @@ describe("omnivoice prewarm", () => {
     await joined;
     await first;
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not post a second GPU while a book has joined the warm", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchImpl = vi.fn(async () => {
+      await gate;
+      return new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 });
+    });
+    const first = beginOmniVoicePrewarm("user_a", ENV, fetchImpl as typeof fetch);
+    release();
+    await first;
+    const joined = joinOmniVoicePrewarm("user_a");
+    await joined;
+    const during = beginOmniVoicePrewarm("user_b", ENV, fetchImpl as typeof fetch);
+    await during;
+    const blocked = beginOmniVoicePrewarm("user_a", ENV, fetchImpl as typeof fetch);
+    await expect(blocked).resolves.toBe("busy");
+    expect(omnivoicePrewarmTracked("user_a")).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    finishOmniVoicePrewarm("user_a");
+    expect(omnivoicePrewarmTracked("user_a")).toBe(true);
+    const again = beginOmniVoicePrewarm("user_a", ENV, fetchImpl as typeof fetch);
+    await again;
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
   it("hands the hold to the worker and does not call OmniVoice from this process", async () => {
