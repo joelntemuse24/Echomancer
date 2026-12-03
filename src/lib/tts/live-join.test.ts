@@ -544,4 +544,66 @@ describe("per-section live parts", () => {
       "live/0001.mp3"
     );
   });
+
+  it("keeps the later prefix when two playlist writes overlap", async () => {
+    const jobId = "live-section-race";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0001.mp3", audio, "audio/mpeg");
+    const one: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    const both: JobSegment[] = [
+      one[0]!,
+      {
+        index: 1,
+        path: `audiobooks/${jobId}/sections/0001.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    await Promise.all([
+      syncLiveSectionPlaylist(jobId, one),
+      syncLiveSectionPlaylist(jobId, both),
+    ]);
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual([
+      "live/0000.mp3",
+      "live/0001.mp3",
+    ]);
+  });
+
+  it("does not let the folded join replace section parts", async () => {
+    const jobId = "live-section-fold";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    const segments: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    await syncLiveSectionPlaylist(jobId, segments);
+    await extendLiveJoin({
+      jobId,
+      segments,
+      joinKinds: ["chapter"],
+    });
+    const text = (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8");
+    expect(text).toContain("#ECH-PARTS:section");
+    expect(text).toContain("live/0000.mp3");
+    expect((await downloadFile(`audiobooks/${jobId}/live/0000.mp3`)).equals(audio)).toBe(true);
+  });
 });

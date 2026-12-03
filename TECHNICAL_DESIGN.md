@@ -3480,10 +3480,13 @@ worker to drain the calls it holds (`requestBookDrain`).
   After section 0, an OmniVoice call is one section
   (`OMNIVOICE_FOLLOWUP_BATCH`, default 1, max 8). The next call is posted
   while that section is published. A master that times out at CPU accept
-  is published when `sections/NNNN.mp3` is already stored, and a cold CPU
+  is published when `sections/NNNN.mp3` was written after that attempt
+  started. A file left by an earlier take stays `mastering`. A cold CPU
   pool masters one section at a time. `live/NNNN.mp3` is one playlist
-  entry per section. An OmniVoice attempt updates the row it started
-  (`ended_at`, `call_id`) instead of inserting a 0ms success sibling.
+  entry per section. Those writes share the live-join queue, and a folded
+  join does not run once that playlist exists. An OmniVoice attempt updates
+  the row it started (`ended_at`, `call_id`) instead of inserting a 0ms
+  success sibling.
   Holds are short:
   `cpu` 300 s, `kokoro` 25 s, `s2` 90 s, and `KOKORO_WARM_CONTAINERS` is 1.
   The worker's `/capacity-warm` route sends a warm request for cpu/kokoro and

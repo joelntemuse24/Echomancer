@@ -6,7 +6,7 @@
  * take onto the section key.
  */
 
-import { downloadFile, fileExists, readFilePrefix, uploadFile } from "@/lib/storage";
+import { downloadFile, fileExists, readFilePrefix, readObjectStat, uploadFile } from "@/lib/storage";
 import { jobAudiobookClosed } from "@/lib/jobs/job-audiobook-closed";
 import {
   audioDurationSeconds,
@@ -342,9 +342,23 @@ function readyFromMasterFile(
 }
 
 /**
+ * A file left by an earlier take is older than this attempt. The upload
+ * that belongs to the attempt is written after `started_at`.
+ */
+async function masterFileFromThisAttempt(
+  outputPath: string,
+  startedAt: number | null | undefined
+): Promise<boolean> {
+  if (startedAt == null) return false;
+  const stat = await readObjectStat(outputPath);
+  if (!stat) return false;
+  return stat.modified.getTime() >= startedAt * 1000 - 2_000;
+}
+
+/**
  * A master accept timeout returns before the container writes the file.
- * The object can still land. Publish every section whose file is already
- * there so the tick does not yield a prefix that is sitting in storage.
+ * The object can still land. Publish a section whose file was written
+ * after this attempt started, so a leftover object is not the take.
  */
 export async function adoptLandedMasters(
   jobId: string,
@@ -357,8 +371,17 @@ export async function adoptLandedMasters(
       next.push(segment);
       continue;
     }
-    const output = `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`;
-    if (!(await fileExists(output))) {
+    const master = await getCpuTask(cpuTaskId("master", jobId, segment.index));
+    const output =
+      master?.output_path || `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`;
+    const landed =
+      master != null &&
+      master.status !== "failed" &&
+      master.status !== "cancelled" &&
+      (master.status === "done"
+        ? await fileExists(output)
+        : await masterFileFromThisAttempt(output, master.started_at));
+    if (!landed) {
       next.push(segment);
       continue;
     }
@@ -458,17 +481,22 @@ export async function promoteFinishedSections(
         master.status !== "cancelled"
       ) {
         const wait = segment.index === leadMaster ? 3_000 : 0;
-        if (await waitForSectionFile(master.output_path, wait)) {
+        if (
+          (await waitForSectionFile(master.output_path, wait)) &&
+          (await masterFileFromThisAttempt(master.output_path, master.started_at))
+        ) {
           noteCpuMasterWarm();
         }
       }
     }
-    if (
-      master?.output_path &&
+    const landedThisAttempt =
+      master?.output_path != null &&
       master.status !== "failed" &&
       master.status !== "cancelled" &&
-      (await fileExists(master.output_path))
-    ) {
+      (master.status === "done"
+        ? await fileExists(master.output_path)
+        : await masterFileFromThisAttempt(master.output_path, master.started_at));
+    if (landedThisAttempt && master?.output_path) {
       noteCpuMasterWarm();
       changed = true;
       const durationSeconds = sectionDurationForStore({

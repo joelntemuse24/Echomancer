@@ -1,6 +1,13 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { downloadFile, downloadFileToPath, fileExists, listFiles, uploadFile } from "@/lib/storage";
+import {
+  downloadFile,
+  downloadFileToPath,
+  fileExists,
+  listFiles,
+  readObjectStat,
+  uploadFile,
+} from "@/lib/storage";
 import { jobScratchDir } from "@/lib/tts/job-scratch";
 import { muxChaptersIntoMp3, type Id3Chapter } from "@/lib/tts/id3-chapters";
 import { loadFrozenSectionOutline, PLAYBACK_CHAPTERS_NAME } from "@/lib/tts/frozen-script";
@@ -317,6 +324,9 @@ async function extendBody(opts: {
   holdsLease?: () => Promise<boolean>;
 }): Promise<LiveJoinResult | null> {
   if (superseded.has(opts.jobId)) return null;
+  // Section parts are already the playlist. A folded join would rewrite
+  // live/NNNN.mp3 and the playlist after a late master lands.
+  if (await playlistUsesSectionParts(opts.jobId)) return null;
   const prefix = masteredPrefix(opts.segments);
   if (prefix.length === 0) return null;
   const crossfadeMs = opts.crossfadeMs ?? resolveConcatCrossfadeMs();
@@ -474,40 +484,77 @@ export async function playlistUsesSectionParts(jobId: string): Promise<boolean> 
   return text != null && text.includes(SECTION_PARTS_MARK);
 }
 
+const sectionPlaylistLatest = new Map<
+  string,
+  { segments: JobSegment[]; complete: boolean }
+>();
+
 /**
  * One `live/NNNN.mp3` per mastered section, appended in index order.
  * A later section that finished first stays out until the hole in front
  * of it is filled. Late CPU completions call this again.
+ *
+ * Writes share the live-join queue, and a newer snapshot replaces one
+ * that has not started, so a slow earlier prefix cannot publish last.
  */
-export async function syncLiveSectionPlaylist(
+export function syncLiveSectionPlaylist(
   jobId: string,
   segments: JobSegment[],
   opts?: { complete?: boolean }
 ): Promise<void> {
+  const prev = sectionPlaylistLatest.get(jobId);
+  sectionPlaylistLatest.set(jobId, {
+    segments,
+    complete: opts?.complete === true || prev?.complete === true,
+  });
+  return enqueue(jobId, () => {
+    const latest = sectionPlaylistLatest.get(jobId);
+    if (!latest) return Promise.resolve();
+    return writeSectionPlaylist(jobId, latest.segments, latest.complete);
+  });
+}
+
+async function writeSectionPlaylist(
+  jobId: string,
+  segments: JobSegment[],
+  completeRequested: boolean
+): Promise<void> {
   const prefix = masteredPrefix(segments);
   if (prefix.length === 0) return;
+  const existingText = await playlistText(jobId);
+  const sectionParts = existingText != null && existingText.includes(SECTION_PARTS_MARK);
+  const existing = sectionParts && existingText ? readHlsPlaylist(existingText) : null;
   const listed: LiveSegment[] = [];
   let bytes = 0;
   for (const segment of prefix) {
     const name = `live/${String(segment.index).padStart(4, "0")}.mp3`;
     const key = `audiobooks/${jobId}/${name}`;
+    const prior = existing?.segments[listed.length];
+    const stat = await readObjectStat(key);
+    const keep =
+      sectionParts && prior?.uri === name && stat != null && prior.seconds > 0;
     let audio: Buffer | null = null;
-    if (!(await fileExists(key))) {
+    if (!keep) {
       audio = await downloadFile(segment.path);
       await uploadFile(`audiobooks/${jobId}`, name, audio, "audio/mpeg");
     }
-    const seconds =
-      segment.durationSeconds && segment.durationSeconds > 0
+    const seconds = keep
+      ? prior.seconds
+      : segment.durationSeconds && segment.durationSeconds > 0
         ? segment.durationSeconds
         : await segmentSeconds(audio ?? (await downloadFile(key)));
+    const size = keep ? stat.size : audio ? audio.length : (await readObjectStat(key))?.size ?? 0;
     listed.push({ uri: name, seconds });
-    bytes += (audio ?? (await downloadFile(key))).length;
+    bytes += size;
   }
-  const complete = opts?.complete === true;
+  const complete =
+    completeRequested || (existing?.complete === true && listed.length >= existing.segments.length);
+  const body = sectionPartsPlaylist(listed, bytes, complete);
+  if (existingText === body) return;
   await uploadFile(
     `audiobooks/${jobId}`,
     PLAYLIST_FILE,
-    Buffer.from(sectionPartsPlaylist(listed, bytes, complete)),
+    Buffer.from(body),
     HLS_PLAYLIST_CONTENT_TYPE
   );
 }
