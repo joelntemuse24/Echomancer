@@ -6,15 +6,86 @@
  * take onto the section key.
  */
 
-import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { downloadFile, fileExists, readFilePrefix, uploadFile } from "@/lib/storage";
 import { jobAudiobookClosed } from "@/lib/jobs/job-audiobook-closed";
-import { padSectionIndex, sectionObjectName, upsertSegment } from "@/lib/tts/section-index";
+import {
+  audioDurationSeconds,
+  mp3DeclaredDurationSeconds,
+  wavDeclaredDurationSeconds,
+} from "@/lib/tts/mp3-duration";
+import {
+  padSectionIndex,
+  sectionDurationForStore,
+  sectionObjectName,
+  upsertSegment,
+  usableSectionDuration,
+} from "@/lib/tts/section-index";
 import { shouldSectionMaster } from "@/lib/tts/section-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import type { JobSegment } from "@/lib/tts/types";
 import { runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { readWhisperVerdict, runCpuTask } from "@/lib/cpu/runner";
+
+/** A Xing/Info or WAV header fits in this prefix. The rest of the file stays put. */
+const DURATION_PREFIX_BYTES = 256 * 1024;
+
+/**
+ * How long concat may spend measuring missing durations. A stuck read
+ * must not hold the join; sections that are still unknown keep their
+ * stored value and the book is assembled anyway.
+ */
+const DURATION_REPAIR_BUDGET_MS = 8_000;
+
+function durationOfBuffer(audio: Buffer): number | undefined {
+  return usableSectionDuration(audioDurationSeconds(audio));
+}
+
+export async function durationOfStoredAudio(path: string): Promise<number | undefined> {
+  try {
+    const prefix = await readFilePrefix(path, DURATION_PREFIX_BYTES);
+    const whole = prefix.length < DURATION_PREFIX_BYTES;
+    if (whole) return usableSectionDuration(audioDurationSeconds(prefix));
+    const declared = isWavBuffer(prefix)
+      ? wavDeclaredDurationSeconds(prefix)
+      : mp3DeclaredDurationSeconds(prefix);
+    return usableSectionDuration(declared);
+  } catch {
+    return undefined;
+  }
+}
+
+function isWavBuffer(audio: Buffer): boolean {
+  return (
+    audio.length >= 12 &&
+    audio.toString("ascii", 0, 4) === "RIFF" &&
+    audio.toString("ascii", 8, 12) === "WAVE"
+  );
+}
+
+/**
+ * Ready sections whose stored duration is 0 or missing take the length of
+ * the section file. An aborted master must not stay at 0 after the file
+ * that replaced it is the real take. The read is a header prefix, and the
+ * whole pass stops at the budget so concat is not waiting on the files.
+ */
+export async function repairReadySectionDurations(
+  segments: JobSegment[],
+  opts?: { budgetMs?: number }
+): Promise<boolean> {
+  const deadline = Date.now() + (opts?.budgetMs ?? DURATION_REPAIR_BUDGET_MS);
+  let changed = false;
+  for (const segment of segments) {
+    if (Date.now() >= deadline) break;
+    if (segment.status !== "ready" || !segment.path) continue;
+    if (usableSectionDuration(segment.durationSeconds) != null) continue;
+    const measured = await durationOfStoredAudio(segment.path);
+    if (measured == null) continue;
+    segment.durationSeconds = measured;
+    changed = true;
+  }
+  return changed;
+}
 
 export interface SectionCommit {
   ready: boolean;
@@ -27,6 +98,8 @@ export interface SectionCommit {
   regen?: boolean;
   /** The CPU workspace refused the placement. Do not speak the section again. */
   unavailable?: boolean;
+  /** Length of the bytes just published. Set when this call still holds them. */
+  durationSeconds?: number;
 }
 
 export async function commitSectionAudio(input: {
@@ -66,6 +139,7 @@ export async function commitSectionAudio(input: {
       path: uploaded.path,
       contentType: input.contentType,
       mastered: false,
+      durationSeconds: durationOfBuffer(input.audio),
     };
   }
 
@@ -130,6 +204,7 @@ export async function commitSectionAudio(input: {
       rawPath: raw.path,
       contentType: input.contentType,
       mastered: false,
+      durationSeconds: durationOfBuffer(input.audio),
     };
   }
 
@@ -151,6 +226,7 @@ export async function commitSectionAudio(input: {
       rawPath: raw.path,
       contentType: "audio/mpeg",
       mastered: true,
+      durationSeconds: durationOfBuffer(input.premastered),
     };
   }
 
@@ -191,6 +267,7 @@ export async function commitSectionAudio(input: {
     rawPath: raw.path,
     contentType: "audio/mpeg",
     mastered: true,
+    durationSeconds: await durationOfStoredAudio(output),
   };
 }
 
@@ -314,6 +391,11 @@ export async function promoteFinishedSections(
     }
     if (master?.status === "done" && master.output_path && (await fileExists(master.output_path))) {
       changed = true;
+      const durationSeconds = sectionDurationForStore({
+        hinted: segment.durationSeconds,
+        measured: await durationOfStoredAudio(master.output_path),
+        ready: true,
+      });
       next.push({
         index: segment.index,
         path: master.output_path,
@@ -321,6 +403,7 @@ export async function promoteFinishedSections(
         contentType: "audio/mpeg",
         mastered: true,
         rawPath: segment.rawPath,
+        ...(durationSeconds != null ? { durationSeconds } : {}),
       });
       continue;
     }

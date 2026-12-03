@@ -40,7 +40,7 @@ import {
 } from "@/lib/modal/workspace-disabled";
 import { runInsideCpuTask, tryCpuSlot, type LocalCpuKind } from "@/lib/cpu/task-slot";
 import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
-import { queryOne } from "@/lib/turso";
+import { execute, queryOne } from "@/lib/turso";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
 import { checkTranscriptAlignment, transcribeLocally } from "@/lib/tts/transcript-qa";
 
@@ -176,6 +176,17 @@ async function executeConcat(row: CpuTaskRow): Promise<void> {
     throw new Error("job cancelled before concat");
   }
   const segments = parseSegmentMap(job.segments_json);
+  const originalSegments = job.segments_json;
+  // section-publish imports this module, so the repair stays a call-time import.
+  const { repairReadySectionDurations } = await import("@/lib/cpu/section-publish");
+  if (originalSegments != null && (await repairReadySectionDurations(segments))) {
+    // Only replace the JSON this task read. A later segment write wins.
+    await execute(
+      `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
+       WHERE id = ? AND segments_json = ?`,
+      [JSON.stringify(segments), row.job_id, originalSegments]
+    );
+  }
   const total = job.total_sections ?? segments.length;
   const ready = segments.filter((segment) => segment.status === "ready").length;
   if (ready !== total || segments.some((segment) => segment.status !== "ready")) {
