@@ -132,7 +132,7 @@ const GPU_BUDGET_PROVIDERS = new Set<RemoteProvider>([
 
 export function countsTowardGpuBudget(provider: RemoteProvider, path: RemotePath): boolean {
   if (GPU_BUDGET_PROVIDERS.has(provider)) return true;
-  if (provider === "fish") return false;
+  if (provider === "fish" || provider === "omnivoice") return false;
   if (path === "preview" || provider === "preview") return false;
   return true;
 }

@@ -9,6 +9,8 @@ import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 import {
   claimOmniVoicePrewarm,
   dispatchOmniVoicePrewarm,
+  dropOmniVoicePrewarmClaim,
+  probeOmniVoicePrewarm,
   releaseOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
 
@@ -48,9 +50,15 @@ export async function POST(request: NextRequest) {
     if (!omnivoiceConfigured()) {
       return NextResponse.json({ ok: true, posted: false });
     }
-    const claim = await claimOmniVoicePrewarm(session.userId);
+    let claim = await claimOmniVoicePrewarm(session.userId);
     if (!claim.claimed) {
-      return NextResponse.json({ ok: true, posted: false });
+      // A worker restart drops the in-memory warm and leaves this row.
+      // Probe first. An unreachable worker keeps the claim.
+      const live = await probeOmniVoicePrewarm(session.userId);
+      if (live !== false) return NextResponse.json({ ok: true, posted: false });
+      await dropOmniVoicePrewarmClaim(session.userId);
+      claim = await claimOmniVoicePrewarm(session.userId);
+      if (!claim.claimed) return NextResponse.json({ ok: true, posted: false });
     }
     const dispatched = await dispatchOmniVoicePrewarm(session.userId);
     if (dispatched !== "started") {

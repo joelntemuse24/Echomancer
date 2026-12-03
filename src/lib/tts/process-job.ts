@@ -29,7 +29,7 @@
  * a slow one, and double-synthesized any section that took longer than that.
  */
 
-import { deleteFile, downloadFile } from "@/lib/storage";
+import { deleteFile, downloadFile, fileExists } from "@/lib/storage";
 import { execute, query, queryOne } from "@/lib/turso";
 import { isWorkerLoopFatal } from "@/lib/transient-error";
 import { logUsage } from "@/lib/turso/jobs";
@@ -78,7 +78,7 @@ import {
 } from "@/lib/tts/providers/modal-clone-lanes";
 import { cloneNarrationRecipeId } from "@/lib/tts/clone-narration-recipe";
 import { omnivoiceSectionCacheText } from "@/lib/tts/omnivoice-silence";
-import { chainOmniVoiceBatches } from "@/lib/tts/omnivoice-dispatch";
+import { chainOmniVoiceBatches, splitOmniVoicePending } from "@/lib/tts/omnivoice-dispatch";
 import {
   OMNIVOICE_FALLBACK_WARNING,
   OMNIVOICE_OPENING_SECTION_CHARS,
@@ -170,7 +170,7 @@ import {
   initialNarrationSpeed,
   wordCount,
 } from "@/lib/tts/narration-pace";
-import type { FrozenSection, JobSegment } from "@/lib/tts/types";
+import type { FrozenSection, JobSegment, SectionJoinKind } from "@/lib/tts/types";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   isPlayableBookPath,
@@ -910,6 +910,47 @@ async function heartbeatLease(
   return result.rowsAffected > 0;
 }
 
+/**
+ * The rolling playlist is a prefix from section 0. A later section that
+ * finished first does not create it, and a yield can drop the write.
+ * Once section 0 is mastered, write the playlist if it is missing, and
+ * flush it again when the book is complete.
+ */
+async function repairLivePlaylist(opts: {
+  jobId: string;
+  lease: string;
+  segments: JobSegment[];
+  joinKinds: Array<SectionJoinKind | undefined>;
+  crossfadeMs?: number;
+  liveJoinOn: boolean;
+  flush?: boolean;
+}): Promise<void> {
+  if (!opts.liveJoinOn) return;
+  const first = opts.segments.find((segment) => segment.index === 0);
+  if (
+    !first ||
+    first.status !== "ready" ||
+    first.mastered !== true ||
+    !first.path.endsWith(".mp3")
+  ) {
+    return;
+  }
+  if (!opts.flush && (await fileExists(`audiobooks/${opts.jobId}/live.m3u8`))) return;
+  await extendLiveJoin({
+    jobId: opts.jobId,
+    segments: opts.segments,
+    joinKinds: opts.joinKinds,
+    crossfadeMs: opts.crossfadeMs,
+    flush: opts.flush,
+    holdsLease: () => liveJoinHoldsLease(opts.jobId, opts.lease),
+  }).catch((err) => {
+    console.warn(
+      `[Job ${opts.jobId}] live playlist:`,
+      err instanceof Error ? err.message : err
+    );
+  });
+}
+
 async function liveJoinHoldsLease(jobId: string, lease: string): Promise<boolean> {
   const row = await queryOne<{
     processing_lease_token: string | null;
@@ -1200,6 +1241,8 @@ async function stageOmniVoiceWave(opts: {
   waitStartedAt?: number | string | null;
   pauseStyle?: string | null;
   userId?: string | null;
+  /** Master cached sections while the GPU call for the misses is in flight. */
+  publishCached?: (indexes: number[]) => Promise<void>;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
   if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
@@ -1222,24 +1265,57 @@ async function stageOmniVoiceWave(opts: {
       catalogVoiceId: opts.catalogVoiceId,
       clonePin: "omnivoice",
     });
-  const misses: number[] = [];
   const limit = omnivoiceBatchItems();
-  for (const index of opts.pending) {
-    if (misses.length >= limit) break;
-    if (cacheOn) {
+  const cached = new Set<number>();
+  if (cacheOn) {
+    for (const index of opts.pending) {
       const retrying = opts.segments.some(
         (segment) => segment.index === index && segment.status === "retry"
       );
-      if (!retrying) {
-        const audio = await readSectionCache(cacheKeyFor(index), "mp3");
-        if (audio && !isEmptyOrSilentAudio(audio)) continue;
-      }
+      if (retrying) continue;
+      const audio = await readSectionCache(cacheKeyFor(index), "mp3");
+      if (audio && !isEmptyOrSilentAudio(audio)) cached.add(index);
     }
-    misses.push(index);
-    // Section 0 is the first thing a listener can play, so it goes alone.
-    if (index === 0) break;
   }
-  if (misses.length === 0) return null;
+  const { leading, misses } = splitOmniVoicePending(
+    opts.pending,
+    (index) => cached.has(index),
+    limit
+  );
+  if (misses.length === 0) {
+    return leading.length > 0 ? { staged: leading } : null;
+  }
+  // The cached prefix is playable now. Master it while the misses render,
+  // and do not return it in `staged` or the chain masters it twice.
+  const gpu = renderOmniVoiceMisses(opts, misses, cacheOn, cacheKeyFor);
+  try {
+    if (leading.length > 0 && opts.publishCached) await opts.publishCached(leading);
+  } catch (err) {
+    await gpu.catch(() => undefined);
+    throw err;
+  }
+  return gpu;
+}
+
+async function renderOmniVoiceMisses(
+  opts: {
+    jobId: string;
+    lease: string;
+    sections: string[];
+    segments: JobSegment[];
+    voiceId: string;
+    catalogVoiceId?: string | null;
+    spoken: (index: number) => string;
+    earlyReference: Promise<Awaited<ReturnType<typeof loadCloneReference>> | Error> | null;
+    waitStartedAt?: number | string | null;
+    pauseStyle?: string | null;
+    userId?: string | null;
+  },
+  misses: number[],
+  cacheOn: boolean,
+  cacheKeyFor: (index: number) => string
+): Promise<OmniVoiceWaveResult> {
+  if (!opts.catalogVoiceId) return null;
   // The chain posts every remaining batch in this tick. Past the wave
   // budget the heartbeat only renews while a cover is open, so each GPU
   // call keeps the lease or a second worker starts the same book.
@@ -1259,6 +1335,7 @@ async function stageOmniVoiceWave(opts: {
     // avoids a second GPU. No prewarm resolves immediately.
     await joinOmniVoicePrewarm(opts.userId).catch(() => undefined);
     const batch = await synthesizeOmniVoiceBatch({
+      jobId: opts.jobId,
       catalogVoiceId: opts.catalogVoiceId,
       voiceId: opts.voiceId,
       reference: loaded,
@@ -2996,6 +3073,34 @@ async function runClaimedTick(
       // its pending list before those rows are ready, so without this set
       // it posts the same sections again.
       const publishing = new Set<number>();
+      const publishOmniVoiceIndexes = async (indexes: number[]) => {
+        // Mastering this batch can outlive the wave budget. The cover
+        // keeps the lease until the rows are stored, then the next wave
+        // claims at once instead of waiting out a paused heartbeat.
+        const cover = coverLeaseUntil(jobId, Date.now() + 10 * 60_000);
+        try {
+          const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
+          await writeWithLease(
+            jobId,
+            lease,
+            `UPDATE jobs SET next_section_index = ?, total_sections = ?,
+               status = 'processing', updated_at = unixepoch()
+             WHERE id = ? AND processing_lease_token = ?`,
+            [nextUnclaimed, total]
+          );
+          // The batch is already cached. Publishing it masters every row,
+          // and that fan-out used to open one CPU container per row. The
+          // same fair cap as the later claim applies here.
+          await runWithMasterSlots(
+            jobId,
+            indexes,
+            (index) => workSection(index, () => nextUnclaimed),
+            masterSlotCap()
+          );
+        } finally {
+          cover.end();
+        }
+      };
       const stageOmniVoice = () =>
         stageOmniVoiceWave({
           jobId,
@@ -3015,6 +3120,7 @@ async function runClaimedTick(
           waitStartedAt: job.clone_wait_started_at,
           pauseStyle: ttsOptions.pauseStyle,
           userId: job.user_id,
+          publishCached: publishOmniVoiceIndexes,
         });
       // The follow-up batch is posted when the previous one returns.
       // Every batch is mastered as soon as it lands, beside the one next
@@ -3032,34 +3138,16 @@ async function runClaimedTick(
         release: (indexes) => {
           for (const index of indexes) publishing.delete(index);
         },
-        publish: async (indexes) => {
-          // Mastering this batch can outlive the wave budget. The cover
-          // keeps the lease until the rows are stored, then the next wave
-          // claims at once instead of waiting out a paused heartbeat.
-          const cover = coverLeaseUntil(jobId, Date.now() + 10 * 60_000);
-          try {
-            const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
-            await writeWithLease(
-              jobId,
-              lease,
-              `UPDATE jobs SET next_section_index = ?, total_sections = ?,
-                 status = 'processing', updated_at = unixepoch()
-               WHERE id = ? AND processing_lease_token = ?`,
-              [nextUnclaimed, total]
-            );
-            // The batch is already cached. Publishing it masters every row,
-            // and that fan-out used to open one CPU container per row. The
-            // same fair cap as the later claim applies here.
-            await runWithMasterSlots(
-              jobId,
-              indexes,
-              (index) => workSection(index, () => nextUnclaimed),
-              masterSlotCap()
-            );
-          } finally {
-            cover.end();
-          }
-        },
+        publish: publishOmniVoiceIndexes,
+      });
+      await repairLivePlaylist({
+        jobId,
+        lease,
+        segments,
+        joinKinds: packed.map((section) => section.joinKind),
+        crossfadeMs:
+          typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
+        liveJoinOn,
       });
       if (switched === "stopped") {
         return {
@@ -4275,6 +4363,15 @@ async function runClaimedTick(
     if (liveJoinOn && complete && holesLeft === 0) {
       const crossfadeMs =
         typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
+      await repairLivePlaylist({
+        jobId,
+        lease,
+        segments,
+        joinKinds: packed.map((section) => section.joinKind),
+        crossfadeMs,
+        liveJoinOn,
+        flush: true,
+      });
       const covered = await liveJoinCovers(jobId, total);
       if (!covered) {
         // The render is done. A backlog of copy-joins must not delay the

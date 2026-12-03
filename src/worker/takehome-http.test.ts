@@ -369,6 +369,20 @@ describe("takehome worker HTTP routes", () => {
     });
     expect(ok.status).toBe(202);
     expect(warmOmniVoice).toHaveBeenCalledWith("user_a");
+    const live = vi.fn(() => false);
+    const probe = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/omnivoice-warm",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ userId: "user_a", probe: true }),
+      loop: loop(),
+      startedAt: Date.now(),
+      warmOmniVoice,
+      omnivoicePrewarmLive: live,
+    });
+    expect(probe.status).toBe(200);
+    expect(probe.body).toMatchObject({ ok: true, live: false });
+    expect(warmOmniVoice).toHaveBeenCalledTimes(1);
   });
 
   it("POST /capacity-warm is one no-task call and stays unauthorized without the secret", async () => {

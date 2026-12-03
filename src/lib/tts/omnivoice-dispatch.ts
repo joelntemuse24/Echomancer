@@ -1,4 +1,32 @@
 /**
+ * Cached sections ahead of the first miss, and the misses to send.
+ * A hit that sits after a miss stays out of both lists so it is not
+ * mastered before the hole in front of it. Section 0, when it is a miss,
+ * is the only row in that call.
+ */
+export function splitOmniVoicePending(
+  pending: readonly number[],
+  cached: (index: number) => boolean,
+  limit: number
+): { leading: number[]; misses: number[] } {
+  const leading: number[] = [];
+  const misses: number[] = [];
+  let seenMiss = false;
+  for (const index of pending) {
+    if (!seenMiss && cached(index)) {
+      leading.push(index);
+      continue;
+    }
+    if (cached(index)) continue;
+    seenMiss = true;
+    if (misses.length >= limit) break;
+    misses.push(index);
+    if (index === 0) break;
+  }
+  return { leading, misses };
+}
+
+/**
  * The next OmniVoice batch starts when the previous one returns.
  * Publishing the batch that just landed runs beside that one follow-up,
  * so the GPU is not idle for the master and playback does not wait for

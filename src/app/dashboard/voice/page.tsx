@@ -401,6 +401,8 @@ export default function VoiceSelectionPage() {
     if (pick.catalogVoiceId.startsWith("clone:")) {
       stockPickRef.current = pick;
       narratorTouchedRef.current = true;
+      // Restoring a saved clone is a selection. A tap is not required.
+      requestOmniVoicePrewarm(pick.catalogVoiceId);
       return;
     }
     if (!isPersistableStandardVoiceId(pick.catalogVoiceId)) return;
@@ -1263,6 +1265,7 @@ export default function VoiceSelectionPage() {
     }
     if (decision.type === "start-selected") {
       if (!selectedVoice) return;
+      if (selectedVoice.id.startsWith("clone:")) requestOmniVoicePrewarm(selectedVoice.id);
       continueLockRef.current = true;
       try {
         await createStockJob(selectedVoice);

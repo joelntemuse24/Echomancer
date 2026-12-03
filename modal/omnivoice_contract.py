@@ -73,10 +73,12 @@ SAMPLE_RATE = 24_000
 # least this long, so it does not abandon a call Modal is still rendering.
 CONTAINER_TIMEOUT_S = 600
 
-# A hung memory-snapshot restore used to sit until Modal's default 600s
-# startup kill, then the abandoned input was retried on a fresh GPU. Fail
-# that restore fast so Modal retries it. This is not the function timeout.
-STARTUP_TIMEOUT_S = 180
+# A hung memory-snapshot restore is killed here so Modal retries it on a
+# new container. Healthy restores are about 20–30s. 90s is above that and
+# below the old 180s hang. This is not the function timeout, and it does
+# not change min_containers or hold a second GPU: Modal replaces the one
+# that did not finish starting.
+STARTUP_TIMEOUT_S = 90
 
 # Cache identity. fp16, the decode step count, and whether the single
 # upstream reference trim is on. Nothing else: a git SHA would throw away

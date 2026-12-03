@@ -18,6 +18,7 @@
  */
 
 import { claimWarmPool, releaseWarmPool } from "@/lib/capacity/warm";
+import { execute } from "@/lib/turso";
 import { omnivoiceBatchUrl } from "@/lib/tts/providers/omnivoice";
 import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 
@@ -138,19 +139,19 @@ export function resetOmniVoicePrewarmForTests(): void {
  * left as it is. The returned promise settles when the first POST does,
  * not when the hold ends.
  */
+/** True while this process still holds a warm that has not been joined. */
+export function omnivoicePrewarmLive(userId: string): boolean {
+  const existing = slots.get(userId);
+  if (!existing || existing.stopped) return false;
+  return existing.inflight != null || Date.now() < existing.holdUntil;
+}
+
 export function beginOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch
 ): Promise<OmniVoiceWarmPost> {
-  const existing = slots.get(userId);
-  if (
-    existing &&
-    !existing.stopped &&
-    (existing.inflight || Date.now() < existing.holdUntil)
-  ) {
-    return Promise.resolve("busy");
-  }
+  if (omnivoicePrewarmLive(userId)) return Promise.resolve("busy");
   const slot: Slot = {
     stopped: false,
     holdUntil: Date.now() + OMNIVOICE_PREWARM_HOLD_MS,
@@ -232,6 +233,56 @@ export async function releaseOmniVoicePrewarm(userId: string, startedAt: number)
  * drops the claim. A timeout keeps the claim, because the worker may
  * already have posted.
  */
+/**
+ * Whether the worker still has this warm in memory. Null when it cannot
+ * be asked: a failed probe must not drop a claim that may still be live.
+ * With no worker URL the warm runs here, so the local slot is the answer.
+ */
+export async function probeOmniVoicePrewarm(
+  userId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch
+): Promise<boolean | null> {
+  const raw = (env.WORKER_URL || env.TAKEHOME_WORKER_URL || "").trim();
+  if (!raw) return omnivoicePrewarmLive(userId);
+  const secret = (
+    env.WORKER_SECRET ||
+    env.TAKEHOME_WORKER_SECRET ||
+    env.INTERNAL_JOB_SECRET ||
+    ""
+  ).trim();
+  if (!secret) return null;
+  let origin: string;
+  try {
+    origin = new URL(raw).origin;
+  } catch {
+    return null;
+  }
+  try {
+    const response = await fetchImpl(`${origin}/omnivoice-warm`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify({ userId, probe: true }),
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { live?: unknown };
+    return body.live === true;
+  } catch {
+    return null;
+  }
+}
+
+/** Drop a claim whose container died with the worker. */
+export async function dropOmniVoicePrewarmClaim(userId: string): Promise<void> {
+  const id = userId.trim();
+  if (!id) return;
+  await execute(`DELETE FROM capacity_warms WHERE pool = ?`, [omnivoicePrewarmPool(id)]);
+}
+
 export async function dispatchOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,

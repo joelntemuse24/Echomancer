@@ -128,4 +128,41 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     expect(urls).toEqual(["https://omnivoice.example.modal.run"]);
     expect(urls.join(" ")).not.toContain("s2.example");
   });
+
+  it("posts again when the worker no longer has the warm", async () => {
+    await resetDatabase();
+    process.env.OMNIVOICE_TTS_URL = "https://omnivoice.example.modal.run";
+    process.env.OMNIVOICE_TOKEN = "ov-token";
+    process.env.WORKER_URL = "https://worker.example";
+    process.env.WORKER_SECRET = "worker-secret";
+    await execute(
+      `INSERT INTO cloned_voices
+         (id, user_id, fish_voice_id, title, sample_storage_path, state, model)
+       VALUES (?, ?, 'fish-ref', 'Ada', 'clones/ada/sample.wav', 'trained', 's2.1-pro-base')`,
+      [CLONE, USER_A]
+    );
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body));
+        bodies.push(body);
+        if (body.probe === true) {
+          return new Response(JSON.stringify({ ok: true, live: false }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 202 });
+      })
+    );
+    const request = async () =>
+      POST(
+        await buildRequest("http://localhost/api/capacity/omnivoice-warm", {
+          method: "POST",
+          userId: USER_A,
+          body: { voiceId: `clone:${CLONE}` },
+        })
+      );
+    expect(await (await request()).json()).toEqual({ ok: true, posted: true });
+    expect(await (await request()).json()).toEqual({ ok: true, posted: true });
+    expect(bodies).toEqual([{ userId: USER_A }, { userId: USER_A, probe: true }, { userId: USER_A }]);
+  });
 });
