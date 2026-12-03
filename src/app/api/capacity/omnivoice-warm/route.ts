@@ -20,6 +20,10 @@ const limitPrewarm = createRateLimiter("omnivoice-prewarm", 4, 10 * 60 * 1000, {
   onError: "closed",
 });
 
+function logWarm(event: Record<string, unknown>): void {
+  console.info(`[omnivoice-warm] ${JSON.stringify(event)}`);
+}
+
 /**
  * One OmniVoice container warm for a saved clone this person owns.
  * The body is a catalog id, not a secret. A stock voice and a clone
@@ -30,42 +34,70 @@ export async function POST(request: NextRequest) {
   try {
     const session = await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
     if (!session) throw new SessionRequiredError();
+    await ensureTtsJobColumns();
+    const body = (await request.json().catch(() => ({}))) as { voiceId?: unknown };
+    const voiceId = typeof body.voiceId === "string" ? body.voiceId.trim() : "";
+    // A stock id, a missing clone, or a page that only restored state
+    // does not spend the 4-per-10-minute budget. That budget is for POSTs
+    // that can start a GPU. No-ops were 429ing the real selection.
+    if (!voiceId.startsWith("clone:")) {
+      logWarm({ userId: session.userId, posted: false, reason: "not-clone" });
+      return NextResponse.json({ ok: true, posted: false });
+    }
+    const clone = await getClonedVoiceForUser(session.userId, voiceId.slice("clone:".length));
+    if (!clone) {
+      logWarm({ userId: session.userId, posted: false, reason: "not-owned" });
+      return NextResponse.json({ ok: true, posted: false });
+    }
+    if (!omnivoiceConfigured()) {
+      logWarm({ userId: session.userId, posted: false, reason: "unconfigured" });
+      return NextResponse.json({ ok: true, posted: false });
+    }
+    let claim = await claimOmniVoicePrewarm(session.userId);
+    let probe: boolean | null | undefined;
+    if (!claim.claimed) {
+      // Null means the worker did not answer. That is not proof the warm
+      // is live, and keeping the claim skips the POST Make needs.
+      probe = await probeOmniVoicePrewarm(session.userId);
+      if (probe === true) {
+        logWarm({ userId: session.userId, claimed: false, probe, posted: false });
+        return NextResponse.json({ ok: true, posted: false });
+      }
+      await dropOmniVoicePrewarmClaim(session.userId);
+      claim = await claimOmniVoicePrewarm(session.userId);
+      if (!claim.claimed) {
+        logWarm({ userId: session.userId, claimed: false, probe, posted: false });
+        return NextResponse.json({ ok: true, posted: false });
+      }
+    }
     const identity = await rateLimitIdentity({ userId: session.userId });
     if (!(await limitPrewarm(identity))) {
+      await releaseOmniVoicePrewarm(session.userId, claim.startedAt).catch(() => undefined);
+      logWarm({ userId: session.userId, claimed: true, probe: probe ?? null, status: 429, posted: false });
       return NextResponse.json(
         { error: "Too many voice starts. Wait a few minutes." },
         { status: 429 }
       );
     }
-    await ensureTtsJobColumns();
-    const body = (await request.json().catch(() => ({}))) as { voiceId?: unknown };
-    const voiceId = typeof body.voiceId === "string" ? body.voiceId.trim() : "";
-    if (!voiceId.startsWith("clone:")) {
-      return NextResponse.json({ ok: true, posted: false });
-    }
-    const clone = await getClonedVoiceForUser(session.userId, voiceId.slice("clone:".length));
-    if (!clone) {
-      return NextResponse.json({ ok: true, posted: false });
-    }
-    if (!omnivoiceConfigured()) {
-      return NextResponse.json({ ok: true, posted: false });
-    }
-    let claim = await claimOmniVoicePrewarm(session.userId);
-    if (!claim.claimed) {
-      // A worker restart drops the in-memory slot and leaves this row.
-      // Probe first. An unreachable worker, or one that has not been
-      // restarted onto the status route, keeps the claim.
-      const live = await probeOmniVoicePrewarm(session.userId);
-      if (live !== false) return NextResponse.json({ ok: true, posted: false });
-      await dropOmniVoicePrewarmClaim(session.userId);
-      claim = await claimOmniVoicePrewarm(session.userId);
-      if (!claim.claimed) return NextResponse.json({ ok: true, posted: false });
-    }
     const dispatched = await dispatchOmniVoicePrewarm(session.userId);
     if (dispatched !== "started") {
       await releaseOmniVoicePrewarm(session.userId, claim.startedAt).catch(() => undefined);
+      logWarm({
+        userId: session.userId,
+        claimed: true,
+        probe: probe ?? null,
+        dispatch: dispatched,
+        posted: false,
+      });
       return NextResponse.json({ ok: true, posted: false });
     }
+    logWarm({
+      userId: session.userId,
+      claimed: true,
+      probe: probe ?? null,
+      dispatch: dispatched,
+      posted: true,
+    });
     return NextResponse.json({ ok: true, posted: true });
   } catch (err) {
     return handleApiError(err);

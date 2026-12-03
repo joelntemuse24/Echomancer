@@ -38,6 +38,7 @@ import type { JobSegment, SectionJoinKind } from "@/lib/tts/types";
 
 const STATE_FILE = "live-join.json";
 const PLAYLIST_FILE = "live.m3u8";
+const SECTION_PARTS_MARK = "#ECH-PARTS:section";
 
 export type LiveJoinState = LiveJoinCursor & {
   joined: number;
@@ -450,12 +451,76 @@ async function segmentSeconds(bytes: Buffer): Promise<number> {
  * object that is already the right bytes is kept. A mismatch or a missing
  * playlist is rebuilt from the objects that match `full.mp3`.
  */
+function sectionPartsPlaylist(
+  segments: readonly LiveSegment[],
+  bytes: number,
+  complete: boolean
+): string {
+  return hlsEventPlaylist(segments, bytes, complete).replace(
+    "#EXTM3U\n",
+    `#EXTM3U\n${SECTION_PARTS_MARK}\n`
+  );
+}
+
+async function playlistText(jobId: string): Promise<string | null> {
+  const key = `audiobooks/${jobId}/${PLAYLIST_FILE}`;
+  if (!(await fileExists(key))) return null;
+  return (await downloadFile(key)).toString("utf8");
+}
+
+/** True when the playlist is one file per section, not a folded slice of full.mp3. */
+export async function playlistUsesSectionParts(jobId: string): Promise<boolean> {
+  const text = await playlistText(jobId);
+  return text != null && text.includes(SECTION_PARTS_MARK);
+}
+
+/**
+ * One `live/NNNN.mp3` per mastered section, appended in index order.
+ * A later section that finished first stays out until the hole in front
+ * of it is filled. Late CPU completions call this again.
+ */
+export async function syncLiveSectionPlaylist(
+  jobId: string,
+  segments: JobSegment[],
+  opts?: { complete?: boolean }
+): Promise<void> {
+  const prefix = masteredPrefix(segments);
+  if (prefix.length === 0) return;
+  const listed: LiveSegment[] = [];
+  let bytes = 0;
+  for (const segment of prefix) {
+    const name = `live/${String(segment.index).padStart(4, "0")}.mp3`;
+    const key = `audiobooks/${jobId}/${name}`;
+    let audio: Buffer | null = null;
+    if (!(await fileExists(key))) {
+      audio = await downloadFile(segment.path);
+      await uploadFile(`audiobooks/${jobId}`, name, audio, "audio/mpeg");
+    }
+    const seconds =
+      segment.durationSeconds && segment.durationSeconds > 0
+        ? segment.durationSeconds
+        : await segmentSeconds(audio ?? (await downloadFile(key)));
+    listed.push({ uri: name, seconds });
+    bytes += (audio ?? (await downloadFile(key))).length;
+  }
+  const complete = opts?.complete === true;
+  await uploadFile(
+    `audiobooks/${jobId}`,
+    PLAYLIST_FILE,
+    Buffer.from(sectionPartsPlaylist(listed, bytes, complete)),
+    HLS_PLAYLIST_CONTENT_TYPE
+  );
+}
+
 async function publishSegment(
   jobId: string,
   remote: Buffer,
   delta: Buffer,
   signal: AbortSignal
 ): Promise<void> {
+  // Section parts are the playback playlist. A folded slice of full.mp3
+  // must not replace them with one large object at finalize.
+  if (await playlistUsesSectionParts(jobId)) return;
   const existing = await readPlaylist(jobId);
   const nextIndex = existing?.segments.length ?? 0;
   const nextName = `live/${String(nextIndex).padStart(4, "0")}.mp3`;
@@ -508,6 +573,7 @@ export async function repairPublishedPlaylist(
   signal: AbortSignal = new AbortController().signal,
   complete = false
 ): Promise<void> {
+  if (await playlistUsesSectionParts(jobId)) return;
   if (published.length === 0 || remoteIsFinishedBook(published)) return;
   const existing = await readPlaylist(jobId);
   const aligned =

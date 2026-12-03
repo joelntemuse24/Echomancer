@@ -23,7 +23,7 @@ import {
 import { shouldSectionMaster } from "@/lib/tts/section-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import type { JobSegment } from "@/lib/tts/types";
-import { runWithMasterSlots } from "@/lib/cpu/master-slots";
+import { noteCpuMasterWarm, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { readWhisperVerdict, runCpuTask } from "@/lib/cpu/runner";
 
@@ -316,6 +316,64 @@ async function masterReadyTogether(
   });
 }
 
+async function waitForSectionFile(storagePath: string, waitMs: number): Promise<boolean> {
+  const deadline = Date.now() + Math.max(0, waitMs);
+  for (;;) {
+    if (await fileExists(storagePath)) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+}
+
+function readyFromMasterFile(
+  segment: JobSegment,
+  outputPath: string,
+  durationSeconds: number | undefined
+): JobSegment {
+  return {
+    index: segment.index,
+    path: outputPath,
+    status: "ready",
+    contentType: "audio/mpeg",
+    mastered: true,
+    rawPath: segment.rawPath,
+    ...(durationSeconds != null ? { durationSeconds } : {}),
+  };
+}
+
+/**
+ * A master accept timeout returns before the container writes the file.
+ * The object can still land. Publish every section whose file is already
+ * there so the tick does not yield a prefix that is sitting in storage.
+ */
+export async function adoptLandedMasters(
+  jobId: string,
+  segments: JobSegment[]
+): Promise<{ segments: JobSegment[]; changed: boolean }> {
+  let changed = false;
+  const next: JobSegment[] = [];
+  for (const segment of segments) {
+    if (segment.status !== "mastering") {
+      next.push(segment);
+      continue;
+    }
+    const output = `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`;
+    if (!(await fileExists(output))) {
+      next.push(segment);
+      continue;
+    }
+    changed = true;
+    noteCpuMasterWarm();
+    const durationSeconds = sectionDurationForStore({
+      hinted: segment.durationSeconds,
+      measured: await durationOfStoredAudio(output),
+      ready: true,
+    });
+    next.push(readyFromMasterFile(segment, output, durationSeconds));
+  }
+  return { segments: next, changed };
+}
+
 export async function promoteFinishedSections(
   jobId: string,
   segments: JobSegment[]
@@ -326,6 +384,7 @@ export async function promoteFinishedSections(
   unavailable?: boolean;
 }> {
   const skippedMasters = await masterReadyTogether(jobId, segments);
+  const leadMaster = segments.find((segment) => segment.status === "mastering")?.index;
   let waiting = false;
   let changed = false;
   const next: JobSegment[] = [];
@@ -388,8 +447,29 @@ export async function promoteFinishedSections(
         return finishPromote(next, segments, i, segment, { waiting: true, changed, unavailable: true });
       }
       master = await getCpuTask(masterId);
+      // The accept timeout is 20s. A cold container can still write the
+      // section after that. Wait only on the first hole so four sections
+      // do not each sit for the whole window.
+      if (
+        ran === "accepted" &&
+        master?.output_path &&
+        master.status !== "done" &&
+        master.status !== "failed" &&
+        master.status !== "cancelled"
+      ) {
+        const wait = segment.index === leadMaster ? 3_000 : 0;
+        if (await waitForSectionFile(master.output_path, wait)) {
+          noteCpuMasterWarm();
+        }
+      }
     }
-    if (master?.status === "done" && master.output_path && (await fileExists(master.output_path))) {
+    if (
+      master?.output_path &&
+      master.status !== "failed" &&
+      master.status !== "cancelled" &&
+      (await fileExists(master.output_path))
+    ) {
+      noteCpuMasterWarm();
       changed = true;
       const durationSeconds = sectionDurationForStore({
         hinted: segment.durationSeconds,

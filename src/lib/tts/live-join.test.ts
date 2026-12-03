@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { readHlsPlaylist } from "@/lib/player/live-playlist";
 import { playbackChaptersWithTimes } from "@/lib/player/playback-chapters";
 import {
   appendMasteredSection,
@@ -12,7 +13,7 @@ import {
   publishedPrefix,
   type LiveJoinCursor,
 } from "@/lib/tts/section-master";
-import { cursorAfterFold, extendLiveJoin, finalizeLiveJoin, foldSectionStarts, repairPublishedPlaylist } from "@/lib/tts/live-join";
+import { cursorAfterFold, extendLiveJoin, finalizeLiveJoin, foldSectionStarts, repairPublishedPlaylist, syncLiveSectionPlaylist } from "@/lib/tts/live-join";
 import { jobScratchDir, removeJobScratch } from "@/lib/tts/job-scratch";
 import { downloadFile, uploadFile } from "@/lib/storage";
 import { spawnFfmpeg } from "@/lib/tts/stream-finalize";
@@ -495,4 +496,52 @@ describe("incremental mastered join", () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+describe("per-section live parts", () => {
+  it("appends one playlist entry per mastered section and skips a hole", async () => {
+    const jobId = "live-section-parts";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0001.mp3", audio, "audio/mpeg");
+    const laterOnly: JobSegment[] = [
+      { index: 0, path: "", status: "pending" },
+      {
+        index: 1,
+        path: `audiobooks/${jobId}/sections/0001.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    await syncLiveSectionPlaylist(jobId, laterOnly);
+    await expect(downloadFile(`audiobooks/${jobId}/live.m3u8`)).rejects.toThrow();
+
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    const both: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+      laterOnly[1]!,
+    ];
+    await syncLiveSectionPlaylist(jobId, both);
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual([
+      "live/0000.mp3",
+      "live/0001.mp3",
+    ]);
+    expect(playlist.complete).toBe(false);
+    expect((await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")).toContain(
+      "#ECH-PARTS:section"
+    );
+    await repairPublishedPlaylist(jobId, Buffer.concat([audio, audio]), new AbortController().signal);
+    expect((await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")).toContain(
+      "live/0001.mp3"
+    );
+  });
 });

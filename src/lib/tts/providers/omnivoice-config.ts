@@ -68,6 +68,23 @@ export function omnivoiceBatchItems(env: NodeJS.ProcessEnv = process.env): numbe
   return clampInt(env.OMNIVOICE_BATCH_SIZE, OMNIVOICE_BATCH_DEFAULT, 1, OMNIVOICE_BATCH_MAX);
 }
 
+/**
+ * Rows in a GPU call after section 0. One row is published before the next
+ * call is posted. The container still accepts up to {@link OMNIVOICE_BATCH_MAX}.
+ */
+export function omnivoiceFollowupBatch(env: NodeJS.ProcessEnv = process.env): number {
+  return clampInt(env.OMNIVOICE_FOLLOWUP_BATCH, 1, 1, OMNIVOICE_BATCH_MAX);
+}
+
+/** Section 0 is one row. Every later call uses the follow-up size. */
+export function omnivoiceMissLimit(
+  firstMiss: number | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  if (firstMiss == null || firstMiss <= 0) return 1;
+  return omnivoiceFollowupBatch(env);
+}
+
 export function omnivoiceSectionChars(env: NodeJS.ProcessEnv = process.env): number {
   return clampInt(
     env.OMNIVOICE_SECTION_CHARS,

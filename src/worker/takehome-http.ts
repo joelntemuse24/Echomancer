@@ -325,6 +325,7 @@ export async function routeTakehomeWorkerRequest(
       userId = "";
     }
     if (!userId) return json(400, { ok: false, error: "userId is required" });
+    console.info(`[omnivoice-warm] ${JSON.stringify({ userId, phase: "accept" })}`);
     input.warmOmniVoice?.(userId);
     return json(202, { ok: true });
   }

@@ -303,7 +303,12 @@ describe("clone provider pinning", () => {
     expect(row?.status).toBe("queued");
     expect(row?.processing_lease_token).toBeNull();
     expect(Number(row?.sched_not_before ?? 0)).toBeGreaterThan(Math.floor(Date.now() / 1000));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const bodies = fetchMock.mock.calls.map((call) =>
+      JSON.parse(String((call[1] as RequestInit | undefined)?.body))
+    );
+    expect(bodies.filter((body) => body.warm === true)).toHaveLength(1);
+    expect(bodies.filter((body) => Array.isArray(body.items))).toHaveLength(1);
   });
 
   it("keeps an in-flight S2 pin on S2 when OmniVoice is configured", async () => {
