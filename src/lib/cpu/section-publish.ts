@@ -12,6 +12,7 @@ import { padSectionIndex, sectionObjectName, upsertSegment } from "@/lib/tts/sec
 import { shouldSectionMaster } from "@/lib/tts/section-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import type { JobSegment } from "@/lib/tts/types";
+import { runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { readWhisperVerdict, runCpuTask } from "@/lib/cpu/runner";
 
@@ -198,6 +199,46 @@ export async function commitSectionAudio(input: {
  * only when the task is `done` and the section key exists. Raw bytes are
  * never copied onto that key here.
  */
+/**
+ * Sections left `mastering` by a previous tick. Whisper still goes first,
+ * one section at a time, because a failed transcript must not be mastered.
+ * Masters with no open whisper run together under the same fair cap as a
+ * live tick. The loop below then records whichever of those finished.
+ */
+async function masterReadyTogether(
+  jobId: string,
+  segments: JobSegment[]
+): Promise<Set<number>> {
+  const indexes: number[] = [];
+  for (const segment of segments) {
+    if (segment.status !== "mastering") continue;
+    const whisper = await getCpuTask(cpuTaskId("whisper", jobId, segment.index));
+    if (
+      whisper &&
+      whisper.status !== "done" &&
+      whisper.status !== "failed" &&
+      whisper.status !== "cancelled"
+    ) {
+      continue;
+    }
+    indexes.push(segment.index);
+  }
+  if (indexes.length < 2) return new Set();
+  return runWithMasterSlots(jobId, indexes, async (index) => {
+    const masterId = cpuTaskId("master", jobId, index);
+    const master = await getCpuTask(masterId);
+    if (
+      !master ||
+      master.status === "done" ||
+      master.status === "failed" ||
+      master.status === "cancelled"
+    ) {
+      return;
+    }
+    await runCpuTask(masterId);
+  });
+}
+
 export async function promoteFinishedSections(
   jobId: string,
   segments: JobSegment[]
@@ -207,6 +248,7 @@ export async function promoteFinishedSections(
   changed: boolean;
   unavailable?: boolean;
 }> {
+  const skippedMasters = await masterReadyTogether(jobId, segments);
   let waiting = false;
   let changed = false;
   const next: JobSegment[] = [];
@@ -244,6 +286,11 @@ export async function promoteFinishedSections(
         });
         continue;
       }
+    }
+    if (skippedMasters.has(segment.index)) {
+      waiting = true;
+      next.push(segment);
+      continue;
     }
     let master = await getCpuTask(masterId);
     if (!master && segment.rawPath && shouldSectionMaster()) {

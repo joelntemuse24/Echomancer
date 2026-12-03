@@ -37,6 +37,26 @@ export function cpuDispatchAcceptMs(
   return clamp(env.CPU_DISPATCH_ACCEPT_MS, 20_000, 1_000, 60_000);
 }
 
+/**
+ * How long to wait for this placement's HTTP call.
+ *
+ * Extract, whisper, and concat use the accept wait. A section master is
+ * different: the CPU handler does not return until ffmpeg exits, and a
+ * master is about 15–20s, so the 20s accept abort ("The operation was
+ * aborted.") cuts the tail. 45s covers that work plus a short cold start.
+ * An explicit `CPU_DISPATCH_ACCEPT_MS` still applies, including in tests.
+ * This does not change the container's own 900s budget.
+ */
+export function cpuDispatchWaitMs(
+  kind: string,
+  env: Record<string, string | undefined> = process.env
+): number {
+  const accept = cpuDispatchAcceptMs(env);
+  if (kind !== "master") return accept;
+  if (env.CPU_DISPATCH_ACCEPT_MS?.trim()) return accept;
+  return 45_000;
+}
+
 /** Master, whisper, and extract. The container is killed at this budget. */
 export function cpuSectionBudgetSeconds(
   env: Record<string, string | undefined> = process.env

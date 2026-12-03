@@ -436,7 +436,10 @@ describe("cold GPU pool parks the book", () => {
     configureModal();
     process.env.FISH_API_KEY = "test-fish";
     vi.stubGlobal("fetch", coldPool());
-    await seedCloneJob("A sentence. ".repeat(120));
+    // Longer than the 1,500-character opening, so this tick switches engines
+    // and speaks the first section without publishing the book. A finished
+    // book clears `warning`, and this assertion is about the switch itself.
+    await seedCloneJob("A sentence. ".repeat(200));
     process.env.MODAL_S2_DEFER_MS = "60000";
     await execute(
       `UPDATE jobs SET provider_pin = 'modal', clone_wait_started_at = ? WHERE id = ?`,

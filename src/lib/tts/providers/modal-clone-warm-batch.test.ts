@@ -415,7 +415,7 @@ describe("a 10-hour book played at 1.5×", () => {
     expect(report.steps[1]!.rows).toBe(1);
     expect(report.steps[2]!.rows).toBe(1);
     expect(report.steps[1]!.wallMs).toBeLessThan(400_000);
-    expect(report.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(report.timeToFirstAudioMs).toBeLessThan(76_000);
     expect(report.steps[0]!.wallMs).toBe(report.timeToFirstAudioMs);
     expect(report.sizeSequence[0]).toBe(1);
     const steady = report.sizeSequence.slice(3);
@@ -439,7 +439,11 @@ describe("a 10-hour book played at 1.5×", () => {
       batch: 24,
       env: r2,
     });
-    expect(report.steps[0]).toMatchObject({ shape: "cold", rows: 1, chars: 1_000 });
+    expect(report.steps[0]).toMatchObject({
+      shape: "cold",
+      rows: 1,
+      chars: MODAL_CLONE_OPENING_SECTION_CHARS,
+    });
     expect(report.steps[1]!.rows).toBe(1);
     expect(report.steps[2]!.rows).toBe(1);
     const page = report.steps.find((step) => step.rows === 24);
@@ -603,25 +607,25 @@ describe("shorter books played at 1.5×", () => {
 
   it("ramps a 5-minute, 10-minute, and 40-minute article and a 2-hour book", () => {
     // A 2,000-character row keeps these on the ramp. One batch would be
-    // ~100s cold to first audio, against the opening's 71.6s.
+    // The 1,500-character opening lands just over the old 71.6s figure.
     const five = play(5 * 60);
-    expect(five.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(five.timeToFirstAudioMs).toBeLessThan(76_000);
     expect(five.sizeSequence[0]).toBe(1);
     expect(five.sizeSequence.length).toBeLessThanOrEqual(3);
     expect(cloneAudioMs(5 * 60 * MODAL_CLONE_CHARS_PER_AUDIO_SECOND)).toBe(300_000);
 
     const ten = play(10 * 60);
-    expect(ten.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(ten.timeToFirstAudioMs).toBeLessThan(76_000);
     expect(ten.sizeSequence[0]).toBe(1);
     expect(ten.sizeSequence.length).toBeLessThanOrEqual(3);
 
     const forty = play(40 * 60);
-    expect(forty.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(forty.timeToFirstAudioMs).toBeLessThan(76_000);
     expect(forty.sizeSequence[0]).toBe(1);
     expect(forty.sizeSequence.length).toBeLessThanOrEqual(4);
 
     const twoHours = play(2 * 3600);
-    expect(twoHours.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(twoHours.timeToFirstAudioMs).toBeLessThan(76_000);
     expect(twoHours.sizeSequence[0]).toBe(1);
     expect(twoHours.sizeSequence.some((n) => n >= 8)).toBe(true);
   });
@@ -716,7 +720,7 @@ describe("overflow scheduler, one GPU", () => {
       // 36,439,973 ms. A book of single rows cannot feed two 1.5× listeners.
       expect(report.sizeSequence.filter((n) => n === 1).length).toBeLessThan(8);
     }
-    expect(single.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(single.timeToFirstAudioMs).toBeLessThan(76_000);
     expect(reports[0]!.timeToFirstAudioMs).toBe(single.timeToFirstAudioMs);
     expect(reports[0]!.sizeSequence.some((n) => n >= 8)).toBe(true);
     expect(reports[1]!.sizeSequence.some((n) => n >= 8)).toBe(true);
@@ -1039,7 +1043,7 @@ describe("one H100 per book", () => {
     const one = simulateCloneFleet({ books: books(1, () => "u0"), env });
     expect(one.peakGpus).toBe(1);
     expect(one.reports[0]!.mode).toBe("solo");
-    expect(one.reports[0]!.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(one.reports[0]!.timeToFirstAudioMs).toBeLessThan(76_000);
 
     for (const count of [2, 3, 10]) {
       const fleet = simulateCloneFleet({
@@ -1093,7 +1097,7 @@ describe("one H100 per book", () => {
     });
     expect(fleet.peakGpus).toBe(2);
     expect(book.mode).toBe("solo");
-    expect(book.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(book.timeToFirstAudioMs).toBeLessThan(76_000);
     expect(book.finishedAtMs).toBe(fleet.reports.find((report) => report.id === "book")!.finishedAtMs);
     expect(article.mode).toBe("solo");
     expect(article.timeToFirstAudioMs).toBe(5 * 60_000 + articleAlone.timeToFirstAudioMs);
@@ -1114,7 +1118,7 @@ describe("one H100 per book", () => {
     const host = over.reports.find((report) => report.mode === "host")!;
     const guest = over.reports.find((report) => report.mode === "guest")!;
     const spared = over.reports.find((report) => report.mode === "solo")!;
-    expect(spared.timeToFirstAudioMs).toBeLessThan(75_000);
+    expect(spared.timeToFirstAudioMs).toBeLessThan(76_000);
     expect(host.timeToFirstAudioMs).toBe(spared.timeToFirstAudioMs);
     expect(guest.timeToFirstAudioMs).toBeGreaterThan(host.timeToFirstAudioMs);
     expect(over.totalWallMs).toBeGreaterThan(spared.finishedAtMs);

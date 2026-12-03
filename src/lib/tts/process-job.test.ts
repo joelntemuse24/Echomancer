@@ -620,8 +620,8 @@ describe("processTakehomeTick", () => {
     const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
     // Section 0 is still hung; the freed slots must have claimed and finished
-    // the other seven sections over it before it resolves.
-    // The pack size depends on chapter packing — 8 chapters list 9 sections.
+    // the other sections over it before it resolves. Eight chapters pack as
+    // eight sections once the opening is 1,500 characters.
     for (let i = 0; i < 800; i++) {
       const row = await jobRow(JOB_ID);
       const segments = JSON.parse(String(row?.segments_json || "[]")) as Array<{
@@ -629,12 +629,12 @@ describe("processTakehomeTick", () => {
         status: string;
       }>;
       readyMid = segments.filter((s) => s.status === "ready").map((s) => s.index);
-      if (readyMid.includes(0) && readyMid.length < 9) break;
-      if (readyMid.length >= 8 && !readyMid.includes(0)) break;
+      if (readyMid.includes(0) && readyMid.length < 8) break;
+      if (readyMid.length >= 7 && !readyMid.includes(0)) break;
       await new Promise((r) => setTimeout(r, 10));
     }
     // Section 0 is still hung; the other sections must be ready over it.
-    expect(readyMid.filter((i) => i !== 0)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(readyMid.filter((i) => i !== 0)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     releaser();
     const result = await tick;
     const row = await jobRow(JOB_ID);

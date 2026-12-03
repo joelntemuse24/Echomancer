@@ -200,6 +200,7 @@ import {
   sealLiveJoinUploads,
   supersedeLiveJoin,
 } from "@/lib/tts/live-join";
+import { masterSlotCap, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { commitSectionAudio, promoteFinishedSections, recoverOrphanRawSections } from "@/lib/cpu/section-publish";
 import { requeueExpiredCpuTasks } from "@/lib/cpu/tasks";
 import { runInsideCpuTask } from "@/lib/cpu/task-slot";
@@ -2461,6 +2462,29 @@ async function runClaimedTick(
         previousText: index > 0 ? (sections[index - 1] ?? "") : "",
         marks: performanceMarks,
       });
+    const omnivoiceSectionCached = async (index: number): Promise<boolean> => {
+      if (!voiceId) return false;
+      if (process.env.TTS_SECTION_CACHE === "0") return false;
+      if (process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1") return false;
+      if (segments.some((segment) => segment.index === index && segment.status === "retry")) {
+        return false;
+      }
+      const key = takehomeSectionCacheKey({
+        text: omnivoiceSectionCacheText(
+          fishSectionCacheText(sections[index] ?? "", spokenFishSection(index)),
+          ttsOptions.pauseStyle
+        ),
+        voiceId,
+        model: modelSlug || catalog?.model || "",
+        index,
+        speed: fishSpeedForRequest(ttsOptions.narrationSpeed),
+        providerId: provider.id,
+        catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
+        clonePin: "omnivoice",
+      });
+      const audio = await readSectionCache(key, "mp3");
+      return Boolean(audio && !isEmptyOrSilentAudio(audio));
+    };
     /**
      * Speech for one section, up to the moment the provider returns audio.
      *
@@ -2858,10 +2882,14 @@ async function runClaimedTick(
              WHERE id = ? AND processing_lease_token = ?`,
             [nextUnclaimed, total]
           );
-          await runIndexBoundFanout(
+          // The batch is already cached. Publishing it masters every row,
+          // and that fan-out used to open one CPU container per row. The
+          // same fair cap as the later claim applies here.
+          await runWithMasterSlots(
+            jobId,
             indexes,
             (index) => workSection(index, () => nextUnclaimed),
-            indexes.length
+            masterSlotCap()
           );
         },
       });
@@ -3660,11 +3688,35 @@ async function runClaimedTick(
         },
       });
     } else if (!modalPrefetchHandled) {
-      const claimed = claimIndexSet({
+      let claimed = claimIndexSet({
         segments,
         total,
         fanout: maxClaim,
       });
+      // OmniVoice speech stays one call at a time. After that call, the
+      // cached sections are only waiting on mastering, and those masters
+      // used to run one per tick. Take a ready prefix, up to the fleet cap,
+      // and master it together. Stop at the first section that still needs
+      // speech so a hole is not mastered past, and do not keep the longer
+      // claim: those later indexes would be synthesized in parallel.
+      let parallelMaster = false;
+      if (omnivoiceBook && voiceId) {
+        const ready: number[] = [];
+        const cap = masterSlotCap();
+        if (cap > 1) {
+          for (const index of claimableIndexes(segments, total)) {
+            if (ready.length >= cap) break;
+            if (!(await omnivoiceSectionCached(index))) break;
+            ready.push(index);
+          }
+        }
+        if (ready.length > 1) {
+          claimed = ready;
+          parallelMaster = true;
+        } else if (claimed.length > 1) {
+          claimed = claimed.slice(0, 1);
+        }
+      }
 
       if (claimed.length > 0) {
         const nextUnclaimed = lowestUnclaimedAfter(segments, total, claimed);
@@ -3682,12 +3734,23 @@ async function runClaimedTick(
         );
 
         // One bad section must not fail the book — holes stay on the map.
-        await runIndexBoundFanout(
-          claimed,
-          (index) => workSection(index, () => nextUnclaimed),
-          claimed.length,
-          edgeGate ?? undefined
-        );
+        // A cached OmniVoice prefix masters together. Each section is
+        // written when its master finishes; playback still walks indexes.
+        if (parallelMaster) {
+          await runWithMasterSlots(
+            jobId,
+            claimed,
+            (index) => workSection(index, () => nextUnclaimed),
+            masterSlotCap()
+          );
+        } else {
+          await runIndexBoundFanout(
+            claimed,
+            (index) => workSection(index, () => nextUnclaimed),
+            claimed.length,
+            edgeGate ?? undefined
+          );
+        }
       }
     }
 

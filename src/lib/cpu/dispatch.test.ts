@@ -22,6 +22,7 @@ import { fileExists } from "@/lib/storage";
 import {
   cpuConcatBudgetSeconds,
   cpuDispatchAcceptMs,
+  cpuDispatchWaitMs,
   cpuSectionBudgetSeconds,
 } from "@/lib/cpu/deadlines";
 import { commitSectionAudio, promoteFinishedSections } from "@/lib/cpu/section-publish";
@@ -233,6 +234,14 @@ describe("a remote refusal is not an accepted placement", () => {
 describe("cpu budgets", () => {
   it("keeps the accept wait far under the section budget, and concat longer than a section", () => {
     expect(cpuDispatchAcceptMs({})).toBe(20_000);
+    // A master holds the HTTP call until ffmpeg exits. 15–20s of work
+    // was aborting on the 20s accept timer. The longer wait is only the
+    // default; an explicit accept still applies, and it stays under the
+    // container budget.
+    expect(cpuDispatchWaitMs("master", {})).toBe(45_000);
+    expect(cpuDispatchWaitMs("master", { CPU_DISPATCH_ACCEPT_MS: "5000" })).toBe(5_000);
+    expect(cpuDispatchWaitMs("whisper", {})).toBe(20_000);
+    expect(cpuDispatchWaitMs("master", {})).toBeLessThan(cpuSectionBudgetSeconds({}) * 1000);
     expect(cpuSectionBudgetSeconds({})).toBe(900);
     expect(cpuConcatBudgetSeconds({})).toBe(3_600);
     expect(cpuDispatchAcceptMs({})).toBeLessThan(cpuSectionBudgetSeconds({}) * 1000);
