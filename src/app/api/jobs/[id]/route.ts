@@ -31,12 +31,14 @@ import {
 } from "@/lib/tts/frozen-script";
 import { nudgeStaleTakehomeJobIfNeeded } from "@/lib/tts/process-job";
 import { enqueueTakehomeAdvance } from "@/lib/jobs/takehome-dispatch";
+import { releaseJobFlights } from "@/lib/remote/layer";
 import { advanceStuckExtract } from "@/lib/jobs/dispatch-extract";
 import { getUploadByStoragePath, uploadStatus } from "@/lib/turso/uploads";
 import {
   lowestUnreadyIndex,
   parseSegmentMap,
   readyCount,
+  reopenFailedSegments,
 } from "@/lib/tts/section-index";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
@@ -303,8 +305,8 @@ export async function PATCH(
       );
     }
 
-    const segments = parseSegmentMap(
-      typeof job.segments_json === "string" ? job.segments_json : null
+    const segments = reopenFailedSegments(
+      parseSegmentMap(typeof job.segments_json === "string" ? job.segments_json : null)
     );
     const total =
       typeof job.total_sections === "number" && job.total_sections > 0
@@ -314,11 +316,12 @@ export async function PATCH(
     const done = readyCount(segments);
 
     // Resume from the lowest unready index. Ready section files stay put.
-    // Timings restart with the attempt: ETA measures throughput from the first
-    // section of this run, not from one finished days ago.
+    // Failed sections are holes again. Timings restart with the attempt:
+    // ETA measures throughput from the first section of this run, not from
+    // one finished days ago.
     const requeued = await execute(
       `UPDATE jobs SET status = 'queued', progress = ?, current_section = ?,
-       next_section_index = ?, error_message = NULL,
+       next_section_index = ?, segments_json = ?, error_message = NULL,
        processing_started_at = NULL, processing_lease_token = NULL,
        lease_expires_at = NULL, audio_storage_path = NULL,
        generation_started_at = NULL, first_section_at = NULL,
@@ -329,6 +332,7 @@ export async function PATCH(
         narrationProgressPercent(done, total),
         done,
         nextIndex,
+        JSON.stringify(segments),
         id,
       ]
     );
@@ -337,7 +341,8 @@ export async function PATCH(
     }
 
     if (job.job_kind === "takehome" || job.job_kind == null) {
-      await enqueueTakehomeAdvance(id);
+      releaseJobFlights(id, { resume: true });
+      await enqueueTakehomeAdvance(id, { resume: true });
     }
 
     return NextResponse.json({

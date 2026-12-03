@@ -128,6 +128,18 @@ export function drewTakeMismatch(
   return kokoroPronunciationMismatch(headers);
 }
 
+/**
+ * A container on the other graph (torch while this worker expects onnx, or
+ * the reverse). That is a deploy fault: the take must not be stored, and it
+ * must not spend one of the section's attempts.
+ */
+export function isKokoroRuntimeMismatch(error: string): boolean {
+  return /endpoint runtime was\b/i.test(error) && /\bnot (?:onnx|torch)\b/i.test(error);
+}
+
+/** How long to park a book after a runtime mismatch before the section is tried again. */
+export const KOKORO_RUNTIME_MISMATCH_HOLD_SEC = 45;
+
 /** The request field, or nothing. Omitting it is how the container stays stock. */
 export function drewProsodyField(env: KokoroEnv = process.env): "G" | undefined {
   return drewProsodyRulesEnabled(env) ? "G" : undefined;

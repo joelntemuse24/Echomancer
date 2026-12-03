@@ -84,6 +84,18 @@ export function unattemptedIndexes(
   return out;
 }
 
+/**
+ * User Retry. Ready audio stays. A permanently failed section becomes a hole
+ * retry with its attempt count cleared, so the button can finish the book.
+ */
+export function reopenFailedSegments(segments: JobSegment[]): JobSegment[] {
+  return segments.map((segment) =>
+    segment.status === "failed"
+      ? { ...segment, status: "retry", attempts: 0, error: undefined }
+      : segment
+  );
+}
+
 /** First-pass failures eligible for one more hole retry. */
 export function retryableHoleIndexes(
   segments: JobSegment[],

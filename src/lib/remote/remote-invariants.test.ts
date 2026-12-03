@@ -10,11 +10,14 @@ import {
   planDrain,
   planHealthCheck,
   planWatchdog,
+  releaseJobFlights,
+  remoteFlights,
   resetRemoteLayerForTests,
   runRemoteCall,
   RemoteCallRefused,
 } from "@/lib/remote/layer";
 import { REMOTE_PROVIDERS } from "@/lib/remote/types";
+import { drainBookCalls } from "@/lib/remote/drain-book";
 
 beforeEach(() => {
   resetRemoteLayerForTests();
@@ -52,6 +55,80 @@ describe("remote call invariants", () => {
     await expect(first).resolves.toBe("audio");
     await expect(second).resolves.toBe("audio");
     expect(everyStartHasAnEnd()).toBe(true);
+  });
+
+  it("drops a cancelled book's open flights and admits again after resume", () => {
+    const admitted = admitRemoteCall({
+      provider: "kokoro",
+      path: "book",
+      jobId: "drew-book",
+      sections: ["8:stale"],
+    });
+    expect(admitted.kind).toBe("start");
+    if (admitted.kind === "start") admitted.finish("still_live");
+    haltBook("drew-book", "cancelled");
+    expect(isBookHalted("drew-book")).toBe(true);
+    expect(
+      remoteFlights().some(
+        (flight) => flight.jobId === "drew-book" && flight.status === "still_live"
+      )
+    ).toBe(true);
+    releaseJobFlights("drew-book");
+    expect(
+      remoteFlights().some(
+        (flight) =>
+          flight.jobId === "drew-book" &&
+          (flight.status === "still_live" || flight.status === "running")
+      )
+    ).toBe(false);
+    const blocked = admitRemoteCall({
+      provider: "kokoro",
+      path: "book",
+      jobId: "drew-book",
+      sections: ["8:stale"],
+    });
+    expect(blocked.kind).toBe("blocked");
+    releaseJobFlights("drew-book", { resume: true });
+    expect(isBookHalted("drew-book")).toBe(false);
+    const again = admitRemoteCall({
+      provider: "kokoro",
+      path: "book",
+      jobId: "drew-book",
+      sections: ["8:stale"],
+    });
+    expect(again.kind).toBe("start");
+  });
+
+  it("cancel drain drops a kokoro flight and keeps an s2 call id", async () => {
+    const kokoro = admitRemoteCall({
+      provider: "kokoro",
+      path: "book",
+      jobId: "book-cancel",
+      sections: ["8"],
+    });
+    const gpu = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "book-cancel",
+      sections: ["0"],
+      callId: "fc-keep",
+    });
+    expect(kokoro.kind).toBe("start");
+    expect(gpu.kind).toBe("start");
+    if (kokoro.kind === "start") kokoro.finish("still_live");
+    if (gpu.kind === "start") gpu.finish("still_live");
+    await drainBookCalls("book-cancel", "cancelled");
+    expect(
+      remoteFlights().some(
+        (flight) =>
+          flight.jobId === "book-cancel" &&
+          flight.provider === "kokoro" &&
+          (flight.status === "still_live" || flight.status === "running")
+      )
+    ).toBe(false);
+    expect(remoteFlights().find((flight) => flight.callId === "fc-keep")?.status).toBe(
+      "still_live"
+    );
   });
 
   it("a cancelled book produces zero new calls on every provider", async () => {
