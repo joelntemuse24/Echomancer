@@ -8,6 +8,10 @@
 # Then set Vercel WORKER_URL=https://worker.echomancer.xyz (no trailing slash).
 # Do not proxy 8788 to the public internet.
 # Do not use trycloudflare.com quick tunnels as production WORKER_URL.
+#
+# This file does not enable an access log. The live file is
+# /etc/caddy/Caddyfile on the VM. Add a log block there, then
+# `sudo systemctl reload caddy`, to see whether /omnivoice-warm arrived.
 
 worker.echomancer.xyz {
 	reverse_proxy 127.0.0.1:8788

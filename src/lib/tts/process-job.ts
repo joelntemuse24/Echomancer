@@ -82,7 +82,7 @@ import { chainOmniVoiceBatches, splitOmniVoicePending } from "@/lib/tts/omnivoic
 import {
   OMNIVOICE_FALLBACK_WARNING,
   OMNIVOICE_OPENING_SECTION_CHARS,
-  omnivoiceBatchItems,
+  omnivoiceMissLimit,
   omnivoiceConfigured,
   omnivoiceFallbackPin,
   omnivoiceSectionChars,
@@ -92,7 +92,12 @@ import {
   omnivoiceTimeoutHoldSec,
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
-import { finishOmniVoicePrewarm, joinOmniVoicePrewarm } from "@/lib/tts/omnivoice-prewarm";
+import {
+  beginOmniVoicePrewarm,
+  finishOmniVoicePrewarm,
+  joinOmniVoicePrewarm,
+  omnivoicePrewarmLive,
+} from "@/lib/tts/omnivoice-prewarm";
 import { FALLBACK_CALL_WALL_MS } from "@/lib/tts/providers/modal-clone-call";
 import {
   OmniVoiceBusyError,
@@ -210,10 +215,12 @@ import {
   resumeLiveJoin,
   sealLiveJoinUploads,
   supersedeLiveJoin,
+  syncLiveSectionPlaylist,
 } from "@/lib/tts/live-join";
 import { masterSlotCap, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import {
   commitSectionAudio,
+  adoptLandedMasters,
   promoteFinishedSections,
   recoverOrphanRawSections,
   repairReadySectionDurations,
@@ -935,6 +942,14 @@ async function repairLivePlaylist(opts: {
   ) {
     return;
   }
+  await syncLiveSectionPlaylist(opts.jobId, opts.segments, {
+    complete: opts.flush === true,
+  }).catch((err) => {
+    console.warn(
+      `[Job ${opts.jobId}] live section parts:`,
+      err instanceof Error ? err.message : err
+    );
+  });
   if (!opts.flush && (await fileExists(`audiobooks/${opts.jobId}/live.m3u8`))) return;
   await extendLiveJoin({
     jobId: opts.jobId,
@@ -1265,7 +1280,6 @@ async function stageOmniVoiceWave(opts: {
       catalogVoiceId: opts.catalogVoiceId,
       clonePin: "omnivoice",
     });
-  const limit = omnivoiceBatchItems();
   const cached = new Set<number>();
   if (cacheOn) {
     for (const index of opts.pending) {
@@ -1277,6 +1291,8 @@ async function stageOmniVoiceWave(opts: {
       if (audio && !isEmptyOrSilentAudio(audio)) cached.add(index);
     }
   }
+  const firstMiss = opts.pending.find((index) => !cached.has(index));
+  const limit = omnivoiceMissLimit(firstMiss);
   const { leading, misses } = splitOmniVoicePending(
     opts.pending,
     (index) => cached.has(index),
@@ -1331,8 +1347,12 @@ async function renderOmniVoiceMisses(
     await noteCloneGpuWait(opts.jobId, opts.lease, {
       clone_wait_started_at: opts.waitStartedAt,
     });
-    // A prewarm POST still on the wire is this container. Waiting for it
-    // avoids a second GPU. No prewarm resolves immediately.
+    // Page-visit warm often never reaches Modal. One warm here, then the
+    // book joins that POST. A warm that is already live is only joined,
+    // so this does not open a second GPU (max_containers is 2).
+    if (opts.userId && !omnivoicePrewarmLive(opts.userId)) {
+      await beginOmniVoicePrewarm(opts.userId).catch(() => undefined);
+    }
     await joinOmniVoicePrewarm(opts.userId).catch(() => undefined);
     const batch = await synthesizeOmniVoiceBatch({
       jobId: opts.jobId,
@@ -2987,6 +3007,12 @@ async function runClaimedTick(
           const snapshot = segments;
           const crossfadeMs =
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
+          void syncLiveSectionPlaylist(jobId, snapshot).catch((err) => {
+            console.warn(
+              `[Job ${jobId}] live section parts:`,
+              err instanceof Error ? err.message : err
+            );
+          });
           void extendLiveJoin({
             jobId,
             segments: snapshot,
@@ -4216,6 +4242,28 @@ async function runClaimedTick(
    * treats as "not the finished book", and `error_message` is where a person
    * looks for why.
    */
+  if (segments.some((segment) => segment.status === "mastering")) {
+    const adopted = await adoptLandedMasters(jobId, segments);
+    if (adopted.changed) {
+      segments = adopted.segments;
+      await writeWithLease(
+        jobId,
+        lease,
+        `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
+         WHERE id = ? AND processing_lease_token = ?`,
+        [JSON.stringify(segments)]
+      );
+      await repairLivePlaylist({
+        jobId,
+        lease,
+        segments,
+        joinKinds: packed.map((section) => section.joinKind),
+        crossfadeMs:
+          typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
+        liveJoinOn,
+      });
+    }
+  }
   if (cpuBacklog || segments.some((segment) => segment.status === "mastering")) {
     throw new CpuBacklogError();
   }

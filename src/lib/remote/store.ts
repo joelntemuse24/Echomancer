@@ -13,6 +13,7 @@ import {
   replacePersistedSpend,
   type Flight,
   type RemoteEvent,
+  type RemoteOutcome,
   type SpendRow,
 } from "@/lib/remote/layer";
 
@@ -91,7 +92,7 @@ export async function persistRemoteEvent(event: RemoteEvent): Promise<void> {
         event.error ?? null,
       ]
     );
-    if (event.outcome !== "started") {
+    if (event.outcome !== "started" && event.provider !== "omnivoice") {
       await closeOpenRemoteCalls({
         flightKey: event.flightKey,
         jobId: event.jobId,
@@ -108,6 +109,38 @@ export async function persistRemoteEvent(event: RemoteEvent): Promise<void> {
       err instanceof Error ? err.message : err
     );
   }
+}
+
+/**
+ * Close the row that started this call. A second insert would be a 0ms
+ * sibling, and closing that sibling marks the start `aborted`.
+ */
+export async function settleRemoteEvent(input: {
+  id: string;
+  outcome: RemoteOutcome;
+  endedAt: number;
+  error?: string;
+  callId?: string;
+}): Promise<boolean> {
+  const result = await execute(
+    `UPDATE remote_calls
+       SET ended_at = ?,
+           outcome = ?,
+           status = ?,
+           error = ?,
+           call_id = COALESCE(?, call_id)
+     WHERE id = ?
+       AND outcome IN ('started', 'still_live', 'submit_unconfirmed')`,
+    [
+      Math.floor(input.endedAt),
+      input.outcome,
+      input.outcome,
+      input.error ?? null,
+      input.callId ?? null,
+      input.id,
+    ]
+  );
+  return result.rowsAffected > 0;
 }
 
 const OPEN_CALL_OUTCOMES = "('started', 'still_live', 'submit_unconfirmed')";

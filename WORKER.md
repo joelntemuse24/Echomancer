@@ -222,6 +222,12 @@ sudo systemctl reload caddy
 
 nginx is the same idea: `proxy_pass http://127.0.0.1:8788;` on 443.
 
+The example Caddyfile does not write an access log. Whether
+`POST /omnivoice-warm` reached this VM is in the live file
+`/etc/caddy/Caddyfile`, which is not in this repo. A `log` block there
+(then `sudo systemctl reload caddy`) records that request. The worker
+process log only shows the request after Caddy has forwarded it.
+
 ## Worker env
 
 See `env.worker.example`. Same Turso + R2 + TTS keys as Vercel, plus:

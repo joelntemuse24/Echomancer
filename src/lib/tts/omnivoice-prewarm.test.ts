@@ -134,6 +134,24 @@ describe("omnivoice prewarm", () => {
     expect(url).not.toContain("omnivoice.example");
   });
 
+  it("reports a dispatch timeout so the caller can drop the claim", async () => {
+    const fetchImpl = vi.fn(async () => {
+      const err = new Error("timed out");
+      err.name = "TimeoutError";
+      throw err;
+    });
+    const result = await dispatchOmniVoicePrewarm(
+      "user_a",
+      {
+        ...ENV,
+        WORKER_URL: "https://worker.example/jobs",
+        WORKER_SECRET: "sec",
+      },
+      fetchImpl as typeof fetch
+    );
+    expect(result).toBe("timeout");
+  });
+
   it("claims one warm per person and leaves a stock id off the wire", async () => {
     await resetDatabase();
     const now = 1_000;

@@ -3,15 +3,45 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetDatabase } from "@/test/harness";
 import { resetSlotFairnessForTests } from "@/lib/tts/slot-fairness";
 import { holdProviderSlot } from "@/lib/tts/provider-slots";
-import { CPU_MASTER_SLOT, runWithMasterSlots } from "@/lib/cpu/master-slots";
+import {
+  CPU_MASTER_SLOT,
+  noteCpuMasterWarm,
+  resetCpuMasterWarmForTests,
+  runWithMasterSlots,
+} from "@/lib/cpu/master-slots";
 
 describe("parallel section masters", () => {
   afterEach(async () => {
+    resetCpuMasterWarmForTests();
     resetSlotFairnessForTests();
     await resetDatabase();
   });
 
+  it("masters one section at a time until a master has finished", async () => {
+    const order: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const running = runWithMasterSlots(
+      "cold",
+      [0, 1],
+      async (index) => {
+        order.push(`start-${index}`);
+        await gate;
+        order.push(`end-${index}`);
+      },
+      4
+    );
+    await vi.waitFor(() => expect(order).toEqual(["start-0"]));
+    expect(order).not.toContain("start-1");
+    release();
+    await running;
+    expect(order).toContain("start-1");
+  });
+
   it("starts a book's ready masters together and holds the rest at the cap", async () => {
+    noteCpuMasterWarm();
     const order: string[] = [];
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
@@ -42,6 +72,7 @@ describe("parallel section masters", () => {
   });
 
   it("gives a new book's master the next free slot ahead of a backlog", async () => {
+    noteCpuMasterWarm();
     let releaseBig: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       releaseBig = resolve;
@@ -77,6 +108,7 @@ describe("parallel section masters", () => {
   });
 
   it("does not start a master when the fleet cap is already taken", async () => {
+    noteCpuMasterWarm();
     const held = await Promise.all(
       [0, 1].map(() =>
         holdProviderSlot({

@@ -17,7 +17,9 @@
  * these pings.
  */
 
+import { randomUUID } from "node:crypto";
 import { claimWarmPool, releaseWarmPool } from "@/lib/capacity/warm";
+import { persistRemoteEvent } from "@/lib/remote/store";
 import { execute } from "@/lib/turso";
 import { omnivoiceBatchUrl } from "@/lib/tts/providers/omnivoice";
 import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
@@ -176,12 +178,15 @@ export function beginOmniVoicePrewarm(
     wake: null,
   };
   slots.set(userId, slot);
+  const postedAt = Date.now();
   const cold = postOmniVoiceWarm(env, fetchImpl, COLD_TIMEOUT_MS);
   slot.inflight = cold.then(
     () => undefined,
     () => undefined
   );
   void cold.then(async (result) => {
+    logOmniVoiceWarm({ userId, phase: "post", result });
+    void recordOmniVoiceWarm(userId, result, postedAt);
     if (slots.get(userId) === slot) slot.inflight = null;
     if (slot.stopped || slot.released || result !== "ready") {
       slot.holdUntil = 0;
@@ -194,8 +199,12 @@ export function beginOmniVoicePrewarm(
       if (wait > 0) await sleepUntil(wait, slot);
       if (slot.stopped || slot.released || Date.now() >= slot.holdUntil) break;
       const ping = postOmniVoiceWarm(env, fetchImpl, PING_TIMEOUT_MS).then(
-        () => undefined,
-        () => undefined
+        (pingResult) => {
+          logOmniVoiceWarm({ userId, phase: "ping", result: pingResult });
+        },
+        () => {
+          logOmniVoiceWarm({ userId, phase: "ping", result: "unreachable" });
+        }
       );
       slot.inflight = ping;
       await ping;
@@ -246,9 +255,9 @@ export async function releaseOmniVoicePrewarm(userId: string, startedAt: number)
 /**
  * Hand the warm to the take-home worker when one is configured, so the
  * hold outlives this request. Otherwise start it in this process.
- * A connection that never left releases nothing by itself: the caller
- * drops the claim. A timeout keeps the claim, because the worker may
- * already have posted.
+ * A connection that never left, including the 8s dispatch timeout,
+ * returns a result other than `started`. The caller drops the claim.
+ * Leaving that claim for 180s blocks the warm Make actually needs.
  */
 /**
  * Whether the worker still has this warm in memory. Null when it cannot
@@ -322,7 +331,7 @@ export async function dispatchOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch
-): Promise<"started" | "unreachable"> {
+): Promise<"started" | "unreachable" | "timeout"> {
   const raw = (env.WORKER_URL || env.TAKEHOME_WORKER_URL || "").trim();
   const secret = (
     env.WORKER_SECRET ||
@@ -331,8 +340,10 @@ export async function dispatchOmniVoicePrewarm(
     ""
   ).trim();
   if (!raw || !secret) {
-    void beginOmniVoicePrewarm(userId, env, fetchImpl);
-    return "started";
+    const result = await beginOmniVoicePrewarm(userId, env, fetchImpl);
+    if (result === "ready" || result === "busy") return "started";
+    if (result === "timeout") return "timeout";
+    return "unreachable";
   }
   let origin: string;
   try {
@@ -354,9 +365,36 @@ export async function dispatchOmniVoicePrewarm(
     if (response.status === 202 || response.ok) return "started";
     return "unreachable";
   } catch (err) {
-    if (isTimeout(err)) return "started";
+    if (isTimeout(err)) return "timeout";
     return "unreachable";
   }
+}
+
+function logOmniVoiceWarm(event: Record<string, unknown>): void {
+  console.info(`[omnivoice-warm] ${JSON.stringify(event)}`);
+}
+
+/** One queryable row for the Modal warm POST. Not part of the GPU spend sum. */
+async function recordOmniVoiceWarm(
+  userId: string,
+  result: OmniVoiceWarmPost,
+  startedAt: number
+): Promise<void> {
+  const endedAt = Date.now();
+  const outcome = result === "ready" ? "success" : result === "timeout" ? "timeout" : "failure";
+  await persistRemoteEvent({
+    id: randomUUID(),
+    flightKey: `omnivoice-warm|${userId}|${endedAt}`,
+    idempotencyKey: `omnivoice-warm|${userId}|${endedAt}`,
+    provider: "omnivoice",
+    path: "warm",
+    section: userId,
+    outcome,
+    startedAt,
+    endedAt,
+    estCostUsd: 0,
+    error: result === "ready" ? undefined : result,
+  }).catch(() => undefined);
 }
 
 function isTimeout(err: unknown): boolean {

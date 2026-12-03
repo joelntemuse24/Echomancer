@@ -16,6 +16,22 @@ import { holdProviderSlot } from "@/lib/tts/provider-slots";
 
 export const CPU_MASTER_SLOT = "cpu-master";
 
+let cpuMasterWarmUntil = 0;
+
+/** A master finished, so the next wave may use the whole cap. */
+export function noteCpuMasterWarm(holdMs = 60_000, now = Date.now()): void {
+  cpuMasterWarmUntil = now + holdMs;
+}
+
+/** No master has finished in this process recently. One at a time. */
+export function cpuMasterCold(now = Date.now()): boolean {
+  return now >= cpuMasterWarmUntil;
+}
+
+export function resetCpuMasterWarmForTests(): void {
+  cpuMasterWarmUntil = 0;
+}
+
 export function masterSlotCap(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.CPU_MASTER_CONCURRENCY?.trim() || env.CPU_MAX_CONTAINERS?.trim() || "4";
   const n = Number(raw);
@@ -41,7 +57,9 @@ export async function runWithMasterSlots<T>(
 ): Promise<Set<number>> {
   const skipped = new Set<number>();
   if (indexes.length === 0) return skipped;
-  const limit = Math.min(cap, indexes.length);
+  // A cold CPU pool times out every master that starts together. One
+  // section brings a container up; the rest wait for that.
+  const limit = Math.min(cpuMasterCold() ? 1 : cap, indexes.length);
   await runIndexBoundFanout(
     indexes,
     async (index) => {
