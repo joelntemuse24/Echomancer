@@ -205,7 +205,10 @@ export async function commitSectionAudio(input: {
  * Masters with no open whisper run together under the same fair cap as a
  * live tick. The loop below then records whichever of those finished.
  */
-async function masterReadyTogether(jobId: string, segments: JobSegment[]): Promise<void> {
+async function masterReadyTogether(
+  jobId: string,
+  segments: JobSegment[]
+): Promise<Set<number>> {
   const indexes: number[] = [];
   for (const segment of segments) {
     if (segment.status !== "mastering") continue;
@@ -220,8 +223,8 @@ async function masterReadyTogether(jobId: string, segments: JobSegment[]): Promi
     }
     indexes.push(segment.index);
   }
-  if (indexes.length < 2) return;
-  await runWithMasterSlots(jobId, indexes, async (index) => {
+  if (indexes.length < 2) return new Set();
+  return runWithMasterSlots(jobId, indexes, async (index) => {
     const masterId = cpuTaskId("master", jobId, index);
     const master = await getCpuTask(masterId);
     if (
@@ -245,7 +248,7 @@ export async function promoteFinishedSections(
   changed: boolean;
   unavailable?: boolean;
 }> {
-  await masterReadyTogether(jobId, segments);
+  const skippedMasters = await masterReadyTogether(jobId, segments);
   let waiting = false;
   let changed = false;
   const next: JobSegment[] = [];
@@ -283,6 +286,11 @@ export async function promoteFinishedSections(
         });
         continue;
       }
+    }
+    if (skippedMasters.has(segment.index)) {
+      waiting = true;
+      next.push(segment);
+      continue;
     }
     let master = await getCpuTask(masterId);
     if (!master && segment.rawPath && shouldSectionMaster()) {

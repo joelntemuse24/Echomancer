@@ -2882,10 +2882,14 @@ async function runClaimedTick(
              WHERE id = ? AND processing_lease_token = ?`,
             [nextUnclaimed, total]
           );
-          await runIndexBoundFanout(
+          // The batch is already cached. Publishing it masters every row,
+          // and that fan-out used to open one CPU container per row. The
+          // same fair cap as the later claim applies here.
+          await runWithMasterSlots(
+            jobId,
             indexes,
             (index) => workSection(index, () => nextUnclaimed),
-            indexes.length
+            masterSlotCap()
           );
         },
       });
@@ -3693,16 +3697,25 @@ async function runClaimedTick(
       // cached sections are only waiting on mastering, and those masters
       // used to run one per tick. Take a ready prefix, up to the fleet cap,
       // and master it together. Stop at the first section that still needs
-      // speech so a hole is not mastered past.
-      if (omnivoiceBook && voiceId && masterSlotCap() > 1) {
+      // speech so a hole is not mastered past, and do not keep the longer
+      // claim: those later indexes would be synthesized in parallel.
+      let parallelMaster = false;
+      if (omnivoiceBook && voiceId) {
         const ready: number[] = [];
         const cap = masterSlotCap();
-        for (const index of claimableIndexes(segments, total)) {
-          if (ready.length >= cap) break;
-          if (!(await omnivoiceSectionCached(index))) break;
-          ready.push(index);
+        if (cap > 1) {
+          for (const index of claimableIndexes(segments, total)) {
+            if (ready.length >= cap) break;
+            if (!(await omnivoiceSectionCached(index))) break;
+            ready.push(index);
+          }
         }
-        if (ready.length > claimed.length) claimed = ready;
+        if (ready.length > 1) {
+          claimed = ready;
+          parallelMaster = true;
+        } else if (claimed.length > 1) {
+          claimed = claimed.slice(0, 1);
+        }
       }
 
       if (claimed.length > 0) {
@@ -3723,7 +3736,7 @@ async function runClaimedTick(
         // One bad section must not fail the book — holes stay on the map.
         // A cached OmniVoice prefix masters together. Each section is
         // written when its master finishes; playback still walks indexes.
-        if (omnivoiceBook && claimed.length > 1) {
+        if (parallelMaster) {
           await runWithMasterSlots(
             jobId,
             claimed,

@@ -27,14 +27,20 @@ export function masterSlotCap(env: NodeJS.ProcessEnv = process.env): number {
  * Run `work` for each index, at most `cap` at a time, and at most this
  * job's fair share when another job is also mastering. Completion order
  * is not playback order: the caller writes each section when it finishes.
+ *
+ * An index that cannot take a slot is returned and not started. Running
+ * it anyway would open a master past the CPU fleet, and that call is what
+ * the accept timeout aborts. The caller leaves it for the next tick.
  */
 export async function runWithMasterSlots<T>(
   jobId: string,
   indexes: number[],
   work: (index: number) => Promise<T>,
-  cap = masterSlotCap()
-): Promise<void> {
-  if (indexes.length === 0) return;
+  cap = masterSlotCap(),
+  maxWaitMs = 45_000
+): Promise<Set<number>> {
+  const skipped = new Set<number>();
+  if (indexes.length === 0) return skipped;
   const limit = Math.min(cap, indexes.length);
   await runIndexBoundFanout(
     indexes,
@@ -45,10 +51,10 @@ export async function runWithMasterSlots<T>(
         ownerToken: randomUUID().replace(/-/g, ""),
         jobId,
         ttlSeconds: 120,
-        maxWaitMs: 45_000,
+        maxWaitMs,
       });
       if (!held) {
-        await work(index);
+        skipped.add(index);
         return;
       }
       try {
@@ -59,4 +65,5 @@ export async function runWithMasterSlots<T>(
     },
     limit
   );
+  return skipped;
 }

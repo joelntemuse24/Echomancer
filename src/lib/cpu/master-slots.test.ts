@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetDatabase } from "@/test/harness";
 import { resetSlotFairnessForTests } from "@/lib/tts/slot-fairness";
-import { runWithMasterSlots } from "@/lib/cpu/master-slots";
+import { holdProviderSlot } from "@/lib/tts/provider-slots";
+import { CPU_MASTER_SLOT, runWithMasterSlots } from "@/lib/cpu/master-slots";
 
 describe("parallel section masters", () => {
   afterEach(async () => {
@@ -72,5 +74,34 @@ describe("parallel section masters", () => {
     await big;
     expect(started.indexOf("fresh")).toBeGreaterThanOrEqual(0);
     expect(started.indexOf("fresh")).toBeLessThan(started.indexOf("big-2"));
+  });
+
+  it("does not start a master when the fleet cap is already taken", async () => {
+    const held = await Promise.all(
+      [0, 1].map(() =>
+        holdProviderSlot({
+          provider: CPU_MASTER_SLOT,
+          cap: 2,
+          ownerToken: randomUUID().replace(/-/g, ""),
+          jobId: "big",
+          ttlSeconds: 120,
+          maxWaitMs: 0,
+        })
+      )
+    );
+    expect(held.every((slot) => slot !== null)).toBe(true);
+    const started: number[] = [];
+    const skipped = await runWithMasterSlots(
+      "fresh",
+      [0, 1],
+      async (index) => {
+        started.push(index);
+      },
+      2,
+      0
+    );
+    expect(started).toEqual([]);
+    expect([...skipped].sort()).toEqual([0, 1]);
+    await Promise.all(held.map((slot) => slot?.release()));
   });
 });
