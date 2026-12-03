@@ -71,7 +71,7 @@ export function takehomeAdmissionSql(
              AND busy.status = 'processing'
              AND busy.lease_expires_at IS NOT NULL
              AND busy.lease_expires_at > unixepoch()
-             AND busy.id != jobs.id${cloneGpuWaitExcludedSql("busy")}
+             AND busy.id != jobs.id${cloneGpuWaitExcludedSql("busy", "COALESCE(jobs.provider_pin, '')")}
          ) < ?`);
     args.push(perUser);
   }
@@ -91,11 +91,39 @@ export function takehomeAdmissionSql(
 }
 
 /**
- * A clone book that is only waiting on a GPU call does not take the
- * per-user slot. The global fleet count still includes it.
+ * One clone book that is only waiting on a GPU call does not take the
+ * per-user slot, and only when the book being claimed is not itself a
+ * clone. A second waiting clone still counts, so one user cannot fill
+ * the worker with GPU calls. The global fleet count still includes it.
+ *
+ * `claimantPinSql` is the pin of the book being claimed (`jobs.provider_pin`
+ * in the admission UPDATE, or a bound `?` in the miss classifier).
  */
-export function cloneGpuWaitExcludedSql(alias: string): string {
-  return ` AND NOT (${alias}.clone_wait_started_at IS NOT NULL AND ${alias}.provider_pin IN ('omnivoice', 'modal', 'fish'))`;
+export function cloneGpuWaitExcludedSql(alias: string, claimantPinSql: string): string {
+  return ` AND NOT (
+    ${alias}.clone_wait_started_at IS NOT NULL
+    AND ${alias}.provider_pin IN ('omnivoice', 'modal', 'fish')
+    AND ${claimantPinSql} NOT IN ('omnivoice', 'modal', 'fish')
+    AND NOT EXISTS (
+      SELECT 1 FROM jobs AS older_wait
+      WHERE older_wait.user_id = ${alias}.user_id
+        AND older_wait.deleted_at IS NULL
+        AND older_wait.job_kind = 'takehome'
+        AND older_wait.status = 'processing'
+        AND older_wait.lease_expires_at IS NOT NULL
+        AND older_wait.lease_expires_at > unixepoch()
+        AND older_wait.clone_wait_started_at IS NOT NULL
+        AND older_wait.provider_pin IN ('omnivoice', 'modal', 'fish')
+        AND older_wait.id != ${alias}.id
+        AND (
+          older_wait.clone_wait_started_at < ${alias}.clone_wait_started_at
+          OR (
+            older_wait.clone_wait_started_at = ${alias}.clone_wait_started_at
+            AND older_wait.id < ${alias}.id
+          )
+        )
+    )
+  )`;
 }
 
 async function ensureTable(): Promise<void> {

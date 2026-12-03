@@ -111,6 +111,7 @@ import {
 import {
   admitRemoteCall,
   bindFlightAbort,
+  flightCallId,
   flightKey,
   isBookHalted,
   noteDrainRequested,
@@ -118,6 +119,7 @@ import {
   resetRemoteLayerForTests,
 } from "@/lib/remote/layer";
 import {
+  cancelS2Call,
   FALLBACK_CALL_WALL_MS,
   resetS2ControlForTests,
   s2ControlOrigin,
@@ -1675,12 +1677,14 @@ function coldFromWait(
 ): ModalCloneColdError {
   if (ctx.wallExceeded) {
     if (ctx.jobId) rememberModalCloneCold(ctx.jobId);
+    // Not a client abort: the call was cancelled at the wall. Dispatch parks
+    // the book instead of treating the handler as still rendering.
     return new ModalCloneColdError(
       message,
       COLD_BACKOFF_MS,
       "pool",
       kind === "warm" ? "warm" : kind === "restore" ? "restore" : "steady",
-      true,
+      false,
       false,
       true
     );
@@ -1981,18 +1985,29 @@ async function postModal(
       response = await postGpu();
     }
   } catch (err) {
-    signal?.throwIfAborted();
     const name = err instanceof Error ? err.name : "";
     const wallExceeded =
       err instanceof Error && (err as { wallExceeded?: boolean }).wallExceeded === true;
-    if (name === "TimeoutError" || name === "AbortError") {
-      if (wallExceeded) {
-        throw coldFromWait(
-          kind,
-          `Modal clone fallback exceeded ${Math.round(FALLBACK_CALL_WALL_MS / 1000)}s`,
-          { jobId: wait?.jobId, wallExceeded: true }
-        );
-      }
+    const timedOut = name === "TimeoutError" || name === "AbortError";
+    // The section clock aborts this same wait. That used to throw before
+    // the wall cancel, leave the flight still_live, and keep the GPU up
+    // while the book parked. Stop is a different abort: the book is halted
+    // and the existing path owns it.
+    if (
+      fallbackWall &&
+      timedOut &&
+      (wallExceeded || !isBookHalted(wait?.jobId))
+    ) {
+      const callId = tracked ? flightCallId(tracked.key) : null;
+      if (callId) await cancelS2Call(callId).catch(() => undefined);
+      throw coldFromWait(
+        kind,
+        `Modal clone fallback exceeded ${Math.round(FALLBACK_CALL_WALL_MS / 1000)}s`,
+        { jobId: wait?.jobId, wallExceeded: true }
+      );
+    }
+    signal?.throwIfAborted();
+    if (timedOut) {
       // A book with a stored id is cancelled by Stop through the HTTP
       // endpoint. The CLI cancel has no id to aim at, and cancelling here
       // would drop the compile this wait is holding as still_live.

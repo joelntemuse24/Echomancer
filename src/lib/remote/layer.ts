@@ -786,6 +786,12 @@ export function setFlightCallId(key: string, callId: string): void {
   stampSink?.(flight);
 }
 
+/** The FunctionCall id stored for this flight, if submit already returned one. */
+export function flightCallId(key: string): string | null {
+  const id = flights.get(key)?.callId?.trim();
+  return id || null;
+}
+
 /**
  * A Dict lookup found the call that an accept never returned.
  * The flight becomes still_live so poll, drain, and cover can see it.

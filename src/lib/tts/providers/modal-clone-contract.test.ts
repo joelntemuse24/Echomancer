@@ -266,6 +266,55 @@ describe("batch contract against the real server shape", () => {
     ).rejects.toThrow(ModalCloneColdError);
   });
 
+  it("cancels a fallback call when the section clock aborts the poll", async () => {
+    stubModalEndpoints(vi.stubEnv, { control: true });
+    vi.stubEnv("MODAL_S2_TOKEN", "test-token");
+    vi.mocked(queryOne).mockImplementation(async (sql: string) => {
+      if (sql.includes("usage_logs")) return { user_chars: 0, global_chars: 0 };
+      return {
+        sample_storage_path: "clones/saved/sample.wav",
+        reference_transcript: "the sample words",
+        user_id: "user_a",
+      };
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference audio"));
+    const clock = new AbortController();
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+        if (endpointOf(String(url)) === "ready") return ready();
+        const raw = String(init?.body ?? "{}");
+        bodies.push(raw);
+        const body = JSON.parse(raw) as { call_id?: string; cancel?: boolean };
+        if (body.cancel) {
+          return new Response(JSON.stringify({ status: "cancelled" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (body.call_id) {
+          clock.abort();
+          return new Response(JSON.stringify({ status: "pending" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ call_id: "fc-abort", status: "pending" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      })
+    );
+    const ref = await loadCloneReference("clone:saved-id", "fish-id");
+    await expect(
+      renderModalCloneBatch([{ key: "0", text: "Hi." }], ref, clock.signal, "job-fallback", {
+        fallback: true,
+      })
+    ).rejects.toMatchObject({ wallExceeded: true, clientAborted: false });
+    expect(bodies.some((body) => body.includes('"cancel":true'))).toBe(true);
+  });
+
   it("surfaces a reference rejection as a non-retryable error", async () => {
     setupFetch({ error: "reference clip is empty (0 bytes)" }, 422);
     const ref = await loadCloneReference("clone:saved-id", "fish-id");

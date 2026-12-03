@@ -729,10 +729,11 @@ export async function classifyTakehomeClaimMiss(
     lease_expires_at: number | null;
     sched_not_before: number | null;
     user_id: string;
+    provider_pin: string | null;
     now: number;
   }>(
     `SELECT status, processing_lease_token AS token, lease_expires_at,
-            sched_not_before, user_id, unixepoch() AS now
+            sched_not_before, user_id, provider_pin, unixepoch() AS now
      FROM jobs WHERE id = ? AND deleted_at IS NULL`,
     [jobId]
   );
@@ -756,8 +757,8 @@ export async function classifyTakehomeClaimMiss(
        WHERE user_id = ? AND deleted_at IS NULL AND job_kind = 'takehome'
          AND status = 'processing'
          AND lease_expires_at IS NOT NULL AND lease_expires_at > unixepoch()
-         AND id != ?${cloneGpuWaitExcludedSql("jobs")}`,
-      [row.user_id, jobId]
+         AND id != ?${cloneGpuWaitExcludedSql("jobs", "COALESCE(?, '')")}`,
+      [row.user_id, jobId, row.provider_pin ?? ""]
     );
     if ((count?.n ?? 0) >= perUser) return "capped";
   }

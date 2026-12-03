@@ -1789,6 +1789,28 @@ describe("clone wait does not take the per-user slot", () => {
     const token = await claimTakehomeLease("drew-book");
     expect(token).toBeTruthy();
     await execute(
+      `UPDATE jobs SET status = 'queued', processing_lease_token = NULL,
+         lease_expires_at = NULL WHERE id = ?`,
+      ["drew-book"]
+    );
+    const otherClonePdf = await seedUpload({
+      id: "33333333-3333-4333-8333-333333333333",
+      userId: USER_A,
+      text: "Another clone.",
+    });
+    await seedJob({
+      id: "clone-two",
+      userId: USER_A,
+      pdfStoragePath: otherClonePdf,
+      catalogVoiceId: "drew",
+    });
+    await execute(
+      `UPDATE jobs SET provider_pin = 'omnivoice' WHERE id = ?`,
+      ["clone-two"]
+    );
+    expect(await claimTakehomeLease("clone-two")).toBeNull();
+    expect(await classifyTakehomeClaimMiss("clone-two")).toBe("capped");
+    await execute(
       `UPDATE jobs SET clone_wait_started_at = NULL WHERE id = ?`,
       ["clone-wait"]
     );
