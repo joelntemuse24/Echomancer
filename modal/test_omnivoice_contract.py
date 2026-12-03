@@ -23,6 +23,7 @@ from omnivoice_contract import (
     gpu_name,
     max_containers,
     num_step,
+    is_warm_request,
     parse_batch_request,
     preprocess_prompt,
     recipe_id,
@@ -118,5 +119,15 @@ def test_endpoint_annotates_request_so_fastapi_reads_headers_not_a_query_param()
     src = (Path(__file__).parent / "omnivoice_worker.py").read_text()
     assert "from fastapi import Request" in src
     assert "def synthesize_batch(self, body: dict, request: Request):" in src
-    # A warm body is not a start. The GPU starts on a real batch.
-    assert 'body.get("warm")' not in src
+    # A warm body returns before _render. It does not call generate.
+    assert "if is_warm_request(body):" in src
+
+
+def test_warm_request_carries_no_speech():
+    assert is_warm_request({"warm": True}) is True
+    assert is_warm_request({"warm": True, "items": [{"key": "0", "text": "Hi."}]}) is False
+    assert is_warm_request({"warm": True, "reference_audio_base64": "YQ=="}) is False
+    assert is_warm_request({"warm": False}) is False
+    assert is_warm_request("warm") is False
+    with pytest.raises(OmniVoiceRequestError):
+        parse_batch_request({"warm": True})

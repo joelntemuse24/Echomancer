@@ -7,10 +7,11 @@ import { readStockVoicePick } from "@/lib/stock-voice-pick";
 import { isKokoroCpuVoiceId } from "@/lib/tts/kokoro-voice-ids";
 
 /**
- * What a picker selection may warm.
+ * What a picker selection may warm on the shared CPU apps.
  *
- * Kokoro narrators warm their CPU app. A clone does not: Play is a stored
- * MP3, and a capacity warm must not start a clone GPU.
+ * Kokoro narrators warm their CPU app. A clone does not use this path.
+ * A saved clone warms OmniVoice through `requestOmniVoicePrewarm`, which
+ * never starts S2 and never runs for Drew.
  */
 export function capacityWarmForVoiceSelect(
   voiceId: string
@@ -18,6 +19,17 @@ export function capacityWarmForVoiceSelect(
   if (!voiceId || voiceId.startsWith("clone:")) return null;
   if (!isKokoroCpuVoiceId(voiceId)) return null;
   return { voiceId, reason: "voice" };
+}
+
+/** OmniVoice only. A stock id, including Drew, does not leave the browser. */
+export function requestOmniVoicePrewarm(voiceId: string): void {
+  if (!voiceId.startsWith("clone:")) return;
+  void fetch("/api/capacity/omnivoice-warm", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ voiceId }),
+    keepalive: true,
+  }).catch(() => {});
 }
 
 export function requestCapacityWarm(input: {

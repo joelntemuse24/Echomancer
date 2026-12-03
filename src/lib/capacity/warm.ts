@@ -88,9 +88,9 @@ type WarmRow = { started_at: number };
 
 /** True when this caller owns the hold. A live row is left unchanged. */
 export async function claimWarmPool(
-  pool: WarmPool,
+  pool: string,
   now: number,
-  holdMs = warmHoldMs(pool)
+  holdMs = warmHoldMs(pool === "kokoro" || pool === "s2" || pool === "cpu" ? pool : "cpu")
 ): Promise<{ claimed: boolean; startedAt: number }> {
   const expiresAt = now + holdMs;
   const row = await queryOne<WarmRow>(
@@ -108,7 +108,7 @@ export async function claimWarmPool(
 }
 
 /** Drop only the hold this caller wrote. A newer hold stays. */
-export async function releaseWarmPool(pool: WarmPool, startedAt: number): Promise<void> {
+export async function releaseWarmPool(pool: string, startedAt: number): Promise<void> {
   await execute(
     `DELETE FROM capacity_warms WHERE pool = ? AND started_at = ?`,
     [pool, startedAt]
