@@ -59,7 +59,14 @@ const TERMINAL_S2_STATUS = new Set([
   "timeout",
   "init_failure",
   "init failure",
+  "stopped",
+  "app_stopped",
+  "app-stopped",
+  "app stopped",
 ]);
+
+/** One fallback S2 or Fish call. A stopped app must not poll to the proxy ceiling. */
+export const FALLBACK_CALL_WALL_MS = 180_000;
 
 let statusBudgetForTests: number | null = null;
 let acceptDeadlineForTests: number | null = null;
@@ -210,6 +217,23 @@ export class S2ProtocolMismatch extends Error {
 
 export function isTerminalS2Status(status: string | null | undefined): boolean {
   return TERMINAL_S2_STATUS.has(String(status ?? "").trim().toLowerCase());
+}
+
+/**
+ * Stop polling. `not_found` / `not_published` stay on the resubmit path.
+ * A stopped app, a cancel, or any other terminal status throws immediately.
+ */
+export function s2PollShouldStop(status: string, error = ""): boolean {
+  if (status === "success" || status === "not_found" || error === "not_published") return false;
+  if (isTerminalS2Status(status)) return true;
+  const blob = `${status} ${error}`.toLowerCase();
+  return (
+    blob.includes("app stopped") ||
+    blob.includes("app_stopped") ||
+    blob.includes("app-stopped") ||
+    blob.includes("runner stopped") ||
+    blob.includes("app is stopped")
+  );
 }
 
 /** `job:sections:attempt`. The control endpoint stores the call id under this. */
@@ -527,6 +551,8 @@ export async function submitThenPoll(opts: {
   headers: Record<string, string>;
   signal: AbortSignal;
   waitMs: number;
+  /** Hard cap for one fallback call. Past this the FunctionCall is cancelled. */
+  maxWallMs?: number;
   onCallId: (callId: string) => void;
 }): Promise<Response> {
   const acceptUntil = Date.now() + (acceptDeadlineForTests ?? S2_CONTROL_DEADLINE_MS);
@@ -631,7 +657,10 @@ export async function submitThenPoll(opts: {
   }
 
   const budget = statusBudgetForTests ?? opts.waitMs;
+  const wallAt =
+    opts.maxWallMs && opts.maxWallMs > 0 ? Date.now() + opts.maxWallMs : 0;
   let deadline = Date.now() + budget;
+  if (wallAt) deadline = Math.min(deadline, wallAt);
   let notFoundResubmits = 0;
   let sawNotPublished = false;
   let extended = false;
@@ -676,6 +705,9 @@ export async function submitThenPoll(opts: {
     const data = parseJson(await poll.text());
     const status = typeof data?.status === "string" ? data.status : "";
     const error = typeof data?.error === "string" ? data.error : "";
+    if (s2PollShouldStop(status, error)) {
+      throw missError(callId, isTerminalS2Status(status) ? status : error || status || "stopped");
+    }
     // NotFound can be raised while the input is still pending. Poll the
     // stored id, and one resubmit uses the same idempotency key so the
     // server returns that id instead of spawning. The server reports that
@@ -735,7 +767,14 @@ export async function submitThenPoll(opts: {
   if (sawNotPublished && notFoundResubmits >= NOT_FOUND_RESUBMITS) {
     throw new S2NotFoundSettled(callId);
   }
-  throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+  const wallHit = wallAt > 0 && Date.now() >= wallAt;
+  if (wallHit && callId) {
+    await cancelS2Call(callId).catch(() => undefined);
+  }
+  throw Object.assign(new Error("timed out"), {
+    name: "TimeoutError",
+    wallExceeded: wallHit,
+  });
 }
 
 /**

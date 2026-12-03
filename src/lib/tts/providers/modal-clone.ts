@@ -118,6 +118,7 @@ import {
   resetRemoteLayerForTests,
 } from "@/lib/remote/layer";
 import {
+  FALLBACK_CALL_WALL_MS,
   resetS2ControlForTests,
   s2ControlOrigin,
   s2IdempotencyKey,
@@ -165,13 +166,16 @@ export class ModalCloneColdError extends Error {
    * must not start or advance `clone_wait_started_at`.
    */
   readonly selfBackoff: boolean;
+  /** The fallback wall fired. The FunctionCall was cancelled. */
+  readonly wallExceeded: boolean;
   constructor(
     message = "Modal clone pool is cold",
     retryAfterMs = COLD_BACKOFF_MS,
     scope: ModalCloneColdScope = "pool",
     waitKind?: "restore" | "steady" | "warm",
     clientAborted = false,
-    selfBackoff = false
+    selfBackoff = false,
+    wallExceeded = false
   ) {
     super(message);
     this.name = "ModalCloneColdError";
@@ -180,6 +184,7 @@ export class ModalCloneColdError extends Error {
     this.waitKind = waitKind;
     this.clientAborted = clientAborted;
     this.selfBackoff = selfBackoff;
+    this.wallExceeded = wallExceeded;
   }
 }
 
@@ -616,6 +621,8 @@ export async function renderModalCloneBatch(
      * do not treat a miss as a compile.
      */
     warmBatch?: boolean;
+    /** OmniVoice already failed. Cap this call and cancel it at the wall. */
+    fallback?: boolean;
   }
 ): Promise<CloneBatchOutcome> {
   const sections = items.map((item) => String(item.key));
@@ -677,8 +684,17 @@ export async function renderModalCloneBatch(
     // stays still_live until a terminal cancel. An accept with no id is
     // submit_unconfirmed: the same key is posted again, and the attempt
     // does not move. giveUp is the bounded miss after an empty lookup.
+    const wall = err instanceof ModalCloneColdError && err.wallExceeded;
     admitted?.finish(
-      unconfirmed ? "submit_unconfirmed" : aborted ? "still_live" : stopped ? "cancelled" : "failure",
+      wall
+        ? "timeout"
+        : unconfirmed
+          ? "submit_unconfirmed"
+          : aborted
+            ? "still_live"
+            : stopped
+              ? "cancelled"
+              : "failure",
       err instanceof Error ? err.message : String(err)
     );
     throw err;
@@ -697,6 +713,7 @@ async function renderModalCloneBatchBody(
     raceForFirstAudio?: boolean;
     workMs?: number;
     warmBatch?: boolean;
+    fallback?: boolean;
   }
 ): Promise<CloneBatchOutcome> {
   if (items.length === 0) {
@@ -713,13 +730,20 @@ async function renderModalCloneBatchBody(
   const chars = items.reduce((sum, item) => sum + item.text.length, 0);
   // No allowance check: what may be generated is decided by the provider
   // account, not by a number this app invents. See `MODAL_CLONE_USAGE_ACTION`.
-  const wait = await assertModalCloneReady(
+  let wait = await assertModalCloneReady(
     signal,
     opts?.raceForFirstAudio === true,
     opts?.workMs ?? 0,
     opts?.warmBatch === true,
     jobId
   );
+  if (opts?.fallback) {
+    wait = {
+      ...wait,
+      ms: Math.min(wait.ms, FALLBACK_CALL_WALL_MS),
+      fallbackWall: true,
+    };
+  }
   // Accounting only. It cannot refuse, and failing to record never blocks.
   await recordModalCloneUsage(userId, chars);
 
@@ -1363,6 +1387,8 @@ type ModalCallWait = {
    * does a miss freeze every book.
    */
   appWideCold?: boolean;
+  /** One OmniVoice fallback call. Do not extend this wait to the proxy ceiling. */
+  fallbackWall?: boolean;
 };
 
 export type ModalPlacementState = "started" | "pending" | "gone" | "unknown";
@@ -1644,8 +1670,21 @@ function coldFromWait(
     clientAborted?: boolean;
     /** The probe said this placement had started. Do not kick a second GPU. */
     placementStarted?: boolean;
+    wallExceeded?: boolean;
   } = {}
 ): ModalCloneColdError {
+  if (ctx.wallExceeded) {
+    if (ctx.jobId) rememberModalCloneCold(ctx.jobId);
+    return new ModalCloneColdError(
+      message,
+      COLD_BACKOFF_MS,
+      "pool",
+      kind === "warm" ? "warm" : kind === "restore" ? "restore" : "steady",
+      true,
+      false,
+      true
+    );
+  }
   const aborted = ctx.clientAborted === true;
   if (kind === "warm") {
     // The container had answered, so this is a slow or gone GPU, not a
@@ -1876,8 +1915,9 @@ async function postModal(
     else sealModalCloneRender(wait?.jobId, modalClonePlacementBudgetMs());
     controller.abort();
   };
-  if (firstLight) armAbort(limit);
-  else {
+  const fallbackWall = wait?.fallbackWall === true;
+  if (!fallbackWall && firstLight) armAbort(limit);
+  else if (!fallbackWall) {
     const timeout = AbortSignal.timeout(limit);
     timeout.addEventListener("abort", onExternalAbort, { once: true });
   }
@@ -1927,7 +1967,12 @@ async function postModal(
         // does not post the GPU. A completed 5xx fails the book after the
         // control deadline. A different protocol does not fall through to
         // the GPU web endpoint.
-        waitMs: firstLight ? modalCloneProxyCeilingMs() : limit,
+        waitMs: fallbackWall
+          ? Math.min(limit, FALLBACK_CALL_WALL_MS)
+          : firstLight
+            ? modalCloneProxyCeilingMs()
+            : limit,
+        maxWallMs: fallbackWall ? FALLBACK_CALL_WALL_MS : undefined,
         onCallId: (id) => {
           if (tracked) setFlightCallId(tracked.key, id);
         },
@@ -1938,7 +1983,16 @@ async function postModal(
   } catch (err) {
     signal?.throwIfAborted();
     const name = err instanceof Error ? err.name : "";
+    const wallExceeded =
+      err instanceof Error && (err as { wallExceeded?: boolean }).wallExceeded === true;
     if (name === "TimeoutError" || name === "AbortError") {
+      if (wallExceeded) {
+        throw coldFromWait(
+          kind,
+          `Modal clone fallback exceeded ${Math.round(FALLBACK_CALL_WALL_MS / 1000)}s`,
+          { jobId: wait?.jobId, wallExceeded: true }
+        );
+      }
       // A book with a stored id is cancelled by Stop through the HTTP
       // endpoint. The CLI cancel has no id to aim at, and cancelling here
       // would drop the compile this wait is holding as still_live.

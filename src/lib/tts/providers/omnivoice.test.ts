@@ -8,8 +8,13 @@ import {
   omnivoiceBatchItems,
   omnivoiceFallbackPin,
   omnivoiceTimeoutHoldSec,
+  omnivoiceTimeoutMs,
 } from "./omnivoice-config";
-import { synthesizeOmniVoice, synthesizeOmniVoiceBatch } from "./omnivoice";
+import {
+  setOmniVoiceCallCancellerForTests,
+  synthesizeOmniVoice,
+  synthesizeOmniVoiceBatch,
+} from "./omnivoice";
 
 vi.mock("@/lib/turso", () => ({
   queryOne: vi.fn(),
@@ -178,8 +183,44 @@ describe("OmniVoice is the default clone engine", () => {
       })
     ).rejects.toThrow(/FISH_API_KEY/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(omnivoiceTimeoutHoldSec({ OMNIVOICE_TIMEOUT_MS: "420000" } as NodeJS.ProcessEnv)).toBe(
-      200
+    expect(omnivoiceTimeoutMs({ OMNIVOICE_TIMEOUT_MS: "420000" } as NodeJS.ProcessEnv)).toBe(
+      600_000
     );
+    expect(omnivoiceTimeoutHoldSec({ OMNIVOICE_TIMEOUT_MS: "420000" } as NodeJS.ProcessEnv)).toBe(
+      45
+    );
+  });
+
+  it("cancels a known call when the client times out", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    vi.mocked(queryOne).mockResolvedValue({
+      sample_storage_path: "clones/saved/sample.wav",
+      reference_transcript: "the spoken text of the sample",
+      user_id: "user_a",
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
+    const seen: Array<string | undefined> = [];
+    setOmniVoiceCallCancellerForTests((callId) => {
+      seen.push(callId);
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async () => {
+        const err = new Error("The operation was aborted due to timeout");
+        err.name = "TimeoutError";
+        throw err;
+      })
+    );
+    await expect(
+      synthesizeOmniVoice({
+        text: "A short sentence.",
+        voiceId: "private-fish-id",
+        catalogVoiceId: "clone:saved-id",
+        sectionIndex: 0,
+      })
+    ).rejects.toThrow(/timed out|aborted/i);
+    expect(seen).toEqual([undefined]);
+    setOmniVoiceCallCancellerForTests(null);
   });
 });

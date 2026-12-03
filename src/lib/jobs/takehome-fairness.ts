@@ -71,7 +71,7 @@ export function takehomeAdmissionSql(
              AND busy.status = 'processing'
              AND busy.lease_expires_at IS NOT NULL
              AND busy.lease_expires_at > unixepoch()
-             AND busy.id != jobs.id
+             AND busy.id != jobs.id${cloneGpuWaitExcludedSql("busy")}
          ) < ?`);
     args.push(perUser);
   }
@@ -88,6 +88,14 @@ export function takehomeAdmissionSql(
     args.push(globalCap);
   }
   return { sql: parts.join(""), args };
+}
+
+/**
+ * A clone book that is only waiting on a GPU call does not take the
+ * per-user slot. The global fleet count still includes it.
+ */
+export function cloneGpuWaitExcludedSql(alias: string): string {
+  return ` AND NOT (${alias}.clone_wait_started_at IS NOT NULL AND ${alias}.provider_pin IN ('omnivoice', 'modal', 'fish'))`;
 }
 
 async function ensureTable(): Promise<void> {

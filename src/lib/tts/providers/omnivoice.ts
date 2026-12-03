@@ -6,6 +6,7 @@
  * direct Fish. A book already pinned to `modal` never enters this file:
  * `jobs.provider_pin` wins, and this module is only called for `omnivoice`.
  */
+import { spawn } from "node:child_process";
 import { createHash } from "crypto";
 import {
   loadCloneReference,
@@ -22,6 +23,40 @@ import {
   omnivoicePreprocess,
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
+
+type OmniVoiceCallCanceller = (callId: string | undefined, reason: string) => void;
+
+function defaultCancelOmniVoiceCall(callId: string | undefined, reason: string): void {
+  if (!callId) {
+    console.warn(`[omnivoice] ${reason}: no function-call id; cancel skipped`);
+    return;
+  }
+  if (process.env.VITEST) return;
+  if (!process.env.MODAL_TOKEN_ID?.trim() || !process.env.MODAL_TOKEN_SECRET?.trim()) {
+    console.warn(
+      `[omnivoice] ${reason}: call ${callId.slice(0, 12)} not cancelled (no Modal token)`
+    );
+    return;
+  }
+  console.warn(`[omnivoice] ${reason}: cancelling ${callId.slice(0, 12)}`);
+  const child = spawn(
+    "python3",
+    [
+      "-c",
+      "import sys\nfrom modal.functions import FunctionCall\nFunctionCall.from_id(sys.argv[1]).cancel(terminate_containers=False)\n",
+      callId,
+    ],
+    { stdio: "ignore", env: process.env, detached: true }
+  );
+  child.unref();
+}
+
+let cancelOmniVoiceCall: OmniVoiceCallCanceller = defaultCancelOmniVoiceCall;
+
+/** Tests replace the Modal cancel. Production cancels only a known call id. */
+export function setOmniVoiceCallCancellerForTests(fn: OmniVoiceCallCanceller | null): void {
+  cancelOmniVoiceCall = fn ?? defaultCancelOmniVoiceCall;
+}
 
 export class OmniVoiceColdError extends Error {
   /** The client gave up. The container can still be rendering that request. */
@@ -261,8 +296,13 @@ async function postOmniVoice(
       }
       if (signal?.aborted) throw err;
       if (isTimeout(err)) {
-        // One shot. The container keeps the request until its own timeout,
-        // and a second POST opens another GPU.
+        // One shot. Cancel the FunctionCall when its id is known so Modal
+        // does not boot a second GPU for the abandoned input.
+        const callId = functionCallIdFrom(err);
+        cancelOmniVoiceCall(callId, "client timeout");
+        console.warn(
+          `[omnivoice] client timeout${callId ? ` call ${callId.slice(0, 12)}` : ""}`
+        );
         throw new OmniVoiceColdError(
           err instanceof Error ? err.message : "OmniVoice timed out",
           { timedOut: true }
@@ -283,6 +323,18 @@ function combineSignal(signal: AbortSignal | undefined, ms: number): AbortSignal
   const timeout = AbortSignal.timeout(ms);
   if (!signal) return timeout;
   return AbortSignal.any([signal, timeout]);
+}
+
+function functionCallIdFrom(err: unknown): string | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const headers = (err as { headers?: { get?: (name: string) => string | null } }).headers;
+  const fromHeader =
+    headers?.get?.("x-modal-function-call-id") || headers?.get?.("modal-function-call-id");
+  if (fromHeader?.trim()) return fromHeader.trim();
+  const raw = (err as { callId?: unknown; functionCallId?: unknown }).callId;
+  const alt = (err as { functionCallId?: unknown }).functionCallId;
+  const id = typeof raw === "string" ? raw : typeof alt === "string" ? alt : "";
+  return id.trim() || undefined;
 }
 
 function isTimeout(err: unknown): boolean {
