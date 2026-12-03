@@ -167,6 +167,24 @@ describe("takehome worker HTTP routes", () => {
     expect(result.status).toBe(401);
   });
 
+  it("POST /jobs with resume drops the book's flights before the run", async () => {
+    setSecret("s3cret");
+    const resumed: string[] = [];
+    const result = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/jobs",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ jobId: "j1", resume: true }),
+      loop: loop(),
+      startedAt: Date.now(),
+      resumeJob: (jobId) => {
+        resumed.push(jobId);
+      },
+    });
+    expect(result.status).toBe(202);
+    expect(resumed).toEqual(["j1"]);
+  });
+
   it("POST /jobs accepts a job with the shared secret", async () => {
     setSecret("s3cret");
     const gate = deferred<{ status: string }>();

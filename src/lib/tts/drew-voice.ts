@@ -128,6 +128,42 @@ export function drewTakeMismatch(
   return kokoroPronunciationMismatch(headers);
 }
 
+/**
+ * A container on the other graph (torch while this worker expects onnx, or
+ * the reverse). That is a deploy fault: the take must not be stored, and it
+ * must not spend one of the section's attempts.
+ */
+export function isKokoroRuntimeMismatch(error: string): boolean {
+  return /endpoint runtime was\b/i.test(error) && /\bnot (?:onnx|torch)\b/i.test(error);
+}
+
+/** How long to park a book after a runtime mismatch before the section is tried again. */
+export const KOKORO_RUNTIME_MISMATCH_HOLD_SEC = 45;
+
+/**
+ * A wrong runtime or a stuck in-flight refusal is retried for this long,
+ * then the book stops. Each retry can speak a section and throw it away,
+ * so the window stays short. A deploy that is actually rolling finishes
+ * inside it. A clock of 0 has not started.
+ */
+export const KOKORO_FAULT_BUDGET_SEC = 180;
+
+export function kokoroFaultBudgetSpent(
+  startedAt: number | null | undefined,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  const started = Number(startedAt ?? 0);
+  return started > 0 && nowSec - started >= KOKORO_FAULT_BUDGET_SEC;
+}
+
+/** What the library shows once the hold budget is spent. Ready audio stays. */
+export function kokoroFaultGaveUp(detail: string | null | undefined): string {
+  if (detail && isKokoroRuntimeMismatch(detail)) {
+    return "The voice engine is on the wrong runtime, so this book stopped. Finished sections are kept. Retry after the endpoint is corrected.";
+  }
+  return "A voice call for this book never finished, so it stopped. Finished sections are kept. Retry to continue.";
+}
+
 /** The request field, or nothing. Omitting it is how the container stays stock. */
 export function drewProsodyField(env: KokoroEnv = process.env): "G" | undefined {
   return drewProsodyRulesEnabled(env) ? "G" : undefined;

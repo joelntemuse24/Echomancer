@@ -50,10 +50,17 @@ export { isTakehomeWorkerConfigured };
  * Wake the VM worker. After a job row exists, a failed POST is logged and
  * the job stays `queued` for the worker drain loop.
  */
-export async function enqueueTakehomeAdvance(jobId: string): Promise<void> {
+export async function enqueueTakehomeAdvance(
+  jobId: string,
+  opts?: { resume?: boolean }
+): Promise<void> {
   if (isTakehomeWorkerConfigured()) {
     try {
-      await enqueueTakehomeOnWorker(jobId);
+      if (opts?.resume) {
+        await enqueueTakehomeOnWorker(jobId, { resume: true });
+      } else {
+        await enqueueTakehomeOnWorker(jobId);
+      }
       console.info(`[takehome] enqueued job ${jobId} on VM worker`);
       return;
     } catch (err) {

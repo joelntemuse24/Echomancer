@@ -179,7 +179,14 @@ import {
 import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
 import { GEORGE_CACHE_VARIANT } from "@/lib/tts/george-voice";
 import { HEART_CACHE_VARIANT } from "@/lib/tts/heart-voice";
-import { drewCacheVariant } from "@/lib/tts/drew-voice";
+import {
+  drewCacheVariant,
+  isKokoroRuntimeMismatch,
+  kokoroFaultBudgetSpent,
+  kokoroFaultGaveUp,
+  KOKORO_RUNTIME_MISMATCH_HOLD_SEC,
+} from "@/lib/tts/drew-voice";
+import { releaseJobFlights, RemoteCallRefused } from "@/lib/remote/layer";
 import {
   SOWELL_CACHE_VARIANT,
   sowellBookLanes,
@@ -664,6 +671,7 @@ export interface StockJobRow {
   warning?: string | null;
   /** Unix time the first section became playable. Playback buffer is measured from here. */
   first_section_at?: number | null;
+  error_message?: string | null;
 }
 
 function newLeaseToken(): string {
@@ -872,7 +880,9 @@ async function takehomeLeaseStopped(jobId: string, lease: string): Promise<boole
   );
   if (!row || row.deleted_at != null || row.status === "cancelled") {
     const { haltBook } = await import("@/lib/remote/layer");
-    haltBook(jobId, row?.deleted_at != null ? "deleted" : "cancelled");
+    const reason = row?.deleted_at != null ? "deleted" : "cancelled";
+    haltBook(jobId, reason);
+    releaseJobFlights(jobId);
     return true;
   }
   return row.processing_lease_token !== lease;
@@ -1315,6 +1325,11 @@ export interface SynthesisFailure {
   providerFault?: boolean;
   /** Waiting on a call that is already in flight. Not a cold pool. */
   held?: boolean;
+  /**
+   * The Kokoro container answered on the wrong graph. The section is held
+   * and tried again; the attempt counter does not move.
+   */
+  deployFault?: boolean;
   /** How long to leave the book sealed. A client timeout uses the GPU's remaining cap. */
   holdSec?: number;
   /** Park queued instead of a sealed processing lease, so the per-user slot is free. */
@@ -1753,7 +1768,7 @@ export async function processTakehomeTick(
             tts_provider, provider_voice_id, catalog_voice_id, tts_options,
             segments_json, next_section_index, total_sections, char_count,
             job_kind, generation_mode, audio_storage_path, provider_pin,
-            clone_wait_started_at, first_section_at, warning
+            clone_wait_started_at, first_section_at, warning, error_message
      FROM jobs WHERE id = ? AND deleted_at IS NULL`,
     [jobId]
   );
@@ -2070,6 +2085,19 @@ async function runClaimedTick(
       ? Math.min(maxChars, omnivoicePack)
       : maxChars;
   const kokoroBook = isKokoroCpuProvider(providerId);
+  // A wrong runtime or a stuck in-flight refusal would otherwise reseal
+  // this book forever. The clock starts on the first hold. Once it is
+  // spent, stop before another section is spoken and thrown away.
+  if (kokoroBook && kokoroFaultBudgetSpent(job.clone_wait_started_at)) {
+    const message = kokoroFaultGaveUp(job.error_message);
+    console.error(`[Job ${jobId}] ${message}`);
+    await failJob(jobId, lease, message);
+    return {
+      done: true,
+      nextIndex: job.next_section_index ?? 0,
+      total: job.total_sections ?? 0,
+    };
+  }
   if (kokoroBook) {
     // The section masters in the Kokoro container. The join still runs on
     // echomancer-cpu, and a cold container there is 8–12 s at the end.
@@ -2476,6 +2504,8 @@ async function runClaimedTick(
     let cloneHeld = false;
     let cloneHoldQueued = false;
     let cloneHoldSec = 30;
+    let kokoroDeployHold = false;
+    let kokoroHoldError: string | null = null;
     let omnivoiceFallback = String(job.warning ?? "").includes("backup clone engine");
     let cloneBudgetStop = false;
     // Set when this tick already rendered and published the clone batch.
@@ -2605,6 +2635,8 @@ async function runClaimedTick(
             return { result: synthesized, store: async () => {} };
           }
           if (synthesized.held) {
+            if (synthesized.deployFault) kokoroDeployHold = true;
+            if (kokoroBook) kokoroHoldError = synthesized.error;
             cloneHeld = true;
             if (synthesized.queued) cloneHoldQueued = true;
             if (synthesized.holdSec && synthesized.holdSec > cloneHoldSec) {
@@ -3696,7 +3728,9 @@ async function runClaimedTick(
         lanes: maxClaim,
         laneBudget: kokoroLaneBudget,
         shouldStop: () =>
-          providerCapFull || Boolean(stopAt && Date.now() >= stopAt),
+          providerCapFull ||
+          kokoroDeployHold ||
+          Boolean(stopAt && Date.now() >= stopAt),
         claimNext: async () => {
           if (claimsLeft <= 0) return null;
           // Reserve before the lease read. The pool has one lane per
@@ -3895,8 +3929,25 @@ async function runClaimedTick(
       }
     }
     if (cloneHeld && !cloneColdSeen) {
+      // A Kokoro hold is queued, not sealed. Sealing would keep the
+      // per-user slot for a book that is only waiting on a bad endpoint.
+      if (kokoroHoldError) {
+        const started = await noteKokoroFaultClock(job, lease);
+        if (kokoroFaultBudgetSpent(started)) {
+          const message = kokoroFaultGaveUp(kokoroHoldError);
+          console.error(`[Job ${jobId}] ${message} (${kokoroHoldError})`);
+          await failJob(jobId, lease, message);
+          return {
+            done: true,
+            nextIndex: job.next_section_index ?? 0,
+            total: job.total_sections ?? total,
+          };
+        }
+        cloneHoldQueued = true;
+      }
       await releaseLease(jobId, lease, {
         status: "queued",
+        errorMessage: kokoroHoldError,
         notBeforeSec: Math.min(cloneHoldSec, 90),
         sealLease: !cloneHoldQueued,
       }).catch(() => {});
@@ -4415,6 +4466,7 @@ async function stopBook(
   message: string,
   progress: number | null
 ): Promise<void> {
+  releaseJobFlights(jobId);
   await sealLiveJoinUploads(jobId);
   console.error(`[Job ${jobId}] ${message}`);
   const progressSql = progress == null ? "" : ", progress = ?";
@@ -4439,6 +4491,7 @@ async function failJob(
   message: string
 ): Promise<void> {
   console.error(`[Job ${jobId}] failed: ${message}`);
+  releaseJobFlights(jobId);
   forgetModalCloneJob(jobId);
   await releaseLease(jobId, lease, {
     status: "failed",
@@ -4934,6 +4987,8 @@ async function synthesizeSection(args: {
         };
       } catch (err) {
         if (err instanceof ProviderSlotBusyError) throw err;
+        const spared = refusalWithoutAttempt(err, args.jobId, args.index);
+        if (spared) return spared;
         if (err instanceof FishRateLimitError) {
           lastError = err.message;
           console.warn(
@@ -5024,6 +5079,8 @@ async function synthesizeSection(args: {
       }
     } catch (err) {
       if (err instanceof ProviderSlotBusyError) throw err;
+      const spared = refusalWithoutAttempt(err, args.jobId, args.index);
+      if (spared) return spared;
       lastError = err instanceof Error ? err.message : String(err);
       console.error(
         `[Job ${args.jobId}] section ${args.index} attempt ${attempt + 1} failed:`,
@@ -5033,6 +5090,51 @@ async function synthesizeSection(args: {
   }
 
   return { ok: false, error: lastError };
+}
+
+/** First Kokoro hold starts the fault clock. A later hold keeps that time. */
+async function noteKokoroFaultClock(job: StockJobRow, lease: string): Promise<number> {
+  const existing = Number(job.clone_wait_started_at ?? 0);
+  if (existing > 0) return existing;
+  const nowSec = Math.floor(Date.now() / 1000);
+  await execute(
+    `UPDATE jobs SET clone_wait_started_at = COALESCE(clone_wait_started_at, ?),
+       updated_at = unixepoch()
+     WHERE id = ? AND processing_lease_token = ?`,
+    [nowSec, job.id, lease]
+  );
+  job.clone_wait_started_at = nowSec;
+  return nowSec;
+}
+
+/**
+ * A runtime mismatch and an already-in-flight refusal are not section
+ * failures. Retrying them in this loop would spend the attempt budget on
+ * a deploy fault or on a call that is still running.
+ */
+function refusalWithoutAttempt(
+  err: unknown,
+  jobId: string,
+  index: number
+): SynthesisFailure | null {
+  if (err instanceof RemoteCallRefused && err.code === "in_flight") {
+    console.warn(
+      `[Job ${jobId}] section ${index} remote call already in flight; attempt not spent`
+    );
+    return { ok: false, error: err.message, held: true };
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  if (!isKokoroRuntimeMismatch(message)) return null;
+  console.error(
+    `[Job ${jobId}] section ${index} Kokoro runtime mismatch (deploy fault, attempt not spent): ${message}`
+  );
+  return {
+    ok: false,
+    error: message,
+    held: true,
+    deployFault: true,
+    holdSec: KOKORO_RUNTIME_MISMATCH_HOLD_SEC,
+  };
 }
 
 function extensionForContentType(contentType: string): string {

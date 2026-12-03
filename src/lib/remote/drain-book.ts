@@ -1,6 +1,7 @@
 import {
   executeDrain,
   haltBook,
+  releaseJobFlights,
   remoteFlights,
   settleFlightCall,
   type CancelObservation,
@@ -106,7 +107,10 @@ export async function drainBookCalls(jobId: string, reason: string): Promise<Dra
   const callIds = bookCallIds(jobId);
   const app = process.env.S2C_APP_NAME?.trim() || "echomancer-s2-clone";
   const httpTest = process.env.S2_DRAIN_HTTP_TEST === "1";
-  if (!testHooks && ((process.env.VITEST && !httpTest) || !controlPlaneReady())) return null;
+  if (!testHooks && ((process.env.VITEST && !httpTest) || !controlPlaneReady())) {
+    releaseJobFlights(jobId);
+    return null;
+  }
   const ops = testHooks ?? productionOps(app);
   const report = await executeDrain(
     { app, jobId, callIds },
@@ -118,5 +122,6 @@ export async function drainBookCalls(jobId: string, reason: string): Promise<Dra
   for (const row of report.verdicts) {
     if (row.verdict === "terminal") settleFlightCall(row.callId, "cancelled");
   }
+  releaseJobFlights(jobId);
   return report;
 }

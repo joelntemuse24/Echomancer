@@ -42,6 +42,8 @@ export interface RouteTakehomeWorkerInput {
    */
   prewarmClonePool?: (userId: string) => Promise<boolean> | boolean;
   drainBook?: (jobId: string) => Promise<void> | void;
+  /** Retry: drop this book's in-memory flights and allow new calls. */
+  resumeJob?: (jobId: string) => void;
   bakeClonePreview?: (
     catalogVoiceId: string,
     opts?: { force?: boolean }
@@ -72,6 +74,16 @@ function pathname(url: string): string {
     return new URL(url, "http://worker.local").pathname;
   } catch {
     return url.split("?")[0] || "/";
+  }
+}
+
+function bodyRequestsResume(bodyText: string | undefined): boolean {
+  if (!bodyText?.trim()) return false;
+  try {
+    const parsed = JSON.parse(bodyText) as { resume?: unknown };
+    return parsed.resume === true;
+  } catch {
+    return false;
   }
 }
 
@@ -133,6 +145,7 @@ export async function routeTakehomeWorkerRequest(
         return json(404, { ok: false, error: "Job not found" });
       }
     }
+    if (bodyRequestsResume(input.bodyText)) input.resumeJob?.(jobId);
     const started = input.loop.enqueue(jobId);
     if (!started) {
       // Full slot table or already running — Turso still has the queued row.

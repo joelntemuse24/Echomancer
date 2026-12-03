@@ -40,6 +40,8 @@ function sleep(ms: number): Promise<void> {
 
 export interface EnqueueTakehomeOnWorkerOptions {
   attempts?: number;
+  /** Drop this book's in-memory flights and clear a halt before the run. */
+  resume?: boolean;
 }
 
 /**
@@ -67,7 +69,7 @@ export async function enqueueTakehomeOnWorker(
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      return await postJob(url, secret, jobId, timeoutMs);
+      return await postJob(url, secret, jobId, timeoutMs, options.resume === true);
     } catch (err) {
       lastError = err;
       const retryable =
@@ -243,7 +245,8 @@ async function postJob(
   url: string,
   secret: string,
   jobId: string,
-  timeoutMs: number
+  timeoutMs: number,
+  resume = false
 ): Promise<{ id: string }> {
   const res = await fetch(`${url}/jobs`, {
     method: "POST",
@@ -251,7 +254,7 @@ async function postJob(
       Authorization: `Bearer ${secret}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ jobId }),
+    body: JSON.stringify(resume ? { jobId, resume: true } : { jobId }),
     signal: AbortSignal.timeout(
       Number.isFinite(timeoutMs) && timeoutMs > 0
         ? timeoutMs

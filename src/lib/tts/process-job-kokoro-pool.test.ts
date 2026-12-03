@@ -794,3 +794,128 @@ describe("Kokoro CPU section sizing", () => {
     expect(sections.length).toBeLessThan(18);
   });
 });
+
+const RUNTIME_MISMATCH =
+  "Drew endpoint runtime was torch, not onnx. The audio was not stored.";
+
+describe("Drew section faults that must not become permanent skips", () => {
+  async function seedShortDrew() {
+    const pdfPath = await seedUpload({
+      id: JOB_ID,
+      userId: USER_A,
+      text: "One short sentence about the harbor.",
+    });
+    await seedJob({
+      id: JOB_ID,
+      userId: USER_A,
+      pdfStoragePath: pdfPath,
+      ttsProvider: "drew",
+      catalogVoiceId: "drew",
+      providerVoiceId: "drew",
+      model: "kokoro/drew",
+    });
+  }
+
+  it("holds a runtime mismatch without spending the section attempt", async () => {
+    await seedShortDrew();
+    const fake = await installKokoroProvider(() => {
+      throw new Error(RUNTIME_MISMATCH);
+    });
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 8 });
+    const row = await jobRow(JOB_ID);
+    expect(fake.calls.length).toBe(1);
+    expect(result.deferred).toBe(true);
+    expect(row?.status).toBe("queued");
+    expect(row?.processing_lease_token ?? null).toBeNull();
+    expect(Number(row?.clone_wait_started_at ?? 0)).toBeGreaterThan(0);
+    expect(segmentsOf(row).some((segment) => segment.status === "failed")).toBe(false);
+    expect(segmentsOf(row).some((segment) => segment.status === "retry")).toBe(false);
+  });
+
+  it("stops a book whose runtime has been wrong for the whole hold budget", async () => {
+    await seedShortDrew();
+    await execute(
+      `UPDATE jobs SET clone_wait_started_at = unixepoch() - 200,
+         error_message = ? WHERE id = ?`,
+      [RUNTIME_MISMATCH, JOB_ID]
+    );
+    const fake = await installKokoroProvider(() => {
+      throw new Error(RUNTIME_MISMATCH);
+    });
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 8 });
+    const row = await jobRow(JOB_ID);
+    expect(fake.calls.length).toBe(0);
+    expect(result.done).toBe(true);
+    expect(row?.status).toBe("failed");
+    expect(String(row?.error_message)).toContain("wrong runtime");
+  });
+
+  it("does not count an already-in-flight refusal as a failed attempt", async () => {
+    await seedShortDrew();
+    const { RemoteCallRefused } = await import("@/lib/remote/types");
+    const fake = await installKokoroProvider(() => {
+      throw new RemoteCallRefused(
+        "A remote call for this section is already in flight.",
+        "in_flight"
+      );
+    });
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 8 });
+    const row = await jobRow(JOB_ID);
+    expect(fake.calls.length).toBe(1);
+    expect(result.deferred).toBe(true);
+    expect(row?.status).toBe("queued");
+    expect(row?.processing_lease_token ?? null).toBeNull();
+    expect(segmentsOf(row).some((segment) => segment.status === "failed")).toBe(false);
+    expect(segmentsOf(row).some((segment) => segment.status === "retry")).toBe(false);
+  });
+
+  it("stops a book whose voice call stayed in flight for the whole hold budget", async () => {
+    await seedShortDrew();
+    await execute(
+      `UPDATE jobs SET clone_wait_started_at = unixepoch() - 200,
+         error_message = ? WHERE id = ?`,
+      ["A remote call for this section is already in flight.", JOB_ID]
+    );
+    const fake = await installKokoroProvider(() => {
+      throw new Error("should not be called");
+    });
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 8 });
+    const row = await jobRow(JOB_ID);
+    expect(fake.calls.length).toBe(0);
+    expect(result.done).toBe(true);
+    expect(row?.status).toBe("failed");
+    expect(String(row?.error_message)).toContain("never finished");
+  });
+
+  it("clears a stale kokoro flight when the book fails", async () => {
+    await seedShortDrew();
+    const remote = await import("@/lib/remote/layer");
+    remote.resetRemoteLayerForTests();
+    const admitted = remote.admitRemoteCall({
+      provider: "kokoro",
+      path: "book",
+      jobId: JOB_ID,
+      sections: ["8:stale"],
+    });
+    expect(admitted.kind).toBe("start");
+    if (admitted.kind === "start") admitted.finish("still_live");
+    await installKokoroProvider(() => {
+      throw new Error("400 bad request");
+    });
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("failed");
+    expect(
+      remote.remoteFlights().some(
+        (flight) =>
+          flight.jobId === JOB_ID &&
+          (flight.status === "still_live" || flight.status === "running")
+      )
+    ).toBe(false);
+  });
+});

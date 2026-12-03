@@ -22,6 +22,7 @@ import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
 import { prepareUploadForListening } from "@/lib/tts/listen-prep-cache";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
+import { releaseJobFlights } from "@/lib/remote/layer";
 import {
   extractInflightCount,
   prewarmNodeExtract,
@@ -311,6 +312,9 @@ async function handle(
       startedAt,
       ready: tursoReady,
       acceptJob: acceptTakehomeJob,
+      resumeJob: (jobId) => {
+        releaseJobFlights(jobId, { resume: true });
+      },
       wakeClip: () => {
         void import("@/lib/youtube/clip-job")
           .then((mod) => mod.drainProxyClip())

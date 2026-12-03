@@ -2121,6 +2121,7 @@ A failed section is claimed again immediately, lowest index first, ahead of late
 (`allIndexesReady`). A book with holes is published `failed`, not `ready`.
 `error_message` is
 `"${missing} of ${total} sections could not be narrated. Only ${done} … so it is not a complete audiobook. Retry to generate the rest."`
+`PATCH` retry keeps every ready section and rewrites each `failed` segment to `retry` with `attempts` 0, so those holes are claimed again. A Kokoro runtime mismatch or an already-in-flight refusal does not write `failed`. The book waits 45s, queued, and the per-user slot is free. After 180s of that wait the book stops with a clear error and the finished sections stay. Retry starts the wait over.
 `progress` stays under 100. `warning` is also set to
 `"${holes} section(s) could not be narrated; the rest of the book is ready."`
 That warning string is historical wording. The status is `failed`, so
@@ -2446,9 +2447,11 @@ books or doubling provider calls:
   less recently goes first. The per-user processing cap is 1 until
   `TAKEHOME_MAX_INFLIGHT_PER_USER` is set. `0` disables it.
 - **Cancel.** The route still clears the lease. The tick checks status and
-  token before each new section. The provider call already in flight is not
-  aborted. A lease-conditioned write cannot set that row back to `processing`
-  or `ready`.
+  token before each new section. A flight with no call id (a Kokoro HTTP
+  call) is aborted when the book fails, is retried, or is cancelled. A
+  flight that already has a call id stays until drain cancels that id. A
+  lease-conditioned write cannot set that row back to `processing` or
+  `ready`.
 
 Cache keys, `provider_pin`, object paths, narration recipe, allowances, and
 `min_containers=0` are unchanged. There is still no app character cap.

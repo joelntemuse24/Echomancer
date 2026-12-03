@@ -320,21 +320,46 @@ export function hydrateRemoteFlight(flight: Flight): void {
 export function haltBook(jobId: string, reason: string): void {
   if (!jobId) return;
   halted.set(jobId, reason);
-  for (const flight of flights.values()) {
+}
+
+/**
+ * Close this book's open in-memory flights that have no remote call id.
+ *
+ * A Kokoro HTTP call lives only in this process. Left `still_live`, it
+ * blocks the same section until the 6h book cap. An S2 flight is left
+ * alone even when it has no call id yet, because forgetting it lets the
+ * next tick boot a second GPU. A flight that already has a call id stays
+ * too: drain cancels that id. `resume` also clears a halt, so
+ * Retry can admit a new call. A flight that is already terminal is left
+ * as it is.
+ */
+export function releaseJobFlights(jobId: string, opts?: { resume?: boolean }): number {
+  if (!jobId) return 0;
+  if (opts?.resume) halted.delete(jobId);
+  let released = 0;
+  for (const flight of [...flights.values()]) {
     if (flight.jobId !== jobId) continue;
-    if (flight.status !== "running" && flight.status !== "still_live") continue;
-    // `bindFlightAbort` is what puts this handle here. Stop aborts the
-    // fetch that is still waiting on headers, then the provider records
-    // still_live with the function-call id it already stored.
+    // An S2 submit can still boot a GPU after this process forgets it.
+    // Drain cancels a call id; a row with no id yet stays until that
+    // path or the book budget. Kokoro has no call id, and that is the
+    // flight this release is for.
+    if (flight.provider === "s2-clone") continue;
+    if (flight.callId) continue;
+    if (
+      flight.status !== "running" &&
+      flight.status !== "still_live" &&
+      flight.status !== "submit_unconfirmed"
+    ) {
+      continue;
+    }
     try {
       flight.abort?.();
     } catch {
       /* the provider's own catch records the outcome */
     }
-    // still_live stays until the stored function-call id is terminal.
-    // Marking it cancelled here let the next tick POST while Modal was
-    // still compiling. A running call records cancelled from its own catch.
+    if (abandonFlight(flight)) released += 1;
   }
+  return released;
 }
 
 export function isBookHalted(jobId: string | undefined | null): boolean {

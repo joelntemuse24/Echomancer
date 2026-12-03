@@ -8,6 +8,7 @@ import {
   nextClaimableIndex,
   nextPlayableIndex,
   orderedReadyIndexes,
+  reopenFailedSegments,
   runIndexBoundFanout,
   runRollingIndexPool,
   sectionObjectName,
@@ -44,6 +45,20 @@ describe("claimIndexSet", () => {
         fanout: 3,
       })
     ).toEqual([3, 4]);
+  });
+
+  it("reopens a permanently failed section as a hole retry and keeps ready audio", () => {
+    const segments = [
+      ready(0),
+      { index: 1, path: "", status: "failed" as const, attempts: 3, error: "runtime" },
+      { index: 2, path: "audiobooks/job/sections/0002.mp3", status: "ready" as const },
+    ];
+    const reopened = reopenFailedSegments(segments);
+    expect(reopened[0]).toEqual(ready(0));
+    expect(reopened[1]).toMatchObject({ index: 1, status: "retry", attempts: 0 });
+    expect(reopened[1]?.error).toBeUndefined();
+    expect(reopened[2]?.status).toBe("ready");
+    expect(claimIndexSet({ segments: reopened, total: 4, fanout: 4 })).toEqual([1, 3]);
   });
 
   it("does not reclaim permanently failed indexes until they are retryable holes", () => {
