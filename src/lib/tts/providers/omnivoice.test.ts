@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { downloadFile } from "@/lib/storage";
-import { queryOne } from "@/lib/turso";
+import { execute, queryOne } from "@/lib/turso";
 import { logUsage } from "@/lib/turso/jobs";
 import { startFishHttpStream } from "./fish";
 import { usesModalClone } from "./modal-clone";
@@ -155,6 +155,50 @@ describe("OmniVoice is the default clone engine", () => {
     expect(vi.mocked(logUsage)).toHaveBeenCalledWith(
       expect.objectContaining({ action: "omnivoice_clone", charsProcessed: 4 })
     );
+  });
+
+  it("records the attempt and a gateway retry without a GPU charge", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]).toString("base64");
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async () => {
+        calls += 1;
+        if (calls === 1) return new Response("busy", { status: 503 });
+        return new Response(
+          JSON.stringify({ items: [{ key: "0", audio_b64: audio, duration_s: 1 }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      })
+    );
+    await synthesizeOmniVoiceBatch({
+      jobId: "book-1",
+      catalogVoiceId: "clone:saved-id",
+      voiceId: "private-fish-id",
+      items: [{ key: "0", text: "One." }],
+      seed: 1,
+      reference: {
+        userId: "user_a",
+        catalogVoiceId: "clone:saved-id",
+        audio: Buffer.from("reference-bytes"),
+        transcript: "sample",
+      },
+    });
+    const inserts = vi
+      .mocked(execute)
+      .mock.calls.filter((call) => String(call[0]).includes("INSERT INTO remote_calls"));
+    expect(inserts.map((call) => call[1]?.[12])).toEqual([
+      "started",
+      "failure",
+      "started",
+      "success",
+    ]);
+    for (const call of inserts) {
+      expect(call[1]?.[3]).toBe("omnivoice");
+      expect(call[1]?.[13]).toBe(0);
+    }
   });
 
   it("posts OmniVoice once when live listen falls through", async () => {

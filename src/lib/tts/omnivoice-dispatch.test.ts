@@ -1,5 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
-import { chainOmniVoiceBatches } from "@/lib/tts/omnivoice-dispatch";
+import { chainOmniVoiceBatches, splitOmniVoicePending } from "@/lib/tts/omnivoice-dispatch";
+
+describe("OmniVoice cache split", () => {
+  const hit = (index: number) => index === 0 || index === 1 || index === 5;
+
+  it("keeps the cached prefix off the GPU and out of a later index", () => {
+    expect(splitOmniVoicePending([0, 1, 2, 3, 4, 5], hit, 6)).toEqual({
+      leading: [0, 1],
+      misses: [2, 3, 4],
+    });
+  });
+
+  it("sends section 0 alone when it is not cached", () => {
+    expect(splitOmniVoicePending([0, 1, 2], () => false, 6)).toEqual({
+      leading: [],
+      misses: [0],
+    });
+  });
+
+  it("publishes a fully cached book without a GPU call", () => {
+    expect(splitOmniVoicePending([0, 1], () => true, 6)).toEqual({
+      leading: [0, 1],
+      misses: [],
+    });
+  });
+});
 
 describe("OmniVoice batch dispatch", () => {
   it("starts the next batch before publishing the one that just returned", async () => {

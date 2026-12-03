@@ -401,6 +401,8 @@ export default function VoiceSelectionPage() {
     if (pick.catalogVoiceId.startsWith("clone:")) {
       stockPickRef.current = pick;
       narratorTouchedRef.current = true;
+      // Restoring a saved clone is a selection. A tap is not required.
+      requestOmniVoicePrewarm(pick.catalogVoiceId);
       return;
     }
     if (!isPersistableStandardVoiceId(pick.catalogVoiceId)) return;
@@ -1263,6 +1265,8 @@ export default function VoiceSelectionPage() {
     }
     if (decision.type === "start-selected") {
       if (!selectedVoice) return;
+      // This page already warmed a saved clone. The book joins that
+      // container. A second POST here starts another GPU.
       continueLockRef.current = true;
       try {
         await createStockJob(selectedVoice);

@@ -43,7 +43,7 @@ def _body(**overrides):
 
 def test_defaults_are_a_small_scale_to_zero_gpu():
     assert CONTAINER_TIMEOUT_S == 600
-    assert STARTUP_TIMEOUT_S == 180
+    assert STARTUP_TIMEOUT_S == 90
     worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
     assert "min_containers=0" in worker
     assert "min_containers=1" not in worker

@@ -11,6 +11,8 @@ export const REMOTE_PROVIDERS = [
   "modal-cpu",
   "preview",
   "prewarm",
+  // Ledger only. countsTowardGpuBudget leaves these out of the spend sums.
+  "omnivoice",
 ] as const;
 
 export type RemoteProvider = (typeof REMOTE_PROVIDERS)[number];

@@ -57,6 +57,8 @@ export interface RouteTakehomeWorkerInput {
   ) => Promise<Record<string, string>> | Record<string, string>;
   /** OmniVoice `{warm:true}` plus the short hold. Not S2. */
   warmOmniVoice?: (userId: string) => void;
+  /** Whether this process has a warm slot for that user. Not a GPU call. */
+  omnivoicePrewarmTracked?: (userId: string) => boolean;
 }
 
 function json(
@@ -325,6 +327,30 @@ export async function routeTakehomeWorkerRequest(
     if (!userId) return json(400, { ok: false, error: "userId is required" });
     input.warmOmniVoice?.(userId);
     return json(202, { ok: true });
+  }
+
+  if (method === "POST" && path === "/omnivoice-warm-status") {
+    if (
+      !authorizeWorkerRequest({
+        authorization: input.authorization,
+        workerSecret: input.workerSecret,
+        internalSecret: input.internalSecret,
+      })
+    ) {
+      return json(401, { ok: false, error: "Unauthorized" });
+    }
+    let userId = "";
+    try {
+      const parsed = JSON.parse(input.bodyText || "{}") as { userId?: unknown };
+      if (typeof parsed.userId === "string") userId = parsed.userId.trim();
+    } catch {
+      userId = "";
+    }
+    if (!userId) return json(400, { ok: false, error: "userId is required" });
+    return json(200, {
+      ok: true,
+      live: input.omnivoicePrewarmTracked?.(userId) === true,
+    });
   }
 
   if (method === "POST" && path === "/clips/wake") {

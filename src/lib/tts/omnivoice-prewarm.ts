@@ -18,6 +18,7 @@
  */
 
 import { claimWarmPool, releaseWarmPool } from "@/lib/capacity/warm";
+import { execute } from "@/lib/turso";
 import { omnivoiceBatchUrl } from "@/lib/tts/providers/omnivoice";
 import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 
@@ -117,6 +118,8 @@ export async function postOmniVoiceWarm(
 
 type Slot = {
   stopped: boolean;
+  /** The book finished with this warm. The hold loop must not ping again. */
+  released: boolean;
   holdUntil: number;
   /** The POST that is on the wire, if any. Not the rest of the hold. */
   inflight: Promise<void> | null;
@@ -138,21 +141,36 @@ export function resetOmniVoicePrewarmForTests(): void {
  * left as it is. The returned promise settles when the first POST does,
  * not when the hold ends.
  */
+/** True while this process still holds a warm that has not been joined. */
+export function omnivoicePrewarmLive(userId: string): boolean {
+  const existing = slots.get(userId);
+  if (!existing || existing.stopped || existing.released) return false;
+  return existing.inflight != null || Date.now() < existing.holdUntil;
+}
+
+/**
+ * This process has handled a warm for the user since it booted.
+ * A worker restart is the only case with no slot. A joined book and a
+ * hold that already ended still have one, so the 3-minute claim stays.
+ */
+export function omnivoicePrewarmTracked(userId: string): boolean {
+  return slots.has(userId);
+}
+
 export function beginOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch
 ): Promise<OmniVoiceWarmPost> {
   const existing = slots.get(userId);
-  if (
-    existing &&
-    !existing.stopped &&
-    (existing.inflight || Date.now() < existing.holdUntil)
-  ) {
+  // A book has joined this container. Another POST starts a second GPU
+  // (max_containers is 2) while that render is still on the first.
+  if (existing && !existing.released && (existing.stopped || omnivoicePrewarmLive(userId))) {
     return Promise.resolve("busy");
   }
   const slot: Slot = {
     stopped: false,
+    released: false,
     holdUntil: Date.now() + OMNIVOICE_PREWARM_HOLD_MS,
     inflight: null,
     wake: null,
@@ -165,7 +183,7 @@ export function beginOmniVoicePrewarm(
   );
   void cold.then(async (result) => {
     if (slots.get(userId) === slot) slot.inflight = null;
-    if (slot.stopped || result !== "ready") {
+    if (slot.stopped || slot.released || result !== "ready") {
       slot.holdUntil = 0;
       return;
     }
@@ -174,7 +192,7 @@ export function beginOmniVoicePrewarm(
     for (const delay of omnivoicePrewarmDelays()) {
       const wait = started + delay - Date.now();
       if (wait > 0) await sleepUntil(wait, slot);
-      if (slot.stopped || Date.now() >= slot.holdUntil) break;
+      if (slot.stopped || slot.released || Date.now() >= slot.holdUntil) break;
       const ping = postOmniVoiceWarm(env, fetchImpl, PING_TIMEOUT_MS).then(
         () => undefined,
         () => undefined
@@ -232,6 +250,74 @@ export async function releaseOmniVoicePrewarm(userId: string, startedAt: number)
  * drops the claim. A timeout keeps the claim, because the worker may
  * already have posted.
  */
+/**
+ * Whether the worker still has this warm in memory. Null when it cannot
+ * be asked: a failed probe must not drop a claim that may still be live.
+ * With no worker URL the warm runs here, so a slot in this process is the answer.
+ */
+export async function probeOmniVoicePrewarm(
+  userId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch
+): Promise<boolean | null> {
+  const raw = (env.WORKER_URL || env.TAKEHOME_WORKER_URL || "").trim();
+  if (!raw) return omnivoicePrewarmTracked(userId);
+  const secret = (
+    env.WORKER_SECRET ||
+    env.TAKEHOME_WORKER_SECRET ||
+    env.INTERNAL_JOB_SECRET ||
+    ""
+  ).trim();
+  if (!secret) return null;
+  let origin: string;
+  try {
+    origin = new URL(raw).origin;
+  } catch {
+    return null;
+  }
+  try {
+    // A separate path. An older worker answers 404 and does not warm.
+    // Posting the probe to /omnivoice-warm would start a GPU on that build.
+    const response = await fetchImpl(`${origin}/omnivoice-warm-status`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify({ userId }),
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { live?: unknown };
+    return body.live === true;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The render that joined this warm has returned. The slot stays so a
+ * restart probe can tell this process from a fresh one. The hold loop
+ * does not ping again.
+ */
+export function finishOmniVoicePrewarm(userId: string | null | undefined): void {
+  if (!userId) return;
+  const slot = slots.get(userId);
+  if (!slot) return;
+  // stopped stays set. The hold loop is already awake from the join,
+  // and a released slot is what lets the next claim post again.
+  slot.released = true;
+  slot.holdUntil = 0;
+  slot.wake?.();
+}
+
+/** Drop a claim whose container died with the worker. */
+export async function dropOmniVoicePrewarmClaim(userId: string): Promise<void> {
+  const id = userId.trim();
+  if (!id) return;
+  await execute(`DELETE FROM capacity_warms WHERE pool = ?`, [omnivoicePrewarmPool(id)]);
+}
+
 export async function dispatchOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,

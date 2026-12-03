@@ -4,6 +4,7 @@ import { queryOne } from "@/lib/turso";
 import {
   admitRemoteCall,
   chargedInterval,
+  countsTowardGpuBudget,
   dailySpend,
   dailySpendOf,
   reapStaleFlights,
@@ -482,6 +483,32 @@ describe("daily remote budget", () => {
     };
     const bookB: SpendRow = { ...bookA, key: "s2-b", jobId: "b" };
     expect(dailySpendOf([bookA, bookB], now).ms).toBe(8 * HOUR);
+  });
+
+  it("keeps an OmniVoice ledger row out of the spend sum", () => {
+    const now = Date.now();
+    expect(countsTowardGpuBudget("omnivoice", "book")).toBe(false);
+    const gpu: SpendRow = {
+      key: "s2",
+      provider: "s2-clone",
+      path: "book",
+      gpu: true,
+      usd: 2,
+      start: now - 1000,
+      end: now,
+      closed: true,
+    };
+    const ledger: SpendRow = {
+      key: "omnivoice|book|0",
+      provider: "omnivoice",
+      path: "book",
+      gpu: false,
+      usd: 9,
+      start: now - 1000,
+      end: now,
+      closed: true,
+    };
+    expect(dailySpendOf([gpu, ledger], now).usd).toBe(2);
   });
 
   it("counts a real in-window tail so another full day cannot be admitted on top", () => {
