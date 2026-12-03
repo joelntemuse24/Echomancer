@@ -32,6 +32,7 @@ import {
   isTerminalS2Status,
   pollS2Call,
   resolveOpenS2Keys,
+  s2PollShouldStop,
   S2_NOT_FOUND_RECONCILE_MS,
 } from "@/lib/tts/providers/modal-clone-call";
 import {
@@ -177,8 +178,8 @@ export async function pollStoredS2Calls(limit = STORED_ID_POLL_LIMIT): Promise<n
       continue;
     }
     clearFlightNotFound(callId);
-    if (!isTerminalS2Status(status)) continue;
-    settleFlightCall(callId, outcomeForTerminalStatus(status));
+    if (!isTerminalS2Status(status) && !s2PollShouldStop(status, error)) continue;
+    settleFlightCall(callId, outcomeForTerminalStatus(isTerminalS2Status(status) ? status : "failure"));
     settled += 1;
   }
   return settled;

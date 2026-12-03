@@ -9,6 +9,7 @@ import {
   seedJob,
   seedUpload,
 } from "@/test/harness";
+import { execute } from "@/lib/turso";
 import {
   admitRemoteCall,
   haltBook,
@@ -73,6 +74,10 @@ describe("PATCH retry reopens failed sections", () => {
     expect(admitted.kind).toBe("start");
     if (admitted.kind === "start") admitted.finish("still_live");
     haltBook(JOB_ID, "orphaned");
+    await execute(
+      `UPDATE jobs SET clone_wait_started_at = unixepoch() - 200 WHERE id = ?`,
+      [JOB_ID]
+    );
 
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
@@ -86,6 +91,7 @@ describe("PATCH retry reopens failed sections", () => {
 
     const row = await jobRow(JOB_ID);
     expect(row?.status).toBe("queued");
+    expect(row?.clone_wait_started_at ?? null).toBeNull();
     const segments = JSON.parse(String(row?.segments_json)) as Array<{
       index: number;
       status: string;

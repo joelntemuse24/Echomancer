@@ -54,6 +54,7 @@ except ImportError:  # pragma: no cover
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
     CONTAINER_TIMEOUT_S,
+    STARTUP_TIMEOUT_S,
     OPENING_SECTION_CHARS,
     SAMPLE_RATE,
     UPSTREAM_COMMIT,
@@ -367,6 +368,7 @@ _cls_kwargs: dict[str, Any] = dict(
     cpu=4,
     memory=16384,
     timeout=CONTAINER_TIMEOUT_S,
+    startup_timeout=STARTUP_TIMEOUT_S,
     min_containers=0,
     max_containers=max_containers(),
     scaledown_window=scaledown_seconds(),

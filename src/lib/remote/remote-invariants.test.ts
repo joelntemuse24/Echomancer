@@ -131,6 +131,23 @@ describe("remote call invariants", () => {
     );
   });
 
+  it("does not drop an s2 flight that has no call id yet", () => {
+    const gpu = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "book-unconfirmed",
+      sections: ["0"],
+    });
+    expect(gpu.kind).toBe("start");
+    if (gpu.kind === "start") gpu.finish("submit_unconfirmed");
+    releaseJobFlights("book-unconfirmed");
+    expect(
+      remoteFlights().find(
+        (flight) => flight.jobId === "book-unconfirmed" && flight.provider === "s2-clone"
+      )?.status
+    ).toBe("submit_unconfirmed");
+  });
+
   it("a cancelled book produces zero new calls on every provider", async () => {
     haltBook("book-9", "cancelled");
     expect(isBookHalted("book-9")).toBe(true);

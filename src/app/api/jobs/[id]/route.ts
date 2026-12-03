@@ -322,6 +322,7 @@ export async function PATCH(
     const requeued = await execute(
       `UPDATE jobs SET status = 'queued', progress = ?, current_section = ?,
        next_section_index = ?, segments_json = ?, error_message = NULL,
+       clone_wait_started_at = NULL,
        processing_started_at = NULL, processing_lease_token = NULL,
        lease_expires_at = NULL, audio_storage_path = NULL,
        generation_started_at = NULL, first_section_at = NULL,

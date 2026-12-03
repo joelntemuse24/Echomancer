@@ -69,10 +69,14 @@ TRANSCRIPT_MAX_CHARS = 2_000
 SAMPLE_RATE = 24_000
 
 # The HTTP handler is not cancelled when the worker's fetch aborts. This is
-# the cap on that GPU, in seconds. The TypeScript client waits
-# OMNIVOICE_TIMEOUT_MS (default 420s, under this cap) and does not post
-# that book again until this cap has passed.
+# the cap on a running GPU call, in seconds. The TypeScript client waits at
+# least this long, so it does not abandon a call Modal is still rendering.
 CONTAINER_TIMEOUT_S = 600
+
+# A hung memory-snapshot restore used to sit until Modal's default 600s
+# startup kill, then the abandoned input was retried on a fresh GPU. Fail
+# that restore fast so Modal retries it. This is not the function timeout.
+STARTUP_TIMEOUT_S = 180
 
 # Cache identity. fp16, the decode step count, and whether the single
 # upstream reference trim is on. Nothing else: a git SHA would throw away

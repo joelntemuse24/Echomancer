@@ -2121,7 +2121,7 @@ A failed section is claimed again immediately, lowest index first, ahead of late
 (`allIndexesReady`). A book with holes is published `failed`, not `ready`.
 `error_message` is
 `"${missing} of ${total} sections could not be narrated. Only ${done} … so it is not a complete audiobook. Retry to generate the rest."`
-`PATCH` retry keeps every ready section and rewrites each `failed` segment to `retry` with `attempts` 0, so those holes are claimed again.
+`PATCH` retry keeps every ready section and rewrites each `failed` segment to `retry` with `attempts` 0, so those holes are claimed again. A Kokoro runtime mismatch or an already-in-flight refusal does not write `failed`. The book waits 45s, queued, and the per-user slot is free. After 180s of that wait the book stops with a clear error and the finished sections stay. Retry starts the wait over.
 `progress` stays under 100. `warning` is also set to
 `"${holes} section(s) could not be narrated; the rest of the book is ready."`
 That warning string is historical wording. The status is `failed`, so

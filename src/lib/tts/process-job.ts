@@ -87,9 +87,12 @@ import {
   omnivoiceFallbackPin,
   omnivoiceSectionChars,
   omnivoiceCacheVariant,
+  OMNIVOICE_COLD_HOLD_SEC,
+  OMNIVOICE_COLD_RETRY_BUDGET_MS,
   omnivoiceTimeoutHoldSec,
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
+import { FALLBACK_CALL_WALL_MS } from "@/lib/tts/providers/modal-clone-call";
 import {
   OmniVoiceBusyError,
   OmniVoiceColdError,
@@ -179,6 +182,8 @@ import { HEART_CACHE_VARIANT } from "@/lib/tts/heart-voice";
 import {
   drewCacheVariant,
   isKokoroRuntimeMismatch,
+  kokoroFaultBudgetSpent,
+  kokoroFaultGaveUp,
   KOKORO_RUNTIME_MISMATCH_HOLD_SEC,
 } from "@/lib/tts/drew-voice";
 import { releaseJobFlights, RemoteCallRefused } from "@/lib/remote/layer";
@@ -258,6 +263,7 @@ import {
   type InFlightGate,
 } from "@/lib/tts/section-concurrency";
 import {
+  cloneGpuWaitExcludedSql,
   markTakehomeServed,
   takehomeAdmissionSql,
   takehomeClaimSql,
@@ -661,8 +667,11 @@ export interface StockJobRow {
   provider_pin?: string | null;
   /** Unix time this book started waiting for a cold clone pool. */
   clone_wait_started_at?: number | null;
+  /** Set when OmniVoice has already moved this book onto the backup engine. */
+  warning?: string | null;
   /** Unix time the first section became playable. Playback buffer is measured from here. */
   first_section_at?: number | null;
+  error_message?: string | null;
 }
 
 function newLeaseToken(): string {
@@ -728,10 +737,11 @@ export async function classifyTakehomeClaimMiss(
     lease_expires_at: number | null;
     sched_not_before: number | null;
     user_id: string;
+    provider_pin: string | null;
     now: number;
   }>(
     `SELECT status, processing_lease_token AS token, lease_expires_at,
-            sched_not_before, user_id, unixepoch() AS now
+            sched_not_before, user_id, provider_pin, unixepoch() AS now
      FROM jobs WHERE id = ? AND deleted_at IS NULL`,
     [jobId]
   );
@@ -755,8 +765,8 @@ export async function classifyTakehomeClaimMiss(
        WHERE user_id = ? AND deleted_at IS NULL AND job_kind = 'takehome'
          AND status = 'processing'
          AND lease_expires_at IS NOT NULL AND lease_expires_at > unixepoch()
-         AND id != ?`,
-      [row.user_id, jobId]
+         AND id != ?${cloneGpuWaitExcludedSql("jobs", "COALESCE(?, '')")}`,
+      [row.user_id, jobId, row.provider_pin ?? ""]
     );
     if ((count?.n ?? 0) >= perUser) return "capped";
   }
@@ -1115,8 +1125,27 @@ type OmniVoiceWaveResult =
   | "modal"
   | "fish"
   | null
-  | { holdSec: number }
+  | { holdSec: number; queued?: boolean }
   | { staged: number[] };
+
+/** A clone GPU call is in flight. The per-user slot ignores this row. */
+async function noteCloneGpuWait(
+  jobId: string,
+  lease: string,
+  job: { clone_wait_started_at?: number | string | null }
+): Promise<void> {
+  if (Number(job.clone_wait_started_at ?? 0) > 0) return;
+  const now = Math.floor(Date.now() / 1000);
+  job.clone_wait_started_at = now;
+  await writeWithLease(
+    jobId,
+    lease,
+    `UPDATE jobs SET clone_wait_started_at = COALESCE(clone_wait_started_at, ?),
+       updated_at = unixepoch()
+     WHERE id = ? AND processing_lease_token = ?`,
+    [now]
+  ).catch(() => undefined);
+}
 
 /** One OmniVoice call for the uncached prefix. A failure moves the pin. */
 async function stageOmniVoiceWave(opts: {
@@ -1186,6 +1215,9 @@ async function stageOmniVoiceWave(opts: {
     if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
       throw new LeaseLostError(opts.jobId);
     }
+    await noteCloneGpuWait(opts.jobId, opts.lease, {
+      clone_wait_started_at: opts.waitStartedAt,
+    });
     const batch = await synthesizeOmniVoiceBatch({
       catalogVoiceId: opts.catalogVoiceId,
       voiceId: opts.voiceId,
@@ -1222,30 +1254,30 @@ async function stageOmniVoiceWave(opts: {
       await stopBook(opts.jobId, opts.lease, err.message, null);
       return "stopped";
     }
-    if (err instanceof OmniVoiceBusyError) return { holdSec: 30 };
-    if (err instanceof OmniVoiceColdError && err.timedOut && modalCloneDeferMs() > 0) {
-      // The fetch aborted. The class timeout has not, so another POST would
-      // be a second GPU, and switching to S2 would be a third.
-      const started = Number(opts.waitStartedAt ?? 0);
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (started > 0 && (nowSec - started) * 1000 >= modalCloneDeferMs()) {
-        const next = await moveOmniVoiceBook(opts.jobId, opts.lease);
-        return next ?? "park";
-      }
-      if (!started) {
-        await execute(
-          `UPDATE jobs SET clone_wait_started_at = COALESCE(clone_wait_started_at, ?),
-             updated_at = unixepoch()
-           WHERE id = ? AND processing_lease_token = ?`,
-          [nowSec, opts.jobId, opts.lease]
-        ).catch(() => undefined);
-      }
-      return { holdSec: omnivoiceTimeoutHoldSec() };
+    const message = err instanceof Error ? err.message : "OmniVoice failed";
+    if (err instanceof OmniVoiceBusyError) return { holdSec: 30, queued: true };
+    const timedOut = err instanceof OmniVoiceColdError && err.timedOut;
+    const retryable =
+      timedOut || err instanceof OmniVoiceColdError || err instanceof OmniVoiceProviderError;
+    if (timedOut) {
+      console.warn(`[Job ${opts.jobId}] OmniVoice timed out — ${message}`);
     }
-    const message = err instanceof Error ? err.message : String(err);
-    console.warn(`[Job ${opts.jobId}] OmniVoice failed — ${message}`);
-    const next = await moveOmniVoiceBook(opts.jobId, opts.lease);
-    return next ?? "park";
+    const started = Number(opts.waitStartedAt ?? 0);
+    const waitedMs = started > 0 ? Date.now() - started * 1000 : 0;
+    const budget = timedOut ? modalCloneDeferMs() : OMNIVOICE_COLD_RETRY_BUDGET_MS;
+    const spent = !retryable || budget <= 0 || waitedMs >= budget;
+    if (spent) {
+      console.warn(`[Job ${opts.jobId}] OmniVoice failed — ${message}`);
+      const next = await moveOmniVoiceBook(opts.jobId, opts.lease, {
+        reason: timedOut ? "timeout" : "cold",
+        lastError: message,
+      });
+      return next ?? "park";
+    }
+    return {
+      holdSec: timedOut ? omnivoiceTimeoutHoldSec() : OMNIVOICE_COLD_HOLD_SEC,
+      queued: true,
+    };
   } finally {
     cover.end();
   }
@@ -1254,11 +1286,16 @@ async function stageOmniVoiceWave(opts: {
 /** Rewrite an OmniVoice book onto S2, or Fish when S2 is not configured. */
 async function moveOmniVoiceBook(
   jobId: string,
-  lease: string
+  lease: string,
+  detail?: { reason: string; lastError?: string }
 ): Promise<"modal" | "fish" | null> {
   const next = omnivoiceFallbackPin();
   if (!next) return null;
-  console.warn(`[Job ${jobId}] OmniVoice failed — continuing on ${next}`);
+  const reason = detail?.reason ?? "failed";
+  const lastError = detail?.lastError?.slice(0, 300) ?? "";
+  console.warn(
+    `[Job ${jobId}] OmniVoice move to ${next} reason=${reason}${lastError ? ` error=${lastError}` : ""}`
+  );
   await writeWithLease(
     jobId,
     lease,
@@ -1295,6 +1332,8 @@ export interface SynthesisFailure {
   deployFault?: boolean;
   /** How long to leave the book sealed. A client timeout uses the GPU's remaining cap. */
   holdSec?: number;
+  /** Park queued instead of a sealed processing lease, so the per-user slot is free. */
+  queued?: boolean;
   /** Over the remote-call budget. The book stops. */
   budget?: boolean;
 }
@@ -1534,6 +1573,8 @@ async function deferForColdClonePool(opts: {
    * remaining backoff. 0 leaves the book claimable at once.
    */
   notBeforeSec?: number;
+  /** Drop the processing lease. A waiting clone must not keep the per-user slot. */
+  releaseQueued?: boolean;
 }): Promise<{ park: true } | { park: false; switched: boolean }> {
   const { jobId, lease, job, stagedCount } = opts;
   const providerFault = opts.reason === "provider-fault";
@@ -1554,8 +1595,9 @@ async function deferForColdClonePool(opts: {
     );
     return { park: false, switched: false };
   }
-  const holdSec =
+  const rawHold =
     opts.notBeforeSec && opts.notBeforeSec > 0 ? Math.floor(opts.notBeforeSec) : 0;
+  const holdSec = opts.releaseQueued ? Math.min(rawHold || 60, 90) : rawHold;
   const started = Number(job.clone_wait_started_at ?? 0);
   if (!started) {
     // First cold answer, provider fault, or client timeout: start the
@@ -1574,7 +1616,7 @@ async function deferForColdClonePool(opts: {
     await releaseLease(jobId, lease, {
       status: "queued",
       notBeforeSec: holdSec,
-      sealLease: holdSec > 0,
+      sealLease: opts.releaseQueued ? false : holdSec > 0,
     }).catch(() => {});
     return { park: true };
   }
@@ -1587,7 +1629,7 @@ async function deferForColdClonePool(opts: {
     await releaseLease(jobId, lease, {
       status: "queued",
       notBeforeSec: holdSec,
-      sealLease: holdSec > 0,
+      sealLease: opts.releaseQueued ? false : holdSec > 0,
     }).catch(() => {});
     return { park: true };
   }
@@ -1613,7 +1655,7 @@ async function deferForColdClonePool(opts: {
     await releaseLease(jobId, lease, {
       status: "queued",
       notBeforeSec: holdSec,
-      sealLease: holdSec > 0,
+      sealLease: opts.releaseQueued ? false : holdSec > 0,
     }).catch(() => {});
     return { park: true };
   }
@@ -1726,7 +1768,7 @@ export async function processTakehomeTick(
             tts_provider, provider_voice_id, catalog_voice_id, tts_options,
             segments_json, next_section_index, total_sections, char_count,
             job_kind, generation_mode, audio_storage_path, provider_pin,
-            clone_wait_started_at, first_section_at
+            clone_wait_started_at, first_section_at, warning, error_message
      FROM jobs WHERE id = ? AND deleted_at IS NULL`,
     [jobId]
   );
@@ -2043,6 +2085,19 @@ async function runClaimedTick(
       ? Math.min(maxChars, omnivoicePack)
       : maxChars;
   const kokoroBook = isKokoroCpuProvider(providerId);
+  // A wrong runtime or a stuck in-flight refusal would otherwise reseal
+  // this book forever. The clock starts on the first hold. Once it is
+  // spent, stop before another section is spoken and thrown away.
+  if (kokoroBook && kokoroFaultBudgetSpent(job.clone_wait_started_at)) {
+    const message = kokoroFaultGaveUp(job.error_message);
+    console.error(`[Job ${jobId}] ${message}`);
+    await failJob(jobId, lease, message);
+    return {
+      done: true,
+      nextIndex: job.next_section_index ?? 0,
+      total: job.total_sections ?? 0,
+    };
+  }
   if (kokoroBook) {
     // The section masters in the Kokoro container. The join still runs on
     // echomancer-cpu, and a cold container there is 8–12 s at the end.
@@ -2447,8 +2502,11 @@ async function runClaimedTick(
      */
     let cloneColdSeen = false;
     let cloneHeld = false;
+    let cloneHoldQueued = false;
     let cloneHoldSec = 30;
     let kokoroDeployHold = false;
+    let kokoroHoldError: string | null = null;
+    let omnivoiceFallback = String(job.warning ?? "").includes("backup clone engine");
     let cloneBudgetStop = false;
     // Set when this tick already rendered and published the clone batch.
     // The generic claim below would otherwise speak the same sections again,
@@ -2567,6 +2625,7 @@ async function runClaimedTick(
             clonePin,
             squeakGuard,
             skipSectionQa: sectionOpts?.skipSectionQa === true,
+            callWallMs: omnivoiceFallback ? FALLBACK_CALL_WALL_MS : undefined,
           },
           speechRate
         );
@@ -2577,7 +2636,9 @@ async function runClaimedTick(
           }
           if (synthesized.held) {
             if (synthesized.deployFault) kokoroDeployHold = true;
+            if (kokoroBook) kokoroHoldError = synthesized.error;
             cloneHeld = true;
+            if (synthesized.queued) cloneHoldQueued = true;
             if (synthesized.holdSec && synthesized.holdSec > cloneHoldSec) {
               cloneHoldSec = synthesized.holdSec;
             }
@@ -2587,6 +2648,7 @@ async function runClaimedTick(
             // A cold pool is not this section's fault, so it must not spend
             // one of the section's two attempts. The caller parks the book.
             cloneColdSeen = true;
+            if (synthesized.queued) cloneHoldQueued = true;
             console.warn(
               `[Job ${jobId}] section ${index} parked — ${synthesized.error}`
             );
@@ -2916,6 +2978,7 @@ async function runClaimedTick(
       }
       if (switched && typeof switched === "object" && "holdSec" in switched) {
         cloneHeld = true;
+        if (switched.queued) cloneHoldQueued = true;
         cloneHoldSec = Math.max(cloneHoldSec, switched.holdSec);
         modalPrefetchHandled = true;
       } else if (switched === "park") {
@@ -2923,9 +2986,12 @@ async function runClaimedTick(
         modalPrefetchHandled = true;
       } else if (switched === "modal" || switched === "fish") {
         clonePin = switched;
+        omnivoiceFallback = true;
       }
     }
+    if (omnivoiceFallback) await noteCloneGpuWait(jobId, lease, job);
     if (clonePin === "modal") {
+      await noteCloneGpuWait(jobId, lease, job);
       const pendingAll = clonePendingIndexes(segments, total);
       if (pendingAll.length >= 1) {
         const batch = modalCloneBatchSize();
@@ -3149,6 +3215,7 @@ async function runClaimedTick(
                     firstLight: needsFirstLight && gpuIndexes[0] === 0,
                     bookWave: true,
                     jobId,
+                    fallbackCall: omnivoiceFallback,
                     // A short book sharing a container that is already up
                     // must not arm the restore budget. An idle spare
                     // container is detected inside the dispatch probe.
@@ -3175,6 +3242,7 @@ async function runClaimedTick(
                         raceForFirstAudio: renderOpts?.raceForFirstAudio === true,
                         workMs: renderOpts?.workMs,
                         warmBatch: renderOpts?.warmBatch === true,
+                        fallback: omnivoiceFallback || renderOpts?.fallback === true,
                       }),
                     stage: stageSection,
                     log: (message) => console.log(`[Job ${jobId}] ${message}`),
@@ -3396,6 +3464,7 @@ async function runClaimedTick(
               stagedCount: dispatch.staged,
               notBeforeSec,
               reason: "timeout",
+              releaseQueued: omnivoiceFallback,
             });
             if (outcome.park) {
               return {
@@ -3419,6 +3488,7 @@ async function runClaimedTick(
               lease,
               job,
               stagedCount: dispatch.staged,
+              releaseQueued: omnivoiceFallback,
             });
             if (outcome.park) {
               return {
@@ -3478,6 +3548,7 @@ async function runClaimedTick(
               stagedCount: dispatch.staged,
               notBeforeSec: 30,
               reason: "timeout",
+              releaseQueued: omnivoiceFallback,
             });
             if (outcome.park) {
               return {
@@ -3812,11 +3883,73 @@ async function runClaimedTick(
         total: job.total_sections ?? 0,
       };
     }
+    if (cloneColdSeen && clonePin === "omnivoice") {
+      const started = Number(job.clone_wait_started_at ?? 0);
+      const waitedMs = started > 0 ? Date.now() - started * 1000 : 0;
+      if (waitedMs >= OMNIVOICE_COLD_RETRY_BUDGET_MS) {
+        const moved = await moveOmniVoiceBook(jobId, lease, {
+          reason: "cold",
+          lastError: "omnivoice cold",
+        });
+        if (moved) {
+          clonePin = moved;
+          omnivoiceFallback = true;
+          cloneColdSeen = false;
+        }
+      } else {
+        cloneHeld = true;
+        cloneHoldQueued = true;
+        cloneHoldSec = Math.max(cloneHoldSec, OMNIVOICE_COLD_HOLD_SEC);
+        cloneColdSeen = false;
+        await noteCloneGpuWait(jobId, lease, job);
+      }
+    }
+    if (cloneProviderFaultSeen && clonePin === "omnivoice") {
+      const started = Number(job.clone_wait_started_at ?? 0);
+      const waitedMs = started > 0 ? Date.now() - started * 1000 : 0;
+      if (waitedMs >= OMNIVOICE_COLD_RETRY_BUDGET_MS) {
+        const moved = await moveOmniVoiceBook(jobId, lease, {
+          reason: "provider",
+          lastError: cloneProviderFaultSeen,
+        });
+        if (moved) {
+          clonePin = moved;
+          omnivoiceFallback = true;
+          cloneProviderFaultSeen = null;
+        }
+      } else {
+        console.warn(
+          `[Job ${jobId}] OmniVoice provider fault — holding ${OMNIVOICE_COLD_HOLD_SEC}s (${cloneProviderFaultSeen})`
+        );
+        cloneHeld = true;
+        cloneHoldQueued = true;
+        cloneHoldSec = Math.max(cloneHoldSec, OMNIVOICE_COLD_HOLD_SEC);
+        cloneProviderFaultSeen = null;
+        await noteCloneGpuWait(jobId, lease, job);
+      }
+    }
     if (cloneHeld && !cloneColdSeen) {
+      // A Kokoro hold is queued, not sealed. Sealing would keep the
+      // per-user slot for a book that is only waiting on a bad endpoint.
+      if (kokoroHoldError) {
+        const started = await noteKokoroFaultClock(job, lease);
+        if (kokoroFaultBudgetSpent(started)) {
+          const message = kokoroFaultGaveUp(kokoroHoldError);
+          console.error(`[Job ${jobId}] ${message} (${kokoroHoldError})`);
+          await failJob(jobId, lease, message);
+          return {
+            done: true,
+            nextIndex: job.next_section_index ?? 0,
+            total: job.total_sections ?? total,
+          };
+        }
+        cloneHoldQueued = true;
+      }
       await releaseLease(jobId, lease, {
         status: "queued",
-        notBeforeSec: cloneHoldSec,
-        sealLease: true,
+        errorMessage: kokoroHoldError,
+        notBeforeSec: Math.min(cloneHoldSec, 90),
+        sealLease: !cloneHoldQueued,
       }).catch(() => {});
       return {
         done: false,
@@ -3827,26 +3960,13 @@ async function runClaimedTick(
       };
     }
 
-    if (cloneColdSeen && clonePin === "omnivoice") {
-      const moved = await moveOmniVoiceBook(jobId, lease);
-      if (moved) {
-        clonePin = moved;
-        cloneColdSeen = false;
-      }
-    }
-    if (cloneProviderFaultSeen && clonePin === "omnivoice") {
-      const moved = await moveOmniVoiceBook(jobId, lease);
-      if (moved) {
-        clonePin = moved;
-        cloneProviderFaultSeen = null;
-      }
-    }
     if (cloneColdSeen) {
       const outcome = await deferForColdClonePool({
         jobId,
         lease,
         job,
         stagedCount: readyCount(segments),
+        releaseQueued: cloneHoldQueued || omnivoiceFallback,
       });
       if (outcome.park) {
         return {
@@ -4460,6 +4580,8 @@ async function synthesizeChecked(
     squeakGuard?: SqueakGuardContext | null;
     /** First-light section 0. The transcript check waits; playback does not. */
     skipSectionQa?: boolean;
+    /** Hard cap for one OmniVoice fallback call. */
+    callWallMs?: number;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -4674,6 +4796,8 @@ async function synthesizeSection(args: {
   useCache?: boolean;
   maxAttempts?: number;
   deadlineMs?: number;
+  /** Hard cap for one OmniVoice fallback call. */
+  callWallMs?: number;
 }): Promise<SynthesisFailure | SynthesisSuccess> {
   const { resolveStylePrompt } = await import("@/lib/tts/resolve-style-prompt");
   const {
@@ -4789,7 +4913,8 @@ async function synthesizeSection(args: {
         const synthesize = () => {
           const remainingMs = args.deadlineMs == null ? budgetMs : Math.min(budgetMs, args.deadlineMs - Date.now());
           if (remainingMs <= 0) throw new Error("qa regeneration budget");
-          const signal = AbortSignal.timeout(remainingMs);
+          const cappedMs = args.callWallMs ? Math.min(remainingMs, args.callWallMs) : remainingMs;
+          const signal = AbortSignal.timeout(cappedMs);
           cover.until(Date.now() + remainingMs);
           return args.provider.synthesize({
             text: useDirection
@@ -4881,7 +5006,12 @@ async function synthesizeSection(args: {
           // The pool is empty, not broken. Stop retrying this section in this
           // tick: every attempt would open another container that is still
           // restoring, and the book is parked by the caller.
-          return { ok: false, error: err.message, cold: true };
+          return {
+            ok: false,
+            error: err.message,
+            cold: true,
+            queued: err.wallExceeded,
+          };
         }
         if (err instanceof ModalWorkspaceDisabledError) {
           throw err;
@@ -4908,18 +5038,20 @@ async function synthesizeSection(args: {
           return { ok: false, error: lastError, fatal: true };
         }
         if (err instanceof OmniVoiceBusyError) {
-          return { ok: false, error: err.message, held: true };
+          return { ok: false, error: err.message, held: true, queued: true, holdSec: 30 };
         }
         if (err instanceof OmniVoiceColdError) {
           if (err.timedOut) {
+            console.warn(`[Job ${args.jobId}] OmniVoice timed out — ${err.message}`);
             return {
               ok: false,
               error: err.message,
               held: true,
+              queued: true,
               holdSec: omnivoiceTimeoutHoldSec(),
             };
           }
-          return { ok: false, error: err.message, cold: true };
+          return { ok: false, error: err.message, cold: true, queued: true };
         }
         if (err instanceof OmniVoiceProviderError) {
           lastError = err.message;
@@ -4958,6 +5090,21 @@ async function synthesizeSection(args: {
   }
 
   return { ok: false, error: lastError };
+}
+
+/** First Kokoro hold starts the fault clock. A later hold keeps that time. */
+async function noteKokoroFaultClock(job: StockJobRow, lease: string): Promise<number> {
+  const existing = Number(job.clone_wait_started_at ?? 0);
+  if (existing > 0) return existing;
+  const nowSec = Math.floor(Date.now() / 1000);
+  await execute(
+    `UPDATE jobs SET clone_wait_started_at = COALESCE(clone_wait_started_at, ?),
+       updated_at = unixepoch()
+     WHERE id = ? AND processing_lease_token = ?`,
+    [nowSec, job.id, lease]
+  );
+  job.clone_wait_started_at = nowSec;
+  return nowSec;
 }
 
 /**

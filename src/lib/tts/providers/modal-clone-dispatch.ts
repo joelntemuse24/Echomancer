@@ -50,6 +50,7 @@ import {
 } from "@/lib/tts/providers/modal-clone";
 import { ModalWorkspaceDisabledError } from "@/lib/modal/workspace-disabled";
 import {
+  FALLBACK_CALL_WALL_MS,
   S2ControlRejected,
   S2ControlUnavailable,
   S2NotFoundSettled,
@@ -93,8 +94,15 @@ export interface LaneDispatchOptions {
   render: (
     items: CloneBatchItem[],
     seedEpoch: number,
-    opts?: { raceForFirstAudio?: boolean; workMs?: number; warmBatch?: boolean }
+    opts?: {
+      raceForFirstAudio?: boolean;
+      workMs?: number;
+      warmBatch?: boolean;
+      fallback?: boolean;
+    }
   ) => Promise<CloneBatchOutcome>;
+  /** This book already left OmniVoice. One call is capped at the fallback wall. */
+  fallbackCall?: boolean;
   /** Persist a rendered section (section cache + any bookkeeping). */
   stage: (index: number, audio: Buffer, durationSeconds: number) => Promise<void>;
   /**
@@ -940,13 +948,16 @@ async function runWave(
             0
           );
           const warm = wave?.warmBatch === true;
-          const wallMs = cloneCallWallMs({
+          const plannedWallMs = cloneCallWallMs({
             chars: pageChars,
             largestRow,
             rows: page.length,
             shape: warm ? "warm" : "cold",
             restore: !warm,
           });
+          const wallMs = opts.fallbackCall
+            ? Math.min(plannedWallMs, FALLBACK_CALL_WALL_MS)
+            : plannedWallMs;
           if (!warm) {
             const abortMs = modalCloneArmedWaitMs(false, races, wallMs, false).ms;
             if (!(wallMs < abortMs)) {
@@ -967,6 +978,7 @@ async function runWave(
               // 100/50 character clocks.
               workMs: wallMs,
               warmBatch: warm,
+              fallback: opts.fallbackCall === true,
             }
           );
           laneParsed = true;
@@ -1095,6 +1107,10 @@ async function runWave(
       // neither cold nor fatal: the sections stay unclaimed.
       busy += 1;
       log(`[S2 lanes] lane busy: ${err.message}`);
+    } else if (err instanceof Error && err.name === "S2CallMiss") {
+      poolCold = true;
+      poolReason = err.message;
+      log(`[S2 lanes] call ended: ${err.message}`);
     } else if (err instanceof ModalCloneProviderError) {
       // A 5xx is the container answering, not a cold restore. The book parks
       // on the provider-fault clock (`job 5f09ee0e`) instead of fanning out
