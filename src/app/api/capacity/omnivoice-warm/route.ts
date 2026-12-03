@@ -5,11 +5,11 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
 import { createRateLimiter, rateLimitIdentity } from "@/lib/rate-limit";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
-import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 import {
   claimOmniVoicePrewarm,
   dispatchOmniVoicePrewarm,
   dropOmniVoicePrewarmClaim,
+  omnivoiceWorkerTarget,
   probeOmniVoicePrewarm,
   releaseOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
@@ -49,9 +49,16 @@ export async function POST(request: NextRequest) {
       logWarm({ userId: session.userId, posted: false, reason: "not-owned" });
       return NextResponse.json({ ok: true, posted: false });
     }
-    if (!omnivoiceConfigured()) {
-      logWarm({ userId: session.userId, posted: false, reason: "unconfigured" });
-      return NextResponse.json({ ok: true, posted: false });
+    const worker = omnivoiceWorkerTarget();
+    if (!worker.origin || !worker.hasWorkerSecret) {
+      logWarm({
+        userId: session.userId,
+        posted: false,
+        reason: "unconfigured",
+        hasWorkerUrl: worker.hasWorkerUrl,
+        hasWorkerSecret: worker.hasWorkerSecret,
+      });
+      return NextResponse.json({ ok: true, posted: false, reason: "unconfigured" });
     }
     let claim = await claimOmniVoicePrewarm(session.userId);
     let probe: boolean | null | undefined;

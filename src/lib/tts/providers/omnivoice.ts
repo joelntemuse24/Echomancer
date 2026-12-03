@@ -150,6 +150,11 @@ export async function synthesizeOmniVoiceBatch(opts: {
   pauseStyle?: string | null;
   /** Set on a take-home call so the attempt is visible in remote_calls. */
   jobId?: string;
+  /**
+   * Fires once the HTTP status is in, before the body is read. A 2xx lets
+   * the caller start the next GPU call while this body is still downloading.
+   */
+  onResponse?: (status: number, indexes: number[]) => void;
 }): Promise<{
   items: { key: string; audio: Buffer; durationSeconds: number }[];
   recipe: string;
@@ -181,6 +186,12 @@ export async function synthesizeOmniVoiceBatch(opts: {
     sections: opts.items.map((item) => item.key),
   });
   const response = posted.response;
+  if (response.ok) {
+    const indexes = opts.items
+      .map((item) => Number(item.key))
+      .filter((index) => Number.isInteger(index));
+    opts.onResponse?.(response.status, indexes);
+  }
   const payload = (await response.json().catch(() => null)) as {
     recipe?: unknown;
     items?: unknown;

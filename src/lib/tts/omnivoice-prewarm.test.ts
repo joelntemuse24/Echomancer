@@ -49,11 +49,33 @@ describe("omnivoice prewarm", () => {
       });
     });
     const result = await postOmniVoiceWarm(ENV, fetchImpl as typeof fetch, 5_000);
-    expect(result).toBe("ready");
+    expect(result.result).toBe("ready");
+    expect(result.callId).toBeUndefined();
     expect(calls).toEqual([
       { url: "https://omnivoice.example.modal.run", body: { warm: true } },
     ]);
     expect(JSON.stringify(calls)).not.toContain("s2.example");
+  });
+
+  it("stores the Modal call id on the warm row", async () => {
+    await resetDatabase();
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, warm: true }), {
+        status: 200,
+        headers: { "x-modal-function-call-id": "fc-warm" },
+      })
+    );
+    const posted = beginOmniVoicePrewarm("user_call", ENV, fetchImpl as typeof fetch);
+    await posted;
+    let row: { call_id: string | null; path: string } | undefined;
+    for (let i = 0; row?.call_id !== "fc-warm" && i < 20; i++) {
+      row = await queryOne<{ call_id: string | null; path: string }>(
+        `SELECT call_id, path FROM remote_calls WHERE provider = 'omnivoice' AND path = 'warm'`
+      );
+      if (row?.call_id !== "fc-warm") await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    finishOmniVoicePrewarm("user_call");
+    expect(row).toMatchObject({ call_id: "fc-warm", path: "warm" });
   });
 
   it("does not retry, and does not call S2 when the endpoint is unset", async () => {
@@ -63,7 +85,7 @@ describe("omnivoice prewarm", () => {
       fetchImpl as typeof fetch,
       5_000
     );
-    expect(result).toBe("unconfigured");
+    expect(result.result).toBe("unconfigured");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -150,6 +172,13 @@ describe("omnivoice prewarm", () => {
       fetchImpl as typeof fetch
     );
     expect(result).toBe("timeout");
+  });
+
+  it("does not post Modal when the worker cannot be addressed", async () => {
+    const fetchImpl = vi.fn();
+    const result = await dispatchOmniVoicePrewarm("user_a", ENV, fetchImpl as typeof fetch);
+    expect(result).toBe("unreachable");
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("claims one warm per person and leaves a stock id off the wire", async () => {

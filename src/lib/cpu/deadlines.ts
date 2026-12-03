@@ -30,6 +30,20 @@ export function cpuDispatchBusyMs(
   return clamp(env.CPU_DISPATCH_BUSY_MS, 8_000, 0, 20_000);
 }
 
+/**
+ * After an accept timeout, how long to watch for the object the container
+ * is still writing. Zero skips the watch. The next wave is the fallback.
+ */
+export function lateCpuObjectWaitMs(
+  env: Record<string, string | undefined> = process.env
+): number {
+  if (env.CPU_LATE_OBJECT_MS !== undefined && env.CPU_LATE_OBJECT_MS.trim() !== "") {
+    return clamp(env.CPU_LATE_OBJECT_MS, 12_000, 0, 60_000);
+  }
+  if (env.VITEST) return 0;
+  return 12_000;
+}
+
 /** How long the orchestrator waits for an HTTP accept. Not the task budget. */
 export function cpuDispatchAcceptMs(
   env: Record<string, string | undefined> = process.env
