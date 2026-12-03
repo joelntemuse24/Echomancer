@@ -77,26 +77,38 @@ export function omnivoiceSectionChars(env: NodeJS.ProcessEnv = process.env): num
   );
 }
 
-/** One call may wait out a cold L4 restore plus a short batch. */
-export function omnivoiceTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
-  return clampInt(env.OMNIVOICE_TIMEOUT_MS, 420_000, 30_000, 480_000);
-}
-
 /**
  * Modal class timeout. The same number as `CONTAINER_TIMEOUT_S` in
- * `modal/omnivoice_contract.py`. The client abort does not stop the GPU.
+ * `modal/omnivoice_contract.py`.
  */
 export const OMNIVOICE_CONTAINER_TIMEOUT_MS = 600_000;
 
 /**
+ * One call waits at least as long as the Modal function timeout.
+ * A shorter client abort (the old 420s default) dropped the fetch while
+ * Modal was still restoring, and Modal then ran that input again.
+ */
+export function omnivoiceTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  return Math.max(
+    OMNIVOICE_CONTAINER_TIMEOUT_MS,
+    clampInt(env.OMNIVOICE_TIMEOUT_MS, OMNIVOICE_CONTAINER_TIMEOUT_MS, 30_000, 900_000)
+  );
+}
+
+/**
  * Seconds to wait after a client timeout before posting that book again.
- * The in-flight request still holds the GPU until the class timeout, and
- * `max_containers` is 2, so an earlier retry starts a second one.
+ * The client no longer ends before the container, so this is only the
+ * gap after a matched timeout, inside the 30–60s cold hold.
  */
 export function omnivoiceTimeoutHoldSec(env: NodeJS.ProcessEnv = process.env): number {
   const gapMs = OMNIVOICE_CONTAINER_TIMEOUT_MS - omnivoiceTimeoutMs(env);
-  return Math.max(30, Math.ceil(Math.max(0, gapMs) / 1000) + 20);
+  if (gapMs <= 0) return 45;
+  return Math.max(45, Math.ceil(gapMs / 1000) + 20);
 }
+
+/** Non-timeout cold / 5xx holds. Two of these, then the book may leave OmniVoice. */
+export const OMNIVOICE_COLD_HOLD_SEC = 45;
+export const OMNIVOICE_COLD_RETRY_BUDGET_MS = OMNIVOICE_COLD_HOLD_SEC * 2 * 1000;
 
 function clampInt(
   raw: string | undefined,

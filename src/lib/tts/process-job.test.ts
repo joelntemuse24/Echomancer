@@ -1749,3 +1749,77 @@ describe("ready before the full file is joined", () => {
     concatSpy.mockRestore();
   });
 });
+
+describe("clone wait does not take the per-user slot", () => {
+  it("claims a Drew book while the same user's clone book is waiting on a GPU call", async () => {
+    process.env.TAKEHOME_MAX_INFLIGHT_PER_USER = "1";
+    const clonePdf = await seedUpload({
+      id: "11111111-1111-4111-8111-111111111111",
+      userId: USER_A,
+      text: "Clone.",
+    });
+    const drewPdf = await seedUpload({
+      id: "22222222-2222-4222-8222-222222222222",
+      userId: USER_A,
+      text: "Drew.",
+    });
+    await seedJob({
+      id: "clone-wait",
+      userId: USER_A,
+      pdfStoragePath: clonePdf,
+      catalogVoiceId: "drew",
+    });
+    await seedJob({
+      id: "drew-book",
+      userId: USER_A,
+      pdfStoragePath: drewPdf,
+      catalogVoiceId: "drew",
+    });
+    const soon = Math.floor(Date.now() / 1000) + 600;
+    await execute(
+      `UPDATE jobs SET status = 'processing', provider_pin = 'omnivoice',
+         processing_lease_token = 'lease-clone', lease_expires_at = ?,
+         clone_wait_started_at = unixepoch() - 120
+       WHERE id = ?`,
+      [soon, "clone-wait"]
+    );
+    const { claimTakehomeLease, classifyTakehomeClaimMiss } = await import(
+      "@/lib/tts/process-job"
+    );
+    const token = await claimTakehomeLease("drew-book");
+    expect(token).toBeTruthy();
+    await execute(
+      `UPDATE jobs SET status = 'queued', processing_lease_token = NULL,
+         lease_expires_at = NULL WHERE id = ?`,
+      ["drew-book"]
+    );
+    const otherClonePdf = await seedUpload({
+      id: "33333333-3333-4333-8333-333333333333",
+      userId: USER_A,
+      text: "Another clone.",
+    });
+    await seedJob({
+      id: "clone-two",
+      userId: USER_A,
+      pdfStoragePath: otherClonePdf,
+      catalogVoiceId: "drew",
+    });
+    await execute(
+      `UPDATE jobs SET provider_pin = 'omnivoice' WHERE id = ?`,
+      ["clone-two"]
+    );
+    expect(await claimTakehomeLease("clone-two")).toBeNull();
+    expect(await classifyTakehomeClaimMiss("clone-two")).toBe("capped");
+    await execute(
+      `UPDATE jobs SET clone_wait_started_at = NULL WHERE id = ?`,
+      ["clone-wait"]
+    );
+    await execute(
+      `UPDATE jobs SET status = 'queued', processing_lease_token = NULL,
+         lease_expires_at = NULL WHERE id = ?`,
+      ["drew-book"]
+    );
+    expect(await claimTakehomeLease("drew-book")).toBeNull();
+    expect(await classifyTakehomeClaimMiss("drew-book")).toBe("capped");
+  });
+});

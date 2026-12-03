@@ -220,7 +220,7 @@ describe("clone provider pinning", () => {
     expect(fake.calls.every((call) => call.cloneProviderPin !== "drama3")).toBe(true);
   });
 
-  it("pins a new book to OmniVoice and moves it to S2 when that call fails", async () => {
+  it("retries an OmniVoice 5xx before it moves the book to S2", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
     );
@@ -250,15 +250,25 @@ describe("clone provider pinning", () => {
     await fakeAdapter();
 
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+    const first = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
-    expect(result.deferred).toBe(true);
-    const row = await jobRow(JOB_ID);
-    expect(row?.provider_pin).toBe("modal");
-    expect(String(row?.warning ?? "")).toContain("OmniVoice");
-    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("omnivoice"))).toBe(
-      true
+    expect(first.deferred).toBe(true);
+    const held = await jobRow(JOB_ID);
+    expect(held?.provider_pin).toBe("omnivoice");
+    expect(String(held?.warning ?? "")).not.toContain("backup clone engine");
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("ready"))).toBe(false);
+
+    await execute(
+      `UPDATE jobs SET clone_wait_started_at = unixepoch() - 120,
+         sched_not_before = unixepoch() - 1
+       WHERE id = ?`,
+      [JOB_ID]
     );
+    const second = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+    expect(second.deferred).toBe(true);
+    const moved = await jobRow(JOB_ID);
+    expect(moved?.provider_pin).toBe("modal");
+    expect(String(moved?.warning ?? "")).toContain("OmniVoice");
   });
 
   it("does not switch engines when the OmniVoice call times out", async () => {
@@ -290,8 +300,9 @@ describe("clone provider pinning", () => {
     const row = await jobRow(JOB_ID);
     expect(row?.provider_pin).toBe("omnivoice");
     expect(String(row?.warning ?? "")).not.toContain("OmniVoice");
-    const leaseAt = Number(row?.lease_expires_at ?? 0);
-    expect(leaseAt - Math.floor(Date.now() / 1000)).toBeGreaterThan(60);
+    expect(row?.status).toBe("queued");
+    expect(row?.processing_lease_token).toBeNull();
+    expect(Number(row?.sched_not_before ?? 0)).toBeGreaterThan(Math.floor(Date.now() / 1000));
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
