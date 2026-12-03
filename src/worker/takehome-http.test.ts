@@ -336,6 +336,41 @@ describe("takehome worker HTTP routes", () => {
     expect(prewarmClonePool).toHaveBeenCalledWith(userId);
   });
 
+  it("POST /omnivoice-warm requires the secret and does not run without a user", async () => {
+    setSecret("s3cret");
+    const denied = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/omnivoice-warm",
+      bodyText: JSON.stringify({ userId: "user_a" }),
+      loop: loop(),
+      startedAt: Date.now(),
+    });
+    expect(denied.status).toBe(401);
+    const warmOmniVoice = vi.fn();
+    const missing = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/omnivoice-warm",
+      authorization: "Bearer s3cret",
+      bodyText: "{}",
+      loop: loop(),
+      startedAt: Date.now(),
+      warmOmniVoice,
+    });
+    expect(missing.status).toBe(400);
+    expect(warmOmniVoice).not.toHaveBeenCalled();
+    const ok = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/omnivoice-warm",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ userId: "user_a" }),
+      loop: loop(),
+      startedAt: Date.now(),
+      warmOmniVoice,
+    });
+    expect(ok.status).toBe(202);
+    expect(warmOmniVoice).toHaveBeenCalledWith("user_a");
+  });
+
   it("POST /capacity-warm is one no-task call and stays unauthorized without the secret", async () => {
     setSecret("s3cret");
     const denied = await routeTakehomeWorkerRequest({

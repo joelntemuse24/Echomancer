@@ -174,6 +174,20 @@ def section_chars(env: dict[str, str] | None = None) -> int:
     )
 
 
+def is_warm_request(body: Any) -> bool:
+    """A prewarm. It must not carry a reference or any text to speak.
+
+    The container still runs ``enter`` (snapshot restore and the model
+    load) before the handler. The handler returns without ``generate``.
+    """
+
+    if not isinstance(body, dict) or body.get("warm") is not True:
+        return False
+    if body.get("items") or body.get("reference_audio_base64"):
+        return False
+    return True
+
+
 def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, Any]:
     """Validate a synthesize body. Returns the fields the GPU call needs.
 

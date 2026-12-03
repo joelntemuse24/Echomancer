@@ -64,7 +64,11 @@ import {
   isEdgeStockVoice,
   SLIM_STOCK_VOICE_IDS,
 } from "@/lib/tts/standard-voice";
-import { capacityWarmForVoiceSelect, requestCapacityWarm } from "@/lib/capacity/client";
+import {
+  capacityWarmForVoiceSelect,
+  requestCapacityWarm,
+  requestOmniVoicePrewarm,
+} from "@/lib/capacity/client";
 import { stockPreviewUrl } from "@/lib/tts/stock-preview";
 import {
   classifyClonePreviewRead,
@@ -739,6 +743,7 @@ export default function VoiceSelectionPage() {
     rememberVoice(id);
     const warm = capacityWarmForVoiceSelect(id);
     if (warm) requestCapacityWarm(warm);
+    if (id.startsWith("clone:")) requestOmniVoicePrewarm(id);
     if (activePath === "clone" && isPersistableStandardVoiceId(id)) {
       setVoicePath(null);
     }

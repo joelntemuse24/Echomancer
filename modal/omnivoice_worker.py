@@ -64,6 +64,7 @@ from omnivoice_contract import (
     num_step,
     parse_batch_request,
     preprocess_prompt,
+    is_warm_request,
     scaledown_seconds,
 )
 
@@ -503,6 +504,10 @@ class OmniVoiceWorker:
 
         if not _token_ok(_presented_token(request.headers)):
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+        # Enter has already restored the snapshot. This returns without
+        # generate, so a prewarm does not speak.
+        if is_warm_request(body):
+            return {"ok": True, "warm": True, "boot": self.boot, "kernel": self.kernel}
         try:
             return self._render(body)
         except OmniVoiceRequestError as err:

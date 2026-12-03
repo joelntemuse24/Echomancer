@@ -92,6 +92,7 @@ import {
   omnivoiceTimeoutHoldSec,
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
+import { joinOmniVoicePrewarm } from "@/lib/tts/omnivoice-prewarm";
 import { FALLBACK_CALL_WALL_MS } from "@/lib/tts/providers/modal-clone-call";
 import {
   OmniVoiceBusyError,
@@ -1163,6 +1164,7 @@ async function stageOmniVoiceWave(opts: {
   earlyReference: Promise<Awaited<ReturnType<typeof loadCloneReference>> | Error> | null;
   waitStartedAt?: number | string | null;
   pauseStyle?: string | null;
+  userId?: string | null;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
   if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
@@ -1218,6 +1220,9 @@ async function stageOmniVoiceWave(opts: {
     await noteCloneGpuWait(opts.jobId, opts.lease, {
       clone_wait_started_at: opts.waitStartedAt,
     });
+    // A prewarm POST still on the wire is this container. Waiting for it
+    // avoids a second GPU. No prewarm resolves immediately.
+    await joinOmniVoicePrewarm(opts.userId).catch(() => undefined);
     const batch = await synthesizeOmniVoiceBatch({
       catalogVoiceId: opts.catalogVoiceId,
       voiceId: opts.voiceId,
@@ -2937,6 +2942,7 @@ async function runClaimedTick(
           earlyReference,
           waitStartedAt: job.clone_wait_started_at,
           pauseStyle: ttsOptions.pauseStyle,
+          userId: job.user_id,
         });
       // The follow-up batch is posted when the previous one returns. Section
       // 0 is published while that call is in flight, so first audio is not

@@ -18,6 +18,8 @@ import {
 import { PASTE_MAX_CHARS, PASTE_MIN_CHARS } from "@/lib/paste-limits";
 import { bookTitleFromFileName } from "@/lib/book-title";
 import { checkPublicHttpUrl } from "@/lib/public-url";
+import { requestOmniVoicePrewarm } from "@/lib/capacity/client";
+import { readStockVoicePick } from "@/lib/stock-voice-pick";
 import { networkOrParseError, uploadBookFile } from "@/lib/upload-client";
 import { warmJobs } from "@/lib/nav/screen-cache";
 import { LANDING } from "@/lib/ux-copy";
@@ -172,6 +174,12 @@ export function LandingPage() {
   };
 
   const handleSubmit = async () => {
+    // A saved clone starts its GPU while the file is still uploading.
+    // Drew and the other stock voices do not. Paste uses the same pick.
+    const pick = readStockVoicePick();
+    if (pick?.catalogVoiceId.startsWith("clone:")) {
+      requestOmniVoicePrewarm(pick.catalogVoiceId);
+    }
     // A file, pasted text, and a link all confirm on this page, then open
     // the voice step. Paste does not skip a review the others have.
     if (mode === "paste") await handleSubmitPaste();
