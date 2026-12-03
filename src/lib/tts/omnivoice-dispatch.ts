@@ -11,6 +11,14 @@ export async function chainOmniVoiceBatches<T>(opts: {
   /** Indexes this result wrote. Null when the call did not stage audio. */
   staged: (result: T) => number[] | null;
   publish: (indexes: number[]) => Promise<void>;
+  /**
+   * Runs before the follow-up GPU call starts, so that call can skip the
+   * indexes this publish is about to master. Without it the follow-up
+   * reads the same pending list and posts those sections again.
+   */
+  reserve?: (indexes: number[]) => void;
+  /** Drops that reservation after the follow-up has already snapshotted it. */
+  release?: (indexes: number[]) => void;
 }): Promise<T> {
   const seen = new Set<number>();
   let latest = await opts.stage();
@@ -23,6 +31,9 @@ export async function chainOmniVoiceBatches<T>(opts: {
     for (const index of indexes) seen.add(index);
 
     let stop = false;
+    // Reserve before stage() snapshots its pending list. The follow-up
+    // then asks for the next sections, not a second render of these.
+    opts.reserve?.(indexes);
     const follow = (async () => {
       if (stop) return { ran: false as const };
       return { ran: true as const, value: await opts.stage() };
@@ -35,6 +46,10 @@ export async function chainOmniVoiceBatches<T>(opts: {
       stop = true;
       await follow.catch(() => undefined);
       throw err;
+    } finally {
+      // The follow-up already snapshotted `reserve`. Later batches can
+      // retry a section this publish did not store.
+      opts.release?.(indexes);
     }
     const next = await follow;
     if (!next.ran) return latest;

@@ -166,6 +166,32 @@ export function wavDurationSeconds(audio: Buffer): number | null {
   return dataBytes / byteRate;
 }
 
+/**
+ * Duration from a WAV header's declared `data` size. The samples themselves
+ * do not have to be in the buffer, so a short prefix is enough. A header
+ * that does not name the data chunk returns null.
+ */
+export function wavDeclaredDurationSeconds(audio: Buffer): number | null {
+  if (audio.length < 44 || !isWavBuffer(audio)) return null;
+  let offset = 12;
+  let byteRate = 0;
+  while (offset + 8 <= audio.length) {
+    const id = audio.toString("ascii", offset, offset + 4);
+    const size = audio.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    if (id === "fmt " && start + 16 <= audio.length) {
+      byteRate = audio.readUInt32LE(start + 8);
+    } else if (id === "data") {
+      if (!(byteRate > 0) || !(size > 0)) return null;
+      return size / byteRate;
+    }
+    const step = 8 + size + (size % 2);
+    if (step < 8) break;
+    offset += step;
+  }
+  return null;
+}
+
 /** MP3 frame walk or WAV header. Null when the container is neither. */
 export function audioDurationSeconds(audio: Buffer): number | null {
   if (audio.length < 4) return null;

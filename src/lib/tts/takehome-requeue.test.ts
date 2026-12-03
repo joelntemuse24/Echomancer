@@ -33,7 +33,7 @@ describe("take-home lease handback", () => {
        WHERE id = ?`,
       ["ours", JOB_ID]
     );
-    await requeueTakehomeAfterLeaseLoss(JOB_ID, "someone-else");
+    expect(await requeueTakehomeAfterLeaseLoss(JOB_ID, "someone-else")).toBe(false);
     const held = await queryOne<{
       status: string;
       processing_lease_token: string | null;
@@ -46,7 +46,7 @@ describe("take-home lease handback", () => {
     expect(held?.processing_lease_token).toBe("ours");
     expect(held?.sched_not_before).not.toBeNull();
 
-    await requeueTakehomeAfterLeaseLoss(JOB_ID, "ours");
+    expect(await requeueTakehomeAfterLeaseLoss(JOB_ID, "ours")).toBe(true);
     const queued = await queryOne<{
       status: string;
       processing_lease_token: string | null;

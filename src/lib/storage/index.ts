@@ -157,6 +157,44 @@ export async function downloadFile(storagePath: string): Promise<Buffer> {
 }
 
 /**
+ * The first `bytes` of an object. A duration header lives there; the rest
+ * of a section file is not read. R2 is a ranged GET that aborts after 8s.
+ */
+export async function readFilePrefix(storagePath: string, bytes: number): Promise<Buffer> {
+  const n = Math.max(1, Math.floor(bytes));
+  if (!isR2Configured()) {
+    const handle = await fs.open(path.join(STORAGE_ROOT, storagePath), "r");
+    try {
+      const buf = Buffer.alloc(n);
+      const { bytesRead } = await handle.read(buf, 0, n, 0);
+      return buf.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+  }
+  const opened = await openObject(storagePath, `bytes=0-${n - 1}`, {
+    signal: AbortSignal.timeout(8_000),
+  });
+  const reader = opened.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (total < n) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      const slice = Buffer.from(value);
+      chunks.push(slice);
+      total += slice.length;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  const joined = Buffer.concat(chunks);
+  return joined.length <= n ? joined : joined.subarray(0, n);
+}
+
+/**
  * Check if a file exists
  */
 export async function fileExists(storagePath: string): Promise<boolean> {

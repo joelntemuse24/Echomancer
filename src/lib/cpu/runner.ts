@@ -176,12 +176,15 @@ async function executeConcat(row: CpuTaskRow): Promise<void> {
     throw new Error("job cancelled before concat");
   }
   const segments = parseSegmentMap(job.segments_json);
+  const originalSegments = job.segments_json;
   // section-publish imports this module, so the repair stays a call-time import.
   const { repairReadySectionDurations } = await import("@/lib/cpu/section-publish");
-  if (await repairReadySectionDurations(segments)) {
+  if (originalSegments != null && (await repairReadySectionDurations(segments))) {
+    // Only replace the JSON this task read. A later segment write wins.
     await execute(
-      `UPDATE jobs SET segments_json = ?, updated_at = unixepoch() WHERE id = ?`,
-      [JSON.stringify(segments), row.job_id]
+      `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
+       WHERE id = ? AND segments_json = ?`,
+      [JSON.stringify(segments), row.job_id, originalSegments]
     );
   }
   const total = job.total_sections ?? segments.length;

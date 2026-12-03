@@ -71,4 +71,31 @@ describe("OmniVoice batch dispatch", () => {
     await failed;
     expect(calls).toBe(2);
   });
+
+  it("keeps the follow-up call off the sections this publish is mastering", async () => {
+    const publishing = new Set<number>();
+    const posted: number[][] = [];
+    await chainOmniVoiceBatches({
+      stage: async () => {
+        const pending = [0, 1, 2, 3].filter((index) => !publishing.has(index));
+        posted.push(pending);
+        if (pending.length === 0) return null;
+        return { staged: pending.slice(0, 2) };
+      },
+      staged: (value) =>
+        value && typeof value === "object" && "staged" in value ? value.staged : null,
+      reserve: (indexes) => {
+        for (const index of indexes) publishing.add(index);
+      },
+      release: (indexes) => {
+        for (const index of indexes) publishing.delete(index);
+      },
+      publish: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      },
+    });
+    expect(posted[0]).toEqual([0, 1, 2, 3]);
+    // The call that overlaps the first publish must not include those sections.
+    expect(posted[1]).toEqual([2, 3]);
+  });
 });

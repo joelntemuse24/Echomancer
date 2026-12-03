@@ -216,7 +216,6 @@ import {
   commitSectionAudio,
   promoteFinishedSections,
   recoverOrphanRawSections,
-  durationOfStoredAudio,
   repairReadySectionDurations,
 } from "@/lib/cpu/section-publish";
 import { requeueExpiredCpuTasks } from "@/lib/cpu/tasks";
@@ -919,12 +918,15 @@ async function liveJoinHoldsLease(jobId: string, lease: string): Promise<boolean
   return row?.processing_lease_token === lease && row.deleted_at == null;
 }
 
-/** Hand the job back so the next worker can claim it immediately. */
+/**
+ * Hand the job back so the next worker can claim it immediately.
+ * False when this token is not the row: a stolen lease is left alone.
+ */
 export async function requeueTakehomeAfterLeaseLoss(
   jobId: string,
   token: string
-): Promise<void> {
-  await releaseLease(jobId, token, { status: "queued" });
+): Promise<boolean> {
+  return releaseLease(jobId, token, { status: "queued" });
 }
 
 /**
@@ -962,11 +964,11 @@ async function releaseLease(
      */
     sealLease?: boolean;
   }
-): Promise<void> {
+): Promise<boolean> {
   await awaitLiveJoin(jobId);
   const delay = patch.notBeforeSec && patch.notBeforeSec > 0 ? patch.notBeforeSec : 0;
   if (delay > 0 && patch.sealLease) {
-    await execute(
+    const sealed = await execute(
       `UPDATE jobs SET status = 'processing',
          error_message = COALESCE(?, error_message),
          processing_lease_token = ?,
@@ -979,9 +981,9 @@ async function releaseLease(
          AND status IN ('queued', 'processing', 'waiting')`,
       [patch.errorMessage ?? null, newLeaseToken(), delay, delay, jobId, token]
     );
-    return;
+    return sealed.rowsAffected > 0;
   }
-  await execute(
+  const released = await execute(
     `UPDATE jobs SET status = ?, error_message = COALESCE(?, error_message),
        processing_lease_token = NULL, lease_expires_at = NULL,
        processing_started_at = NULL,
@@ -992,6 +994,7 @@ async function releaseLease(
        AND status IN ('queued', 'processing', 'waiting')`,
     [patch.status, patch.errorMessage ?? null, delay, delay, jobId, token]
   );
+  return released.rowsAffected > 0;
 }
 
 /**
@@ -1895,10 +1898,22 @@ export async function processTakehomeTick(
       console.warn(
         `[Job ${jobId}] lease reclaimed by another worker — abandoning tick`
       );
-      // If this token is still the row, hand it back now. Leaving it
-      // `processing` until the paused heartbeat expires waits out the
-      // drain interval with work still ready to dispatch.
-      await requeueTakehomeAfterLeaseLoss(jobId, lease).catch(() => {});
+      // Claim again only when this token was still the row. A stolen
+      // lease matches nothing here; claiming it immediately can start a
+      // second master while the worker that took the token is still
+      // rendering.
+      const handedBack = await requeueTakehomeAfterLeaseLoss(jobId, lease).catch(
+        () => false
+      );
+      if (!handedBack) {
+        return {
+          done: false,
+          busy: true,
+          claimMiss: "held",
+          nextIndex: job.next_section_index ?? 0,
+          total: job.total_sections ?? 0,
+        };
+      }
       return {
         done: false,
         busy: true,
@@ -2845,7 +2860,7 @@ async function runClaimedTick(
 
         const durationSeconds = sectionDurationForStore({
           hinted: synthesized.durationHintSeconds,
-          measured: stored.path ? await durationOfStoredAudio(stored.path) : undefined,
+          measured: stored.durationSeconds,
           ready: true,
         });
         const segment: JobSegment = {
@@ -2977,11 +2992,17 @@ async function runClaimedTick(
     // asynchronous, so "come back in a minute" is strictly better than
     // "different voice from section 7".
     if (clonePin === "omnivoice") {
+      // Indexes this publish is mastering. The follow-up call snapshots
+      // its pending list before those rows are ready, so without this set
+      // it posts the same sections again.
+      const publishing = new Set<number>();
       const stageOmniVoice = () =>
         stageOmniVoiceWave({
           jobId,
           lease,
-          pending: clonePendingIndexes(segments, total),
+          pending: clonePendingIndexes(segments, total).filter(
+            (index) => !publishing.has(index)
+          ),
           sections,
           segments,
           voiceId,
@@ -3005,6 +3026,12 @@ async function runClaimedTick(
           result !== null && typeof result === "object" && "staged" in result
             ? result.staged
             : null,
+        reserve: (indexes) => {
+          for (const index of indexes) publishing.add(index);
+        },
+        release: (indexes) => {
+          for (const index of indexes) publishing.delete(index);
+        },
         publish: async (indexes) => {
           // Mastering this batch can outlive the wave budget. The cover
           // keeps the lease until the rows are stored, then the next wave
