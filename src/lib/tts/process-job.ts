@@ -1258,6 +1258,8 @@ async function stageOmniVoiceWave(opts: {
   userId?: string | null;
   /** Master cached sections while the GPU call for the misses is in flight. */
   publishCached?: (indexes: number[]) => Promise<void>;
+  /** The miss call's body is in and its rows are audio. */
+  onResponse?: (status: number, indexes: number[]) => void;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
   if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
@@ -1326,6 +1328,7 @@ async function renderOmniVoiceMisses(
     waitStartedAt?: number | string | null;
     pauseStyle?: string | null;
     userId?: string | null;
+    onResponse?: (status: number, indexes: number[]) => void;
   },
   misses: number[],
   cacheOn: boolean,
@@ -1369,6 +1372,7 @@ async function renderOmniVoiceMisses(
         cloneSeedEpoch(opts.segments)
       ),
       pauseStyle: opts.pauseStyle,
+      onResponse: opts.onResponse,
     });
     if (cacheOn) {
       for (const row of batch.items) {
@@ -3127,7 +3131,7 @@ async function runClaimedTick(
           cover.end();
         }
       };
-      const stageOmniVoice = () =>
+      const stageOmniVoice = (hooks: { onResponse: (status: number, indexes: number[]) => void }) =>
         stageOmniVoiceWave({
           jobId,
           lease,
@@ -3147,11 +3151,12 @@ async function runClaimedTick(
           pauseStyle: ttsOptions.pauseStyle,
           userId: job.user_id,
           publishCached: publishOmniVoiceIndexes,
+          onResponse: hooks.onResponse,
         });
-      // The follow-up batch is posted when the previous one returns.
-      // Every batch is mastered as soon as it lands, beside the one next
-      // call, so playback moves with the GPU instead of waiting for a
-      // later tick.
+      // The next GPU call starts once this body is read, before pause
+      // capping and the cache write. Publishing still runs beside that
+      // one follow-up. The download itself is not overlapped: the
+      // container is still busy until the body arrives.
       let switched: OmniVoiceWaveResult = null;
       try {
         switched = await chainOmniVoiceBatches({

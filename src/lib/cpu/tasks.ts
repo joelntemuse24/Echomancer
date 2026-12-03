@@ -189,6 +189,7 @@ export async function claimCpuTask(
        placed_at = COALESCE(placed_at, unixepoch()),
        deadline_at = CASE WHEN ? IS NULL THEN deadline_at ELSE unixepoch() + ? END,
        finished_at = NULL,
+       started_at = NULL,
        updated_at = unixepoch()
      WHERE id = ?
        AND attempts < ?
@@ -268,6 +269,7 @@ export async function releaseCpuPlacement(
        lease_expires_at = NULL,
        attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
        error_message = ?,
+       started_at = NULL,
        updated_at = unixepoch()
      WHERE id = ? AND owner_token = ? AND status = 'claimed'`,
     [message.slice(0, 500), id, ownerToken]
@@ -380,6 +382,7 @@ export async function requeueCpuTask(id: string, ownerToken: string): Promise<vo
        owner_token = NULL,
        lease_expires_at = NULL,
        attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+       started_at = NULL,
        updated_at = unixepoch()
      WHERE id = ? AND owner_token = ? AND status = 'claimed'`,
     [id, ownerToken]

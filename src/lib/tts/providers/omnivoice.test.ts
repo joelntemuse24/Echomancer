@@ -163,6 +163,78 @@ describe("OmniVoice is the default clone engine", () => {
     );
   });
 
+  it("starts the next call after the body is read, and not when the call fails", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    vi.mocked(queryOne).mockResolvedValue({
+      sample_storage_path: "clones/saved/sample.wav",
+      reference_transcript: "the spoken text of the sample",
+      user_id: "user_a",
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
+    const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]).toString("base64");
+    const body = JSON.stringify({
+      items: [{ key: "0", audio_b64: audio, duration_s: 1 }],
+    });
+    let releaseBody: (() => void) | undefined;
+    const stream = new ReadableStream({
+      async pull(controller) {
+        await new Promise<void>((resolve) => {
+          releaseBody = resolve;
+        });
+        controller.enqueue(new TextEncoder().encode(body));
+        controller.close();
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } })
+      )
+    );
+    let hooked = false;
+    const pending = synthesizeOmniVoiceBatch({
+      catalogVoiceId: "clone:saved-id",
+      voiceId: "private-fish-id",
+      items: [{ key: "0", text: "One." }],
+      seed: 1,
+      onResponse: () => {
+        hooked = true;
+      },
+    });
+    for (let i = 0; i < 50 && !releaseBody; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(hooked).toBe(false);
+    if (!releaseBody) throw new Error("body was not read");
+    releaseBody();
+    await pending;
+    expect(hooked).toBe(true);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(JSON.stringify({ error: "boom" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+    hooked = false;
+    await expect(
+      synthesizeOmniVoiceBatch({
+        catalogVoiceId: "clone:saved-id",
+        voiceId: "private-fish-id",
+        items: [{ key: "0", text: "One." }],
+        seed: 1,
+        onResponse: () => {
+          hooked = true;
+        },
+      })
+    ).rejects.toThrow(/boom/);
+    expect(hooked).toBe(false);
+  });
+
   it("records the attempt and a gateway retry without a GPU charge", async () => {
     vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
     vi.stubEnv("OMNIVOICE_TOKEN", "token");

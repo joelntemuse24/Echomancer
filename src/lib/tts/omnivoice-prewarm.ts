@@ -77,6 +77,43 @@ export function omnivoicePrewarmDelays(
 
 export type OmniVoiceWarmPost = "ready" | "busy" | "unconfigured" | "unreachable" | "timeout";
 
+export type OmniVoiceWarmOutcome = {
+  result: OmniVoiceWarmPost;
+  callId?: string;
+};
+
+/**
+ * Whether Vercel can hand a warm to the take-home worker.
+ * The Modal URL and token stay on that worker. A missing or unusable
+ * worker address is the only unconfigured case for the page-visit route.
+ */
+export function omnivoiceWorkerTarget(env: NodeJS.ProcessEnv = process.env): {
+  hasWorkerUrl: boolean;
+  hasWorkerSecret: boolean;
+  origin: string | null;
+} {
+  const raw = (env.WORKER_URL || env.TAKEHOME_WORKER_URL || "").trim();
+  const secret = (
+    env.WORKER_SECRET ||
+    env.TAKEHOME_WORKER_SECRET ||
+    env.INTERNAL_JOB_SECRET ||
+    ""
+  ).trim();
+  let origin: string | null = null;
+  if (raw) {
+    try {
+      origin = new URL(raw).origin;
+    } catch {
+      origin = null;
+    }
+  }
+  return {
+    hasWorkerUrl: Boolean(origin),
+    hasWorkerSecret: Boolean(secret),
+    origin,
+  };
+}
+
 /**
  * One POST. No retry: a second POST while the first is still restoring
  * opens another GPU (`max_containers` is 2). 422 is an image that has
@@ -87,16 +124,16 @@ export async function postOmniVoiceWarm(
   fetchImpl: typeof fetch,
   timeoutMs: number,
   signal?: AbortSignal
-): Promise<OmniVoiceWarmPost> {
-  if (!omnivoiceConfigured(env)) return "unconfigured";
+): Promise<OmniVoiceWarmOutcome> {
+  if (!omnivoiceConfigured(env)) return { result: "unconfigured" };
   let url: string;
   try {
     url = omnivoiceBatchUrl(env);
   } catch {
-    return "unconfigured";
+    return { result: "unconfigured" };
   }
   const token = env.OMNIVOICE_TOKEN?.trim() || "";
-  if (!token) return "unconfigured";
+  if (!token) return { result: "unconfigured" };
   try {
     const response = await fetchImpl(url, {
       method: "POST",
@@ -108,14 +145,23 @@ export async function postOmniVoiceWarm(
       body: JSON.stringify({ warm: true }),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
-    if (response.status === 401) return "unconfigured";
-    if (response.status === 429) return "busy";
-    if (response.status === 200 || response.status === 422) return "ready";
-    return "unreachable";
+    const callId = modalCallId(response);
+    if (response.status === 401) return { result: "unconfigured", callId };
+    if (response.status === 429) return { result: "busy", callId };
+    if (response.status === 200 || response.status === 422) return { result: "ready", callId };
+    return { result: "unreachable", callId };
   } catch (err) {
-    if (isTimeout(err)) return "timeout";
-    return "unreachable";
+    if (isTimeout(err)) return { result: "timeout" };
+    return { result: "unreachable" };
   }
+}
+
+function modalCallId(response: Response): string | undefined {
+  const id =
+    response.headers.get("x-modal-function-call-id") ||
+    response.headers.get("modal-function-call-id") ||
+    "";
+  return id.trim() || undefined;
 }
 
 type Slot = {
@@ -179,14 +225,16 @@ export function beginOmniVoicePrewarm(
   };
   slots.set(userId, slot);
   const postedAt = Date.now();
-  const cold = postOmniVoiceWarm(env, fetchImpl, COLD_TIMEOUT_MS);
+  const outcome = postOmniVoiceWarm(env, fetchImpl, COLD_TIMEOUT_MS);
+  const cold = outcome.then((row) => row.result);
   slot.inflight = cold.then(
     () => undefined,
     () => undefined
   );
-  void cold.then(async (result) => {
-    logOmniVoiceWarm({ userId, phase: "post", result });
-    void recordOmniVoiceWarm(userId, result, postedAt);
+  void outcome.then(async (row) => {
+    const result = row.result;
+    logOmniVoiceWarm({ userId, phase: "post", result, hasCallId: Boolean(row.callId) });
+    void recordOmniVoiceWarm(userId, result, postedAt, row.callId);
     if (slots.get(userId) === slot) slot.inflight = null;
     if (slot.stopped || slot.released || result !== "ready") {
       slot.holdUntil = 0;
@@ -200,7 +248,7 @@ export function beginOmniVoicePrewarm(
       if (slot.stopped || slot.released || Date.now() >= slot.holdUntil) break;
       const ping = postOmniVoiceWarm(env, fetchImpl, PING_TIMEOUT_MS).then(
         (pingResult) => {
-          logOmniVoiceWarm({ userId, phase: "ping", result: pingResult });
+          logOmniVoiceWarm({ userId, phase: "ping", result: pingResult.result });
         },
         () => {
           logOmniVoiceWarm({ userId, phase: "ping", result: "unreachable" });
@@ -332,28 +380,20 @@ export async function dispatchOmniVoicePrewarm(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch
 ): Promise<"started" | "unreachable" | "timeout"> {
-  const raw = (env.WORKER_URL || env.TAKEHOME_WORKER_URL || "").trim();
   const secret = (
     env.WORKER_SECRET ||
     env.TAKEHOME_WORKER_SECRET ||
     env.INTERNAL_JOB_SECRET ||
     ""
   ).trim();
-  if (!raw || !secret) {
-    const result = await beginOmniVoicePrewarm(userId, env, fetchImpl);
-    if (result === "ready" || result === "busy") return "started";
-    if (result === "timeout") return "timeout";
+  const target = omnivoiceWorkerTarget(env);
+  if (!target.origin || !target.hasWorkerSecret) {
+    // This process is often Vercel. It does not hold the Modal token, and
+    // a bad worker URL must not fall through to a direct GPU POST.
     return "unreachable";
   }
-  let origin: string;
   try {
-    origin = new URL(raw).origin;
-  } catch {
-    void beginOmniVoicePrewarm(userId, env, fetchImpl);
-    return "started";
-  }
-  try {
-    const response = await fetchImpl(`${origin}/omnivoice-warm`, {
+    const response = await fetchImpl(`${target.origin}/omnivoice-warm`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -378,7 +418,8 @@ function logOmniVoiceWarm(event: Record<string, unknown>): void {
 async function recordOmniVoiceWarm(
   userId: string,
   result: OmniVoiceWarmPost,
-  startedAt: number
+  startedAt: number,
+  callId?: string
 ): Promise<void> {
   const endedAt = Date.now();
   const outcome = result === "ready" ? "success" : result === "timeout" ? "timeout" : "failure";
@@ -394,6 +435,7 @@ async function recordOmniVoiceWarm(
     endedAt,
     estCostUsd: 0,
     error: result === "ready" ? undefined : result,
+    callId,
   }).catch(() => undefined);
 }
 

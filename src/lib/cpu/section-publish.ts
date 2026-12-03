@@ -25,6 +25,8 @@ import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import type { JobSegment } from "@/lib/tts/types";
 import { noteCpuMasterWarm, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
+import { lateCpuObjectWaitMs } from "@/lib/cpu/deadlines";
+import { waitForLateCpuOutput } from "@/lib/cpu/late-output";
 import { readWhisperVerdict, runCpuTask } from "@/lib/cpu/runner";
 
 /** A Xing/Info or WAV header fits in this prefix. The rest of the file stays put. */
@@ -316,15 +318,6 @@ async function masterReadyTogether(
   });
 }
 
-async function waitForSectionFile(storagePath: string, waitMs: number): Promise<boolean> {
-  const deadline = Date.now() + Math.max(0, waitMs);
-  for (;;) {
-    if (await fileExists(storagePath)) return true;
-    if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-  }
-}
-
 function readyFromMasterFile(
   segment: JobSegment,
   outputPath: string,
@@ -407,8 +400,15 @@ export async function promoteFinishedSections(
   unavailable?: boolean;
 }> {
   const skippedMasters = await masterReadyTogether(jobId, segments);
-  const leadMaster = segments.find((segment) => segment.status === "mastering")?.index;
   let waiting = false;
+  // One window for every master that timed out, including a later index
+  // the cold cap left queued behind the first. The lead used to be the
+  // only one that was watched.
+  let lateUntil = 0;
+  const lateWaitMs = () => {
+    if (lateUntil === 0) lateUntil = Date.now() + lateCpuObjectWaitMs();
+    return Math.max(0, lateUntil - Date.now());
+  };
   let changed = false;
   const next: JobSegment[] = [];
   for (let i = 0; i < segments.length; i++) {
@@ -470,22 +470,25 @@ export async function promoteFinishedSections(
         return finishPromote(next, segments, i, segment, { waiting: true, changed, unavailable: true });
       }
       master = await getCpuTask(masterId);
-      // The accept timeout is 20s. A cold container can still write the
-      // section after that. Wait only on the first hole so four sections
-      // do not each sit for the whole window.
+      // The accept timeout returns while the container can still write
+      // the section. Watch every accepted or still-queued attempt in this
+      // tick, sharing one clock so a later index does not add another wave.
       if (
-        ran === "accepted" &&
         master?.output_path &&
         master.status !== "done" &&
         master.status !== "failed" &&
-        master.status !== "cancelled"
+        master.status !== "cancelled" &&
+        (ran === "accepted" ||
+          ((master.status === "queued" || master.status === "claimed") &&
+            master.started_at != null))
       ) {
-        const wait = segment.index === leadMaster ? 3_000 : 0;
-        if (
-          (await waitForSectionFile(master.output_path, wait)) &&
-          (await masterFileFromThisAttempt(master.output_path, master.started_at))
-        ) {
+        if (await waitForLateCpuOutput({
+          taskId: masterId,
+          outputPath: master.output_path,
+          waitMs: lateWaitMs(),
+        })) {
           noteCpuMasterWarm();
+          master = await getCpuTask(masterId);
         }
       }
     }

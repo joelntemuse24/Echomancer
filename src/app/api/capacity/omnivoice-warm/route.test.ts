@@ -84,10 +84,50 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("posts one warm for the owner's clone and skips the next one", async () => {
+  it("stays unconfigured when the worker cannot be addressed, even with a Modal token", async () => {
     await resetDatabase();
     process.env.OMNIVOICE_TTS_URL = "https://omnivoice.example.modal.run";
     process.env.OMNIVOICE_TOKEN = "ov-token";
+    await execute(
+      `INSERT INTO cloned_voices
+         (id, user_id, fish_voice_id, title, sample_storage_path, state, model)
+       VALUES (?, ?, 'fish-ref', 'Ada', 'clones/ada/sample.wav', 'trained', 's2.1-pro-base')`,
+      [CLONE, USER_A]
+    );
+    const savedSecret = process.env.INTERNAL_JOB_SECRET;
+    delete process.env.INTERNAL_JOB_SECRET;
+    delete process.env.WORKER_SECRET;
+    delete process.env.TAKEHOME_WORKER_SECRET;
+    const fetchImpl = vi.fn();
+    vi.stubGlobal("fetch", fetchImpl);
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "info").mockImplementation((message?: unknown) => {
+      lines.push(String(message));
+    });
+    const response = await POST(
+      await buildRequest("http://localhost/api/capacity/omnivoice-warm", {
+        method: "POST",
+        userId: USER_A,
+        body: { voiceId: `clone:${CLONE}` },
+      })
+    );
+    spy.mockRestore();
+    if (savedSecret === undefined) delete process.env.INTERNAL_JOB_SECRET;
+    else process.env.INTERNAL_JOB_SECRET = savedSecret;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, posted: false, reason: "unconfigured" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const logged = lines.find((line) => line.includes("unconfigured")) ?? "";
+    expect(logged).toContain('"hasWorkerUrl":false');
+    expect(logged).toContain('"hasWorkerSecret":false');
+    expect(logged).not.toContain("ov-token");
+    expect(logged).not.toContain("omnivoice.example");
+  });
+
+  it("posts one warm for the owner's clone and skips the next one", async () => {
+    await resetDatabase();
+    process.env.WORKER_URL = "https://worker.example";
+    process.env.WORKER_SECRET = "worker-secret";
     process.env.MODAL_S2_TTS_URL = "https://s2.example.modal.run";
     await execute(
       `INSERT INTO cloned_voices
@@ -100,11 +140,14 @@ describe("POST /api/capacity/omnivoice-warm", () => {
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         urls.push(String(url));
-        expect(JSON.parse(String(init?.body))).toEqual({ warm: true });
+        if (String(url).endsWith("/omnivoice-warm-status")) {
+          return new Response(JSON.stringify({ ok: true, live: true }), { status: 200 });
+        }
+        expect(JSON.parse(String(init?.body))).toEqual({ userId: USER_A });
         expect(String(init?.headers && (init.headers as Record<string, string>).authorization)).toBe(
-          "Bearer ov-token"
+          "Bearer worker-secret"
         );
-        return new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 });
+        return new Response("{}", { status: 202 });
       })
     );
 
@@ -125,7 +168,9 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({ ok: true, posted: true });
     expect(await second.json()).toEqual({ ok: true, posted: false });
-    expect(urls).toEqual(["https://omnivoice.example.modal.run"]);
+    expect(urls.filter((url) => url.endsWith("/omnivoice-warm"))).toEqual([
+      "https://worker.example/omnivoice-warm",
+    ]);
     expect(urls.join(" ")).not.toContain("s2.example");
   });
 
@@ -250,8 +295,8 @@ describe("POST /api/capacity/omnivoice-warm", () => {
 
   it("does not spend the warm budget on a stock voice", async () => {
     await resetDatabase();
-    process.env.OMNIVOICE_TTS_URL = "https://omnivoice.example.modal.run";
-    process.env.OMNIVOICE_TOKEN = "ov-token";
+    process.env.WORKER_URL = "https://worker.example";
+    process.env.WORKER_SECRET = "worker-secret";
     await execute(
       `INSERT INTO cloned_voices
          (id, user_id, fish_voice_id, title, sample_storage_path, state, model)
@@ -285,8 +330,8 @@ describe("POST /api/capacity/omnivoice-warm", () => {
 
   it("releases the claim when the worker post times out", async () => {
     await resetDatabase();
-    process.env.OMNIVOICE_TTS_URL = "https://omnivoice.example.modal.run";
-    process.env.OMNIVOICE_TOKEN = "ov-token";
+    process.env.WORKER_URL = "https://worker.example";
+    process.env.WORKER_SECRET = "worker-secret";
     await execute(
       `INSERT INTO cloned_voices
          (id, user_id, fish_voice_id, title, sample_storage_path, state, model)

@@ -15,6 +15,7 @@ import {
   cpuWorkBudgetSeconds,
 } from "@/lib/cpu/deadlines";
 import { CpuSaturatedError } from "@/lib/cpu/errors";
+import { waitForLateCpuOutput } from "@/lib/cpu/late-output";
 import {
   CPU_TASK_LEASE_SECONDS,
   CPU_TASK_MAX_ATTEMPTS,
@@ -663,6 +664,13 @@ export async function holdBookConcat(jobId: string): Promise<
     }
     if (result === "failed") return { kind: "failed" };
     if (result === "unavailable") return { kind: "unavailable" };
+    // The accept timeout keeps the placement. The encode can still land
+    // full.mp3. Waiting here publishes it in this wave.
+    if (result === "accepted") {
+      if (await waitForLateCpuOutput({ taskId: id, outputPath: output })) {
+        return { kind: "already", path: output };
+      }
+    }
     return { kind: "deferred" };
   }
   const slot = await tryCpuSlot("ffmpeg", 0);
