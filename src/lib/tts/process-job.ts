@@ -212,7 +212,13 @@ import {
   supersedeLiveJoin,
 } from "@/lib/tts/live-join";
 import { masterSlotCap, runWithMasterSlots } from "@/lib/cpu/master-slots";
-import { commitSectionAudio, promoteFinishedSections, recoverOrphanRawSections } from "@/lib/cpu/section-publish";
+import {
+  commitSectionAudio,
+  promoteFinishedSections,
+  recoverOrphanRawSections,
+  durationOfStoredAudio,
+  repairReadySectionDurations,
+} from "@/lib/cpu/section-publish";
 import { requeueExpiredCpuTasks } from "@/lib/cpu/tasks";
 import { runInsideCpuTask } from "@/lib/cpu/task-slot";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
@@ -237,6 +243,7 @@ import {
   nextClaimableIndex,
   parseSegmentMap,
   readyCount,
+  sectionDurationForStore,
   runIndexBoundFanout,
   runRollingIndexPool,
   upsertSegment,
@@ -910,6 +917,31 @@ async function liveJoinHoldsLease(jobId: string, lease: string): Promise<boolean
     deleted_at: number | null;
   }>(`SELECT processing_lease_token, deleted_at FROM jobs WHERE id = ?`, [jobId]);
   return row?.processing_lease_token === lease && row.deleted_at == null;
+}
+
+/** Hand the job back so the next worker can claim it immediately. */
+export async function requeueTakehomeAfterLeaseLoss(
+  jobId: string,
+  token: string
+): Promise<void> {
+  await releaseLease(jobId, token, { status: "queued" });
+}
+
+/**
+ * A requeue is this process handing its own token back. The wave claims
+ * again. A claim miss is someone else holding the row, and that stops.
+ */
+export function takehomeWaveAfterTick(result: {
+  yieldSlot?: boolean;
+  deferred?: boolean;
+  requeued?: boolean;
+  busy?: boolean;
+}): "yield" | "defer" | "again" | "stop" | "continue" {
+  if (result.yieldSlot) return "yield";
+  if (result.deferred) return "defer";
+  if (result.requeued) return "again";
+  if (result.busy) return "stop";
+  return "continue";
 }
 
 /** Hand the job back so the next worker can claim it immediately. */
@@ -1763,6 +1795,12 @@ export async function processTakehomeTick(
   deferred?: boolean;
   /** Why the claim UPDATE matched nothing. Set only when `busy` and not deferred. */
   claimMiss?: TakehomeClaimMiss;
+  /**
+   * The tick lost its lease and put the row back on the queue when it
+   * still held the token. The wave claims again instead of waiting for
+   * the drain poll.
+   */
+  requeued?: boolean;
   /** Release this process slot so another book can run. */
   yieldSlot?: boolean;
 }> {
@@ -1857,10 +1895,14 @@ export async function processTakehomeTick(
       console.warn(
         `[Job ${jobId}] lease reclaimed by another worker — abandoning tick`
       );
+      // If this token is still the row, hand it back now. Leaving it
+      // `processing` until the paused heartbeat expires waits out the
+      // drain interval with work still ready to dispatch.
+      await requeueTakehomeAfterLeaseLoss(jobId, lease).catch(() => {});
       return {
         done: false,
         busy: true,
-        claimMiss: "held",
+        requeued: true,
         nextIndex: job.next_section_index ?? 0,
         total: job.total_sections ?? 0,
       };
@@ -2763,12 +2805,16 @@ async function runClaimedTick(
           premastered: synthesized.mastered,
         });
         if (!stored.ready) {
+          const durationSeconds = sectionDurationForStore({
+            hinted: synthesized.durationHintSeconds,
+            ready: false,
+          });
           const segment: JobSegment = {
             index,
             path: "",
             status: stored.regen ? "retry" : "mastering",
             contentType: stored.contentType,
-            durationSeconds: synthesized.durationHintSeconds,
+            ...(durationSeconds != null ? { durationSeconds } : {}),
             rawPath: stored.rawPath,
             error: stored.regen ? "transcript check asked for another take" : undefined,
           };
@@ -2797,12 +2843,17 @@ async function runClaimedTick(
           return;
         }
 
+        const durationSeconds = sectionDurationForStore({
+          hinted: synthesized.durationHintSeconds,
+          measured: stored.path ? await durationOfStoredAudio(stored.path) : undefined,
+          ready: true,
+        });
         const segment: JobSegment = {
           index,
           path: stored.path,
           status: "ready",
           contentType: stored.contentType,
-          durationSeconds: synthesized.durationHintSeconds,
+          ...(durationSeconds != null ? { durationSeconds } : {}),
           mastered: stored.mastered,
           rawPath: stored.rawPath,
         };
@@ -2944,10 +2995,10 @@ async function runClaimedTick(
           pauseStyle: ttsOptions.pauseStyle,
           userId: job.user_id,
         });
-      // The follow-up batch is posted when the previous one returns. Section
-      // 0 is published while that call is in flight, so first audio is not
-      // held for the rest of the book and the GPU does not sit idle until
-      // the next tick.
+      // The follow-up batch is posted when the previous one returns.
+      // Every batch is mastered as soon as it lands, beside the one next
+      // call, so playback moves with the GPU instead of waiting for a
+      // later tick.
       const switched = await chainOmniVoiceBatches({
         stage: stageOmniVoice,
         staged: (result) =>
@@ -2955,24 +3006,32 @@ async function runClaimedTick(
             ? result.staged
             : null,
         publish: async (indexes) => {
-          const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
-          await writeWithLease(
-            jobId,
-            lease,
-            `UPDATE jobs SET next_section_index = ?, total_sections = ?,
-               status = 'processing', updated_at = unixepoch()
-             WHERE id = ? AND processing_lease_token = ?`,
-            [nextUnclaimed, total]
-          );
-          // The batch is already cached. Publishing it masters every row,
-          // and that fan-out used to open one CPU container per row. The
-          // same fair cap as the later claim applies here.
-          await runWithMasterSlots(
-            jobId,
-            indexes,
-            (index) => workSection(index, () => nextUnclaimed),
-            masterSlotCap()
-          );
+          // Mastering this batch can outlive the wave budget. The cover
+          // keeps the lease until the rows are stored, then the next wave
+          // claims at once instead of waiting out a paused heartbeat.
+          const cover = coverLeaseUntil(jobId, Date.now() + 10 * 60_000);
+          try {
+            const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
+            await writeWithLease(
+              jobId,
+              lease,
+              `UPDATE jobs SET next_section_index = ?, total_sections = ?,
+                 status = 'processing', updated_at = unixepoch()
+               WHERE id = ? AND processing_lease_token = ?`,
+              [nextUnclaimed, total]
+            );
+            // The batch is already cached. Publishing it masters every row,
+            // and that fan-out used to open one CPU container per row. The
+            // same fair cap as the later claim applies here.
+            await runWithMasterSlots(
+              jobId,
+              indexes,
+              (index) => workSection(index, () => nextUnclaimed),
+              masterSlotCap()
+            );
+          } finally {
+            cover.end();
+          }
         },
       });
       if (switched === "stopped") {
@@ -4237,6 +4296,15 @@ async function runClaimedTick(
         [rolling.durationSeconds, jobId]
       ).catch(() => undefined);
     } else {
+    if (await repairReadySectionDurations(segments)) {
+      await writeWithLease(
+        jobId,
+        lease,
+        `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
+         WHERE id = ? AND processing_lease_token = ?`,
+        [JSON.stringify(segments)]
+      );
+    }
     // Concat runs only when the rolling file does not already cover the book.
     // CPU_RUNNER=modal still places that fallback. The orchestrator waits
     // CPU_DISPATCH_ACCEPT_MS (20s) for the container to accept; a timeout
@@ -5184,20 +5252,27 @@ export async function runTakehomeWave(
         deadlineMs: deadline,
         sectionsPerTick,
       });
-      if (result.yieldSlot) {
+      const step = takehomeWaveAfterTick(result);
+      if (step === "yield") {
         console.log(
           `[Job ${jobId}] yielding the slot while cpu or provider capacity is busy`
         );
         return { deferred: false, changed: true, yieldSlot: true };
       }
-      if (result.deferred) {
+      if (step === "defer") {
         // Includes a book parked on its own backoff. That wait is
         // `sched_not_before` on the row, so another process does not claim
         // it and post the same sections while the handler is still rendering.
         console.log(`[Job ${jobId}] deferred until a later wave`);
         return { deferred: true, changed: true };
       }
-      if (result.busy && !result.deferred) {
+      if (step === "again") {
+        console.log(
+          `[Job ${jobId}] requeued after the lease moved; claiming again`
+        );
+        continue;
+      }
+      if (step === "stop") {
         const claimMiss = result.claimMiss ?? "held";
         console.log(claimMissLog(jobId, claimMiss));
         return { deferred: false, changed: false, claimMiss };

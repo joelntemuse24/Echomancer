@@ -138,8 +138,10 @@ describe("daily remote budget", () => {
     }
 
     const first = await repairInflatedRemoteCalls(now);
-    expect(first.clamped).toBe(ABANDONED_JOBS.length);
-    expect(first.closed).toBe(ABANDONED_JOBS.length);
+    // The finish event already set ended_at on the started row, so the
+    // repair clamps that span too instead of closing an open row.
+    expect(first.clamped).toBe(ABANDONED_JOBS.length * 2);
+    expect(first.closed).toBe(0);
 
     const sample = await queryOne<{ ended_at: number; outcome: string }>(
       `SELECT ended_at, outcome FROM remote_calls WHERE id = ?`,

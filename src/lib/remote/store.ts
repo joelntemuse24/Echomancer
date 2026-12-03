@@ -91,12 +91,147 @@ export async function persistRemoteEvent(event: RemoteEvent): Promise<void> {
         event.error ?? null,
       ]
     );
+    if (event.outcome !== "started") {
+      await closeOpenRemoteCalls({
+        flightKey: event.flightKey,
+        jobId: event.jobId,
+        sectionKey: event.section,
+        succeeded: event.outcome === "success",
+        endedAt: event.endedAt ?? Date.now(),
+        startedAt: event.startedAt,
+        exceptId: event.id,
+      });
+    }
   } catch (err) {
     console.warn(
       "[remote] event was not stored:",
       err instanceof Error ? err.message : err
     );
   }
+}
+
+const OPEN_CALL_OUTCOMES = "('started', 'still_live', 'submit_unconfirmed')";
+
+/**
+ * An open `started` row stays that way when the finish event is a new id.
+ * The same flight is aborted. A later success for the same section closes
+ * older open rows as superseded. A newer open call is left alone.
+ */
+export async function closeOpenRemoteCalls(input: {
+  flightKey: string;
+  jobId?: string;
+  sectionKey?: string;
+  succeeded: boolean;
+  endedAt: number;
+  startedAt: number;
+  exceptId?: string;
+}): Promise<number> {
+  const endedAt = Math.floor(input.endedAt);
+  const startedAt = Math.floor(input.startedAt);
+  const section = input.sectionKey?.trim() || "";
+  const sibling =
+    input.succeeded && section.length > 0 && input.jobId
+      ? `OR (job_id = ? AND section_key = ?)`
+      : "";
+  const args: Array<string | number | null> = [
+    endedAt,
+    input.flightKey,
+    input.flightKey,
+    startedAt,
+    input.flightKey,
+  ];
+  if (sibling) args.push(input.jobId!, section);
+  if (input.exceptId) args.push(input.exceptId);
+  const result = await execute(
+    `UPDATE remote_calls
+       SET ended_at = ?,
+           status = CASE WHEN flight_key = ? THEN 'aborted' ELSE 'superseded' END,
+           error = CASE
+             WHEN error IS NOT NULL AND error != '' THEN error
+             WHEN flight_key = ? THEN 'aborted'
+             ELSE 'superseded'
+           END
+     WHERE outcome IN ${OPEN_CALL_OUTCOMES}
+       AND (ended_at IS NULL OR ended_at <= started_at)
+       AND started_at <= ?
+       AND (
+         flight_key = ?
+         ${sibling}
+       )
+       ${input.exceptId ? "AND id != ?" : ""}`,
+    args
+  );
+  return result.rowsAffected;
+}
+
+/**
+ * Rows written before the close ran, or a finish that never stored.
+ * A later success for the same section, or any later event on the same
+ * flight, ends the open row. Outcome stays `started` so the spend sum
+ * still counts the call.
+ */
+export async function closeOrphanedRemoteCalls(now = Date.now()): Promise<number> {
+  const endedAt = Math.floor(now);
+  const result = await execute(
+    `UPDATE remote_calls
+       SET ended_at = COALESCE((
+             SELECT MIN(later.ended_at) FROM remote_calls later
+              WHERE later.id != remote_calls.id
+                AND later.started_at >= remote_calls.started_at
+                AND later.ended_at IS NOT NULL
+                AND (
+                  later.flight_key = remote_calls.flight_key
+                  OR (
+                    later.outcome = 'success'
+                    AND later.job_id = remote_calls.job_id
+                    AND later.section_key = remote_calls.section_key
+                    AND later.section_key IS NOT NULL
+                    AND later.section_key != ''
+                  )
+                )
+           ), ?),
+           status = CASE
+             WHEN EXISTS (
+               SELECT 1 FROM remote_calls later
+                WHERE later.id != remote_calls.id
+                  AND later.flight_key = remote_calls.flight_key
+                  AND later.started_at >= remote_calls.started_at
+                  AND later.outcome != 'started'
+             ) THEN 'aborted'
+             ELSE 'superseded'
+           END,
+           error = CASE
+             WHEN error IS NOT NULL AND error != '' THEN error
+             WHEN EXISTS (
+               SELECT 1 FROM remote_calls later
+                WHERE later.id != remote_calls.id
+                  AND later.flight_key = remote_calls.flight_key
+                  AND later.started_at >= remote_calls.started_at
+                  AND later.outcome != 'started'
+             ) THEN 'aborted'
+             ELSE 'superseded'
+           END
+     WHERE outcome IN ${OPEN_CALL_OUTCOMES}
+       AND (ended_at IS NULL OR ended_at <= started_at)
+       AND EXISTS (
+         SELECT 1 FROM remote_calls later
+          WHERE later.id != remote_calls.id
+            AND later.started_at >= remote_calls.started_at
+            AND later.outcome != 'started'
+            AND (
+              later.flight_key = remote_calls.flight_key
+              OR (
+                later.outcome = 'success'
+                AND later.job_id = remote_calls.job_id
+                AND later.section_key = remote_calls.section_key
+                AND later.section_key IS NOT NULL
+                AND later.section_key != ''
+              )
+            )
+       )`,
+    [endedAt]
+  );
+  return result.rowsAffected;
 }
 
 export async function hydrateOpenRemoteCalls(now = Date.now()): Promise<number> {

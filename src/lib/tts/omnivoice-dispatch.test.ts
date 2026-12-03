@@ -23,6 +23,9 @@ describe("OmniVoice batch dispatch", () => {
 
     expect(result).toBeNull();
     expect(events.indexOf("stage-2")).toBeLessThan(events.indexOf("publish-3"));
+    expect(events).toContain("publish-2");
+    expect(events).toContain("publish-1");
+    expect(events.indexOf("publish-2")).toBeLessThan(events.indexOf("stage-0"));
     expect(events).toContain("stage-1");
     expect(events).toContain("stage-0");
   });

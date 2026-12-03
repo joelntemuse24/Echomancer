@@ -8,13 +8,47 @@
 
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { jobAudiobookClosed } from "@/lib/jobs/job-audiobook-closed";
-import { padSectionIndex, sectionObjectName, upsertSegment } from "@/lib/tts/section-index";
+import { audioDurationSeconds } from "@/lib/tts/mp3-duration";
+import {
+  padSectionIndex,
+  sectionDurationForStore,
+  sectionObjectName,
+  upsertSegment,
+  usableSectionDuration,
+} from "@/lib/tts/section-index";
 import { shouldSectionMaster } from "@/lib/tts/section-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import type { JobSegment } from "@/lib/tts/types";
 import { runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { readWhisperVerdict, runCpuTask } from "@/lib/cpu/runner";
+
+export async function durationOfStoredAudio(path: string): Promise<number | undefined> {
+  try {
+    const seconds = audioDurationSeconds(await downloadFile(path));
+    return usableSectionDuration(seconds);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Ready sections whose stored duration is 0 or missing take the length of
+ * the section file. An aborted master must not stay at 0 after the file
+ * that replaced it is the real take.
+ */
+export async function repairReadySectionDurations(segments: JobSegment[]): Promise<boolean> {
+  let changed = false;
+  for (const segment of segments) {
+    if (segment.status !== "ready" || !segment.path) continue;
+    if (usableSectionDuration(segment.durationSeconds) != null) continue;
+    const measured = await durationOfStoredAudio(segment.path);
+    if (measured == null) continue;
+    segment.durationSeconds = measured;
+    changed = true;
+  }
+  return changed;
+}
 
 export interface SectionCommit {
   ready: boolean;
@@ -314,6 +348,11 @@ export async function promoteFinishedSections(
     }
     if (master?.status === "done" && master.output_path && (await fileExists(master.output_path))) {
       changed = true;
+      const durationSeconds = sectionDurationForStore({
+        hinted: segment.durationSeconds,
+        measured: await durationOfStoredAudio(master.output_path),
+        ready: true,
+      });
       next.push({
         index: segment.index,
         path: master.output_path,
@@ -321,6 +360,7 @@ export async function promoteFinishedSections(
         contentType: "audio/mpeg",
         mastered: true,
         rawPath: segment.rawPath,
+        ...(durationSeconds != null ? { durationSeconds } : {}),
       });
       continue;
     }

@@ -36,6 +36,28 @@ export function parseSegmentMap(json: string | null | undefined): JobSegment[] {
   }
 }
 
+/** A stored duration a listener can seek by. Zero is an aborted measure. */
+export function usableSectionDuration(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
+/**
+ * Duration written onto a segment. A ready section prefers the file that
+ * mastered. An attempt that did not finish never stores 0.
+ */
+export function sectionDurationForStore(opts: {
+  hinted?: number | null;
+  measured?: number | null;
+  ready: boolean;
+}): number | undefined {
+  const measured = usableSectionDuration(opts.measured);
+  const hinted = usableSectionDuration(opts.hinted);
+  if (opts.ready) return measured ?? hinted;
+  return hinted;
+}
+
 export function upsertSegment(
   segments: JobSegment[],
   segment: JobSegment

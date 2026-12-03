@@ -40,6 +40,7 @@ import {
   hydrateOpenRemoteCalls,
   loadActiveBrakes,
   persistRemoteEvent,
+  closeOrphanedRemoteCalls,
   repairInflatedRemoteCalls,
   stampOpenRemoteCall,
 } from "@/lib/remote/store";
@@ -195,6 +196,12 @@ export async function reconcileRemoteCalls(): Promise<void> {
   await repairInflatedRemoteCalls().catch((err) => {
     console.warn(
       "[remote] inflated-call repair failed",
+      err instanceof Error ? err.message : err
+    );
+  });
+  await closeOrphanedRemoteCalls().catch((err) => {
+    console.warn(
+      "[remote] open-call close failed",
       err instanceof Error ? err.message : err
     );
   });
