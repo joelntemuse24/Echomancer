@@ -217,14 +217,18 @@ describe("a remote refusal is not an accepted placement", () => {
   });
 
   it("fish and kokoro callers do not record a refusal as an accepted network error", () => {
-    for (const file of [
-      "src/lib/tts/providers/fish.ts",
-      "src/lib/tts/providers/george.ts",
-      "src/lib/tts/providers/drew.ts",
-      "src/lib/tts/providers/sowell.ts",
+    const fish = readFileSync(path.join(process.cwd(), "src/lib/tts/providers/fish.ts"), "utf8");
+    const route = readFileSync(path.join(process.cwd(), "src/lib/tts/kokoro-route.ts"), "utf8");
+    expect(fish).toContain("remoteFetch");
+    expect(route).toContain("remoteFetch");
+    for (const source of [
+      fish,
+      route,
+      readFileSync(path.join(process.cwd(), "src/lib/tts/providers/george.ts"), "utf8"),
+      readFileSync(path.join(process.cwd(), "src/lib/tts/providers/drew.ts"), "utf8"),
+      readFileSync(path.join(process.cwd(), "src/lib/tts/providers/sowell.ts"), "utf8"),
+      readFileSync(path.join(process.cwd(), "src/lib/tts/providers/heart.ts"), "utf8"),
     ]) {
-      const source = readFileSync(path.join(process.cwd(), file), "utf8");
-      expect(source).toContain("remoteFetch");
       expect(source).not.toContain('"network"');
       expect(source).not.toContain("result: \"accepted\"");
     }

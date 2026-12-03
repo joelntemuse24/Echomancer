@@ -30,7 +30,8 @@ import {
   drewTakeMismatch,
 } from "@/lib/tts/drew-voice";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
-import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
+import { remoteSectionKey } from "@/lib/remote/http";
+import { fetchKokoroSection } from "@/lib/tts/kokoro-route";
 
 async function onePiece(
   input: SynthesizeInput,
@@ -44,46 +45,28 @@ async function onePiece(
     typeof input.speed === "number" && Number.isFinite(input.speed) && input.speed > 0
       ? input.speed
       : 1;
-  let last = "";
   const prosody = drewProsodyField();
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const res = await remoteFetch({
-        provider: "kokoro",
-        jobId: input.jobId,
-        section: remoteSectionKey(input.sectionIndex, text),
-        estCostUsd: 0.01,
-        url,
-        init: {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "audio/wav",
-            authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            text,
-            speed,
-            voice: DREW_PROVIDER_VOICE_ID,
-            // Present only while G is on. An omitted field is the stock
-            // forward, and the container does not consult its own env.
-            ...(prosody ? { prosody } : {}),
-            // The container masters this take too (one section, one call).
-            ...(master ? { master: kokoroMasterRecipe() } : {}),
-            ...(input.jobId ? { jobId: input.jobId } : {}),
-            ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
-          }),
-          signal: input.signal,
-        },
-      });
-    if (res.status === 429 && attempt < 3) {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      continue;
-    }
-    if (!res.ok) {
-      last = await res.text().catch(() => "");
-      throw new Error(`Drew TTS ${res.status}: ${last.slice(0, 300)}`);
-    }
-    const spoken = res.headers.get("x-kokoro-voice");
+  const { response: res } = await fetchKokoroSection({
+    label: "Drew",
+    configuredUrl: url,
+    configuredToken: token,
+    jobId: input.jobId,
+    section: remoteSectionKey(input.sectionIndex, text),
+    signal: input.signal,
+    body: JSON.stringify({
+      text,
+      speed,
+      voice: DREW_PROVIDER_VOICE_ID,
+      // Present only while G is on. An omitted field is the stock
+      // forward, and the container does not consult its own env.
+      ...(prosody ? { prosody } : {}),
+      // The container masters this take too (one section, one call).
+      ...(master ? { master: kokoroMasterRecipe() } : {}),
+      ...(input.jobId ? { jobId: input.jobId } : {}),
+      ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
+    }),
+  });
+  const spoken = res.headers.get("x-kokoro-voice");
     if (spoken !== DREW_PROVIDER_VOICE_ID) {
       throw new Error(
         "Drew endpoint did not confirm the Drew voice. The audio was not stored."
@@ -103,10 +86,8 @@ async function onePiece(
     if (mismatch) throw new Error(mismatch);
     const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
     const audio = take.wav;
-    if (audio.length < 44) throw new Error("Drew returned empty audio");
-    return take;
-  }
-  throw new Error(`Drew TTS 429: ${last}`);
+  if (audio.length < 44) throw new Error("Drew returned empty audio");
+  return take;
 }
 
 async function synthesizeDrew(input: SynthesizeInput): Promise<SynthesizeResult> {

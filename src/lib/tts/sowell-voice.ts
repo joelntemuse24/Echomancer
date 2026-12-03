@@ -11,6 +11,7 @@
 
 import { KOKORO_PRONUNCIATION_SUFFIX } from "@/lib/tts/kokoro-pronunciation";
 import { kokoroLocalConcurrency, kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
+import { kokoroPrimaryLanes } from "@/lib/tts/kokoro-route";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
 
 export { SOWELL_CATALOG_VOICE_ID };
@@ -105,6 +106,10 @@ export function sowellStreamsPerContainer(env: NodeJS.ProcessEnv = process.env):
  * ONNX: containers × streams, 48 at 12 containers and 64 at 16.
  */
 export function sowellCallCap(env: NodeJS.ProcessEnv = process.env): number {
+  // An explicit Cloud Run (or other primary) lane budget replaces the
+  // Modal container count and the local lane count. Unset, both stay.
+  const primary = kokoroPrimaryLanes(env);
+  if (primary != null) return primary;
   // A local server has lanes, not containers: the cap is its concurrency.
   const local = kokoroLocalConcurrency(env);
   if (local != null) return local;
@@ -123,7 +128,10 @@ export function sowellCallCap(env: NodeJS.ProcessEnv = process.env): number {
 export function sowellBookLanes(env: NodeJS.ProcessEnv = process.env): number {
   const cap = sowellCallCap(env);
   const raw = env.SOWELL_BOOK_LANES?.trim();
-  const fallback = kokoroRuntimeIsOnnx(env) ? cap : SOWELL_IN_FLIGHT;
+  // Primary lanes are a flat pool of calls, not one call per Modal
+  // container, so the torch fallback of 16 must not cap them.
+  const fallback =
+    kokoroPrimaryLanes(env) != null || kokoroRuntimeIsOnnx(env) ? cap : SOWELL_IN_FLIGHT;
   const parsed = raw ? Number(raw) : fallback;
   const n = Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
   return Math.min(cap, Math.max(1, n));

@@ -22,6 +22,11 @@ the worker masters it as before.
 
 The text below describes the torch runtime where it differs.
 
+The portable container (`workers/kokoro/Dockerfile`, `scripts/kokoro/serve.py`)
+runs this same ONNX engine and the HTTP rules in `scripts/kokoro/contract.py`.
+This module stays the Modal wrapper: torch still speaks through `engine.py`,
+and the class decorators are what scale the fallback fleet to zero.
+
 A separate app from echomancer-cpu and echomancer-s2-clone. It is the same
 `echomancer-sowell` app the Walter/George voices already ship from: Renaming
 Walter is a copy change, Drew is a second resident model on that app, and

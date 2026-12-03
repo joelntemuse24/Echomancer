@@ -3,13 +3,18 @@
 ``KOKORO_RUNTIME=onnx`` selects this engine. The image default is torch
 (``engine.py``); ONNX is the opt-in.
 
-One process, one ``InferenceSession`` per model, shared by every request.
-ONNX Runtime releases the GIL in ``run`` and a session may be run from
-several threads at once, so N concurrent requests on N vCPUs each get one
-intra-op thread (`KOKORO_ONNX_THREADS`, default 1). Measured on Modal cpu=2
-(4 vCPU): 4 x 1 thread gives 1.57x the audio per second of the torch
-engine's 1 x 4 threads. G2P (misaki + spaCy) is not proven thread-safe, so it
-runs under a lock; it is ~0.2% of a section's time.
+One process, one ``InferenceSession`` per model, shared by every request,
+unless ``open_session_pool`` built one session per lane. ONNX Runtime
+releases the GIL in ``run`` and a session may be run from several threads
+at once, so N concurrent requests on N vCPUs each get one intra-op thread
+(`KOKORO_ONNX_THREADS`, default 1). The measured fast layout on a dedicated
+box is 8 single-thread sessions (8×1): each in-flight section checks out
+its own session, and a full pool answers through the caller's 429 gate.
+Measured on Modal cpu=2 (4 vCPU): 4 x 1 thread gives 1.57x the audio per
+second of the torch engine's 1 x 4 threads. G2P (misaki + spaCy) is not
+proven thread-safe, so it runs under a lock; it is ~0.2% of a section's
+time. The graph is deterministic, so a pooled session and the shared
+session speak the same waveform for the same tokens, style row, and speed.
 
 Chunks are the torch engine's chunks: the same misaki G2P, the same
 ``phoneme_runs.iter_phoneme_runs``, the same vocab, the same pinned style
@@ -22,6 +27,7 @@ import hashlib
 import io
 import json
 import os
+import queue
 import threading
 import time
 import wave
@@ -118,25 +124,131 @@ def block_torch_import() -> bool:
     return True
 
 
+
+def pack_phoneme_runs(runs: list[tuple[str, str]], cap: int = PHONEME_CAP) -> list[tuple[str, str]]:
+    """Join adjacent short phoneme runs so each ORT call is closer to the cap.
+
+    Off by default: packing changes the style row (``pack[len(phonemes)-1]``)
+    and the join, so the waveform is not bit-identical to unpacked speech.
+    ``KOKORO_PACK_RUNS=1`` turns it on for larger-chunk benches.
+    """
+    packed: list[tuple[str, str]] = []
+    g_buf = ""
+    p_buf = ""
+    for graphemes, phonemes in runs:
+        if p_buf and len(p_buf) + len(phonemes) <= cap:
+            g_buf += graphemes
+            p_buf += phonemes
+            continue
+        if p_buf:
+            packed.append((g_buf, p_buf))
+        g_buf, p_buf = graphemes, phonemes
+    if p_buf:
+        packed.append((g_buf, p_buf))
+    return packed
+
+
+def _env_int(name: str, default: int, *, lo: int = 1, hi: int = 32) -> int:
+    raw = os.environ.get(name, str(default))
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        n = default
+    return max(lo, min(hi, n))
+
+
+def session_option_values() -> dict:
+    """The ORT SessionOptions this process will actually apply.
+
+    Knobs (defaults keep the measured 8×1 sequential layout):
+
+    * ``KOKORO_ONNX_THREADS`` intra-op threads (default 1)
+    * ``KOKORO_ONNX_INTER_OP`` inter-op threads (default 1)
+    * ``KOKORO_ONNX_EXEC`` ``sequential`` or ``parallel``
+    * ``KOKORO_ONNX_GRAPH_OPT`` ``all`` / ``extended`` / ``basic`` / ``disable``
+    * ``KOKORO_ONNX_SPINNING`` ``0`` sets ``session.intra_op.allow_spinning=0``
+    * ``KOKORO_ONNX_MEM_PATTERN`` ``1`` turns memory pattern on
+    * ``KOKORO_ONNX_ARENA`` ``0`` turns the CPU arena off (OOM'd 8×1 on 16Gi)
+    """
+    graph = str(os.environ.get("KOKORO_ONNX_GRAPH_OPT", "all")).strip().lower() or "all"
+    if graph not in {"all", "extended", "basic", "disable"}:
+        graph = "all"
+    execution = str(os.environ.get("KOKORO_ONNX_EXEC", "sequential")).strip().lower() or "sequential"
+    if execution not in {"sequential", "parallel"}:
+        execution = "sequential"
+    return {
+        "intraOp": onnx_threads(),
+        "interOp": _env_int("KOKORO_ONNX_INTER_OP", 1),
+        "execution": execution,
+        "graphOpt": graph,
+        "spinning": os.environ.get("KOKORO_ONNX_SPINNING", "1") != "0",
+        "memPattern": os.environ.get("KOKORO_ONNX_MEM_PATTERN", "0") == "1",
+        "arena": os.environ.get("KOKORO_ONNX_ARENA", "1") != "0",
+        "packRuns": os.environ.get("KOKORO_PACK_RUNS", "0") == "1",
+    }
+
+
 def _session(path: Path):
     import onnxruntime as ort
 
+    knobs = session_option_values()
     options = ort.SessionOptions()
-    options.intra_op_num_threads = onnx_threads()
-    options.inter_op_num_threads = 1
-    options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    options.intra_op_num_threads = knobs["intraOp"]
+    options.inter_op_num_threads = knobs["interOp"]
+    if knobs["execution"] == "parallel":
+        options.execution_mode = ort.ExecutionMode.ORT_PARALLEL
+    else:
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    graph_map = {
+        "all": ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
+        "extended": ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED,
+        "basic": ort.GraphOptimizationLevel.ORT_ENABLE_BASIC,
+        "disable": ort.GraphOptimizationLevel.ORT_DISABLE_ALL,
+    }
+    options.graph_optimization_level = graph_map[knobs["graphOpt"]]
     # The CPU arena keeps the largest activation set it ever saw (a 510-phoneme
-    # run) for the life of the process. With four worker processes that is the
-    # difference between sizing the container for four peaks or for one.
-    # Measured on the 4-section bench: arena ON was faster (46 s vs 62 s) AND lower peak (1.5 vs 2.0 GB, malloc fragmentation without it), so it stays on; KOKORO_ONNX_ARENA=0 turns it off.
-    options.enable_cpu_mem_arena = os.environ.get("KOKORO_ONNX_ARENA", "1") != "0"
+    # run) for the life of the process. Measured on the 4-section bench: arena
+    # ON was faster (46 s vs 62 s) AND lower peak (1.5 vs 2.0 GB). Turning it
+    # off on a 16Gi Cloud Run 8×1 (16 sessions) OOM-killed the process under
+    # p8 (SIGKILL 9). Leave it on; KOKORO_ONNX_ARENA=0 still turns it off.
+    options.enable_cpu_mem_arena = knobs["arena"]
     # Measured on Modal with 4 concurrent Drew sections: mem pattern off and
     # the arena growing by the request (not the next power of two) dropped
     # the container peak from 5.9 GB to 5.0 GB. 1 is kSameAsRequested.
-    options.enable_mem_pattern = False
+    options.enable_mem_pattern = knobs["memPattern"]
     options.add_session_config_entry("session.arena_extend_strategy", "1")
+    if not knobs["spinning"]:
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
+def _arm_cancel(stop: threading.Event | None):
+    """A RunOptions whose ``terminate`` flag flips when the client leaves.
+
+    ``None`` when nothing is watching, so ``session.run`` is called exactly
+    as before. ORT checks the flag during the forward and returns; the
+    session itself stays usable for the next section.
+    """
+    if stop is None:
+        return None
+    try:
+        import onnxruntime as ort
+
+        options = ort.RunOptions()
+    except Exception:
+        options = None
+
+    def arm() -> None:
+        stop.wait()
+        if options is None:
+            return
+        try:
+            options.terminate = True
+        except Exception:
+            return
+
+    threading.Thread(target=arm, name="kokoro-cancel", daemon=True).start()
+    return options
 
 
 def drew_speed(requested: object) -> float:
@@ -156,7 +268,11 @@ class OnnxEngine:
         self._vocab: dict[str, int] = {}
         self._stock = None
         self._stock_onnx: Path | None = None
+        self._stock_pool: queue.Queue | None = None
         self._drew = None
+        self._drew_onnx: Path | None = None
+        self._drew_pool: queue.Queue | None = None
+        self._pool_size = 1
         self._packs: dict[str, np.ndarray] = {}
         self._drew_error: str | None = None
         self.init_count = 0
@@ -196,7 +312,8 @@ class OnnxEngine:
                 missing.append(str(path))
         if missing:
             raise OnnxEngineError("ONNX export file missing: " + ", ".join(missing))
-        self._stock_onnx = folder / "kokoro-v1_0.onnx"
+        stock_name = os.environ.get("KOKORO_STOCK_ONNX", "kokoro-v1_0.onnx").strip() or "kokoro-v1_0.onnx"
+        self._stock_onnx = folder / stock_name
         self.torch_blocked = block_torch_import()
         from misaki import en, espeak
 
@@ -223,6 +340,82 @@ class OnnxEngine:
             self._stock = _session(self._stock_onnx)
             self.init_count += 1
 
+    def use_session_pool(self, stock: list, drew: list | None = None) -> int:
+        """Install one session per lane. The first stock session stays ``_stock``.
+
+        ``open_session_pool`` builds these with ORT. Tests pass fakes here.
+        A pool of one is the shared session Modal and the Contabo server use.
+        """
+        if not stock:
+            raise OnnxEngineError("session pool is empty")
+        self._stock = stock[0]
+        if len(stock) == 1:
+            self._stock_pool = None
+            self._pool_size = 1
+        else:
+            pooled: queue.Queue = queue.Queue()
+            for session in stock:
+                pooled.put(session)
+            self._stock_pool = pooled
+            self._pool_size = len(stock)
+        if drew:
+            self._drew = drew[0]
+            if len(drew) == 1:
+                self._drew_pool = None
+            else:
+                pooled_drew: queue.Queue = queue.Queue()
+                for session in drew:
+                    pooled_drew.put(session)
+                self._drew_pool = pooled_drew
+        return self._pool_size
+
+    def open_session_pool(self, n: int) -> int:
+        """N independent single-thread sessions of the stock graph.
+
+        ``n <= 1`` leaves the one session from ``open_sessions``. Audio does
+        not change: each session loaded the same file with the same options.
+        """
+        self.open_sessions()
+        n = max(1, int(n))
+        if n <= 1 or self._stock_onnx is None:
+            return 1 if self._stock_pool is None else self._pool_size
+        if self._stock_pool is not None:
+            return self._pool_size
+        sessions = [self._stock]
+        for _ in range(n - 1):
+            sessions.append(_session(self._stock_onnx))
+        self.use_session_pool(sessions)
+        self._fill_drew_pool()
+        return self._pool_size
+
+    def _fill_drew_pool(self) -> None:
+        if self._pool_size <= 1 or self._drew is None or self._drew_pool is not None:
+            return
+        if self._drew_onnx is None:
+            return
+        sessions = [self._drew]
+        for _ in range(self._pool_size - 1):
+            sessions.append(_session(self._drew_onnx))
+        pooled: queue.Queue = queue.Queue()
+        for session in sessions:
+            pooled.put(session)
+        self._drew_pool = pooled
+
+    def _borrow(self, pool: queue.Queue | None, fallback):
+        """A free pooled session, or the shared one when the pool is absent.
+
+        The HTTP gate admits at most one request per session, so ``get``
+        does not block. An empty pool (a gate bug) shares ``fallback``
+        rather than failing the section; that session is not returned to
+        the queue.
+        """
+        if pool is None:
+            return fallback, None
+        try:
+            return pool.get_nowait(), pool
+        except queue.Empty:
+            return fallback, None
+
     def load(self, stock_dir: Path | None = None, verify: bool = True) -> None:
         """Assets and sessions, for a process that is not snapshotted."""
         self.load_assets(stock_dir, verify=verify)
@@ -247,8 +440,11 @@ class OnnxEngine:
                 folder = folder or drew_onnx_dir()
                 read_manifest(folder, verify=verify)
                 self._packs[DREW_VOICE_ID] = np.load(folder / "drew.npy")
-                self._drew = _session(folder / "drew.onnx")
+                drew_name = os.environ.get("DREW_ONNX", "drew.onnx").strip() or "drew.onnx"
+                self._drew_onnx = folder / drew_name
+                self._drew = _session(self._drew_onnx)
                 self._drew_error = None
+                self._fill_drew_pool()
                 return True
             except Exception as err:  # missing export → caller decides
                 self._drew = None
@@ -278,11 +474,20 @@ class OnnxEngine:
                     f"phoneme run is {len(phonemes)}, over {PHONEME_CAP}; refusing to drop text"
                 )
             runs.append((graphemes, phonemes))
+        if os.environ.get("KOKORO_PACK_RUNS", "0") == "1":
+            runs = pack_phoneme_runs(runs, PHONEME_CAP)
         if not spoken_words_match(Tokenizer, tokens):
             raise OnnxEngineError("spoken text does not match the request")
         return runs
 
-    def speak(self, text: str, voice: str = SOWELL_VOICE_ID, speed: float = 1.0, prosody: str | None = None):
+    def speak(
+        self,
+        text: str,
+        voice: str = SOWELL_VOICE_ID,
+        speed: float = 1.0,
+        prosody: str | None = None,
+        stop: threading.Event | None = None,
+    ):
         started = time.perf_counter()
         cleaned = prepare_kokoro_text(text)
         if not cleaned:
@@ -291,74 +496,90 @@ class OnnxEngine:
             raise OnnxEngineError(f"{len(cleaned)} characters exceeds the {MAX_CHARS} cap")
         if self._stock is None:
             raise OnnxEngineError("runtime is not loaded")
-        if voice == DREW_VOICE_ID:
-            if not self.ensure_drew():
-                raise OnnxEngineError(self._drew_error or "Drew ONNX export is not loaded")
-            session, kokoro_speed, lang = self._drew, drew_speed(speed), "a"
-        elif voice in STOCK_VOICES:
-            session, kokoro_speed = self._stock, 1.0
-            lang = "b" if voice == GEORGE_VOICE_ID else "a"
-        else:
-            raise OnnxEngineError(f"voice {voice!r} is not allowed")
-        pack = self._packs.get(voice)
-        if pack is None:
-            # The self-hosted server may run without Walter's private pack.
-            # Say which voice is absent; never speak another one in its place.
-            raise OnnxEngineError(
-                f"{voice} is not loaded on this host (no {voice}.npy in the model directory)"
-            )
-        runs = self.phoneme_runs(cleaned, lang)
-        pieces: list[np.ndarray] = []
-        spoken: list[str] = []
-        chunk_seconds: list[float] = []
-        first_audio = 0.0
-        render_started = time.perf_counter()
-        names = [i.name for i in session.get_inputs()]
-        for graphemes, phonemes in runs:
-            ids = [self._vocab[p] for p in phonemes if p in self._vocab]
-            ids = [0, *ids, 0]
-            style = np.asarray(pack[len(phonemes) - 1], dtype=np.float32).reshape(1, -1)
-            out = session.run(
-                None,
-                {
+        pool = None
+        session = None
+        try:
+            if voice == DREW_VOICE_ID:
+                if not self.ensure_drew():
+                    raise OnnxEngineError(self._drew_error or "Drew ONNX export is not loaded")
+                session, pool = self._borrow(self._drew_pool, self._drew)
+                kokoro_speed, lang = drew_speed(speed), "a"
+            elif voice in STOCK_VOICES:
+                session, pool = self._borrow(self._stock_pool, self._stock)
+                kokoro_speed = 1.0
+                lang = "b" if voice == GEORGE_VOICE_ID else "a"
+            else:
+                raise OnnxEngineError(f"voice {voice!r} is not allowed")
+            pack = self._packs.get(voice)
+            if pack is None:
+                # The self-hosted server may run without Walter's private pack.
+                # Say which voice is absent; never speak another one in its place.
+                raise OnnxEngineError(
+                    f"{voice} is not loaded on this host (no {voice}.npy in the model directory)"
+                )
+            runs = self.phoneme_runs(cleaned, lang)
+            pieces: list[np.ndarray] = []
+            spoken: list[str] = []
+            chunk_seconds: list[float] = []
+            first_audio = 0.0
+            render_started = time.perf_counter()
+            names = [i.name for i in session.get_inputs()]
+            # A dropped client sets ``stop``. The next run is not started,
+            # and a run already inside ORT is asked to return. Spillover can
+            # then speak the section without this instance finishing it too.
+            cancel = _arm_cancel(stop)
+            for graphemes, phonemes in runs:
+                if stop is not None and stop.is_set():
+                    raise OnnxEngineError("client disconnected")
+                ids = [self._vocab[p] for p in phonemes if p in self._vocab]
+                ids = [0, *ids, 0]
+                style = np.asarray(pack[len(phonemes) - 1], dtype=np.float32).reshape(1, -1)
+                feeds = {
                     names[0]: np.asarray([ids], dtype=np.int64),
                     names[1]: style,
                     names[2]: np.asarray([kokoro_speed], dtype=np.float32),
-                },
-            )[0]
-            audio = np.asarray(out, dtype=np.float32).reshape(-1)
-            pieces.append(audio)
-            spoken.append(graphemes)
-            chunk_seconds.append(round(audio.size / SAMPLE_RATE, 4))
-            if first_audio == 0.0:
-                first_audio = time.perf_counter() - render_started
-        if not pieces:
-            raise OnnxEngineError("Kokoro returned no audio")
-        joined = " ".join(spoken)
-        audio = np.concatenate(pieces)
-        if audio.size < SAMPLE_RATE // 10 or not bool(np.isfinite(audio).all()):
-            raise OnnxEngineError("audio is empty or non-finite")
-        elapsed = time.perf_counter() - started
-        report = {
-            "chars": len(cleaned),
-            "samples": int(audio.size),
-            "seconds": round(audio.size / SAMPLE_RATE, 3),
-            "wallSeconds": round(elapsed, 3),
-            "loadSeconds": 0.0,
-            "firstAudioSeconds": round(first_audio, 3),
-            "threads": onnx_threads(),
-            "initCount": self.init_count,
-            "initializedThisCall": False,
-            "spokenWords": len(words(joined)),
-            "voice": voice,
-            "speed": kokoro_speed,
-            "styleIndex": None,
-            # G is a torch hook; this runtime speaks the stock forward.
-            "prosody": None,
-            "runtime": "onnx",
-            "chunkSeconds": chunk_seconds,
-        }
-        return wav_bytes(audio), report
+                }
+                # No cancel handle: the call is the same one Modal and Contabo use.
+                if cancel is None:
+                    out = session.run(None, feeds)[0]
+                else:
+                    out = session.run(None, feeds, cancel)[0]
+                audio = np.asarray(out, dtype=np.float32).reshape(-1)
+                pieces.append(audio)
+                spoken.append(graphemes)
+                chunk_seconds.append(round(audio.size / SAMPLE_RATE, 4))
+                if first_audio == 0.0:
+                    first_audio = time.perf_counter() - render_started
+            if not pieces:
+                raise OnnxEngineError("Kokoro returned no audio")
+            joined = " ".join(spoken)
+            audio = np.concatenate(pieces)
+            if audio.size < SAMPLE_RATE // 10 or not bool(np.isfinite(audio).all()):
+                raise OnnxEngineError("audio is empty or non-finite")
+            elapsed = time.perf_counter() - started
+            report = {
+                "chars": len(cleaned),
+                "samples": int(audio.size),
+                "seconds": round(audio.size / SAMPLE_RATE, 3),
+                "wallSeconds": round(elapsed, 3),
+                "loadSeconds": 0.0,
+                "firstAudioSeconds": round(first_audio, 3),
+                "threads": onnx_threads(),
+                "initCount": self.init_count,
+                "initializedThisCall": False,
+                "spokenWords": len(words(joined)),
+                "voice": voice,
+                "speed": kokoro_speed,
+                "styleIndex": None,
+                # G is a torch hook; this runtime speaks the stock forward.
+                "prosody": None,
+                "runtime": "onnx",
+                "chunkSeconds": chunk_seconds,
+            }
+            return wav_bytes(audio), report
+        finally:
+            if pool is not None and session is not None:
+                pool.put(session)
 
 
 def wav_bytes(audio: np.ndarray) -> bytes:

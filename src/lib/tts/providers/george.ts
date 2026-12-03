@@ -23,8 +23,9 @@ import {
   GEORGE_PROVIDER_VOICE_ID,
   georgeEndpoint,
 } from "@/lib/tts/george-voice";
+import { fetchKokoroSection } from "@/lib/tts/kokoro-route";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
-import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
+import { remoteSectionKey } from "@/lib/remote/http";
 
 async function onePiece(
   input: SynthesizeInput,
@@ -33,55 +34,35 @@ async function onePiece(
   master = false
 ): Promise<KokoroTake> {
   const token = process.env.GEORGE_TOKEN?.trim() || "";
-  let last = "";
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const res = await remoteFetch({
-        provider: "kokoro",
-        jobId: input.jobId,
-        section: remoteSectionKey(input.sectionIndex, text),
-        estCostUsd: 0.01,
-        url,
-        init: {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "audio/wav",
-            authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            text,
-            speed: 1,
-            voice: GEORGE_PROVIDER_VOICE_ID,
-            // The container masters this take too (one section, one call).
-            ...(master ? { master: kokoroMasterRecipe() } : {}),
-            ...(input.jobId ? { jobId: input.jobId } : {}),
-            ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
-          }),
-          signal: input.signal,
-        },
-      });
-    if (res.status === 429 && attempt < 3) {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      continue;
-    }
-    if (!res.ok) {
-      last = await res.text().catch(() => "");
-      throw new Error(`George TTS ${res.status}: ${last.slice(0, 300)}`);
-    }
-    const spoken = res.headers.get("x-kokoro-voice");
-    if (spoken !== GEORGE_PROVIDER_VOICE_ID) {
-      throw new Error(
-        "George endpoint did not confirm bm_george. The audio was not stored."
-      );
-    }
-    const pronunciation = kokoroPronunciationMismatch(res.headers);
-    if (pronunciation) throw new Error(pronunciation);
-    const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
-    const audio = take.wav;
-    if (audio.length < 44) throw new Error("George returned empty audio");
-    return take;
+  const { response: res } = await fetchKokoroSection({
+    label: "George",
+    configuredUrl: url,
+    configuredToken: token,
+    jobId: input.jobId,
+    section: remoteSectionKey(input.sectionIndex, text),
+    signal: input.signal,
+    body: JSON.stringify({
+      text,
+      speed: 1,
+      voice: GEORGE_PROVIDER_VOICE_ID,
+      // The container masters this take too (one section, one call).
+      ...(master ? { master: kokoroMasterRecipe() } : {}),
+      ...(input.jobId ? { jobId: input.jobId } : {}),
+      ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
+    }),
+  });
+  const spoken = res.headers.get("x-kokoro-voice");
+  if (spoken !== GEORGE_PROVIDER_VOICE_ID) {
+    throw new Error(
+      "George endpoint did not confirm bm_george. The audio was not stored."
+    );
   }
-  throw new Error(`George TTS 429: ${last}`);
+  const pronunciation = kokoroPronunciationMismatch(res.headers);
+  if (pronunciation) throw new Error(pronunciation);
+  const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
+  const audio = take.wav;
+  if (audio.length < 44) throw new Error("George returned empty audio");
+  return take;
 }
 
 async function synthesizeGeorge(input: SynthesizeInput): Promise<SynthesizeResult> {

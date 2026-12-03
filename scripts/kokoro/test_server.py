@@ -53,8 +53,9 @@ class FakeEngine:
     def drew_loaded(self) -> bool:
         return self.drew
 
-    def speak(self, text: str, voice: str, speed: float):
+    def speak(self, text: str, voice: str, speed: float, stop=None):
         self.speaks.append((text, voice, speed))
+        self.stop = stop
         return WAV, {
             "voice": voice,
             "speed": 0.88 if voice == "drew" else 1.0,
@@ -122,10 +123,10 @@ def test_the_single_lane_refuses_a_second_request_while_busy() -> None:
     started = threading.Event()
 
     class Slow(FakeEngine):
-        def speak(self, text: str, voice: str, speed: float):
+        def speak(self, text: str, voice: str, speed: float, stop=None):
             started.set()
             release.wait(5)
-            return super().speak(text, voice, speed)
+            return super().speak(text, voice, speed, stop=stop)
 
     app = create_app(Slow(), env=dict(ENV))
     client = TestClient(app)

@@ -2316,6 +2316,16 @@ books or doubling provider calls:
   and `test_server.py` pin the contract offline against a fake engine;
   `src/lib/tts/kokoro-local.test.ts` pins the URL guard and the cap. See
   `docs/kokoro-local-runbook.md`.
+- **Kokoro can also run as a portable container.** `workers/kokoro/Dockerfile`
+  and `scripts/kokoro/serve.py` serve the same contract on `0.0.0.0:$PORT`
+  for Cloud Run (Koyeb and Scaleway use the same image). Weights stay out of
+  git: a bucket mount, `KOKORO_WEIGHTS_URL`, or a BuildKit secret.
+  `KOKORO_ORT_SESSIONS` opens one single-thread ONNX session per lane.
+  `KOKORO_PRIMARY_URL` (`src/lib/tts/kokoro-route.ts`) is tried first for
+  Drew, Walter, George, and Heart; a 429, 5xx, timeout, or network error
+  spills to the voice's existing URL. Unset, the call is unchanged.
+  `KOKORO_PRIMARY_LANES` is the only thing that replaces `sowellCallCap`.
+  See `docs/kokoro-cloudrun.md`. The deploy script defaults to a dry run.
 - **Shared permits.** `provider_slots` (`src/lib/tts/provider-slots.ts`) caps
   Fish take-home calls at 5, Edge sections at `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`
   (default 8), and Modal clone HTTP lanes at `MODAL_S2_SECTION_CONCURRENCY`

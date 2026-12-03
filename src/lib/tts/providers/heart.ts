@@ -23,8 +23,9 @@ import {
   HEART_PROVIDER_VOICE_ID,
   heartEndpoint,
 } from "@/lib/tts/heart-voice";
+import { fetchKokoroSection } from "@/lib/tts/kokoro-route";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
-import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
+import { remoteSectionKey } from "@/lib/remote/http";
 
 async function onePiece(
   input: SynthesizeInput,
@@ -33,55 +34,35 @@ async function onePiece(
   master = false
 ): Promise<KokoroTake> {
   const token = process.env.HEART_TOKEN?.trim() || "";
-  let last = "";
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const res = await remoteFetch({
-        provider: "kokoro",
-        jobId: input.jobId,
-        section: remoteSectionKey(input.sectionIndex, text),
-        estCostUsd: 0.01,
-        url,
-        init: {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "audio/wav",
-            authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            text,
-            speed: 1,
-            voice: HEART_PROVIDER_VOICE_ID,
-            // The container masters this take too (one section, one call).
-            ...(master ? { master: kokoroMasterRecipe() } : {}),
-            ...(input.jobId ? { jobId: input.jobId } : {}),
-            ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
-          }),
-          signal: input.signal,
-        },
-      });
-    if (res.status === 429 && attempt < 3) {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      continue;
-    }
-    if (!res.ok) {
-      last = await res.text().catch(() => "");
-      throw new Error(`Heart TTS ${res.status}: ${last.slice(0, 300)}`);
-    }
-    const spoken = res.headers.get("x-kokoro-voice");
-    if (spoken !== HEART_PROVIDER_VOICE_ID) {
-      throw new Error(
-        "Heart endpoint did not confirm af_heart. The audio was not stored."
-      );
-    }
-    const pronunciation = kokoroPronunciationMismatch(res.headers);
-    if (pronunciation) throw new Error(pronunciation);
-    const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
-    const audio = take.wav;
-    if (audio.length < 44) throw new Error("Heart returned empty audio");
-    return take;
+  const { response: res } = await fetchKokoroSection({
+    label: "Heart",
+    configuredUrl: url,
+    configuredToken: token,
+    jobId: input.jobId,
+    section: remoteSectionKey(input.sectionIndex, text),
+    signal: input.signal,
+    body: JSON.stringify({
+      text,
+      speed: 1,
+      voice: HEART_PROVIDER_VOICE_ID,
+      // The container masters this take too (one section, one call).
+      ...(master ? { master: kokoroMasterRecipe() } : {}),
+      ...(input.jobId ? { jobId: input.jobId } : {}),
+      ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
+    }),
+  });
+  const spoken = res.headers.get("x-kokoro-voice");
+  if (spoken !== HEART_PROVIDER_VOICE_ID) {
+    throw new Error(
+      "Heart endpoint did not confirm af_heart. The audio was not stored."
+    );
   }
-  throw new Error(`Heart TTS 429: ${last}`);
+  const pronunciation = kokoroPronunciationMismatch(res.headers);
+  if (pronunciation) throw new Error(pronunciation);
+  const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
+  const audio = take.wav;
+  if (audio.length < 44) throw new Error("Heart returned empty audio");
+  return take;
 }
 
 async function synthesizeHeart(input: SynthesizeInput): Promise<SynthesizeResult> {

@@ -59,7 +59,7 @@ class FakeEngine:
     def drew_loaded(self) -> bool:
         return self.drew
 
-    def speak(self, text: str, voice: str, speed: float):
+    def speak(self, text: str, voice: str, speed: float, stop=None):
         self.calls.append((text, voice, speed))
         return self.wav, {
             "voice": voice,
@@ -197,7 +197,7 @@ def test_the_bundle_is_claimed_only_for_a_dict_recipe() -> None:
 
 def test_a_broken_engine_answer_is_a_500_with_the_message() -> None:
     class Broken(FakeEngine):
-        def speak(self, text: str, voice: str, speed: float):
+        def speak(self, text: str, voice: str, speed: float, stop=None):
             raise RuntimeError("Kokoro returned no audio")
 
     result = handle_speak(Broken(), {"text": "hello"})
