@@ -31,7 +31,9 @@ Fish fallback still walks `prosody.speed` toward 152 words per minute. `narratio
 
 `OMNIVOICE_PACE_TARGET_WPM` is 160 (`omnivoice-align.ts:14`). Speed is `min(1, 160 / wpm)`, then clamped to 0.75 to 1.0. 160 is a compensation for a model that runs faster than the sample at speed 1. It is not a measurement of Tom Wolfe.
 
-The pace branch uses one function, `omnivoiceReferencePaceWpm`, on the short path, the aligned path, and the failed-window path. Word times win when they span more than 0.2 seconds. The proportional cut is not an argument. Preview, S2, and the 160 target stay as they are.
+The pace branch (`cursor/omnivoice-pace-span-fdbf`, pull request 375) uses one function, `omnivoiceReferencePaceWpm`, on the short path, the aligned path, and the failed-window path. Word times win when they span more than 0.2 seconds. The proportional cut is not an argument. Preview, S2, and the 160 target stay as they are.
+
+One short-file case still uses the wall clock. When the file is 10.5 seconds or shorter and a transcript is already stored, Whisper is not called, so there are no word times. That is the existing "do not transcribe a short stored sample" rule. The file is already the whole sample. A quiet lead-in on that file still lowers the rate.
 
 ## Ranked list
 
@@ -57,7 +59,7 @@ Holds. No. The aligned path does. The short path and the failed-window path use 
 
 Failure. A quiet lead-in lowers words per minute, so `160 / wpm` stays closer to 1 and a fast speaker is not slowed. The Tom Wolfe report was the 10 second cut. That cut is no longer the aligned path's rate. The wall-clock paths are the remaining miss.
 
-Verdict. `MAKE DYNAMIC`. Triage. `fix now`, on `cursor/omnivoice-pace-span-fdbf`. The cache key moves only when the stored rate moves, so an old wall-clock take is not replayed as the new rate.
+Verdict. `MAKE DYNAMIC`. Triage. `fix now`, pull request 375. The cache key moves only when the stored rate moves, so an old wall-clock take is not replayed as the new rate. A short file that already has a transcript still uses the wall clock, because Whisper is not called.
 
 ### 3. Warm lane rates 525 and 150
 
