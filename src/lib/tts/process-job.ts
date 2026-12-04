@@ -201,8 +201,7 @@ import {
   kokoroFaultGaveUp,
   KOKORO_RUNTIME_MISMATCH_HOLD_SEC,
 } from "@/lib/tts/drew-voice";
-import { drainBookCalls } from "@/lib/remote/drain-book";
-import { haltBook, releaseJobFlights, remoteBudgetBlocks, remoteBudgetDisposition, RemoteCallRefused } from "@/lib/remote/layer";
+import { releaseJobFlights, RemoteCallRefused } from "@/lib/remote/layer";
 import {
   SOWELL_CACHE_VARIANT,
   sowellBookLanes,
@@ -1111,43 +1110,6 @@ export function takehomeWaveAfterTick(result: {
   return "continue";
 }
 
-const BUDGET_PARK_SEC = 900;
-
-/**
- * A budget refusal parks a book that is still making progress. Ready
- * sections stay. Six failed sections and none ready is a runaway, and
- * that book fails.
- */
-async function finishBudgetStop(
-  jobId: string,
-  lease: string,
-  segments: JobSegment[],
-  nextIndex: number,
-  total: number
-): Promise<{
-  done: boolean;
-  nextIndex: number;
-  total: number;
-  busy?: boolean;
-  deferred?: boolean;
-}> {
-  const ready = segments.filter(
-    (segment) => segment.status === "ready" || segment.status === "mastering"
-  ).length;
-  const failed = segments.filter((segment) => segment.status === "failed").length;
-  if (remoteBudgetDisposition({ readySections: ready, failedSections: failed }) === "fail") {
-    haltBook(jobId, "budget");
-    await drainBookCalls(jobId, "budget").catch(() => undefined);
-    await stopBook(jobId, lease, "This book is over its remote-call budget.", null);
-    return { done: true, nextIndex, total };
-  }
-  console.warn(
-    `[Job ${jobId}] remote budget parked ready=${ready} failed=${failed} resume_sec=${BUDGET_PARK_SEC}`
-  );
-  await releaseLease(jobId, lease, { status: "queued", notBeforeSec: BUDGET_PARK_SEC });
-  return { done: false, deferred: true, busy: true, nextIndex, total };
-}
-
 /** Hand the job back so the next worker can claim it immediately. */
 async function releaseLease(
   jobId: string,
@@ -1699,8 +1661,6 @@ export interface SynthesisFailure {
   holdSec?: number;
   /** Park queued instead of a sealed processing lease, so the per-user slot is free. */
   queued?: boolean;
-  /** Over the remote-call budget. The book stops. */
-  budget?: boolean;
 }
 
 /**
@@ -2911,7 +2871,6 @@ async function runClaimedTick(
     let kokoroDeployHold = false;
     let kokoroHoldError: string | null = null;
     let omnivoiceFallback = String(job.warning ?? "").includes("backup clone engine");
-    let cloneBudgetStop = false;
     // Set when this tick already rendered and published the clone batch.
     // The generic claim below would otherwise speak the same sections again,
     // one row per call, including takes that are already in the section cache.
@@ -3118,10 +3077,6 @@ async function runClaimedTick(
           speechRate
         );
         if (!synthesized.ok) {
-          if (synthesized.budget) {
-            cloneBudgetStop = true;
-            return { result: synthesized, store: async () => {} };
-          }
           if (synthesized.held) {
             if (synthesized.deployFault) kokoroDeployHold = true;
             if (kokoroBook) kokoroHoldError = synthesized.error;
@@ -3703,19 +3658,7 @@ async function runClaimedTick(
               ttlSeconds: LEASE_TTL_SECONDS,
               charCount: text.length,
             });
-            // /ready is a web endpoint on the GPU class. A book the ledger
-            // will refuse must not restore a container on the way to the park.
-            // The render admit uses this same check and throws before its POST.
-            const budgetStopsGpu = remoteBudgetBlocks({
-              provider: "s2-clone",
-              path: "book",
-              jobId,
-              sections: render.map(String),
-              bookSections: total,
-              estCostUsd: 0.05,
-            });
             if (
-              !budgetStopsGpu &&
               admission.mode === "share" &&
               modalCloneJobBackoffRemainingMs(jobId) <= 0
             ) {
@@ -3763,9 +3706,7 @@ async function runClaimedTick(
                       firstLight: !otherPlay.started,
                     },
                   ],
-                  poolWarm: budgetStopsGpu
-                    ? false
-                    : reuseWarmGpu || (await modalCloneBookHasSpareContainer(jobId)),
+                  poolWarm: reuseWarmGpu || (await modalCloneBookHasSpareContainer(jobId)),
                   batch,
                 });
                 if (turn.bookId !== jobId || !turn.call) {
@@ -3852,7 +3793,6 @@ async function runClaimedTick(
                         workMs: renderOpts?.workMs,
                         warmBatch: renderOpts?.warmBatch === true,
                         fallback: omnivoiceFallback || renderOpts?.fallback === true,
-                        bookSections: total,
                       }),
                     stage: stageSection,
                     log: (message) => console.log(`[Job ${jobId}] ${message}`),
@@ -3942,15 +3882,6 @@ async function runClaimedTick(
               nextIndex: job.next_section_index ?? 0,
               total: job.total_sections ?? 0,
             };
-          }
-          if (dispatch?.budgetStop) {
-            return finishBudgetStop(
-              jobId,
-              lease,
-              segments,
-              job.next_section_index ?? 0,
-              job.total_sections ?? total
-            );
           }
           if (
             dispatch?.held &&
@@ -4475,18 +4406,6 @@ async function runClaimedTick(
 
     if (providerCapFull) throw new ProviderSlotBusyError("provider");
 
-    // A section that could not be placed inside the restore budget must not
-    // open another compile-length wait. Park the book here, with its sections
-    // already stored. The snapshot, if one was abandoned, is the off-path RPC.
-    if (cloneBudgetStop) {
-      return finishBudgetStop(
-        jobId,
-        lease,
-        segments,
-        job.next_section_index ?? 0,
-        total
-      );
-    }
     if (cloneColdSeen && clonePin === "omnivoice") {
       const started = Number(job.clone_wait_started_at ?? 0);
       const waitedMs = started > 0 ? Date.now() - started * 1000 : 0;
@@ -5300,12 +5219,10 @@ async function synthesizeChecked(
     checked = await synthesizeSettled(sectionArgs, rate);
   } catch (err) {
     if (err instanceof ModalCloneHeldError) {
-      if (err.reason === "budget") return { ok: false, error: err.message, budget: true };
       return { ok: false, error: err.message, held: true };
     }
     const { RemoteCallRefused } = await import("@/lib/remote/layer");
     if (err instanceof RemoteCallRefused) {
-      if (err.code === "budget") return { ok: false, error: err.message, budget: true };
       return { ok: false, error: err.message, held: true };
     }
     throw err;
@@ -5729,7 +5646,6 @@ async function synthesizeSection(args: {
           continue;
         }
         if (err instanceof ModalCloneHeldError) {
-          if (err.reason === "budget") return { ok: false, error: err.message, budget: true };
           return { ok: false, error: err.message, held: true };
         }
         if (err instanceof ModalCloneColdError) {

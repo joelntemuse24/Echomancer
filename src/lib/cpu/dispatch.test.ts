@@ -157,8 +157,6 @@ describe("a remote refusal is not an accepted placement", () => {
   afterEach(() => {
     resetRemoteLayerForTests();
     vi.unstubAllGlobals();
-    delete process.env.REMOTE_ENFORCE_BUDGETS;
-    delete process.env.REMOTE_BOOK_BUDGET_USD;
   });
 
   async function refusedTask(id: string, jobId: string) {
@@ -197,23 +195,6 @@ describe("a remote refusal is not an accepted placement", () => {
     expect(line).toContain('"result":"deferred"');
     expect(line).not.toContain("network");
     expect(line).not.toContain('"result":"accepted"');
-  });
-
-  it("releases the lease when the daily budget refuses the call", async () => {
-    process.env.REMOTE_ENFORCE_BUDGETS = "1";
-    process.env.REMOTE_BOOK_BUDGET_USD = "0.001";
-    const { result, row, logs, fetchMock } = await refusedTask(
-      "master:job-budget:0",
-      "job-budget"
-    );
-    expect(result).toBe("deferred");
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(row?.status).toBe("queued");
-    expect(row?.lease_expires_at).toBeNull();
-    const line = logs.find((item) => item.includes("cpu_dispatch")) ?? "";
-    expect(line).toContain('"error":"budget"');
-    expect(line).toContain('"result":"deferred"');
-    expect(line).not.toContain("network");
   });
 
   it("fish and kokoro callers do not record a refusal as an accepted network error", () => {

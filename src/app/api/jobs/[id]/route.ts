@@ -32,7 +32,6 @@ import {
 import { nudgeStaleTakehomeJobIfNeeded } from "@/lib/tts/process-job";
 import { enqueueTakehomeAdvance } from "@/lib/jobs/takehome-dispatch";
 import { releaseJobFlights } from "@/lib/remote/layer";
-import { resetBookRemoteSpend } from "@/lib/remote/store";
 import { advanceStuckExtract } from "@/lib/jobs/dispatch-extract";
 import { getUploadByStoragePath, uploadStatus } from "@/lib/turso/uploads";
 import {
@@ -344,7 +343,6 @@ export async function PATCH(
 
     if (job.job_kind === "takehome" || job.job_kind == null) {
       releaseJobFlights(id, { resume: true });
-      await resetBookRemoteSpend(id);
       await enqueueTakehomeAdvance(id, { resume: true });
     }
 

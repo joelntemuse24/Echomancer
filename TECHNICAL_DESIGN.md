@@ -109,8 +109,8 @@ There is no per-account or global character allowance on clone generation.
 `MODAL_S2_USER_DAILY_CHARS` and `MODAL_S2_GLOBAL_DAILY_CHARS` are inert.
 Usage is still written to `usage_logs` (`action: "modal_s2_clone"`), and a
 failed insert does not stop the book (`recordModalCloneUsage` in
-`src/lib/tts/providers/modal-clone-guard.ts`). Spend is bounded by the
-remote-call budgets instead (§28). A real provider auth, quota, or billing
+`src/lib/tts/providers/modal-clone-guard.ts`). There is no app spend or
+time budget on any remote path. A real provider auth, quota, or billing
 error is still an error and keeps the provider's message.
 
 ---
@@ -199,7 +199,8 @@ not a ceiling the code enforces.
    (`claimTakehomeLease`), respecting per-user and global caps,
    `takehome_fairness`, provider slots, and for clones one `modal_gpu_leases`
    row per book. Every remote call is admitted by the remote-call layer,
-   which can refuse on budget (§19, §28, "Remote calls").
+   which joins a call already in flight and refuses a stopped book
+   (§19, §28, "Remote calls").
 5. **Freeze and section.** The first claim writes `speakable.txt` and
    `sections.json`, then returns so synthesis can start. `playback-chapters.json`
    is written on a later turn, one chapter per event-loop turn, and the
@@ -3466,43 +3467,19 @@ it, and then scales to zero after its scaledown window.
 will hand out (`src/lib/tts/providers/modal-gpu-lease.ts`). It does not start
 or reserve GPUs; the Modal max above is the real ceiling.
 
-### Remote-call budgets — `src/lib/remote/layer.ts` (Implemented)
+### Remote calls — `src/lib/remote/layer.ts` (Implemented)
 
-Calls to the paid remotes go through the remote-call layer, which tracks each
-flight and its spend (`remote_calls`). `countsTowardGpuBudget` counts
-`s2-clone`, `modal-cpu`, and `prewarm` on every path, including `preview`.
-Kokoro is CPU: its $0.01 reservation does not count. Fish calls are never
-counted, and other providers are not counted on the preview path. Admission
-checks four budgets before a counted call is made:
-
-| Env | Default |
-|-----|---------|
-| `REMOTE_BOOK_BUDGET_USD` | 20 per book, the floor |
-| `REMOTE_DAILY_BUDGET_USD` | 80 per day |
-| `REMOTE_BOOK_BUDGET_MS` | 6 h of remote time per book, the floor |
-| `REMOTE_DAILY_BUDGET_MS` | 12 h of remote time per day |
-
-A call that names `bookSections` raises the per-book floor to that many
-sections times this call's per-section estimate, times three, with wall time
-divided by lanes. Daily caps stay fixed. Budgets are enforced unless
-`REMOTE_ENFORCE_BUDGETS=0`; under Vitest they are off unless it is `1`. A
-breach parks a book that already has audio, or that has fewer than six
-failed sections: status `queued`, ready files kept, retry in 15 minutes.
-Six failed sections and none ready fails the book with "This book is over
-its remote-call budget." Retry (`PATCH` action `retry`) zeroes that book's
-open and abandoned `remote_calls` rows so the next admit is not refused by
-the old ledger. A flight that already has a success, failure, timeout, or
-cancel is left alone, so retry does not wipe the dollars of a finished
-GPU call. A clone book the ledger will refuse does not GET `/ready` on
-the way to that park. An open row older than the per-call cap is closed
-at its start so it does not charge a six-hour wall. The admit-time dollar
-estimate stays on that `started` row, so the daily cap still counts the
-GPU reservation. Remote time is the merged busy interval of a
-book's calls (`mergedIntervalMs`). The Stop button
-(`POST /api/jobs/[id]/cancel`) and `DELETE /api/jobs/[id]` call
-`stopBookRemotely` (`src/lib/remote/stop.ts`), which refuses new remote
-calls for that book in this process and asks the worker to drain the calls
-it holds (`requestBookDrain`).
+Calls to the paid remotes go through the remote-call layer. It tracks one
+flight per provider, book, and section (`remote_calls`) so a restart can
+rejoin a call that is still running and so Stop can cancel it. It does
+not price a call and it does not refuse one for spend or elapsed time.
+A second start of the same section joins the running call. A stopped book
+is refused. The Stop button (`POST /api/jobs/[id]/cancel`) and
+`DELETE /api/jobs/[id]` call `stopBookRemotely` (`src/lib/remote/stop.ts`),
+which refuses new remote calls for that book in this process and asks the
+worker to drain the calls it holds (`requestBookDrain`). Per-book Kokoro
+lane fair-share (`planKokoroBookLanes`) is isolation, not a spend cap.
+Per-call HTTP waits, function timeouts, and retry ceilings stay.
 
 ### Prewarm and capacity warm (Implemented)
 
@@ -3597,8 +3574,8 @@ it holds (`requestBookDrain`).
   The worker's `/capacity-warm` route sends a warm request for cpu/kokoro and
   calls `prewarmS2Clone` for s2. A hold does not change `min_containers`.
 - **S2 prewarm** — `prewarmS2Clone` (`src/lib/remote/prewarm.ts`) is itself a
-  remote call (provider `prewarm`, est. 90 s, est. $0.10), so it is admitted
-  against the budgets above. It runs `modal run modal/s2_clone_warm.py::prewarm`
+  remote call (provider `prewarm`). It joins an in-flight prewarm and does
+  not start a second container. It runs `modal run modal/s2_clone_warm.py::prewarm`
   and reports `unconfigured` without `MODAL_TOKEN_ID` or `MODAL_S2_WARM_CMD`.
 - **Clone pool prewarm on catalog** — `/api/tts/voices` does not call
   `requestClonePoolPrewarm`. Preview Play does not either. That POST held a
@@ -3614,7 +3591,8 @@ start the GPU (§1.3).
 ### Not verified
 
 Real per-call prices, live scaledown windows, and current monthly spend are not
-in this repo. The `estCostUsd` values are admission estimates, not invoices.
+in this repo. The clone planner's H100 figure (`cloneBookGpuBill`) is an
+estimate for tests, not a gate.
 
 ---
 
@@ -3635,8 +3613,6 @@ in this repo. The `estCostUsd` values are admission estimates, not invoices.
   ~4.5MB function body limit applies only to JSON routes.
 - **Fixed-window rate limits.** `rate_limits` counters allow a burst at a
   window edge; `storage-read` and `client-log` fail open when Turso fails.
-- **Budgets are partial.** Dollar budgets use admission estimates
-  (`estCostUsd`), and Fish hosted-API calls sit outside them.
 - **Guest library is cookie-bound.** An `anon_*` library lives only in this
   browser's `ec_session` cookie (1 year). Signing in merges it into the
   account (`mergeAnonymousOwnership`); clearing cookies or signing out before
@@ -3720,24 +3696,14 @@ and it does not stop the Modal app. `planDrain(0)` restores 0, not 1.
 id and is `running` or `still_live`. A flight with no id yet blocks cover only
 for its own book.
 
-A budget breach fails that book. It does not park it as cold and it does
-not switch narrator. Dollars come from persisted `remote_calls` rows, stored
-in milliseconds. A reload replaces that book's reservations instead of
-appending them. Overlapping Kokoro lanes count as one wall clock. The daily
-figure is the overlap of each call with the trailing 24 hours. One call is
-never charged longer than the book time budget, and the slice that is kept
-is the most recent one, so GPU time that still sits in the trailing day is
-not dropped in favour of hours that already fell out of it. An in-flight
-estimate stays on the ledger until the call ends. Elapsed time merges
-across parallel lanes; reservations still in the future are summed, because
-those calls run one after another. An abandoned row whose end was moved
-forward by a later cleanup pass is clamped once at startup and again each
-hour; a second pass does not move the end. A started row whose own end was
-slid is marked abandoned by that clamp, so the load does not treat the
-clamped span as still open and stretch it back to now. Fish hosted-API renders are
-outside that GPU budget. A clone, Kokoro, or Modal CPU call still counts
-when its path is `preview`. Under
-Vitest budgets are off unless `REMOTE_ENFORCE_BUDGETS=1`.
+Startup reloads an open flight only when it started inside the existing
+per-call kill (`cpuConcatBudgetSeconds`, floored at that function's 3600s
+default, the same number as the S2 function timeout). A Kokoro or CPU row
+with no function-call id is not reloaded: that HTTP call died with the
+process. An S2 row is reloaded, including one that has not stored an id
+yet, so a restart does not spawn a second GPU. Nothing in that window
+refuses a call for spend or elapsed time. `est_cost_usd` stays on the
+table and new rows write null.
 
 The same registry (`modalAppRegistry`) describes the S2, Kokoro, and Modal
 CPU apps. Each has `min_containers: 0`. Startup and the hourly pass load

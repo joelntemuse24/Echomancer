@@ -329,7 +329,7 @@ describe("OmniVoice is the default clone engine", () => {
     expect(inserts.map((call) => call[1]?.[12])).not.toContain("success");
     for (const call of inserts) {
       expect(call[1]?.[3]).toBe("omnivoice");
-      expect(call[1]?.[13]).toBe(0);
+      expect(call[1]?.[13]).toBeNull();
     }
     expect(updates[1]?.[1]?.[0]).toBeGreaterThan(inserts[1]?.[1]?.[10] as number);
   });

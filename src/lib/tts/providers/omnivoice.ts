@@ -355,7 +355,6 @@ async function openOmniVoiceCall(
     section: sections.join(","),
     outcome: "started",
     startedAt,
-    estCostUsd: 0,
   }).catch(() => undefined);
   return { id, startedAt };
 }

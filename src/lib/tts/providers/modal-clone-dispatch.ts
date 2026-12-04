@@ -33,7 +33,6 @@
  * one restore plus one section, and only then does the book fan out.
  */
 
-import { remoteBudgetBlocks } from "@/lib/remote/layer";
 import {
   ModalCloneColdError,
   ModalCloneHeldError,
@@ -253,8 +252,6 @@ export interface LaneDispatchResult {
    * has. This does not kick a compile and does not start the Fish clock.
    */
   held: boolean;
-  /** The book is over its remote-call budget. Fail it. Do not park it cold. */
-  budgetStop: boolean;
   /**
    * The control function answered HTTP 5xx for the whole accept window.
    * The spawn did not happen. Fail the book. Do not park it and do not
@@ -306,7 +303,6 @@ interface WaveOutcome {
   selfBackoff: boolean;
   abortedWarm: boolean;
   held: boolean;
-  budgetStop: boolean;
   controlRejected: string | null;
 }
 
@@ -333,7 +329,6 @@ interface DispatchTally {
   selfBackoff: boolean;
   abortedWarm: boolean;
   held: boolean;
-  budgetStop: boolean;
   controlRejected: string | null;
 }
 
@@ -359,7 +354,6 @@ function emptyTally(): DispatchTally {
     selfBackoff: false,
     abortedWarm: false,
     held: false,
-    budgetStop: false,
     controlRejected: null,
   };
 }
@@ -394,7 +388,6 @@ function mergeWave(tally: DispatchTally, wave: WaveOutcome): void {
   if (wave.selfBackoff) tally.selfBackoff = true;
   if (wave.abortedWarm) tally.abortedWarm = true;
   if (wave.held) tally.held = true;
-  if (wave.budgetStop) tally.budgetStop = true;
   if (wave.controlRejected && !tally.controlRejected) {
     tally.controlRejected = wave.controlRejected;
   }
@@ -518,28 +511,14 @@ export async function dispatchModalCloneLanes(
 async function dispatchBookWave(opts: LaneDispatchOptions): Promise<LaneDispatchResult> {
   const log = opts.log ?? (() => {});
   const backingOff = opts.jobId ? modalCloneJobBackoffRemainingMs(opts.jobId) > 0 : false;
-  // /ready restores a GPU container. A book the ledger will refuse must not
-  // pay that restore on the way to the park. The render admit throws first.
-  const budgetStopsGpu = opts.jobId
-    ? remoteBudgetBlocks({
-        provider: "s2-clone",
-        path: "book",
-        jobId: opts.jobId,
-        sections: opts.indexes.map(String),
-        estCostUsd: 0.05,
-      })
-    : false;
-  if (!backingOff && !budgetStopsGpu) await refreshModalCloneAudioTransport();
+  if (!backingOff) await refreshModalCloneAudioTransport();
   const tally = emptyTally();
   let firstLight: FirstLightReport | null = null;
   const publishState: { error: unknown } = { error: null };
   let publishChain: Promise<void> = Promise.resolve();
-  let poolWarm = budgetStopsGpu
-    ? false
-    : (opts.poolWarm ??
-      (opts.jobId
-        ? await modalCloneBookHasSpareContainer(opts.jobId)
-        : modalClonePoolIsWarm()));
+  let poolWarm =
+    opts.poolWarm ??
+    (opts.jobId ? await modalCloneBookHasSpareContainer(opts.jobId) : modalClonePoolIsWarm());
   let pending = [...opts.indexes].sort((a, b) => a - b);
   let started = opts.playbackStarted === true;
   // `bufferedMs` is wall time left at 1.5×. Each finished call subtracts
@@ -835,7 +814,6 @@ async function finishDispatch(
     selfBackoff: tally.selfBackoff,
     abortedWarm: tally.abortedWarm,
     held: tally.held,
-    budgetStop: tally.budgetStop,
     controlRejected: tally.controlRejected,
     firstLight,
   };
@@ -891,7 +869,6 @@ async function runWave(
   let selfBackoff = false;
   let abortedWarm = false;
   let held = false;
-  let budgetStop = false;
   let controlRejected: string | null = null;
 
   if (attempted.length === 0) {
@@ -918,7 +895,6 @@ async function runWave(
       selfBackoff: false,
       abortedWarm: false,
       held: false,
-      budgetStop: false,
       controlRejected: null,
     };
   }
@@ -1061,8 +1037,7 @@ async function runWave(
     const err = result.error;
     if (!err) continue;
     if (err instanceof ModalCloneHeldError) {
-      if (err.reason === "budget") budgetStop = true;
-      else held = true;
+      held = true;
       continue;
     }
     if (err instanceof ModalCloneColdError && err.clientAborted) {
@@ -1158,7 +1133,6 @@ async function runWave(
     selfBackoff,
     abortedWarm,
     held,
-    budgetStop,
     controlRejected,
   };
 }

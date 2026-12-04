@@ -300,9 +300,7 @@ async function postCpuPlacement(
   const acceptMs = cpuDispatchWaitMs(kind);
   const task = await getCpuTask(taskId);
   let response: Response;
-  let remoteCallRefusal: (
-    err: unknown
-  ) => "cancelled" | "budget" | "in_flight" | null = () => null;
+  let remoteCallRefusal: (err: unknown) => "cancelled" | "in_flight" | null = () => null;
   try {
     const imported = await import("@/lib/remote/http");
     const remoteFetch = imported.remoteFetch;
@@ -313,7 +311,6 @@ async function postCpuPlacement(
         provider: "modal-cpu",
         jobId: task?.job_id ?? undefined,
         section: taskId,
-        estCostUsd: 0.02,
         url,
         init: {
           method: "POST",
@@ -341,15 +338,11 @@ async function postCpuPlacement(
     }
   } catch (err) {
     const refusal = remoteCallRefusal(err);
-    // A budget or cancel refusal never left this process. It is not a
-    // network error and the container did not accept the POST. Keeping
-    // the placement claimed it for the lease (180s) with nobody running.
-    if (refusal === "budget" || refusal === "cancelled") {
-      await releaseCpuPlacement(
-        taskId,
-        owner,
-        refusal === "budget" ? "remote call refused: budget" : "remote call refused: cancelled"
-      );
+    // A cancel never left this process. It is not a network error and
+    // the container did not accept the POST. Keeping the placement
+    // claimed it for the lease with nobody running.
+    if (refusal === "cancelled") {
+      await releaseCpuPlacement(taskId, owner, "remote call refused: cancelled");
       logCpu({
         event: "cpu_dispatch",
         id: taskId,

@@ -24,7 +24,6 @@ export async function remoteFetch(opts: {
   path?: RemotePath;
   jobId?: string;
   section: string;
-  estCostUsd?: number;
   url: string;
   init: RequestInit;
 }): Promise<Response> {
@@ -33,7 +32,6 @@ export async function remoteFetch(opts: {
     path: opts.path ?? "book",
     jobId: opts.jobId,
     sections: [opts.section],
-    estCostUsd: opts.estCostUsd,
     signal: opts.init.signal ?? undefined,
     abortSettlesAs: "failure",
     execute: async ({ signal, setCallId }) => {
@@ -50,10 +48,8 @@ export async function remoteFetch(opts: {
   });
 }
 
-/** budget and cancelled never reached a container. in_flight may still be running. */
-export function remoteCallRefusal(
-  err: unknown
-): "cancelled" | "budget" | "in_flight" | null {
+/** A cancel never reached a container. in_flight may still be running. */
+export function remoteCallRefusal(err: unknown): "cancelled" | "in_flight" | null {
   return err instanceof RemoteCallRefused ? err.code : null;
 }
 

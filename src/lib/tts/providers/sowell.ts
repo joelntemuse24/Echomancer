@@ -109,7 +109,6 @@ async function onePiece(
         provider: "kokoro",
         jobId: input.jobId,
         section: remoteSectionKey(input.sectionIndex, text),
-        estCostUsd: 0.01,
         url,
         init: {
           method: "POST",
