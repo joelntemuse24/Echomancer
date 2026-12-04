@@ -747,6 +747,30 @@ describe("daily remote budget", () => {
       now,
     });
     expect(scaledAdmit.kind).toBe("start");
+
+    replacePersistedSpend([
+      {
+        key: "day",
+        jobId: "other-day",
+        provider: "s2-clone",
+        path: "book",
+        usd: 80,
+        start: now - 1_000,
+        end: now,
+        closed: true,
+      },
+    ]);
+    const overDay = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "long-clone-day",
+      sections: ["0"],
+      estCostUsd: 0.01,
+      bookSections: 2505,
+      enforceBudget: true,
+      now,
+    });
+    expect(overDay.kind).toBe("blocked");
   });
 
   it("parks a book that already has audio and fails a book that never started", () => {
@@ -872,5 +896,67 @@ describe("daily remote budget", () => {
       now,
     });
     expect(next.kind).toBe("start");
+  });
+
+  it("keeps a finished flight's dollars and another book's spend on retry", async () => {
+    await resetDatabase();
+    const now = Date.now();
+    await persistRemoteEvent({
+      id: "ok-start",
+      flightKey: "s2-clone|retry-book|0",
+      idempotencyKey: "s2-clone|retry-book|0",
+      provider: "s2-clone",
+      path: "book",
+      jobId: "retry-book",
+      section: "0",
+      outcome: "started",
+      startedAt: now - 5_000,
+      estCostUsd: 12,
+    });
+    await persistRemoteEvent({
+      id: "ok-done",
+      flightKey: "s2-clone|retry-book|0",
+      idempotencyKey: "s2-clone|retry-book|0-done",
+      provider: "s2-clone",
+      path: "book",
+      jobId: "retry-book",
+      section: "0",
+      outcome: "success",
+      startedAt: now - 5_000,
+      endedAt: now - 1_000,
+      estCostUsd: 12,
+    });
+    await persistRemoteEvent({
+      id: "open-only",
+      flightKey: "s2-clone|retry-book|1",
+      idempotencyKey: "s2-clone|retry-book|1",
+      provider: "s2-clone",
+      path: "book",
+      jobId: "retry-book",
+      section: "1",
+      outcome: "started",
+      startedAt: now - 2_000,
+      estCostUsd: 25,
+    });
+    await persistRemoteEvent({
+      id: "other-start",
+      flightKey: "s2-clone|other-book|0",
+      idempotencyKey: "s2-clone|other-book|0",
+      provider: "s2-clone",
+      path: "book",
+      jobId: "other-book",
+      section: "0",
+      outcome: "started",
+      startedAt: now - 2_000,
+      estCostUsd: 9,
+    });
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    expect(bookSpend("retry-book", now).usd).toBeCloseTo(37);
+    await resetBookRemoteSpend("retry-book");
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    expect(bookSpend("retry-book", now).usd).toBeCloseTo(12);
+    expect(bookSpend("other-book", now).usd).toBeCloseTo(9);
   });
 });

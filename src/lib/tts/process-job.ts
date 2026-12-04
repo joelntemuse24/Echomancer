@@ -202,7 +202,7 @@ import {
   KOKORO_RUNTIME_MISMATCH_HOLD_SEC,
 } from "@/lib/tts/drew-voice";
 import { drainBookCalls } from "@/lib/remote/drain-book";
-import { haltBook, releaseJobFlights, remoteBudgetDisposition, RemoteCallRefused } from "@/lib/remote/layer";
+import { haltBook, releaseJobFlights, remoteBudgetBlocks, remoteBudgetDisposition, RemoteCallRefused } from "@/lib/remote/layer";
 import {
   SOWELL_CACHE_VARIANT,
   sowellBookLanes,
@@ -3700,7 +3700,19 @@ async function runClaimedTick(
               ttlSeconds: LEASE_TTL_SECONDS,
               charCount: text.length,
             });
+            // /ready is a web endpoint on the GPU class. A book the ledger
+            // will refuse must not restore a container on the way to the park.
+            // The render admit uses this same check and throws before its POST.
+            const budgetStopsGpu = remoteBudgetBlocks({
+              provider: "s2-clone",
+              path: "book",
+              jobId,
+              sections: render.map(String),
+              bookSections: total,
+              estCostUsd: 0.05,
+            });
             if (
+              !budgetStopsGpu &&
               admission.mode === "share" &&
               modalCloneJobBackoffRemainingMs(jobId) <= 0
             ) {
@@ -3748,8 +3760,9 @@ async function runClaimedTick(
                       firstLight: !otherPlay.started,
                     },
                   ],
-                  poolWarm:
-                    reuseWarmGpu || (await modalCloneBookHasSpareContainer(jobId)),
+                  poolWarm: budgetStopsGpu
+                    ? false
+                    : reuseWarmGpu || (await modalCloneBookHasSpareContainer(jobId)),
                   batch,
                 });
                 if (turn.bookId !== jobId || !turn.call) {

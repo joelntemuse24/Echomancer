@@ -2282,6 +2282,11 @@ describe("remote budget parks a book that can resume", () => {
         return Array.isArray(body.items);
       });
       expect(synthesized).toHaveLength(0);
+      const urls = fetchMock.mock.calls.map(
+        (call) => `${(call[1] as RequestInit | undefined)?.method ?? "GET"} ${String(call[0])}`
+      );
+      // A budget refusal must not probe or restore a GPU on the way to the park.
+      expect(urls).toEqual([]);
     } finally {
       delete process.env.REMOTE_ENFORCE_BUDGETS;
     }

@@ -586,6 +586,60 @@ export function dailySpendOf(rows: readonly SpendRow[], now = Date.now()): { usd
 }
 
 /**
+ * True when this call would be refused for the GPU budget. Reads the
+ * ledger and does not reserve a flight or write a row.
+ */
+export function remoteBudgetBlocks(
+  input: AdmitInput & { enforceBudget?: boolean; caps?: Partial<BudgetCaps> }
+): boolean {
+  const now = input.now ?? Date.now();
+  const sections = (input.sections ?? []).map(String);
+  if (!budgetsEnabled(input.enforceBudget) || !countsTowardGpuBudget(input.provider, input.path)) {
+    return false;
+  }
+  const estCostUsd = Math.max(0, input.estCostUsd ?? 0);
+  const estMs = Math.max(0, input.estMs ?? 0);
+  const floor = { ...defaultBudgetCaps(), ...input.caps };
+  const scaled =
+    input.bookSections && input.bookSections > 0
+      ? scaledBookCaps(
+          {
+            bookSections: input.bookSections,
+            callSections: Math.max(1, sections.length),
+            callUsd: estCostUsd,
+            callMs: estMs,
+            lanes: input.bookLanes,
+          },
+          floor
+        )
+      : null;
+  const caps = scaled ? { ...floor, bookUsd: scaled.bookUsd, bookMs: scaled.bookMs } : floor;
+  if (estMs > caps.bookMs || estMs > caps.dailyMs) return true;
+  const pending: SpendRow = {
+    key: "pending",
+    jobId: input.jobId,
+    provider: input.provider,
+    path: input.path,
+    gpu: true,
+    usd: estCostUsd,
+    start: now,
+    end: now + estMs,
+  };
+  const bookRows = input.jobId
+    ? spend.filter((row) => row.jobId === input.jobId && rowCountsAsGpu(row))
+    : [];
+  const dayRows = spend.filter((row) => rowCountsAsGpu(row));
+  const bookUsd = bookRows.reduce((sum, row) => sum + row.usd, 0);
+  const bookWall = input.jobId ? accountedMs(intervalsOf([...bookRows, pending], now), now) : 0;
+  const day = dailySpendOf([...dayRows, pending], now);
+  return (
+    (Boolean(input.jobId) && (bookUsd + estCostUsd > caps.bookUsd || bookWall > caps.bookMs)) ||
+    day.usd > caps.dailyUsd ||
+    day.ms > caps.dailyMs
+  );
+}
+
+/**
  * Admit one remote call. A running identical call is joined. Any overlap
  * with a call that is still live (including after the local wait aborted)
  * is refused. A halted book never starts a new call.
@@ -652,81 +706,28 @@ export function admitRemoteCall(
   const estCostUsd = Math.max(0, input.estCostUsd ?? 0);
   const estMs = Math.max(0, input.estMs ?? 0);
   if (
-    budgetsEnabled(input.enforceBudget) &&
-    countsTowardGpuBudget(input.provider, input.path)
+    remoteBudgetBlocks({
+      ...input,
+      sections,
+      estCostUsd,
+      estMs,
+      now,
+    })
   ) {
-    const floor = { ...defaultBudgetCaps(), ...input.caps };
-    const scaled =
-      input.bookSections && input.bookSections > 0
-        ? scaledBookCaps(
-            {
-              bookSections: input.bookSections,
-              callSections: Math.max(1, sections.length),
-              callUsd: estCostUsd,
-              callMs: estMs,
-              lanes: input.bookLanes,
-            },
-            floor
-          )
-        : null;
-    const caps = scaled ? { ...floor, bookUsd: scaled.bookUsd, bookMs: scaled.bookMs } : floor;
-    // One call longer than a book's own cap would otherwise be charged as
-    // that cap and admitted, then run past it.
-    if (estMs > caps.bookMs || estMs > caps.dailyMs) {
-      record({
-        flightKey: key,
-        idempotencyKey,
-        provider: input.provider,
-        path: input.path,
-        jobId: input.jobId,
-        section: sections.join(","),
-        outcome: "refused",
-        startedAt: now,
-        endedAt: now,
-        estCostUsd,
-        error: "budget",
-      });
-      return { kind: "blocked", reason: "budget" };
-    }
-    const pending: SpendRow = {
-      key: "pending",
-      jobId: input.jobId,
+    record({
+      flightKey: key,
+      idempotencyKey,
       provider: input.provider,
       path: input.path,
-      gpu: true,
-      usd: estCostUsd,
-      start: now,
-      end: now + estMs,
-    };
-    const bookRows = input.jobId
-      ? spend.filter((row) => row.jobId === input.jobId && rowCountsAsGpu(row))
-      : [];
-    const dayRows = spend.filter((row) => rowCountsAsGpu(row));
-    const bookUsd = bookRows.reduce((sum, row) => sum + row.usd, 0);
-    const bookWall = input.jobId
-      ? accountedMs(intervalsOf([...bookRows, pending], now), now)
-      : 0;
-    const day = dailySpendOf([...dayRows, pending], now);
-    const over =
-      (input.jobId && (bookUsd + estCostUsd > caps.bookUsd || bookWall > caps.bookMs)) ||
-      day.usd > caps.dailyUsd ||
-      day.ms > caps.dailyMs;
-    if (over) {
-      record({
-        flightKey: key,
-        idempotencyKey,
-        provider: input.provider,
-        path: input.path,
-        jobId: input.jobId,
-        section: sections.join(","),
-        outcome: "refused",
-        startedAt: now,
-        endedAt: now,
-        estCostUsd,
-        error: "budget",
-      });
-      return { kind: "blocked", reason: "budget" };
-    }
+      jobId: input.jobId,
+      section: sections.join(","),
+      outcome: "refused",
+      startedAt: now,
+      endedAt: now,
+      estCostUsd,
+      error: "budget",
+    });
+    return { kind: "blocked", reason: "budget" };
   }
 
   const flight: Flight = {

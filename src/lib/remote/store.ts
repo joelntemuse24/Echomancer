@@ -475,7 +475,11 @@ export async function repairInflatedRemoteCalls(
 
 /**
  * Retry of a failed book. Open rows and rows the repair marked abandoned
- * stop charging this job. A successful row is left alone.
+ * stop charging this job.
+ *
+ * Spend is loaded from the `started` row. Rewriting that row also drops a
+ * finished flight, so a flight with a success, failure, timeout, or
+ * cancel is left alone. Another job's rows are not in this update.
  */
 export async function resetBookRemoteSpend(jobId: string): Promise<number> {
   forgetJobSpend(jobId);
@@ -487,9 +491,11 @@ export async function resetBookRemoteSpend(jobId: string): Promise<number> {
            outcome = 'abandoned',
            ended_at = started_at
        WHERE job_id = ?
-         AND (
-           outcome IN ('started', 'still_live', 'submit_unconfirmed')
-           OR status = 'abandoned'
+         AND outcome IN ('started', 'still_live', 'submit_unconfirmed', 'abandoned')
+         AND NOT EXISTS (
+           SELECT 1 FROM remote_calls AS terminal
+           WHERE terminal.flight_key = remote_calls.flight_key
+             AND terminal.outcome IN ('success', 'failure', 'timeout', 'cancelled')
          )`,
       [jobId]
     );

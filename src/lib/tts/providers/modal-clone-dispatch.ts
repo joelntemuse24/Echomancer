@@ -33,6 +33,7 @@
  * one restore plus one section, and only then does the book fan out.
  */
 
+import { remoteBudgetBlocks } from "@/lib/remote/layer";
 import {
   ModalCloneColdError,
   ModalCloneHeldError,
@@ -517,16 +518,28 @@ export async function dispatchModalCloneLanes(
 async function dispatchBookWave(opts: LaneDispatchOptions): Promise<LaneDispatchResult> {
   const log = opts.log ?? (() => {});
   const backingOff = opts.jobId ? modalCloneJobBackoffRemainingMs(opts.jobId) > 0 : false;
-  if (!backingOff) await refreshModalCloneAudioTransport();
+  // /ready restores a GPU container. A book the ledger will refuse must not
+  // pay that restore on the way to the park. The render admit throws first.
+  const budgetStopsGpu = opts.jobId
+    ? remoteBudgetBlocks({
+        provider: "s2-clone",
+        path: "book",
+        jobId: opts.jobId,
+        sections: opts.indexes.map(String),
+        estCostUsd: 0.05,
+      })
+    : false;
+  if (!backingOff && !budgetStopsGpu) await refreshModalCloneAudioTransport();
   const tally = emptyTally();
   let firstLight: FirstLightReport | null = null;
   const publishState: { error: unknown } = { error: null };
   let publishChain: Promise<void> = Promise.resolve();
-  let poolWarm =
-    opts.poolWarm ??
-    (opts.jobId
-      ? await modalCloneBookHasSpareContainer(opts.jobId)
-      : modalClonePoolIsWarm());
+  let poolWarm = budgetStopsGpu
+    ? false
+    : (opts.poolWarm ??
+      (opts.jobId
+        ? await modalCloneBookHasSpareContainer(opts.jobId)
+        : modalClonePoolIsWarm()));
   let pending = [...opts.indexes].sort((a, b) => a - b);
   let started = opts.playbackStarted === true;
   // `bufferedMs` is wall time left at 1.5×. Each finished call subtracts

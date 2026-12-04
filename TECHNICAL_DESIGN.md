@@ -3489,7 +3489,10 @@ failed sections: status `queued`, ready files kept, retry in 15 minutes.
 Six failed sections and none ready fails the book with "This book is over
 its remote-call budget." Retry (`PATCH` action `retry`) zeroes that book's
 open and abandoned `remote_calls` rows so the next admit is not refused by
-the old ledger. An open row older than the per-call cap is closed at its
+the old ledger. A flight that already has a success, failure, timeout, or
+cancel is left alone, so retry does not wipe the dollars of a finished
+GPU call. A clone book the ledger will refuse does not GET `/ready` on
+the way to that park. An open row older than the per-call cap is closed at its
 start with no dollar charge. Remote time is the merged busy interval of a
 book's calls (`mergedIntervalMs`). The Stop button
 (`POST /api/jobs/[id]/cancel`) and `DELETE /api/jobs/[id]` call
