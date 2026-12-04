@@ -2357,10 +2357,7 @@ async function runClaimedTick(
   const frozenPromise = loadFrozenScript(jobId).catch(() => null);
   try {
     catalog = job.catalog_voice_id
-      ? await getCatalogVoice(job.catalog_voice_id, {
-          hdEnabled: true,
-          userId: job.user_id,
-        })
+      ? await getCatalogVoice(job.catalog_voice_id, { userId: job.user_id, })
       : undefined;
   } catch {
     catalog = undefined;

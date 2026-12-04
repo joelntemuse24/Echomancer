@@ -346,10 +346,7 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
     `SELECT user_id FROM cloned_voices WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
     [rowId]
   );
-  const catalog = await getCatalogVoice(catalogVoiceId, {
-    hdEnabled: true,
-    userId: owner?.user_id || undefined,
-  });
+  const catalog = await getCatalogVoice(catalogVoiceId, { userId: owner?.user_id || undefined, });
   if (!catalog) {
     await releaseClonePreviewBake(rowId);
     return { status: 404, json: { error: "That voice isn't available.", code: "NOT_FOUND" } };

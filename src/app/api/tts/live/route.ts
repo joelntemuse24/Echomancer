@@ -29,8 +29,7 @@ import {
   createRateLimiter,
   rateLimitIdentity,
 } from "@/lib/rate-limit";
-import { isHdVoice, isPremiumHdEnabled } from "@/lib/tts/premium";
-import { isResearchVoice } from "@/lib/tts/research-preview";
+import { isHdVoice } from "@/lib/tts/premium";
 import { userFriendlyError } from "@/lib/errors-ui";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
 import { heartReady } from "@/lib/tts/heart-voice";
@@ -172,10 +171,7 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
     // never binds a new request to the unlisted Paradee row.
     const catalog = await getCatalogVoice(
       coercePlainCatalogVoiceId(input.catalogVoiceId, { heart: heartReady() }),
-      {
-        hdEnabled: true,
-        userId,
-      }
+      { userId }
     );
     if (!catalog) {
       return NextResponse.json(
@@ -201,12 +197,7 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
       );
     }
 
-    if (
-      !isResearchVoice(catalog) &&
-      catalog.provider !== "fish" &&
-      isHdVoice(catalog) &&
-      !isPremiumHdEnabled({ ip, userId })
-    ) {
+    if (catalog.provider !== "fish" && isHdVoice(catalog)) {
       return NextResponse.json(
         { error: "HD voices are a premium feature. Use a standard narrator." },
         { status: 403 }

@@ -6,8 +6,7 @@ import {
   createRateLimiter,
   rateLimitIdentity,
 } from "@/lib/rate-limit";
-import { isHdVoice, isPremiumHdEnabled } from "@/lib/tts/premium";
-import { isResearchVoice } from "@/lib/tts/research-preview";
+import { isHdVoice } from "@/lib/tts/premium";
 import { userFriendlyError } from "@/lib/errors-ui";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
 import { readStockPreview } from "@/lib/tts/stock-preview-file";
@@ -85,18 +84,12 @@ export async function POST(request: NextRequest) {
       return previewAudioResponse(recorded, "audio/mpeg");
     }
 
-    let catalog = await getCatalogVoice(coercedId, {
-      hdEnabled: true,
-      userId,
-    });
+    let catalog = await getCatalogVoice(coercedId, { userId });
     // A leftover Expressive request, or a stale Echomancer Andrew id, is Drew
     // now. With Drew's endpoint unset there is no sample, and the route says
     // so instead of synthesizing a narrator that is no longer offered.
     if (!catalog && /expressive/i.test(requestedId)) {
-      catalog = await getCatalogVoice(DREW_CATALOG_VOICE_ID, {
-        hdEnabled: true,
-        userId,
-      });
+      catalog = await getCatalogVoice(DREW_CATALOG_VOICE_ID, { userId });
     }
     if (!catalog) {
       return NextResponse.json(
@@ -110,13 +103,7 @@ export async function POST(request: NextRequest) {
     const model = catalog.model;
     const catalogVoiceId = catalog.id;
 
-    // Research Free API voices skip the paid HD gate; OpenRouter HD still uses it.
-    if (
-      !isResearchVoice(catalog) &&
-      catalog.provider !== "fish" &&
-      isHdVoice(catalog) &&
-      !isPremiumHdEnabled({ ip, userId })
-    ) {
+    if (catalog.provider !== "fish" && isHdVoice(catalog)) {
       return NextResponse.json(
         { error: "HD voices are a premium feature. Use a standard narrator." },
         { status: 403 }

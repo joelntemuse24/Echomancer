@@ -117,10 +117,7 @@ export async function createStreamAudioIterator(
   }
 
   const catalog = job.catalog_voice_id
-    ? await getCatalogVoice(job.catalog_voice_id, {
-        hdEnabled: true,
-        userId: job.user_id,
-      })
+    ? await getCatalogVoice(job.catalog_voice_id, { userId: job.user_id, })
     : undefined;
   const voiceId = job.provider_voice_id || catalog?.providerVoiceId;
   if (!voiceId) throw new Error("Missing voice id");

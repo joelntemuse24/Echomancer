@@ -5,7 +5,7 @@ import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { getCatalogVoice } from "@/lib/tts/catalog";
 import { estimatePriceEur, streamMaxChars } from "@/lib/tts/pricing";
 import { handleApiError } from "@/lib/errors";
-import { isHdVoice, isPremiumHdEnabled } from "@/lib/tts/premium";
+import { isHdVoice } from "@/lib/tts/premium";
 import { requireOwnedJob } from "@/lib/auth/guard";
 import {
   clientIp,
@@ -57,7 +57,7 @@ export async function POST(
         ? parent.catalog_voice_id
         : null;
     const catalog = catalogVoiceId
-      ? await getCatalogVoice(catalogVoiceId, { hdEnabled: true })
+      ? await getCatalogVoice(catalogVoiceId)
       : undefined;
 
     const parentTtsOptions =
@@ -81,10 +81,6 @@ export async function POST(
       isHdVoice({
         model: `${parentModel} ${providerVoiceId}`,
         tags: catalog?.tags,
-      }) &&
-      !isPremiumHdEnabled({
-        ip: clientIp(request),
-        userId: session.userId,
       })
     ) {
       return NextResponse.json(

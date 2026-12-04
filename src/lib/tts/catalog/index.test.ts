@@ -3,19 +3,10 @@ import type { CatalogVoice } from "@/lib/tts/types";
 
 const mocks = vi.hoisted(() => ({
   fetchOpenRouterCatalogVoices: vi.fn(),
-  isResearchPreviewConfigured: vi.fn(() => false),
-  listResearchPreviewVoices: vi.fn(() => [] as CatalogVoice[]),
-  getResearchPreviewVoice: vi.fn(() => undefined as CatalogVoice | undefined),
 }));
 
 vi.mock("./openrouter-catalog", () => ({
   fetchOpenRouterCatalogVoices: mocks.fetchOpenRouterCatalogVoices,
-}));
-
-vi.mock("@/lib/tts/research-preview", () => ({
-  isResearchPreviewConfigured: () => mocks.isResearchPreviewConfigured(),
-  listResearchPreviewVoices: () => mocks.listResearchPreviewVoices(),
-  getResearchPreviewVoice: (id: string) => mocks.getResearchPreviewVoice(id),
 }));
 
 import {
@@ -46,28 +37,9 @@ const hdVoice: CatalogVoice = {
   maxCharsPerRequest: 2800,
 };
 
-const researchStoryteller: CatalogVoice = {
-  id: "research:minimax-free:English_CaptivatingStoryteller",
-  provider: "research",
-  providerVoiceId: "English_CaptivatingStoryteller",
-  displayName: "Storyteller",
-  language: "English",
-  locale: "en-US",
-  gender: "male",
-  style: "narrative",
-  tags: ["research-preview", "minimax", "hd", "default"],
-  latencyClass: "quality",
-  model: "research/minimax-free",
-  recommendedForLongForm: true,
-  supportsNativeStream: true,
-  maxCharsPerRequest: 2000,
-};
-
 describe("Standard slim catalog", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.isResearchPreviewConfigured.mockReturnValue(false);
-    mocks.listResearchPreviewVoices.mockReturnValue([]);
     // Drew is the default and lives on our own CPU app, so the listed catalog
     // (and the default) only include it while its endpoint is configured.
     process.env.DREW_ENABLED = "1";
@@ -227,16 +199,5 @@ describe("Standard slim catalog", () => {
   it("still looks up legacy OpenRouter ids for in-flight jobs", async () => {
     mocks.fetchOpenRouterCatalogVoices.mockResolvedValue([hdVoice]);
     await expect(getCatalogVoice(hdVoice.id)).resolves.toBeUndefined();
-    const found = await getCatalogVoice(hdVoice.id, { hdEnabled: true });
-    expect(found?.id).toBe(hdVoice.id);
-  });
-
-  it("ignores MiniMax Free API env for the listed catalog", async () => {
-    mocks.isResearchPreviewConfigured.mockReturnValue(true);
-    mocks.listResearchPreviewVoices.mockReturnValue([researchStoryteller]);
-    const voices = await listCatalogVoices();
-    expect(voices.map((v) => v.id)).toEqual(["drew", "ava", "libby"]);
-    expect(voices.map((v) => v.id)).not.toContain("echomancer-andrew");
-    expect(getDefaultCatalogVoice().id).toBe(DEFAULT_VOICE_ID);
   });
 });

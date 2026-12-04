@@ -1,26 +1,4 @@
-/**
- * Soft premium gate for HD voice models (e.g. Minimax).
- * Full Stripe/auth comes later — this is flag + optional allowlist.
- */
-
-export function isPremiumHdEnabled(opts?: {
-  ip?: string | null;
-  userId?: string | null;
-}): boolean {
-  if (process.env.PREMIUM_HD_ENABLED === "true") return true;
-
-  const allowlist = (process.env.PREMIUM_HD_ALLOWLIST || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  if (allowlist.length === 0) return false;
-
-  const candidates = [opts?.ip, opts?.userId].filter(Boolean) as string[];
-  return candidates.some((c) => allowlist.includes(c));
-}
-
-/** Check if a catalog voice is a premium HD model (Minimax etc.) */
+/** MiniMax HD and `hd`-tagged models stay out of the catalog. No listed voice matches. */
 export function isHdVoice(voice: { model: string; tags?: string[] }): boolean {
   const m = voice.model.toLowerCase();
   return (

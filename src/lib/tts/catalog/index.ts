@@ -8,7 +8,6 @@ import {
   enrichCatalogVoices,
   type EnrichedCatalogVoice,
 } from "@/lib/tts/voice-persona";
-import { getResearchPreviewVoice } from "@/lib/tts/research-preview";
 import {
   cloneRowIdFromCatalogId,
   clonedVoiceToCatalog,
@@ -42,7 +41,6 @@ const catalogVoiceSchema = z.object({
     "george",
     "heart",
     "drew",
-    "research",
   ]),
   providerVoiceId: z.string(),
   displayName: z.string(),
@@ -79,17 +77,15 @@ type CatalogVoiceFilters = {
   language?: string;
   gender?: string;
   q?: string;
-  hdEnabled?: boolean;
 };
 
 type CatalogVoiceAccess = {
-  hdEnabled?: boolean;
   /** Required to resolve `clone:…` ids (user-scoped). */
   userId?: string | null;
 };
 
-function isVoiceAvailable(voice: CatalogVoice, hdEnabled = false): boolean {
-  return hdEnabled || !isHdVoice(voice);
+function isVoiceAvailable(voice: CatalogVoice): boolean {
+  return !isHdVoice(voice);
 }
 
 /**
@@ -112,8 +108,7 @@ function isVoiceAvailable(voice: CatalogVoice, hdEnabled = false): boolean {
  * uses Libby, and Michelle stays on Edge.
  *
  * Gemini / MiniMax / Fish stock presets are not listed. getCatalogVoice still
- * resolves legacy `fish-narrator` / `or:` / `research:` / `gemini-*` ids for
- * in-flight jobs.
+ * resolves legacy `fish-narrator` / `or:` / `gemini-*` ids for a stored job.
  */
 function listedStockIds(): readonly string[] {
   if (heartReady()) {
@@ -150,15 +145,14 @@ function applyFilters(
   let result = voices.filter(
     (voice) =>
       isAllowedCatalogVoice(voice) &&
-      (voice.provider === "research" ||
-        voice.provider === "fish" ||
+      (voice.provider === "fish" ||
         voice.provider === "edge" ||
         voice.provider === "paradee" ||
         voice.provider === "sowell" ||
         voice.provider === "george" ||
         voice.provider === "heart" ||
         voice.provider === "drew" ||
-        isVoiceAvailable(voice, filters?.hdEnabled))
+        isVoiceAvailable(voice))
   );
   if (filters?.provider) {
     const p = filters.provider.toLowerCase();
@@ -170,8 +164,7 @@ function applyFilters(
       p === "gemini" ||
       p === "fish" ||
       p === "edge" ||
-      p === "paradee" ||
-      p === "research"
+      p === "paradee"
     ) {
       result = result.filter((v) => v.provider === p);
     } else {
@@ -222,9 +215,6 @@ export async function getCatalogVoice(
   id: string,
   access?: CatalogVoiceAccess
 ): Promise<CatalogVoice | undefined> {
-  if (id.startsWith("research:")) {
-    return getResearchPreviewVoice(id);
-  }
   if (isFishCloneCatalogId(id)) {
     const rowId = cloneRowIdFromCatalogId(id);
     if (!rowId || !access?.userId) return undefined;
@@ -244,7 +234,7 @@ export async function getCatalogVoice(
       if (
         hit &&
         isAllowedCatalogVoice(hit) &&
-        isVoiceAvailable(hit, access?.hdEnabled)
+        isVoiceAvailable(hit)
       ) {
         return publishCatalogVoice(hit);
       }
@@ -256,7 +246,7 @@ export async function getCatalogVoice(
   if (
     !voice ||
     !isAllowedCatalogVoice(voice) ||
-    !isVoiceAvailable(voice, access?.hdEnabled)
+    !isVoiceAvailable(voice)
   ) {
     return undefined;
   }
