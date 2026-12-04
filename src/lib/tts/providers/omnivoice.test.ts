@@ -101,6 +101,7 @@ describe("OmniVoice is the default clone engine", () => {
       voiceId: "private-fish-id",
       catalogVoiceId: "clone:saved-id",
       sectionIndex: 0,
+      jobId: "job-f549a711",
     });
 
     expect(result.contentType).toBe("audio/mpeg");
@@ -117,6 +118,12 @@ describe("OmniVoice is the default clone engine", () => {
     expect(body.preprocess_prompt).toBe(false);
     expect(body.num_step).toBe(16);
     expect(body.speed).toBe(1);
+    expect(
+      vi.mocked(execute).mock.calls.some((call) => {
+        const params = call[1] as unknown[] | undefined;
+        return String(call[0]).includes("remote_calls") && params?.includes("job-f549a711");
+      })
+    ).toBe(true);
   });
 
   it("sends a caller speed with the reference it was given", async () => {

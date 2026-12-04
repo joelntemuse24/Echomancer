@@ -78,7 +78,7 @@ import {
 } from "@/lib/tts/providers/modal-clone-lanes";
 import { cloneNarrationRecipeId } from "@/lib/tts/clone-narration-recipe";
 import { omnivoiceSectionCacheText } from "@/lib/tts/omnivoice-silence";
-import { explicitOmniVoiceSpeed, omnivoiceSpeechSpeed } from "@/lib/tts/omnivoice-align";
+import { omnivoiceSpeechSpeed } from "@/lib/tts/omnivoice-align";
 import {
   ensureOmniVoiceReference,
   type OmniVoicePrepared,
@@ -657,6 +657,49 @@ export function takehomeSectionCacheKey(opts: {
       opts.clonePin,
       opts.clonePin === "omnivoice" ? opts.speed : undefined
     ),
+  });
+}
+
+/**
+ * Pace stored on an OmniVoice take. Stored 0.85 and 1.0 are not choices.
+ * The wave and the publish read both call this, so those defaults cannot
+ * land in one key and not the other.
+ */
+export function omnivoiceTakehomeSpeed(
+  narrationSpeed?: number | null,
+  referenceWpm?: number | null
+): number {
+  return omnivoiceSpeechSpeed({
+    referenceWpm,
+    chosenSpeed: narrationSpeed,
+  });
+}
+
+/**
+ * The one OmniVoice section key. Speed and the `-spd` variant both come
+ * from `omnivoiceTakehomeSpeed`, so a wave write is the entry publish reads.
+ */
+export function omnivoiceTakehomeSectionCacheKey(opts: {
+  text: string;
+  voiceId: string;
+  model: string;
+  index: number;
+  attempt?: number;
+  narrationSpeed?: number | null;
+  referenceWpm?: number | null;
+  catalogVoiceId?: string | null;
+  pauseStyle?: string | null;
+}): string {
+  return takehomeSectionCacheKey({
+    text: omnivoiceSectionCacheText(opts.text, opts.pauseStyle),
+    voiceId: opts.voiceId,
+    model: opts.model,
+    index: opts.index,
+    attempt: opts.attempt,
+    speed: omnivoiceTakehomeSpeed(opts.narrationSpeed, opts.referenceWpm),
+    providerId: "fish",
+    catalogVoiceId: opts.catalogVoiceId,
+    clonePin: "omnivoice",
   });
 }
 
@@ -1303,8 +1346,8 @@ async function stageOmniVoiceWave(opts: {
   prepared: Promise<OmniVoicePrepared | Error> | null;
   /** Set on the tick that writes the pin, so the first POST can report the gap. */
   pinnedAt?: number | null;
-  /** The pace the cache key and the request both use. */
-  onPace?: (speed: number) => void;
+  /** The pace the cache key and the request both use, and the wpm behind it. */
+  onPace?: (speed: number, referenceWpm: number | null) => void;
   waitStartedAt?: number | string | null;
   pauseStyle?: string | null;
   userId?: string | null;
@@ -1352,11 +1395,8 @@ async function stageOmniVoiceWave(opts: {
       () => ""
     );
   }
-  const pace = omnivoiceSpeechSpeed({
-    referenceWpm: prepared.wpm,
-    chosenSpeed: explicitOmniVoiceSpeed(opts.narrationSpeed),
-  });
-  opts.onPace?.(pace);
+  const pace = omnivoiceTakehomeSpeed(opts.narrationSpeed, prepared.wpm);
+  opts.onPace?.(pace, prepared.wpm);
   console.log(
     `[Job ${opts.jobId}] omnivoice reference ready ms=${Date.now() - refAt} wpm=${prepared.wpm ?? "na"} speed=${pace.toFixed(2)}`
   );
@@ -1364,15 +1404,15 @@ async function stageOmniVoiceWave(opts: {
     process.env.TTS_SECTION_CACHE !== "0" &&
     !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1");
   const cacheKeyFor = (index: number) =>
-    takehomeSectionCacheKey({
-      text: omnivoiceSectionCacheText(opts.spoken(index), opts.pauseStyle),
+    omnivoiceTakehomeSectionCacheKey({
+      text: opts.spoken(index),
       voiceId: opts.voiceId,
       model: opts.model,
       index,
-      speed: pace,
-      providerId: opts.providerId,
+      narrationSpeed: opts.narrationSpeed,
+      referenceWpm: prepared.wpm,
       catalogVoiceId: opts.catalogVoiceId,
-      clonePin: "omnivoice",
+      pauseStyle: opts.pauseStyle,
     });
   const knownMiss = opts.knownMiss ?? new Set<number>();
   const knownHit = opts.knownHit ?? new Set<number>();
@@ -2830,9 +2870,20 @@ async function runClaimedTick(
       });
     const omnivoiceSendText = (index: number): string =>
       omnivoiceSpokenSection(sections[index] ?? "");
-    let omnivoicePace = omnivoiceSpeechSpeed({
-      chosenSpeed: explicitOmniVoiceSpeed(ttsOptions.narrationSpeed),
-    });
+    let omnivoiceReferenceWpm: number | null = null;
+    let omnivoiceWpmKnown = false;
+    let omnivoicePace = omnivoiceTakehomeSpeed(ttsOptions.narrationSpeed, null);
+    const rememberOmniVoicePace = async (): Promise<void> => {
+      if (!omnivoiceWpmKnown && omnivoicePrepared) {
+        const loaded = await omnivoicePrepared;
+        omnivoiceReferenceWpm = loaded instanceof Error ? null : loaded.wpm;
+        omnivoiceWpmKnown = true;
+      }
+      omnivoicePace = omnivoiceTakehomeSpeed(
+        ttsOptions.narrationSpeed,
+        omnivoiceReferenceWpm
+      );
+    };
     const omnivoiceSectionCached = async (index: number): Promise<boolean> => {
       if (!voiceId) return false;
       if (process.env.TTS_SECTION_CACHE === "0") return false;
@@ -2840,15 +2891,16 @@ async function runClaimedTick(
       if (segments.some((segment) => segment.index === index && segment.status === "retry")) {
         return false;
       }
-      const key = takehomeSectionCacheKey({
-        text: omnivoiceSectionCacheText(omnivoiceSendText(index), ttsOptions.pauseStyle),
+      await rememberOmniVoicePace();
+      const key = omnivoiceTakehomeSectionCacheKey({
+        text: omnivoiceSendText(index),
         voiceId,
         model: modelSlug || catalog?.model || "",
         index,
-        speed: omnivoicePace,
-        providerId: provider.id,
+        narrationSpeed: ttsOptions.narrationSpeed,
+        referenceWpm: omnivoiceReferenceWpm,
         catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
-        clonePin: "omnivoice",
+        pauseStyle: ttsOptions.pauseStyle,
       });
       const audio = await readSectionCache(key, "mp3");
       return Boolean(audio && !isEmptyOrSilentAudio(audio));
@@ -2973,6 +3025,7 @@ async function runClaimedTick(
       // segment write. The caller must run `store` or the cover leaks.
       let handedOff = false;
       try {
+        if (clonePin === "omnivoice") await rememberOmniVoicePace();
         const synthesized = await synthesizeChecked(
           {
             jobId,
@@ -2987,6 +3040,8 @@ async function runClaimedTick(
             modelSlug,
             ttsOptions,
             clonePin,
+            omnivoiceReferenceWpm:
+              clonePin === "omnivoice" ? omnivoiceReferenceWpm : undefined,
             squeakGuard,
             skipSectionQa: sectionOpts?.skipSectionQa === true,
             callWallMs: omnivoiceFallback ? FALLBACK_CALL_WALL_MS : undefined,
@@ -3205,15 +3260,15 @@ async function runClaimedTick(
         if (clonePin === "omnivoice" && stored.path) {
           const spoken = omnivoiceSendText(index);
           const cacheKey = voiceId
-            ? takehomeSectionCacheKey({
-                text: omnivoiceSectionCacheText(spoken, ttsOptions.pauseStyle),
+            ? omnivoiceTakehomeSectionCacheKey({
+                text: spoken,
                 voiceId,
                 model: modelSlug || catalog?.model || "",
                 index,
-                speed: omnivoicePace,
-                providerId: provider.id,
+                narrationSpeed: ttsOptions.narrationSpeed,
+                referenceWpm: omnivoiceReferenceWpm,
                 catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
-                clonePin: "omnivoice",
+                pauseStyle: ttsOptions.pauseStyle,
               })
             : null;
           enqueueOmniVoiceSectionQa({
@@ -3394,8 +3449,10 @@ async function runClaimedTick(
           spoken: omnivoiceSendText,
           prepared: omnivoicePrepared,
           pinnedAt,
-          onPace: (speed) => {
+          onPace: (speed, wpm) => {
             omnivoicePace = speed;
+            omnivoiceReferenceWpm = wpm;
+            omnivoiceWpmKnown = true;
           },
           waitStartedAt: job.clone_wait_started_at,
           pauseStyle: ttsOptions.pauseStyle,
@@ -5092,6 +5149,8 @@ async function synthesizeChecked(
     skipSectionQa?: boolean;
     /** Hard cap for one OmniVoice fallback call. */
     callWallMs?: number;
+    /** Whole-sample wpm the OmniVoice wave used for this book's pace. */
+    omnivoiceReferenceWpm?: number | null;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5196,7 +5255,11 @@ async function synthesizeSettled(
           : {}),
       },
       rate,
-      why: isKokoroCpuProvider(args.provider.id) ? "kokoro" : "s2",
+      why: isKokoroCpuProvider(args.provider.id)
+        ? "kokoro"
+        : args.clonePin === "omnivoice"
+          ? "omnivoice"
+          : "s2",
       truncated: (durationSec) => {
         if (!modalClone || durationSec == null || !(durationSec > 0)) return false;
         return cloneTakeIsTruncated({
@@ -5310,6 +5373,8 @@ async function synthesizeSection(args: {
   deadlineMs?: number;
   /** Hard cap for one OmniVoice fallback call. */
   callWallMs?: number;
+  /** Whole-sample wpm the OmniVoice wave used for this book's pace. */
+  omnivoiceReferenceWpm?: number | null;
 }): Promise<SynthesisFailure | SynthesisSuccess> {
   const { resolveStylePrompt } = await import("@/lib/tts/resolve-style-prompt");
   const {
@@ -5368,31 +5433,43 @@ async function synthesizeSection(args: {
     // 1.0 here is Drew's natural pace — `drewSpeedForRequest` only clamps it
     // and keeps it out of the unset-Fish-prosody path.
     const speed =
-      args.provider.id === "paradee"
-        ? undefined
-        : args.provider.id === "drew"
-          ? drewSpeedForRequest(ttsOptions.narrationSpeed)
-          : fishSpeedForRequest(ttsOptions.narrationSpeed);
+      args.clonePin === "omnivoice"
+        ? omnivoiceTakehomeSpeed(ttsOptions.narrationSpeed, args.omnivoiceReferenceWpm)
+        : args.provider.id === "paradee"
+          ? undefined
+          : args.provider.id === "drew"
+            ? drewSpeedForRequest(ttsOptions.narrationSpeed)
+            : fishSpeedForRequest(ttsOptions.narrationSpeed);
     const cacheSource =
       args.clonePin === "omnivoice"
         ? synthText
         : args.provider.id === "fish"
           ? fishSectionCacheText(args.frozen?.text ?? sectionText, synthText)
           : (args.frozen?.text ?? sectionText);
-    const cacheKey = takehomeSectionCacheKey({
-      text:
-        args.clonePin === "omnivoice"
-          ? omnivoiceSectionCacheText(cacheSource, ttsOptions.pauseStyle)
-          : cacheSource,
-      voiceId: args.voiceId,
-      model: modelId,
-      index: args.index,
-      attempt,
-      speed,
-      providerId: args.provider.id,
-      catalogVoiceId: args.catalog?.id,
-      clonePin: args.clonePin,
-    });
+    const cacheKey =
+      args.clonePin === "omnivoice"
+        ? omnivoiceTakehomeSectionCacheKey({
+            text: synthText,
+            voiceId: args.voiceId,
+            model: modelId,
+            index: args.index,
+            attempt,
+            narrationSpeed: ttsOptions.narrationSpeed,
+            referenceWpm: args.omnivoiceReferenceWpm,
+            catalogVoiceId: args.catalog?.id,
+            pauseStyle: ttsOptions.pauseStyle,
+          })
+        : takehomeSectionCacheKey({
+            text: cacheSource,
+            voiceId: args.voiceId,
+            model: modelId,
+            index: args.index,
+            attempt,
+            speed,
+            providerId: args.provider.id,
+            catalogVoiceId: args.catalog?.id,
+            clonePin: args.clonePin,
+          });
     const cacheEnabled =
       args.useCache !== false &&
       process.env.TTS_SECTION_CACHE !== "0" &&

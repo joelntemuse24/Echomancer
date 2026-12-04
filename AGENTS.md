@@ -733,7 +733,10 @@ busy-not-cold backstop.
   of 10.5s or less is kept whole. The stored 0.85
   clone default is not applied. A different stored speed is a choice
   and can only slow that pace. The pace target and the speed are part of
-  the section cache variant (`-w160-spd`). The text sent to OmniVoice is
+  the section cache variant (`-w160-spd`). The wave and the per-section
+  publish read build that key with one function, so a stored 0.85 or 1.0
+  does not miss the take the wave just wrote, and an explicit speed is
+  the same number on both sides. The text sent to OmniVoice is
   the frozen section after `normalizeNumbersAndAbbreviations`, including
   when listen-prep already ran. Fish performance tags are not sent, and
   the section cache key is that same string. Transcript QA runs after the

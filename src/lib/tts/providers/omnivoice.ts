@@ -151,10 +151,12 @@ export async function synthesizeOmniVoice(
   }
   const key = String(input.sectionIndex ?? 0);
   const batch = await synthesizeOmniVoiceBatch({
+    jobId: input.jobId,
     catalogVoiceId: input.catalogVoiceId,
     voiceId: input.voiceId,
     items: [{ key, text: input.text }],
     seed: omnivoiceSeed(input.jobId ?? "preview", [key], input.seedEpoch ?? 0),
+    speed: input.speed,
     signal: input.signal,
   });
   const row = batch.items[0];

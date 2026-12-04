@@ -3514,7 +3514,9 @@ worker to drain the calls it holds (`requestBookDrain`).
   WAV before Whisper. A sample of 10.5s or less is kept whole. The
   stored 0.85 clone default is not applied. A different stored
   speed is a choice and can only slow that pace. The value is named
-  in `omnivoiceCacheVariant` (`-w160-spd`). The body is the frozen section
+  in `omnivoiceCacheVariant` (`-w160-spd`). `omnivoiceTakehomeSectionCacheKey`
+  is the key the wave writes and the per-section publish reads, so a stored
+  0.85 or 1.0 cannot miss that take. The body is the frozen section
   passed through `normalizeNumbersAndAbbreviations`
   (`omnivoiceSpokenSection`). Fish performance tags are not included,
   and the cache key uses that string. Transcript QA is
