@@ -38,7 +38,6 @@ export default function RootLayout({
       <body
         className={`${cormorantGaramond.variable} ${inter.variable} antialiased min-h-screen bg-background font-serif`}
       >
-        <script dangerouslySetInnerHTML={{ __html: AUTH_HINT_BOOT }} />
         <ThemeProvider
           attribute="class"
           defaultTheme="dark"
@@ -49,6 +48,7 @@ export default function RootLayout({
           <PlaybackProvider>{children}</PlaybackProvider>
           <Toaster position="bottom-right" />
         </ThemeProvider>
+        <script dangerouslySetInnerHTML={{ __html: AUTH_HINT_BOOT }} />
       </body>
     </html>
   );

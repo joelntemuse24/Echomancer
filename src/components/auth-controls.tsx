@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { signInWithGoogle } from "@/lib/auth/actions";
-import { authHintNameScript, paintAuthHintName } from "@/lib/auth/auth-hint";
+import { applyDocumentAuthHint, hintedNameFromCookieHeader } from "@/lib/auth/auth-hint";
 import { publishAuthChangeFromHere } from "@/components/viewer-identity";
 import type { ViewerIdentity } from "@/lib/auth/identity";
 import { LANDING, NAV } from "@/lib/ux-copy";
@@ -11,6 +11,14 @@ import { DarkModeToggle } from "@/components/dark-mode-toggle";
 
 const MENU_ITEM_CLASS =
   "block w-full px-3 py-1.5 text-left text-sm text-foreground/90 hover:text-foreground";
+
+function subscribeAuthHint(): () => void {
+  return () => {};
+}
+
+function readDocumentNameHint(): string | null {
+  return hintedNameFromCookieHeader(document.cookie);
+}
 
 export function AuthControls({
   identity,
@@ -22,20 +30,28 @@ export function AuthControls({
   /** Signed out: open a small menu from "Sign in" instead of signing in directly. */
   menu?: boolean;
 }) {
-  const hintId = useId();
+  // Static HTML has no name. Hydration uses that snapshot, then the client
+  // snapshot (the cookie) replaces it before paint.
+  const cookieName = useSyncExternalStore(subscribeAuthHint, readDocumentNameHint, () => null);
+  const pendingName = identity == null ? cookieName : null;
   const hintRef = useRef<HTMLSpanElement>(null);
-  const providersOff =
-    identity != null && !identity.googleEnabled && !identity.emailEnabled;
   useLayoutEffect(() => {
-    const el = hintRef.current;
-    if (!el) return;
-    if (identity && !identity.signedIn) {
-      el.textContent = "";
-      delete document.documentElement.dataset.name;
+    const root = document.documentElement;
+    if (identity?.signedIn) {
+      root.dataset.auth = "in";
       return;
     }
-    if (identity == null) paintAuthHintName(el, document.cookie);
+    if (identity && !identity.signedIn) {
+      root.dataset.auth = "out";
+      delete root.dataset.name;
+      return;
+    }
+    const name = applyDocumentAuthHint(document.cookie);
+    const slot = hintRef.current;
+    if (slot && name) slot.textContent = name;
   }, [identity]);
+  const providersOff =
+    identity != null && !identity.googleEnabled && !identity.emailEnabled;
   const signIn = providersOff ? null : identity?.signedIn ? null : identity ? (
     menu ? (
       <HeaderMenu label={LANDING.signInCta}>
@@ -83,18 +99,10 @@ export function AuthControls({
           <AccountMenu identity={identity} />
         ) : (
           <span className="text-sm text-muted-foreground" aria-hidden="true">
-            <span
-              id={hintId}
-              ref={hintRef}
-              className="auth-hint-name"
-              suppressHydrationWarning
-            />
-            <script
-              type={typeof window === "undefined" ? "text/javascript" : "text/plain"}
-              suppressHydrationWarning
-              dangerouslySetInnerHTML={{ __html: authHintNameScript(hintId) }}
-            />
-            <span className="auth-hint-fallback">{NAV.account}</span>
+            <span className="auth-hint-name" ref={hintRef} suppressHydrationWarning>
+              {pendingName ?? ""}
+            </span>
+            {pendingName ? null : <span className="auth-hint-fallback">{NAV.account}</span>}
           </span>
         )}
       </div>
