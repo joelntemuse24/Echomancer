@@ -743,8 +743,16 @@ busy-not-cold backstop.
   the next GPU call or before first audio. `TTS_SECTION_QA_ENABLED`
   does not turn it off. `OMNIVOICE_SECTION_QA=0` does. A skip or repeat
   of six or more words, or word error over 15%, re-renders that section
-  once in the background and replaces the file when playback has not
-  reached it. Cancel and drain abort that book's
+  once in the background. The lease is read before that POST and again
+  before the upload. The upload and the `segments_json` duration write
+  both require the same lease token. A lost lease drops the render and
+  does not replace the file. A 429 waits (`OMNIVOICE_QA_BUSY_BACKOFF_MS`,
+  default 30s, three times) and does not spend that retry. Silence, or a
+  duration more than 25% short of the calibrated rate, is not stored. A
+  long take is kept. The swap is refused when the rolling or finished
+  `full.mp3` already contains that section. Otherwise the new duration
+  is written on the section and the file is replaced when playback has
+  not reached it. Cancel and drain abort that book's
   in-flight OmniVoice fetches, and a follow-up that finds the lease gone
   stops only that job. A take that is still
   long after that is kept. A take that is far too short, silent, or

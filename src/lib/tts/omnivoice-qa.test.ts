@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { MIN_AUDIBLE_BYTES } from "@/lib/tts/audio-guard";
 import { omnivoiceSpokenSection } from "@/lib/tts/narration-script";
 import {
   enqueueOmniVoiceSectionQa,
@@ -12,6 +13,7 @@ import {
 
 const WORDS = Array.from({ length: 80 }, (_, i) => `w${i}`);
 const SOURCE = WORDS.join(" ");
+const AUDIBLE = Buffer.alloc(MIN_AUDIBLE_BYTES, 0x11);
 
 function job(over: Partial<OmniVoiceQaJob> & Pick<OmniVoiceQaJob, "index">): OmniVoiceQaJob {
   return {
@@ -171,7 +173,7 @@ describe("enqueueOmniVoiceSectionQa", () => {
 
   it("re-renders once for a short skip and swaps when playback has not arrived", async () => {
     const skipped = WORDS.filter((_, i) => i < 10 || i >= 16).join(" ");
-    const rerender = vi.fn(async () => ({ audio: Buffer.from("better"), contentType: "audio/mpeg" }));
+    const rerender = vi.fn(async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }));
     const replace = vi.fn(async () => undefined);
     enqueueOmniVoiceSectionQa(
       job({
@@ -190,7 +192,7 @@ describe("enqueueOmniVoiceSectionQa", () => {
 
   it("re-renders once for a repeated phrase under the word-error cap", async () => {
     const repeated = [...WORDS.slice(0, 10), ...WORDS.slice(10, 16), ...WORDS.slice(10)].join(" ");
-    const rerender = vi.fn(async () => ({ audio: Buffer.from("better"), contentType: "audio/mpeg" }));
+    const rerender = vi.fn(async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }));
     enqueueOmniVoiceSectionQa(
       job({
         index: 4,
@@ -206,7 +208,7 @@ describe("enqueueOmniVoiceSectionQa", () => {
   });
 
   it("re-renders once when word error is over 15 percent", async () => {
-    const rerender = vi.fn(async () => ({ audio: Buffer.from("better"), contentType: "audio/mpeg" }));
+    const rerender = vi.fn(async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }));
     enqueueOmniVoiceSectionQa(
       job({
         index: 5,
@@ -222,7 +224,7 @@ describe("enqueueOmniVoiceSectionQa", () => {
   });
 
   it("does not re-render a second time after the replacement", async () => {
-    const rerender = vi.fn(async () => ({ audio: Buffer.from("better"), contentType: "audio/mpeg" }));
+    const rerender = vi.fn(async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }));
     const env = { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv;
     const body = job({
       index: 6,
@@ -239,7 +241,7 @@ describe("enqueueOmniVoiceSectionQa", () => {
   });
 
   it("keeps the stored take when the listener has reached the section", async () => {
-    const rerender = vi.fn(async () => ({ audio: Buffer.from("better"), contentType: "audio/mpeg" }));
+    const rerender = vi.fn(async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }));
     const replace = vi.fn(async () => undefined);
     enqueueOmniVoiceSectionQa(
       job({
@@ -253,6 +255,144 @@ describe("enqueueOmniVoiceSectionQa", () => {
     );
     await omnivoiceQaIdle();
     expect(rerender).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("does not post a replacement after the lease is gone", async () => {
+    const rerender = vi.fn(async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }));
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 7,
+        transcribe: async () => "entirely different words from the page",
+        holdsLease: async () => false,
+        rerender,
+        replaceable: async () => true,
+        replace: async () => true,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
+    expect(rerender).not.toHaveBeenCalled();
+  });
+
+  it("drops the upload when the lease is lost after the render", async () => {
+    let checks = 0;
+    const replace = vi.fn(async () => true);
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 8,
+        transcribe: async () => "entirely different words from the page",
+        holdsLease: async () => {
+          checks += 1;
+          return checks === 1;
+        },
+        rerender: async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }),
+        replaceable: async () => true,
+        replace,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
+    expect(checks).toBe(2);
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("backs off a busy render and still has the one retry", async () => {
+    let calls = 0;
+    const replace = vi.fn(async () => true);
+    const rerender = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return { busy: true as const };
+      return { audio: AUDIBLE, contentType: "audio/mpeg" };
+    });
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 9,
+        transcribe: async () => "entirely different words from the page",
+        rerender,
+        replaceable: async () => true,
+        replace,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1", OMNIVOICE_QA_BUSY_BACKOFF_MS: "0" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
+    expect(rerender).toHaveBeenCalledTimes(2);
+    expect(replace).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a silent replacement and does not render again", async () => {
+    const rerender = vi.fn(async () => ({
+      audio: Buffer.alloc(16),
+      contentType: "audio/mpeg",
+    }));
+    const replace = vi.fn(async () => true);
+    const env = { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv;
+    const body = job({
+      index: 10,
+      transcribe: async () => "entirely different words from the page",
+      rerender,
+      replaceable: async () => true,
+      replace,
+    });
+    enqueueOmniVoiceSectionQa(body, env);
+    await omnivoiceQaIdle();
+    enqueueOmniVoiceSectionQa(body, env);
+    await omnivoiceQaIdle();
+    expect(replace).not.toHaveBeenCalled();
+    expect(rerender).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a replacement the duration guard rejects", async () => {
+    const replace = vi.fn(async (_audio: Buffer, _type: string, durationSec: number | null) => {
+      expect(durationSec).toBe(4);
+      return true;
+    });
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 11,
+        transcribe: async () => "entirely different words from the page",
+        rerender: async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }),
+        judgeReplacement: async () => ({ ok: false, durationSec: 4 }),
+        replaceable: async () => true,
+        replace,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("passes the measured duration into the lease-checked swap", async () => {
+    const replace = vi.fn(async () => true);
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 12,
+        transcribe: async () => "entirely different words from the page",
+        rerender: async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }),
+        judgeReplacement: async () => ({ ok: true, durationSec: 18 }),
+        replaceable: async () => true,
+        replace,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
+    expect(replace).toHaveBeenCalledWith(AUDIBLE, "audio/mpeg", 18);
+  });
+
+  it("refuses the swap when the rolling file already contains the section", async () => {
+    const replace = vi.fn(async () => true);
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 13,
+        transcribe: async () => "entirely different words from the page",
+        rerender: async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }),
+        rollingIncludes: async () => true,
+        replaceable: async () => true,
+        replace,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
     expect(replace).not.toHaveBeenCalled();
   });
 });

@@ -271,6 +271,19 @@ export function resumeLiveJoin(jobId: string): void {
   if (slot) slot.sealed = false;
 }
 
+/**
+ * True when the rolling file already contains this section.
+ * `joined` is the count of sections copied in, so index 0 is included
+ * once `joined` is at least 1.
+ */
+export async function liveJoinIncludesSection(jobId: string, index: number): Promise<boolean> {
+  if (!Number.isInteger(index) || index < 0) return false;
+  const resident = memory.get(jobId);
+  if (resident && resident.joined > index) return true;
+  const disk = await readState(jobId);
+  return Boolean(disk && disk.joined > index);
+}
+
 /** True when the rolling file already contains every section. */
 export async function liveJoinCovers(jobId: string, total: number): Promise<boolean> {
   if (total <= 0) return false;

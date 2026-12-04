@@ -29,7 +29,7 @@
  * a slow one, and double-synthesized any section that took longer than that.
  */
 
-import { deleteFile, downloadFile, fileExists } from "@/lib/storage";
+import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { execute, query, queryOne } from "@/lib/turso";
 import { isWorkerLoopFatal } from "@/lib/transient-error";
 import { logUsage } from "@/lib/turso/jobs";
@@ -221,6 +221,7 @@ import {
   extendLiveJoin,
   finalizeLiveJoin,
   liveJoinCovers,
+  liveJoinIncludesSection,
   resumeLiveJoin,
   sealLiveJoinUploads,
   supersedeLiveJoin,
@@ -309,9 +310,13 @@ import { edgeSectionBudgetMs } from "@/lib/tts/edge-tts";
 import { FishRateLimitError } from "@/lib/tts/providers/fish";
 import type { FishLatency } from "@/lib/tts/providers/fish";
 import {
+  audioDurationSeconds,
+  charsPerSec,
+  durationDrift,
   qaRegenerationBudgetMs,
   settleSectionTake,
   settleTakeWithoutTranscript,
+  spokenCharCount,
   type SpeechRate,
 } from "@/lib/tts/transcript-qa";
 import {
@@ -916,6 +921,29 @@ async function takehomeLeaseStopped(jobId: string, lease: string): Promise<boole
     return true;
   }
   return false;
+}
+
+/** True when this token still owns the row. Does not abort in-flight calls. */
+async function takehomeLeaseHeld(jobId: string, lease: string): Promise<boolean> {
+  const row = await queryOne<{
+    status: string;
+    deleted_at: number | null;
+    processing_lease_token: string | null;
+  }>(
+    `SELECT status, deleted_at, processing_lease_token FROM jobs WHERE id = ?`,
+    [jobId]
+  );
+  if (!row || row.deleted_at != null || row.status === "cancelled") return false;
+  return row.processing_lease_token === lease;
+}
+
+async function omnivoiceRollingIncludes(jobId: string, index: number): Promise<boolean> {
+  if (await liveJoinIncludesSection(jobId, index)) return true;
+  const row = await queryOne<{
+    status: string;
+    audio_storage_path: string | null;
+  }>(`SELECT status, audio_storage_path FROM jobs WHERE id = ?`, [jobId]);
+  return row?.status === "ready" && Boolean(row.audio_storage_path?.endsWith("full.mp3"));
 }
 
 async function heartbeatLease(
@@ -2828,22 +2856,69 @@ async function runClaimedTick(
     const rerenderOmniVoiceSection = async (
       index: number,
       spoken: string
-    ): Promise<{ audio: Buffer; contentType: string } | null> => {
+    ): Promise<{ audio: Buffer; contentType: string } | { busy: true } | null> => {
       if (!omnivoicePrepared || !voiceId || !catalog) return null;
+      if (!(await takehomeLeaseHeld(jobId, lease))) return null;
       const loaded = await omnivoicePrepared;
       if (loaded instanceof Error) return null;
-      const batch = await synthesizeOmniVoiceBatch({
-        jobId,
-        catalogVoiceId: catalog.id,
-        voiceId,
-        reference: loaded,
-        speed: omnivoicePace,
-        items: [{ key: String(index), text: spoken }],
-        seed: omnivoiceSeed(jobId, [String(index)], cloneSeedEpoch(segments) + 1),
-        pauseStyle: ttsOptions.pauseStyle,
+      if (!(await takehomeLeaseHeld(jobId, lease))) return null;
+      try {
+        const batch = await synthesizeOmniVoiceBatch({
+          jobId,
+          catalogVoiceId: catalog.id,
+          voiceId,
+          reference: loaded,
+          speed: omnivoicePace,
+          items: [{ key: String(index), text: spoken }],
+          seed: omnivoiceSeed(jobId, [String(index)], cloneSeedEpoch(segments) + 1),
+          pauseStyle: ttsOptions.pauseStyle,
+        });
+        const row = batch.items.find((item) => item.key === String(index));
+        return row ? { audio: row.audio, contentType: "audio/mpeg" } : null;
+      } catch (err) {
+        if (err instanceof OmniVoiceBusyError) return { busy: true };
+        throw err;
+      }
+    };
+    const replaceOmniVoiceSection = async (
+      index: number,
+      audioPath: string,
+      audio: Buffer,
+      contentType: string,
+      durationSec: number | null
+    ): Promise<boolean> => {
+      if (!(await takehomeLeaseHeld(jobId, lease))) return false;
+      if (await omnivoiceRollingIncludes(jobId, index)) return false;
+      const slash = audioPath.lastIndexOf("/");
+      const directory = slash >= 0 ? audioPath.slice(0, slash) : "";
+      const filename = slash >= 0 ? audioPath.slice(slash + 1) : audioPath;
+      let wrote = false;
+      await writeLock(async () => {
+        if (!(await takehomeLeaseHeld(jobId, lease))) return;
+        if (await omnivoiceRollingIncludes(jobId, index)) return;
+        const current = segments.find((segment) => segment.index === index && segment.status === "ready");
+        if (!current) return;
+        await uploadFile(directory, filename, audio, contentType);
+        const duration =
+          durationSec != null && durationSec > 0 ? durationSec : current.durationSeconds;
+        segments = upsertSegment(segments, {
+          ...current,
+          ...(duration != null ? { durationSeconds: duration } : {}),
+        });
+        try {
+          await writeWithLease(
+            jobId,
+            lease,
+            `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
+             WHERE id = ? AND processing_lease_token = ?`,
+            [JSON.stringify(segments)]
+          );
+          wrote = true;
+        } catch (err) {
+          if (!(err instanceof LeaseLostError)) throw err;
+        }
       });
-      const row = batch.items.find((item) => item.key === String(index));
-      return row ? { audio: row.audio, contentType: "audio/mpeg" } : null;
+      return wrote;
     };
     /**
      * Speech for one section, up to the moment the provider returns audio.
@@ -3147,7 +3222,24 @@ async function runClaimedTick(
             sourceText: spoken,
             audioPath: stored.path,
             cacheKey,
+            holdsLease: () => takehomeLeaseHeld(jobId, lease),
+            rollingIncludes: () => omnivoiceRollingIncludes(jobId, index),
+            judgeReplacement: async (audio) => {
+              if (isEmptyOrSilentAudio(audio)) return { ok: false, durationSec: null };
+              const measured = audioDurationSeconds(audio);
+              const durationSec = measured != null && measured > 0 ? measured : null;
+              if (durationSec == null) return { ok: true, durationSec: null };
+              const chars = spokenCharCount(spoken);
+              const rate = charsPerSec(speechRate);
+              if (chars >= 40 && rate > 0 && durationSec > chars / rate) {
+                return { ok: true, durationSec };
+              }
+              if (durationDrift(chars, durationSec, rate)) return { ok: false, durationSec };
+              return { ok: true, durationSec };
+            },
             rerender: () => rerenderOmniVoiceSection(index, spoken),
+            replace: (audio, contentType, durationSec) =>
+              replaceOmniVoiceSection(index, stored.path, audio, contentType, durationSec),
           });
         }
         if (liveJoinOn && stored.mastered && stored.path.endsWith(".mp3")) {

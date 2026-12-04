@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,7 +13,7 @@ import {
   publishedPrefix,
   type LiveJoinCursor,
 } from "@/lib/tts/section-master";
-import { cursorAfterFold, extendLiveJoin, finalizeLiveJoin, foldSectionStarts, repairPublishedPlaylist, syncLiveSectionPlaylist } from "@/lib/tts/live-join";
+import { cursorAfterFold, extendLiveJoin, finalizeLiveJoin, foldSectionStarts, liveJoinIncludesSection, repairPublishedPlaylist, syncLiveSectionPlaylist } from "@/lib/tts/live-join";
 import { jobScratchDir, removeJobScratch } from "@/lib/tts/job-scratch";
 import { downloadFile, uploadFile } from "@/lib/storage";
 import { spawnFfmpeg } from "@/lib/tts/stream-finalize";
@@ -605,5 +605,26 @@ describe("per-section live parts", () => {
     expect(text).toContain("#ECH-PARTS:section");
     expect(text).toContain("live/0000.mp3");
     expect((await downloadFile(`audiobooks/${jobId}/live/0000.mp3`)).equals(audio)).toBe(true);
+  });
+
+  it("treats a section under the joined count as already in the rolling file", async () => {
+    const jobId = "live-includes-section";
+    const dir = jobScratchDir(jobId);
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      path.join(dir, "live-join.json"),
+      JSON.stringify({
+        joined: 2,
+        publishedBytes: 10,
+        stable: false,
+        sectionStarts: [0, 4],
+        totalSeconds: 8,
+        lastBodyByte: 10,
+        lastHeadSeconds: 0,
+      })
+    );
+    expect(await liveJoinIncludesSection(jobId, 1)).toBe(true);
+    expect(await liveJoinIncludesSection(jobId, 2)).toBe(false);
+    await removeJobScratch(jobId);
   });
 });
