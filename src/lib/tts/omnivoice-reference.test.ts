@@ -12,7 +12,7 @@ import {
   setOmniVoiceWordTranscriberForTests,
   type OmniVoicePrepared,
 } from "@/lib/tts/omnivoice-reference";
-import type { TimedWord } from "@/lib/tts/omnivoice-align";
+import { measuredWpm, wholeSampleWpm, type TimedWord } from "@/lib/tts/omnivoice-align";
 
 const VOICE = "fish-ref";
 
@@ -102,6 +102,8 @@ describe("stored OmniVoice reference", () => {
     expect(first.transcript.split(/\s+/)).toEqual(spoken);
     expect(first.transcript.split(/\s+/)).toHaveLength(20);
     expect(first.speed).toBe(1);
+    const sourceDuration = await probeOmniVoiceAudioDuration(source);
+    expect(first.wpm).toBe(wholeSampleWpm(timedWords(), sourceDuration));
 
     const row = await queryOne<{
       omnivoice_ref_transcript: string;
@@ -293,6 +295,52 @@ describe("stored OmniVoice reference", () => {
       voiceId: VOICE,
     });
     expect(header).toBe("RIFF");
+  });
+
+  it("paces a short sample from its speech span when the file has a quiet lead-in", async () => {
+    await resetDatabase();
+    const source = toneWav(8);
+    const duration = await probeOmniVoiceAudioDuration(source);
+    await seed("lead-clone", "sample.wav", source, null);
+    const words: TimedWord[] = Array.from({ length: 12 }, (_, i) => ({
+      word: `spoken${i + 1}`,
+      start: 3 + i * 0.25,
+      end: 3 + i * 0.25 + 0.2,
+    }));
+    setOmniVoiceWordTranscriberForTests(async () => ({
+      text: words.map((word) => word.word).join(" "),
+      words,
+    }));
+    const prepared = await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:lead-clone",
+      voiceId: VOICE,
+    });
+    expect(prepared.wpm).toBe(wholeSampleWpm(words, duration));
+    expect(prepared.wpm).not.toBe(
+      measuredWpm(words.map((word) => word.word).join(" "), duration!)
+    );
+  });
+
+  it("paces a failed alignment from the whole sample, not the proportional cut", async () => {
+    await resetDatabase();
+    const source = toneWav(20);
+    const duration = await probeOmniVoiceAudioDuration(source);
+    await seed("trim-clone", "sample.wav", source, null);
+    const late: TimedWord[] = Array.from({ length: 20 }, (_, i) => ({
+      word: `late${i + 1}`,
+      start: 18 + i * 0.04,
+      end: 18.03 + i * 0.04,
+    }));
+    const words: TimedWord[] = [{ word: "um", start: 0.05, end: 0.12 }, ...late];
+    const text = words.map((word) => word.word).join(" ");
+    setOmniVoiceWordTranscriberForTests(async () => ({ text, words }));
+    const prepared = await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:trim-clone",
+      voiceId: VOICE,
+    });
+    expect(prepared.transcript.split(/\s+/).length).toBeLessThan(words.length);
+    expect(prepared.wpm).toBe(wholeSampleWpm(words, duration));
+    expect(prepared.wpm).not.toBe(measuredWpm(text, duration!));
   });
 });
 

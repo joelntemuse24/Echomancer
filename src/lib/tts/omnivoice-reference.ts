@@ -12,10 +12,9 @@ import { execute, queryOne } from "@/lib/turso";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { ModalCloneReferenceError } from "@/lib/tts/providers/modal-clone";
 import {
-  measuredWpm,
+  omnivoiceReferencePaceWpm,
   omnivoiceSpeechSpeed,
   referenceWindowForWords,
-  wholeSampleWpm,
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
 import {
@@ -227,17 +226,23 @@ export async function ensureOmniVoiceReference(opts: {
   const short = duration == null || duration <= OMNIVOICE_REFERENCE_KEEP_MAX_SEC;
   if (short) {
     let transcript = storedTranscript;
+    let words: TimedWord[] | null = null;
     if (!transcript) {
       let heard: WordTranscript | null = null;
       for (let attempt = 0; attempt < OMNIVOICE_ALIGN_ATTEMPTS && !transcript; attempt++) {
         heard = await hearOnce(sample);
         transcript = (heard?.text ?? "").trim();
+        if (heard && heard.words.length > 0) words = heard.words;
       }
       if (!transcript) {
         throw new ModalCloneReferenceError("Clone reference could not be transcribed");
       }
     }
-    const wpm = duration == null ? null : measuredWpm(transcript, duration);
+    const wpm = omnivoiceReferencePaceWpm({
+      words,
+      transcript,
+      durationSec: duration,
+    });
     await persistRef({
       cloneId,
       voiceId: opts.voiceId,
@@ -257,8 +262,11 @@ export async function ensureOmniVoiceReference(opts: {
     ? await encodeOmniVoiceReferenceSlice(sample, window.start, window.end)
     : null;
   if (window && audio) {
-    const sampleWpm =
-      wholeSampleWpm(heard!.words, duration) ?? measuredWpm(heard!.text, duration);
+    const sampleWpm = omnivoiceReferencePaceWpm({
+      words: heard!.words,
+      transcript: storedTranscript || heard!.text,
+      durationSec: duration,
+    });
     const full = storedTranscript || heard!.text.trim();
     const uploaded = await uploadFile(
       "clones",
@@ -283,8 +291,12 @@ export async function ensureOmniVoiceReference(opts: {
     `[omnivoice-ref] alignment failed for ${opts.catalogVoiceId}; using the proportional trim`
   );
   const source = storedTranscript || (heard?.text ?? "").trim();
+  const sampleWpm = omnivoiceReferencePaceWpm({
+    words: heard?.words,
+    transcript: source,
+    durationSec: duration,
+  });
   const trimmed = await trimOmniVoiceReference(sample, source);
-  const sampleWpm = measuredWpm(source || trimmed.transcript, duration);
   const uploaded = await uploadFile(
     "clones",
     `${cloneId}/omnivoice-ref.mp3`,
