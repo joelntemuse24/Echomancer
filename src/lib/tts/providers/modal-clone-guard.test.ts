@@ -6,11 +6,9 @@ import {
   cloneTakeIsTruncated,
   modalCloneCallTimeoutMs,
   recordModalCloneUsage,
-  resetModalCloneGuardForTests,
 } from "./modal-clone-guard";
 
 afterEach(() => {
-  resetModalCloneGuardForTests();
   vi.unstubAllEnvs();
 });
 

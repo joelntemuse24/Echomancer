@@ -198,22 +198,6 @@ export const MODAL_LANE_CHARS_PER_SECOND = 100;
 export const MODAL_LANE_ROW_CHARS_PER_SECOND = 50;
 
 /**
- * Expected aggregate rate of a full S2-Pro batch: the low end of the
- * documented 35–65× realtime band, times 15 characters per audio second.
- * Not a 24-row measurement. Packing does not use this number.
- */
-export const MODAL_LANE_WARM_CHARS_PER_SECOND = 525;
-
-/**
- * Old warm packing floor. Kept so a reader can see the number that used
- * to size the page (380s × 150 = 57,000 characters). A warm page is now
- * `batch` × the section width, then clamped by the body (while the
- * container returns base64) and by the measured wide rate. The old 2,900 constant was a unit error
- * (realtime treated as chars/s) and is what let one call swallow 31k chars.
- */
-export const MODAL_LANE_WARM_PACK_CHARS_PER_SECOND = 150;
-
-/**
  * Largest base64 JSON body a warm call is allowed to plan.
  *
  * Production returns `audio_b64` over HTTP until the container that

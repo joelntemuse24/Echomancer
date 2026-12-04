@@ -35,8 +35,6 @@ import {
   modalCloneWarmWaitMs,
 } from "@/lib/tts/providers/modal-clone-guard";
 import {
-  MODAL_LANE_WARM_CHARS_PER_SECOND,
-  MODAL_LANE_WARM_PACK_CHARS_PER_SECOND,
   MODAL_CLONE_CHARS_PER_AUDIO_SECOND,
   MODAL_CLONE_OPENING_SECTION_CHARS,
   MODAL_CLONE_RESPONSE_BODY_MAX_BYTES,
@@ -72,10 +70,7 @@ function pending(n: number, from = 0): number[] {
 
 describe("warm batch constants", () => {
   it("keeps the warm character cap under the documented full-batch band", () => {
-    // 150 is the old pack floor. The page cap is batch × section width,
-    // then the body and the wide-rate wait.
-    expect(MODAL_LANE_WARM_CHARS_PER_SECOND).toBe(525);
-    expect(MODAL_LANE_WARM_PACK_CHARS_PER_SECOND).toBe(150);
+    // The page cap is batch × section width, then the body and the wide-rate wait.
     expect(MODAL_CLONE_ROW_CHARS_PER_SECOND).toBe(44);
     expect(cloneRowCharsPerSecond(1)).toBeGreaterThan(40);
     expect(cloneRowCharsPerSecond(1)).toBeLessThan(50);

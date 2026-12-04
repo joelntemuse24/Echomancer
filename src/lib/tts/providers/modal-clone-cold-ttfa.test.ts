@@ -21,7 +21,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MODAL_CLONE_FIRST_LIGHT_WAIT_DEFAULT_MS,
   modalCloneFirstLightWaitMs,
-  resetModalCloneGuardForTests,
 } from "@/lib/tts/providers/modal-clone-guard";
 import {
   MODAL_LANE_CHARS_PER_SECOND,
@@ -39,7 +38,6 @@ import {
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  resetModalCloneGuardForTests();
   resetModalCloneWarmForTests();
 });
 

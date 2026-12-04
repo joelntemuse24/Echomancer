@@ -159,11 +159,6 @@ export const CLONE_PROVIDER_FAULT_WARNING =
 export const CLONE_ENGINE_UNAVAILABLE_MESSAGE =
   "Your cloned voice is unavailable right now. Nothing was generated, because we will not swap in a different voice. Try again in a few minutes.";
 
-export function resetModalCloneGuardForTests(): void {
-  // Nothing to reset: the allowance that used to keep per-job state here is
-  // gone. Kept so existing tests that call it keep compiling.
-}
-
 export function modalCloneCallTimeoutMs(
   env: NodeJS.ProcessEnv = process.env
 ): number {
