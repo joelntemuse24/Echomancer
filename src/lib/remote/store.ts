@@ -7,6 +7,7 @@
 import { execute, query } from "@/lib/turso";
 import {
   countsTowardGpuBudget,
+  forgetJobSpend,
   hydrateRemoteFlight,
   REMOTE_DAY_MS,
   remoteCallCapMs,
@@ -421,11 +422,12 @@ export function remoteRepairSqlRunCount(): number {
  * Idempotent repair for rows whose end was pushed forward by a later
  * cleanup pass. Both statements are UPDATEs: the first rewrites only spans
  * longer than the per-call cap whose end sits in the trailing day, the
- * second closes only open rows already older than that cap. A non-terminal
- * row whose end was slid is marked abandoned, so the spend load treats that
- * clamped span as closed instead of extending it to now. A call admitted
- * now matches neither. Nothing is deleted. A second pass inside the day
- * writes no SQL.
+ * second closes open rows already older than that cap at their start.
+ * An open row is not given a six-hour span. That invented wall is what
+ * pushed a Kokoro book over the book clock. A non-terminal row whose end
+ * was slid is marked abandoned, so the spend load treats that clamped span
+ * as closed instead of extending it to now. A call admitted now matches
+ * neither. Nothing is deleted. A second pass inside the day writes no SQL.
  */
 export async function repairInflatedRemoteCalls(
   now = Date.now()
@@ -443,17 +445,15 @@ export async function repairInflatedRemoteCalls(
     );
     const closed = await execute(
       `UPDATE remote_calls
-       SET ended_at = started_at + ?,
+       SET ended_at = started_at,
+           est_cost_usd = 0,
            status = 'abandoned',
-           outcome = CASE
-             WHEN outcome = 'started' THEN 'started'
-             ELSE 'abandoned'
-           END
+           outcome = 'abandoned'
        WHERE outcome IN ('started', 'still_live', 'submit_unconfirmed')
          AND started_at > 0
          AND started_at <= ?
          AND (ended_at IS NULL OR ended_at <= started_at)`,
-      [cap, cutoff]
+      [cutoff]
     );
     const clampedN = clamped.rowsAffected;
     const closedN = closed.rowsAffected;
@@ -470,6 +470,36 @@ export async function repairInflatedRemoteCalls(
       err instanceof Error ? err.message : err
     );
     return { clamped: 0, closed: 0 };
+  }
+}
+
+/**
+ * Retry of a failed book. Open rows and rows the repair marked abandoned
+ * stop charging this job. A successful row is left alone.
+ */
+export async function resetBookRemoteSpend(jobId: string): Promise<number> {
+  forgetJobSpend(jobId);
+  try {
+    const result = await execute(
+      `UPDATE remote_calls
+       SET est_cost_usd = 0,
+           status = 'abandoned',
+           outcome = 'abandoned',
+           ended_at = started_at
+       WHERE job_id = ?
+         AND (
+           outcome IN ('started', 'still_live', 'submit_unconfirmed')
+           OR status = 'abandoned'
+         )`,
+      [jobId]
+    );
+    return result.rowsAffected;
+  } catch (err) {
+    console.warn(
+      "[remote] book spend was not reset:",
+      err instanceof Error ? err.message : err
+    );
+    return 0;
   }
 }
 

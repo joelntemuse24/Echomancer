@@ -3,19 +3,28 @@ import { resetDatabase } from "@/test/harness";
 import { queryOne } from "@/lib/turso";
 import {
   admitRemoteCall,
+  bookSpend,
   chargedInterval,
   countsTowardGpuBudget,
   dailySpend,
   dailySpendOf,
   reapStaleFlights,
+  remoteBudgetDisposition,
   remoteCallCapMs,
   remoteEvents,
   replacePersistedSpend,
   resetRemoteLayerForTests,
   runRemoteCall,
+  scaledBookCaps,
   type SpendRow,
 } from "@/lib/remote/layer";
-import { hydrateOpenRemoteCalls, persistRemoteEvent, repairInflatedRemoteCalls } from "@/lib/remote/store";
+import {
+  hydrateOpenRemoteCalls,
+  persistRemoteEvent,
+  repairInflatedRemoteCalls,
+  resetBookRemoteSpend,
+  resetRemoteRepairCache,
+} from "@/lib/remote/store";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -381,8 +390,9 @@ describe("daily remote budget", () => {
       sections: ["0"],
       enforceBudget: true,
       now,
+      estCostUsd: 0.01,
     });
-    expect(kokoro.kind).toBe("blocked");
+    expect(kokoro.kind).toBe("start");
 
     const fishBook = admitRemoteCall({
       provider: "fish",
@@ -470,7 +480,10 @@ describe("daily remote budget", () => {
       closed: false,
     };
     const laneB: SpendRow = { ...laneA, key: "lane-b" };
-    expect(dailySpendOf([laneA, laneB], now).ms).toBe(1_000);
+    expect(dailySpendOf([laneA, laneB], now).ms).toBe(0);
+    const gpuLaneA: SpendRow = { ...laneA, key: "gpu-a", provider: "s2-clone" };
+    const gpuLaneB: SpendRow = { ...laneB, key: "gpu-b", provider: "s2-clone" };
+    expect(dailySpendOf([gpuLaneA, gpuLaneB], now).ms).toBe(1_000);
 
     const bookA: SpendRow = {
       key: "s2-a",
@@ -666,5 +679,198 @@ describe("daily remote budget", () => {
       estMs: 60_000,
     });
     expect(admitted.kind).toBe("start");
+  });
+
+  it("admits every section of a 2505-section Drew book", () => {
+    const now = Date.now();
+    expect(countsTowardGpuBudget("kokoro", "book")).toBe(false);
+    for (let index = 0; index < 2505; index++) {
+      const admitted = admitRemoteCall({
+        provider: "kokoro",
+        path: "book",
+        jobId: "mastery",
+        sections: [String(index)],
+        estCostUsd: 0.01,
+        estMs: 20_000,
+        enforceBudget: true,
+        now: now + index,
+      });
+      expect(admitted.kind).toBe("start");
+      if (admitted.kind === "start") admitted.finish("success");
+    }
+    expect(bookSpend("mastery", now + 2505).usd).toBe(0);
+    expect(bookSpend("mastery", now + 2505).ms).toBe(0);
+  });
+
+  it("scales the per-book cap to the section count and keeps the daily floor", () => {
+    const scaled = scaledBookCaps({
+      bookSections: 2505,
+      callSections: 1,
+      callUsd: 0.01,
+      callMs: 200_000,
+      lanes: 16,
+    });
+    expect(scaled.bookUsd).toBeCloseTo(2505 * 0.01 * 3);
+    expect(scaled.bookMs).toBe(Math.ceil((2505 * 200_000 * 3) / 16));
+
+    const now = Date.now();
+    replacePersistedSpend([
+      {
+        key: "spent",
+        jobId: "long-clone",
+        provider: "s2-clone",
+        path: "book",
+        usd: 25,
+        start: now - 1_000,
+        end: now,
+        closed: true,
+      },
+    ]);
+    const fixed = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "long-clone",
+      sections: ["0"],
+      estCostUsd: 0.01,
+      enforceBudget: true,
+      now,
+    });
+    expect(fixed.kind).toBe("blocked");
+    const scaledAdmit = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "long-clone",
+      sections: ["1"],
+      estCostUsd: 0.01,
+      bookSections: 2505,
+      enforceBudget: true,
+      now,
+    });
+    expect(scaledAdmit.kind).toBe("start");
+  });
+
+  it("parks a book that already has audio and fails a book that never started", () => {
+    expect(remoteBudgetDisposition({ readySections: 1939, failedSections: 566 })).toBe("park");
+    expect(remoteBudgetDisposition({ readySections: 0, failedSections: 5 })).toBe("park");
+    expect(remoteBudgetDisposition({ readySections: 0, failedSections: 6 })).toBe("fail");
+  });
+
+  it("closes an open row at its start instead of charging a six-hour span", async () => {
+    await resetDatabase();
+    resetRemoteRepairCache();
+    const now = Date.now();
+    const start = now - CAP - 60_000;
+    await persistRemoteEvent({
+      id: "open-old",
+      flightKey: "s2-clone|open-old|0",
+      idempotencyKey: "s2-clone|open-old|0",
+      provider: "s2-clone",
+      path: "book",
+      jobId: "open-old",
+      section: "0",
+      outcome: "started",
+      startedAt: start,
+      estCostUsd: 4,
+    });
+    const repaired = await repairInflatedRemoteCalls(now);
+    expect(repaired.closed).toBe(1);
+    const row = await queryOne<{
+      ended_at: number;
+      outcome: string;
+      status: string;
+      est_cost_usd: number;
+    }>(
+      `SELECT ended_at, outcome, status, est_cost_usd FROM remote_calls WHERE id = ?`,
+      ["open-old"]
+    );
+    expect(Number(row?.ended_at)).toBe(Math.floor(start));
+    expect(row?.outcome).toBe("abandoned");
+    expect(row?.status).toBe("abandoned");
+    expect(Number(row?.est_cost_usd)).toBe(0);
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    expect(bookSpend("open-old", now).ms).toBe(0);
+  });
+
+  it("drops a persisted row that the next snapshot no longer contains", () => {
+    const now = Date.now();
+    replacePersistedSpend([
+      {
+        key: "keep",
+        jobId: "book",
+        provider: "s2-clone",
+        path: "book",
+        usd: 1,
+        start: now - 1_000,
+        end: now,
+        closed: true,
+      },
+      {
+        key: "gone",
+        jobId: "book",
+        provider: "s2-clone",
+        path: "book",
+        usd: 19,
+        start: now - 2_000,
+        end: now,
+        closed: true,
+      },
+    ]);
+    expect(bookSpend("book", now).usd).toBeCloseTo(20);
+    replacePersistedSpend([
+      {
+        key: "keep",
+        jobId: "book",
+        provider: "s2-clone",
+        path: "book",
+        usd: 1,
+        start: now - 1_000,
+        end: now,
+        closed: true,
+      },
+    ]);
+    expect(bookSpend("book", now).usd).toBeCloseTo(1);
+  });
+
+  it("lets a retry clear the book's open and abandoned spend", async () => {
+    await resetDatabase();
+    const now = Date.now();
+    await persistRemoteEvent({
+      id: "retry-open",
+      flightKey: "s2-clone|retry-book|0",
+      idempotencyKey: "s2-clone|retry-book|0",
+      provider: "s2-clone",
+      path: "book",
+      jobId: "retry-book",
+      section: "0",
+      outcome: "started",
+      startedAt: now - 1_000,
+      estCostUsd: 25,
+    });
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    const blocked = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "retry-book",
+      sections: ["1"],
+      estCostUsd: 1,
+      enforceBudget: true,
+      now,
+    });
+    expect(blocked.kind).toBe("blocked");
+    await resetBookRemoteSpend("retry-book");
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    const next = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "retry-book",
+      sections: ["1"],
+      estCostUsd: 1,
+      enforceBudget: true,
+      now,
+    });
+    expect(next.kind).toBe("start");
   });
 });

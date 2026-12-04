@@ -18,6 +18,7 @@ import {
   remoteFlights,
   resetRemoteLayerForTests,
 } from "@/lib/remote/layer";
+import { hydrateOpenRemoteCalls, persistRemoteEvent } from "@/lib/remote/store";
 
 const JOB_ID = "61eba1ca-0000-4000-8000-000000000001";
 
@@ -119,5 +120,86 @@ describe("PATCH retry reopens failed sections", () => {
       )
     ).toBe(false);
     releaseJobFlights(JOB_ID);
+  });
+
+  it("clears the book's remote spend so the next section can be admitted", async () => {
+    const pdfPath = await seedUpload({
+      id: JOB_ID,
+      userId: USER_A,
+      text: "A finished section and one hole.",
+    });
+    await seedJob({
+      id: JOB_ID,
+      userId: USER_A,
+      pdfStoragePath: pdfPath,
+      status: "failed",
+      ttsProvider: "fish",
+      catalogVoiceId: "clone:96a74157-aaaa-4bbb-8ccc-ddddeeeeffff",
+      totalSections: 2,
+      segments: [
+        {
+          index: 0,
+          path: `audiobooks/${JOB_ID}/sections/0000.mp3`,
+          status: "ready",
+        },
+        { index: 1, path: "", status: "failed", attempts: 1 },
+      ],
+    });
+    const now = Date.now();
+    await persistRemoteEvent({
+      id: "budget-spent",
+      flightKey: `s2-clone|${JOB_ID}|0`,
+      idempotencyKey: `s2-clone|${JOB_ID}|0`,
+      provider: "s2-clone",
+      path: "book",
+      jobId: JOB_ID,
+      section: "0",
+      outcome: "started",
+      startedAt: now - 1_000,
+      estCostUsd: 25,
+    });
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    expect(
+      admitRemoteCall({
+        provider: "s2-clone",
+        path: "book",
+        jobId: JOB_ID,
+        sections: ["1"],
+        estCostUsd: 1,
+        enforceBudget: true,
+        now,
+      }).kind
+    ).toBe("blocked");
+
+    const response = await PATCH(
+      await buildRequest(`/api/jobs/${JOB_ID}`, {
+        userId: USER_A,
+        method: "PATCH",
+        body: { action: "retry" },
+      }),
+      routeParams({ id: JOB_ID })
+    );
+    expect(response.status).toBe(200);
+    const row = await jobRow(JOB_ID);
+    const segments = JSON.parse(String(row?.segments_json)) as Array<{
+      index: number;
+      status: string;
+    }>;
+    expect(segments.find((segment) => segment.index === 0)?.status).toBe("ready");
+    expect(segments.find((segment) => segment.index === 1)?.status).toBe("retry");
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    expect(
+      admitRemoteCall({
+        provider: "s2-clone",
+        path: "book",
+        jobId: JOB_ID,
+        sections: ["1"],
+        estCostUsd: 1,
+        enforceBudget: true,
+        now,
+      }).kind
+    ).toBe("start");
   });
 });

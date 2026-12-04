@@ -81,6 +81,14 @@ export type AdmitInput = {
   estCostUsd?: number;
   estMs?: number;
   now?: number;
+  /**
+   * Sections in the whole book. When set, the per-book dollar and wall caps
+   * scale to this call's per-section estimate times {@link REMOTE_BOOK_MARGIN}.
+   * Daily caps stay fixed.
+   */
+  bookSections?: number;
+  /** Parallel lanes that share one wall clock. Defaults to 1. */
+  bookLanes?: number;
 };
 
 type BudgetCaps = {
@@ -115,24 +123,26 @@ export type SpendRow = {
   end: number;
   /** Set when a terminal end was written. Later passes leave it alone. */
   closed?: boolean;
+  /** Loaded from `remote_calls`. A later snapshot drops it when the key is gone. */
+  persisted?: boolean;
 };
 
 /**
  * Fish is the hosted HTTP API, including its preview bake. It is not Modal
- * GPU time. Every other provider counts, including a clone or Kokoro call
- * that was labelled `preview`: that label must not move GPU work off the
- * book and daily caps.
+ * GPU time. Kokoro (Drew, Esther, George, Walter) is CPU. A $0.01 reservation
+ * on that path is a token, and charging it as GPU time failed a 2,505-section
+ * book once the merged wall passed six hours. Clone GPU and Modal CPU still
+ * count, including a call labelled `preview`.
  */
 const GPU_BUDGET_PROVIDERS = new Set<RemoteProvider>([
   "s2-clone",
-  "kokoro",
   "modal-cpu",
   "prewarm",
 ]);
 
 export function countsTowardGpuBudget(provider: RemoteProvider, path: RemotePath): boolean {
   if (GPU_BUDGET_PROVIDERS.has(provider)) return true;
-  if (provider === "fish" || provider === "omnivoice") return false;
+  if (provider === "fish" || provider === "omnivoice" || provider === "kokoro") return false;
   if (path === "preview" || provider === "preview") return false;
   return true;
 }
@@ -209,18 +219,28 @@ function closeSpend(flight: Flight): void {
  * whose start is newer than the snapshot is kept: it has not been written.
  */
 export function replacePersistedSpend(rows: SpendRow[]): void {
-  const incomingIds = new Set(rows.map(spendIdentity));
+  const incoming = rows.map((row) => ({ ...row, persisted: true }));
+  const incomingIds = new Set(incoming.map(spendIdentity));
+  const incomingKeys = new Set(incoming.map((row) => row.key));
   const newest = new Map<string, number>();
-  for (const row of rows) {
+  for (const row of incoming) {
     newest.set(row.key, Math.max(newest.get(row.key) ?? 0, row.start));
   }
   const memory = spend.filter((row) => {
     if (incomingIds.has(spendIdentity(row))) return false;
+    // A previous snapshot row whose flight is no longer `started` must not
+    // keep charging after a repair or a retry reset.
+    if (row.persisted && !incomingKeys.has(row.key)) return false;
     const persisted = newest.get(row.key);
     if (persisted == null) return true;
     return row.start > persisted + 1_000;
   });
-  spend = [...rows, ...memory];
+  spend = [...incoming, ...memory];
+}
+
+/** Drop this book's reservations. The next snapshot is the source of truth. */
+export function forgetJobSpend(jobId: string): void {
+  spend = spend.filter((row) => row.jobId !== jobId);
 }
 
 export function spendRows(): readonly SpendRow[] {
@@ -418,6 +438,55 @@ export function remoteCallCapMs(env: NodeJS.ProcessEnv = process.env): number {
   return defaultBudgetCaps(env).bookMs;
 }
 
+/** Headroom over a book's own per-section estimate. */
+export const REMOTE_BOOK_MARGIN = 3;
+
+/**
+ * Per-book caps for a book of `bookSections`.
+ *
+ * The fixed $20 / 6h floor still applies. Above that, the cap is the
+ * section count times this call's per-section cost and time, times
+ * {@link REMOTE_BOOK_MARGIN}. Wall time is divided by lanes because the
+ * ledger merges parallel calls onto one clock.
+ */
+export function scaledBookCaps(
+  input: {
+    bookSections: number;
+    callSections: number;
+    callUsd: number;
+    callMs: number;
+    lanes?: number;
+    margin?: number;
+  },
+  floor: Pick<BudgetCaps, "bookUsd" | "bookMs"> = defaultBudgetCaps()
+): { bookUsd: number; bookMs: number } {
+  const bookSections = Math.max(1, Math.floor(input.bookSections) || 1);
+  const callSections = Math.max(1, Math.floor(input.callSections) || 1);
+  const margin = input.margin && input.margin > 0 ? input.margin : REMOTE_BOOK_MARGIN;
+  const lanes = Math.max(1, Math.floor(input.lanes ?? 1) || 1);
+  const perUsd = Math.max(0, input.callUsd) / callSections;
+  const perMs = Math.max(0, input.callMs) / callSections;
+  return {
+    bookUsd: Math.max(floor.bookUsd, bookSections * perUsd * margin),
+    bookMs: Math.max(floor.bookMs, Math.ceil((bookSections * perMs * margin) / lanes)),
+  };
+}
+
+/**
+ * A book that already has audio, or that has not failed six sections, is
+ * parked. Six failures and no ready section is the runaway.
+ */
+export function remoteBudgetDisposition(input: {
+  readySections: number;
+  failedSections: number;
+}): "park" | "fail" {
+  const ready = Math.max(0, Math.floor(input.readySections) || 0);
+  const failed = Math.max(0, Math.floor(input.failedSections) || 0);
+  if (ready > 0) return "park";
+  if (failed >= 6) return "fail";
+  return "park";
+}
+
 function rowCountsAsGpu(row: SpendRow): boolean {
   // Provider wins over a stored `gpu: false`. A clone row must not leave
   // the ledger because an older writer marked the preview flag.
@@ -586,7 +655,21 @@ export function admitRemoteCall(
     budgetsEnabled(input.enforceBudget) &&
     countsTowardGpuBudget(input.provider, input.path)
   ) {
-    const caps = { ...defaultBudgetCaps(), ...input.caps };
+    const floor = { ...defaultBudgetCaps(), ...input.caps };
+    const scaled =
+      input.bookSections && input.bookSections > 0
+        ? scaledBookCaps(
+            {
+              bookSections: input.bookSections,
+              callSections: Math.max(1, sections.length),
+              callUsd: estCostUsd,
+              callMs: estMs,
+              lanes: input.bookLanes,
+            },
+            floor
+          )
+        : null;
+    const caps = scaled ? { ...floor, bookUsd: scaled.bookUsd, bookMs: scaled.bookMs } : floor;
     // One call longer than a book's own cap would otherwise be charged as
     // that cap and admitted, then run past it.
     if (estMs > caps.bookMs || estMs > caps.dailyMs) {
