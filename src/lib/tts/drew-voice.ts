@@ -171,7 +171,6 @@ export function drewProsodyField(env: KokoroEnv = process.env): "G" | undefined 
 
 /** Volume and object paths the operator must upload to, in one place. */
 export const DREW_VOLUME_NAME = "andrew-distill";
-export const DREW_VOLUME_MOUNT = "/andrew-distill";
 export const DREW_KMODEL_PATH = "/kokoro/retrain_v3/stageA/step00900_kmodel.pth";
 export const DREW_VOICE_PACK_PATH = "/kokoro/retrain_v3/stageA/step00900_voice.pt";
 

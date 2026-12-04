@@ -13,13 +13,6 @@
 
 import { execute, queryOne } from "@/lib/turso";
 
-export const LIVE_TAKEHOME_STATUSES = [
-  "queued",
-  "waiting",
-  "processing",
-  "ready",
-] as const;
-
 const CREATE_SQL = `
 CREATE TABLE IF NOT EXISTS takehome_create_keys (
   idem_key TEXT PRIMARY KEY,

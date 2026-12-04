@@ -94,10 +94,6 @@ async function alignWords(audio: Buffer): Promise<WordTranscript | null> {
   return null;
 }
 
-function wordCount(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
-}
-
 function isCurrent(row: StoredRef, samplePath: string, sourceTranscript: string): boolean {
   const sampleWpm = Number(row.omnivoice_sample_wpm);
   return (
@@ -308,9 +304,4 @@ export async function ensureOmniVoiceReference(opts: {
     trimmed.transcript || source,
     sampleWpm
   );
-}
-
-/** Word count of a prepared transcript. Logs use this, not the words. */
-export function omnivoiceReferenceWordCount(transcript: string): number {
-  return wordCount(transcript);
 }

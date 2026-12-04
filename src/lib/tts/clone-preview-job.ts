@@ -38,8 +38,6 @@ import { execute, queryOne } from "@/lib/turso";
 export const CLONE_PREVIEW_BAKE_ENGINE: ClonePreviewEngine = "fish";
 
 /** Paid Fish S2.1 Pro list rate, USD per million characters. The free model is $0. */
-export const FISH_PAID_USD_PER_MILLION_CHARS = 15;
-
 /**
  * After a failed bake, Retry is refused until this delay for that attempt.
  * The third failure uses the last delay again. Play does not start the next one.

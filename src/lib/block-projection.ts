@@ -140,6 +140,3 @@ export function speakableFromBlocks(blocks: BookBlock[]): SpeakableProjection {
 }
 
 /** Test hook: the folded form of a block's text. */
-export function foldAll(text: string): string {
-  return foldWithMap(text).folded;
-}

@@ -34,10 +34,6 @@ export interface StoredOutline {
   hint: ChapterHint;
 }
 
-export function outlineObjectKey(uploadId: string): string {
-  return `pdfs/${uploadId}/${OUTLINE_JSON_NAME}`;
-}
-
 function isNumberArray(value: unknown): value is number[] {
   return (
     Array.isArray(value) &&

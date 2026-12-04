@@ -327,15 +327,6 @@ export function orderedReadyIndexes(
  * enough to listen to yet?"), and a caller that genuinely wants that should say
  * so explicitly rather than reach for a completion check.
  */
-export function mostIndexesReady(
-  segments: JobSegment[],
-  total: number
-): boolean {
-  if (total <= 0) return false;
-  const ready = readyCount(segments);
-  return ready > 0 && ready >= Math.ceil(total / 2);
-}
-
 /** Play index `i` only when every earlier index is ready. */
 export function canPlayIndex(
   segments: JobSegment[],

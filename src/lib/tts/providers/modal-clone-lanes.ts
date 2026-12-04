@@ -305,17 +305,6 @@ export function modalLaneCharCap(env: NodeJS.ProcessEnv = process.env): number {
  * this into the call's own wait is what stops a lane the packer believes fits
  * from being cut off by a shorter timeout.
  */
-export function modalLaneWorkMs(
-  pageChars: number,
-  largestRowChars: number,
-  charsPerSecond: number = MODAL_LANE_CHARS_PER_SECOND
-): number {
-  const rate = charsPerSecond > 0 ? charsPerSecond : MODAL_LANE_CHARS_PER_SECOND;
-  const aggregate = (pageChars / rate) * 1000;
-  const slowestRow = (largestRowChars / MODAL_LANE_ROW_CHARS_PER_SECOND) * 1000;
-  return Math.max(0, Math.round(Math.max(aggregate, slowestRow)));
-}
-
 /**
  * Characters one warm call may carry.
  *
@@ -708,24 +697,6 @@ export function cloneCallFitsBuffer(wallMs: number, bufferMs: number, rows: numb
  * against section 0 played at {@link MODAL_CLONE_LISTENER_RATE}.
  */
 /** Largest warm one-row call that still leaves the slack inside `bufferMs`. */
-export function modalCloneRowCharsThatFit(bufferMs: number): number {
-  if (!(bufferMs > 0)) return 0;
-  const slack = cloneRampSlackMs(bufferMs);
-  let best = 0;
-  for (let chars = 1; chars <= MODAL_CLONE_SECTION_CHARS_DEFAULT; chars += 1) {
-    const wall = cloneCallWallMs({
-      chars,
-      largestRow: chars,
-      rows: 1,
-      shape: "warm",
-      restore: false,
-    });
-    if (wall + slack <= bufferMs) best = chars;
-    else break;
-  }
-  return best;
-}
-
 /**
  * Section 1. The steady width, not a row shrunk to leave 15s at 1.5×.
  * A real opening closes on a sentence; the packer still calls
@@ -846,23 +817,6 @@ export function modalCloneColdSafeRowChars(): number {
  * Each later call subtracts its wall, then adds the audio it delivered.
  * Reported for the cost table. The packer does not size sections from it.
  */
-export function planningBufferAfterSections(chars: number[]): number {
-  if (chars.length === 0) return 0;
-  let buffer = clonePlanningBufferMs(cloneAudioMs(chars[0]!));
-  for (let i = 1; i < chars.length; i += 1) {
-    const size = chars[i]!;
-    const wall = cloneCallWallMs({
-      chars: size,
-      largestRow: size,
-      rows: 1,
-      shape: "warm",
-      restore: false,
-    });
-    buffer = advancePlanningBuffer(buffer, wall, cloneAudioMs(size));
-  }
-  return buffer;
-}
-
 /**
  * Next section width. Section 0 is the quick opening. Every section after
  * it is {@link MODAL_CLONE_SECTION_CHARS_DEFAULT}. The 1.5× slack used to
@@ -2116,66 +2070,6 @@ export function simulateClonePlayback(input: {
     minMarginMs: margins1x.length > 0 ? Math.min(...margins1x) : 0,
     minMarginAt1xMs: margins1x.length > 0 ? Math.min(...margins1x) : 0,
     minMarginAt15xMs: margins15.length > 0 ? Math.min(...margins15) : 0,
-  };
-}
-
-export type SteadyCloneCall = {
-  sectionChars: number;
-  rows: number;
-  wallMs: number;
-  chars: number;
-};
-
-/**
- * The steady page for this transport.
- *
- * Rows want to be 24 and the wall wants to be {@link MODAL_CLONE_TARGET_CALL_MS}.
- * Inline audio cannot be both: 24 rows of enough text to take 3.5 minutes
- * is about 130 MiB of base64. The search keeps every candidate inside the
- * body, the row cap, and the wait margin, and picks the closest pair.
- */
-export function steadyCloneCall(env: NodeJS.ProcessEnv = process.env): SteadyCloneCall {
-  const batch = modalCloneBatchItems(env);
-  const ceiling = Math.min(
-    modalCloneWarmWaitMs(env) - MODAL_CLONE_CALL_MARGIN_MS,
-    MODAL_CLONE_PROXY_KILL_MS - MODAL_CLONE_CALL_MARGIN_MS
-  );
-  let best: SteadyCloneCall & { score: number } = {
-    sectionChars: MODAL_CLONE_SECTION_CHARS_DEFAULT,
-    rows: 1,
-    wallMs: 0,
-    chars: MODAL_CLONE_SECTION_CHARS_DEFAULT,
-    score: Number.POSITIVE_INFINITY,
-  };
-  for (
-    let section = MODAL_CLONE_SECTION_CHARS_MIN;
-    section <= MODAL_CLONE_SECTION_CHARS_MAX;
-    section += 50
-  ) {
-    for (let rows = 1; rows <= batch; rows += 1) {
-      const chars = rows * section;
-      if (cloneBatchHttpBytes(chars, rows, env) > MODAL_CLONE_RESPONSE_BODY_MAX_BYTES) break;
-      const wallMs = cloneCallWallMs({
-        chars,
-        largestRow: section,
-        rows,
-        shape: "warm",
-        restore: false,
-      });
-      if (wallMs >= ceiling || wallMs >= modalCloneWarmWaitMs(env)) break;
-      const score =
-        (Math.abs(rows - batch) / batch) * 4 +
-        Math.abs(wallMs - MODAL_CLONE_TARGET_CALL_MS) / MODAL_CLONE_TARGET_CALL_MS;
-      if (score < best.score) {
-        best = { sectionChars: section, rows, wallMs, chars, score };
-      }
-    }
-  }
-  return {
-    sectionChars: best.sectionChars,
-    rows: best.rows,
-    wallMs: best.wallMs,
-    chars: best.chars,
   };
 }
 
