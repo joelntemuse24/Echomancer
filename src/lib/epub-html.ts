@@ -50,25 +50,6 @@ export function normalizeEpubHref(baseDir: string, href: string): string | null 
   return parts.length ? parts.join("/") : null;
 }
 
-export function hrefDir(href: string): string {
-  const slash = href.lastIndexOf("/");
-  return slash >= 0 ? href.slice(0, slash + 1) : "";
-}
-
-/** Landmark and guide hrefs whose type is front matter we do not read. */
-export function epubDropHrefs(xml: string, baseDir = ""): Set<string> {
-  const hrefs = new Set<string>();
-  const tags = xml.match(/<(?:a|reference)\b[^>]*>/gi) ?? [];
-  for (const tag of tags) {
-    if (!dropsEpubType(epubTypes(tag))) continue;
-    const href = attr(tag, "href");
-    if (!href) continue;
-    const path = normalizeEpubHref(baseDir, href);
-    if (path) hrefs.add(path);
-  }
-  return hrefs;
-}
-
 /** Remove PG boilerplate and typed copyright/toc/index sections, including nested tails. */
 export function stripEpubFurniture(html: string): string {
   const withoutPg = html.replace(
@@ -110,7 +91,3 @@ export function stripEpubFurniture(html: string): string {
 }
 
 /** A nav, contents, or cover file is not a chapter. */
-export function isBoilerplateSpineHref(href: string): boolean {
-  const name = href.split("/").pop()?.toLowerCase() || href.toLowerCase();
-  return /^(?:nav|toc|cover|titlepage)(?:[._-]|\.|$)/.test(name);
-}

@@ -36,10 +36,6 @@ export function isClonePreviewObjectPath(storagePath: string): boolean {
   return PREVIEW_OBJECT_PATH.test(storagePath);
 }
 
-export function isClonePreviewMediaRequestPath(pathname: string): boolean {
-  return pathname.startsWith("/api/tts/clone-preview/");
-}
-
 function mac(storagePath: string): Buffer {
   return createHmac("sha256", getSessionSecret())
     .update(MEDIA_PREFIX)

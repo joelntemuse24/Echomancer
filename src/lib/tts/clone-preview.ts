@@ -54,7 +54,6 @@ import {
   clonePreviewPublicUrl,
   clonePreviewStoragePath,
   clonePreviewVersionToken,
-  findExistingClonePreviewPath,
   locateClonePreview,
   readFirstStoredClonePreview,
   type ClonePreviewEngine,
@@ -194,8 +193,6 @@ export function clonePreviewWritePath(
 }
 
 /** Kept for callers that only need the write path. */
-export const clonePreviewPathForCatalog = clonePreviewWritePath;
-
 /**
  * Every key that may already hold this clone's preview, best first: the fish
  * bake, then the legacy engine-free key that holds the Fish 2.1 Pro MP3s,
@@ -328,15 +325,6 @@ export function previewAudioOrNotModified(
  * URL for a clone that already has a stored preview, or null when it does not.
  * Does not bake and does not download the MP3.
  */
-export async function cloneCatalogPreviewUrl(
-  voice: ClonePreviewVoice
-): Promise<string | null> {
-  const plan = planClonePreview({ catalogVoiceId: voice.id, text: PREVIEW_TEXT });
-  const path = await findExistingClonePreviewPath(keyInputFor(voice, plan));
-  if (!path) return null;
-  return clonePreviewPublicUrl(voice.id, path) || null;
-}
-
 const FILE_VERSION_TOKEN = /^[a-f0-9]{16}$/;
 
 /**

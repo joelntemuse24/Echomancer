@@ -256,18 +256,6 @@ export async function locateClonePreview(
   return sawError ? "error" : "miss";
 }
 
-/**
- * The first key that already holds a clip, without downloading it.
- * A storage error is a miss for callers that only need a path.
- */
-export async function findExistingClonePreviewPath(
-  input: ClonePreviewKeyInput,
-  engine: ClonePreviewEngine = "fish"
-): Promise<string | null> {
-  const located = await locateClonePreview(input, engine);
-  return located === "miss" || located === "error" ? null : located.path;
-}
-
 /** Store a finished preview. Never throws; returns whether it was written. */
 export async function storeClonePreview(
   storagePath: string,

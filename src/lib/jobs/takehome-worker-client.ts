@@ -138,42 +138,6 @@ export async function enqueueExtractOnWorker(uploadId: string): Promise<void> {
   }
 }
 
-/**
- * Ask the VM to start a clone-pool restore.
- *
- * The voice list and preview Play must not call this. That request held a
- * Vercel function until the worker timed out, and a preview does not need
- * a GPU. A clone book restores on its own tick.
- */
-export async function requestClonePoolPrewarm(userId: string): Promise<boolean> {
-  const url = takehomeWorkerUrl();
-  const secret = takehomeWorkerSecret();
-  if (!url || !secret || !userId.startsWith("user_")) return false;
-  const timeoutMs = Number(
-    process.env.TAKEHOME_WORKER_TIMEOUT_MS || DEFAULT_TIMEOUT_MS
-  );
-  try {
-    const res = await fetch(`${url}/clone-prewarm`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${secret}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ userId }),
-      signal: AbortSignal.timeout(
-        Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS
-      ),
-    });
-    return res.status >= 200 && res.status <= 202;
-  } catch (err) {
-    console.warn(
-      "[clone-prewarm] worker request failed:",
-      err instanceof Error ? err.message : err
-    );
-    return false;
-  }
-}
-
 /** Ask the worker to drain one book's remote calls. A missing worker is not a failure. */
 export async function requestBookDrain(jobId: string): Promise<boolean> {
   const url = takehomeWorkerUrl();

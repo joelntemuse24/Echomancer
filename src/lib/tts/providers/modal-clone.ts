@@ -78,7 +78,6 @@ import {
   modalCloneLanes,
   modalCloneReadyProbeEnabled,
   modalCloneReadyTimeoutMs,
-  modalCloneRetryDelayMs,
   recordModalCloneUsage,
 } from "@/lib/tts/providers/modal-clone-guard";
 import {
@@ -475,11 +474,6 @@ export function modalReadyUrl(): string | null {
  */
 export function modalCloneBatchSize(): number {
   return modalCloneBatchItems();
-}
-
-/** Concurrent batch calls for one book — i.e. GPU lanes to keep busy. */
-export function modalCloneLaneCount(): number {
-  return modalCloneLanes();
 }
 
 export interface CloneReference {
@@ -1303,10 +1297,6 @@ export async function probeModalCloneWarm(
  * pool leaves a container warming rather than leaving the next tap exactly as
  * cold. It never waits and never throws.
  */
-export function warmClonePoolForPreview(reason: string): boolean {
-  return kickModalCloneSnapshotWarm(reason);
-}
-
 /**
  * How long one call may wait for a container, and which kind of wait it is.
  *
@@ -2104,10 +2094,6 @@ async function postModal(
 }
 
 /** Delay the worker should wait before trying a cold pool again. */
-export function modalCloneNextRetryDelayMs(attempt: number): number {
-  return modalCloneRetryDelayMs(attempt);
-}
-
 const S2_TAKE_KEY = /^s2-takes\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\.mp3$/;
 
 /**

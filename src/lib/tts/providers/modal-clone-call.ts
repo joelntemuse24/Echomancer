@@ -103,10 +103,6 @@ export function setS2KeyLookupForTests(
 }
 
 /** Override the post-budget NotFound margin. `0` settles as soon as the wait ends. */
-export function setS2NotFoundMarginForTests(ms: number | null): void {
-  notFoundMarginForTests = ms;
-}
-
 export function resetS2ControlForTests(): void {
   statusBudgetForTests = null;
   acceptDeadlineForTests = null;

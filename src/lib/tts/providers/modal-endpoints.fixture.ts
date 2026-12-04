@@ -50,10 +50,6 @@ export function endpointOf(url: string): "batch" | "single" | "ready" | "control
 }
 
 /** True when the URL is one of our endpoint origins with nothing appended. */
-export function isBareEndpoint(url: string): boolean {
-  return endpointOf(url) !== null;
-}
-
 export function readyBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     ready: true,

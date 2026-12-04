@@ -112,15 +112,6 @@ export function setBoolPref(key: string, value: boolean): void {
 }
 
 /** A numeric preference, mirrored in memory like the booleans. */
-export function numberPrefSnapshot(key: string, fallback: number): number {
-  const remembered = memory.get(key);
-  if (remembered != null) {
-    const value = Number(remembered);
-    if (Number.isFinite(value)) return value;
-  }
-  return readNumberPref(browserPrefStore(), key, fallback);
-}
-
 export function numberPrefServerSnapshot(fallback: number): number {
   return fallback;
 }
