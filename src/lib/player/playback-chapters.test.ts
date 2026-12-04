@@ -1,10 +1,12 @@
 import { relocateSections } from "@/lib/tts/section-clock";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   anchorChapterTree,
+  anchorChapterTreeYielding,
   chapterSpansFromSections,
   playbackChaptersFromSections,
   playbackChaptersWithTimes,
+  setChapterAnchorPauseForTests,
   timePlaybackTree,
 } from "./playback-chapters";
 
@@ -257,6 +259,40 @@ describe("anchorChapterTree", () => {
     );
     expect(anchored[0]?.children?.[0]?.charStart).toBe(topicAt);
   });
+
+  it("yields between chapters and still matches the synchronous tree", async () => {
+    const chapters = Array.from({ length: 12 }, (_, index) => ({
+      title: `Chapter ${index + 1}`,
+      match: `Chapter ${index + 1}`,
+      charStart: index * 80,
+    }));
+    const text = chapters
+      .map(
+        (chapter) =>
+          `${chapter.title}\n\nThe body of ${chapter.title} continues for a full paragraph of narration.`
+      )
+      .join("\n\n");
+    let pauses = 0;
+    let resolved = false;
+    setChapterAnchorPauseForTests(async () => {
+      pauses += 1;
+      await new Promise((resolve) => setImmediate(resolve));
+    });
+    const pending = anchorChapterTreeYielding(chapters, text).then((anchored) => {
+      resolved = true;
+      return anchored;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(resolved).toBe(false);
+    expect(pauses).toBeGreaterThan(0);
+    const anchored = await pending;
+    expect(anchored).toEqual(anchorChapterTree(chapters, text));
+    expect(anchored.length).toBe(chapters.length);
+  });
+});
+
+afterEach(() => {
+  setChapterAnchorPauseForTests(null);
 });
 
 describe("timePlaybackTree with relocated sections", () => {

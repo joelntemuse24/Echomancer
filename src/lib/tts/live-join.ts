@@ -10,7 +10,11 @@ import {
 } from "@/lib/storage";
 import { jobScratchDir } from "@/lib/tts/job-scratch";
 import { muxChaptersIntoMp3, type Id3Chapter } from "@/lib/tts/id3-chapters";
-import { loadFrozenSectionOutline, PLAYBACK_CHAPTERS_NAME } from "@/lib/tts/frozen-script";
+import {
+  loadFrozenSectionOutline,
+  playbackChapterAnchor,
+  PLAYBACK_CHAPTERS_NAME,
+} from "@/lib/tts/frozen-script";
 import {
   chapterSpansFromSections,
   playbackChaptersWithTimes,
@@ -820,6 +824,7 @@ export async function finalizeLiveJoin(opts: {
   const state = await readState(opts.jobId);
   if (!state || state.joined < opts.total || opts.total <= 0) return null;
   if (opts.holdsLease && !(await opts.holdsLease())) return null;
+  await playbackChapterAnchor(opts.jobId);
   let chapters: PlaybackChapter[] = [];
   try {
     const outline = await loadFrozenSectionOutline(opts.jobId);

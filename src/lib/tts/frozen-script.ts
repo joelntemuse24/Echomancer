@@ -32,7 +32,7 @@ import {
 import { stripNarrationFrontMatter } from "@/lib/tts/front-matter";
 import { absorbSmallFanoutRemainder, packSpeakableSections } from "@/lib/tts/split-text";
 import {
-  anchorChapterTree,
+  anchorChapterTreeYielding,
   playbackChaptersFromSections,
   playbackTreeFromCharStarts,
 } from "@/lib/player/playback-chapters";
@@ -460,6 +460,39 @@ export function playbackChaptersPath(jobId: string): string {
   return `${frozenScriptPrefix(jobId)}/${PLAYBACK_CHAPTERS_NAME}`;
 }
 
+const playbackAnchorGeneration = new Map<string, number>();
+const playbackAnchorInflight = new Map<string, Promise<void>>();
+
+/**
+ * The chapter walk started after `sections.json` was stored. Finalize awaits
+ * this so a timed tree is not written before the anchored one, and is not
+ * overwritten by a walk that finishes later.
+ */
+export function playbackChapterAnchor(jobId: string): Promise<void> {
+  return playbackAnchorInflight.get(jobId) ?? Promise.resolve();
+}
+
+function schedulePlaybackChapters(
+  jobId: string,
+  upload: (generation: number) => Promise<void>
+): void {
+  const generation = (playbackAnchorGeneration.get(jobId) ?? 0) + 1;
+  playbackAnchorGeneration.set(jobId, generation);
+  const pending = upload(generation)
+    .catch((err) => {
+      console.warn(
+        `[Job ${jobId}] playback chapters skipped:`,
+        err instanceof Error ? err.message : err
+      );
+    })
+    .finally(() => {
+      if (playbackAnchorGeneration.get(jobId) === generation) {
+        playbackAnchorInflight.delete(jobId);
+      }
+    });
+  playbackAnchorInflight.set(jobId, pending);
+}
+
 /** Measured section starts written beside the playback chapters at finalize. */
 export function sectionStartsPath(jobId: string): string {
   return `${frozenScriptPrefix(jobId)}/section-starts.json`;
@@ -571,33 +604,35 @@ export async function buildAndPersistFrozenScript(
   await persistFrozenScript(jobId, built);
   const sectionsAt = Date.now();
   console.log(`[Job ${jobId}] sections.json written sections=${built.sections.length}`);
-  // The chapter walk below is synchronous. This fires after it, so the
-  // lag is the time the event loop could not turn.
+  // Synthesis continues on this turn. The lag line is how long the loop
+  // waited before it could turn again after the section file was stored.
   setImmediate(() => {
     console.log(
       `[Job ${jobId}] event-loop lag after sections.json ms=${Date.now() - sectionsAt}`
     );
   });
-  const anchorAt = Date.now();
-  const anchored = chaptersDoc
-    ? anchorChapterTree(chaptersDoc.chapters, built.speakable)
-    : [];
-  console.log(
-    `[Job ${jobId}] chapter anchor ms=${Date.now() - anchorAt} chapters=${anchored.length}`
-  );
-  const chapters =
-    anchored.length > 0
-      ? playbackTreeFromCharStarts(anchored, built.speakable.length)
-      : playbackChaptersFromSections(built.sections);
-  await uploadFile(
-    frozenScriptPrefix(jobId),
-    PLAYBACK_CHAPTERS_NAME,
-    Buffer.from(JSON.stringify({ chapters }), "utf8"),
-    "application/json"
-  ).catch((err) => {
-    console.warn(
-      `[Job ${jobId}] playback chapters skipped:`,
-      err instanceof Error ? err.message : err
+  const anchoredText = built.speakable;
+  const packedSections = built.sections;
+  const sourceChapters = chaptersDoc?.chapters ?? [];
+  schedulePlaybackChapters(jobId, async (generation) => {
+    const anchorAt = Date.now();
+    const anchored =
+      sourceChapters.length > 0
+        ? await anchorChapterTreeYielding(sourceChapters, anchoredText)
+        : [];
+    console.log(
+      `[Job ${jobId}] chapter anchor ms=${Date.now() - anchorAt} chapters=${anchored.length}`
+    );
+    if (playbackAnchorGeneration.get(jobId) !== generation) return;
+    const chapters =
+      anchored.length > 0
+        ? playbackTreeFromCharStarts(anchored, anchoredText.length)
+        : playbackChaptersFromSections(packedSections);
+    await uploadFile(
+      frozenScriptPrefix(jobId),
+      PLAYBACK_CHAPTERS_NAME,
+      Buffer.from(JSON.stringify({ chapters }), "utf8"),
+      "application/json"
     );
   });
   return built;

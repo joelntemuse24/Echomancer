@@ -83,7 +83,7 @@ import {
   ensureOmniVoiceReference,
   type OmniVoicePrepared,
 } from "@/lib/tts/omnivoice-reference";
-import { chainOmniVoiceBatches, splitOmniVoicePending } from "@/lib/tts/omnivoice-dispatch";
+import { chainOmniVoiceBatches, scanOmniVoiceSectionCache } from "@/lib/tts/omnivoice-dispatch";
 import {
   OMNIVOICE_FALLBACK_WARNING,
   OMNIVOICE_OPENING_SECTION_CHARS,
@@ -1282,6 +1282,10 @@ async function stageOmniVoiceWave(opts: {
   publishCached?: (indexes: number[]) => Promise<void>;
   /** The miss call's body is in and its rows are audio. */
   onResponse?: (status: number, indexes: number[]) => void;
+  /** Indexes already proven absent this tick. Not read again. */
+  knownMiss?: Set<number>;
+  /** Indexes already proven cached this tick. Not read again. */
+  knownHit?: Set<number>;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
   if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
@@ -1343,27 +1347,31 @@ async function stageOmniVoiceWave(opts: {
       catalogVoiceId: opts.catalogVoiceId,
       clonePin: "omnivoice",
     });
-  const cached = new Set<number>();
+  const knownMiss = opts.knownMiss ?? new Set<number>();
+  const knownHit = opts.knownHit ?? new Set<number>();
   const scanAt = Date.now();
-  if (cacheOn) {
-    for (const index of opts.pending) {
-      const retrying = opts.segments.some(
-        (segment) => segment.index === index && segment.status === "retry"
-      );
-      if (retrying) continue;
-      const audio = await readSectionCache(cacheKeyFor(index), "mp3");
-      if (audio && !isEmptyOrSilentAudio(audio)) cached.add(index);
-    }
-  }
+  const retrying = (index: number) =>
+    opts.segments.some((segment) => segment.index === index && segment.status === "retry");
+  const scanned = cacheOn
+    ? await scanOmniVoiceSectionCache({
+        pending: opts.pending,
+        limitFor: omnivoiceMissLimit,
+        knownMiss,
+        knownHit,
+        retry: retrying,
+        read: async (index) => {
+          const audio = await readSectionCache(cacheKeyFor(index), "mp3");
+          return Boolean(audio && !isEmptyOrSilentAudio(audio));
+        },
+      })
+    : {
+        leading: [] as number[],
+        misses: opts.pending.slice(0, omnivoiceMissLimit(opts.pending[0])),
+        reads: 0,
+      };
+  const { leading, misses } = scanned;
   console.log(
-    `[Job ${opts.jobId}] omnivoice cache scan pending=${opts.pending.length} hits=${cached.size} ms=${Date.now() - scanAt}`
-  );
-  const firstMiss = opts.pending.find((index) => !cached.has(index));
-  const limit = omnivoiceMissLimit(firstMiss);
-  const { leading, misses } = splitOmniVoicePending(
-    opts.pending,
-    (index) => cached.has(index),
-    limit
+    `[Job ${opts.jobId}] omnivoice cache scan pending=${opts.pending.length} hits=${leading.length} reads=${scanned.reads} ms=${Date.now() - scanAt}`
   );
   if (misses.length === 0) {
     return leading.length > 0 ? { staged: leading } : null;
@@ -1402,6 +1410,8 @@ async function renderOmniVoiceMisses(
     pauseStyle?: string | null;
     userId?: string | null;
     onResponse?: (status: number, indexes: number[]) => void;
+    knownMiss?: Set<number>;
+    knownHit?: Set<number>;
   },
   misses: number[],
   cacheOn: boolean,
@@ -1461,14 +1471,17 @@ async function renderOmniVoiceMisses(
       for (const row of batch.items) {
         const index = Number(row.key);
         if (!misses.includes(index)) continue;
-        await writeSectionCache(cacheKeyFor(index), "mp3", row.audio, "audio/mpeg").catch(
-          (err) => {
+        await writeSectionCache(cacheKeyFor(index), "mp3", row.audio, "audio/mpeg")
+          .then(() => {
+            opts.knownMiss?.delete(index);
+            opts.knownHit?.add(index);
+          })
+          .catch((err) => {
             console.warn(
               `[Job ${opts.jobId}] OmniVoice cache write failed`,
               err instanceof Error ? err.message : err
             );
-          }
-        );
+          });
       }
     }
     return { staged: misses };
@@ -3198,6 +3211,11 @@ async function runClaimedTick(
       // its pending list before those rows are ready, so without this set
       // it posts the same sections again.
       const publishing = new Set<number>();
+      // Confirmed by a HEAD this tick. A follow-up does not read them again.
+      // A successful cache write moves an index from miss to hit, so a later
+      // call still publishes it instead of rendering it twice.
+      const knownMiss = new Set<number>();
+      const knownHit = new Set<number>();
       const publishOmniVoiceIndexes = async (indexes: number[]) => {
         // Mastering this batch can outlive the wave budget. The cover
         // keeps the lease until the rows are stored, then the next wave
@@ -3251,6 +3269,8 @@ async function runClaimedTick(
           userId: job.user_id,
           publishCached: publishOmniVoiceIndexes,
           onResponse: hooks.onResponse,
+          knownMiss,
+          knownHit,
         });
       // The next GPU call starts once this body is read, before pause
       // capping and the cache write. Publishing still runs beside that
