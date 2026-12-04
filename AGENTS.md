@@ -209,7 +209,7 @@ keeps the placement; it does not start a second container. The 15s drain
 redispatches a queued `cpu_tasks` row whose attempts are under
 `CPU_TASK_MAX_ATTEMPTS`. A past `deadline_at` is the previous attempt's
 clock; claim replaces it, so that row is still started. A claimed row,
-or one this process is already dispatching, is not posted again. A concat whose `output_path` is already that job's `audio_storage_path`, and whose object is already stored, is marked done and is not posted. Concat that writes `full.mp3` for a job already `ready` with a
+or one this process is already dispatching, is not posted again. A concat for a `ready` job whose `output_path` is already that job's `audio_storage_path`, and whose object is already stored, is marked done and is not posted. A null path, or a book that is still processing, is posted even when an older `full.mp3` is stored. Concat that writes `full.mp3` for a job already `ready` with a
 null path stores that path, fills `duration_seconds` when the row has
 none, and closes `live.m3u8` with `#EXT-X-ENDLIST`. A completed
 HTTP error, including 404 and 500, is not an accepted placement and does

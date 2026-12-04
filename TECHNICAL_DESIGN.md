@@ -2443,7 +2443,7 @@ books or doubling provider calls:
   future, because every claim rewrites that clock. The take-home drain (`WORKER_DRAIN_INTERVAL_MS`, default
   15s) redispatches `cpu_tasks` rows that are `queued` and under
   `CPU_TASK_MAX_ATTEMPTS`. A past `deadline_at` is the previous attempt's
-  clock; claim replaces it. A claimed row is not posted again. A concat whose `output_path` is already that job's `audio_storage_path`, and whose object is already stored, is marked done and is not posted. When that concat writes `full.mp3`
+  clock; claim replaces it. A claimed row is not posted again. A concat for a `ready` job whose `output_path` is already that job's `audio_storage_path`, and whose object is already stored, is marked done and is not posted. A null path, or a book that is still processing, is posted even when an older `full.mp3` is stored. When that concat writes `full.mp3`
   for a job already `ready` with a null `audio_storage_path`, it stores
   the path, fills `duration_seconds` when the row has none, and writes
   `#EXT-X-ENDLIST` on `live.m3u8`. Late `completeCpuTask` from

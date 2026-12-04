@@ -369,16 +369,19 @@ async function placementBody(response: Response): Promise<string> {
 }
 
 /**
- * A queued concat for a book that already has this file. Claim already
- * owns the row. Mark it done and do not post or stitch again.
+ * A queued concat for a ready book that already names this file. Claim
+ * already owns the row. Mark it done and do not post or stitch again.
+ * A null path, or a book that is still processing, still stitches: a
+ * rolling full.mp3 can exist at this key before it covers the book.
  */
 async function finishStoredConcat(task: CpuTaskRow, owner: string): Promise<boolean> {
   if (task.kind !== "concat" || !task.job_id || !task.output_path) return false;
-  const job = await queryOne<{ audio_storage_path: string | null }>(
-    `SELECT audio_storage_path FROM jobs WHERE id = ?`,
+  const job = await queryOne<{ audio_storage_path: string | null; status: string }>(
+    `SELECT audio_storage_path, status FROM jobs WHERE id = ? AND deleted_at IS NULL`,
     [task.job_id]
   );
-  if (job?.audio_storage_path !== task.output_path) return false;
+  if (job?.status !== "ready") return false;
+  if (job.audio_storage_path !== task.output_path) return false;
   if (!(await fileExists(task.output_path))) return false;
   return completeCpuTask(task.id, owner);
 }

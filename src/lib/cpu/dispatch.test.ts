@@ -691,6 +691,64 @@ describe("queued cpu tasks are redispatched", () => {
     }
   });
 
+  it("still posts a concat when the stored object is not the ready book's path", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "2000";
+    const posted: string[] = [];
+    const live = await listen(async (body) => {
+      if (body.taskId) posted.push(body.taskId);
+      return { status: 202, json: { ok: true, accepted: true } };
+    });
+    process.env.MODAL_CPU_URL = live.url;
+    const stale = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const rolling = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    try {
+      const upload = await seedUpload({
+        id: "44444444-4444-4444-8444-444444444444",
+        userId: USER_A,
+        text: "The harbor was quiet.",
+      });
+      const stalePath = `audiobooks/${stale}/full.mp3`;
+      const rollingPath = `audiobooks/${rolling}/full.mp3`;
+      await seedJob({
+        id: stale,
+        userId: USER_A,
+        pdfStoragePath: upload,
+        status: "ready",
+        totalSections: 1,
+      });
+      await seedJob({
+        id: rolling,
+        userId: USER_A,
+        pdfStoragePath: upload,
+        status: "processing",
+        audioStoragePath: rollingPath,
+        totalSections: 2,
+      });
+      await uploadFile(`audiobooks/${stale}`, "full.mp3", fakeMp3(), "audio/mpeg");
+      await uploadFile(`audiobooks/${rolling}`, "full.mp3", fakeMp3(), "audio/mpeg");
+      await enqueueCpuTask({
+        id: `concat:${stale}`,
+        kind: "concat",
+        jobId: stale,
+        outputPath: stalePath,
+      });
+      await enqueueCpuTask({
+        id: `concat:${rolling}`,
+        kind: "concat",
+        jobId: rolling,
+        outputPath: rollingPath,
+      });
+      expect(await redispatchQueuedCpuTasks()).toBe(2);
+      expect(posted.sort()).toEqual([`concat:${rolling}`, `concat:${stale}`].sort());
+      expect((await getCpuTask(`concat:${stale}`))?.status).toBe("claimed");
+      expect((await getCpuTask(`concat:${rolling}`))?.status).toBe("claimed");
+      expect((await jobRow(stale))?.audio_storage_path ?? null).toBeNull();
+    } finally {
+      await close(live.server);
+    }
+  });
+
   it("records the full file on a ready job that has no path yet", async () => {
     const live = await import("@/lib/tts/live-join");
     const playlist = vi.spyOn(live, "syncLiveSectionPlaylist").mockResolvedValue(undefined);
