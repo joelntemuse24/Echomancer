@@ -252,7 +252,15 @@ export async function publishFinishedConcat(
     }
   }
   if (segments.length === 0) return;
-  await syncLiveSectionPlaylist(jobId, segments, { complete: true });
+  // Concat already required every section to be ready. The playlist
+  // prefix stops at the first section that is not flagged mastered, so
+  // a finished book closes from the ready mp3s.
+  const playlistSegments = segments.map((segment) =>
+    segment.status === "ready" && segment.path.endsWith(".mp3")
+      ? { ...segment, mastered: true }
+      : segment
+  );
+  await syncLiveSectionPlaylist(jobId, playlistSegments, { complete: true });
 }
 
 const cpuRedispatchInflight = new Set<string>();
@@ -642,7 +650,10 @@ async function runLocal(taskId: string, existing: CpuTaskRow): Promise<CpuRunRes
     await release();
     return resultFromRow(taskId);
   }
-  return runOwned(taskId, owner, existing, release);
+  // Claim writes a new deadline. The pre-claim snapshot would fail a
+  // requeued row whose previous clock has already passed.
+  const owned = (await getCpuTask(taskId)) ?? existing;
+  return runOwned(taskId, owner, owned, release);
 }
 
 /**

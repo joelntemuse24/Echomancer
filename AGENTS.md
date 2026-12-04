@@ -199,9 +199,9 @@ set. The container budget is `CPU_FUNCTION_TIMEOUT_S` (900) for
 a section and `CPU_CONCAT_TIMEOUT_S` (3600) for concat. A timed-out POST
 keeps the placement; it does not start a second container. The 15s drain
 redispatches a queued `cpu_tasks` row whose attempts are under
-`CPU_TASK_MAX_ATTEMPTS` and whose deadline is null or still ahead. A
-claimed row, or one this process is already dispatching, is not posted
-again. Concat that writes `full.mp3` for a job already `ready` with a
+`CPU_TASK_MAX_ATTEMPTS`. A past `deadline_at` is the previous attempt's
+clock; claim replaces it, so that row is still started. A claimed row,
+or one this process is already dispatching, is not posted again. Concat that writes `full.mp3` for a job already `ready` with a
 null path stores that path, fills `duration_seconds` when the row has
 none, and closes `live.m3u8` with `#EXT-X-ENDLIST`. A completed
 HTTP error, including 404 and 500, is not an accepted placement and does

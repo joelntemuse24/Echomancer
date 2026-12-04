@@ -2424,9 +2424,9 @@ books or doubling provider calls:
   token. The web endpoint returns 202 after `work.spawn`; the child runs
   in that spawned function, so cancelling the HTTP input does not cancel
   the stitch. The take-home drain (`WORKER_DRAIN_INTERVAL_MS`, default
-  15s) redispatches `cpu_tasks` rows that are `queued`, under
-  `CPU_TASK_MAX_ATTEMPTS`, and have a null or future `deadline_at`. A
-  claimed row is not posted again. When that concat writes `full.mp3`
+  15s) redispatches `cpu_tasks` rows that are `queued` and under
+  `CPU_TASK_MAX_ATTEMPTS`. A past `deadline_at` is the previous attempt's
+  clock; claim replaces it. A claimed row is not posted again. When that concat writes `full.mp3`
   for a job already `ready` with a null `audio_storage_path`, it stores
   the path, fills `duration_seconds` when the row has none, and writes
   `#EXT-X-ENDLIST` on `live.m3u8`. Late `completeCpuTask` from

@@ -564,7 +564,7 @@ describe("queued cpu tasks are redispatched", () => {
     }
   });
 
-  it("skips a past deadline and an exhausted attempt count", async () => {
+  it("posts a queued row whose previous deadline has passed, and skips an exhausted attempt count", async () => {
     process.env.CPU_RUNNER = "modal";
     const live = await listen(async () => ({ status: 202, json: { ok: true } }));
     process.env.MODAL_CPU_URL = live.url;
@@ -590,9 +590,10 @@ describe("queued cpu tasks are redispatched", () => {
       await execute(`UPDATE cpu_tasks SET deadline_at = unixepoch() + 60 WHERE id = ?`, [
         "concat:job-open",
       ]);
-      expect(await redispatchQueuedCpuTasks()).toBe(1);
-      expect(live.posts()).toBe(1);
-      expect((await getCpuTask("concat:job-late"))?.status).toBe("queued");
+      expect(await redispatchQueuedCpuTasks()).toBe(2);
+      expect(live.posts()).toBe(2);
+      expect((await getCpuTask("concat:job-late"))?.status).toBe("claimed");
+      expect((await getCpuTask("concat:job-late"))?.attempts).toBe(1);
       expect((await getCpuTask("concat:job-spent"))?.status).toBe("queued");
       expect((await getCpuTask("concat:job-open"))?.status).toBe("claimed");
     } finally {

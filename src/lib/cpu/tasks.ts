@@ -463,8 +463,8 @@ export async function requeueExpiredCpuTasks(): Promise<number> {
 
 /**
  * Queued rows the drain can start again. A claimed or in-flight row is
- * not in this list. The attempt cap and the deadline are the same ones
- * claim already enforces.
+ * not in this list. `deadline_at` is the previous attempt's clock;
+ * claim replaces it, so a past value does not leave a queued row stuck.
  */
 export async function listQueuedCpuTaskIds(): Promise<string[]> {
   await ensureCpuTaskTable();
@@ -472,7 +472,6 @@ export async function listQueuedCpuTaskIds(): Promise<string[]> {
     `SELECT id FROM cpu_tasks
      WHERE status = 'queued'
        AND attempts < ?
-       AND (deadline_at IS NULL OR deadline_at > unixepoch())
      ORDER BY created_at`,
     [CPU_TASK_MAX_ATTEMPTS]
   );
