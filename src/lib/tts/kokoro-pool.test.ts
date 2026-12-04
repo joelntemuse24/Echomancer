@@ -18,6 +18,7 @@ import {
   type KokoroPoolEvent,
 } from "./kokoro-pool";
 import { createInFlightGate } from "./section-concurrency";
+import { sowellBookLanes, sowellCallCap } from "./sowell-voice";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -543,6 +544,37 @@ describe("audio-sized Kokoro lanes", () => {
     expect(kokoroStreamsPerContainer({ KOKORO_STREAMS_PER_CONTAINER: "0" } as NodeJS.ProcessEnv)).toBe(0);
     expect(kokoroStreamsPerContainer({ KOKORO_STREAMS_PER_CONTAINER: "4" } as NodeJS.ProcessEnv)).toBe(4);
     expect(kokoroStreamsPerContainer({ KOKORO_STREAMS_PER_CONTAINER: "99" } as NodeJS.ProcessEnv)).toBe(8);
+  });
+
+  it("caps a lone 2505-section ONNX book and still gives the next book lanes", () => {
+    const env = { KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv;
+    const configured = sowellBookLanes(env);
+    const fleet = sowellCallCap(env);
+    expect(fleet).toBe(64);
+    expect(configured).toBe(16);
+    const lone = planKokoroBookLanes({
+      configured,
+      fleet,
+      activeBooks: 1,
+      remainingSections: 2505,
+      remainingChars: 2505 * 350,
+      streamsPerContainer: 4,
+      rank: 0,
+    });
+    expect(lone).toBeLessThanOrEqual(16);
+    expect(lone).toBeGreaterThan(1);
+    const second = planKokoroBookLanes({
+      configured,
+      fleet,
+      activeBooks: 2,
+      remainingSections: 2505,
+      remainingChars: 2505 * 350,
+      streamsPerContainer: 4,
+      rank: 1,
+    });
+    expect(second).toBeGreaterThan(0);
+    expect(second).toBeLessThanOrEqual(16);
+    expect(lone + second).toBeLessThan(fleet);
   });
 
   it("gives one 256-section ONNX book every call in a 16-container fleet", () => {

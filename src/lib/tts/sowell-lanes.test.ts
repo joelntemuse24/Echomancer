@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatSowellRequestLog, readSowellTimingHeaders } from "./sowell-timing";
 import {
+  defaultSowellBookLanes,
   sowellBookLanes,
   sowellCallCap,
   sowellFleetContainers,
@@ -71,13 +72,19 @@ describe("sowell lanes", () => {
     const onnx = { KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv;
     expect(sowellFleetContainers(onnx)).toBe(16);
     expect(sowellCallCap(onnx)).toBe(SOWELL_ONNX_CALL_CEILING);
-    expect(sowellBookLanes(onnx)).toBe(64);
-    // An explicit 16 is the old torch cap. ONNX does not raise it; the
-    // worker has to unset the variable (or set 64) to use the fleet.
+    // Unset is a quarter of the call cap, not the whole fleet.
+    expect(defaultSowellBookLanes(onnx)).toBe(16);
+    expect(sowellBookLanes(onnx)).toBe(16);
+    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "abc" })).toBe(16);
+    // An explicit value can still use the fleet. The worker has to set it.
+    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "64" })).toBe(64);
     expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "16" })).toBe(16);
     expect(
       sowellCallCap({ KOKORO_RUNTIME: "onnx", SOWELL_MAX_CONTAINERS: "12" } as NodeJS.ProcessEnv)
     ).toBe(48);
+    expect(
+      sowellBookLanes({ KOKORO_RUNTIME: "onnx", SOWELL_MAX_CONTAINERS: "12" } as NodeJS.ProcessEnv)
+    ).toBe(12);
     expect(
       sowellBookLanes({
         KOKORO_RUNTIME: "onnx",

@@ -10,7 +10,11 @@
  */
 
 import { KOKORO_PRONUNCIATION_SUFFIX } from "@/lib/tts/kokoro-pronunciation";
-import { kokoroLocalConcurrency, kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
+import {
+  kokoroLocalConcurrency,
+  kokoroLocalEnabled,
+  kokoroLocalLoopbackAllowed,
+} from "@/lib/tts/kokoro-local";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
 
 export { SOWELL_CATALOG_VOICE_ID };
@@ -117,13 +121,38 @@ export function sowellCallCap(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 /**
+ * Unset per-book ceiling.
+ *
+ * Torch stays at one call per container ({@link SOWELL_IN_FLIGHT}).
+ * ONNX used to ask for the whole call cap, so one book held every stream
+ * (`lanes=64 fleet=64` on a book that was alone). A quarter of that cap
+ * (16 of 64) leaves the rest of the fleet for the next book. With the
+ * default four streams that quarter is the container count, the same
+ * width the torch fleet was measured at. A local server is not quartered.
+ * An explicit `SOWELL_BOOK_LANES` still overrides, clamped to the call cap.
+ */
+export function defaultSowellBookLanes(
+  env: NodeJS.ProcessEnv = process.env,
+  cap = sowellCallCap(env)
+): number {
+  const calls = Math.max(1, Math.floor(cap) || 1);
+  if (!kokoroRuntimeIsOnnx(env)) return Math.min(SOWELL_IN_FLIGHT, calls);
+  // Local ONNX already reports its lane count as the call cap (default 5).
+  // Quartering that cap is one lane on a five-lane box. A worker that
+  // moved off Modal keeps KOKORO_RUNTIME=onnx next to KOKORO_LOCAL=1.
+  if (kokoroLocalEnabled(env)) return calls;
+  return Math.max(1, Math.floor(calls / 4));
+}
+
+/**
  * Configured book lanes, clamped to the call cap. Torch never asks for more
- * than one call per container. ONNX may ask for every stream in the fleet.
+ * than one call per container unless `SOWELL_BOOK_LANES` says so, and even
+ * then the call cap binds. ONNX does not default to every stream.
  */
 export function sowellBookLanes(env: NodeJS.ProcessEnv = process.env): number {
   const cap = sowellCallCap(env);
   const raw = env.SOWELL_BOOK_LANES?.trim();
-  const fallback = kokoroRuntimeIsOnnx(env) ? cap : SOWELL_IN_FLIGHT;
+  const fallback = defaultSowellBookLanes(env, cap);
   const parsed = raw ? Number(raw) : fallback;
   const n = Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
   return Math.min(cap, Math.max(1, n));

@@ -52,9 +52,9 @@ The fleet is **16 containers** by default, 2 CPU, 6 GB each
 integer `cpu` and `memory=6144` do not change with the lane count; 16
 containers is 16 containers of the same size.
 
-`SOWELL_BOOK_LANES` is how many calls one book may use. Unset, it is the
-fleet call cap: 16 on torch, and containers × streams on ONNX (64 at the
-16-container fleet). An explicit value is clamped to that cap. The Edge
+`SOWELL_BOOK_LANES` is how many calls one book may use. Unset, torch
+asks for 16 and ONNX asks for a quarter of the call cap (16 at the
+16-container fleet, not 64). An explicit value is clamped to that cap. The Edge
 knob `TTS_SECTIONS_PER_TICK` does not lower it. A book uses one lane per
 section still to speak and no more than that cap. A production deploy can
 lower `SOWELL_MAX_CONTAINERS` for a smaller fleet; the code default stays 16.
