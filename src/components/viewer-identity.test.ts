@@ -105,5 +105,6 @@ describe("viewer identity cache", () => {
 
     expect(peekViewerIdentity()?.signedIn).toBe(false);
     expect(peekViewerIdentity()?.key).toBe("bbbbbbbbbbbbbbbb");
+    expect(peekViewerIdentity()?.name).not.toBe("Old");
   });
 });

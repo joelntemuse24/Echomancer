@@ -54,9 +54,14 @@ export function isGoogleOAuthConfigured(): boolean {
   );
 }
 
+/** User row only. The header uses this so it does not migrate the jobs schema. */
+export async function lookupUserById(id: string): Promise<UserRow | null> {
+  return queryOne<UserRow>(`SELECT * FROM users WHERE id = ? LIMIT 1`, [id]);
+}
+
 export async function getUserById(id: string): Promise<UserRow | null> {
   await ensureTtsJobColumns();
-  return queryOne<UserRow>(`SELECT * FROM users WHERE id = ? LIMIT 1`, [id]);
+  return lookupUserById(id);
 }
 
 export async function findUserByGoogleSub(

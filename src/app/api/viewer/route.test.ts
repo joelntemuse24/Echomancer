@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NAME_HINT_COOKIE } from "@/lib/auth/auth-hint";
+import * as schema from "@/lib/tts/schema-migrate";
 import { execute } from "@/lib/turso";
-import { USER_A, buildRequest, resetDatabase } from "@/test/harness";
+import { USER_A, buildRequest, resetDatabase, sessionCookieFor } from "@/test/harness";
 
 const USER = "user_navscreen";
 
@@ -12,6 +14,8 @@ vi.mock("@/lib/auth/google", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/auth/google")>();
   return {
     ...actual,
+    lookupUserById: (id: string) =>
+      userLookup.impl ? userLookup.impl(id) : actual.lookupUserById(id),
     getUserById: (id: string) =>
       userLookup.impl ? userLookup.impl(id) : actual.getUserById(id),
   };
@@ -25,6 +29,7 @@ beforeEach(async () => {
 afterEach(() => {
   delete process.env.ECHO_OPERATOR_TOOLS;
   delete process.env.ECHO_OPERATOR_USER_IDS;
+  delete process.env.ECHO_OPERATOR_EMAILS;
   userLookup.impl = null;
 });
 
@@ -142,5 +147,123 @@ describe("GET /api/viewer", () => {
 
     expect(body).toMatchObject({ signedIn: false, markup: true });
     expect(reads).not.toHaveBeenCalled();
+  });
+
+  it("reads a fresh database without migrating when the user row is absent", async () => {
+    const ensure = vi.spyOn(schema, "ensureTtsJobColumns");
+    const { GET } = await import("./route");
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { userId: USER })
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ signedIn: true, name: null, email: null, markup: false });
+    expect(ensure).not.toHaveBeenCalled();
+    ensure.mockRestore();
+  });
+
+  it("marks a verified email operator without migrating", async () => {
+    process.env.ECHO_OPERATOR_TOOLS = "1";
+    process.env.ECHO_OPERATOR_EMAILS = "Ada@Example.com";
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, image, email_verified)
+       VALUES (?, ?, ?, ?, NULL, 1)`,
+      [USER, "sub-navscreen", "ada@example.com", "Ada"]
+    );
+    const ensure = vi.spyOn(schema, "ensureTtsJobColumns");
+    const { GET } = await import("./route");
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { userId: USER })
+    );
+
+    expect((await response.json()).markup).toBe(true);
+    expect(ensure).not.toHaveBeenCalled();
+    ensure.mockRestore();
+  });
+
+  it("does not mark an unverified email", async () => {
+    process.env.ECHO_OPERATOR_TOOLS = "1";
+    process.env.ECHO_OPERATOR_EMAILS = "ada@example.com";
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, image, email_verified)
+       VALUES (?, ?, ?, ?, NULL, 0)`,
+      [USER, "sub-navscreen", "ada@example.com", "Ada"]
+    );
+    const { GET } = await import("./route");
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { userId: USER })
+    );
+
+    expect((await response.json()).markup).toBe(false);
+  });
+
+  it("does not migrate the jobs schema", async () => {
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, image, email_verified)
+       VALUES (?, ?, ?, ?, NULL, 1)`,
+      [USER, "sub-navscreen", "ada@example.com", "Ada"]
+    );
+    const ensure = vi.spyOn(schema, "ensureTtsJobColumns");
+    const { GET } = await import("./route");
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { userId: USER })
+    );
+
+    expect(response.status).toBe(200);
+    expect(ensure).not.toHaveBeenCalled();
+    ensure.mockRestore();
+  });
+
+  it("sets the name hint when the signed-in visitor does not have one", async () => {
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, image, email_verified)
+       VALUES (?, ?, ?, ?, NULL, 1)`,
+      [USER, "sub-navscreen", "ada@example.com", "Ada"]
+    );
+    const { GET } = await import("./route");
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { userId: USER })
+    );
+
+    expect(response.cookies.get(NAME_HINT_COOKIE)?.value).toBe("Ada");
+    expect(response.cookies.get(NAME_HINT_COOKIE)?.httpOnly).toBe(false);
+  });
+
+  it("refreshes the name hint when the stored name changed", async () => {
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, image, email_verified)
+       VALUES (?, ?, ?, ?, NULL, 1)`,
+      [USER, "sub-navscreen", "ada@example.com", "Ada Lovelace"]
+    );
+    const { GET } = await import("./route");
+    const cookie = `${await sessionCookieFor(USER)}; ${NAME_HINT_COOKIE}=Ada`;
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { cookie })
+    );
+
+    expect(response.cookies.get(NAME_HINT_COOKIE)?.value).toBe("Ada Lovelace");
+  });
+
+  it("leaves a matching name hint unset", async () => {
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, image, email_verified)
+       VALUES (?, ?, ?, ?, NULL, 1)`,
+      [USER, "sub-navscreen", "ada@example.com", "Ada"]
+    );
+    const { GET } = await import("./route");
+    const cookie = `${await sessionCookieFor(USER)}; ${NAME_HINT_COOKIE}=Ada`;
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { cookie })
+    );
+
+    expect(response.cookies.get(NAME_HINT_COOKIE)).toBeUndefined();
   });
 });

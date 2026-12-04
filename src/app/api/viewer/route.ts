@@ -1,12 +1,10 @@
 import { createHash } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { getUserById, isGoogleOAuthConfigured } from "@/lib/auth/google";
+import { nameHintValue, parseNameHintCookie } from "@/lib/auth/auth-hint";
 import { isEmailLoginConfigured } from "@/lib/auth/email-login";
-import {
-  isDurableUserId,
-  resolveSessionUserId,
-} from "@/lib/auth/session";
-import { isMarkupOperator } from "@/lib/operator/tools";
+import { isGoogleOAuthConfigured, lookupUserById } from "@/lib/auth/google";
+import { attachNameHint, isDurableUserId, resolveSessionUserId } from "@/lib/auth/session";
+import { isMarkupOperator, markupAllowed } from "@/lib/operator/tools";
 
 export const runtime = "nodejs";
 
@@ -17,7 +15,8 @@ export const runtime = "nodejs";
  * any HTML, so a click sat on the previous screen until Turso answered.
  * The shell renders without it. Signed-out visitors never touch the user
  * table: the session cookie is verified locally. A signed-in visitor is a
- * user-row read. `key` changes when the session does, so the tab can drop
+ * user-row read and does not migrate the jobs schema. `key` changes when
+ * the session does, so the tab can drop
  * another person's library. A database error is 503 and must not be stored
  * as signed-out. `markup` is the operator Voice text link; the markup page
  * still 404s on its own.
@@ -46,17 +45,21 @@ export async function GET(request: NextRequest) {
     });
   }
   try {
-    const user = await getUserById(userId);
-    return json({
+    const user = await lookupUserById(userId);
+    const response = json({
       signedIn: true,
       googleEnabled,
       emailEnabled,
       name: user?.name ?? null,
       email: user?.email ?? null,
       image: user?.image ?? null,
-      markup: await isMarkupOperator(userId),
+      markup: markupAllowed(userId, user),
       key,
     });
+    const hinted = parseNameHintCookie(request.headers.get("cookie"));
+    const current = nameHintValue(user?.name);
+    if (hinted !== current) attachNameHint(response, current);
+    return response;
   } catch {
     return NextResponse.json(
       { error: "Couldn't confirm this session." },

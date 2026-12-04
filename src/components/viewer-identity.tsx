@@ -131,6 +131,7 @@ function useViewerSnapshot(): ViewerSnapshot | null {
   useEffect(() => {
     if (!snapshot || typeof document === "undefined") return;
     document.documentElement.dataset.auth = snapshot.signedIn ? "in" : "out";
+    if (!snapshot.signedIn) delete document.documentElement.dataset.name;
   }, [snapshot]);
   return snapshot;
 }

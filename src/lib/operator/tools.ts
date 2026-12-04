@@ -39,6 +39,27 @@ export function operatorUserIdAllowlist(): string[] {
   return splitList(process.env.ECHO_OPERATOR_USER_IDS);
 }
 
+type MarkupUser = { email: string | null; email_verified: number | null } | null;
+
+/**
+ * True only for an allowlisted operator while the master switch is on.
+ * A caller that already read the user row passes it so this does not
+ * query or migrate again.
+ */
+export function markupAllowed(
+  userId: string | null | undefined,
+  user?: MarkupUser
+): boolean {
+  if (!userId || !operatorToolsEnabled()) return false;
+  if (operatorUserIdAllowlist().includes(userId)) return true;
+
+  const emails = operatorEmailAllowlist();
+  if (!emails.length || !isDurableUserId(userId) || !user) return false;
+  if (user.email_verified !== 1) return false;
+  const email = user.email?.trim().toLowerCase() ?? "";
+  return email.length > 0 && emails.includes(email);
+}
+
 /**
  * True only for an allowlisted operator while the master switch is on.
  * Lookup failures fail closed so a database blip cannot reveal the page.
@@ -48,15 +69,10 @@ export async function isMarkupOperator(
 ): Promise<boolean> {
   if (!userId || !operatorToolsEnabled()) return false;
   if (operatorUserIdAllowlist().includes(userId)) return true;
-
-  const emails = operatorEmailAllowlist();
-  if (!emails.length || !isDurableUserId(userId)) return false;
+  if (!operatorEmailAllowlist().length || !isDurableUserId(userId)) return false;
 
   try {
-    const user = await getUserById(userId);
-    if (user?.email_verified !== 1) return false;
-    const email = user.email?.trim().toLowerCase() ?? "";
-    return email.length > 0 && emails.includes(email);
+    return markupAllowed(userId, await getUserById(userId));
   } catch {
     return false;
   }

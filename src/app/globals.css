@@ -228,6 +228,10 @@ html[data-auth="out"] .auth-pane-out,
 html[data-auth="in"] .auth-pane-in {
   display: contents;
 }
+/* The name is text on .auth-hint-name. Account stays until that text is set. */
+html[data-auth="in"][data-name="1"] .auth-hint-fallback {
+  display: none;
+}
 
 /* The mini player's seek strip: a thin track with a small thumb. */
 .mini-seek::-webkit-slider-thumb {

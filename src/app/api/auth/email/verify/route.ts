@@ -3,7 +3,7 @@ import {
   completeEmailSignIn,
   safeNextPath,
 } from "@/lib/auth/email-login";
-import { attachSessionCookie, readSession } from "@/lib/auth/session";
+import { attachNameHint, attachSessionCookie, readSession } from "@/lib/auth/session";
 import { handleApiError } from "@/lib/errors";
 
 export const runtime = "nodejs";
@@ -69,7 +69,10 @@ export async function POST(request: NextRequest) {
       return redirect(request, `/sign-in?${retry.toString()}`);
     }
 
-    return attachSessionCookie(redirect(request, next), result.session);
+    return attachNameHint(
+      attachSessionCookie(redirect(request, next), result.session),
+      result.user.name
+    );
   } catch (error) {
     return handleApiError(error);
   }
