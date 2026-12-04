@@ -2176,7 +2176,15 @@ copy-join of up to 16 files. Before the tick clears the lease,
 and refuses one that has not, so the next claim cannot overwrite that
 object. Joining ffmpeg is not part of that wait. If the rolling file does
 not cover the book when the last section is stored, the worker supersedes
-the queue and `materializeFullAudiobook` streams `full.mp3`. Claims are in-memory; each finished
+the queue and `materializeFullAudiobook` streams `full.mp3`. That decision
+does not wait on the queue. A `#ECH-PARTS:section` playlist has no rolling
+`live.mp3`; waiting for `syncLiveSectionPlaylist` or `awaitLiveJoin` there
+is what left book `e06d56b9` on "Finishing" with no ffmpeg and no scratch
+dir. The book is marked ready (`sectionsOnly`) before that flush. A rolling
+flush that is still running is bounded by `LIVE_JOIN_AWAIT_MS` (default
+20s) and then the same streamed concat runs. When the reaper has already
+cleared this process's lease, the take-home loop aborts the run and drops
+the job from `inflight` so the row can be claimed again. Claims are in-memory; each finished
 section writes `segments_json`, so a restarted worker re-claims only the
 unfinished ones. Direct Fish keeps the batch barrier and uses `withFishSlot`.
 Clone calls use `withCloneBatchSlot`, not the Fish account slot. An Edge 429

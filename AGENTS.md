@@ -479,8 +479,13 @@ background queue. The next sections render while that queue is behind. Before a 
 drops the lease it seals the rolling upload: a PUT that has started
 finishes first, and one that has not started does not write `full.mp3`
 after the token is gone. At the end, a rolling file that already covers
-the book is the `full.mp3`; otherwise the queue is superseded and the
-streamed concat writes the file.
+the book is the `full.mp3`. A section-parts playlist (`#ECH-PARTS:section`)
+is not that file: the book is marked ready as soon as every section is
+stored, and the finish does not wait on a rolling join that is not running.
+A flush that does run is bounded (`LIVE_JOIN_AWAIT_MS`, default 20s) and
+then the streamed concat writes the file. A lease the reaper has already
+cleared aborts that run and drops it from the worker's inflight set, so the
+drain can claim the row.
 Do not reintroduce fixed-pair or
 fixed-batch dispatch for these voices; the batch version left a lane idle
 until the slower section of its pair finished and serialised mastering behind
