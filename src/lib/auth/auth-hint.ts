@@ -13,11 +13,39 @@ export const NAME_HINT_MAX = 80;
 export type AuthHint = "in" | "out" | "unknown";
 
 /**
- * Runs before first paint. Sets `data-auth` and, for a signed-in visitor
- * with a name hint, `--auth-name` so the header can show that name.
+ * Runs before first paint. Sets `data-auth` only. The display name is
+ * written with `textContent` by {@link authHintNameScript}, never here.
  */
 export const AUTH_HINT_BOOT =
-  "(function(){try{var p=document.cookie.split('; ');function read(n){var k=n+'=';for(var i=0;i<p.length;i++){if(p[i].indexOf(k)===0)return p[i].slice(k.length);}return '';}var v=read('ec_signed_in');if(v==='1')document.documentElement.dataset.auth='in';else if(v==='0')document.documentElement.dataset.auth='out';if(v!=='1')return;var raw=read('ec_name');var name='';try{name=decodeURIComponent(raw.replace(/\\+/g,' '));}catch(e){name='';}name=name.replace(/\\s+/g,' ').trim();if(!name||name.length>80||name.indexOf('@')>=0)return;document.documentElement.dataset.name='1';document.documentElement.style.setProperty('--auth-name',JSON.stringify(name));}catch(e){}})();";
+  "(function(){try{var p=document.cookie.split(';');function read(n){var k=n+'=';for(var i=0;i<p.length;i++){var s=p[i].replace(/^\\s+/,'');if(s.indexOf(k)===0)return s.slice(k.length);}return '';}var v=read('ec_signed_in');if(v==='1')document.documentElement.dataset.auth='in';else if(v==='0')document.documentElement.dataset.auth='out';}catch(e){}})();";
+
+/**
+ * Inline script placed immediately after the name slot. The source is
+ * static: the cookie value is applied with `textContent` after the same
+ * checks as {@link paintAuthHintName}. `elementId` is a React `useId`.
+ */
+export function authHintNameScript(elementId: string): string {
+  return (
+    "(function(){try{var el=document.getElementById(" +
+    JSON.stringify(elementId) +
+    ");if(!el)return;var p=document.cookie.split(';');function read(n){var k=n+'=';for(var i=0;i<p.length;i++){var s=p[i].replace(/^\\s+/,'');if(s.indexOf(k)===0)return s.slice(k.length);}return '';}function clear(){el.textContent='';delete document.documentElement.dataset.name;}if(read('ec_signed_in')!=='1'){clear();return;}var raw=read('ec_name');var name='';try{name=decodeURIComponent(raw.replace(/\\+/g,' '));}catch(e){name='';}name=name.replace(/\\s+/g,' ').trim();if(!name||name.length>" +
+    NAME_HINT_MAX +
+    "||name.indexOf('@')>=0||/user_|anon_/i.test(name)){clear();return;}document.documentElement.dataset.name='1';el.textContent=name;}catch(e){}})();"
+  );
+}
+
+/** Same rules as the inline script. Used after hydration and on soft navigations. */
+export function paintAuthHintName(el: HTMLElement, cookie: string): void {
+  const root = el.ownerDocument.documentElement;
+  const name = parseAuthHintCookie(cookie) === "in" ? parseNameHintCookie(cookie) : null;
+  if (!name) {
+    el.textContent = "";
+    delete root.dataset.name;
+    return;
+  }
+  root.dataset.name = "1";
+  el.textContent = name;
+}
 
 export function authHintFromValue(value: string | undefined | null): AuthHint {
   if (value === "1") return "in";
@@ -56,13 +84,11 @@ export function nameHintValue(name: string | null | undefined): string | null {
 export function parseNameHintCookie(header: string | undefined | null): string | null {
   const raw = cookieValue(header, NAME_HINT_COOKIE);
   if (!raw) return null;
-  let decoded = raw;
   try {
-    decoded = decodeURIComponent(raw.replace(/\+/g, " "));
+    return nameHintValue(decodeURIComponent(raw.replace(/\+/g, " ")));
   } catch {
-    decoded = raw;
+    return null;
   }
-  return nameHintValue(decoded);
 }
 
 /**

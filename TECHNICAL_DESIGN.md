@@ -2646,8 +2646,10 @@ that the proxy sets from the already-verified session, and `ec_name`
 the name beside the session cookie. Sign-out clears it with the hint.
 `GET /api/viewer` sets it when a signed-in visitor is missing it or the
 stored name changed, so an existing session picks it up without signing
-in again. An inline script sets `html[data-auth]` and, when a name is
-present, `--auth-name` before paint. Sign in shows for a signed-out
+in again. An inline script sets `html[data-auth]` before paint. A second
+script, next to the header slot, writes `ec_name` with `textContent`
+when the visitor is signed in. The script source does not contain the
+name, and it does not use `innerHTML`. Sign in shows for a signed-out
 visitor without `GET /api/viewer`. A signed-in visitor with a name sees
 that name; without one the header still says Account until the viewer
 returns. The viewer replaces the label. A slower response cannot paint

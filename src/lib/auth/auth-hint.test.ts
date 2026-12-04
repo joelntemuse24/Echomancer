@@ -5,8 +5,10 @@ import { JSDOM } from "jsdom";
 import { AuthControls } from "@/components/auth-controls";
 import {
   AUTH_HINT_BOOT,
+  authHintNameScript,
   headerAuthKind,
   nameHintValue,
+  paintAuthHintName,
   parseAuthHintCookie,
   parseNameHintCookie,
   showSignedOutIntro,
@@ -57,35 +59,49 @@ describe("auth hint", () => {
     expect(visibleHeaderLabel("in", "Ada", { signedIn: false })).toBe("sign-in");
   });
 
-  it("paints the hinted name from the cookie without calling the viewer", () => {
-    const dom = new JSDOM(`<!doctype html><html><body>
-      <span class="auth-hint-name"></span>
-      <span class="auth-hint-fallback">Account</span>
-    </body></html>`, { runScripts: "dangerously", url: "https://echomancer.xyz/" });
-    const { document } = dom.window;
-    document.cookie = "ec_signed_in=1";
-    document.cookie = "ec_name=Ada%20Lovelace";
-    const script = document.createElement("script");
-    script.textContent = AUTH_HINT_BOOT;
-    document.body.appendChild(script);
-    document.documentElement.appendChild(
-      Object.assign(document.createElement("style"), {
-        textContent:
-          "html[data-auth='in'][data-name='1'] .auth-hint-fallback{display:none}" +
-          "html[data-auth='in'][data-name='1'] .auth-hint-name::before{content:var(--auth-name)}",
-      })
-    );
-    expect(document.documentElement.dataset.auth).toBe("in");
-    expect(document.documentElement.dataset.name).toBe("1");
-    expect(document.documentElement.style.getPropertyValue("--auth-name")).toBe(
-      '"Ada Lovelace"'
-    );
-    const hint = document.querySelector(".auth-hint-name");
-    expect(hint).toBeTruthy();
-    expect(dom.window.getComputedStyle(hint!, "::before").content).toBe('"Ada Lovelace"');
-    expect(dom.window.getComputedStyle(document.querySelector(".auth-hint-fallback")!).display).toBe(
-      "none"
-    );
+  it("paints the hinted name with textContent and leaves a hostile cookie as text", () => {
+    expect(AUTH_HINT_BOOT).not.toContain("innerHTML");
+    expect(AUTH_HINT_BOOT).not.toContain("ec_name");
+    const scriptSource = authHintNameScript("hint");
+    expect(scriptSource).toContain("textContent");
+    expect(scriptSource).not.toContain("innerHTML");
+    expect(scriptSource).not.toContain("Ada");
+
+    const cases = [
+      ["ec_signed_in=1; ec_name=Ada%20Lovelace", "Ada Lovelace"],
+      ["ec_signed_in=1; ec_name=Jos%C3%A9", "José"],
+      [
+        `ec_signed_in=1; ec_name=${encodeURIComponent("<img src=x onerror=alert(1)>")}`,
+        "<img src=x onerror=alert(1)>",
+      ],
+      ["ec_signed_in=1; ec_name=ada%40example.com", ""],
+      ["ec_signed_in=1; ec_name=user_abc", ""],
+      ["ec_signed_in=0; ec_name=Ada", ""],
+    ] as const;
+
+    for (const [cookie, expected] of cases) {
+      const dom = new JSDOM(
+        `<!doctype html><html><body>
+          <span id="hint"></span>
+          <span class="auth-hint-fallback">Account</span>
+        </body></html>`,
+        { runScripts: "dangerously", url: "https://echomancer.xyz/" }
+      );
+      const { document } = dom.window;
+      for (const part of cookie.split("; ")) document.cookie = part;
+      const script = document.createElement("script");
+      script.textContent = scriptSource;
+      document.body.appendChild(script);
+      const hint = document.getElementById("hint")!;
+      expect(hint.textContent).toBe(expected);
+      expect(document.querySelector("img")).toBeNull();
+      expect(hint.querySelector("img")).toBeNull();
+
+      const other = document.createElement("span");
+      document.body.appendChild(other);
+      paintAuthHintName(other, document.cookie);
+      expect(other.textContent).toBe(hint.textContent);
+    }
   });
 
   it("renders Sign in and the name slot without calling the viewer", () => {
@@ -95,6 +111,8 @@ describe("auth hint", () => {
     expect(html).toContain("Sign in");
     expect(html).toContain("auth-hint-name");
     expect(html).toContain("Account");
+    expect(html).toContain("textContent");
+    expect(html).not.toContain("innerHTML");
     expect(fetch).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
