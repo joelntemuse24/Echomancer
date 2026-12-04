@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { POST } from "./route";
 import { SESSION_HEADER, signSessionToken } from "@/lib/auth/session";
 import { resetRateLimitTableCache } from "@/lib/rate-limit";
-import { resetOmniVoicePrewarmForTests } from "@/lib/tts/omnivoice-prewarm";
+import {
+  OMNIVOICE_PREWARM_DISPATCH_MS,
+  resetOmniVoicePrewarmForTests,
+} from "@/lib/tts/omnivoice-prewarm";
 import { execute } from "@/lib/turso";
 import { USER_A, USER_B, buildRequest, resetDatabase } from "@/test/harness";
 
@@ -143,7 +146,10 @@ describe("POST /api/capacity/omnivoice-warm", () => {
         if (String(url).endsWith("/omnivoice-warm-status")) {
           return new Response(JSON.stringify({ ok: true, live: true }), { status: 200 });
         }
-        expect(JSON.parse(String(init?.body))).toEqual({ userId: USER_A });
+        expect(JSON.parse(String(init?.body))).toEqual({
+          userId: USER_A,
+          holdMs: 60_000,
+        });
         expect(String(init?.headers && (init.headers as Record<string, string>).authorization)).toBe(
           "Bearer worker-secret"
         );
@@ -188,6 +194,8 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     );
     const bodies: unknown[] = [];
     const urls: string[] = [];
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
@@ -209,13 +217,68 @@ describe("POST /api/capacity/omnivoice-warm", () => {
         })
       );
     expect(await (await request()).json()).toEqual({ ok: true, posted: true });
+    now += OMNIVOICE_PREWARM_DISPATCH_MS + 1;
     expect(await (await request()).json()).toEqual({ ok: true, posted: true });
-    expect(bodies).toEqual([{ userId: USER_A }, { userId: USER_A }, { userId: USER_A }]);
+    expect(bodies).toEqual([
+      { userId: USER_A, holdMs: 60_000 },
+      { userId: USER_A },
+      { userId: USER_A, holdMs: 60_000 },
+    ]);
     expect(urls.map((url) => new URL(url).pathname)).toEqual([
       "/omnivoice-warm",
       "/omnivoice-warm-status",
       "/omnivoice-warm",
     ]);
+    vi.restoreAllMocks();
+  });
+
+  it("does not start a second GPU while the first warm is still in flight", async () => {
+    await resetDatabase();
+    process.env.WORKER_URL = "https://worker.example";
+    process.env.WORKER_SECRET = "worker-secret";
+    await execute(
+      `INSERT INTO cloned_voices
+         (id, user_id, fish_voice_id, title, sample_storage_path, state, model)
+       VALUES (?, ?, 'fish-ref', 'Ada', 'clones/ada/sample.wav', 'trained', 's2.1-pro-base')`,
+      [CLONE, USER_A]
+    );
+    let release: (response: Response) => void = () => undefined;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(String(url));
+        if (String(url).endsWith("/omnivoice-warm-status")) {
+          return new Response(JSON.stringify({ ok: true, live: false }), { status: 200 });
+        }
+        return gate;
+      })
+    );
+    const first = POST(
+      await buildRequest("http://localhost/api/capacity/omnivoice-warm", {
+        method: "POST",
+        userId: USER_A,
+        body: { voiceId: `clone:${CLONE}` },
+      })
+    );
+    await vi.waitFor(() => {
+      expect(urls.some((url) => url.endsWith("/omnivoice-warm"))).toBe(true);
+    });
+    const second = await POST(
+      await buildRequest("http://localhost/api/capacity/omnivoice-warm", {
+        method: "POST",
+        userId: USER_A,
+        body: { voiceId: `clone:${CLONE}` },
+      })
+    );
+    expect(await second.json()).toEqual({ ok: true, posted: false });
+    expect(urls.filter((url) => url.endsWith("/omnivoice-warm"))).toHaveLength(1);
+    release(new Response(JSON.stringify({ ok: true }), { status: 202 }));
+    expect(await (await first).json()).toEqual({ ok: true, posted: true });
+    expect(urls.filter((url) => url.endsWith("/omnivoice-warm"))).toHaveLength(1);
   });
 
   it("keeps the claim when the worker still has the slot", async () => {
@@ -289,8 +352,8 @@ describe("POST /api/capacity/omnivoice-warm", () => {
         })
       );
     expect(await (await request()).json()).toEqual({ ok: true, posted: true });
-    expect(await (await request()).json()).toEqual({ ok: true, posted: true });
-    expect(urls.filter((url) => url.endsWith("/omnivoice-warm"))).toHaveLength(2);
+    expect(await (await request()).json()).toEqual({ ok: true, posted: false });
+    expect(urls.filter((url) => url.endsWith("/omnivoice-warm"))).toHaveLength(1);
   });
 
   it("does not spend the warm budget on a stock voice", async () => {

@@ -19,7 +19,11 @@ import {
   runTakehomeUntilSettled,
 } from "@/lib/tts/process-job";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
-import { beginOmniVoicePrewarm, omnivoicePrewarmTracked } from "@/lib/tts/omnivoice-prewarm";
+import {
+  beginOmniVoicePrewarm,
+  omnivoicePrewarmTracked,
+  stopOmniVoicePrewarm,
+} from "@/lib/tts/omnivoice-prewarm";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
 import { prepareUploadForListening } from "@/lib/tts/listen-prep-cache";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
@@ -349,13 +353,16 @@ async function handle(
         const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
         await bakeClonePreview(catalogVoiceId, opts);
       },
-      warmOmniVoice: (userId) => {
-        void beginOmniVoicePrewarm(userId).catch((err) => {
+      warmOmniVoice: (userId, holdMs) => {
+        void beginOmniVoicePrewarm(userId, process.env, fetch, holdMs).catch((err) => {
           console.warn(
             "[takehome-worker] omnivoice warm failed",
             err instanceof Error ? err.message : err
           );
         });
+      },
+      stopOmniVoice: (userId) => {
+        stopOmniVoicePrewarm(userId);
       },
       omnivoicePrewarmTracked,
       warmCapacity: async (pools) => {

@@ -6,12 +6,20 @@ import { createRateLimiter, rateLimitIdentity } from "@/lib/rate-limit";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
 import {
+  OMNIVOICE_PREWARM_DISPATCH_MS,
+  OMNIVOICE_PREWARM_VISIT_HOLD_MS,
   claimOmniVoicePrewarm,
   dispatchOmniVoicePrewarm,
+  dispatchOmniVoicePrewarmStop,
   dropOmniVoicePrewarmClaim,
+  noteOmniVoicePrewarmHold,
+  omnivoicePrewarmClaimAgeMs,
+  omnivoicePrewarmDispatching,
+  omnivoicePrewarmHoldMs,
   omnivoiceWorkerTarget,
   probeOmniVoicePrewarm,
   releaseOmniVoicePrewarm,
+  takeOmniVoicePrewarmHold,
 } from "@/lib/tts/omnivoice-prewarm";
 
 export const runtime = "nodejs";
@@ -35,8 +43,18 @@ export async function POST(request: NextRequest) {
     const session = await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
     if (!session) throw new SessionRequiredError();
     await ensureTtsJobColumns();
-    const body = (await request.json().catch(() => ({}))) as { voiceId?: unknown };
+    const body = (await request.json().catch(() => ({}))) as {
+      voiceId?: unknown;
+      hold?: unknown;
+      release?: unknown;
+    };
+    if (body.release === true) {
+      await dispatchOmniVoicePrewarmStop(session.userId);
+      logWarm({ userId: session.userId, posted: false, released: true });
+      return NextResponse.json({ ok: true, posted: false, released: true });
+    }
     const voiceId = typeof body.voiceId === "string" ? body.voiceId.trim() : "";
+    const holdMs = omnivoicePrewarmHoldMs(body.hold);
     // A stock id, a missing clone, or a page that only restored state
     // does not spend the 4-per-10-minute budget. That budget is for POSTs
     // that can start a GPU. No-ops were 429ing the real selection.
@@ -63,11 +81,51 @@ export async function POST(request: NextRequest) {
     let claim = await claimOmniVoicePrewarm(session.userId);
     let probe: boolean | null | undefined;
     if (!claim.claimed) {
-      // Null means the worker did not answer. That is not proof the warm
-      // is live, and keeping the claim skips the POST Make needs.
+      // Selecting, uploading, or Make lengthens the open warm. It does
+      // not drop the claim and it does not start a second container.
+      if (holdMs > OMNIVOICE_PREWARM_VISIT_HOLD_MS) {
+        if (omnivoicePrewarmDispatching(session.userId)) {
+          noteOmniVoicePrewarmHold(session.userId, holdMs);
+          logWarm({ userId: session.userId, claimed: false, posted: false, extended: true });
+          return NextResponse.json({ ok: true, posted: false, extended: true });
+        }
+        const extended = await dispatchOmniVoicePrewarm(
+          session.userId,
+          process.env,
+          fetch,
+          holdMs
+        );
+        logWarm({
+          userId: session.userId,
+          claimed: false,
+          posted: false,
+          extended: extended === "started",
+        });
+        return NextResponse.json({ ok: true, posted: false, extended: extended === "started" });
+      }
+      // This process is still handing the first warm to the worker.
+      if (omnivoicePrewarmDispatching(session.userId)) {
+        logWarm({ userId: session.userId, claimed: false, posted: false, reason: "inflight" });
+        return NextResponse.json({ ok: true, posted: false });
+      }
       probe = await probeOmniVoicePrewarm(session.userId);
-      if (probe === true) {
+      // Live, or a probe that did not answer. Unknown is not "no slot":
+      // dropping the claim would POST again inside the 180s window.
+      if (probe === true || probe === null) {
         logWarm({ userId: session.userId, claimed: false, probe, posted: false });
+        return NextResponse.json({ ok: true, posted: false });
+      }
+      // A young claim whose worker says it has no slot is the other tab's
+      // POST, still on the way. An older one is a warm that did not stick.
+      const age = await omnivoicePrewarmClaimAgeMs(session.userId);
+      if (age != null && age < OMNIVOICE_PREWARM_DISPATCH_MS) {
+        logWarm({
+          userId: session.userId,
+          claimed: false,
+          probe,
+          posted: false,
+          reason: "inflight",
+        });
         return NextResponse.json({ ok: true, posted: false });
       }
       await dropOmniVoicePrewarmClaim(session.userId);
@@ -86,7 +144,16 @@ export async function POST(request: NextRequest) {
         { status: 429 }
       );
     }
-    const dispatched = await dispatchOmniVoicePrewarm(session.userId);
+    const dispatched = await dispatchOmniVoicePrewarm(
+      session.userId,
+      process.env,
+      fetch,
+      holdMs
+    );
+    const extra = takeOmniVoicePrewarmHold(session.userId);
+    if (dispatched === "started" && extra > holdMs) {
+      await dispatchOmniVoicePrewarm(session.userId, process.env, fetch, extra);
+    }
     if (dispatched !== "started") {
       await releaseOmniVoicePrewarm(session.userId, claim.startedAt).catch(() => undefined);
       logWarm({
