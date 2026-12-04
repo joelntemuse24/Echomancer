@@ -1,6 +1,8 @@
 /**
  * Build the stored OmniVoice reference for every clone that is not deleted.
- * Do not run this from a deploy. It uses the worker's faster-whisper.
+ * A row without `omnivoice_sample_wpm` is rebuilt, so this also records
+ * the whole-sample pace. Do not run this from a deploy. It uses the
+ * worker's faster-whisper.
  *
  *   npx tsx scripts/omnivoice/backfill-references.ts
  */

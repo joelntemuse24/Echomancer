@@ -49,15 +49,23 @@ def ffmpeg_bin():
 
 
 def decode_to_pcm(raw):
-    """ffmpeg -i pipe:0 -f s16le -ar 16k -ac 1 pipe:1"""
-    proc = subprocess.run(
-        [ffmpeg_bin(), "-hide_banner", "-loglevel", "error",
-         "-i", "pipe:0", "-f", "s16le", "-ar", str(TARGET_RATE), "-ac", "1", "pipe:1"],
-        input=raw,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=120,
-    )
+    """Decode from a file. An m4a pipe fails because the moov atom is at the end."""
+    tmp = tempfile.NamedTemporaryFile(prefix="whisper-in-", delete=False)
+    try:
+        tmp.write(raw)
+        tmp.close()
+        proc = subprocess.run(
+            [ffmpeg_bin(), "-hide_banner", "-loglevel", "error",
+             "-i", tmp.name, "-f", "s16le", "-ar", str(TARGET_RATE), "-ac", "1", "pipe:1"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=120,
+        )
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass
     if proc.returncode != 0 or not proc.stdout:
         raise RuntimeError("decode failed: " + proc.stderr.decode("utf-8", "ignore")[:200])
     return proc.stdout

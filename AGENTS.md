@@ -720,15 +720,20 @@ busy-not-cold backstop.
   OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
-  as a normal one. Each clone stores one OmniVoice reference: at most
+  as a normal one.   Each clone stores one OmniVoice reference: at most
   10s, mono, cut on a Whisper word boundary, with the transcript exactly
-  the words inside the cut and the measured wpm on the row. It is built
-  on first use and again when the sample path or `reference_transcript`
-  changes. A sample of 10.5s or less is kept whole. The request speed
-  is min(1, 165 / reference wpm), clamped to 0.75–1.0. The stored 0.85
+  the words inside the cut. A window with fewer than 15 words is widened
+  on those word boundaries up to 15s. The pace uses the whole-sample
+  wpm (Whisper words over the speech span), stored on the row, and the
+  request speed is min(1, 160 / that wpm), clamped to 0.75–1.0. A row
+  that has no whole-sample wpm is rebuilt, including by the backfill.
+  Alignment waits 120s and retries once. If it still has no words, the
+  book uses the proportional silence trim and logs a warning. The sample
+  is decoded to WAV before Whisper, so an m4a file is seekable. A sample
+  of 10.5s or less is kept whole. The stored 0.85
   clone default is not applied. A different stored speed is a choice
-  and can only slow that pace. The speed is part of the section cache
-  variant. Cancel and drain abort that book's
+  and can only slow that pace. The pace target and the speed are part of
+  the section cache variant (`-w160-spd`). Cancel and drain abort that book's
   in-flight OmniVoice fetches, and a follow-up that finds the lease gone
   stops only that job. A take that is still
   long after that is kept. A take that is far too short, silent, or

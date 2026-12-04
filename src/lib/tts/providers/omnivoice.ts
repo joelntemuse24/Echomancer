@@ -178,7 +178,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
   signal?: AbortSignal;
   reference?: CloneReference;
   /**
-   * Pace for this call: min(1, 165 / reference wpm), clamped to 0.75–1.0.
+   * Pace for this call: min(1, 160 / whole-sample wpm), clamped to 0.75–1.0.
    * Omitted when this call builds the reference and uses that pace.
    */
   speed?: number;

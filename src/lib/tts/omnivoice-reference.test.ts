@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { resetDatabase } from "@/test/harness";
@@ -192,4 +196,122 @@ describe("stored OmniVoice reference", () => {
     expect(prepared.audio.equals(next)).toBe(true);
     expect(prepared.transcript).toBe("first sample");
   });
+
+  it("retries a cold align once and then keeps the proportional trim", async () => {
+    await resetDatabase();
+    const source = toneWav(12);
+    const stored = Array.from({ length: 40 }, (_, i) => `guess${i + 1}`).join(" ");
+    await seed("miss-clone", "sample.wav", source, stored);
+    setOmniVoiceWordTranscriberForTests(async () => null);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const prepared = await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:miss-clone",
+      voiceId: VOICE,
+    });
+    expect(prepared.audio.length).toBeGreaterThan(128);
+    expect(prepared.transcript.split(/\s+/).length).toBeGreaterThan(0);
+    expect(prepared.transcript.split(/\s+/).length).toBeLessThan(40);
+    expect(warn.mock.calls.some((call) => String(call[0]).includes("proportional trim"))).toBe(
+      true
+    );
+    warn.mockRestore();
+  });
+
+  it("uses the second align attempt when the first returns no words", async () => {
+    await resetDatabase();
+    const source = toneWav(12);
+    await seed("retry-clone", "sample.wav", source, "stored words ".repeat(20).trim());
+    let calls = 0;
+    setOmniVoiceWordTranscriberForTests(async () => {
+      calls += 1;
+      if (calls === 1) return null;
+      return {
+        text: timedWords()
+          .map((word) => word.word)
+          .join(" "),
+        words: timedWords(),
+      };
+    });
+    const prepared = await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:retry-clone",
+      voiceId: VOICE,
+    });
+    expect(calls).toBe(2);
+    expect(prepared.transcript.startsWith("spoken1")).toBe(true);
+  });
+
+  it("rebuilds a stored cut that has no whole-sample wpm", async () => {
+    await resetDatabase();
+    const source = toneWav(12);
+    await seed("stale-clone", "sample.wav", source, "stored words ".repeat(20).trim());
+    let calls = 0;
+    setOmniVoiceWordTranscriberForTests(async () => {
+      calls += 1;
+      return {
+        text: timedWords()
+          .map((word) => word.word)
+          .join(" "),
+        words: timedWords(),
+      };
+    });
+    await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:stale-clone",
+      voiceId: VOICE,
+    });
+    await execute(`UPDATE cloned_voices SET omnivoice_sample_wpm = NULL WHERE id = ?`, [
+      "stale-clone",
+    ]);
+    await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:stale-clone",
+      voiceId: VOICE,
+    });
+    expect(calls).toBe(2);
+    const row = await queryOne<{ omnivoice_sample_wpm: number }>(
+      `SELECT omnivoice_sample_wpm FROM cloned_voices WHERE id = ?`,
+      ["stale-clone"]
+    );
+    expect(Number(row?.omnivoice_sample_wpm)).toBeGreaterThan(100);
+  });
+
+  it("decodes m4a to wav before alignment", async () => {
+    await resetDatabase();
+    const m4a = wavToM4a(toneWav(12));
+    expect(m4a, "ffmpeg must encode the m4a fixture").not.toBeNull();
+    await seed("m4a-clone", "sample.m4a", m4a, "stored words ".repeat(20).trim());
+    let header = "";
+    setOmniVoiceWordTranscriberForTests(async (audio) => {
+      header = audio.subarray(0, 4).toString("ascii");
+      return {
+        text: timedWords()
+          .map((word) => word.word)
+          .join(" "),
+        words: timedWords(),
+      };
+    });
+    await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:m4a-clone",
+      voiceId: VOICE,
+    });
+    expect(header).toBe("RIFF");
+  });
 });
+
+function wavToM4a(wav: Buffer): Buffer | null {
+  const dir = mkdtempSync(path.join(tmpdir(), "ov-m4a-"));
+  try {
+    const input = path.join(dir, "in.wav");
+    const output = path.join(dir, "out.m4a");
+    writeFileSync(input, wav);
+    const encoded = spawnSync(
+      "ffmpeg",
+      ["-hide_banner", "-y", "-i", input, "-c:a", "aac", output],
+      { stdio: "ignore" }
+    );
+    if (encoded.status !== 0) return null;
+    return readFileSync(output);
+  } catch {
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
