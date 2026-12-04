@@ -160,8 +160,10 @@ import {
 import {
   fishSpokenSection,
   narrationScriptForSynthesis,
+  omnivoiceSpokenSection,
   usesNarrationPauseScript,
 } from "@/lib/tts/narration-script";
+import { enqueueOmniVoiceSectionQa } from "@/lib/tts/omnivoice-qa";
 import {
   fishPerformanceEnabled,
   fishSectionCacheText,
@@ -1335,10 +1337,7 @@ async function stageOmniVoiceWave(opts: {
     !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1");
   const cacheKeyFor = (index: number) =>
     takehomeSectionCacheKey({
-      text: omnivoiceSectionCacheText(
-        fishSectionCacheText(opts.sections[index] ?? "", opts.spoken(index)),
-        opts.pauseStyle
-      ),
+      text: omnivoiceSectionCacheText(opts.spoken(index), opts.pauseStyle),
       voiceId: opts.voiceId,
       model: opts.model,
       index,
@@ -2801,6 +2800,8 @@ async function runClaimedTick(
         previousText: index > 0 ? (sections[index - 1] ?? "") : "",
         marks: performanceMarks,
       });
+    const omnivoiceSendText = (index: number): string =>
+      omnivoiceSpokenSection(sections[index] ?? "");
     let omnivoicePace = omnivoiceSpeechSpeed({
       chosenSpeed: explicitOmniVoiceSpeed(ttsOptions.narrationSpeed),
     });
@@ -2812,10 +2813,7 @@ async function runClaimedTick(
         return false;
       }
       const key = takehomeSectionCacheKey({
-        text: omnivoiceSectionCacheText(
-          fishSectionCacheText(sections[index] ?? "", spokenFishSection(index)),
-          ttsOptions.pauseStyle
-        ),
+        text: omnivoiceSectionCacheText(omnivoiceSendText(index), ttsOptions.pauseStyle),
         voiceId,
         model: modelSlug || catalog?.model || "",
         index,
@@ -2826,6 +2824,26 @@ async function runClaimedTick(
       });
       const audio = await readSectionCache(key, "mp3");
       return Boolean(audio && !isEmptyOrSilentAudio(audio));
+    };
+    const rerenderOmniVoiceSection = async (
+      index: number,
+      spoken: string
+    ): Promise<{ audio: Buffer; contentType: string } | null> => {
+      if (!omnivoicePrepared || !voiceId || !catalog) return null;
+      const loaded = await omnivoicePrepared;
+      if (loaded instanceof Error) return null;
+      const batch = await synthesizeOmniVoiceBatch({
+        jobId,
+        catalogVoiceId: catalog.id,
+        voiceId,
+        reference: loaded,
+        speed: omnivoicePace,
+        items: [{ key: String(index), text: spoken }],
+        seed: omnivoiceSeed(jobId, [String(index)], cloneSeedEpoch(segments) + 1),
+        pauseStyle: ttsOptions.pauseStyle,
+      });
+      const row = batch.items.find((item) => item.key === String(index));
+      return row ? { audio: row.audio, contentType: "audio/mpeg" } : null;
     };
     /**
      * Speech for one section, up to the moment the provider returns audio.
@@ -3109,6 +3127,29 @@ async function runClaimedTick(
           // switch the book to Fish after audio has already published.
           job.clone_wait_started_at = null;
         });
+        if (clonePin === "omnivoice" && stored.path) {
+          const spoken = omnivoiceSendText(index);
+          const cacheKey = voiceId
+            ? takehomeSectionCacheKey({
+                text: omnivoiceSectionCacheText(spoken, ttsOptions.pauseStyle),
+                voiceId,
+                model: modelSlug || catalog?.model || "",
+                index,
+                speed: omnivoicePace,
+                providerId: provider.id,
+                catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
+                clonePin: "omnivoice",
+              })
+            : null;
+          enqueueOmniVoiceSectionQa({
+            jobId,
+            index,
+            sourceText: spoken,
+            audioPath: stored.path,
+            cacheKey,
+            rerender: () => rerenderOmniVoiceSection(index, spoken),
+          });
+        }
         if (liveJoinOn && stored.mastered && stored.path.endsWith(".mp3")) {
           // The section is ready once its file is stored. The rolling
           // playback file catches up on its own queue, in batches, and
@@ -3258,7 +3299,7 @@ async function runClaimedTick(
           providerId: provider.id,
           catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
           narrationSpeed: ttsOptions.narrationSpeed,
-          spoken: spokenFishSection,
+          spoken: omnivoiceSendText,
           prepared: omnivoicePrepared,
           pinnedAt,
           onPace: (speed) => {
@@ -5037,8 +5078,10 @@ async function synthesizeSettled(
   const first = await synthesizeSection(args);
   if (!first.ok) return first;
   const voiceId = args.catalog?.id ?? args.voiceId;
-  // Kokoro and an S2 clone do not transcribe. Silence is already retried
-  // inside synthesizeSection. Duration and truncation get one more take.
+  // Kokoro and an S2 clone do not transcribe. OmniVoice transcript QA is
+  // queued after the section is stored and is not this await. Silence is
+  // already retried inside synthesizeSection. Duration and truncation get
+  // one more take.
   const skipTranscript =
     isKokoroCpuProvider(args.provider.id) ||
     args.clonePin === "modal" ||
@@ -5194,18 +5237,17 @@ async function synthesizeSection(args: {
 
   let lastError = "TTS failed";
 
-  const synthText = narrationScriptForSynthesis(
-    sectionText,
-    args.provider.id,
-    {
-      deliveryPrefix: args.ttsOptions.deliveryPrefix === true,
-      pauseStyle:
-        args.ttsOptions.pauseStyle === "sparse" ? "sparse" : "normal",
-      // A QA split is a sentence from the source, not the next section.
-      previousText: args.frozen ? args.previousSectionText : undefined,
-      performanceMarks: args.performanceMarks,
-    }
-  );
+  const synthText =
+    args.clonePin === "omnivoice"
+      ? omnivoiceSpokenSection(args.frozen?.text ?? sectionText)
+      : narrationScriptForSynthesis(sectionText, args.provider.id, {
+          deliveryPrefix: args.ttsOptions.deliveryPrefix === true,
+          pauseStyle:
+            args.ttsOptions.pauseStyle === "sparse" ? "sparse" : "normal",
+          // A QA split is a sentence from the source, not the next section.
+          previousText: args.frozen ? args.previousSectionText : undefined,
+          performanceMarks: args.performanceMarks,
+        });
 
   for (let attempt = 0; attempt < (args.maxAttempts ?? SECTION_ATTEMPTS); attempt++) {
     if (args.deadlineMs != null && Date.now() >= args.deadlineMs) break;
@@ -5240,9 +5282,11 @@ async function synthesizeSection(args: {
           ? drewSpeedForRequest(ttsOptions.narrationSpeed)
           : fishSpeedForRequest(ttsOptions.narrationSpeed);
     const cacheSource =
-      args.provider.id === "fish"
-        ? fishSectionCacheText(args.frozen?.text ?? sectionText, synthText)
-        : (args.frozen?.text ?? sectionText);
+      args.clonePin === "omnivoice"
+        ? synthText
+        : args.provider.id === "fish"
+          ? fishSectionCacheText(args.frozen?.text ?? sectionText, synthText)
+          : (args.frozen?.text ?? sectionText);
     const cacheKey = takehomeSectionCacheKey({
       text:
         args.clonePin === "omnivoice"

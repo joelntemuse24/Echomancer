@@ -733,7 +733,18 @@ busy-not-cold backstop.
   of 10.5s or less is kept whole. The stored 0.85
   clone default is not applied. A different stored speed is a choice
   and can only slow that pace. The pace target and the speed are part of
-  the section cache variant (`-w160-spd`). Cancel and drain abort that book's
+  the section cache variant (`-w160-spd`). The text sent to OmniVoice is
+  the frozen section after `normalizeNumbersAndAbbreviations`, including
+  when listen-prep already ran. Fish performance tags are not sent, and
+  the section cache key is that same string. Transcript QA runs after the
+  section is stored, on a worker queue of at most two local Whisper jobs
+  (`OMNIVOICE_QA_CONCURRENCY`, otherwise one or two sized to the CPU).
+  A full queue skips that section. The tick does not wait for it before
+  the next GPU call or before first audio. `TTS_SECTION_QA_ENABLED`
+  does not turn it off. `OMNIVOICE_SECTION_QA=0` does. A skip or repeat
+  of six or more words, or word error over 15%, re-renders that section
+  once in the background and replaces the file when playback has not
+  reached it. Cancel and drain abort that book's
   in-flight OmniVoice fetches, and a follow-up that finds the lease gone
   stops only that job. A take that is still
   long after that is kept. A take that is far too short, silent, or
