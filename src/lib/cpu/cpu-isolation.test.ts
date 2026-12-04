@@ -119,7 +119,10 @@ describe("modal cpu contract", () => {
     expect(source).toContain("context_dir=_ROOT");
     expect(source).toContain('.pip_install("fastapi[standard]==0.115.6")');
     expect(source).not.toMatch(/add_python\s*=/);
-    expect(source).toContain("429");
+    const handler = source.slice(source.indexOf("def run("));
+    expect(handler).toContain("work.spawn(");
+    expect(handler).toContain("status_code=202");
+    expect(handler).not.toContain("proc.wait");
     expect(docker).toContain("ffmpeg");
     expect(docker).toContain("python-is-python3");
     expect(docker).toContain("workers/cpu/requirements.txt");

@@ -26,6 +26,8 @@ export interface TakehomeRunner {
   ) => Promise<TakehomeRunResult>;
   listDrainable: (limit?: number) => Promise<string[]>;
   releaseExpired: () => Promise<number>;
+  /** Queued cpu_tasks the drain starts again. Omitted outside the VM. */
+  redispatchCpuTasks?: () => Promise<number>;
   /**
    * False when this process no longer owns the lease. The drain aborts
    * that run and drops it from `inflight` so the row can be claimed again.
@@ -128,6 +130,12 @@ export class TakehomeWorkerLoop {
     if (now < this.nextDrainAt) return { started: [], released: 0 };
     try {
       const released = await this.opts.runner.releaseExpired();
+      const redispatch = this.opts.runner.redispatchCpuTasks;
+      if (redispatch) {
+        void redispatch().catch((err) => {
+          this.log.error("[takehome-worker] cpu redispatch failed", err);
+        });
+      }
       await this.dropAbandoned();
       if (this.inflight.size >= this.concurrency) {
         // The extract-finished wake often lands here: the deferred job still

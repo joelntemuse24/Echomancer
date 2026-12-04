@@ -8,7 +8,7 @@
  * so two workers cannot hold one task. Completion is owner-fenced.
  */
 
-import { execute, queryOne } from "@/lib/turso";
+import { execute, query, queryOne } from "@/lib/turso";
 
 export const CPU_TASK_MAX_ATTEMPTS = 3;
 export const CPU_TASK_LEASE_SECONDS = 90;
@@ -213,6 +213,30 @@ export async function cpuTaskLeaseLive(id: string): Promise<boolean> {
     [id]
   );
   return Number(row?.n || 0) > 0;
+}
+
+/**
+ * A 202 means the work was spawned and may still be waiting for a
+ * container. The short placement lease would expire first, and the drain
+ * would post a second input. Hold the claim for the task budget instead.
+ * The child heartbeat replaces this once the process is actually running.
+ */
+export async function extendCpuTaskLease(
+  id: string,
+  ownerToken: string,
+  ttlSeconds: number
+): Promise<boolean> {
+  await ensureCpuTaskTable();
+  const result = await execute(
+    `UPDATE cpu_tasks SET
+       lease_expires_at = unixepoch() + ?,
+       updated_at = unixepoch()
+     WHERE id = ?
+       AND owner_token = ?
+       AND status = 'claimed'`,
+    [ttlSeconds, id, ownerToken]
+  );
+  return result.rowsAffected === 1;
 }
 
 export async function heartbeatCpuTask(
@@ -459,6 +483,23 @@ export async function requeueExpiredCpuTasks(): Promise<number> {
     [CPU_TASK_MAX_ATTEMPTS, CPU_TASK_MAX_ATTEMPTS, CPU_TASK_MAX_ATTEMPTS]
   );
   return result.rowsAffected;
+}
+
+/**
+ * Queued rows the drain can start again. A claimed or in-flight row is
+ * not in this list. `deadline_at` is the previous attempt's clock;
+ * claim replaces it, so a past value does not leave a queued row stuck.
+ */
+export async function listQueuedCpuTaskIds(): Promise<string[]> {
+  await ensureCpuTaskTable();
+  const rows = await query<{ id: string }>(
+    `SELECT id FROM cpu_tasks
+     WHERE status = 'queued'
+       AND attempts < ?
+     ORDER BY created_at`,
+    [CPU_TASK_MAX_ATTEMPTS]
+  );
+  return rows.map((row) => row.id);
 }
 
 export function cpuTaskId(kind: CpuTaskKind, subject: string, index?: number): string {

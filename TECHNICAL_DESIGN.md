@@ -2431,8 +2431,22 @@ books or doubling provider calls:
   objects after a backup, and only with `--confirm-service-available`
   or `--approve-local`. It does not synthesize and does not call Modal.
   The container adopts `CPU_TASK_OWNER` and does not claim a second
-  token. It keeps the invocation until the child exits, so a client that
-  already gave up does not cancel the work. Late `completeCpuTask` from
+  token.   The web endpoint returns 202 after `work.spawn`; the child runs
+  in that spawned function, so cancelling the HTTP input does not cancel
+  the stitch. The handler does not answer 429. A 202 extends
+  `lease_expires_at` to the task budget so a spawn still waiting for a
+  container is not posted a second time. An older image that answers 429
+  still releases the placement and retries inside `CPU_DISPATCH_BUSY_MS`.
+  `failCpuTask` and an expired lease stop at `CPU_TASK_MAX_ATTEMPTS`.
+  `requeueCpuTask` undoes the attempt, so unreachable, 401, and 429 can
+  be posted again; that loop already ran while `deadline_at` was in the
+  future, because every claim rewrites that clock. The take-home drain (`WORKER_DRAIN_INTERVAL_MS`, default
+  15s) redispatches `cpu_tasks` rows that are `queued` and under
+  `CPU_TASK_MAX_ATTEMPTS`. A past `deadline_at` is the previous attempt's
+  clock; claim replaces it. A claimed row is not posted again. When that concat writes `full.mp3`
+  for a job already `ready` with a null `audio_storage_path`, it stores
+  the path, fills `duration_seconds` when the row has none, and writes
+  `#EXT-X-ENDLIST` on `live.m3u8`. Late `completeCpuTask` from
   any other token is a no-op. Section children are killed at
   `CPU_FUNCTION_TIMEOUT_S` (900). Concat uses `CPU_CONCAT_TIMEOUT_S`
   (3600). The Modal function timeout is the greater of those. The app

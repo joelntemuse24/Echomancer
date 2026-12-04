@@ -37,6 +37,7 @@ import {
   stopNodeExtracts,
 } from "@/worker/node-extract";
 import { acceptDocumentExtract, finishDocumentExtract } from "@/lib/cpu/extract-dispatch";
+import { redispatchQueuedCpuTasks } from "@/lib/cpu/runner";
 import { queueWaitingAfterExtract } from "@/lib/jobs/release-waiting-takehomes";
 import { TakehomeWorkerLoop } from "@/worker/takehome-loop";
 import { scratchSweepIntervalMs, sweepStaleJobScratch } from "@/lib/tts/job-scratch";
@@ -158,6 +159,7 @@ async function main(): Promise<void> {
       runUntilSettled: runTakehomeUntilSettled,
       listDrainable: listDrainableTakehomeJobs,
       releaseExpired: releaseExpiredTakehomeLeases,
+      redispatchCpuTasks: redispatchQueuedCpuTasks,
       leaseHeld: takehomeLeaseStillHeld,
     },
   });
