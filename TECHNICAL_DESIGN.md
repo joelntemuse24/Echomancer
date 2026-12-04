@@ -3494,12 +3494,17 @@ worker to drain the calls it holds (`requestBookDrain`).
   `scaledown_window` stays at most 10s and `min_containers` stays 0.
   S2 is not that call. A clone book does not gain an S2 warm from create.
   Each clone stores one aligned OmniVoice reference (at most 10s, cut on
-  a Whisper word boundary, transcript equal to those words, measured wpm
-  on `cloned_voices`). A sample of 10.5s or less is kept whole. The
-  request `speed` is min(1, 165 / reference wpm), clamped to 0.75–1.0.
-  The stored 0.85 clone default is not applied. A different stored
+  a Whisper word boundary, transcript equal to those words). Fewer than
+  15 words widens the cut on word boundaries up to 15s. Pace is the
+  whole-sample wpm on `cloned_voices.omnivoice_sample_wpm` (Whisper words
+  over the speech span). The request `speed` is min(1, 160 / that wpm),
+  clamped to 0.75–1.0. A missing sample wpm rebuilds the row. Alignment
+  allows 120s and one retry; a miss uses the proportional silence trim
+  and logs a warning instead of failing the book. Audio is decoded to
+  WAV before Whisper. A sample of 10.5s or less is kept whole. The
+  stored 0.85 clone default is not applied. A different stored
   speed is a choice and can only slow that pace. The value is named
-  in `omnivoiceCacheVariant` (`-spd`). `echomancer-omnivoice` must be
+  in `omnivoiceCacheVariant` (`-w160-spd`). `echomancer-omnivoice` must be
   redeployed before `generate(speed=)` runs; the aligned reference does
   not need that redeploy. Cancel and drain abort the book's in-flight
   fetches. A follow-up that then finds the lease gone is caught on that

@@ -2,6 +2,8 @@
  * OmniVoice only. The model leaves multi-second gaps in a take.
  * One ffmpeg `silenceremove` pass caps those gaps. The reference itself
  * is a stored clip cut on a Whisper word boundary (`omnivoice-reference.ts`).
+ * When that alignment cannot be produced, the older silence-fraction
+ * trim is the fallback so the book still speaks.
  */
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -222,6 +224,189 @@ export async function encodeOmniVoiceReferenceSlice(
     return encoded;
   } catch {
     return null;
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export type SilenceSpan = { start: number; end: number };
+
+/**
+ * Where the reference audio is kept when word timestamps are unavailable.
+ * A leading silence is dropped, then the end is the silence nearest 10s
+ * of speech. A pause just outside 7–13s is used so the cut is not in the
+ * middle of a word. Null means the sample is already short enough to send
+ * whole.
+ */
+export function referenceKeepWindow(
+  durationSec: number,
+  spans: SilenceSpan[]
+): { start: number; end: number } | null {
+  if (!(durationSec > OMNIVOICE_REFERENCE_KEEP_MAX_SEC)) return null;
+  const lead = spans.find((span) => span.start <= 0.05 && span.end - span.start >= 0.3);
+  const start = lead && lead.end < durationSec - 0.5 ? lead.end : 0;
+  const remain = durationSec - start;
+  if (remain <= OMNIVOICE_REFERENCE_KEEP_MAX_SEC) {
+    if (start <= 0.02) return null;
+    return { start, end: durationSec };
+  }
+  const target = start + OMNIVOICE_REFERENCE_TARGET_SEC;
+  const end = silenceCutSec(spans, start, target, durationSec);
+  if (end - start < 1 || (start <= 0.02 && end >= durationSec - 0.05)) return null;
+  return { start, end };
+}
+
+function silenceCutSec(
+  spans: SilenceSpan[],
+  start: number,
+  target: number,
+  durationSec: number
+): number {
+  const pick = (lo: number, hi: number): number | null => {
+    let best: number | null = null;
+    for (const span of spans) {
+      const at = span.start;
+      if (at < lo || at > hi || at >= durationSec - 0.05 || at <= start + 0.2) continue;
+      if (best == null || Math.abs(at - target) < Math.abs(best - target)) best = at;
+    }
+    return best;
+  };
+  return pick(start + 7, start + 13) ?? pick(start + 5, start + 15) ?? Math.min(target, durationSec);
+}
+
+/** Speech inside [from, to], so a pause does not count as words. */
+export function speechSeconds(from: number, to: number, spans: SilenceSpan[]): number {
+  if (!(to > from)) return 0;
+  let silent = 0;
+  for (const span of spans) {
+    const lo = Math.max(span.start, from);
+    const hi = Math.min(span.end, to);
+    if (hi > lo) silent += hi - lo;
+  }
+  return Math.max(0, to - from - silent);
+}
+
+/**
+ * Same fraction of the words as of the speech in the kept window.
+ * Without silence spans, the fraction is the wall-clock cut.
+ */
+export function transcriptForCut(
+  transcript: string,
+  cutSec: number,
+  durationSec: number,
+  spans?: SilenceSpan[],
+  startSec = 0
+): string {
+  const words = transcript.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0 || !(durationSec > 0) || cutSec >= durationSec - 0.05) {
+    return transcript.trim();
+  }
+  let fraction = cutSec / durationSec;
+  if (spans && spans.length > 0) {
+    const total = speechSeconds(0, durationSec, spans);
+    const kept = speechSeconds(startSec, cutSec, spans);
+    if (total > 0.3) fraction = kept / total;
+  }
+  const count = Math.max(1, Math.min(words.length, Math.round(words.length * fraction)));
+  return words.slice(0, count).join(" ");
+}
+
+/** Pair each silence_start with the following silence_end. An open start runs to `durationSec`. */
+export function silenceSpansFromDetectLog(log: string, durationSec?: number): SilenceSpan[] {
+  const spans: SilenceSpan[] = [];
+  let open: number | null = null;
+  for (const match of log.matchAll(/silence_(start|end):\s*(-?\d+(?:\.\d+)?)/g)) {
+    const value = Number(match[2]);
+    if (!Number.isFinite(value) || value < 0) continue;
+    if (match[1] === "start") {
+      open = value;
+      continue;
+    }
+    if (open != null && value > open) spans.push({ start: open, end: value });
+    open = null;
+  }
+  if (open != null && durationSec != null && durationSec > open) {
+    spans.push({ start: open, end: durationSec });
+  }
+  return spans;
+}
+
+/**
+ * WAV bytes so Whisper does not have to sniff a container. An m4a sample
+ * fails on a pipe because the moov atom is at the end and stdin is not
+ * seekable. Null leaves the caller with the original bytes.
+ */
+export async function decodeToWav(audio: Buffer): Promise<Buffer | null> {
+  if (audio.length < 32) return null;
+  let dir: string | null = null;
+  try {
+    dir = await mkdtemp(path.join(tmpdir(), "ov-wav-"));
+    const input = path.join(dir, "in");
+    const output = path.join(dir, "out.wav");
+    await writeFile(input, audio);
+    const decoded = await withFfmpegSlot(() =>
+      run(
+        ffmpegBin(),
+        ["-hide_banner", "-y", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output],
+        60_000
+      )
+    );
+    if (decoded.status !== 0) return null;
+    const wav = await readFile(output);
+    if (wav.length < 44 || wav.subarray(0, 4).toString("ascii") !== "RIFF") return null;
+    return wav;
+  } catch {
+    return null;
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * The pre-alignment reference: about 10s, cut on a silence, with the
+ * same fraction of the stored transcript. Used only when word alignment
+ * cannot be produced. A failure returns the original sample.
+ */
+export async function trimOmniVoiceReference(
+  audio: Buffer,
+  transcript: string
+): Promise<{ audio: Buffer; transcript: string }> {
+  let dir: string | null = null;
+  try {
+    dir = await mkdtemp(path.join(tmpdir(), "ov-ref-"));
+    const input = path.join(dir, "in");
+    await writeFile(input, audio);
+    const duration = await probeDuration(input);
+    if (duration == null || duration <= OMNIVOICE_REFERENCE_KEEP_MAX_SEC) {
+      return { audio, transcript };
+    }
+    const detect = await withFfmpegSlot(() =>
+      run(
+        ffmpegBin(),
+        [
+          "-hide_banner",
+          "-i",
+          input,
+          "-af",
+          `silencedetect=noise=${SILENCE_DB}:d=0.15`,
+          "-f",
+          "null",
+          "-",
+        ],
+        30_000
+      )
+    );
+    const spans = silenceSpansFromDetectLog(detect.stderr, duration);
+    const window = referenceKeepWindow(duration, spans);
+    if (!window) return { audio, transcript };
+    const encoded = await encodeOmniVoiceReferenceSlice(audio, window.start, window.end);
+    if (!encoded) return { audio, transcript };
+    return {
+      audio: encoded,
+      transcript: transcriptForCut(transcript, window.end, duration, spans, window.start),
+    };
+  } catch {
+    return { audio, transcript };
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

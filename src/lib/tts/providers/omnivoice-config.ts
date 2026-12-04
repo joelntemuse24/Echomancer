@@ -45,8 +45,9 @@ export function omnivoiceFallbackPin(
 /**
  * Cache identity. The prefix matches `recipe_id` in
  * `modal/omnivoice_contract.py` (fp16, step count, container reference
- * trim). `-ref10` is the stored 10s reference. `-spd` is the pace sent
- * on the request, so a take recorded at another speed is not replayed.
+ * trim). `-ref10` is the stored reference. `-w160` is the whole-sample
+ * pace target, so a take paced from the 10s window is not replayed.
+ * `-spd` is the pace sent on the request.
  * Sparse and normal keeps differ in the hashed section text, not here.
  */
 export function omnivoiceCacheVariant(
@@ -55,7 +56,7 @@ export function omnivoiceCacheVariant(
 ): string {
   const step = omnivoiceNumStep(env);
   const trim = omnivoicePreprocess(env) ? "trim" : "raw";
-  return `omnivoice-fp16-step${step}-${trim}-ref10-spd${omnivoiceSpeedLabel(speed)}`;
+  return `omnivoice-fp16-step${step}-${trim}-ref10-w160-spd${omnivoiceSpeedLabel(speed)}`;
 }
 
 /** Two decimals inside 0.75–1.0. Omitted speed is 1.00. */

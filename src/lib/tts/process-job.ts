@@ -2956,7 +2956,7 @@ async function runClaimedTick(
           return { result: synthesized, store: async () => {} };
         }
         if (
-          // OmniVoice pace is min(1, 165 / reference wpm). Recalibrating
+          // OmniVoice pace is min(1, 160 / whole-sample wpm). Recalibrating
           // from a measured take would change that speed and miss the cache.
           // Modal still does not receive narrationSpeed.
           !narrationSpeedStaysPut(clonePin, provider.id) &&

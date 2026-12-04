@@ -4,6 +4,7 @@ import {
   measuredWpm,
   omnivoiceSpeechSpeed,
   referenceWindowForWords,
+  wholeSampleWpm,
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
 import { omnivoiceCacheVariant } from "@/lib/tts/providers/omnivoice-config";
@@ -34,42 +35,64 @@ describe("OmniVoice reference window", () => {
     expect(referenceWindowForWords(timed, 4)).toBeNull();
     expect(referenceWindowForWords(timed, 10.6)).not.toBeNull();
   });
+
+  it("widens a window of fewer than 15 words out to 15s", () => {
+    const sparse = wordsThrough(4, 0.2, 2);
+    const more = wordsThrough(12, 10.2, 0.35).map((word, i) => ({ ...word, word: `more${i + 1}` }));
+    const window = referenceWindowForWords([...sparse, ...more], 20);
+    expect(window).not.toBeNull();
+    expect(window!.transcript.split(/\s+/)).toHaveLength(16);
+    expect(window!.end - window!.start).toBeLessThanOrEqual(15.05);
+    expect(window!.end).toBeGreaterThan(10.05);
+  });
+
+  it("keeps a short sample's words when 15s still has fewer than 15", () => {
+    const few = wordsThrough(8, 0.3, 1.2);
+    const window = referenceWindowForWords(few, 20);
+    expect(window!.words).toHaveLength(8);
+    expect(window!.end - window!.start).toBeLessThanOrEqual(15.05);
+  });
 });
 
 describe("OmniVoice speech speed", () => {
   it("uses the reference pace and ignores the 0.85 clone default", () => {
     expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 87 })).toBe(1);
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 189 })).toBe(0.87);
-    expect(omnivoiceSpeechSpeed({ referenceWpm: 209 })).toBe(0.79);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 136 })).toBe(1);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 189 })).toBe(0.85);
+    expect(omnivoiceSpeechSpeed({ referenceWpm: 209 })).toBe(0.77);
     expect(omnivoiceSpeechSpeed({ referenceWpm: 230 })).toBe(0.75);
     expect(omnivoiceSpeechSpeed({ chosenSpeed: 1, referenceWpm: 140 })).toBe(1);
-    expect(omnivoiceSpeechSpeed({ referenceWpm: 165 })).toBe(1);
+    expect(omnivoiceSpeechSpeed({ referenceWpm: 165 })).toBe(0.97);
+    expect(omnivoiceSpeechSpeed({ referenceWpm: 160 })).toBe(1);
     expect(omnivoiceSpeechSpeed({ referenceWpm: 140 })).toBe(1);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 189 })).toBe(0.85);
     expect(omnivoiceSpeechSpeed({})).toBe(1);
     expect(explicitOmniVoiceSpeed(0.85)).toBeNull();
     expect(explicitOmniVoiceSpeed(1)).toBeNull();
     expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 87 })).toBe(0.9);
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 209 })).toBe(0.79);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 209 })).toBe(0.77);
     expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.5, referenceWpm: 189 })).toBe(0.75);
   });
 
   it("measures words per minute from the clip that is sent", () => {
     expect(measuredWpm("one two three four", 2)).toBe(120);
     expect(measuredWpm("", 10)).toBeNull();
+    const words = wordsThrough(20, 1, 0.5);
+    expect(wholeSampleWpm(words, 70)).toBe(measuredWpm(words.map((word) => word.word).join(" "), words[19]!.end - words[0]!.start));
   });
 });
 
 describe("OmniVoice cache key", () => {
   it("changes when the speed changes", () => {
-    expect(omnivoiceCacheVariant(process.env)).toBe("omnivoice-fp16-step16-raw-ref10-spd1.00");
-    expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 87 }))).toBe(
-      "omnivoice-fp16-step16-raw-ref10-spd1.00"
+    expect(omnivoiceCacheVariant(process.env)).toBe("omnivoice-fp16-step16-raw-ref10-w160-spd1.00");
+    expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 136 }))).toBe(
+      "omnivoice-fp16-step16-raw-ref10-w160-spd1.00"
     );
     expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 189 }))).toBe(
-      "omnivoice-fp16-step16-raw-ref10-spd0.87"
+      "omnivoice-fp16-step16-raw-ref10-w160-spd0.85"
     );
-    expect(omnivoiceCacheVariant(process.env, 0.79)).toBe(
-      "omnivoice-fp16-step16-raw-ref10-spd0.79"
+    expect(omnivoiceCacheVariant(process.env, 0.77)).toBe(
+      "omnivoice-fp16-step16-raw-ref10-w160-spd0.77"
     );
     const base = {
       text: "A sentence.",

@@ -10,13 +10,16 @@
 import { DEFAULT_NARRATION_SPEED, INITIAL_SLOW_SPEED } from "@/lib/tts/narration-pace";
 import { OMNIVOICE_REFERENCE_TARGET_SEC } from "@/lib/tts/omnivoice-silence";
 
-export const OMNIVOICE_PACE_TARGET_WPM = 165;
+/** Output at speed 1 runs faster than the sample, so the target sits under the sample's own rate. */
+export const OMNIVOICE_PACE_TARGET_WPM = 160;
 export const OMNIVOICE_SPEED_MIN = 0.75;
 export const OMNIVOICE_SPEED_MAX = 1;
-/** A word that ends this close to the 10s mark still belongs in the cut. */
+/** A 10s cut with fewer words than this is widened, still on word ends. */
+export const OMNIVOICE_MIN_WINDOW_WORDS = 15;
+/** Widened cuts stop here. A 4-word or 12-word window was too short to clone from. */
+export const OMNIVOICE_WINDOW_WIDEN_SEC = 15;
+/** A word that ends this close to the cut still belongs in it. */
 const WORD_END_SLACK_SEC = 0.02;
-/** The encoded clip stays at or under this. The slack above is 0.02s. */
-const WINDOW_MAX_SEC = OMNIVOICE_REFERENCE_TARGET_SEC + 0.05;
 
 export type TimedWord = { word: string; start: number; end: number };
 
@@ -39,10 +42,22 @@ function cleanWords(words: TimedWord[]): TimedWord[] {
   return clean;
 }
 
+function wordsInside(words: TimedWord[], start: number, seconds: number): TimedWord[] {
+  const limit = start + seconds;
+  const max = seconds + 0.05;
+  let kept = words.filter((word) => word.end <= limit + WORD_END_SLACK_SEC);
+  while (kept.length > 0 && kept[kept.length - 1]!.end - start > max) {
+    kept = kept.slice(0, -1);
+  }
+  return kept;
+}
+
 /**
  * Words that fit in about 10s, starting at the first word so a leading
- * silence is not part of the clip. Null when the audio is already short
- * enough to send whole, or when no word ends inside the window.
+ * silence is not part of the clip. A window with fewer than 15 words is
+ * widened on those same word boundaries up to 15s. Null when the audio
+ * is already short enough to send whole, or when no word ends inside
+ * the window.
  */
 export function referenceWindowForWords(
   words: TimedWord[],
@@ -53,10 +68,10 @@ export function referenceWindowForWords(
   const clean = cleanWords(words);
   if (clean.length === 0) return null;
   const start = clean[0]!.start;
-  const limit = start + targetSec;
-  let kept = clean.filter((word) => word.end <= limit + WORD_END_SLACK_SEC);
-  while (kept.length > 0 && kept[kept.length - 1]!.end - start > WINDOW_MAX_SEC) {
-    kept = kept.slice(0, -1);
+  let kept = wordsInside(clean, start, targetSec);
+  if (kept.length < OMNIVOICE_MIN_WINDOW_WORDS) {
+    const widened = wordsInside(clean, start, OMNIVOICE_WINDOW_WIDEN_SEC);
+    if (widened.length > kept.length) kept = widened;
   }
   if (kept.length === 0) return null;
   const end = kept[kept.length - 1]!.end;
@@ -67,6 +82,20 @@ export function referenceWindowForWords(
     transcript: kept.map((word) => word.word).join(" "),
     words: kept,
   };
+}
+
+/**
+ * Words per minute of the whole sample. The clock is the span from the
+ * first Whisper word to the last, so a leading or trailing silence is
+ * not part of the rate.
+ */
+export function wholeSampleWpm(words: TimedWord[], durationSec?: number | null): number | null {
+  const clean = cleanWords(words);
+  if (clean.length === 0) return null;
+  const span = clean[clean.length - 1]!.end - clean[0]!.start;
+  const duration = span > 0.2 ? span : durationSec;
+  if (typeof duration !== "number") return null;
+  return measuredWpm(clean.map((word) => word.word).join(" "), duration);
 }
 
 /** Words per minute of a clip. Null when there is nothing to measure. */
@@ -90,10 +119,12 @@ export function explicitOmniVoiceSpeed(speed: number | null | undefined): number
 }
 
 /**
- * Speed sent to OmniVoice. Pace is `min(1, 165 / reference wpm)`,
- * clamped to 0.75–1.0, so a slow sample is left alone and a fast one
- * is only slowed. A chosen speed, when there is one, can slow that
- * further. The 0.85 clone default is not a chosen speed.
+ * Speed sent to OmniVoice. Pace is `min(1, 160 / whole-sample wpm)`,
+ * clamped to 0.75–1.0. The 10s window under-counts a fast speaker
+ * (a 165 wpm cut still spoke at 177–205), and the whole sample is the
+ * rate the model is copying. A slow sample stays at 1. A chosen speed,
+ * when there is one, can slow that further. The 0.85 clone default is
+ * not a chosen speed.
  */
 export function omnivoiceSpeechSpeed(opts: {
   referenceWpm?: number | null;

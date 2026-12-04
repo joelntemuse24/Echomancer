@@ -15,12 +15,15 @@ import {
   measuredWpm,
   omnivoiceSpeechSpeed,
   referenceWindowForWords,
+  wholeSampleWpm,
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
 import {
+  decodeToWav,
   encodeOmniVoiceReferenceSlice,
   OMNIVOICE_REFERENCE_KEEP_MAX_SEC,
   probeOmniVoiceAudioDuration,
+  trimOmniVoiceReference,
 } from "@/lib/tts/omnivoice-silence";
 import { transcribeWithLocalWhisper } from "@/lib/tts/stt/local-whisper";
 
@@ -32,7 +35,7 @@ export type OmniVoicePrepared = {
   userId: string;
   catalogVoiceId: string;
   wpm: number | null;
-  /** `min(1, 165 / wpm)`, clamped to 0.75–1.0. A chosen speed is applied by the caller. */
+  /** `min(1, 160 / whole-sample wpm)`, clamped to 0.75–1.0. A chosen speed is applied by the caller. */
   speed: number;
 };
 
@@ -43,6 +46,7 @@ type StoredRef = {
   omnivoice_ref_path: string | null;
   omnivoice_ref_transcript: string | null;
   omnivoice_ref_wpm: number | null;
+  omnivoice_sample_wpm: number | null;
   omnivoice_ref_sample_path: string | null;
   omnivoice_ref_source_transcript: string | null;
 };
@@ -58,11 +62,36 @@ export function setOmniVoiceWordTranscriberForTests(fn: WordTranscriber | null):
   wordTranscriberForTests = fn;
 }
 
-async function transcribeWords(audio: Buffer): Promise<WordTranscript | null> {
-  if (wordTranscriberForTests) return wordTranscriberForTests(audio);
-  const result = await transcribeWithLocalWhisper(audio, process.env, 180_000, { words: true });
+/**
+ * One align attempt. A cold Whisper sidecar took about 35s on the retry
+ * that succeeded after a 17s failure, so this covers the model load plus
+ * the sample. A second attempt runs when the first returns no words.
+ */
+export const OMNIVOICE_ALIGN_ATTEMPT_MS = 120_000;
+export const OMNIVOICE_ALIGN_ATTEMPTS = 2;
+
+/** m4a is decoded to WAV first. A pipe cannot seek to a trailing moov atom. */
+async function bytesForWhisper(audio: Buffer): Promise<Buffer> {
+  return (await decodeToWav(audio)) ?? audio;
+}
+
+async function hearOnce(audio: Buffer): Promise<WordTranscript | null> {
+  const bytes = await bytesForWhisper(audio);
+  if (wordTranscriberForTests) return wordTranscriberForTests(bytes);
+  const result = await transcribeWithLocalWhisper(bytes, process.env, OMNIVOICE_ALIGN_ATTEMPT_MS, {
+    words: true,
+  });
   if (!result.ok) return null;
   return { text: result.text, words: result.words ?? [] };
+}
+
+/** Word timestamps, with one retry after a cold sidecar misses. */
+async function alignWords(audio: Buffer): Promise<WordTranscript | null> {
+  for (let attempt = 0; attempt < OMNIVOICE_ALIGN_ATTEMPTS; attempt++) {
+    const heard = await hearOnce(audio);
+    if (heard && heard.words.length > 0) return heard;
+  }
+  return null;
 }
 
 function wordCount(text: string): number {
@@ -70,11 +99,14 @@ function wordCount(text: string): number {
 }
 
 function isCurrent(row: StoredRef, samplePath: string, sourceTranscript: string): boolean {
+  const sampleWpm = Number(row.omnivoice_sample_wpm);
   return (
     row.omnivoice_ref_sample_path === samplePath &&
     (row.omnivoice_ref_source_transcript ?? "") === sourceTranscript &&
     Boolean(row.omnivoice_ref_path) &&
-    Boolean((row.omnivoice_ref_transcript ?? "").trim())
+    Boolean((row.omnivoice_ref_transcript ?? "").trim()) &&
+    Number.isFinite(sampleWpm) &&
+    sampleWpm > 0
   );
 }
 
@@ -101,6 +133,7 @@ async function persistRef(opts: {
   samplePath: string;
   refPath: string;
   refTranscript: string;
+  /** Whole-sample words per minute. This is the pace input. */
   wpm: number | null;
   sourceTranscript: string;
   fillTranscript: string | null;
@@ -110,6 +143,7 @@ async function persistRef(opts: {
        SET omnivoice_ref_path = ?,
            omnivoice_ref_transcript = ?,
            omnivoice_ref_wpm = ?,
+           omnivoice_sample_wpm = ?,
            omnivoice_ref_sample_path = ?,
            omnivoice_ref_source_transcript = ?,
            reference_transcript = CASE
@@ -121,6 +155,7 @@ async function persistRef(opts: {
     [
       opts.refPath,
       opts.refTranscript,
+      opts.wpm,
       opts.wpm,
       opts.samplePath,
       opts.sourceTranscript,
@@ -148,6 +183,7 @@ export async function ensureOmniVoiceReference(opts: {
   const row = await queryOne<StoredRef>(
     `SELECT sample_storage_path, reference_transcript, user_id,
             omnivoice_ref_path, omnivoice_ref_transcript, omnivoice_ref_wpm,
+            omnivoice_sample_wpm,
             omnivoice_ref_sample_path, omnivoice_ref_source_transcript
        FROM cloned_voices
       WHERE id = ? AND fish_voice_id = ? AND deleted_at IS NULL
@@ -169,7 +205,7 @@ export async function ensureOmniVoiceReference(opts: {
     try {
       const audio = await downloadFile(row.omnivoice_ref_path);
       if (audio.length > 0 && audio.length <= MAX_REFERENCE_BYTES) {
-        const wpm = row.omnivoice_ref_wpm == null ? null : Number(row.omnivoice_ref_wpm);
+        const wpm = Number(row.omnivoice_sample_wpm);
         return preparedFrom(
           opts.catalogVoiceId,
           userId,
@@ -192,8 +228,11 @@ export async function ensureOmniVoiceReference(opts: {
   if (short) {
     let transcript = storedTranscript;
     if (!transcript) {
-      const heard = await transcribeWords(sample);
-      transcript = (heard?.text ?? "").trim();
+      let heard: WordTranscript | null = null;
+      for (let attempt = 0; attempt < OMNIVOICE_ALIGN_ATTEMPTS && !transcript; attempt++) {
+        heard = await hearOnce(sample);
+        transcript = (heard?.text ?? "").trim();
+      }
       if (!transcript) {
         throw new ModalCloneReferenceError("Clone reference could not be transcribed");
       }
@@ -212,25 +251,44 @@ export async function ensureOmniVoiceReference(opts: {
     return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, wpm);
   }
 
-  const heard = await transcribeWords(sample);
-  if (!heard || heard.words.length === 0) {
-    throw new ModalCloneReferenceError("Clone reference could not be aligned");
+  const heard = await alignWords(sample);
+  const window = heard && heard.words.length > 0 ? referenceWindowForWords(heard.words, duration) : null;
+  const audio = window
+    ? await encodeOmniVoiceReferenceSlice(sample, window.start, window.end)
+    : null;
+  if (window && audio) {
+    const sampleWpm =
+      wholeSampleWpm(heard!.words, duration) ?? measuredWpm(heard!.text, duration);
+    const full = storedTranscript || heard!.text.trim();
+    const uploaded = await uploadFile(
+      "clones",
+      `${cloneId}/omnivoice-ref.mp3`,
+      audio,
+      "audio/mpeg"
+    );
+    await persistRef({
+      cloneId,
+      voiceId: opts.voiceId,
+      samplePath,
+      refPath: uploaded.path,
+      refTranscript: window.transcript,
+      wpm: sampleWpm,
+      sourceTranscript: full,
+      fillTranscript: storedTranscript ? null : full,
+    });
+    return preparedFrom(opts.catalogVoiceId, userId, audio, window.transcript, sampleWpm);
   }
-  const window = referenceWindowForWords(heard.words, duration);
-  if (!window) {
-    throw new ModalCloneReferenceError("Clone reference could not be aligned");
-  }
-  const audio = await encodeOmniVoiceReferenceSlice(sample, window.start, window.end);
-  if (!audio) {
-    throw new ModalCloneReferenceError("Clone reference could not be cut");
-  }
-  const cutDuration = (await probeOmniVoiceAudioDuration(audio)) ?? window.end - window.start;
-  const wpm = measuredWpm(window.transcript, cutDuration);
-  const full = storedTranscript || heard.text.trim();
+
+  console.warn(
+    `[omnivoice-ref] alignment failed for ${opts.catalogVoiceId}; using the proportional trim`
+  );
+  const source = storedTranscript || (heard?.text ?? "").trim();
+  const trimmed = await trimOmniVoiceReference(sample, source);
+  const sampleWpm = measuredWpm(source || trimmed.transcript, duration);
   const uploaded = await uploadFile(
     "clones",
     `${cloneId}/omnivoice-ref.mp3`,
-    audio,
+    trimmed.audio,
     "audio/mpeg"
   );
   await persistRef({
@@ -238,12 +296,18 @@ export async function ensureOmniVoiceReference(opts: {
     voiceId: opts.voiceId,
     samplePath,
     refPath: uploaded.path,
-    refTranscript: window.transcript,
-    wpm,
-    sourceTranscript: full,
-    fillTranscript: storedTranscript ? null : full,
+    refTranscript: trimmed.transcript || source,
+    wpm: sampleWpm,
+    sourceTranscript: source || trimmed.transcript,
+    fillTranscript: storedTranscript ? null : source || trimmed.transcript || null,
   });
-  return preparedFrom(opts.catalogVoiceId, userId, audio, window.transcript, wpm);
+  return preparedFrom(
+    opts.catalogVoiceId,
+    userId,
+    trimmed.audio,
+    trimmed.transcript || source,
+    sampleWpm
+  );
 }
 
 /** Word count of a prepared transcript. Logs use this, not the words. */
