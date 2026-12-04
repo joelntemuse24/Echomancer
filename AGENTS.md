@@ -192,10 +192,18 @@ per host, and this process orchestrates **one book**. `CPU_RUNNER=modal`
 places each task (`ownerToken` plus a placement lease) and POSTs it to
 `MODAL_CPU_URL` (`modal/cpu_worker.py`, app `echomancer-cpu`,
 `min_containers=0`). The HTTP accept wait is `CPU_DISPATCH_ACCEPT_MS`
-(default 20s). A section master holds that call until ffmpeg exits, so
-its wait is 45s unless `CPU_DISPATCH_ACCEPT_MS` is set. The container budget is `CPU_FUNCTION_TIMEOUT_S` (900) for
+(default 20s). The web handler returns 202 after `work.spawn`, so a
+client abort does not cancel the child. A master image that still runs
+ffmpeg inside the request waits 45s unless `CPU_DISPATCH_ACCEPT_MS` is
+set. The container budget is `CPU_FUNCTION_TIMEOUT_S` (900) for
 a section and `CPU_CONCAT_TIMEOUT_S` (3600) for concat. A timed-out POST
-keeps the placement; it does not start a second container. A completed
+keeps the placement; it does not start a second container. The 15s drain
+redispatches a queued `cpu_tasks` row whose attempts are under
+`CPU_TASK_MAX_ATTEMPTS` and whose deadline is null or still ahead. A
+claimed row, or one this process is already dispatching, is not posted
+again. Concat that writes `full.mp3` for a job already `ready` with a
+null path stores that path, fills `duration_seconds` when the row has
+none, and closes `live.m3u8` with `#EXT-X-ENDLIST`. A completed
 HTTP error, including 404 and 500, is not an accepted placement and does
 not spend an execution attempt. A body that says the workspace is
 disabled stops the book: usage is stopped, spoken takes stay, and the

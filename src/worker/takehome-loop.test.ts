@@ -10,6 +10,23 @@ function deferred<T>() {
 }
 
 describe("TakehomeWorkerLoop", () => {
+  it("redispatches queued cpu tasks on the drain", async () => {
+    const redispatchCpuTasks = vi.fn(async () => 1);
+    const loop = new TakehomeWorkerLoop({
+      concurrency: 1,
+      budgetMs: 1000,
+      runner: {
+        runUntilSettled: vi.fn(async () => ({ status: "ready" })),
+        listDrainable: vi.fn(async () => []),
+        releaseExpired: vi.fn(async () => 0),
+        redispatchCpuTasks,
+      },
+      log: { info: () => {}, error: () => {} },
+    });
+    await loop.drain();
+    expect(redispatchCpuTasks).toHaveBeenCalledTimes(1);
+  });
+
   it("never runs the same job twice and caps concurrency", async () => {
     const started: string[] = [];
     const finished = new Set<string>();

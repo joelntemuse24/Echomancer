@@ -28,11 +28,12 @@ import {
 import { commitSectionAudio, promoteFinishedSections } from "@/lib/cpu/section-publish";
 import {
   completeCpuTask,
+  CPU_TASK_MAX_ATTEMPTS,
   enqueueCpuTask,
   getCpuTask,
   requeueExpiredCpuTasks,
 } from "@/lib/cpu/tasks";
-import { runCpuTask } from "@/lib/cpu/runner";
+import { publishFinishedConcat, redispatchQueuedCpuTasks, runCpuTask } from "@/lib/cpu/runner";
 import { resetModalWorkspaceDisabled } from "@/lib/modal/workspace-disabled";
 import { haltBook, resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { readFileSync } from "node:fs";
@@ -526,6 +527,130 @@ describe("modal placement", () => {
     } finally {
       await close(live.server);
     }
+  });
+});
+
+describe("queued cpu tasks are redispatched", () => {
+  it("posts a queued row once and does not post a live claim again", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "2000";
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const live = await listen(async () => {
+      await held;
+      return { status: 202, json: { ok: true, accepted: true } };
+    });
+    process.env.MODAL_CPU_URL = live.url;
+    try {
+      await enqueueCpuTask({
+        id: "concat:job-again",
+        kind: "concat",
+        jobId: "job-again",
+      });
+      const first = redispatchQueuedCpuTasks();
+      await vi.waitFor(() => expect(live.posts()).toBe(1));
+      expect(await redispatchQueuedCpuTasks()).toBe(0);
+      expect(live.posts()).toBe(1);
+      expect((await getCpuTask("concat:job-again"))?.status).toBe("claimed");
+      release();
+      expect(await first).toBe(1);
+      expect(await redispatchQueuedCpuTasks()).toBe(0);
+      expect(live.posts()).toBe(1);
+    } finally {
+      release();
+      await close(live.server);
+    }
+  });
+
+  it("skips a past deadline and an exhausted attempt count", async () => {
+    process.env.CPU_RUNNER = "modal";
+    const live = await listen(async () => ({ status: 202, json: { ok: true } }));
+    process.env.MODAL_CPU_URL = live.url;
+    try {
+      await enqueueCpuTask({ id: "concat:job-late", kind: "concat", jobId: "job-late" });
+      await enqueueCpuTask({
+        id: "concat:job-spent",
+        kind: "concat",
+        jobId: "job-spent",
+      });
+      await enqueueCpuTask({
+        id: "concat:job-open",
+        kind: "concat",
+        jobId: "job-open",
+      });
+      await execute(`UPDATE cpu_tasks SET deadline_at = unixepoch() - 5 WHERE id = ?`, [
+        "concat:job-late",
+      ]);
+      await execute(`UPDATE cpu_tasks SET attempts = ? WHERE id = ?`, [
+        CPU_TASK_MAX_ATTEMPTS,
+        "concat:job-spent",
+      ]);
+      await execute(`UPDATE cpu_tasks SET deadline_at = unixepoch() + 60 WHERE id = ?`, [
+        "concat:job-open",
+      ]);
+      expect(await redispatchQueuedCpuTasks()).toBe(1);
+      expect(live.posts()).toBe(1);
+      expect((await getCpuTask("concat:job-late"))?.status).toBe("queued");
+      expect((await getCpuTask("concat:job-spent"))?.status).toBe("queued");
+      expect((await getCpuTask("concat:job-open"))?.status).toBe("claimed");
+    } finally {
+      await close(live.server);
+    }
+  });
+
+  it("records the full file on a ready job that has no path yet", async () => {
+    const live = await import("@/lib/tts/live-join");
+    const playlist = vi.spyOn(live, "syncLiveSectionPlaylist").mockResolvedValue(undefined);
+    const upload = await seedUpload({
+      id: "11111111-1111-4111-8111-111111111111",
+      userId: USER_A,
+      text: "The harbor was quiet.",
+    });
+    const jobId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    await seedJob({
+      id: jobId,
+      userId: USER_A,
+      pdfStoragePath: upload,
+      status: "ready",
+      audioStoragePath: null,
+      totalSections: 1,
+      segments: [
+        {
+          index: 0,
+          status: "ready",
+          path: `audiobooks/${jobId}/sections/0000.mp3`,
+          durationSeconds: 4,
+        },
+      ],
+    });
+    await execute(
+      `UPDATE jobs SET warning = ?, duration_seconds = NULL WHERE id = ?`,
+      ["The full download is still being prepared.", jobId]
+    );
+    await publishFinishedConcat(jobId, `audiobooks/${jobId}/full.mp3`, [
+      {
+        index: 0,
+        status: "ready",
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        durationSeconds: 4,
+      },
+    ]);
+    const row = await jobRow(jobId);
+    expect(row?.audio_storage_path).toBe(`audiobooks/${jobId}/full.mp3`);
+    expect(row?.duration_seconds).toBe(4);
+    expect(row?.warning).toBeNull();
+    expect(playlist).toHaveBeenCalledWith(
+      jobId,
+      expect.any(Array),
+      { complete: true }
+    );
+    await execute(`UPDATE jobs SET status = 'cancelled', audio_storage_path = NULL WHERE id = ?`, [
+      jobId,
+    ]);
+    await publishFinishedConcat(jobId, `audiobooks/${jobId}/full.mp3`, []);
+    expect((await jobRow(jobId))?.audio_storage_path).toBeNull();
   });
 });
 

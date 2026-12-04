@@ -54,11 +54,11 @@ export function cpuDispatchAcceptMs(
 /**
  * How long to wait for this placement's HTTP call.
  *
- * Extract, whisper, and concat use the accept wait. A section master is
- * different: the CPU handler does not return until ffmpeg exits, and a
- * master is about 15–20s, so the 20s accept abort ("The operation was
- * aborted.") cuts the tail. 45s covers that work plus a short cold start.
- * An explicit `CPU_DISPATCH_ACCEPT_MS` still applies, including in tests.
+ * Extract, whisper, and concat use the accept wait. A master image that
+ * still runs ffmpeg inside the web request does not return until ffmpeg
+ * exits, so 45s covers that image. A handler that returns 202 after
+ * spawn answers inside the accept wait. An explicit
+ * `CPU_DISPATCH_ACCEPT_MS` still applies, including in tests.
  * This does not change the container's own 900s budget.
  */
 export function cpuDispatchWaitMs(

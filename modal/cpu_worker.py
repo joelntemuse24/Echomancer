@@ -16,8 +16,8 @@ clamped to Modal's 2..1200) is how long an idle container stays up. Idle
 cost is zero once the container is gone. A create-flow warm that must
 outlive this window is refreshed by the take-home worker
 (`CPU_SCALEDOWN_SECONDS` on that process); this file does not record a
-measured dollar figure. A body of `{"warm": true}` starts the container
-and returns without a task.
+measured dollar figure. A body of `{"warm": true}` spawns the work container and returns
+without a task.
 
 The image does not download Whisper weights. The first QA task on a
 deployed container fetches the `base` model into that container. That
@@ -37,6 +37,9 @@ and `UV_BREAK_SYSTEM_PACKAGES`, so this FastAPI layer and Modal's
 later `uv pip install --system` client layer both install here. A venv
 would not: `--system` still targets apt Python.
 
+The web endpoint returns 202 after `work.spawn`. The child runs in that
+spawned function, so cancelling the HTTP input does not cancel the work.
+
 Secret `echomancer-cpu` (create it in Modal; do not commit the values):
     TURSO_DATABASE_URL, TURSO_AUTH_TOKEN
     R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME
@@ -50,7 +53,6 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
-import threading
 from pathlib import Path
 
 import modal
@@ -106,9 +108,6 @@ app = modal.App(APP_NAME)
 # release the placement and must not be answered with a second container.
 # CPU_MAX_CONTAINERS is a fleet size, not a monetary spend cap.
 # The endpoint is served on a worker thread, so the gate is a lock.
-_gate = threading.Lock()
-
-
 def _child_budget(task_id: str) -> int:
     if task_id.startswith("concat:"):
         return CONCAT_TIMEOUT_S
@@ -123,7 +122,7 @@ def _authorized(request: Request) -> bool:
     return header == f"Bearer {expected}"
 
 
-@app.function(
+_FUNCTION = dict(
     image=image,
     cpu=CPU,
     memory=MEMORY_MB,
@@ -133,35 +132,9 @@ def _authorized(request: Request) -> bool:
     scaledown_window=SCALEDOWN_S,
     secrets=[modal.Secret.from_name("echomancer-cpu")],
 )
-@modal.fastapi_endpoint(method="POST", docs=False)
-def run(item: dict, request: Request):
-    """Adopt one placed cpu_tasks row. 429 when this container is busy.
 
-    The handler does not return until the child exits, so the container
-    stays up for the task even if the orchestrator's HTTP client has
-    already given up. A missing owner is refused before any work starts:
-    this process does not claim a second token.
-    """
-    from fastapi.responses import JSONResponse
 
-    if not _authorized(request):
-        return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
-    # No task row and no child. A busy container is already capacity.
-    if item.get("warm") is True:
-        if not _gate.acquire(blocking=False):
-            return {"ok": True, "state": "busy"}
-        try:
-            return {"ok": True, "state": "warm"}
-        finally:
-            _gate.release()
-    task_id = str(item.get("taskId") or "")
-    owner = str(item.get("ownerToken") or "")
-    if not task_id or "/" in task_id or ".." in task_id or len(task_id) > 200:
-        return JSONResponse({"ok": False, "error": "bad task"}, status_code=400)
-    if not owner or len(owner) > 80 or any(ch not in "0123456789abcdef" for ch in owner):
-        return JSONResponse({"ok": False, "error": "bad owner"}, status_code=400)
-    if not _gate.acquire(blocking=False):
-        return JSONResponse({"ok": False, "deferred": True}, status_code=429)
+def _execute(task_id: str, owner: str) -> dict:
     env = os.environ.copy()
     env["CPU_RUNNER"] = "local"
     env["CPU_HOST_ID"] = os.environ.get("MODAL_TASK_ID") or "modal-cpu"
@@ -169,31 +142,64 @@ def run(item: dict, request: Request):
     env["CPU_TASK_DEADLINE_S"] = str(_child_budget(task_id))
     env["WORKER"] = "1"
     budget = _child_budget(task_id)
+    proc = subprocess.Popen(
+        [
+            "node",
+            "--import",
+            "tsx",
+            "/opt/echomancer/src/worker/cpu-once.ts",
+            task_id,
+        ],
+        cwd="/opt/echomancer",
+        env=env,
+        start_new_session=True,
+    )
     try:
-        proc = subprocess.Popen(
-            [
-                "node",
-                "--import",
-                "tsx",
-                "/opt/echomancer/src/worker/cpu-once.ts",
-                task_id,
-            ],
-            cwd="/opt/echomancer",
-            env=env,
-            start_new_session=True,
-        )
-        try:
-            # Ignore client disconnect. The child owns the row and writes
-            # object storage; the HTTP caller is not the lifetime.
-            code = proc.wait(timeout=max(30, budget - 30))
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
-            return JSONResponse({"ok": False, "deferred": True}, status_code=429)
-        if code == 75:
-            return JSONResponse({"ok": False, "deferred": True}, status_code=429)
-        if code != 0:
-            return JSONResponse({"ok": False, "code": code}, status_code=500)
-        return {"ok": True, "taskId": task_id}
-    finally:
-        _gate.release()
+        code = proc.wait(timeout=max(30, budget - 30))
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+        return {"ok": False, "deferred": True}
+    if code == 75:
+        return {"ok": False, "deferred": True}
+    if code != 0:
+        return {"ok": False, "code": code}
+    return {"ok": True, "taskId": task_id}
+
+
+@app.function(**_FUNCTION)
+def work(item: dict) -> dict:
+    """Run one placed cpu_tasks row. This input is not the HTTP request."""
+    if item.get("warm") is True:
+        return {"ok": True, "state": "warm"}
+    task_id = str(item.get("taskId") or "")
+    owner = str(item.get("ownerToken") or "")
+    if not task_id or "/" in task_id or ".." in task_id or len(task_id) > 200:
+        return {"ok": False, "error": "bad task"}
+    if not owner or len(owner) > 80 or any(ch not in "0123456789abcdef" for ch in owner):
+        return {"ok": False, "error": "bad owner"}
+    return _execute(task_id, owner)
+
+
+@app.function(**_FUNCTION)
+@modal.fastapi_endpoint(method="POST", docs=False)
+def run(item: dict, request: Request):
+    """Accept one placement and hand it to `work`. Returns before the child exits."""
+    from fastapi.responses import JSONResponse
+
+    if not _authorized(request):
+        return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+    if item.get("warm") is True:
+        work.spawn({"warm": True})
+        return {"ok": True, "state": "warm"}
+    task_id = str(item.get("taskId") or "")
+    owner = str(item.get("ownerToken") or "")
+    if not task_id or "/" in task_id or ".." in task_id or len(task_id) > 200:
+        return JSONResponse({"ok": False, "error": "bad task"}, status_code=400)
+    if not owner or len(owner) > 80 or any(ch not in "0123456789abcdef" for ch in owner):
+        return JSONResponse({"ok": False, "error": "bad owner"}, status_code=400)
+    work.spawn({"taskId": task_id, "ownerToken": owner})
+    return JSONResponse(
+        {"ok": True, "accepted": True, "taskId": task_id},
+        status_code=202,
+    )

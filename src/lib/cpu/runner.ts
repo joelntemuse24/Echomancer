@@ -26,6 +26,7 @@ import {
   failCpuTask,
   getCpuTask,
   heartbeatCpuTask,
+  listQueuedCpuTaskIds,
   normalizeExhaustedCpuTask,
   rejectCpuPlacement,
   releaseCpuPlacement,
@@ -42,7 +43,10 @@ import {
 import { runInsideCpuTask, tryCpuSlot, type LocalCpuKind } from "@/lib/cpu/task-slot";
 import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
+import { isPlayableBookPath } from "@/lib/tts/concat-audio";
+import { syncLiveSectionPlaylist } from "@/lib/tts/live-join";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
+import type { JobSegment } from "@/lib/tts/types";
 import { checkTranscriptAlignment, transcribeLocally } from "@/lib/tts/transcript-qa";
 
 export type CpuRunResult =
@@ -201,6 +205,83 @@ async function executeConcat(row: CpuTaskRow): Promise<void> {
     await deleteFile(produced).catch(() => undefined);
     throw new Error("job cancelled before concat");
   }
+  await publishFinishedConcat(row.job_id, produced, segments);
+}
+
+/**
+ * A book can already be `ready` with a null `audio_storage_path` when this
+ * concat runs. The drain does not claim that row again, so the file, the
+ * duration, and the playlist end have to land here.
+ */
+export async function publishFinishedConcat(
+  jobId: string,
+  path: string,
+  segments: JobSegment[]
+): Promise<void> {
+  if (!isPlayableBookPath(path)) return;
+  const job = await queryOne<{
+    status: string;
+    deleted_at: number | null;
+    audio_storage_path: string | null;
+    duration_seconds: number | null;
+  }>(
+    `SELECT status, deleted_at, audio_storage_path, duration_seconds FROM jobs WHERE id = ?`,
+    [jobId]
+  );
+  if (!job || job.deleted_at != null || job.status === "cancelled") return;
+  if (!job.audio_storage_path) {
+    await execute(
+      `UPDATE jobs SET audio_storage_path = ?, warning = NULL, updated_at = unixepoch()
+       WHERE id = ? AND status != 'cancelled' AND deleted_at IS NULL
+         AND (audio_storage_path IS NULL OR audio_storage_path = '')`,
+      [path, jobId]
+    );
+  }
+  if (job.duration_seconds == null) {
+    const total = segments.reduce(
+      (sum, segment) => sum + (segment.durationSeconds ?? 0),
+      0
+    );
+    if (total > 0) {
+      await execute(
+        `UPDATE jobs SET duration_seconds = ?
+         WHERE id = ? AND duration_seconds IS NULL
+           AND deleted_at IS NULL AND status != 'cancelled'`,
+        [total, jobId]
+      );
+    }
+  }
+  if (segments.length === 0) return;
+  await syncLiveSectionPlaylist(jobId, segments, { complete: true });
+}
+
+const cpuRedispatchInflight = new Set<string>();
+
+/**
+ * Start queued CPU tasks again. Claim is the lock: a live owner is not
+ * posted a second time, and a row already inside this process is skipped.
+ */
+export async function redispatchQueuedCpuTasks(): Promise<number> {
+  const ids = await listQueuedCpuTaskIds();
+  const started: Promise<void>[] = [];
+  let count = 0;
+  for (const id of ids) {
+    if (cpuRedispatchInflight.has(id)) continue;
+    cpuRedispatchInflight.add(id);
+    count += 1;
+    started.push(
+      runCpuTask(id)
+        .then(() => undefined)
+        .catch((err) => {
+          console.error(`[cpu] redispatch ${id} failed`, err);
+        })
+        .finally(() => {
+          cpuRedispatchInflight.delete(id);
+        })
+    );
+  }
+  await Promise.all(started);
+  return count;
 }
 
 async function executeExtract(row: CpuTaskRow): Promise<void> {

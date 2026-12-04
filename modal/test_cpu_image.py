@@ -122,3 +122,14 @@ def test_cpu_worker_image_keeps_apt_python_and_installs_fastapi_for_modal():
     assert built.pip_calls == [(("fastapi[standard]==0.115.6",), {})]
     assert "node" in dockerfile
     assert "ffmpeg" in dockerfile
+
+
+def test_web_handler_spawns_the_child_and_returns_202():
+    source = (ROOT / "modal" / "cpu_worker.py").read_text()
+    assert "disconnect" not in source
+    run_at = source.index("def run(")
+    handler = source[run_at:]
+    assert "proc.wait" not in handler
+    assert "work.spawn(" in handler
+    assert "status_code=202" in handler
+    assert "proc.wait" in source[:run_at]

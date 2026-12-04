@@ -8,7 +8,7 @@
  * so two workers cannot hold one task. Completion is owner-fenced.
  */
 
-import { execute, queryOne } from "@/lib/turso";
+import { execute, query, queryOne } from "@/lib/turso";
 
 export const CPU_TASK_MAX_ATTEMPTS = 3;
 export const CPU_TASK_LEASE_SECONDS = 90;
@@ -459,6 +459,24 @@ export async function requeueExpiredCpuTasks(): Promise<number> {
     [CPU_TASK_MAX_ATTEMPTS, CPU_TASK_MAX_ATTEMPTS, CPU_TASK_MAX_ATTEMPTS]
   );
   return result.rowsAffected;
+}
+
+/**
+ * Queued rows the drain can start again. A claimed or in-flight row is
+ * not in this list. The attempt cap and the deadline are the same ones
+ * claim already enforces.
+ */
+export async function listQueuedCpuTaskIds(): Promise<string[]> {
+  await ensureCpuTaskTable();
+  const rows = await query<{ id: string }>(
+    `SELECT id FROM cpu_tasks
+     WHERE status = 'queued'
+       AND attempts < ?
+       AND (deadline_at IS NULL OR deadline_at > unixepoch())
+     ORDER BY created_at`,
+    [CPU_TASK_MAX_ATTEMPTS]
+  );
+  return rows.map((row) => row.id);
 }
 
 export function cpuTaskId(kind: CpuTaskKind, subject: string, index?: number): string {
