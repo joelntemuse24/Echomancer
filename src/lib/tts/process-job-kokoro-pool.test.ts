@@ -93,6 +93,7 @@ beforeEach(async () => {
   delete process.env.SOWELL_MAX_CONTAINERS;
   delete process.env.KOKORO_RUNTIME;
   delete process.env.TTS_LIVE_JOIN;
+  delete process.env.KOKORO_ISOLATE_IO;
   delete process.env.LIVE_JOIN_AWAIT_MS;
   delete process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY;
 });
@@ -105,6 +106,7 @@ afterEach(() => {
   delete process.env.SOWELL_MAX_CONTAINERS;
   delete process.env.KOKORO_RUNTIME;
   delete process.env.TTS_LIVE_JOIN;
+  delete process.env.KOKORO_ISOLATE_IO;
   delete process.env.LIVE_JOIN_AWAIT_MS;
 });
 
@@ -336,6 +338,26 @@ describe("Kokoro rolling pool", () => {
     const row = await jobRow(JOB_ID);
     expect(row?.status).toBe("ready");
     expect(row?.audio_storage_path).toBe(`audiobooks/${JOB_ID}/full.mp3`);
+  });
+
+  it("does not start a worker live join for a Kokoro book when isolation is on", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.KOKORO_ISOLATE_IO = "1";
+    process.env.KOKORO_RUNTIME = "onnx";
+    await seedKokoroJob();
+    const live = await import("@/lib/tts/live-join");
+    const join = vi.spyOn(live, "extendLiveJoin");
+    const materialize = await stubConcat();
+    await installKokoroProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    expect(join).not.toHaveBeenCalled();
+    expect(materialize).toHaveBeenCalled();
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("ready");
   });
 
   it("finishes a section-parts book while the playlist writer is stuck", async () => {

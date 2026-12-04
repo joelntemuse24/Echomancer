@@ -47,6 +47,16 @@ import { spawnFfmpeg } from "@/lib/tts/stream-finalize";
 import { resolveConcatCrossfadeMs } from "@/lib/tts/crossfade-audio";
 import type { JobSegment, SectionJoinKind } from "@/lib/tts/types";
 
+/**
+ * One Kokoro book was joining `full.mp3` on the shared take-home worker all
+ * night and stalling every other book's ffmpeg. Set this to move that join
+ * off the worker. Section files still publish here. The end concat still runs.
+ * Default off: the worker keeps the rolling join.
+ */
+export function kokoroSkipsWorkerLiveJoin(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.KOKORO_ISOLATE_IO === "1";
+}
+
 const STATE_FILE = "live-join.json";
 const PLAYLIST_FILE = "live.m3u8";
 const SECTION_PARTS_MARK = "#ECH-PARTS:section";

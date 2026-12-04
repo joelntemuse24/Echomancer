@@ -220,6 +220,7 @@ import { holdBookConcat } from "@/lib/cpu/runner";
 import {
   awaitLiveJoin,
   extendLiveJoin,
+  kokoroSkipsWorkerLiveJoin,
   finalizeLiveJoin,
   isLiveJoinTimedOut,
   liveJoinAwaitMs,
@@ -2780,7 +2781,9 @@ async function runClaimedTick(
     };
   }
   let cpuBacklog = promoted.waiting;
-  const liveJoinOn = !process.env.VITEST || process.env.TTS_LIVE_JOIN === "1";
+  const liveJoinOn =
+    (!process.env.VITEST || process.env.TTS_LIVE_JOIN === "1") &&
+    !(kokoroBook && kokoroSkipsWorkerLiveJoin());
   if (liveJoinOn) resumeLiveJoin(jobId);
 
   const provider = resolveStockAdapter({
