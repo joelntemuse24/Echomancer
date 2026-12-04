@@ -18,7 +18,7 @@ import {
 import { PASTE_MAX_CHARS, PASTE_MIN_CHARS } from "@/lib/paste-limits";
 import { bookTitleFromFileName } from "@/lib/book-title";
 import { checkPublicHttpUrl } from "@/lib/public-url";
-import { requestOmniVoicePrewarm } from "@/lib/capacity/client";
+import { requestOmniVoicePageWarm, requestOmniVoicePrewarm } from "@/lib/capacity/client";
 import { readStockVoicePick } from "@/lib/stock-voice-pick";
 import { networkOrParseError, uploadBookFile } from "@/lib/upload-client";
 import { warmJobs } from "@/lib/nav/screen-cache";
@@ -45,13 +45,17 @@ export function LandingPage() {
 
   useEffect(() => {
     warmJobs();
-    // A saved clone starts its GPU while the person is still choosing a
-    // file. The upload click joins that warm; it does not start another.
+  }, []);
+
+  useEffect(() => {
+    // A signed-in saved clone starts its GPU while the file is still being
+    // chosen. The hold is the short page-open one. Upload lengthens it.
+    if (!identity?.signedIn) return;
     const pick = readStockVoicePick();
     if (pick?.catalogVoiceId.startsWith("clone:")) {
-      requestOmniVoicePrewarm(pick.catalogVoiceId);
+      requestOmniVoicePageWarm(pick.catalogVoiceId, true);
     }
-  }, []);
+  }, [identity?.signedIn]);
 
   const pasteLen = pastedText.trim().length;
   const urlCheck = checkPublicHttpUrl(pasteUrl);
@@ -180,9 +184,8 @@ export function LandingPage() {
   };
 
   const handleSubmit = async () => {
-    // The page open already posted when this pick was a clone. This joins
-    // that warm if it is still in flight, and starts one if the pick
-    // appeared after the page opened. Drew and the other stock voices do not.
+    // Upload is an explicit start. It lengthens a page-open warm to the
+    // full hold. Drew and the other stock voices do not.
     const pick = readStockVoicePick();
     if (pick?.catalogVoiceId.startsWith("clone:")) {
       requestOmniVoicePrewarm(pick.catalogVoiceId);

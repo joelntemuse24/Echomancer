@@ -146,7 +146,10 @@ describe("POST /api/capacity/omnivoice-warm", () => {
         if (String(url).endsWith("/omnivoice-warm-status")) {
           return new Response(JSON.stringify({ ok: true, live: true }), { status: 200 });
         }
-        expect(JSON.parse(String(init?.body))).toEqual({ userId: USER_A });
+        expect(JSON.parse(String(init?.body))).toEqual({
+          userId: USER_A,
+          holdMs: 60_000,
+        });
         expect(String(init?.headers && (init.headers as Record<string, string>).authorization)).toBe(
           "Bearer worker-secret"
         );
@@ -216,7 +219,11 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     expect(await (await request()).json()).toEqual({ ok: true, posted: true });
     now += OMNIVOICE_PREWARM_DISPATCH_MS + 1;
     expect(await (await request()).json()).toEqual({ ok: true, posted: true });
-    expect(bodies).toEqual([{ userId: USER_A }, { userId: USER_A }, { userId: USER_A }]);
+    expect(bodies).toEqual([
+      { userId: USER_A, holdMs: 60_000 },
+      { userId: USER_A },
+      { userId: USER_A, holdMs: 60_000 },
+    ]);
     expect(urls.map((url) => new URL(url).pathname)).toEqual([
       "/omnivoice-warm",
       "/omnivoice-warm-status",
@@ -345,8 +352,8 @@ describe("POST /api/capacity/omnivoice-warm", () => {
         })
       );
     expect(await (await request()).json()).toEqual({ ok: true, posted: true });
-    expect(await (await request()).json()).toEqual({ ok: true, posted: true });
-    expect(urls.filter((url) => url.endsWith("/omnivoice-warm"))).toHaveLength(2);
+    expect(await (await request()).json()).toEqual({ ok: true, posted: false });
+    expect(urls.filter((url) => url.endsWith("/omnivoice-warm"))).toHaveLength(1);
   });
 
   it("does not spend the warm budget on a stock voice", async () => {

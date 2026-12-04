@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  requestOmniVoicePageWarm,
   requestOmniVoicePrewarm,
   resetOmniVoicePrewarmClientForTests,
 } from "@/lib/capacity/client";
+import { omnivoiceWarmShouldStop } from "@/lib/tts/omnivoice-warm-tab";
 import { execute, queryOne } from "@/lib/turso";
 import { resetDatabase } from "@/test/harness";
 import {
+  OMNIVOICE_COLD_START_S,
   OMNIVOICE_PREWARM_HOLD_MS,
+  OMNIVOICE_PREWARM_VISIT_HOLD_MS,
   abandonedOmniVoicePrewarmUsd,
   beginOmniVoicePrewarm,
   claimOmniVoicePrewarm,
@@ -17,6 +21,7 @@ import {
   omnivoicePrewarmTracked,
   postOmniVoiceWarm,
   resetOmniVoicePrewarmForTests,
+  stopOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
 
 const ENV = {
@@ -42,6 +47,124 @@ describe("omnivoice prewarm", () => {
     }
     // ~75s restore + 2.5 min hold at $0.80/h.
     expect(abandonedOmniVoicePrewarmUsd()).toBe(0.05);
+    const visit = omnivoicePrewarmDelays(OMNIVOICE_PREWARM_VISIT_HOLD_MS);
+    expect(visit[visit.length - 1]).toBe(OMNIVOICE_PREWARM_VISIT_HOLD_MS - 10_000);
+    expect(visit[visit.length - 1]).toBeLessThan(delays[delays.length - 1]!);
+    // Restore plus the 60s page-open hold. The last ping is 10s before that.
+    expect(OMNIVOICE_COLD_START_S + OMNIVOICE_PREWARM_VISIT_HOLD_MS / 1000).toBe(135);
+  });
+
+  it("stops a page-open warm when the tab hides and does not ping past 60s", async () => {
+    vi.useFakeTimers();
+    try {
+      const early = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      stopOmniVoicePrewarm("user_early");
+      await expect(
+        beginOmniVoicePrewarm(
+          "user_early",
+          ENV,
+          early as typeof fetch,
+          OMNIVOICE_PREWARM_VISIT_HOLD_MS
+        )
+      ).resolves.toBe("busy");
+      expect(early).not.toHaveBeenCalled();
+      await beginOmniVoicePrewarm(
+        "user_early",
+        ENV,
+        early as typeof fetch,
+        OMNIVOICE_PREWARM_HOLD_MS
+      );
+      expect(early).toHaveBeenCalledTimes(1);
+      resetOmniVoicePrewarmForTests();
+
+      const fetchImpl = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      const posted = beginOmniVoicePrewarm(
+        "user_visit",
+        ENV,
+        fetchImpl as typeof fetch,
+        OMNIVOICE_PREWARM_VISIT_HOLD_MS
+      );
+      await posted;
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      stopOmniVoicePrewarm("user_visit");
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREWARM_HOLD_MS);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      resetOmniVoicePrewarmForTests();
+      const held = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      const open = beginOmniVoicePrewarm(
+        "user_open",
+        ENV,
+        held as typeof fetch,
+        OMNIVOICE_PREWARM_VISIT_HOLD_MS
+      );
+      await open;
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREWARM_VISIT_HOLD_MS);
+      const atCap = held.mock.calls.length;
+      expect(atCap).toBeGreaterThan(1);
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREWARM_HOLD_MS);
+      expect(held.mock.calls.length).toBe(atCap);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lengthens a page-open warm when the person selects the clone", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      await beginOmniVoicePrewarm(
+        "user_up",
+        ENV,
+        fetchImpl as typeof fetch,
+        OMNIVOICE_PREWARM_VISIT_HOLD_MS
+      );
+      const upgraded = beginOmniVoicePrewarm(
+        "user_up",
+        ENV,
+        fetchImpl as typeof fetch,
+        OMNIVOICE_PREWARM_HOLD_MS
+      );
+      await expect(upgraded).resolves.toBe("busy");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREWARM_VISIT_HOLD_MS + 5_000);
+      const duringFullHold = fetchImpl.mock.calls.length;
+      expect(duringFullHold).toBeGreaterThan(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetchImpl.mock.calls.length).toBeGreaterThan(duringFullHold);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not warm a signed-out page open, and hides the tab", async () => {
+    expect(omnivoiceWarmShouldStop({ type: "pagehide" })).toBe(true);
+    expect(
+      omnivoiceWarmShouldStop({ type: "visibilitychange", visibilityState: "hidden" })
+    ).toBe(true);
+    expect(
+      omnivoiceWarmShouldStop({ type: "visibilitychange", visibilityState: "visible" })
+    ).toBe(false);
+    const browserFetch = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", browserFetch);
+    requestOmniVoicePageWarm("clone:abc", false);
+    await Promise.resolve();
+    expect(browserFetch).not.toHaveBeenCalled();
+    requestOmniVoicePageWarm("clone:abc", true);
+    await Promise.resolve();
+    expect(browserFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body))).toEqual({
+      voiceId: "clone:abc",
+      hold: "visit",
+    });
   });
 
   it("posts {warm:true} to OmniVoice and treats a pre-redeploy 422 as up", async () => {
@@ -155,7 +278,10 @@ describe("omnivoice prewarm", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://worker.example/omnivoice-warm");
-    expect(JSON.parse(String(init.body))).toEqual({ userId: "user_a" });
+    expect(JSON.parse(String(init.body))).toEqual({
+      userId: "user_a",
+      holdMs: 150_000,
+    });
     expect(String((init.headers as Record<string, string>).authorization)).toBe("Bearer sec");
     expect(url).not.toContain("omnivoice.example");
   });
@@ -205,13 +331,14 @@ describe("omnivoice prewarm", () => {
     requestOmniVoicePrewarm("drew");
     requestOmniVoicePrewarm("clone:abc");
     requestOmniVoicePrewarm("clone:def");
+    await Promise.resolve();
     expect(browserFetch).toHaveBeenCalledTimes(1);
     await browserFetch.mock.results[0]!.value;
     await Promise.resolve();
     requestOmniVoicePrewarm("clone:abc");
     expect(browserFetch).toHaveBeenCalledTimes(1);
     const sent = JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body));
-    expect(sent).toEqual({ voiceId: "clone:abc" });
+    expect(sent).toEqual({ voiceId: "clone:abc", hold: "action" });
     expect(String(browserFetch.mock.calls[0]?.[0])).toBe("/api/capacity/omnivoice-warm");
   });
 });

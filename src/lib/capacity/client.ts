@@ -5,6 +5,7 @@
 
 import { readStockVoicePick } from "@/lib/stock-voice-pick";
 import { isKokoroCpuVoiceId } from "@/lib/tts/kokoro-voice-ids";
+import { omnivoiceWarmShouldStop } from "@/lib/tts/omnivoice-warm-tab";
 
 /**
  * What a picker selection may warm on the shared CPU apps.
@@ -22,36 +23,89 @@ export function capacityWarmForVoiceSelect(
 }
 
 /**
- * One browser warm. A re-selection in this tab joins the request already
- * sent. A reload or another tab is the server claim. A stock id, including
- * Drew, does not leave the browser.
+ * One browser warm. A page open is `visit` (60s, signed-in only). Selecting
+ * a clone, uploading, or Make is `action` and lengthens that to the full
+ * hold. A second visit or a second action does not POST. Hiding or closing
+ * the tab stops the pings. A stock id, including Drew, does not leave the
+ * browser.
  */
-const OMNIVOICE_CLIENT_WARM_MS = 180_000;
-let omnivoiceWarmInflight = false;
-let omnivoiceWarmUntil = 0;
+export type OmniVoiceWarmHold = "visit" | "action";
+
+let visitArmed = false;
+let actionArmed = false;
+let warmTail: Promise<void> = Promise.resolve();
+let tabWatch: (() => void) | null = null;
 
 export function resetOmniVoicePrewarmClientForTests(): void {
-  omnivoiceWarmInflight = false;
-  omnivoiceWarmUntil = 0;
+  visitArmed = false;
+  actionArmed = false;
+  warmTail = Promise.resolve();
+  tabWatch?.();
+  tabWatch = null;
 }
 
-export function requestOmniVoicePrewarm(voiceId: string): void {
-  if (!voiceId.startsWith("clone:")) return;
-  if (omnivoiceWarmInflight || Date.now() < omnivoiceWarmUntil) return;
-  omnivoiceWarmInflight = true;
-  void fetch("/api/capacity/omnivoice-warm", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ voiceId }),
-    keepalive: true,
-  })
-    .then((res) => {
-      if (res.ok) omnivoiceWarmUntil = Date.now() + OMNIVOICE_CLIENT_WARM_MS;
+function postWarm(body: Record<string, unknown>): void {
+  const run = warmTail.then(() =>
+    fetch("/api/capacity/omnivoice-warm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      keepalive: true,
     })
-    .catch(() => {})
-    .finally(() => {
-      omnivoiceWarmInflight = false;
-    });
+  );
+  warmTail = run.then(
+    () => undefined,
+    () => undefined
+  );
+}
+
+function watchOmniVoiceWarmTab(): void {
+  if (tabWatch || typeof document === "undefined") return;
+  const stop = (event: Event) => {
+    if (
+      !omnivoiceWarmShouldStop({
+        type: event.type,
+        visibilityState: document.visibilityState,
+      })
+    ) {
+      return;
+    }
+    void fetch("/api/capacity/omnivoice-warm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ release: true }),
+      keepalive: true,
+    }).catch(() => {});
+  };
+  document.addEventListener("visibilitychange", stop);
+  window.addEventListener("pagehide", stop);
+  tabWatch = () => {
+    document.removeEventListener("visibilitychange", stop);
+    window.removeEventListener("pagehide", stop);
+  };
+}
+
+/** Page open. A signed-out browser with only a saved pick does not POST. */
+export function requestOmniVoicePageWarm(voiceId: string, signedIn: boolean): void {
+  if (!signedIn) return;
+  requestOmniVoicePrewarm(voiceId, "visit");
+}
+
+export function requestOmniVoicePrewarm(
+  voiceId: string,
+  hold: OmniVoiceWarmHold = "action"
+): void {
+  if (!voiceId.startsWith("clone:")) return;
+  if (hold === "visit") {
+    if (visitArmed || actionArmed) return;
+    visitArmed = true;
+  } else if (actionArmed) {
+    return;
+  } else {
+    actionArmed = true;
+  }
+  watchOmniVoiceWarmTab();
+  postWarm({ voiceId, hold });
 }
 
 export function requestCapacityWarm(input: {

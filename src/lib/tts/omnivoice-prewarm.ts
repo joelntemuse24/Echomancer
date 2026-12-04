@@ -4,17 +4,18 @@
  *
  * One POST of `{ warm: true }` starts a container. `enter` restores the
  * snapshot before the handler, and the handler returns without `generate`.
- * The class still idles after 10s, so this process re-posts until 2.5
- * minutes after the container answers. Those posts stop when that user's
- * book is about to render, so the book waits for the open warm call
- * instead of starting a second GPU.
+ * The class still idles after 10s, so this process re-posts until the
+ * hold ends. A page open holds for 60s after the container answers, and
+ * only while that tab stays visible. Selecting a clone, uploading, or
+ * Make lengthens that to 2.5 minutes. Hiding or closing the tab stops
+ * the pings at once. The book joins the open warm, so it waits for that
+ * call instead of starting a second GPU.
  *
- * An abandoned warm is the cold restore (about 75s, the same boot Make
- * pays today) plus the 2.5 minute hold. At the L4 rate in
- * `modal/omnivoice_worker.py` ($0.80/h) that is about $0.05. A book that
- * starts inside the hold pays the restore anyway and does not pay a
- * second boot. Scaledown for a real render stays 10s: the hold is only
- * these pings.
+ * A bounce that leaves the tab open is the cold restore (about 75s) plus
+ * the 60s page-open hold: 135s of GPU. The explicit hold is the same
+ * restore plus 2.5 minutes, about $0.05 at the L4 rate in
+ * `modal/omnivoice_worker.py` ($0.80/h). A book started inside the hold
+ * pays the restore once. Scaledown for a real render stays 10s.
  */
 
 import { randomUUID } from "node:crypto";
@@ -24,8 +25,10 @@ import { execute, queryOne } from "@/lib/turso";
 import { omnivoiceBatchUrl } from "@/lib/tts/providers/omnivoice";
 import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 
-/** How long the pings keep the prewarmed container up after it answers. */
+/** How long an explicit warm (select, upload, Make) keeps pinging after ready. */
 export const OMNIVOICE_PREWARM_HOLD_MS = 150_000;
+/** A page-open warm. The pings stop 60s after the container answers. */
+export const OMNIVOICE_PREWARM_VISIT_HOLD_MS = 60_000;
 /** A second prewarm for the same person inside this window does not POST. */
 export const OMNIVOICE_PREWARM_CLAIM_MS = 180_000;
 /**
@@ -171,22 +174,45 @@ function modalCallId(response: Response): string | undefined {
 
 type Slot = {
   stopped: boolean;
+  /** The book has joined this warm. A later begin must not open a GPU. */
+  joined: boolean;
   /** The book finished with this warm. The hold loop must not ping again. */
   released: boolean;
+  /** Pings stop at readyAt + holdMs. A longer explicit hold raises this. */
+  holdMs: number;
   holdUntil: number;
+  /** When the container answered. 0 while the restore POST is still open. */
+  readyAt: number;
+  /** How many follow-up pings have been sent or skipped. */
+  sent: number;
+  holding: boolean;
   /** The POST that is on the wire, if any. Not the rest of the hold. */
   inflight: Promise<void> | null;
   wake: (() => void) | null;
+  env: NodeJS.ProcessEnv;
+  fetchImpl: typeof fetch;
 };
+
+/** Tabs that hid or closed. A page-open begin after this does not POST. */
+const hiddenUsers = new Set<string>();
+/** An explicit hold that arrived while the page-open dispatch was still open. */
+const pendingHoldMs = new Map<string, number>();
 
 const slots = new Map<string, Slot>();
 
 export function resetOmniVoicePrewarmForTests(): void {
   for (const slot of slots.values()) {
     slot.stopped = true;
+    slot.joined = true;
     slot.wake?.();
   }
   slots.clear();
+  hiddenUsers.clear();
+  pendingHoldMs.clear();
+}
+
+export function omnivoicePrewarmHoldMs(hold: unknown): number {
+  return hold === "action" ? OMNIVOICE_PREWARM_HOLD_MS : OMNIVOICE_PREWARM_VISIT_HOLD_MS;
 }
 
 /**
@@ -210,23 +236,88 @@ export function omnivoicePrewarmTracked(userId: string): boolean {
   return slots.has(userId);
 }
 
+function applyHold(slot: Slot, holdMs: number): void {
+  if (holdMs > slot.holdMs) slot.holdMs = holdMs;
+  if (slot.readyAt) slot.holdUntil = slot.readyAt + slot.holdMs;
+  slot.wake?.();
+}
+
+function ensureHoldLoop(slot: Slot, userId: string): void {
+  if (slot.holding || slot.stopped || slot.joined || slot.released || !slot.readyAt) return;
+  slot.holding = true;
+  void (async () => {
+    try {
+      while (!slot.stopped && !slot.joined && !slot.released) {
+        const delays = omnivoicePrewarmDelays(slot.holdMs);
+        const next = delays[slot.sent];
+        if (next == null || slot.readyAt + next >= slot.holdUntil) break;
+        const wait = slot.readyAt + next - Date.now();
+        if (wait > 0) {
+          await sleepUntil(wait, slot);
+          continue;
+        }
+        // A ping that was due while the tab was hidden is not sent in a burst.
+        if (Date.now() > slot.readyAt + next + 500) {
+          slot.sent += 1;
+          continue;
+        }
+        slot.sent += 1;
+        const ping = postOmniVoiceWarm(slot.env, slot.fetchImpl, PING_TIMEOUT_MS).then(
+          (pingResult) => {
+            logOmniVoiceWarm({ userId, phase: "ping", result: pingResult.result });
+          },
+          () => {
+            logOmniVoiceWarm({ userId, phase: "ping", result: "unreachable" });
+          }
+        );
+        slot.inflight = ping;
+        await ping;
+        if (slots.get(userId) === slot) slot.inflight = null;
+      }
+    } finally {
+      slot.holding = false;
+    }
+  })();
+}
+
 export function beginOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  holdMs = OMNIVOICE_PREWARM_HOLD_MS
 ): Promise<OmniVoiceWarmPost> {
   const existing = slots.get(userId);
-  // A book has joined this container. Another POST starts a second GPU
-  // (max_containers is 2) while that render is still on the first.
-  if (existing && !existing.released && (existing.stopped || omnivoicePrewarmLive(userId))) {
+  if (existing && !existing.released && existing.joined) {
     return Promise.resolve("busy");
   }
+  if (existing && !existing.released && (existing.inflight || existing.readyAt)) {
+    // The container is restoring or already answered. Lengthen the hold.
+    // A page open does not POST a second time.
+    if (holdMs > OMNIVOICE_PREWARM_VISIT_HOLD_MS) {
+      hiddenUsers.delete(userId);
+      existing.stopped = false;
+      applyHold(existing, holdMs);
+      if (existing.readyAt) ensureHoldLoop(existing, userId);
+    }
+    return Promise.resolve("busy");
+  }
+  if (hiddenUsers.has(userId) && holdMs <= OMNIVOICE_PREWARM_VISIT_HOLD_MS) {
+    return Promise.resolve("busy");
+  }
+  if (holdMs > OMNIVOICE_PREWARM_VISIT_HOLD_MS) hiddenUsers.delete(userId);
   const slot: Slot = {
     stopped: false,
+    joined: false,
     released: false,
-    holdUntil: Date.now() + OMNIVOICE_PREWARM_HOLD_MS,
+    holdMs,
+    holdUntil: Date.now() + holdMs,
+    readyAt: 0,
+    sent: 0,
+    holding: false,
     inflight: null,
     wake: null,
+    env,
+    fetchImpl,
   };
   slots.set(userId, slot);
   const postedAt = Date.now();
@@ -241,30 +332,29 @@ export function beginOmniVoicePrewarm(
     logOmniVoiceWarm({ userId, phase: "post", result, hasCallId: Boolean(row.callId) });
     void recordOmniVoiceWarm(userId, result, postedAt, row.callId);
     if (slots.get(userId) === slot) slot.inflight = null;
-    if (slot.stopped || slot.released || result !== "ready") {
+    if (slot.stopped || slot.released || slot.joined || result !== "ready") {
       slot.holdUntil = 0;
       return;
     }
-    const started = Date.now();
-    slot.holdUntil = started + OMNIVOICE_PREWARM_HOLD_MS;
-    for (const delay of omnivoicePrewarmDelays()) {
-      const wait = started + delay - Date.now();
-      if (wait > 0) await sleepUntil(wait, slot);
-      if (slot.stopped || slot.released || Date.now() >= slot.holdUntil) break;
-      const ping = postOmniVoiceWarm(env, fetchImpl, PING_TIMEOUT_MS).then(
-        (pingResult) => {
-          logOmniVoiceWarm({ userId, phase: "ping", result: pingResult.result });
-        },
-        () => {
-          logOmniVoiceWarm({ userId, phase: "ping", result: "unreachable" });
-        }
-      );
-      slot.inflight = ping;
-      await ping;
-      if (slots.get(userId) === slot) slot.inflight = null;
-    }
+    slot.readyAt = Date.now();
+    slot.holdUntil = slot.readyAt + slot.holdMs;
+    ensureHoldLoop(slot, userId);
   });
   return cold;
+}
+
+/**
+ * The tab was hidden or closed. Pings stop now. The restore POST already
+ * on the wire is left to finish, and it does not start the hold.
+ */
+export function stopOmniVoicePrewarm(userId: string | null | undefined): void {
+  if (!userId) return;
+  hiddenUsers.add(userId);
+  const slot = slots.get(userId);
+  if (!slot || slot.joined || slot.released) return;
+  slot.stopped = true;
+  slot.holdUntil = 0;
+  slot.wake?.();
 }
 
 /**
@@ -275,6 +365,7 @@ export function joinOmniVoicePrewarm(userId: string | null | undefined): Promise
   if (!userId) return Promise.resolve();
   const slot = slots.get(userId);
   if (!slot || slot.stopped) return Promise.resolve();
+  slot.joined = true;
   slot.stopped = true;
   slot.holdUntil = 0;
   slot.wake?.();
@@ -400,10 +491,21 @@ export async function dropOmniVoicePrewarmClaim(userId: string): Promise<void> {
   await execute(`DELETE FROM capacity_warms WHERE pool = ?`, [omnivoicePrewarmPool(id)]);
 }
 
+export function noteOmniVoicePrewarmHold(userId: string, holdMs: number): void {
+  pendingHoldMs.set(userId, Math.max(pendingHoldMs.get(userId) ?? 0, holdMs));
+}
+
+export function takeOmniVoicePrewarmHold(userId: string): number {
+  const value = pendingHoldMs.get(userId) ?? 0;
+  pendingHoldMs.delete(userId);
+  return value;
+}
+
 export async function dispatchOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  holdMs = OMNIVOICE_PREWARM_HOLD_MS
 ): Promise<"started" | "unreachable" | "timeout"> {
   const secret = (
     env.WORKER_SECRET ||
@@ -425,7 +527,7 @@ export async function dispatchOmniVoicePrewarm(
         "content-type": "application/json",
         authorization: `Bearer ${secret}`,
       },
-      body: JSON.stringify({ userId }),
+      body: JSON.stringify({ userId, holdMs }),
       signal: AbortSignal.timeout(8_000),
     });
     if (response.status === 202 || response.ok) return "started";
@@ -435,6 +537,39 @@ export async function dispatchOmniVoicePrewarm(
     return "unreachable";
   } finally {
     dispatching.delete(userId);
+  }
+}
+
+/** Tell the worker to stop pings. A missing worker does not start a GPU. */
+export async function dispatchOmniVoicePrewarmStop(
+  userId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch
+): Promise<void> {
+  const secret = (
+    env.WORKER_SECRET ||
+    env.TAKEHOME_WORKER_SECRET ||
+    env.INTERNAL_JOB_SECRET ||
+    ""
+  ).trim();
+  const target = omnivoiceWorkerTarget(env);
+  if (!target.origin || !secret) {
+    stopOmniVoicePrewarm(userId);
+    return;
+  }
+  try {
+    await fetchImpl(`${target.origin}/omnivoice-warm-stop`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify({ userId }),
+      signal: AbortSignal.timeout(3_000),
+      keepalive: true,
+    });
+  } catch {
+    stopOmniVoicePrewarm(userId);
   }
 }
 

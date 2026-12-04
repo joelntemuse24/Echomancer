@@ -368,7 +368,7 @@ describe("takehome worker HTTP routes", () => {
       warmOmniVoice,
     });
     expect(ok.status).toBe(202);
-    expect(warmOmniVoice).toHaveBeenCalledWith("user_a");
+    expect(warmOmniVoice).toHaveBeenCalledWith("user_a", undefined);
     const tracked = vi.fn(() => false);
     const probe = await routeTakehomeWorkerRequest({
       method: "POST",

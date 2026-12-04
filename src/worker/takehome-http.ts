@@ -55,8 +55,10 @@ export interface RouteTakehomeWorkerInput {
   warmCapacity?: (
     pools: string[]
   ) => Promise<Record<string, string>> | Record<string, string>;
-  /** OmniVoice `{warm:true}` plus the short hold. Not S2. */
-  warmOmniVoice?: (userId: string) => void;
+  /** OmniVoice `{warm:true}` plus the hold. Not S2. */
+  warmOmniVoice?: (userId: string, holdMs?: number) => void;
+  /** Stop the hold pings. The tab was hidden or closed. */
+  stopOmniVoice?: (userId: string) => void;
   /** Whether this process has a warm slot for that user. Not a GPU call. */
   omnivoicePrewarmTracked?: (userId: string) => boolean;
 }
@@ -325,8 +327,39 @@ export async function routeTakehomeWorkerRequest(
       userId = "";
     }
     if (!userId) return json(400, { ok: false, error: "userId is required" });
-    console.info(`[omnivoice-warm] ${JSON.stringify({ userId, phase: "accept" })}`);
-    input.warmOmniVoice?.(userId);
+    let holdMs: number | undefined;
+    try {
+      const parsed = JSON.parse(input.bodyText || "{}") as { holdMs?: unknown };
+      if (typeof parsed.holdMs === "number" && Number.isFinite(parsed.holdMs)) {
+        holdMs = parsed.holdMs;
+      }
+    } catch {
+      holdMs = undefined;
+    }
+    console.info(`[omnivoice-warm] ${JSON.stringify({ userId, phase: "accept", holdMs: holdMs ?? null })}`);
+    input.warmOmniVoice?.(userId, holdMs);
+    return json(202, { ok: true });
+  }
+
+  if (method === "POST" && path === "/omnivoice-warm-stop") {
+    if (
+      !authorizeWorkerRequest({
+        authorization: input.authorization,
+        workerSecret: input.workerSecret,
+        internalSecret: input.internalSecret,
+      })
+    ) {
+      return json(401, { ok: false, error: "Unauthorized" });
+    }
+    let userId = "";
+    try {
+      const parsed = JSON.parse(input.bodyText || "{}") as { userId?: unknown };
+      if (typeof parsed.userId === "string") userId = parsed.userId.trim();
+    } catch {
+      userId = "";
+    }
+    if (!userId) return json(400, { ok: false, error: "userId is required" });
+    input.stopOmniVoice?.(userId);
     return json(202, { ok: true });
   }
 

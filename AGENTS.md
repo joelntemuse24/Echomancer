@@ -714,11 +714,16 @@ busy-not-cold backstop.
   to at most 10, `max_containers` default 2). The image bakes the weights
   and the FlashInfer kernels, and the class memory-snapshots that load
   (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). Opening the create
-  page or the voice page with a saved clone, and selecting a clone, posts
-  one `{warm:true}`. A stock or Kokoro pick does not. A reload, a
-  re-selection, or another tab joins that warm instead of starting another
-  container. The new-book click still warms CPU. The container still
-  scales down 10s after the hold's last ping, and `min_containers` stays 0.
+  page or the voice page with a saved clone posts one `{warm:true}` only
+  when that person is signed in. That page-open hold is 60s after the
+  container is ready, and the pings stop at once when the tab is hidden
+  or closed. Selecting a clone, uploading, or Make lengthens it to the
+  2.5 minute hold, and that hold stops the same way. A stock or Kokoro
+  pick does not post. A reload, a re-selection, or another tab joins that
+  warm instead of starting another container. A status probe that does
+  not answer keeps the 3-minute claim. The new-book click still warms
+  CPU. The container still scales down 10s after the last ping, and
+  `min_containers` stays 0.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed

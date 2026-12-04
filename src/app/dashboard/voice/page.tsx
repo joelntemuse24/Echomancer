@@ -67,8 +67,10 @@ import {
 import {
   capacityWarmForVoiceSelect,
   requestCapacityWarm,
+  requestOmniVoicePageWarm,
   requestOmniVoicePrewarm,
 } from "@/lib/capacity/client";
+import { useViewerIdentity } from "@/components/viewer-identity";
 import { stockPreviewUrl } from "@/lib/tts/stock-preview";
 import {
   classifyClonePreviewRead,
@@ -310,6 +312,7 @@ async function previewFailure(
 
 export default function VoiceSelectionPage() {
   const router = useRouter();
+  const identity = useViewerIdentity();
   const searchParams = useClientSearchParams();
   const pdfPath = searchParams.get("pdfPath") || "";
   const pdfName = searchParams.get("pdfName") || "";
@@ -401,8 +404,6 @@ export default function VoiceSelectionPage() {
     if (pick.catalogVoiceId.startsWith("clone:")) {
       stockPickRef.current = pick;
       narratorTouchedRef.current = true;
-      // Restoring a saved clone is a selection. A tap is not required.
-      requestOmniVoicePrewarm(pick.catalogVoiceId);
       return;
     }
     if (!isPersistableStandardVoiceId(pick.catalogVoiceId)) return;
@@ -414,6 +415,13 @@ export default function VoiceSelectionPage() {
   useEffect(() => {
     setDeliveryPref(loadDeliveryPref());
   }, []);
+
+  useEffect(() => {
+    if (!identity?.signedIn) return;
+    const pick = readStockVoicePick();
+    if (!pick?.catalogVoiceId.startsWith("clone:")) return;
+    requestOmniVoicePageWarm(pick.catalogVoiceId, true);
+  }, [identity?.signedIn]);
 
   useEffect(() => {
     if (!uploadId || extractStatus === "failed") {
@@ -745,7 +753,7 @@ export default function VoiceSelectionPage() {
     rememberVoice(id);
     const warm = capacityWarmForVoiceSelect(id);
     if (warm) requestCapacityWarm(warm);
-    if (id.startsWith("clone:")) requestOmniVoicePrewarm(id);
+    if (id.startsWith("clone:")) requestOmniVoicePrewarm(id, "action");
     if (activePath === "clone" && isPersistableStandardVoiceId(id)) {
       setVoicePath(null);
     }
@@ -1136,6 +1144,7 @@ export default function VoiceSelectionPage() {
   };
 
   const createStockJob = async (voice: CatalogVoice) => {
+    if (voice.id.startsWith("clone:")) requestOmniVoicePrewarm(voice.id, "action");
     if (!pdfPath) {
       rememberVoice(voice.id);
       router.push("/");

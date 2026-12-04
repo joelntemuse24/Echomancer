@@ -1501,9 +1501,9 @@ async function renderOmniVoiceMisses(
     await noteCloneGpuWait(opts.jobId, opts.lease, {
       clone_wait_started_at: opts.waitStartedAt,
     });
-    // Page-visit warm often never reaches Modal. One warm here, then the
-    // book joins that POST. A warm that is already live is only joined,
-    // so this does not open a second GPU (max_containers is 2).
+    // A page-open warm holds 60s and stops when the tab hides. Make
+    // starts or lengthens the full hold, then joins that POST so the
+    // render uses the same container (max_containers is 2).
     const warmAt = Date.now();
     if (opts.userId && !omnivoicePrewarmLive(opts.userId)) {
       await beginOmniVoicePrewarm(opts.userId).catch(() => undefined);
