@@ -26,6 +26,7 @@ import {
   type PerformanceMark,
 } from "@/lib/tts/fish-performance";
 
+import { normalizeNumbersAndAbbreviations } from "@/lib/tts/normalize-speakable";
 import { isSpeakableHeading, isChapterHeading, splitSentences } from "@/lib/tts/speakable-text";
 import {
   isAllowedFishS2Cue,
@@ -255,9 +256,9 @@ export function fishPerformanceScript(
 }
 
 /**
- * The string the self-hosted clone lane sends. Flag off: the frozen
- * section, byte for byte. Flag on: the same annotated script the
- * per-section path speaks.
+ * The string the Fish lane sends. Flag off: the frozen section, byte
+ * for byte. Flag on: the same annotated script the per-section path
+ * speaks. OmniVoice does not use this.
  */
 export function fishSpokenSection(
   text: string,
@@ -265,6 +266,14 @@ export function fishSpokenSection(
 ): string {
   if (!fishPerformanceEnabled()) return text;
   return fishPerformanceScript(text, opts);
+}
+
+/**
+ * The frozen section OmniVoice speaks. Numbers and titles are expanded
+ * even when listen-prep already ran. Fish performance tags are not added.
+ */
+export function omnivoiceSpokenSection(text: string): string {
+  return normalizeNumbersAndAbbreviations(text ?? "");
 }
 
 /** Drop every square bracket before the plain narration, so a refused tag is not spoken. */

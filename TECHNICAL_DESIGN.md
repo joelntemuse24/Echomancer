@@ -3514,7 +3514,27 @@ worker to drain the calls it holds (`requestBookDrain`).
   WAV before Whisper. A sample of 10.5s or less is kept whole. The
   stored 0.85 clone default is not applied. A different stored
   speed is a choice and can only slow that pace. The value is named
-  in `omnivoiceCacheVariant` (`-w160-spd`). `echomancer-omnivoice` must be
+  in `omnivoiceCacheVariant` (`-w160-spd`). The body is the frozen section
+  passed through `normalizeNumbersAndAbbreviations`
+  (`omnivoiceSpokenSection`). Fish performance tags are not included,
+  and the cache key uses that string. Transcript QA is
+  `enqueueOmniVoiceSectionQa` after the section row is stored. It is a
+  process-wide queue of one or two local Whisper jobs, shared by every
+  book. A full queue logs `qa skipped: queue` and does not wait. The
+  stock `TTS_SECTION_QA_ENABLED` flag does not apply;
+  `OMNIVOICE_SECTION_QA=0` turns it off. A failed section is rendered
+  once more. `takehomeLeaseHeld` is checked before `synthesizeOmniVoiceBatch`
+  and again before the upload. The section object is written only while
+  that token still matches, and the same write sets `durationSeconds` on
+  the section plus `updated_at`. A lost lease returns without uploading.
+  A 429 (`OmniVoiceBusyError`) waits and posts again, up to three times
+  (`OMNIVOICE_QA_BUSY_BACKOFF_MS`, default 30s); that wait does not mark
+  the section retried. `isEmptyOrSilentAudio` and `durationDrift` run on
+  the replacement. A long OmniVoice take is accepted. A rolling
+  `full.mp3` whose join count already includes the section, or a ready
+  book whose `audio_storage_path` is `full.mp3`, is not rewritten. The
+  file is replaced when `playback_positions` has not reached that index.
+  `echomancer-omnivoice` must be
   redeployed before `generate(speed=)` runs; the aligned reference does
   not need that redeploy. Cancel and drain abort the book's in-flight
   fetches. A follow-up that then finds the lease gone is caught on that
