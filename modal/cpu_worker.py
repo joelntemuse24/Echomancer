@@ -57,6 +57,7 @@ from pathlib import Path
 
 import modal
 from fastapi import Request
+from fastapi.responses import JSONResponse
 
 APP_NAME = os.environ.get("CPU_APP_NAME", "echomancer-cpu")
 CPU = float(os.environ.get("CPU_FUNCTION_CPU", "2"))
@@ -102,12 +103,9 @@ image = modal.Image.from_dockerfile(
 
 app = modal.App(APP_NAME)
 
-# One task at a time inside a container. A second request gets 429 and
-# the orchestrator releases that placement so another container, up to
-# CPU_MAX_CONTAINERS, can take it. A caller that times out does not
-# release the placement and must not be answered with a second container.
+# The web function returns 202 and spawns `work`. The stitch runs on
+# that input, so cancelling the HTTP call does not stop it.
 # CPU_MAX_CONTAINERS is a fleet size, not a monetary spend cap.
-# The endpoint is served on a worker thread, so the gate is a lock.
 def _child_budget(task_id: str) -> int:
     if task_id.startswith("concat:"):
         return CONCAT_TIMEOUT_S
@@ -185,8 +183,6 @@ def work(item: dict) -> dict:
 @modal.fastapi_endpoint(method="POST", docs=False)
 def run(item: dict, request: Request):
     """Accept one placement and hand it to `work`. Returns before the child exits."""
-    from fastapi.responses import JSONResponse
-
     if not _authorized(request):
         return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
     if item.get("warm") is True:
