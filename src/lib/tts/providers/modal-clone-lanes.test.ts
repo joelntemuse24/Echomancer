@@ -30,7 +30,6 @@ import {
   modalCloneLanes,
   modalCloneRetryDelayMs,
   parseCloneProviderPin,
-  resetModalCloneGuardForTests,
 } from "./modal-clone-guard";
 import { dispatchModalCloneLanes } from "./modal-clone-dispatch";
 import {
@@ -42,7 +41,6 @@ import {
 import * as modalCloneWarm from "./modal-clone-warm";
 
 afterEach(() => {
-  resetModalCloneGuardForTests();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });

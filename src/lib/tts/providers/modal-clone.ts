@@ -80,7 +80,6 @@ import {
   modalCloneReadyTimeoutMs,
   modalCloneRetryDelayMs,
   recordModalCloneUsage,
-  resetModalCloneGuardForTests,
 } from "@/lib/tts/providers/modal-clone-guard";
 import {
   clonePoolStillWarm,
@@ -304,7 +303,6 @@ export function resetModalCloneRuntimeForTests(): void {
   sealedRenderUntil.clear();
   resetRemoteLayerForTests();
   placementProbe = null;
-  resetModalCloneGuardForTests();
   resetModalCloneWarmForTests();
   resetModalCloneCancelForTests();
   resetModalCloneAudioTransportForTests();

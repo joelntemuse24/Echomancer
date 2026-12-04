@@ -21,7 +21,6 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetModalCloneGuardForTests } from "@/lib/tts/providers/modal-clone-guard";
 import {
   MODAL_LANE_CHARS_PER_SECOND,
   MODAL_LANE_RESTORE_MARGIN_MS,
@@ -60,7 +59,6 @@ function outcome(keys: string[], containerId = "c1"): CloneBatchOutcome {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  resetModalCloneGuardForTests();
 });
 
 describe("the 7e4a8b48 pack shape", () => {
