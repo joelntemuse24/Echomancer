@@ -3469,26 +3469,38 @@ or reserve GPUs; the Modal max above is the real ceiling.
 ### Remote-call budgets — `src/lib/remote/layer.ts` (Implemented)
 
 Calls to the paid remotes go through the remote-call layer, which tracks each
-flight and its spend (`remote_calls`). `countsTowardGpuBudget` counts the
-providers `s2-clone`, `kokoro`, `modal-cpu`, and `prewarm` on every path,
-including `preview`; Fish calls are never counted, and other providers are
-not counted on the preview path. Admission checks four budgets before a
-counted call is made:
+flight and its spend (`remote_calls`). `countsTowardGpuBudget` counts
+`s2-clone`, `modal-cpu`, and `prewarm` on every path, including `preview`.
+Kokoro is CPU: its $0.01 reservation does not count. Fish calls are never
+counted, and other providers are not counted on the preview path. Admission
+checks four budgets before a counted call is made:
 
 | Env | Default |
 |-----|---------|
-| `REMOTE_BOOK_BUDGET_USD` | 20 per book |
+| `REMOTE_BOOK_BUDGET_USD` | 20 per book, the floor |
 | `REMOTE_DAILY_BUDGET_USD` | 80 per day |
-| `REMOTE_BOOK_BUDGET_MS` | 6 h of remote time per book |
+| `REMOTE_BOOK_BUDGET_MS` | 6 h of remote time per book, the floor |
 | `REMOTE_DAILY_BUDGET_MS` | 12 h of remote time per day |
 
-Budgets are enforced unless `REMOTE_ENFORCE_BUDGETS=0`; under Vitest they are
-off unless it is `1`. On a breach the book fails with "This book is over its
-remote-call budget." Remote time is the merged busy interval of a book's
-calls (`mergedIntervalMs`). The Stop button (`POST /api/jobs/[id]/cancel`) and
-`DELETE /api/jobs/[id]` call `stopBookRemotely` (`src/lib/remote/stop.ts`),
-which refuses new remote calls for that book in this process and asks the
-worker to drain the calls it holds (`requestBookDrain`).
+A call that names `bookSections` raises the per-book floor to that many
+sections times this call's per-section estimate, times three, with wall time
+divided by lanes. Daily caps stay fixed. Budgets are enforced unless
+`REMOTE_ENFORCE_BUDGETS=0`; under Vitest they are off unless it is `1`. A
+breach parks a book that already has audio, or that has fewer than six
+failed sections: status `queued`, ready files kept, retry in 15 minutes.
+Six failed sections and none ready fails the book with "This book is over
+its remote-call budget." Retry (`PATCH` action `retry`) zeroes that book's
+open and abandoned `remote_calls` rows so the next admit is not refused by
+the old ledger. A flight that already has a success, failure, timeout, or
+cancel is left alone, so retry does not wipe the dollars of a finished
+GPU call. A clone book the ledger will refuse does not GET `/ready` on
+the way to that park. An open row older than the per-call cap is closed at its
+start with no dollar charge. Remote time is the merged busy interval of a
+book's calls (`mergedIntervalMs`). The Stop button
+(`POST /api/jobs/[id]/cancel`) and `DELETE /api/jobs/[id]` call
+`stopBookRemotely` (`src/lib/remote/stop.ts`), which refuses new remote
+calls for that book in this process and asks the worker to drain the calls
+it holds (`requestBookDrain`).
 
 ### Prewarm and capacity warm (Implemented)
 

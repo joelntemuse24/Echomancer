@@ -625,6 +625,8 @@ export async function renderModalCloneBatch(
     warmBatch?: boolean;
     /** OmniVoice already failed. Cap this call and cancel it at the wall. */
     fallback?: boolean;
+    /** Sections in the whole book, so the per-book budget scales to it. */
+    bookSections?: number;
   }
 ): Promise<CloneBatchOutcome> {
   const sections = items.map((item) => String(item.key));
@@ -648,6 +650,7 @@ export async function renderModalCloneBatch(
         // H100 list price is about $0.001097/s. The estimate is for the
         // budget, not an invoice.
         estCostUsd: opts?.workMs ? (opts.workMs / 1000) * 0.001097 : 0.05,
+        bookSections: opts?.bookSections,
         idempotencyKey: s2IdempotencyKey(jobId, sections, opts?.seedEpoch ?? 0),
       })
     : null;

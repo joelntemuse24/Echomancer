@@ -2235,3 +2235,60 @@ describe("a control 5xx fails the book instead of the starting line", () => {
     }
   });
 });
+
+describe("remote budget parks a book that can resume", () => {
+  it("leaves a clone book queued when the ledger is already over the cap", async () => {
+    const { resetModalCloneRuntimeForTests } = await import(
+      "@/lib/tts/providers/modal-clone"
+    );
+    const { hydrateOpenRemoteCalls, persistRemoteEvent } = await import("@/lib/remote/store");
+    const { resetRemoteLayerForTests } = await import("@/lib/remote/layer");
+    resetModalCloneRuntimeForTests();
+    resetRemoteLayerForTests();
+    configureModal();
+    process.env.REMOTE_ENFORCE_BUDGETS = "1";
+    const fetchMock = warmPool(1);
+    vi.stubGlobal("fetch", fetchMock);
+    await seedCloneJob("A sentence. ".repeat(40));
+    await execute(`UPDATE jobs SET provider_pin = 'modal' WHERE id = ?`, [JOB_ID]);
+    const now = Date.now();
+    await persistRemoteEvent({
+      id: "over-cap",
+      flightKey: `s2-clone|${JOB_ID}|0`,
+      idempotencyKey: `s2-clone|${JOB_ID}|0`,
+      provider: "s2-clone",
+      path: "book",
+      jobId: JOB_ID,
+      section: "0",
+      outcome: "started",
+      startedAt: now - 5_000,
+      endedAt: now - 1_000,
+      estCostUsd: 1_000,
+    });
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    await fakeAdapter();
+    try {
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+      expect(result.done).toBe(false);
+      const row = await jobRow(JOB_ID);
+      expect(row?.status).toBe("queued");
+      expect(row?.error_message ?? null).toBeNull();
+      const synthesized = fetchMock.mock.calls.filter((call) => {
+        const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? "{}")) as {
+          items?: unknown;
+        };
+        return Array.isArray(body.items);
+      });
+      expect(synthesized).toHaveLength(0);
+      const urls = fetchMock.mock.calls.map(
+        (call) => `${(call[1] as RequestInit | undefined)?.method ?? "GET"} ${String(call[0])}`
+      );
+      // A budget refusal must not probe or restore a GPU on the way to the park.
+      expect(urls).toEqual([]);
+    } finally {
+      delete process.env.REMOTE_ENFORCE_BUDGETS;
+    }
+  });
+});
