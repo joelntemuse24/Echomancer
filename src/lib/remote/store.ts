@@ -422,12 +422,16 @@ export function remoteRepairSqlRunCount(): number {
  * Idempotent repair for rows whose end was pushed forward by a later
  * cleanup pass. Both statements are UPDATEs: the first rewrites only spans
  * longer than the per-call cap whose end sits in the trailing day, the
- * second closes open rows already older than that cap at their start.
+ * second closes open rows already older than that cap.
  * An open row is not given a six-hour span. That invented wall is what
- * pushed a Kokoro book over the book clock. A non-terminal row whose end
- * was slid is marked abandoned, so the spend load treats that clamped span
- * as closed instead of extending it to now. A call admitted now matches
- * neither. Nothing is deleted. A second pass inside the day writes no SQL.
+ * pushed a Kokoro book over the book clock. The admit-time dollar estimate
+ * stays on the `started` row: zeroing it dropped a real S2 reservation
+ * out of the daily cap. Status `abandoned` freezes the wall, and a 1ms
+ * end keeps that estimate inside the trailing day. A non-terminal row
+ * whose end was slid is marked abandoned, so the spend load treats that
+ * clamped span as closed instead of extending it to now. A call admitted
+ * now matches neither. Nothing is deleted. A second pass inside the day
+ * writes no SQL.
  */
 export async function repairInflatedRemoteCalls(
   now = Date.now()
@@ -445,10 +449,8 @@ export async function repairInflatedRemoteCalls(
     );
     const closed = await execute(
       `UPDATE remote_calls
-       SET ended_at = started_at,
-           est_cost_usd = 0,
-           status = 'abandoned',
-           outcome = 'abandoned'
+       SET ended_at = started_at + 1,
+           status = 'abandoned'
        WHERE outcome IN ('started', 'still_live', 'submit_unconfirmed')
          AND started_at > 0
          AND started_at <= ?

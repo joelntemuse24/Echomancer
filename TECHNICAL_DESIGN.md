@@ -3494,8 +3494,10 @@ open and abandoned `remote_calls` rows so the next admit is not refused by
 the old ledger. A flight that already has a success, failure, timeout, or
 cancel is left alone, so retry does not wipe the dollars of a finished
 GPU call. A clone book the ledger will refuse does not GET `/ready` on
-the way to that park. An open row older than the per-call cap is closed at its
-start with no dollar charge. Remote time is the merged busy interval of a
+the way to that park. An open row older than the per-call cap is closed
+at its start so it does not charge a six-hour wall. The admit-time dollar
+estimate stays on that `started` row, so the daily cap still counts the
+GPU reservation. Remote time is the merged busy interval of a
 book's calls (`mergedIntervalMs`). The Stop button
 (`POST /api/jobs/[id]/cancel`) and `DELETE /api/jobs/[id]` call
 `stopBookRemotely` (`src/lib/remote/stop.ts`), which refuses new remote

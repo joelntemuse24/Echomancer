@@ -807,13 +807,66 @@ describe("daily remote budget", () => {
       `SELECT ended_at, outcome, status, est_cost_usd FROM remote_calls WHERE id = ?`,
       ["open-old"]
     );
-    expect(Number(row?.ended_at)).toBe(Math.floor(start));
-    expect(row?.outcome).toBe("abandoned");
+    expect(Number(row?.ended_at)).toBe(Math.floor(start) + 1);
+    expect(row?.outcome).toBe("started");
     expect(row?.status).toBe("abandoned");
-    expect(Number(row?.est_cost_usd)).toBe(0);
+    expect(Number(row?.est_cost_usd)).toBe(4);
     resetRemoteLayerForTests();
     await hydrateOpenRemoteCalls(now);
-    expect(bookSpend("open-old", now).ms).toBe(0);
+    expect(bookSpend("open-old", now).usd).toBeCloseTo(4);
+    expect(bookSpend("open-old", now).ms).toBeLessThan(1_000);
+    expect(dailySpend(now).usd).toBeCloseTo(4);
+  });
+
+  it("keeps an old open clone reservation on the daily cap", async () => {
+    await resetDatabase();
+    resetRemoteRepairCache();
+    const now = Date.now();
+    await persistRemoteEvent({
+      id: "open-s2",
+      flightKey: "s2-clone|open-gpu|0",
+      idempotencyKey: "s2-clone|open-gpu|0",
+      provider: "s2-clone",
+      path: "book",
+      jobId: "open-gpu",
+      section: "0",
+      outcome: "started",
+      startedAt: now - CAP - 60_000,
+      estCostUsd: 70,
+    });
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    expect(dailySpend(now).usd).toBeCloseTo(70);
+    const before = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "next-book",
+      sections: ["0"],
+      estCostUsd: 20,
+      estMs: 1_000,
+      enforceBudget: true,
+      now,
+      caps: { bookUsd: 1_000, dailyUsd: 80, bookMs: CAP, dailyMs: 12 * 60 * 60_000 },
+    });
+    expect(before.kind).toBe("blocked");
+    await repairInflatedRemoteCalls(now);
+    resetRemoteLayerForTests();
+    await hydrateOpenRemoteCalls(now);
+    expect(bookSpend("open-gpu", now).usd).toBeCloseTo(70);
+    expect(bookSpend("open-gpu", now).ms).toBeLessThan(1_000);
+    expect(dailySpend(now).usd).toBeCloseTo(70);
+    const after = admitRemoteCall({
+      provider: "s2-clone",
+      path: "book",
+      jobId: "next-book",
+      sections: ["1"],
+      estCostUsd: 20,
+      estMs: 1_000,
+      enforceBudget: true,
+      now,
+      caps: { bookUsd: 1_000, dailyUsd: 80, bookMs: CAP, dailyMs: 12 * 60 * 60_000 },
+    });
+    expect(after.kind).toBe("blocked");
   });
 
   it("drops a persisted row that the next snapshot no longer contains", () => {
