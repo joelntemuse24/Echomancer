@@ -10,8 +10,6 @@ import {
   isFishConfigured,
   isOpenRouterConfigured,
 } from "@/lib/tts/providers";
-import { isPremiumHdEnabled } from "@/lib/tts/premium";
-import { isResearchPreviewConfigured } from "@/lib/tts/research-preview";
 import { resolveSessionUserId } from "@/lib/auth/session";
 import {
   clientIp,
@@ -116,14 +114,11 @@ export async function GET(request: NextRequest) {
       Math.min(Number(searchParams.get("charCount") || "0") || 0, 50_000_000)
     );
 
-    const hdEnabled = isPremiumHdEnabled({ ip, userId });
-
     const stock = await listCatalogVoices({
       provider,
       language,
       gender,
       q,
-      hdEnabled,
     });
 
     let clones: EnrichedCatalogVoice[] = [];
@@ -161,7 +156,6 @@ export async function GET(request: NextRequest) {
     // Session clones are included. Andrew, Ryan, Clara, Randolph, and
     // Michelle are not listed.
     const slimCatalog = true;
-    const researchPreview = isResearchPreviewConfigured();
     const listenVoices = withPrice;
     const takehomeVoices = withPrice;
 
@@ -173,9 +167,7 @@ export async function GET(request: NextRequest) {
       (a, b) => VIBE_LABELS[a].localeCompare(VIBE_LABELS[b])
     );
 
-    const source = researchPreview
-      ? "research"
-      : withPrice.some((v) => v.provider === "fish" || v.model.includes("fish"))
+    const source = withPrice.some((v) => v.provider === "fish" || v.model.includes("fish"))
         ? "fish"
         : withPrice.some((v) => v.model.includes("fish-audio"))
           ? "openrouter"
@@ -191,7 +183,6 @@ export async function GET(request: NextRequest) {
       source,
       openRouterKeyConfigured: isOpenRouterConfigured(),
       fishCloneConfigured: isFishConfigured(),
-      researchPreview,
       slimCatalog,
       targetPriceEur: TARGET_PRICE_EUR,
     });

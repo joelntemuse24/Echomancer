@@ -67,14 +67,6 @@ Generate the secrets with `openssl rand -hex 32`.
 GEMINI_API_KEY=...
 XAI_API_KEY=...
 
-# Premium HD gate
-PREMIUM_HD_ENABLED=false
-PREMIUM_HD_ALLOWLIST=
-
-# MiniMax Free API (optional) — see RESEARCH_PREVIEW.md
-# MINIMAX_FREE_API_BASE_URL=http://127.0.0.1:8000
-# MINIMAX_FREE_API_TOKEN=…
-
 # Uploads (keep both in sync — the second is what the UI can read)
 MAX_UPLOAD_MB=512
 NEXT_PUBLIC_MAX_UPLOAD_MB=512

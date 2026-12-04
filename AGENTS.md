@@ -1446,34 +1446,7 @@ Fish’s default S2.1 Pro Free voice — **never** send the OpenRouter catalog U
 account reference. Live errors before audio starts return JSON (not HTML `/500`).
 WebSocket `/v1/tts/live` is not used (LLM token streaming only).
 
-Optional override: when `MINIMAX_FREE_API_BASE_URL` + `MINIMAX_FREE_API_TOKEN`
-are set, primary becomes MiniMax Free API Storyteller instead. See
-`RESEARCH_PREVIEW.md`.
-
-**Dormant today.** `listCatalogVoices()` maps only `SLIM_STOCK_VOICE_IDS` and
-never calls `listResearchPreviewVoices()`, so setting those two variables does
-not change the listed catalog. The only reachable path is
-`getCatalogVoice("research:…")`, which no UI requests. Treat the paragraph
-above as the intended design, not current behaviour.
-
-## Premium HD voice gate
-
-**Dormant today.** The gate is wired at every entry (`jobs`, `takehome`,
-`live`, `preview`, `voices`), but `isHdVoice()` can never return true for a
-listed voice: `voices.json` has no `minimax` / `speech-01` / `speech-02` model
-and no `hd` tag, the listed catalog is the fixed `SLIM_STOCK_VOICE_IDS`
-(Drew, Heart, George),
-and clones are tagged `cloned` / `fish-audio` / `custom`. Both variables and
-the surrounding 403/filter call sites are inert until an HD voice is added to
-the catalog.
-
-```
-PREMIUM_HD_ENABLED=true # or
-PREMIUM_HD_ALLOWLIST=sessionUserId,ip
-```
-
-When off, HD voices are hidden in the UI and rejected at preview, job create and
-take-home spawn. All voices use the same stock pipeline.
+A model whose name contains `minimax`, `speech-01`, or `speech-02`, or a voice tagged `hd`, is refused at job create, preview, live, and take-home spawn. There is no enable flag.
 
 ## Job flow (take-home)
 
@@ -1773,7 +1746,7 @@ src/lib/tts/
  audio-guard.ts, accent-prompt.ts, preview-text.ts, voice-persona.ts, pcm-wav.ts, crossfade-audio.ts
  standard-voice.ts, curated-fish-stock.ts, browser-speech.ts, edge-tts.ts
  clone-sample-audio.ts, clone-sample-quality.ts, clone-sample-quality-metrics.ts, clone-sample-quality-analyze.ts, fish-clone.ts, reference-quality/{config,dsp,score,models,check,client,remaster}.ts, catalog/{allowlist,openrouter-catalog,voices.json,index}.ts
- providers/{openrouter,fish,edge,grok,gemini,paradee,modal-clone,minimax-free}.ts # no google.ts: Google Cloud TTS is retired; no openrouter-clone.ts: Drama 3 is gone
+ providers/{openrouter,fish,edge,grok,gemini,paradee,modal-clone}.ts # no google.ts: Google Cloud TTS is retired; no openrouter-clone.ts: Drama 3 is gone
  process-job.ts, stream-session.ts, concat-audio.ts, stream-finalize.ts, job-scratch.ts, mastering.ts, voice-eq.ts, mastering-worker.ts, schema-migrate.ts
  section-index.ts, section-cache.ts, fish-slots.ts, id3-chapters.ts
 src/lib/async-pool.ts # Bounded-concurrency map shared by every worker loop
@@ -1849,11 +1822,6 @@ GEMINI_TTS_MODEL=gemini-2.5-flash-tts
 XAI_API_KEY=... # Optional direct fallback (Grok TTS)
 XAI_TTS_URL=https://api.x.ai/v1/tts
 
-# ── Premium HD gate ────────────────────────────────────
-# Dormant: no listed voice is HD today, so neither variable changes behaviour.
-PREMIUM_HD_ENABLED=false # or true to enable for all
-PREMIUM_HD_ALLOWLIST= # Comma-separated session ids / IPs
-
 # ── Clone generation: no allowance ─────────────────────
 # There is no per-account or global character cap for clone audio, and the old
 # MODAL_S2_USER_DAILY_CHARS / MODAL_S2_GLOBAL_DAILY_CHARS (500k / 2M) are inert.
@@ -1889,12 +1857,6 @@ PREMIUM_HD_ALLOWLIST= # Comma-separated session ids / IPs
 # S2B_FISH_DIR=/path # the pinned fish-speech checkout (scripts/s2/fetch-fish-source.sh)
 # S2C_HEARTBEAT_DICT=echomancer-s2-clone-heartbeats-staging # its own registry
 # S2B_BATCHED_PREFILL= # 0 prefills one lane at a time
-
-# ── MiniMax Free API (optional slim test catalog) ───────
-# When both are set: catalog = Storyteller (default) + Gemini Kore only.
-# See RESEARCH_PREVIEW.md
-# MINIMAX_FREE_API_BASE_URL=http://127.0.0.1:8000
-# MINIMAX_FREE_API_TOKEN=realUserID+_token
 
 # ── Workers ────────────────────────────────────────────
 INTERNAL_JOB_SECRET=... # Required — protects /api/jobs/[id]/process
@@ -1990,7 +1952,6 @@ database and a temp storage directory; only the speech provider is faked
 
 - `TECHNICAL_DESIGN.md` — **code-level walkthrough** of every important module
   (update whenever architecture or product behavior changes)
-- `RESEARCH_PREVIEW.md` — slim test catalog (MiniMax Free API + Gemini Kore)
 - `FISH_VOICE_CLONING.md` — Fish Audio clone upload → private narrator flow
 - `README.md` — overview
 - `TURSO_R2_SETUP.md` — infra

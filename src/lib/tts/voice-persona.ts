@@ -201,12 +201,6 @@ export function inferVibe(voice: CatalogVoice): VoiceVibe {
  */
 export function isListenFriendly(voice: CatalogVoice): boolean {
   const model = voice.model.toLowerCase();
-  // Research-preview MiniMax Free cards are injected into listenVoices by the
-  // voices API when the caller is allowlisted — skip them here so curation
-  // does not also pull OpenRouter HD MiniMax into the live menu.
-  if (voice.tags.some((t) => t.toLowerCase() === "research-preview")) {
-    return true;
-  }
   if (voice.provider === "google") return false;
   // Slim stock narrators + Fish clones. A stored Google voice is not offered.
   if (isStandardVoice(voice) || isEdgeStockVoice(voice)) {

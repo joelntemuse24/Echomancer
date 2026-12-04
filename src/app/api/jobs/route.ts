@@ -36,8 +36,7 @@ import { drewReady } from "@/lib/tts/drew-voice";
 import { isFishCloneCatalogId } from "@/lib/tts/fish-clone";
 import { estimatePriceEur, streamMaxChars } from "@/lib/tts/pricing";
 import { nudgeStaleTakehomeJobs, pollSweepDue } from "@/lib/tts/process-job";
-import { isHdVoice, isPremiumHdEnabled } from "@/lib/tts/premium";
-import { isResearchVoice } from "@/lib/tts/research-preview";
+import { isHdVoice } from "@/lib/tts/premium";
 import { isTakehomeFriendly } from "@/lib/tts/voice-persona";
 import {
   isAllowedCatalogVoice,
@@ -144,10 +143,7 @@ export async function POST(request: NextRequest) {
       parsed.ttsProvider === "paradee" &&
       Boolean(parsed.providerVoiceId);
     let catalog = coercedVoiceId
-      ? await getCatalogVoice(coercedVoiceId, {
-          hdEnabled: true,
-          userId: session.userId,
-        })
+      ? await getCatalogVoice(coercedVoiceId, { userId: session.userId, })
       : parsed.ttsProvider && parsed.providerVoiceId
         ? undefined
         : getDefaultCatalogVoice();
@@ -176,10 +172,7 @@ export async function POST(request: NextRequest) {
         namesGoogle ||
         paradeeWithoutCatalog)
     ) {
-      catalog = await getCatalogVoice(DREW_CATALOG_VOICE_ID, {
-        hdEnabled: true,
-        userId: session.userId,
-      });
+      catalog = await getCatalogVoice(DREW_CATALOG_VOICE_ID, { userId: session.userId, });
     }
 
     // An explicit Esther request fails closed while her endpoint is unset.
@@ -217,10 +210,7 @@ export async function POST(request: NextRequest) {
           : parsed.providerVoiceId === MICHELLE_NEURAL_VOICE_ID
             ? MICHELLE_CATALOG_VOICE_ID
             : AVA_CATALOG_VOICE_ID;
-      catalog = await getCatalogVoice(edgeId, {
-        hdEnabled: true,
-        userId: session.userId,
-      });
+      catalog = await getCatalogVoice(edgeId, { userId: session.userId, });
     }
 
     // Drew is the product default and lives on our own CPU app. A request
@@ -270,10 +260,7 @@ export async function POST(request: NextRequest) {
     const georgeRequest = namesRyan && georgeReady();
     const heartRequest = namesHeart && heartReady();
     if (heartRequest && catalog?.id !== HEART_CATALOG_VOICE_ID) {
-      catalog = await getCatalogVoice(HEART_CATALOG_VOICE_ID, {
-        hdEnabled: true,
-        userId: session.userId,
-      });
+      catalog = await getCatalogVoice(HEART_CATALOG_VOICE_ID, { userId: session.userId, });
     }
     const lock =
       georgeRequest || drewRequest || heartRequest
@@ -348,10 +335,7 @@ export async function POST(request: NextRequest) {
     const voiceForPrice =
       catalog ||
       (catalogVoiceId
-        ? await getCatalogVoice(catalogVoiceId, {
-            hdEnabled: true,
-            userId: session.userId,
-          })
+        ? await getCatalogVoice(catalogVoiceId, { userId: session.userId, })
         : undefined) ||
       getDefaultCatalogVoice();
     const resolvedModel = drewRequest
@@ -382,22 +366,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Research Free API + Fish clones skip the paid HD gate; OpenRouter HD still uses it.
     if (
-      !isResearchVoice({
-        id: catalogVoiceId,
-        provider: catalog?.provider || ttsProvider,
-        model: resolvedModel,
-        tags: catalog?.tags,
-      }) &&
       (catalog?.provider || ttsProvider) !== "fish" &&
       isHdVoice({
         model: `${resolvedModel} ${providerVoiceId}`,
         tags: catalog?.tags,
-      }) &&
-      !isPremiumHdEnabled({
-        ip: clientIp(request),
-        userId: session.userId,
       })
     ) {
       return NextResponse.json(

@@ -42,9 +42,7 @@ export type StockProvider =
    * Heart, Kokoro-82M af_heart on the same Modal CPU app. American phonemes,
    * stock base model. Not Drew's fine-tune and not the Walter pack.
    */
-  | "heart"
-  /** Internal research preview only — MiniMax Free API reverse proxy */
-  | "research";
+  | "heart";
 export type TtsProvider = StockProvider;
 
 export type GenerationMode = "stock";

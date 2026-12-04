@@ -1321,7 +1321,7 @@ for that one recovery.
 | Function | Role |
 |----------|------|
 | `listCatalogVoices(filters)` | Slim catalog. Until Esther's endpoint is set: Drew (`drew`), Ava, Libby, George, then Walter (`sowell`) when its endpoint is set. After that: Drew, Esther (`heart`), George, then Walter. Clones are merged in the voices API. Echomancer Andrew (`echomancer-andrew`), Andrew (`standard`), and Ryan stay unlisted and still resolve for stored books. A new request that names Ava or Libby uses Esther only once that endpoint is set, and stays on Edge until then. A new request that names Echomancer Andrew uses Drew |
-| `getCatalogVoice(id)` | Static / `clone:…` (user-scoped) / `research:` / live `or:…` / legacy `fish-narrator` |
+| `getCatalogVoice(id)` | Static / `clone:…` (user-scoped) / live `or:…` / legacy `fish-narrator` |
 | `getDefaultCatalogVoice()` | Drew (`drew`). A no-voice request is 503 `DREW_NOT_CONFIGURED` when that endpoint is unset |
 | `isVoiceAvailable(voice, hdEnabled)` | Hide HD unless gate allows (fish clones always listed) |
 
@@ -2661,8 +2661,7 @@ ETA.
 
 ### `src/lib/tts/premium.ts`
 
-`PREMIUM_HD_ENABLED` or allowlist IP/userId. `isHdVoice` via minimax / speech-02 /
-`hd` tag.
+`isHdVoice` is true for a model containing `minimax`, `speech-01`, or `speech-02`, or a tag `hd`. Those voices are refused. There is no enable flag.
 
 ---
 
@@ -3381,7 +3380,6 @@ ECHOMANCER_SCRATCH_MAX_AGE_HOURS  # default 24; sweep deletes older job dirs
 ECHOMANCER_SCRATCH_SWEEP_MS  # default 15 min (minimum 60s)
 TTS_FINALIZE_TIMEOUT_MS      # default 6 hours; kills a stuck ffmpeg
 AUTH_GOOGLE_ID / AUTH_GOOGLE_SECRET / AUTH_URL
-PREMIUM_HD_ENABLED / PREMIUM_HD_ALLOWLIST
 MAX_UPLOAD_MB / NEXT_PUBLIC_MAX_UPLOAD_MB   # default 512
 TTS_POLL_NUDGE_BUDGET_MS   # 0 in production (VM worker runs generation)
 TTS_VM_WAVE_BUDGET_MS / TTS_TAKEHOME_FANOUT

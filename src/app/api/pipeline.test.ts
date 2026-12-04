@@ -82,7 +82,6 @@ beforeEach(async () => {
   vi.restoreAllMocks();
   setPageDepsForTests(null);
   await resetDatabase();
-  delete process.env.PREMIUM_HD_ENABLED;
   process.env.TTS_SECTIONS_PER_TICK = "3";
   // A request that names no voice is Drew, and Drew is listed only with its
   // endpoint. The pipeline fakes synthesis, so the endpoint is never called.
@@ -551,35 +550,5 @@ describe("premium HD gate", () => {
 
     expect(created.response.status).toBe(403);
     expect(created.body.error).toContain("premium");
-  });
-
-  it("allows the same narrator once the gate is enabled", async () => {
-    process.env.PREMIUM_HD_ENABLED = "true";
-    const upload = await uploadBook();
-    const catalog = await import("@/lib/tts/catalog");
-    vi.spyOn(catalog, "getCatalogVoice").mockResolvedValue({
-      id: "or:minimax/speech-02-hd:English_CalmWoman",
-      provider: "openrouter",
-      providerVoiceId: "English_CalmWoman",
-      displayName: "Calm Woman",
-      language: "English",
-      locale: "en-US",
-      gender: "female",
-      style: "calm",
-      tags: ["hd"],
-      latencyClass: "quality",
-      model: "minimax/speech-02-hd",
-      recommendedForLongForm: true,
-      supportsNativeStream: false,
-      maxCharsPerRequest: 2000,
-    });
-
-    const created = await createJob({
-      userId: USER_A,
-      pdfStoragePath: upload.body.storagePath,
-      catalogVoiceId: "or:minimax/speech-02-hd:English_CalmWoman",
-    });
-
-    expect(created.response.status).toBe(200);
   });
 });

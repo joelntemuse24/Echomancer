@@ -44,8 +44,6 @@ export function vendorFromModelId(modelId: string): string {
 export function isAllowedSpeechModel(modelId: string | null | undefined): boolean {
   if (!modelId) return false;
   const lower = modelId.toLowerCase();
-  // Internal research preview model slug (gated separately at the route layer)
-  if (lower === "research/minimax-free") return true;
   // Direct Fish native model ids (no vendor/ prefix)
   if (
     lower === "s2.1-pro-free" ||
@@ -66,7 +64,6 @@ export function isAllowedCatalogVoice(voice: {
   provider?: string | null;
 }): boolean {
   if (
-    voice.provider === "research" ||
     voice.provider === "fish" ||
     voice.provider === "edge" ||
     voice.provider === "paradee" ||

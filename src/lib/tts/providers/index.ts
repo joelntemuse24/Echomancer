@@ -5,14 +5,12 @@ import {
   openrouterTtsProvider,
   getOpenRouterApiKey,
 } from "./openrouter";
-import { minimaxFreeTtsProvider } from "./minimax-free";
 import {
   fishTtsProvider,
   getFishApiKey,
   isFishConfigured,
   isFishLiveVoice,
 } from "./fish";
-import { isResearchVoice } from "@/lib/tts/research-preview";
 import { isFishCloneVoice } from "@/lib/tts/fish-clone";
 import { edgeTtsProvider } from "./edge";
 import { paradeeTtsProvider } from "./paradee";
@@ -41,7 +39,6 @@ const providers: Record<Exclude<StockProvider, "google">, TtsProviderAdapter> = 
   george: georgeTtsProvider,
   heart: heartTtsProvider,
   drew: drewTtsProvider,
-  research: minimaxFreeTtsProvider,
 };
 
 /**
@@ -51,9 +48,6 @@ const providers: Record<Exclude<StockProvider, "google">, TtsProviderAdapter> = 
 export function getTtsProvider(id: StockProvider): TtsProviderAdapter {
   if (id === "openrouter") {
     return openrouterTtsProvider;
-  }
-  if (id === "research") {
-    return minimaxFreeTtsProvider;
   }
   if (id === "fish") {
     return fishTtsProvider;
@@ -103,7 +97,6 @@ export class RetiredGoogleVoiceError extends Error {
  * on Fish. Fish clones always use the direct Fish adapter (private reference
  * ids). When FISH_API_KEY is set, leftover Fish catalog voices also use the
  * direct adapter. OpenRouter is the fallback for other stock ids.
- * Research-preview voices always route to the MiniMax Free API adapter.
  */
 export function resolveStockAdapter(opts: {
   provider: string;
@@ -178,14 +171,6 @@ export function resolveStockAdapter(opts: {
   ) {
     return fishTtsProvider;
   }
-  if (
-    isResearchVoice({
-      provider: opts.provider,
-      model: opts.model,
-    })
-  ) {
-    return minimaxFreeTtsProvider;
-  }
   if (getOpenRouterApiKey()) {
     return openrouterTtsProvider;
   }
@@ -209,8 +194,7 @@ export function isStockProvider(id: string): id is StockProvider {
     id === "sowell" ||
     id === "george" ||
     id === "heart" ||
-    id === "drew" ||
-    id === "research"
+    id === "drew"
   );
 }
 
@@ -222,7 +206,6 @@ export {
   grokTtsProvider,
   geminiTtsProvider,
   openrouterTtsProvider,
-  minimaxFreeTtsProvider,
   fishTtsProvider,
   edgeTtsProvider,
   paradeeTtsProvider,
