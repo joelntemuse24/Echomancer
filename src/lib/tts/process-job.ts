@@ -220,6 +220,7 @@ import {
   awaitLiveJoin,
   extendLiveJoin,
   finalizeLiveJoin,
+  isLiveJoinTimedOut,
   liveJoinAwaitMs,
   liveJoinCovers,
   liveJoinIncludesSection,
@@ -4756,6 +4757,7 @@ async function runClaimedTick(
       );
     };
     let rolling: Awaited<ReturnType<typeof finalizeLiveJoin>> = null;
+    let liveJoinFlushTimedOut = false;
     if (liveJoinOn && complete && holesLeft === 0) {
       if (opts?.signal?.aborted) {
         supersedeLiveJoin(jobId);
@@ -4773,12 +4775,12 @@ async function runClaimedTick(
         typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
       const joinKinds = packed.map((section) => section.joinKind);
       const waitMs = liveJoinAwaitMs();
-      const parts = await withDeadline(
+      const partsResult = await withDeadline(
         playlistUsesSectionParts(jobId).catch(() => false),
         waitMs,
-        false,
         opts?.signal
       );
+      const parts = partsResult === true;
       const covered = await liveJoinCovers(jobId, total);
       if (opts?.signal?.aborted) {
         supersedeLiveJoin(jobId);
@@ -4800,9 +4802,10 @@ async function runClaimedTick(
         }
         if (!caughtUp) {
           supersedeLiveJoin(jobId);
+          liveJoinFlushTimedOut = true;
         } else {
           try {
-            await withDeadline(
+            const flushed = await withDeadline(
               extendLiveJoin({
                 jobId,
                 segments,
@@ -4812,9 +4815,12 @@ async function runClaimedTick(
                 holdsLease: () => liveJoinHoldsLease(jobId, lease),
               }),
               waitMs,
-              null,
               opts?.signal
             );
+            if (isLiveJoinTimedOut(flushed)) {
+              supersedeLiveJoin(jobId);
+              liveJoinFlushTimedOut = true;
+            }
           } catch (err) {
             console.warn(
               `[Job ${jobId}] live-join flush:`,
@@ -4832,22 +4838,34 @@ async function runClaimedTick(
         // every section. That file is the book; the Modal concat below
         // (and its 20s accept wait) does not run. A section-parts book
         // has no rolling state, so this returns immediately.
-        rolling = await withDeadline(
+        const finished = await withDeadline(
           finalizeLiveJoin({
             jobId,
             total,
             holdsLease: () => liveJoinHoldsLease(jobId, lease),
           }),
           waitMs,
-          null,
           opts?.signal
         );
+        if (isLiveJoinTimedOut(finished)) {
+          supersedeLiveJoin(jobId);
+          liveJoinFlushTimedOut = true;
+        } else {
+          rolling = finished;
+        }
       } catch (err) {
         console.warn(
           `[Job ${jobId}] live-join finalize:`,
           err instanceof Error ? err.message : err
         );
       }
+    }
+    if (liveJoinFlushTimedOut) {
+      // Stop a flush that is still inside join or chapter mux, then wait
+      // only for a full.mp3 PUT that already opened the gate. The streamed
+      // concat below writes the same object.
+      supersedeLiveJoin(jobId);
+      await sealLiveJoinUploads(jobId);
     }
     if (rolling) {
       audioPath = rolling.path;

@@ -137,25 +137,35 @@ export function liveJoinAwaitMs(): number {
   return Math.min(120_000, Math.floor(raw));
 }
 
-/** Resolve `fallback` when `timeoutMs` elapses or `signal` aborts. */
+/**
+ * The wait ended. Distinct from a finished call that returned null:
+ * null means there was nothing to publish.
+ */
+export const LIVE_JOIN_TIMED_OUT: unique symbol = Symbol("LIVE_JOIN_TIMED_OUT");
+
+export function isLiveJoinTimedOut(
+  value: unknown
+): value is typeof LIVE_JOIN_TIMED_OUT {
+  return value === LIVE_JOIN_TIMED_OUT;
+}
+
+/** The work's result, or {@link LIVE_JOIN_TIMED_OUT} when the wait ends first. */
 export async function withDeadline<T>(
   work: Promise<T>,
   timeoutMs: number,
-  fallback: T,
   signal?: AbortSignal
-): Promise<T> {
+): Promise<T | typeof LIVE_JOIN_TIMED_OUT> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   try {
-    return await new Promise<T>((resolve, reject) => {
-      const finish = (value: T) => resolve(value);
-      timer = setTimeout(() => finish(fallback), Math.max(0, timeoutMs));
+    return await new Promise<T | typeof LIVE_JOIN_TIMED_OUT>((resolve, reject) => {
+      timer = setTimeout(() => resolve(LIVE_JOIN_TIMED_OUT), Math.max(0, timeoutMs));
       if (signal) {
-        onAbort = () => finish(fallback);
+        onAbort = () => resolve(LIVE_JOIN_TIMED_OUT);
         if (signal.aborted) onAbort();
         else signal.addEventListener("abort", onAbort, { once: true });
       }
-      work.then(finish, reject);
+      work.then(resolve, reject);
     });
   } finally {
     if (timer) clearTimeout(timer);
@@ -196,7 +206,12 @@ export async function awaitLiveJoin(
     await settled;
     return true;
   }
-  return withDeadline(settled, timeoutMs ?? liveJoinAwaitMs(), false, signal);
+  const settledOrTimedOut = await withDeadline(
+    settled,
+    timeoutMs ?? liveJoinAwaitMs(),
+    signal
+  );
+  return settledOrTimedOut === true;
 }
 
 function masteredPrefix(segments: JobSegment[]): JobSegment[] {
@@ -914,13 +929,24 @@ export async function finalizeLiveJoin(opts: {
         chapters: id3,
         timeoutMs: 60_000,
       });
-      if (opts.holdsLease && !(await opts.holdsLease())) return null;
-      await uploadFile(
-        `audiobooks/${opts.jobId}`,
-        "full.mp3",
-        await readFile(dest),
-        "audio/mpeg"
-      );
+      // The finish wait is shorter than this mux. The gate opens before
+      // the superseded read so a timeout that seals during that read waits
+      // for this PUT, and a seal that already finished refuses it. The
+      // streamed concat writes the same object.
+      const gate = openLiveUpload(opts.jobId);
+      if (!gate) return null;
+      try {
+        if (superseded.has(opts.jobId)) return null;
+        if (opts.holdsLease && !(await opts.holdsLease())) return null;
+        await uploadFile(
+          `audiobooks/${opts.jobId}`,
+          "full.mp3",
+          await readFile(dest),
+          "audio/mpeg"
+        );
+      } finally {
+        gate.finish();
+      }
     }
   } catch (err) {
     console.warn(

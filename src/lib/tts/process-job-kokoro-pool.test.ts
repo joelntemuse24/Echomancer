@@ -413,7 +413,24 @@ describe("Kokoro rolling pool", () => {
       () => new Promise(() => undefined)
     );
     vi.spyOn(live, "finalizeLiveJoin").mockResolvedValue(null);
+    const order: string[] = [];
+    const realSupersede = live.supersedeLiveJoin;
+    vi.spyOn(live, "supersedeLiveJoin").mockImplementation((id: string) => {
+      order.push("supersede");
+      realSupersede(id);
+    });
+    const realSeal = live.sealLiveJoinUploads;
+    vi.spyOn(live, "sealLiveJoinUploads").mockImplementation(async (id: string) => {
+      order.push("seal");
+      await realSeal(id);
+    });
     const materialize = await stubConcat();
+    materialize.mockImplementation(async (id, _segments, _total, opts) => {
+      order.push("materialize");
+      const path = `audiobooks/${id}/full.mp3`;
+      await opts?.onDryUploaded?.(path);
+      return path;
+    });
     await installKokoroProvider(async () => ({
       audio: fakeMp3(),
       contentType: "audio/mpeg",
@@ -423,6 +440,9 @@ describe("Kokoro rolling pool", () => {
     await processTakehomeTick(jobId, { deadlineMs: Date.now() + 30_000 });
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(materialize).toHaveBeenCalled();
+    const sealed = order.indexOf("seal");
+    expect(order[sealed - 1]).toBe("supersede");
+    expect(order.indexOf("materialize")).toBeGreaterThan(sealed);
     expect((await jobRow(jobId))?.status).toBe("ready");
   }, 30_000);
 

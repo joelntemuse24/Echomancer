@@ -482,8 +482,10 @@ after the token is gone. At the end, a rolling file that already covers
 the book is the `full.mp3`. A section-parts playlist (`#ECH-PARTS:section`)
 is not that file: the book is marked ready as soon as every section is
 stored, and the finish does not wait on a rolling join that is not running.
-A flush that does run is bounded (`LIVE_JOIN_AWAIT_MS`, default 20s) and
-then the streamed concat writes the file. A lease the reaper has already
+A flush that does run is bounded (`LIVE_JOIN_AWAIT_MS`, default 20s).
+A timeout is its own result. The tick supersedes the join and seals the
+rolling upload before the streamed concat writes the file. The chapter mux
+checks that same flag before it uploads `full.mp3`. A lease the reaper has already
 cleared aborts that run and drops it from the worker's inflight set, so the
 drain can claim the row.
 Do not reintroduce fixed-pair or
