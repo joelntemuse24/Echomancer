@@ -193,7 +193,15 @@ places each task (`ownerToken` plus a placement lease) and POSTs it to
 `MODAL_CPU_URL` (`modal/cpu_worker.py`, app `echomancer-cpu`,
 `min_containers=0`). The HTTP accept wait is `CPU_DISPATCH_ACCEPT_MS`
 (default 20s). The web handler returns 202 after `work.spawn`, so a
-client abort does not cancel the child. A master image that still runs
+client abort does not cancel the child. It does not answer 429. A 202
+extends the placement lease to the task budget, so a spawn waiting for a
+container is not posted again when the short lease would have expired.
+An older image that still answers 429 releases that placement and retries
+inside `CPU_DISPATCH_BUSY_MS`. A counted failure still stops at
+`CPU_TASK_MAX_ATTEMPTS`. A requeue that undoes the attempt (unreachable,
+401, or that 429) can be posted again; claim still replaces `deadline_at`,
+so that loop is the same one a live drain already had while the clock
+was in the future. A master image that still runs
 ffmpeg inside the request waits 45s unless `CPU_DISPATCH_ACCEPT_MS` is
 set. The container budget is `CPU_FUNCTION_TIMEOUT_S` (900) for
 a section and `CPU_CONCAT_TIMEOUT_S` (3600) for concat. A timed-out POST

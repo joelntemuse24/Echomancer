@@ -327,6 +327,34 @@ describe("modal placement", () => {
     }
   });
 
+  it("holds a 202 for the work budget so the short placement lease cannot post again", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_PLACEMENT_LEASE_S = "30";
+    process.env.CPU_CONCAT_TIMEOUT_S = "3600";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "2000";
+    const live = await listen(async () => ({ status: 202, json: { ok: true, accepted: true } }));
+    process.env.MODAL_CPU_URL = live.url;
+    try {
+      await enqueueCpuTask({
+        id: "concat:job-hold",
+        kind: "concat",
+        jobId: "job-hold",
+        outputPath: "audiobooks/job-hold/full.mp3",
+      });
+      expect(await runCpuTask("concat:job-hold")).toBe("accepted");
+      expect(live.posts()).toBe(1);
+      const row = await getCpuTask("concat:job-hold");
+      const now = Math.floor(Date.now() / 1000);
+      expect(Number(row?.lease_expires_at)).toBeGreaterThan(now + 1_800);
+      expect(Number(row?.attempts)).toBe(1);
+      expect(await runCpuTask("concat:job-hold")).toBe("accepted");
+      expect(live.posts()).toBe(1);
+    } finally {
+      delete process.env.CPU_CONCAT_TIMEOUT_S;
+      await close(live.server);
+    }
+  });
+
   it("rejects a completed HTTP 500 instead of treating it as accepted", async () => {
     process.env.CPU_RUNNER = "modal";
     process.env.CPU_DISPATCH_ACCEPT_MS = "2000";

@@ -215,6 +215,30 @@ export async function cpuTaskLeaseLive(id: string): Promise<boolean> {
   return Number(row?.n || 0) > 0;
 }
 
+/**
+ * A 202 means the work was spawned and may still be waiting for a
+ * container. The short placement lease would expire first, and the drain
+ * would post a second input. Hold the claim for the task budget instead.
+ * The child heartbeat replaces this once the process is actually running.
+ */
+export async function extendCpuTaskLease(
+  id: string,
+  ownerToken: string,
+  ttlSeconds: number
+): Promise<boolean> {
+  await ensureCpuTaskTable();
+  const result = await execute(
+    `UPDATE cpu_tasks SET
+       lease_expires_at = unixepoch() + ?,
+       updated_at = unixepoch()
+     WHERE id = ?
+       AND owner_token = ?
+       AND status = 'claimed'`,
+    [ttlSeconds, id, ownerToken]
+  );
+  return result.rowsAffected === 1;
+}
+
 export async function heartbeatCpuTask(
   id: string,
   ownerToken: string,

@@ -5,7 +5,8 @@
  * executes here, bounded by this host's CPU permits. `CPU_RUNNER=modal`
  * POSTs the task id to `MODAL_CPU_URL`. The container claims the same
  * row, reads and writes object storage, and does not share this
- * process's temp directory. A 429 leaves the task queued.
+ * process's temp directory. A 429 leaves the task queued. A 202 holds
+ * the claim for the task budget so a queued spawn is not posted again.
  */
 
 import {
@@ -23,6 +24,7 @@ import {
   claimCpuTask,
   completeCpuTask,
   cpuTaskLeaseLive,
+  extendCpuTaskLease,
   failCpuTask,
   getCpuTask,
   heartbeatCpuTask,
@@ -506,6 +508,9 @@ async function postCpuPlacement(
     });
     return "failed";
   }
+  // The handler no longer answers 429. Spawn can sit in Modal's queue
+  // past the short placement lease, and that expiry would post again.
+  await extendCpuTaskLease(taskId, owner, cpuWorkBudgetSeconds(kind));
   const result = await resultFromRow(taskId);
   logCpu({ event: "cpu_dispatch", id: taskId, kind, result, http: response.status, posted: true });
   return result;
