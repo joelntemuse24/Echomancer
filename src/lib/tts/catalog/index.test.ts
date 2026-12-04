@@ -196,8 +196,13 @@ describe("Standard slim catalog", () => {
     expect(found?.model).toContain("fish-audio");
   });
 
-  it("still looks up legacy OpenRouter ids for in-flight jobs", async () => {
+  it("still resolves an HD OpenRouter id so the route can refuse it", async () => {
     mocks.fetchOpenRouterCatalogVoices.mockResolvedValue([hdVoice]);
-    await expect(getCatalogVoice(hdVoice.id)).resolves.toBeUndefined();
+    await expect(getCatalogVoice(hdVoice.id)).resolves.toMatchObject({
+      id: hdVoice.id,
+      model: hdVoice.model,
+    });
+    const listed = await listCatalogVoices();
+    expect(listed.map((voice) => voice.id)).not.toContain(hdVoice.id);
   });
 });

@@ -231,11 +231,9 @@ export async function getCatalogVoice(
     try {
       const live = await fetchOpenRouterCatalogVoices();
       const hit = live.find((v) => v.id === id);
-      if (
-        hit &&
-        isAllowedCatalogVoice(hit) &&
-        isVoiceAvailable(hit)
-      ) {
+      // HD rows stay resolvable so job create, preview, live, and take-home
+      // can refuse them with 403. The list filter is what keeps them unlisted.
+      if (hit && isAllowedCatalogVoice(hit)) {
         return publishCatalogVoice(hit);
       }
     } catch {
@@ -243,11 +241,7 @@ export async function getCatalogVoice(
     }
   }
   const voice = staticVoices.find((v) => v.id === id);
-  if (
-    !voice ||
-    !isAllowedCatalogVoice(voice) ||
-    !isVoiceAvailable(voice)
-  ) {
+  if (!voice || !isAllowedCatalogVoice(voice)) {
     return undefined;
   }
   if (
