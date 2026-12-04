@@ -20,7 +20,7 @@
 import { randomUUID } from "node:crypto";
 import { claimWarmPool, releaseWarmPool } from "@/lib/capacity/warm";
 import { persistRemoteEvent } from "@/lib/remote/store";
-import { execute } from "@/lib/turso";
+import { execute, queryOne } from "@/lib/turso";
 import { omnivoiceBatchUrl } from "@/lib/tts/providers/omnivoice";
 import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 
@@ -28,6 +28,11 @@ import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 export const OMNIVOICE_PREWARM_HOLD_MS = 150_000;
 /** A second prewarm for the same person inside this window does not POST. */
 export const OMNIVOICE_PREWARM_CLAIM_MS = 180_000;
+/**
+ * The worker accept. A claim younger than this is still that POST, so a
+ * second tab does not drop it and start another GPU.
+ */
+export const OMNIVOICE_PREWARM_DISPATCH_MS = 10_000;
 /** Deployed idle window. An override cannot raise it past this. */
 export const OMNIVOICE_SCALEDOWN_S = 10;
 /** Modal's published L4 rate, the figure in `omnivoice_worker.py`. */
@@ -289,6 +294,26 @@ function sleepUntil(ms: number, slot: Slot): Promise<void> {
   });
 }
 
+/** How long the current claim has been held. Null when there is no row. */
+export async function omnivoicePrewarmClaimAgeMs(
+  userId: string,
+  now = Date.now()
+): Promise<number | null> {
+  const row = await queryOne<{ started_at: number }>(
+    `SELECT started_at FROM capacity_warms WHERE pool = ?`,
+    [omnivoicePrewarmPool(userId)]
+  );
+  if (!row || !Number.isFinite(Number(row.started_at))) return null;
+  return Math.max(0, now - Number(row.started_at));
+}
+
+const dispatching = new Set<string>();
+
+/** True while this process is still posting the warm to the worker. */
+export function omnivoicePrewarmDispatching(userId: string): boolean {
+  return dispatching.has(userId);
+}
+
 export async function claimOmniVoicePrewarm(
   userId: string,
   now = Date.now()
@@ -392,6 +417,7 @@ export async function dispatchOmniVoicePrewarm(
     // a bad worker URL must not fall through to a direct GPU POST.
     return "unreachable";
   }
+  dispatching.add(userId);
   try {
     const response = await fetchImpl(`${target.origin}/omnivoice-warm`, {
       method: "POST",
@@ -407,6 +433,8 @@ export async function dispatchOmniVoicePrewarm(
   } catch (err) {
     if (isTimeout(err)) return "timeout";
     return "unreachable";
+  } finally {
+    dispatching.delete(userId);
   }
 }
 

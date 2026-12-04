@@ -713,11 +713,13 @@ busy-not-cold backstop.
   A10G, `min_containers` 0, idle `scaledown_window` default 10s and clamped
   to at most 10, `max_containers` default 2). The image bakes the weights
   and the FlashInfer kernels, and the class memory-snapshots that load
-  (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`).   Selecting a clone,
-  or opening a new book with a saved clone, does not warm that GPU. The
-  new-book click still warms CPU. The GPU starts on the first synthesis
-  after the book is submitted, and still scales down 10s after idle. Each
-  OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
+  (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). Opening the create
+  page or the voice page with a saved clone, and selecting a clone, posts
+  one `{warm:true}`. A stock or Kokoro pick does not. A reload, a
+  re-selection, or another tab joins that warm instead of starting another
+  container. The new-book click still warms CPU. The container still
+  scales down 10s after the hold's last ping, and `min_containers` stays 0.
+  Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
   as a normal one.   Each clone stores one OmniVoice reference: at most

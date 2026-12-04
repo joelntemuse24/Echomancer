@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { requestOmniVoicePrewarm } from "@/lib/capacity/client";
+import {
+  requestOmniVoicePrewarm,
+  resetOmniVoicePrewarmClientForTests,
+} from "@/lib/capacity/client";
 import { execute, queryOne } from "@/lib/turso";
 import { resetDatabase } from "@/test/harness";
 import {
@@ -24,6 +27,7 @@ const ENV = {
 
 afterEach(() => {
   resetOmniVoicePrewarmForTests();
+  resetOmniVoicePrewarmClientForTests();
   vi.unstubAllGlobals();
 });
 
@@ -199,6 +203,11 @@ describe("omnivoice prewarm", () => {
     const browserFetch = vi.fn(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", browserFetch);
     requestOmniVoicePrewarm("drew");
+    requestOmniVoicePrewarm("clone:abc");
+    requestOmniVoicePrewarm("clone:def");
+    expect(browserFetch).toHaveBeenCalledTimes(1);
+    await browserFetch.mock.results[0]!.value;
+    await Promise.resolve();
     requestOmniVoicePrewarm("clone:abc");
     expect(browserFetch).toHaveBeenCalledTimes(1);
     const sent = JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body));

@@ -45,6 +45,12 @@ export function LandingPage() {
 
   useEffect(() => {
     warmJobs();
+    // A saved clone starts its GPU while the person is still choosing a
+    // file. The upload click joins that warm; it does not start another.
+    const pick = readStockVoicePick();
+    if (pick?.catalogVoiceId.startsWith("clone:")) {
+      requestOmniVoicePrewarm(pick.catalogVoiceId);
+    }
   }, []);
 
   const pasteLen = pastedText.trim().length;
@@ -174,8 +180,9 @@ export function LandingPage() {
   };
 
   const handleSubmit = async () => {
-    // A saved clone starts its GPU while the file is still uploading.
-    // Drew and the other stock voices do not. Paste uses the same pick.
+    // The page open already posted when this pick was a clone. This joins
+    // that warm if it is still in flight, and starts one if the pick
+    // appeared after the page opened. Drew and the other stock voices do not.
     const pick = readStockVoicePick();
     if (pick?.catalogVoiceId.startsWith("clone:")) {
       requestOmniVoicePrewarm(pick.catalogVoiceId);

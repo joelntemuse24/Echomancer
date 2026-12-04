@@ -21,15 +21,37 @@ export function capacityWarmForVoiceSelect(
   return { voiceId, reason: "voice" };
 }
 
-/** OmniVoice only. A stock id, including Drew, does not leave the browser. */
+/**
+ * One browser warm. A re-selection in this tab joins the request already
+ * sent. A reload or another tab is the server claim. A stock id, including
+ * Drew, does not leave the browser.
+ */
+const OMNIVOICE_CLIENT_WARM_MS = 180_000;
+let omnivoiceWarmInflight = false;
+let omnivoiceWarmUntil = 0;
+
+export function resetOmniVoicePrewarmClientForTests(): void {
+  omnivoiceWarmInflight = false;
+  omnivoiceWarmUntil = 0;
+}
+
 export function requestOmniVoicePrewarm(voiceId: string): void {
   if (!voiceId.startsWith("clone:")) return;
+  if (omnivoiceWarmInflight || Date.now() < omnivoiceWarmUntil) return;
+  omnivoiceWarmInflight = true;
   void fetch("/api/capacity/omnivoice-warm", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ voiceId }),
     keepalive: true,
-  }).catch(() => {});
+  })
+    .then((res) => {
+      if (res.ok) omnivoiceWarmUntil = Date.now() + OMNIVOICE_CLIENT_WARM_MS;
+    })
+    .catch(() => {})
+    .finally(() => {
+      omnivoiceWarmInflight = false;
+    });
 }
 
 export function requestCapacityWarm(input: {

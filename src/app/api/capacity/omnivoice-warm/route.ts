@@ -6,9 +6,12 @@ import { createRateLimiter, rateLimitIdentity } from "@/lib/rate-limit";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
 import {
+  OMNIVOICE_PREWARM_DISPATCH_MS,
   claimOmniVoicePrewarm,
   dispatchOmniVoicePrewarm,
   dropOmniVoicePrewarmClaim,
+  omnivoicePrewarmClaimAgeMs,
+  omnivoicePrewarmDispatching,
   omnivoiceWorkerTarget,
   probeOmniVoicePrewarm,
   releaseOmniVoicePrewarm,
@@ -63,12 +66,33 @@ export async function POST(request: NextRequest) {
     let claim = await claimOmniVoicePrewarm(session.userId);
     let probe: boolean | null | undefined;
     if (!claim.claimed) {
+      // This process is still handing the first warm to the worker.
+      // Dropping the claim here starts a second GPU.
+      if (omnivoicePrewarmDispatching(session.userId)) {
+        logWarm({ userId: session.userId, claimed: false, posted: false, reason: "inflight" });
+        return NextResponse.json({ ok: true, posted: false });
+      }
       // Null means the worker did not answer. That is not proof the warm
       // is live, and keeping the claim skips the POST Make needs.
       probe = await probeOmniVoicePrewarm(session.userId);
       if (probe === true) {
         logWarm({ userId: session.userId, claimed: false, probe, posted: false });
         return NextResponse.json({ ok: true, posted: false });
+      }
+      // A young claim whose worker says it has no slot is the other tab's
+      // POST, still on the way. An older one is a warm that did not stick.
+      if (probe === false) {
+        const age = await omnivoicePrewarmClaimAgeMs(session.userId);
+        if (age != null && age < OMNIVOICE_PREWARM_DISPATCH_MS) {
+          logWarm({
+            userId: session.userId,
+            claimed: false,
+            probe,
+            posted: false,
+            reason: "inflight",
+          });
+          return NextResponse.json({ ok: true, posted: false });
+        }
       }
       await dropOmniVoicePrewarmClaim(session.userId);
       claim = await claimOmniVoicePrewarm(session.userId);
