@@ -2164,8 +2164,9 @@ no longer parks the lanes behind it. Concurrency is
 deadline the pool keeps claiming until the deadline (`shouldStop`); with no
 deadline the per-tick claim budget stays at the provider fan-out so a
 deadline-less worker cannot run away. Kokoro's pool width is
-`sowellBookLanes()` (unset: 16 on torch, the ONNX call cap otherwise —
-64 at 16 containers × 4 streams). `TTS_SECTIONS_PER_TICK` does not size
+`sowellBookLanes()` (unset: 16 on torch, a quarter of the ONNX call cap
+otherwise — 16 at 16 containers × 4 streams). `SOWELL_BOOK_LANES` still
+raises that ceiling up to the call cap. `TTS_SECTIONS_PER_TICK` does not size
 it. Fair share and the audio cap still do. The shared `kokoro` permit uses
 the same call cap. `provider_slots` clamps a requested cap at 64
 (`PROVIDER_SLOT_CAP_CEILING`), not 32: 32 calls is 8 of the 16 containers,

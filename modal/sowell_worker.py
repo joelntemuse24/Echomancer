@@ -36,13 +36,14 @@ time per container, because the model is not reentrant. A second request
 gets 429 so the caller can use another container in the fleet.
 
 Fleet. ``SOWELL_MAX_CONTAINERS`` (default 16, clamped to 1..16) is the cap.
-The worker's ``SOWELL_BOOK_LANES`` (unset: 16 on torch, the ONNX call cap
-otherwise, clamped to that cap) is how many calls one book may hold. The
-worker does not apply ``TTS_SECTIONS_PER_TICK`` to that count. The ``kokoro`` provider-slot
-rows are the cross-process share, so several books cannot open more calls than
-the fleet. A book alone gets the whole fleet; concurrent books split it so the
-quotas sum to the fleet and a new book takes lanes as other books' sections
-finish. Containers keep ``memory=6144`` each: lanes are containers, not extra
+The worker's ``SOWELL_BOOK_LANES`` (unset: 16 on torch, a quarter of the
+ONNX call cap otherwise, clamped to that cap) is how many calls one book
+may hold. The worker does not apply ``TTS_SECTIONS_PER_TICK`` to that count.
+The ``kokoro`` provider-slot rows are the cross-process share, so several
+books cannot open more calls than the fleet. A torch book alone can hold
+every container. An ONNX book alone holds a quarter of the streams unless
+``SOWELL_BOOK_LANES`` is set. Concurrent books split the fleet, and a new
+book takes lanes as other books' sections finish. Containers keep ``memory=6144`` each: lanes are containers, not extra
 memory.
 
 Sections. The worker packs a Kokoro-CPU book at ``KOKORO_CPU_SECTION_CHARS``

@@ -428,12 +428,15 @@ Modal app, `echomancer-sowell` (`modal/sowell_worker.py`, image
 clamped 1..16 at deploy) containers at 2 CPU and 6 GB each,
 `min_containers=0`, idle `SOWELL_SCALEDOWN_SECONDS` (default 5, clamped to
 Modal's 2..1200). One book asks for `SOWELL_BOOK_LANES` lanes. Unset, torch asks for 16
-and ONNX asks for the call cap (containers × streams, 64 at 16×4). An
-explicit value is clamped to that cap. `TTS_SECTIONS_PER_TICK` is the
+and ONNX asks for a quarter of the call cap (16 of 64 at 16×4, 12 of 48
+at 12 containers). An explicit value is clamped to that cap, so an
+operator can still give one book the whole call fleet. `TTS_SECTIONS_PER_TICK` is the
 Edge wave size and does not cap these lanes. `planKokoroBookLanes` divides the fleet
-**exactly** among the running Kokoro books, oldest first: alone, a book gets
-all of it; two books get 8+8; three books get 6+5+5, so
-the fair shares sum to the fleet. Each book then uses the fewest of those
+**exactly** among the running Kokoro books, oldest first, then the per-book
+cap binds: alone, a torch book gets all 16 and an ONNX book gets its
+quarter; two torch books get 8+8; two ONNX books each get 16 and the
+rest of the streams stay free. Three torch books get 6+5+5, so
+the fair shares sum to the fleet when the cap is not lower. Each book then uses the fewest of those
 lanes that keep the same wave count (`lanesForSameWaves`): 22 sections on
 a quota of 16 is two waves at 11 lanes, and the containers that would have
 spoken once and idled are not started. A long book that already fills every
