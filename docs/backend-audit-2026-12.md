@@ -4,7 +4,7 @@ Audit of `main` at `650c3ea9`. The search was the take-home worker, the TTS prov
 
 Open pull requests 372, 373, and 374 already cover the Kokoro lane cap, the remote book budget, and the shared-worker live join for job `a0ad7a2b`. This audit does not edit those branches.
 
-Line numbers are `main`. Two follow-up branches change code. `cursor/omnivoice-pace-span-fdbf` makes every OmniVoice reference path use the speech span. `cursor/delete-dead-lane-constants-fdbf` removes two unread lane rates and an empty test reset. Neither branch needs a Modal deploy or a new environment variable.
+Line numbers are `main`. Two follow-up branches change code. `cursor/omnivoice-pace-span-fdbf` makes every OmniVoice reference path use the speech span. `cursor/delete-dead-lane-constants-fdbf` (pull request 376) removes two unread lane rates and an empty test reset. Neither branch needs a Modal deploy or a new environment variable.
 
 ## How a row is judged
 
@@ -71,7 +71,7 @@ Holds. No. The live planner uses batch width, section width, the body ceiling, a
 
 Failure. None in production. The risk is a later edit that wires 150 back in and repeats `7e4a8b48`.
 
-Verdict. `DELETE`. Triage. `fix now`, on `cursor/delete-dead-lane-constants-fdbf`.
+Verdict. `DELETE`. Triage. `fix now`, pull request 376.
 
 ### 4. Empty clone-guard test reset
 
@@ -83,7 +83,7 @@ Holds. No. The daily character allowance was removed on 2026-11-07 after job `75
 
 Failure. None. The function exists so old tests compile.
 
-Verdict. `DELETE`. Triage. `fix now`, in the same deletion branch as row 3.
+Verdict. `DELETE`. Triage. `fix now`, pull request 376, with row 3.
 
 ### 5. Clone narration rate 900 per minute against planner rate 15.85 per second
 
