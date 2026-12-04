@@ -9,8 +9,8 @@
  * the book target, and the single-gain path under 3 seconds. The output is the
  * same 44.1 kHz mono MP3 a section is stored as; do not re-encode it.
  *
- * Run it where production masters (the `echomancer-cpu` image, ffmpeg
- * n8.1.3), or with `FFMPEG_PATH` pointing at that build. ffmpeg older than
+ * Run it where production masters (the `echomancer-cpu` image, BtbN
+ * n8.1), or with `FFMPEG_PATH` pointing at that build. ffmpeg older than
  * 6.1 is refused: its linear loudnorm misses the target on short clips.
  * Pass `--chain s2` only for an S2 clone take.
  */
