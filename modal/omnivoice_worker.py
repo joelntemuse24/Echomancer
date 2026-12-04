@@ -445,14 +445,17 @@ class OmniVoiceWorker:
                 ref_text=parsed["reference_transcript"],
                 preprocess_prompt=parsed["preprocess_prompt"],
             )
-            audios = self.model.generate(
-                text=texts,
-                language=["English"] * len(texts),
-                voice_clone_prompt=prompt,
-                num_step=parsed["num_step"],
-                preprocess_prompt=parsed["preprocess_prompt"],
-                postprocess_output=False,
-            )
+            gen_kwargs = {
+                "text": texts,
+                "language": ["English"] * len(texts),
+                "voice_clone_prompt": prompt,
+                "num_step": parsed["num_step"],
+                "preprocess_prompt": parsed["preprocess_prompt"],
+                "postprocess_output": False,
+            }
+            if parsed["speed"] is not None:
+                gen_kwargs["speed"] = parsed["speed"]
+            audios = self.model.generate(**gen_kwargs)
             import numpy as np
 
             out = []

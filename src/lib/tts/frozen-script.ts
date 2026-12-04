@@ -569,9 +569,22 @@ export async function buildAndPersistFrozenScript(
     `[Job ${jobId}] pack evenFanout=${pack.evenFanout ?? "off"} sections=${built.sections.length} target=${pack.maxChars} first=${first} max=${max}`
   );
   await persistFrozenScript(jobId, built);
+  const sectionsAt = Date.now();
+  console.log(`[Job ${jobId}] sections.json written sections=${built.sections.length}`);
+  // The chapter walk below is synchronous. This fires after it, so the
+  // lag is the time the event loop could not turn.
+  setImmediate(() => {
+    console.log(
+      `[Job ${jobId}] event-loop lag after sections.json ms=${Date.now() - sectionsAt}`
+    );
+  });
+  const anchorAt = Date.now();
   const anchored = chaptersDoc
     ? anchorChapterTree(chaptersDoc.chapters, built.speakable)
     : [];
+  console.log(
+    `[Job ${jobId}] chapter anchor ms=${Date.now() - anchorAt} chapters=${anchored.length}`
+  );
   const chapters =
     anchored.length > 0
       ? playbackTreeFromCharStarts(anchored, built.speakable.length)

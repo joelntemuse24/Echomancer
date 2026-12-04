@@ -8,15 +8,16 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "crypto";
+import { isBookHalted } from "@/lib/remote/layer";
 import { persistRemoteEvent, settleRemoteEvent } from "@/lib/remote/store";
 import type { RemoteOutcome } from "@/lib/remote/types";
 import {
-  loadCloneReference,
   ModalCloneReferenceError,
   type CloneReference,
 } from "@/lib/tts/providers/modal-clone";
 import type { SynthesizeInput, SynthesizeResult } from "@/lib/tts/types";
-import { capOmniVoicePauses, trimOmniVoiceReference } from "@/lib/tts/omnivoice-silence";
+import { ensureOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
+import { capOmniVoicePauses } from "@/lib/tts/omnivoice-silence";
 import { logUsage } from "@/lib/turso/jobs";
 import {
   OMNIVOICE_USAGE_ACTION,
@@ -85,6 +86,36 @@ export class OmniVoiceProviderError extends Error {
   }
 }
 
+/** Cancel or drain aborted this call. The book does not post another section. */
+export class OmniVoiceCancelledError extends Error {
+  constructor() {
+    super("OmniVoice call was stopped");
+    this.name = "OmniVoiceCancelledError";
+  }
+}
+
+/** In-flight fetches for one book. Drain and a lost lease abort the set. */
+const omnivoiceFetches = new Map<string, Set<AbortController>>();
+
+export function abortOmniVoiceFetches(jobId: string): void {
+  const set = omnivoiceFetches.get(jobId);
+  if (!set) return;
+  for (const controller of set) controller.abort();
+}
+
+function trackOmniVoiceFetch(jobId: string, controller: AbortController): () => void {
+  let set = omnivoiceFetches.get(jobId);
+  if (!set) {
+    set = new Set();
+    omnivoiceFetches.set(jobId, set);
+  }
+  set.add(controller);
+  return () => {
+    set.delete(controller);
+    if (set.size === 0) omnivoiceFetches.delete(jobId);
+  };
+}
+
 export function omnivoiceSeed(jobId: string, keys: string[], epoch: number): number {
   const hash = createHash("sha256")
     .update(`${jobId}:${epoch}:${keys.join(",")}`)
@@ -146,6 +177,11 @@ export async function synthesizeOmniVoiceBatch(opts: {
   seed: number;
   signal?: AbortSignal;
   reference?: CloneReference;
+  /**
+   * Pace for this call: min(1, 165 / reference wpm), clamped to 0.75–1.0.
+   * Omitted when this call builds the reference and uses that pace.
+   */
+  speed?: number;
   /** Sparse keeps a shorter pause. Anything else keeps the normal one. */
   pauseStyle?: string | null;
   /** Set on a take-home call so the attempt is visible in remote_calls. */
@@ -164,25 +200,31 @@ export async function synthesizeOmniVoiceBatch(opts: {
   if (opts.items.length === 0) {
     return { items: [], recipe: omnivoiceCacheVariant() };
   }
-  const loaded =
-    opts.reference ??
-    (await loadCloneReference(opts.catalogVoiceId, opts.voiceId));
-  const trimmed = await trimOmniVoiceReference(loaded.audio, loaded.transcript);
-  const reference: CloneReference = {
-    ...loaded,
-    audio: trimmed.audio,
-    transcript: trimmed.transcript,
+  const prepared = opts.reference
+    ? null
+    : await ensureOmniVoiceReference({
+        catalogVoiceId: opts.catalogVoiceId,
+        voiceId: opts.voiceId,
+      });
+  const reference: CloneReference = opts.reference ?? {
+    audio: prepared!.audio,
+    transcript: prepared!.transcript,
+    userId: prepared!.userId,
+    catalogVoiceId: prepared!.catalogVoiceId,
   };
+  const speed = opts.speed ?? prepared?.speed;
   const url = omnivoiceBatchUrl();
   const token = (process.env.OMNIVOICE_TOKEN || "").trim();
-  const body = JSON.stringify({
+  const requestBody: Record<string, unknown> = {
     reference_audio_base64: reference.audio.toString("base64"),
     reference_transcript: reference.transcript,
     items: opts.items.map((item) => ({ key: item.key, text: item.text })),
     seed: opts.seed,
     num_step: omnivoiceNumStep(),
     preprocess_prompt: omnivoicePreprocess(),
-  });
+  };
+  if (typeof speed === "number" && Number.isFinite(speed)) requestBody.speed = speed;
+  const body = JSON.stringify(requestBody);
   const posted = await postOmniVoice(url, token, body, opts.signal, {
     jobId: opts.jobId,
     sections: opts.items.map((item) => item.key),
@@ -198,6 +240,11 @@ export async function synthesizeOmniVoiceBatch(opts: {
     items?: unknown;
     error?: unknown;
   } | null;
+  const bodyReadAt = Date.now();
+  if (opts.jobId) lastOmniVoiceBodyAt.set(opts.jobId, bodyReadAt);
+  console.log(
+    `[omnivoice] body read job=${opts.jobId ?? ""} ms=${bodyReadAt - posted.postedAt}`
+  );
   if (!response.ok) {
     const message =
       typeof payload?.error === "string" && payload.error
@@ -335,94 +382,118 @@ function modalCallId(response: Response): string | undefined {
   return id.trim() || undefined;
 }
 
+/** When the previous call's body finished, keyed by job. The gap before the next POST. */
+const lastOmniVoiceBodyAt = new Map<string, number>();
+
 async function postOmniVoice(
   url: string,
   token: string,
   body: string,
   signal: AbortSignal | undefined,
   note?: { jobId?: string; sections: string[] }
-): Promise<{ response: Response; flight: OmniVoiceFlight | null; callId?: string }> {
-  let last: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (signal?.aborted) throw signal.reason ?? new Error("aborted");
-    const flight = await openOmniVoiceCall(note);
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          "x-echomancer-token": token,
-        },
-        body,
-        signal: combineSignal(signal, omnivoiceTimeoutMs()),
-      });
-      const callId = modalCallId(response);
-      if (response.status === 429) {
-        await settleOmniVoiceCall(flight, "failure", "busy", callId);
-        throw new OmniVoiceBusyError("OmniVoice is busy");
-      }
-      if (response.status === 502 || response.status === 503 || response.status === 504) {
-        last = new OmniVoiceColdError(`OmniVoice HTTP ${response.status}`);
-        await settleOmniVoiceCall(flight, "failure", `HTTP ${response.status}`, callId);
-        if (attempt === 0) {
-          await delay(2000, signal);
-          continue;
+): Promise<{ response: Response; flight: OmniVoiceFlight | null; callId?: string; postedAt: number }> {
+  const postedAt = Date.now();
+  const jobId = note?.jobId ?? "";
+  const previousBody = jobId ? lastOmniVoiceBodyAt.get(jobId) : undefined;
+  console.log(
+    `[omnivoice] POST job=${jobId} sections=${(note?.sections ?? []).join(",")} since_body_ms=${previousBody == null ? "na" : postedAt - previousBody}`
+  );
+  const cancel = new AbortController();
+  const stopTracking = jobId ? trackOmniVoiceFetch(jobId, cancel) : () => {};
+  const stopped = () => cancel.signal.aborted || (jobId !== "" && isBookHalted(jobId));
+  try {
+    let last: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (stopped()) throw new OmniVoiceCancelledError();
+      if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+      const flight = await openOmniVoiceCall(note);
+      try {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            "x-echomancer-token": token,
+          },
+          body,
+          signal: combineSignal(signal, omnivoiceTimeoutMs(), cancel.signal),
+        });
+        const callId = modalCallId(response);
+        if (response.status === 429) {
+          await settleOmniVoiceCall(flight, "failure", "busy", callId);
+          throw new OmniVoiceBusyError("OmniVoice is busy");
         }
-        throw last;
-      }
-      if (!response.ok) {
-        return { response, flight, callId };
-      }
-      return { response, flight, callId };
-    } catch (err) {
-      if (err instanceof OmniVoiceBusyError || err instanceof OmniVoiceColdError) {
-        if (err instanceof OmniVoiceColdError && attempt === 0) {
-          last = err;
+        if (response.status === 502 || response.status === 503 || response.status === 504) {
+          last = new OmniVoiceColdError(`OmniVoice HTTP ${response.status}`);
+          await settleOmniVoiceCall(flight, "failure", `HTTP ${response.status}`, callId);
+          if (attempt === 0) {
+            await delay(2000, linkedSignal(signal, cancel.signal));
+            continue;
+          }
+          throw last;
+        }
+        return { response, flight, callId, postedAt };
+      } catch (err) {
+        if (stopped()) throw new OmniVoiceCancelledError();
+        if (err instanceof OmniVoiceBusyError || err instanceof OmniVoiceColdError) {
+          if (err instanceof OmniVoiceColdError && attempt === 0) {
+            last = err;
+            continue;
+          }
+          throw err;
+        }
+        if (signal?.aborted) throw err;
+        if (isTimeout(err)) {
+          await settleOmniVoiceCall(
+            flight,
+            "timeout",
+            err instanceof Error ? err.message : "OmniVoice timed out",
+            functionCallIdFrom(err)
+          );
+          // One shot. Cancel the FunctionCall when its id is known so Modal
+          // does not boot a second GPU for the abandoned input.
+          const callId = functionCallIdFrom(err);
+          cancelOmniVoiceCall(callId, "client timeout");
+          console.warn(
+            `[omnivoice] client timeout${callId ? ` call ${callId.slice(0, 12)}` : ""}`
+          );
+          throw new OmniVoiceColdError(
+            err instanceof Error ? err.message : "OmniVoice timed out",
+            { timedOut: true }
+          );
+        }
+        last = err;
+        await settleOmniVoiceCall(
+          flight,
+          "failure",
+          err instanceof Error ? err.message : "OmniVoice failed"
+        );
+        if (attempt === 0) {
+          await delay(2000, linkedSignal(signal, cancel.signal));
           continue;
         }
         throw err;
       }
-      if (signal?.aborted) throw err;
-      if (isTimeout(err)) {
-        await settleOmniVoiceCall(
-          flight,
-          "timeout",
-          err instanceof Error ? err.message : "OmniVoice timed out",
-          functionCallIdFrom(err)
-        );
-        // One shot. Cancel the FunctionCall when its id is known so Modal
-        // does not boot a second GPU for the abandoned input.
-        const callId = functionCallIdFrom(err);
-        cancelOmniVoiceCall(callId, "client timeout");
-        console.warn(
-          `[omnivoice] client timeout${callId ? ` call ${callId.slice(0, 12)}` : ""}`
-        );
-        throw new OmniVoiceColdError(
-          err instanceof Error ? err.message : "OmniVoice timed out",
-          { timedOut: true }
-        );
-      }
-      last = err;
-      await settleOmniVoiceCall(
-        flight,
-        "failure",
-        err instanceof Error ? err.message : "OmniVoice failed"
-      );
-      if (attempt === 0) {
-        await delay(2000, signal);
-        continue;
-      }
-      throw err;
     }
+    throw last instanceof Error ? last : new OmniVoiceColdError("OmniVoice did not answer");
+  } finally {
+    stopTracking();
   }
-  throw last instanceof Error ? last : new OmniVoiceColdError("OmniVoice did not answer");
 }
 
-function combineSignal(signal: AbortSignal | undefined, ms: number): AbortSignal {
+function linkedSignal(signal: AbortSignal | undefined, cancel: AbortSignal): AbortSignal {
+  return signal ? AbortSignal.any([signal, cancel]) : cancel;
+}
+
+function combineSignal(
+  signal: AbortSignal | undefined,
+  ms: number,
+  cancel?: AbortSignal
+): AbortSignal {
   const timeout = AbortSignal.timeout(ms);
-  if (!signal) return timeout;
-  return AbortSignal.any([signal, timeout]);
+  const parts = [timeout, cancel, signal].filter((part): part is AbortSignal => Boolean(part));
+  if (parts.length === 1) return parts[0]!;
+  return AbortSignal.any(parts);
 }
 
 function functionCallIdFrom(err: unknown): string | undefined {

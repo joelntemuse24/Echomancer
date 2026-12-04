@@ -311,6 +311,86 @@ describe("clone provider pinning", () => {
     expect(bodies.filter((body) => Array.isArray(body.items))).toHaveLength(1);
   });
 
+  it("aborts an in-flight OmniVoice call when the book is cancelled", async () => {
+    const { resetModalCloneRuntimeForTests } = await import(
+      "@/lib/tts/providers/modal-clone"
+    );
+    resetModalCloneRuntimeForTests();
+    configureModal();
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      const href = String(url);
+      if (!href.includes("omnivoice")) throw new Error(`unexpected ${href}`);
+      const body = JSON.parse(String(init?.body ?? "{}")) as { warm?: boolean; items?: unknown };
+      if (body.warm === true) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      const signal = init?.signal;
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          return;
+        }
+        signal?.addEventListener(
+          "abort",
+          () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          { once: true }
+        );
+      });
+      throw new Error("fetch continued after abort");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await seedCloneJob(`${"A sentence. ".repeat(200)}\n\n${"Another sentence. ".repeat(200)}`);
+    await fakeAdapter();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { drainBookCalls } = await import("@/lib/remote/drain-book");
+    const { releaseJobFlights } = await import("@/lib/remote/layer");
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const tick = processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+      await vi.waitUntil(() =>
+        fetchMock.mock.calls.some((call) => {
+          const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? "{}")) as {
+            items?: unknown;
+          };
+          return Array.isArray(body.items);
+        })
+      );
+      await execute(
+        `UPDATE jobs SET status = 'cancelled', error_message = 'Cancelled by user',
+           processing_lease_token = NULL, lease_expires_at = NULL
+         WHERE id = ?`,
+        [JOB_ID]
+      );
+      await drainBookCalls(JOB_ID, "cancelled");
+      const result = await tick;
+      expect(result.claimMiss).toBe("held");
+      const itemCalls = fetchMock.mock.calls.filter((call) => {
+        const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? "{}")) as {
+          items?: unknown;
+        };
+        return Array.isArray(body.items);
+      });
+      expect(itemCalls).toHaveLength(1);
+      expect((itemCalls[0]?.[1] as RequestInit).signal?.aborted).toBe(true);
+      const row = await jobRow(JOB_ID);
+      expect(row?.status).toBe("cancelled");
+      expect(row?.provider_pin).toBe("omnivoice");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      releaseJobFlights(JOB_ID, { resume: true });
+    }
+  });
+
   it("keeps an in-flight S2 pin on S2 when OmniVoice is configured", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"

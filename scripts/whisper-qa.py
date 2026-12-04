@@ -76,6 +76,12 @@ def main():
     if not raw:
         fail("no audio on stdin")
 
+    # `--words` is the OmniVoice reference cut. VAD stays off so the
+    # timestamps stay on the original timeline (VAD drops leading silence).
+    # The audio is a numpy array: faster-whisper's file loader uses PyAV,
+    # and PyAV on this box rejects metadata_errors.
+    words_on = "--words" in sys.argv
+
     started = time.time()
     try:
         audio = pcm_to_float(decode_to_pcm(raw))
@@ -101,15 +107,30 @@ def main():
             beam_size=BEAM,
             # VAD drops the leading/trailing silence a TTS turn may carry, and
             # prevents Whisper's worst failure mode (looping on near-silence).
-            vad_filter=True,
+            # The word-timestamp path leaves it off so a cut uses the file's clock.
+            vad_filter=not words_on,
+            word_timestamps=words_on,
         )
-        text = " ".join(seg.text.strip() for seg in segments).strip()
+        segment_list = list(segments)
+        text = " ".join(seg.text.strip() for seg in segment_list).strip()
+        words = []
+        if words_on:
+            for seg in segment_list:
+                for word in seg.words or []:
+                    token = (word.word or "").strip()
+                    if not token:
+                        continue
+                    words.append({
+                        "word": token,
+                        "start": round(float(word.start), 3),
+                        "end": round(float(word.end), 3),
+                    })
         stt_sec = time.time() - stt_started
     except Exception as exc:  # noqa: BLE001
         fail("transcribe failed: %s" % exc)
         return
 
-    sys.stdout.write(json.dumps({
+    payload = {
         "ok": True,
         "text": text,
         "model": MODEL,
@@ -119,7 +140,10 @@ def main():
         "sttSec": round(stt_sec, 3),
         "rtf": round(stt_sec / duration, 4) if duration > 0 else None,
         "wallSec": round(time.time() - started, 3),
-    }))
+    }
+    if words_on:
+        payload["words"] = words
+    sys.stdout.write(json.dumps(payload))
     sys.stdout.flush()
 
 

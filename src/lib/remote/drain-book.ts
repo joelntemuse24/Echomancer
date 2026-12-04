@@ -15,6 +15,7 @@ import {
   s2ControlOrigin,
   s2Fleet,
 } from "@/lib/tts/providers/modal-clone-call";
+import { abortOmniVoiceFetches } from "@/lib/tts/providers/omnivoice";
 
 let testHooks: DrainOps | null = null;
 
@@ -103,6 +104,7 @@ function controlPlaneReady(): boolean {
  */
 export async function drainBookCalls(jobId: string, reason: string): Promise<DrainReport | null> {
   haltBook(jobId, reason);
+  abortOmniVoiceFetches(jobId);
   await resolveOpenS2Keys(jobId).catch(() => undefined);
   const callIds = bookCallIds(jobId);
   const app = process.env.S2C_APP_NAME?.trim() || "echomancer-s2-clone";
