@@ -10,8 +10,6 @@
 import { query } from "@/lib/turso";
 import { drainBookCalls } from "@/lib/remote/drain-book";
 import {
-  dailySpend,
-  defaultBudgetCaps,
   haltBook,
   modalAppRegistry,
   orphanedFlights,
@@ -20,7 +18,6 @@ import {
   noteFlightPolled,
   noteFlightNotFound,
   clearFlightNotFound,
-  reapStaleFlights,
   remoteFlights,
   setRemoteEventSink,
   setRemoteFlightStamp,
@@ -41,7 +38,6 @@ import {
   loadActiveBrakes,
   persistRemoteEvent,
   closeOrphanedRemoteCalls,
-  repairInflatedRemoteCalls,
   stampOpenRemoteCall,
 } from "@/lib/remote/store";
 
@@ -193,12 +189,6 @@ export async function reconcileRemoteCalls(): Promise<void> {
   setRemoteFlightStamp((flight) => {
     void stampOpenRemoteCall(flight);
   });
-  await repairInflatedRemoteCalls().catch((err) => {
-    console.warn(
-      "[remote] inflated-call repair failed",
-      err instanceof Error ? err.message : err
-    );
-  });
   await closeOrphanedRemoteCalls().catch((err) => {
     console.warn(
       "[remote] open-call close failed",
@@ -206,10 +196,6 @@ export async function reconcileRemoteCalls(): Promise<void> {
     );
   });
   await hydrateOpenRemoteCalls();
-  const reaped = reapStaleFlights();
-  if (reaped > 0) {
-    console.info(`[remote] reaped ${reaped} stale call(s) at a fixed end`);
-  }
   await pollStoredS2Calls().catch((err) => {
     console.warn(
       "[remote] stored call poll failed",
@@ -248,17 +234,13 @@ export async function reconcileRemoteCalls(): Promise<void> {
       haltBook(jobId, "orphaned");
     }
   }
-  const spend = dailySpend();
-  const caps = defaultBudgetCaps();
   for (const app of modalAppRegistry()) {
     const watchdog = planWatchdog({
       app,
       runningContainers: 0,
       owningJobIds: [],
-      dailySpendUsd: spend.usd,
-      dailyCapUsd: caps.dailyUsd,
     });
-    const health = planHealthCheck({ app, restoreMs: null, alreadySpentMs: 0 });
+    const health = planHealthCheck({ app, restoreMs: null });
     console.info(
       `[remote] ${app.id} watchdog=${watchdog.action} health=${health.action} min_containers=${app.minContainers}`
     );

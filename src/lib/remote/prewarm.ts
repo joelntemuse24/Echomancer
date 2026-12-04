@@ -30,8 +30,6 @@ export async function prewarmS2Clone(): Promise<"ready" | "unconfigured"> {
     provider: "prewarm",
     path: "warm",
     sections: ["s2"],
-    estMs: 90_000,
-    estCostUsd: 0.1,
   });
   if (admitted.kind === "join") return "ready";
   if (admitted.kind === "blocked") return "unconfigured";

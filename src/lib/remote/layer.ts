@@ -9,12 +9,11 @@
  * - idempotency keys
  * - per-path timeouts (the caller may also arm its own clock)
  * - cancel verification: NotFound and any non-terminal status are still live
- * - cost and time budgets per book and per day (enforced outside Vitest,
- *   and whenever a caller passes caps)
  * - a structured event log
  *
- * Cancellation, worker restart, and the daily health check all read the
- * same flights. Nothing here dials Modal, Fish, or a GPU.
+ * Cancellation and worker restart read the same flights. Nothing here
+ * dials Modal, Fish, or a GPU, and nothing here prices or refuses a call
+ * for spend or elapsed time.
  */
 
 import { randomBytes } from "node:crypto";
@@ -30,9 +29,6 @@ const TERMINAL = new Set<RemoteOutcome>([
   "timeout",
   "abandoned",
 ]);
-
-/** Trailing window the daily GPU budget is measured against. */
-export const REMOTE_DAY_MS = 24 * 60 * 60_000;
 
 export function isTerminalOutcome(outcome: RemoteOutcome): boolean {
   return TERMINAL.has(outcome);
@@ -66,8 +62,6 @@ export type Flight = {
   tag?: string;
   startedAt: number;
   endedAt?: number;
-  estCostUsd: number;
-  estMs: number;
 };
 
 export type AdmitInput = {
@@ -78,24 +72,7 @@ export type AdmitInput = {
   sections?: string[];
   idempotencyKey?: string;
   callId?: string;
-  estCostUsd?: number;
-  estMs?: number;
   now?: number;
-  /**
-   * Sections in the whole book. When set, the per-book dollar and wall caps
-   * scale to this call's per-section estimate times {@link REMOTE_BOOK_MARGIN}.
-   * Daily caps stay fixed.
-   */
-  bookSections?: number;
-  /** Parallel lanes that share one wall clock. Defaults to 1. */
-  bookLanes?: number;
-};
-
-type BudgetCaps = {
-  bookUsd: number;
-  dailyUsd: number;
-  bookMs: number;
-  dailyMs: number;
 };
 
 const flights = new Map<string, Flight>();
@@ -105,147 +82,6 @@ const drainRequests = new Set<string>();
 let seq = 0;
 let eventSink: ((event: RemoteEvent) => void) | null = null;
 let stampSink: ((flight: Flight) => void) | null = null;
-
-/**
- * Dollar reservations from `started` rows. Wall time is the merged span,
- * and only the part that sits inside the trailing day counts as today.
- * Fish and previews set `gpu` false: they are not Modal GPU time.
- */
-export type SpendRow = {
-  key: string;
-  jobId?: string;
-  provider?: RemoteProvider;
-  path?: RemotePath;
-  /** False for Fish. Omitted rows still count. A GPU provider counts even when this is false. */
-  gpu?: boolean;
-  usd: number;
-  start: number;
-  end: number;
-  /** Set when a terminal end was written. Later passes leave it alone. */
-  closed?: boolean;
-  /** Loaded from `remote_calls`. A later snapshot drops it when the key is gone. */
-  persisted?: boolean;
-};
-
-/**
- * Fish is the hosted HTTP API, including its preview bake. It is not Modal
- * GPU time. Kokoro (Drew, Esther, George, Walter) is CPU. A $0.01 reservation
- * on that path is a token, and charging it as GPU time failed a 2,505-section
- * book once the merged wall passed six hours. Clone GPU and Modal CPU still
- * count, including a call labelled `preview`.
- */
-const GPU_BUDGET_PROVIDERS = new Set<RemoteProvider>([
-  "s2-clone",
-  "modal-cpu",
-  "prewarm",
-]);
-
-export function countsTowardGpuBudget(provider: RemoteProvider, path: RemotePath): boolean {
-  if (GPU_BUDGET_PROVIDERS.has(provider)) return true;
-  if (provider === "fish" || provider === "omnivoice" || provider === "kokoro") return false;
-  if (path === "preview" || provider === "preview") return false;
-  return true;
-}
-
-let spend: SpendRow[] = [];
-
-export function mergedIntervalMs(intervals: Array<[number, number]>): number {
-  const sorted = intervals
-    .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && end > start)
-    .sort((a, b) => a[0] - b[0]);
-  let total = 0;
-  let cursor = -1;
-  let open = -1;
-  for (const [start, end] of sorted) {
-    if (cursor < 0 || start > cursor) {
-      if (cursor >= 0) total += cursor - open;
-      open = start;
-      cursor = end;
-    } else if (end > cursor) {
-      cursor = end;
-    }
-  }
-  if (cursor >= 0) total += cursor - open;
-  return total;
-}
-
-/** One second is one reservation. Milliseconds and a truncated reload match. */
-function spendIdentity(row: SpendRow): string {
-  return `${row.key}|${Math.floor(row.start / 1000)}`;
-}
-
-function rememberSpend(flight: Flight): void {
-  const row: SpendRow = {
-    key: flight.key,
-    jobId: flight.jobId,
-    provider: flight.provider,
-    path: flight.path,
-    gpu: countsTowardGpuBudget(flight.provider, flight.path),
-    usd: flight.estCostUsd,
-    start: flight.startedAt,
-    end: flight.startedAt + (flight.estMs > 0 ? flight.estMs : 0),
-    // Open until a terminal end is written. Elapsed time and the remaining
-    // reservation both count; a still-live observation must not freeze either.
-    closed: false,
-  };
-  if (spend.some((existing) => spendIdentity(existing) === spendIdentity(row))) return;
-  spend.push(row);
-}
-
-function closeSpend(flight: Flight): void {
-  const row = spend.find(
-    (item) => item.key === flight.key && Math.abs(item.start - flight.startedAt) < 1_000
-  );
-  if (!row || flight.endedAt == null || row.closed) return;
-  // A still-live or unconfirmed observation is not the end of the call.
-  // Replacing the reservation with that timestamp drops the rest of the
-  // estimate, and the next admission then fits under the cap.
-  if (
-    flight.status !== "success" &&
-    flight.status !== "failure" &&
-    flight.status !== "cancelled" &&
-    flight.status !== "timeout"
-  ) {
-    return;
-  }
-  row.end = flight.endedAt;
-  row.closed = true;
-}
-
-/**
- * Replace the dollar ledger with rows loaded from `remote_calls`.
- * A flight key in that snapshot replaces the memory row, so a reload
- * cannot append a second copy of the same reservation. A memory row
- * whose start is newer than the snapshot is kept: it has not been written.
- */
-export function replacePersistedSpend(rows: SpendRow[]): void {
-  const incoming = rows.map((row) => ({ ...row, persisted: true }));
-  const incomingIds = new Set(incoming.map(spendIdentity));
-  const incomingKeys = new Set(incoming.map((row) => row.key));
-  const newest = new Map<string, number>();
-  for (const row of incoming) {
-    newest.set(row.key, Math.max(newest.get(row.key) ?? 0, row.start));
-  }
-  const memory = spend.filter((row) => {
-    if (incomingIds.has(spendIdentity(row))) return false;
-    // A previous snapshot row whose flight is no longer `started` must not
-    // keep charging after a repair or a retry reset.
-    if (row.persisted && !incomingKeys.has(row.key)) return false;
-    const persisted = newest.get(row.key);
-    if (persisted == null) return true;
-    return row.start > persisted + 1_000;
-  });
-  spend = [...incoming, ...memory];
-}
-
-/** Drop this book's reservations. The next snapshot is the source of truth. */
-export function forgetJobSpend(jobId: string): void {
-  spend = spend.filter((row) => row.jobId !== jobId);
-}
-
-export function spendRows(): readonly SpendRow[] {
-  return spend;
-}
 
 export function setRemoteEventSink(fn: ((event: RemoteEvent) => void) | null): void {
   eventSink = fn;
@@ -268,7 +104,6 @@ export function resetRemoteLayerForTests(): void {
   events.length = 0;
   halted.clear();
   drainRequests.clear();
-  spend = [];
   seq = 0;
   eventSink = null;
   stampSink = null;
@@ -315,7 +150,6 @@ function record(partial: Omit<RemoteEvent, "id" | "startedAt"> & { startedAt?: n
     callTag: partial.callTag,
     outcome: partial.outcome,
     endedAt: partial.endedAt,
-    estCostUsd: partial.estCostUsd,
     error: partial.error,
   };
   events.push(event);
@@ -346,12 +180,11 @@ export function haltBook(jobId: string, reason: string): void {
  * Close this book's open in-memory flights that have no remote call id.
  *
  * A Kokoro HTTP call lives only in this process. Left `still_live`, it
- * blocks the same section until the 6h book cap. An S2 flight is left
- * alone even when it has no call id yet, because forgetting it lets the
- * next tick boot a second GPU. A flight that already has a call id stays
- * too: drain cancels that id. `resume` also clears a halt, so
- * Retry can admit a new call. A flight that is already terminal is left
- * as it is.
+ * blocks the same section. An S2 flight is left alone even when it has
+ * no call id yet, because forgetting it lets the next tick boot a second
+ * GPU. A flight that already has a call id stays too: drain cancels that
+ * id. `resume` also clears a halt, so Retry can admit a new call. A
+ * flight that is already terminal is left as it is.
  */
 export function releaseJobFlights(jobId: string, opts?: { resume?: boolean }): number {
   if (!jobId) return 0;
@@ -360,9 +193,8 @@ export function releaseJobFlights(jobId: string, opts?: { resume?: boolean }): n
   for (const flight of [...flights.values()]) {
     if (flight.jobId !== jobId) continue;
     // An S2 submit can still boot a GPU after this process forgets it.
-    // Drain cancels a call id; a row with no id yet stays until that
-    // path or the book budget. Kokoro has no call id, and that is the
-    // flight this release is for.
+    // Drain cancels a call id; a row with no id yet stays. Kokoro has no
+    // call id, and that is the flight this release is for.
     if (flight.provider === "s2-clone") continue;
     if (flight.callId) continue;
     if (
@@ -411,242 +243,16 @@ function sameSections(a: string[], b: string[]): boolean {
 export type AdmitResult =
   | { kind: "start"; flight: Flight; finish: (outcome: FlightStatus, error?: string) => void }
   | { kind: "join"; promise: Promise<unknown> }
-  | { kind: "blocked"; reason: "cancelled" | "in_flight" | "budget"; flight?: Flight };
+  | { kind: "blocked"; reason: "cancelled" | "in_flight"; flight?: Flight };
 
-function budgetsEnabled(force: boolean | undefined): boolean {
-  if (force === true) return true;
-  if (force === false) return false;
-  if (process.env.VITEST && process.env.REMOTE_ENFORCE_BUDGETS !== "1") return false;
-  return process.env.REMOTE_ENFORCE_BUDGETS !== "0";
-}
 
-export function defaultBudgetCaps(env: NodeJS.ProcessEnv = process.env): BudgetCaps {
-  const num = (name: string, fallback: number) => {
-    const raw = Number(env[name] ?? "");
-    return Number.isFinite(raw) && raw > 0 ? raw : fallback;
-  };
-  return {
-    bookUsd: num("REMOTE_BOOK_BUDGET_USD", 20),
-    dailyUsd: num("REMOTE_DAILY_BUDGET_USD", 80),
-    bookMs: num("REMOTE_BOOK_BUDGET_MS", 6 * 60 * 60_000),
-    dailyMs: num("REMOTE_DAILY_BUDGET_MS", 12 * 60 * 60_000),
-  };
-}
-
-/** One call cannot be charged longer than a book's own time budget. */
-export function remoteCallCapMs(env: NodeJS.ProcessEnv = process.env): number {
-  return defaultBudgetCaps(env).bookMs;
-}
-
-/** Headroom over a book's own per-section estimate. */
-export const REMOTE_BOOK_MARGIN = 3;
-
-/**
- * Per-book caps for a book of `bookSections`.
- *
- * The fixed $20 / 6h floor still applies. Above that, the cap is the
- * section count times this call's per-section cost and time, times
- * {@link REMOTE_BOOK_MARGIN}. Wall time is divided by lanes because the
- * ledger merges parallel calls onto one clock.
- */
-export function scaledBookCaps(
-  input: {
-    bookSections: number;
-    callSections: number;
-    callUsd: number;
-    callMs: number;
-    lanes?: number;
-    margin?: number;
-  },
-  floor: Pick<BudgetCaps, "bookUsd" | "bookMs"> = defaultBudgetCaps()
-): { bookUsd: number; bookMs: number } {
-  const bookSections = Math.max(1, Math.floor(input.bookSections) || 1);
-  const callSections = Math.max(1, Math.floor(input.callSections) || 1);
-  const margin = input.margin && input.margin > 0 ? input.margin : REMOTE_BOOK_MARGIN;
-  const lanes = Math.max(1, Math.floor(input.lanes ?? 1) || 1);
-  const perUsd = Math.max(0, input.callUsd) / callSections;
-  const perMs = Math.max(0, input.callMs) / callSections;
-  return {
-    bookUsd: Math.max(floor.bookUsd, bookSections * perUsd * margin),
-    bookMs: Math.max(floor.bookMs, Math.ceil((bookSections * perMs * margin) / lanes)),
-  };
-}
-
-/**
- * A book that already has audio, or that has not failed six sections, is
- * parked. Six failures and no ready section is the runaway.
- */
-export function remoteBudgetDisposition(input: {
-  readySections: number;
-  failedSections: number;
-}): "park" | "fail" {
-  const ready = Math.max(0, Math.floor(input.readySections) || 0);
-  const failed = Math.max(0, Math.floor(input.failedSections) || 0);
-  if (ready > 0) return "park";
-  if (failed >= 6) return "fail";
-  return "park";
-}
-
-function rowCountsAsGpu(row: SpendRow): boolean {
-  // Provider wins over a stored `gpu: false`. A clone row must not leave
-  // the ledger because an older writer marked the preview flag.
-  if (row.provider) return countsTowardGpuBudget(row.provider, row.path ?? "book");
-  return row.gpu !== false;
-}
-
-/**
- * The span this row is allowed to charge.
- * An open row runs until now and keeps a future reservation. A closed row
- * stays on the end that was stored. A span longer than the per-call cap
- * keeps its most recent cap of time, so a tail that still sits in the
- * trailing day is charged and a stretched abandoned row cannot fill it.
- */
-export function chargedInterval(row: SpendRow, now: number): [number, number] | null {
-  if (!rowCountsAsGpu(row)) return null;
-  if (!Number.isFinite(row.start)) return null;
-  const storedEnd = row.end > row.start ? row.end : row.start;
-  const end = row.closed === false ? Math.max(now, storedEnd) : storedEnd;
-  let start = row.start;
-  const cap = remoteCallCapMs();
-  if (end - start > cap) start = end - cap;
-  if (!(end > start)) return null;
-  return [start, end];
-}
-
-function intervalsOf(rows: readonly SpendRow[], now: number): Array<[number, number]> {
-  const intervals: Array<[number, number]> = [];
-  for (const row of rows) {
-    const interval = chargedInterval(row, now);
-    if (interval) intervals.push(interval);
-  }
-  return intervals;
-}
-
-/**
- * Elapsed time merges: Kokoro lanes share one wall clock. Time still in
- * the future is a reservation and is summed, because those calls run one
- * after another on the single GPU and overlapping them from `now` would
- * let several book estimates hide inside one interval.
- */
-function accountedMs(intervals: Array<[number, number]>, now: number): number {
-  const elapsed: Array<[number, number]> = [];
-  let reserved = 0;
-  for (const [start, end] of intervals) {
-    if (!(end > start)) continue;
-    const elapsedEnd = Math.min(end, now);
-    if (elapsedEnd > start) elapsed.push([start, elapsedEnd]);
-    if (end > now) {
-      const reserveStart = Math.max(start, now);
-      if (end > reserveStart) reserved += end - reserveStart;
-    }
-  }
-  return mergedIntervalMs(elapsed) + reserved;
-}
-
-/** Dollars and one wall clock for this book. Parallel lanes overlap. Fish does not count. */
-export function bookSpend(jobId: string, now = Date.now()): { usd: number; ms: number } {
-  const rows = spend.filter((row) => row.jobId === jobId && rowCountsAsGpu(row));
-  return {
-    usd: rows.reduce((sum, row) => sum + row.usd, 0),
-    ms: accountedMs(intervalsOf(rows, now), now),
-  };
-}
-
-/**
- * GPU time and dollars whose span overlaps the trailing 24h.
- * Each call contributes only that overlap, and never more than its own
- * capped wall time. A reservation that has not been spent yet still counts,
- * so a second book cannot be admitted against an estimate that was clipped
- * down to the few seconds since the first call started.
- */
-export function dailySpend(now = Date.now()): { usd: number; ms: number } {
-  return dailySpendOf(spend, now);
-}
-
-export function dailySpendOf(rows: readonly SpendRow[], now = Date.now()): { usd: number; ms: number } {
-  const windowStart = now - REMOTE_DAY_MS;
-  let usd = 0;
-  const intervals: Array<[number, number]> = [];
-  for (const row of rows) {
-    if (!rowCountsAsGpu(row)) continue;
-    const interval = chargedInterval(row, now);
-    let overlaps = false;
-    if (interval) {
-      const start = Math.max(interval[0], windowStart);
-      const end = interval[1];
-      if (end > start) {
-        overlaps = true;
-        intervals.push([start, end]);
-      }
-    }
-    const prospective = row.start >= now - 1_000 && row.start <= now + 1_000;
-    if (overlaps || prospective) usd += row.usd;
-  }
-  return { usd, ms: accountedMs(intervals, now) };
-}
-
-/**
- * True when this call would be refused for the GPU budget. Reads the
- * ledger and does not reserve a flight or write a row.
- */
-export function remoteBudgetBlocks(
-  input: AdmitInput & { enforceBudget?: boolean; caps?: Partial<BudgetCaps> }
-): boolean {
-  const now = input.now ?? Date.now();
-  const sections = (input.sections ?? []).map(String);
-  if (!budgetsEnabled(input.enforceBudget) || !countsTowardGpuBudget(input.provider, input.path)) {
-    return false;
-  }
-  const estCostUsd = Math.max(0, input.estCostUsd ?? 0);
-  const estMs = Math.max(0, input.estMs ?? 0);
-  const floor = { ...defaultBudgetCaps(), ...input.caps };
-  const scaled =
-    input.bookSections && input.bookSections > 0
-      ? scaledBookCaps(
-          {
-            bookSections: input.bookSections,
-            callSections: Math.max(1, sections.length),
-            callUsd: estCostUsd,
-            callMs: estMs,
-            lanes: input.bookLanes,
-          },
-          floor
-        )
-      : null;
-  const caps = scaled ? { ...floor, bookUsd: scaled.bookUsd, bookMs: scaled.bookMs } : floor;
-  if (estMs > caps.bookMs || estMs > caps.dailyMs) return true;
-  const pending: SpendRow = {
-    key: "pending",
-    jobId: input.jobId,
-    provider: input.provider,
-    path: input.path,
-    gpu: true,
-    usd: estCostUsd,
-    start: now,
-    end: now + estMs,
-  };
-  const bookRows = input.jobId
-    ? spend.filter((row) => row.jobId === input.jobId && rowCountsAsGpu(row))
-    : [];
-  const dayRows = spend.filter((row) => rowCountsAsGpu(row));
-  const bookUsd = bookRows.reduce((sum, row) => sum + row.usd, 0);
-  const bookWall = input.jobId ? accountedMs(intervalsOf([...bookRows, pending], now), now) : 0;
-  const day = dailySpendOf([...dayRows, pending], now);
-  return (
-    (Boolean(input.jobId) && (bookUsd + estCostUsd > caps.bookUsd || bookWall > caps.bookMs)) ||
-    day.usd > caps.dailyUsd ||
-    day.ms > caps.dailyMs
-  );
-}
 
 /**
  * Admit one remote call. A running identical call is joined. Any overlap
  * with a call that is still live (including after the local wait aborted)
  * is refused. A halted book never starts a new call.
  */
-export function admitRemoteCall(
-  input: AdmitInput & { enforceBudget?: boolean; caps?: Partial<BudgetCaps> }
-): AdmitResult {
+export function admitRemoteCall(input: AdmitInput): AdmitResult {
   const now = input.now ?? Date.now();
   const sections = (input.sections ?? []).map(String);
   const key = flightKey({ provider: input.provider, jobId: input.jobId, sections });
@@ -703,33 +309,6 @@ export function admitRemoteCall(
     return { kind: "blocked", reason: "in_flight", flight };
   }
 
-  const estCostUsd = Math.max(0, input.estCostUsd ?? 0);
-  const estMs = Math.max(0, input.estMs ?? 0);
-  if (
-    remoteBudgetBlocks({
-      ...input,
-      sections,
-      estCostUsd,
-      estMs,
-      now,
-    })
-  ) {
-    record({
-      flightKey: key,
-      idempotencyKey,
-      provider: input.provider,
-      path: input.path,
-      jobId: input.jobId,
-      section: sections.join(","),
-      outcome: "refused",
-      startedAt: now,
-      endedAt: now,
-      estCostUsd,
-      error: "budget",
-    });
-    return { kind: "blocked", reason: "budget" };
-  }
-
   const flight: Flight = {
     key,
     idempotencyKey,
@@ -740,8 +319,6 @@ export function admitRemoteCall(
     status: "running",
     callId: input.callId,
     startedAt: now,
-    estCostUsd,
-    estMs,
   };
   flights.set(key, flight);
   record({
@@ -754,9 +331,7 @@ export function admitRemoteCall(
     callId: input.callId,
     outcome: "started",
     startedAt: now,
-    estCostUsd,
   });
-  rememberSpend(flight);
 
   let settled = false;
   const finish = (outcome: FlightStatus, error?: string) => {
@@ -764,7 +339,6 @@ export function admitRemoteCall(
     settled = true;
     flight.status = outcome;
     flight.endedAt = Date.now();
-    closeSpend(flight);
     if (outcome !== "still_live") flight.promise = undefined;
     const recorded: RemoteOutcome =
       outcome === "still_live" ? "still_live" : outcome === "running" ? "started" : outcome;
@@ -780,7 +354,6 @@ export function admitRemoteCall(
       outcome: recorded,
       startedAt: flight.startedAt,
       endedAt: flight.endedAt,
-      estCostUsd: flight.estCostUsd,
       error,
     });
   };
@@ -788,8 +361,6 @@ export function admitRemoteCall(
 }
 
 export type RunRemoteInput<T> = AdmitInput & {
-  enforceBudget?: boolean;
-  caps?: Partial<BudgetCaps>;
   timeoutMs?: number;
   signal?: AbortSignal;
   /**
@@ -814,14 +385,11 @@ export async function runRemoteCall<T>(input: RunRemoteInput<T>): Promise<T> {
   const admitted = admitRemoteCall(input);
   if (admitted.kind === "join") return admitted.promise as Promise<T>;
   if (admitted.kind === "blocked") {
-    const code = admitted.reason === "budget" ? "budget" : admitted.reason === "cancelled" ? "cancelled" : "in_flight";
     throw new RemoteCallRefused(
       admitted.reason === "cancelled"
         ? "This book was stopped."
-        : admitted.reason === "budget"
-          ? "This book is over its remote-call budget."
-          : "A remote call for this section is already in flight.",
-      code
+        : "A remote call for this section is already in flight.",
+      admitted.reason
     );
   }
   const { flight, finish } = admitted;
@@ -957,8 +525,6 @@ export function rememberTrackedCall(input: {
     status: "still_live",
     callId: id,
     startedAt: Date.now(),
-    estCostUsd: 0,
-    estMs: 0,
   };
   flights.set(key, flight);
   stampSink?.(flight);
@@ -1028,14 +594,10 @@ export function settleFlightCall(
     ) {
       continue;
     }
-    // The stored end is this observation. The charge is capped later, so a
-    // real tail inside the trailing day is not replaced by the first six
-    // hours of the call. A later pass does not write this flight again.
     const end = Math.max(flight.startedAt, now);
     flight.status = outcome;
     flight.endedAt = end;
     flight.promise = undefined;
-    closeSpend(flight);
     record({
       flightKey: flight.key,
       idempotencyKey: flight.idempotencyKey,
@@ -1052,28 +614,10 @@ export function settleFlightCall(
   }
 }
 
-/**
- * End used the first time a call is reaped.
- * A recent heartbeat wins when it is inside the cap. Otherwise the end is
- * `now` for a call that just finished, or the cap for one that has already
- * been open longer than a book is allowed to run. It is not `now` merely
- * because a later cleanup pass observed the row.
- */
-export function terminalEnd(flight: Pick<Flight, "startedAt" | "polledAt" | "endedAt">, now: number): number {
-  // Already closed once. A later cleanup must not slide the end forward.
+/** An end already written stays. A later cleanup does not slide it forward. */
+export function terminalEnd(flight: Pick<Flight, "startedAt" | "endedAt">, now: number): number {
   if (flight.endedAt != null && flight.endedAt > flight.startedAt) {
     return flight.endedAt;
-  }
-  const capEnd = flight.startedAt + remoteCallCapMs();
-  // A heartbeat inside the cap is the last time the call was seen alive.
-  // Past the cap the observation is `now`: the charge keeps only the most
-  // recent cap of that span, which is the part still inside the day.
-  if (
-    flight.polledAt != null &&
-    flight.polledAt > flight.startedAt &&
-    flight.polledAt <= capEnd
-  ) {
-    return Math.min(flight.polledAt, now);
   }
   return Math.max(flight.startedAt, now);
 }
@@ -1094,7 +638,6 @@ export function abandonFlight(flight: Flight, now = Date.now()): boolean {
   flight.status = "cancelled";
   flight.endedAt = end;
   flight.promise = undefined;
-  closeSpend(flight);
   record({
     flightKey: flight.key,
     idempotencyKey: flight.idempotencyKey,
@@ -1110,17 +653,6 @@ export function abandonFlight(flight: Flight, now = Date.now()): boolean {
     error: "abandoned",
   });
   return true;
-}
-
-/** Open flights older than the per-call cap. Each one is closed once. */
-export function reapStaleFlights(now = Date.now()): number {
-  const cap = remoteCallCapMs();
-  let closed = 0;
-  for (const flight of flights.values()) {
-    if (now - flight.startedAt < cap) continue;
-    if (abandonFlight(flight, now)) closed += 1;
-  }
-  return closed;
 }
 
 /**
@@ -1263,7 +795,6 @@ export async function executeDrain(
         flight.status = "cancelled";
         flight.endedAt = Date.now();
         flight.promise = undefined;
-        closeSpend(flight);
         record({
           flightKey: flight.key,
           idempotencyKey: flight.idempotencyKey,
@@ -1378,8 +909,8 @@ export type ModalAppSpec = {
   className: string;
   gpu: boolean;
   minContainers: 0;
+  /** A restore slower than this is unhealthy. It does not stop a book. */
   restoreBudgetMs: number;
-  healthDailyBudgetMs: number;
   maxHealthGpus: number;
   cover: { containers: number; rounds: number; streak: number; scaledown: number };
 };
@@ -1398,7 +929,6 @@ export function modalAppRegistry(env: NodeJS.ProcessEnv = process.env): ModalApp
       gpu: true,
       minContainers: 0,
       restoreBudgetMs: 60_000,
-      healthDailyBudgetMs: 10 * 60_000,
       maxHealthGpus: 1,
       cover: { containers: 3, rounds: 6, streak: 3, scaledown: 300 },
     },
@@ -1409,7 +939,6 @@ export function modalAppRegistry(env: NodeJS.ProcessEnv = process.env): ModalApp
       gpu: false,
       minContainers: 0,
       restoreBudgetMs: 60_000,
-      healthDailyBudgetMs: 10 * 60_000,
       maxHealthGpus: 1,
       cover: { containers: 1, rounds: 2, streak: 1, scaledown: 15 },
     },
@@ -1420,7 +949,6 @@ export function modalAppRegistry(env: NodeJS.ProcessEnv = process.env): ModalApp
       gpu: false,
       minContainers: 0,
       restoreBudgetMs: 60_000,
-      healthDailyBudgetMs: 10 * 60_000,
       maxHealthGpus: 1,
       // Matches `CPU_SCALEDOWN_SECONDS` (10). The five-minute New Book warm
       // is a worker keepalive, not this window.
@@ -1434,35 +962,25 @@ export type HealthProbe = {
   /** Wall clock of one cold placement, or null when it was not attempted. */
   restoreMs: number | null;
   graphs?: string | null;
-  alreadySpentMs: number;
 };
 
 export type HealthDecision =
   | { action: "ok"; reason: string }
   | { action: "skip"; reason: string }
-  | { action: "rewarm"; reason: string; maxGpus: 1; budgetMs: number };
+  | { action: "rewarm"; reason: string; maxGpus: 1 };
 
 /**
- * A cold start that restores inside the budget is healthy. Re-warm only
- * when it does not, and only inside the remaining daily GPU budget.
- * Never raises min_containers.
+ * A cold start that restores inside the probe threshold is healthy.
+ * Re-warm when it does not. Never raises min_containers.
  */
 export function planHealthCheck(probe: HealthProbe): HealthDecision {
   if (probe.app.minContainers !== 0) {
     return { action: "skip", reason: "min_containers must stay 0" };
   }
-  if (probe.alreadySpentMs >= probe.app.healthDailyBudgetMs) {
-    return { action: "skip", reason: "daily health budget spent" };
-  }
   if (probe.restoreMs != null && probe.restoreMs <= probe.app.restoreBudgetMs) {
     const graphs = probe.graphs ?? "";
     if (probe.app.gpu && graphs && !graphs.startsWith("ok(") && !graphs.startsWith("recaptured(")) {
-      return {
-        action: "rewarm",
-        reason: `graphs=${graphs}`,
-        maxGpus: 1,
-        budgetMs: probe.app.healthDailyBudgetMs - probe.alreadySpentMs,
-      };
+      return { action: "rewarm", reason: `graphs=${graphs}`, maxGpus: 1 };
     }
     return { action: "ok", reason: `restore ${Math.round(probe.restoreMs / 1000)}s` };
   }
@@ -1473,7 +991,6 @@ export function planHealthCheck(probe: HealthProbe): HealthDecision {
     action: "rewarm",
     reason: `restore ${Math.round(probe.restoreMs / 1000)}s over ${Math.round(probe.app.restoreBudgetMs / 1000)}s`,
     maxGpus: 1,
-    budgetMs: probe.app.healthDailyBudgetMs - probe.alreadySpentMs,
   };
 }
 
@@ -1482,8 +999,6 @@ export type WatchdogInput = {
   runningContainers: number;
   /** Live jobs that own a container on this app. */
   owningJobIds: readonly string[];
-  dailySpendUsd: number;
-  dailyCapUsd: number;
 };
 
 export type WatchdogDecision =
@@ -1491,9 +1006,9 @@ export type WatchdogDecision =
   | { action: "brake"; reason: string; minContainers: 0; maxContainers: 0 };
 
 /**
- * Brake when containers are up with no owning live job, or the day's
- * spend is over the cap. The brake is max_containers=0, min_containers=0.
- * It does not stop an in-flight compile by itself.
+ * Brake when containers are up with no owning live job. The brake is
+ * max_containers=0, min_containers=0. It does not stop an in-flight compile
+ * by itself.
  */
 export function planWatchdog(input: WatchdogInput): WatchdogDecision {
   if (input.app.minContainers !== 0) {
@@ -1503,14 +1018,6 @@ export function planWatchdog(input: WatchdogInput): WatchdogDecision {
     return {
       action: "brake",
       reason: `${input.runningContainers} container(s) on ${input.app.id} with no live job`,
-      minContainers: 0,
-      maxContainers: 0,
-    };
-  }
-  if (input.dailySpendUsd > input.dailyCapUsd) {
-    return {
-      action: "brake",
-      reason: `daily spend ${input.dailySpendUsd.toFixed(2)} over ${input.dailyCapUsd.toFixed(2)}`,
       minContainers: 0,
       maxContainers: 0,
     };

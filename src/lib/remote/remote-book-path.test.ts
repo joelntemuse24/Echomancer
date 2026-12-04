@@ -5,12 +5,9 @@ import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
 import { resetDatabase } from "@/test/harness";
 import {
   admitRemoteCall,
-  bookSpend,
-  mergedIntervalMs,
   planDrain,
   remoteEvents,
   remoteFlights,
-  replacePersistedSpend,
   resetRemoteLayerForTests,
   rewindFlightNotFoundForTests,
   runRemoteCall,
@@ -138,27 +135,6 @@ describe("remote book path", () => {
     expect(kicks.length).toBe(kicksAfterFirst);
   });
 
-  it("treats a budget refusal as held, not a cold placement", async () => {
-    vi.stubEnv("REMOTE_ENFORCE_BUDGETS", "1");
-    vi.stubEnv("REMOTE_BOOK_BUDGET_USD", "0.001");
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    const kicks: string[] = [];
-    setModalCloneWarmSpawnerForTests(() => {
-      kicks.push("cover");
-    });
-    await expect(
-      renderModalCloneBatch(
-        [{ key: "0", text: "The harbor was quiet." }],
-        reference,
-        undefined,
-        "book-budget"
-      )
-    ).rejects.toMatchObject({ name: "ModalCloneHeldError", reason: "budget" });
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(kicks).toEqual([]);
-  });
-
   it("does not kick cover when dispatch is only held", async () => {
     const kicks: string[] = [];
     setModalCloneWarmSpawnerForTests(() => {
@@ -180,7 +156,6 @@ describe("remote book path", () => {
     });
     expect(result.held).toBe(true);
     expect(result.cold).toBe(false);
-    expect(result.budgetStop).toBe(false);
     expect(result.abortedIndexes).toEqual([]);
     expect(kicks).toEqual([]);
   });
@@ -316,49 +291,6 @@ describe("remote book path", () => {
     const flights = remoteFlights();
     expect(flights).toHaveLength(1);
     expect(flights[0]).toMatchObject({ status: "still_live", callId: "fc-live" });
-  });
-
-  it("keeps spent dollars across a restart and blocks the next call", async () => {
-    await resetDatabase();
-    resetRemoteLayerForTests();
-    const now = Date.now();
-    await persistRemoteEvent({
-      id: "spent",
-      flightKey: "s2-clone|book-spend|1",
-      idempotencyKey: "s2-clone|book-spend|1",
-      provider: "s2-clone",
-      path: "book",
-      jobId: "book-spend",
-      section: "1",
-      outcome: "started",
-      estCostUsd: 19,
-      startedAt: now - 5_000,
-      endedAt: now - 1_000,
-    });
-    resetRemoteLayerForTests();
-    await hydrateOpenRemoteCalls();
-    expect(bookSpend("book-spend").usd).toBeCloseTo(19);
-    const next = admitRemoteCall({
-      provider: "s2-clone",
-      path: "book",
-      jobId: "book-spend",
-      sections: ["2"],
-      estCostUsd: 2,
-      enforceBudget: true,
-      caps: { bookUsd: 20, dailyUsd: 80, bookMs: 6 * 60 * 60_000, dailyMs: 12 * 60 * 60_000 },
-    });
-    expect(next.kind).toBe("blocked");
-    if (next.kind === "blocked") expect(next.reason).toBe("budget");
-  });
-
-  it("counts overlapping Kokoro lanes as one wall clock", () => {
-    replacePersistedSpend([
-      { key: "lane-a", jobId: "kokoro-book", usd: 0.01, start: 1_000, end: 11_000 },
-      { key: "lane-b", jobId: "kokoro-book", usd: 0.01, start: 2_000, end: 11_000 },
-    ]);
-    expect(mergedIntervalMs([[1_000, 11_000], [2_000, 11_000]])).toBe(10_000);
-    expect(bookSpend("kokoro-book", 11_000).ms).toBe(10_000);
-    expect(bookSpend("kokoro-book", 11_000).usd).toBeCloseTo(0.02);
   });
 
   it("lets an aborted HTTP call be retried and keeps a Modal abort still live", async () => {
@@ -1217,26 +1149,6 @@ describe("remote book path", () => {
     await pollStoredS2Calls();
     expect(seen.slice(0, 2).sort()).toEqual(["fc-8", "fc-9"]);
     expect(seen).toHaveLength(8);
-  });
-
-  it("does not double-count dollars after a reload", async () => {
-    await resetDatabase();
-    const admitted = admitRemoteCall({
-      provider: "s2-clone",
-      path: "book",
-      jobId: "book-dbl",
-      sections: ["0"],
-      estCostUsd: 3,
-      estMs: 10_000,
-    });
-    expect(admitted.kind).toBe("start");
-    const before = bookSpend("book-dbl").usd;
-    const started = remoteEvents().find((event) => event.outcome === "started");
-    await persistRemoteEvent(started!);
-    const { loadPersistedSpend } = await import("@/lib/remote/store");
-    await loadPersistedSpend();
-    expect(bookSpend("book-dbl").usd).toBeCloseTo(before);
-    expect(bookSpend("book-dbl").usd).toBeCloseTo(3);
   });
 
   it("closes a prewarm flight when spawn fails and does not report ready", async () => {

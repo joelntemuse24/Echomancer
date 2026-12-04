@@ -192,16 +192,16 @@ export class ModalCloneColdError extends Error {
 
 /**
  * The remote-call layer refused this POST. The original call is still
- * the one in flight, the book is over budget, or it was stopped.
+ * the one in flight, or the book was stopped.
  *
  * This is not a cold placement. It must not kick `::cover` and it must
  * not start the Fish defer clock.
  */
 export class ModalCloneHeldError extends Error {
-  readonly reason: "in_flight" | "sealed" | "cancelled" | "budget";
+  readonly reason: "in_flight" | "sealed" | "cancelled";
   readonly retryAfterMs: number;
   constructor(
-    reason: "in_flight" | "sealed" | "cancelled" | "budget",
+    reason: "in_flight" | "sealed" | "cancelled",
     message: string,
     retryAfterMs = COLD_BACKOFF_MS
   ) {
@@ -625,8 +625,6 @@ export async function renderModalCloneBatch(
     warmBatch?: boolean;
     /** OmniVoice already failed. Cap this call and cancel it at the wall. */
     fallback?: boolean;
-    /** Sections in the whole book, so the per-book budget scales to it. */
-    bookSections?: number;
   }
 ): Promise<CloneBatchOutcome> {
   const sections = items.map((item) => String(item.key));
@@ -646,29 +644,18 @@ export async function renderModalCloneBatch(
         path: opts?.warmBatch ? "warm" : "book",
         jobId,
         sections,
-        estMs: opts?.workMs,
-        // H100 list price is about $0.001097/s. The estimate is for the
-        // budget, not an invoice.
-        estCostUsd: opts?.workMs ? (opts.workMs / 1000) * 0.001097 : 0.05,
-        bookSections: opts?.bookSections,
         idempotencyKey: s2IdempotencyKey(jobId, sections, opts?.seedEpoch ?? 0),
       })
     : null;
   if (admitted?.kind === "join") return admitted.promise as Promise<CloneBatchOutcome>;
   if (admitted?.kind === "blocked") {
     const reason =
-      admitted.reason === "budget"
-        ? "budget"
-        : admitted.reason === "cancelled" || isBookHalted(jobId)
-          ? "cancelled"
-          : "in_flight";
+      admitted.reason === "cancelled" || isBookHalted(jobId) ? "cancelled" : "in_flight";
     throw new ModalCloneHeldError(
       reason,
-      reason === "budget"
-        ? "This book is over its remote-call budget."
-        : reason === "cancelled"
-          ? "This book was stopped."
-          : "Modal clone is still waiting on the original placement",
+      reason === "cancelled"
+        ? "This book was stopped."
+        : "Modal clone is still waiting on the original placement",
       reason === "cancelled" ? 0 : COLD_BACKOFF_MS
     );
   }

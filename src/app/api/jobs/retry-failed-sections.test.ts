@@ -122,7 +122,7 @@ describe("PATCH retry reopens failed sections", () => {
     releaseJobFlights(JOB_ID);
   });
 
-  it("clears the book's remote spend so the next section can be admitted", async () => {
+  it("retries a failed section while an open flight on another section stays", async () => {
     const pdfPath = await seedUpload({
       id: JOB_ID,
       userId: USER_A,
@@ -156,7 +156,6 @@ describe("PATCH retry reopens failed sections", () => {
       section: "0",
       outcome: "started",
       startedAt: now - 1_000,
-      estCostUsd: 25,
     });
     resetRemoteLayerForTests();
     await hydrateOpenRemoteCalls(now);
@@ -166,11 +165,9 @@ describe("PATCH retry reopens failed sections", () => {
         path: "book",
         jobId: JOB_ID,
         sections: ["1"],
-        estCostUsd: 1,
-        enforceBudget: true,
         now,
       }).kind
-    ).toBe("blocked");
+    ).toBe("start");
 
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
@@ -196,10 +193,17 @@ describe("PATCH retry reopens failed sections", () => {
         path: "book",
         jobId: JOB_ID,
         sections: ["1"],
-        estCostUsd: 1,
-        enforceBudget: true,
         now,
       }).kind
     ).toBe("start");
+    expect(
+      admitRemoteCall({
+        provider: "s2-clone",
+        path: "book",
+        jobId: JOB_ID,
+        sections: ["0"],
+        now,
+      }).kind
+    ).toBe("blocked");
   });
 });

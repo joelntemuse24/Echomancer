@@ -244,20 +244,12 @@ describe("remote call invariants", () => {
         app,
         runningContainers: 1,
         owningJobIds: [],
-        dailySpendUsd: 0,
-        dailyCapUsd: 80,
       });
       expect(over).toMatchObject({ action: "brake", minContainers: 0, maxContainers: 0 });
     }
     const s2 = modalAppRegistry()[0]!;
-    expect(
-      planHealthCheck({ app: s2, restoreMs: 20_000, alreadySpentMs: 0, graphs: "ok(24)" }).action
-    ).toBe("ok");
-    expect(planHealthCheck({ app: s2, restoreMs: 120_000, alreadySpentMs: 0 }).action).toBe(
-      "rewarm"
-    );
-    expect(
-      planHealthCheck({ app: s2, restoreMs: null, alreadySpentMs: s2.healthDailyBudgetMs }).action
-    ).toBe("skip");
+    expect(planHealthCheck({ app: s2, restoreMs: 20_000, graphs: "ok(24)" }).action).toBe("ok");
+    expect(planHealthCheck({ app: s2, restoreMs: 120_000 }).action).toBe("rewarm");
+    expect(planHealthCheck({ app: s2, restoreMs: null }).action).toBe("skip");
   });
 });

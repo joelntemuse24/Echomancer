@@ -577,7 +577,7 @@ function logOmniVoiceWarm(event: Record<string, unknown>): void {
   console.info(`[omnivoice-warm] ${JSON.stringify(event)}`);
 }
 
-/** One queryable row for the Modal warm POST. Not part of the GPU spend sum. */
+/** One queryable row for the Modal warm POST. */
 async function recordOmniVoiceWarm(
   userId: string,
   result: OmniVoiceWarmPost,
@@ -596,7 +596,6 @@ async function recordOmniVoiceWarm(
     outcome,
     startedAt,
     endedAt,
-    estCostUsd: 0,
     error: result === "ready" ? undefined : result,
     callId,
   }).catch(() => undefined);
