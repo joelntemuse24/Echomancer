@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { AuthControls } from "@/components/auth-controls";
+import { AuthHintProvider } from "@/components/auth-hint-provider";
 import {
   AUTH_HINT_BOOT,
   authHintNameScript,
@@ -107,12 +108,23 @@ describe("auth hint", () => {
   it("renders Sign in and the name slot without calling the viewer", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
-    const html = renderToStaticMarkup(createElement(AuthControls));
+    const html = renderToStaticMarkup(
+      createElement(AuthHintProvider, { name: "Ada" }, createElement(AuthControls, { identity: null }))
+    );
     expect(html).toContain("Sign in");
     expect(html).toContain("auth-hint-name");
-    expect(html).toContain("Account");
-    expect(html).toContain("textContent");
+    expect(html).toContain("Ada");
+    expect(html).not.toContain("Account");
     expect(html).not.toContain("innerHTML");
+    const hostile = renderToStaticMarkup(
+      createElement(
+        AuthHintProvider,
+        { name: "<img src=x onerror=alert(1)>" },
+        createElement(AuthControls, { identity: null })
+      )
+    );
+    expect(hostile).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(hostile).not.toContain("<img");
     expect(fetch).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });

@@ -2646,13 +2646,14 @@ that the proxy sets from the already-verified session, and `ec_name`
 the name beside the session cookie. Sign-out clears it with the hint.
 `GET /api/viewer` sets it when a signed-in visitor is missing it or the
 stored name changed, so an existing session picks it up without signing
-in again. An inline script sets `html[data-auth]` before paint. A second
-script, next to the header slot, writes `ec_name` with `textContent`
-when the visitor is signed in. The script source does not contain the
-name, and it does not use `innerHTML`. Sign in shows for a signed-out
-visitor without `GET /api/viewer`. A signed-in visitor with a name sees
-that name; without one the header still says Account until the viewer
-returns. The viewer replaces the label. A slower response cannot paint
+in again. The root layout reads those cookies and renders
+`html[data-auth]` and the display name as a React text node, so the
+first paint shows the name and hydration does not drop it. The name is
+validated before it is rendered. It is not written with `innerHTML`.
+Sign in shows for a signed-out visitor without `GET /api/viewer`. A
+signed-in visitor with a name sees that name; without one the header
+still says Account until the viewer returns. The viewer replaces the
+label. A slower response cannot paint
 an earlier person's name. The header slot keeps its size. Unknown stays
 blank until the viewer answers. `GET /api/viewer`
 (`src/app/api/viewer/route.ts`) is a session check and a `users` select

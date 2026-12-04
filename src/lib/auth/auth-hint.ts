@@ -81,14 +81,33 @@ export function nameHintValue(name: string | null | undefined): string | null {
   return trimmed;
 }
 
-export function parseNameHintCookie(header: string | undefined | null): string | null {
-  const raw = cookieValue(header, NAME_HINT_COOKIE);
+export function nameHintFromCookieValue(raw: string | undefined | null): string | null {
   if (!raw) return null;
   try {
     return nameHintValue(decodeURIComponent(raw.replace(/\+/g, " ")));
   } catch {
     return null;
   }
+}
+
+export function parseNameHintCookie(header: string | undefined | null): string | null {
+  return nameHintFromCookieValue(cookieValue(header, NAME_HINT_COOKIE));
+}
+
+/** Signed-in bit plus a display name, from the two hint cookies. */
+export function authHintFromCookiePair(
+  signedIn: string | undefined | null,
+  name: string | undefined | null
+): { auth: AuthHint; name: string | null } {
+  const auth = authHintFromValue(signedIn);
+  if (auth !== "in") return { auth, name: null };
+  return { auth, name: nameHintFromCookieValue(name) };
+}
+
+/** Cookie read for the header. Null unless the signed-in bit and the name both pass. */
+export function hintedNameFromCookieHeader(header: string | undefined | null): string | null {
+  if (parseAuthHintCookie(header) !== "in") return null;
+  return parseNameHintCookie(header);
 }
 
 /**
