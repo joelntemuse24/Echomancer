@@ -12,6 +12,7 @@
  */
 
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { queryOne } from "@/lib/turso";
 import {
   chapterMatchList,
   resolveChapters,
@@ -452,7 +453,17 @@ export async function loadOrBuildFrozenScript(
   input: BuildFrozenScriptInput
 ): Promise<FrozenScript> {
   const existing = await loadFrozenScript(jobId);
-  if (existing) return existing;
+  if (existing) {
+    // A restart drops the in-memory walk. A later tick starts it again
+    // when the chapter file is still absent, and does not wait for it.
+    void ensurePlaybackChapters(jobId, input.pdfStoragePath).catch((err) => {
+      console.warn(
+        `[Job ${jobId}] playback chapters skipped:`,
+        err instanceof Error ? err.message : err
+      );
+    });
+    return existing;
+  }
   return buildAndPersistFrozenScript(jobId, input);
 }
 
@@ -460,25 +471,54 @@ export function playbackChaptersPath(jobId: string): string {
   return `${frozenScriptPrefix(jobId)}/${PLAYBACK_CHAPTERS_NAME}`;
 }
 
-const playbackAnchorGeneration = new Map<string, number>();
+type PlaybackAnchorToken = object;
+const playbackAnchorToken = new Map<string, PlaybackAnchorToken>();
 const playbackAnchorInflight = new Map<string, Promise<void>>();
 
+/** Drop the in-memory walk, as a worker restart would. The stored file stays. */
+export function dropPlaybackChapterWalkForTests(jobId?: string): void {
+  if (jobId == null) {
+    playbackAnchorToken.clear();
+    playbackAnchorInflight.clear();
+    return;
+  }
+  playbackAnchorToken.delete(jobId);
+  playbackAnchorInflight.delete(jobId);
+}
+
 /**
- * The chapter walk started after `sections.json` was stored. Finalize awaits
- * this so a timed tree is not written before the anchored one, and is not
- * overwritten by a walk that finishes later.
+ * The chapter walk for this book. A missing file with no walk in this
+ * process starts one, including after a restart. Finalize awaits the
+ * result so it does not write section timings over a tree that never landed.
  */
 export function playbackChapterAnchor(jobId: string): Promise<void> {
-  return playbackAnchorInflight.get(jobId) ?? Promise.resolve();
+  return ensurePlaybackChapters(jobId);
+}
+
+async function playbackChaptersStored(jobId: string): Promise<boolean> {
+  try {
+    return await fileExists(playbackChaptersPath(jobId));
+  } catch {
+    return false;
+  }
+}
+
+async function sourceChaptersForPath(
+  pdfStoragePath: string | null | undefined
+): Promise<BookChapter[]> {
+  const uploadId = uploadIdFromContentPath(pdfStoragePath);
+  if (!uploadId) return [];
+  const doc = await readUploadChapters(uploadId);
+  return doc?.chapters ?? [];
 }
 
 function schedulePlaybackChapters(
   jobId: string,
-  upload: (generation: number) => Promise<void>
-): void {
-  const generation = (playbackAnchorGeneration.get(jobId) ?? 0) + 1;
-  playbackAnchorGeneration.set(jobId, generation);
-  const pending = upload(generation)
+  upload: (token: PlaybackAnchorToken) => Promise<void>
+): Promise<void> {
+  const token: PlaybackAnchorToken = {};
+  playbackAnchorToken.set(jobId, token);
+  const pending = upload(token)
     .catch((err) => {
       console.warn(
         `[Job ${jobId}] playback chapters skipped:`,
@@ -486,11 +526,93 @@ function schedulePlaybackChapters(
       );
     })
     .finally(() => {
-      if (playbackAnchorGeneration.get(jobId) === generation) {
+      if (playbackAnchorToken.get(jobId) === token) {
         playbackAnchorInflight.delete(jobId);
+        playbackAnchorToken.delete(jobId);
       }
     });
   playbackAnchorInflight.set(jobId, pending);
+  return pending;
+}
+
+async function writeAnchoredPlaybackChapters(
+  jobId: string,
+  token: PlaybackAnchorToken,
+  anchoredText: string,
+  sourceChapters: BookChapter[],
+  packedSections: FrozenScript["sections"]
+): Promise<void> {
+  const anchorAt = Date.now();
+  const anchored =
+    sourceChapters.length > 0
+      ? await anchorChapterTreeYielding(sourceChapters, anchoredText)
+      : [];
+  console.log(
+    `[Job ${jobId}] chapter anchor ms=${Date.now() - anchorAt} chapters=${anchored.length}`
+  );
+  if (playbackAnchorToken.get(jobId) !== token) return;
+  const chapters =
+    anchored.length > 0
+      ? playbackTreeFromCharStarts(anchored, anchoredText.length)
+      : playbackChaptersFromSections(packedSections);
+  if (playbackAnchorToken.get(jobId) !== token) return;
+  await uploadFile(
+    frozenScriptPrefix(jobId),
+    PLAYBACK_CHAPTERS_NAME,
+    Buffer.from(JSON.stringify({ chapters }), "utf8"),
+    "application/json"
+  );
+}
+
+/**
+ * Start the chapter walk when `playback-chapters.json` is missing and this
+ * process is not already walking. A tick does not await this. Finalize does.
+ */
+export function ensurePlaybackChapters(
+  jobId: string,
+  pdfStoragePath?: string | null
+): Promise<void> {
+  const inflight = playbackAnchorInflight.get(jobId);
+  if (inflight) return inflight;
+  const token: PlaybackAnchorToken = {};
+  playbackAnchorToken.set(jobId, token);
+  const pending = (async () => {
+    if (await playbackChaptersStored(jobId)) return;
+    const frozen = await loadFrozenScript(jobId);
+    if (!frozen || playbackAnchorToken.get(jobId) !== token) return;
+    let path = pdfStoragePath;
+    if (path == null) {
+      const row = await queryOne<{ pdf_storage_path: string | null }>(
+        `SELECT pdf_storage_path FROM jobs WHERE id = ? LIMIT 1`,
+        [jobId]
+      ).catch(() => null);
+      path = row?.pdf_storage_path ?? null;
+    }
+    if (playbackAnchorToken.get(jobId) !== token) return;
+    const sourceChapters = await sourceChaptersForPath(path);
+    if (playbackAnchorToken.get(jobId) !== token) return;
+    await writeAnchoredPlaybackChapters(
+      jobId,
+      token,
+      frozen.speakable,
+      sourceChapters,
+      frozen.sections
+    );
+  })()
+    .catch((err) => {
+      console.warn(
+        `[Job ${jobId}] playback chapters skipped:`,
+        err instanceof Error ? err.message : err
+      );
+    })
+    .finally(() => {
+      if (playbackAnchorToken.get(jobId) === token) {
+        playbackAnchorInflight.delete(jobId);
+        playbackAnchorToken.delete(jobId);
+      }
+    });
+  playbackAnchorInflight.set(jobId, pending);
+  return pending;
 }
 
 /** Measured section starts written beside the playback chapters at finalize. */
@@ -614,26 +736,8 @@ export async function buildAndPersistFrozenScript(
   const anchoredText = built.speakable;
   const packedSections = built.sections;
   const sourceChapters = chaptersDoc?.chapters ?? [];
-  schedulePlaybackChapters(jobId, async (generation) => {
-    const anchorAt = Date.now();
-    const anchored =
-      sourceChapters.length > 0
-        ? await anchorChapterTreeYielding(sourceChapters, anchoredText)
-        : [];
-    console.log(
-      `[Job ${jobId}] chapter anchor ms=${Date.now() - anchorAt} chapters=${anchored.length}`
-    );
-    if (playbackAnchorGeneration.get(jobId) !== generation) return;
-    const chapters =
-      anchored.length > 0
-        ? playbackTreeFromCharStarts(anchored, anchoredText.length)
-        : playbackChaptersFromSections(packedSections);
-    await uploadFile(
-      frozenScriptPrefix(jobId),
-      PLAYBACK_CHAPTERS_NAME,
-      Buffer.from(JSON.stringify({ chapters }), "utf8"),
-      "application/json"
-    );
-  });
+  schedulePlaybackChapters(jobId, (token) =>
+    writeAnchoredPlaybackChapters(jobId, token, anchoredText, sourceChapters, packedSections)
+  );
   return built;
 }

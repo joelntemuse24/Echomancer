@@ -430,6 +430,7 @@ export async function anchorChapterTreeYielding(
   chapters: PlaybackSourceChapter[],
   text: string
 ): Promise<PlaybackSourceChapter[]> {
+  await chapterAnchorPause();
   const state = startAnchor(chapters, text);
   for (const chapter of state.ordered) {
     await chapterAnchorPause();

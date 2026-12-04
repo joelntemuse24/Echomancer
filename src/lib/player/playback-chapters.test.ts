@@ -264,13 +264,20 @@ describe("anchorChapterTree", () => {
     const chapters = Array.from({ length: 12 }, (_, index) => ({
       title: `Chapter ${index + 1}`,
       match: `Chapter ${index + 1}`,
-      charStart: index * 80,
+      charStart: index * 200,
+      ...(index === 0
+        ? {
+            children: [
+              { title: "Opening scene", match: "Opening scene", charStart: 40 },
+            ],
+          }
+        : {}),
     }));
     const text = chapters
-      .map(
-        (chapter) =>
-          `${chapter.title}\n\nThe body of ${chapter.title} continues for a full paragraph of narration.`
-      )
+      .map((chapter) => {
+        const child = chapter.children?.[0]?.title;
+        return `${chapter.title}\n\n${child ? `${child}\n\n` : ""}The body of ${chapter.title} continues for a full paragraph of narration.`;
+      })
       .join("\n\n");
     let pauses = 0;
     let resolved = false;
@@ -288,6 +295,7 @@ describe("anchorChapterTree", () => {
     const anchored = await pending;
     expect(anchored).toEqual(anchorChapterTree(chapters, text));
     expect(anchored.length).toBe(chapters.length);
+    expect(anchored[0]?.children?.[0]?.title).toBe("Opening scene");
   });
 });
 

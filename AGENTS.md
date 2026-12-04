@@ -1625,7 +1625,10 @@ re-run). At freeze the outline's `match` lines are the chapter markers when
 at least half align, and the stored display titles replace the source lines.
 `sections.json` is stored before the first synthesis call. The anchored
 playback tree is built after that, one chapter per event-loop turn, and
-finalize waits for the file before it times the chapters.
+the fold of the speakable text yields before it starts. A later tick, and
+finalize, start that walk again when `playback-chapters.json` is missing
+and this process has none in flight. Finalize waits for the file before
+it times the chapters.
 A heading closes the open section only once that section holds about 1,500
 characters. Title-page scraps, ISBN, edition, copyright, Library of Congress,
 and publisher lines, and one- or two-word or mid-phrase fragments, are not
