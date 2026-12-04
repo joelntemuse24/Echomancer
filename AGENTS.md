@@ -429,7 +429,9 @@ clamped 1..16 at deploy) containers at 2 CPU and 6 GB each,
 `min_containers=0`, idle `SOWELL_SCALEDOWN_SECONDS` (default 5, clamped to
 Modal's 2..1200). One book asks for `SOWELL_BOOK_LANES` lanes. Unset, torch asks for 16
 and ONNX asks for a quarter of the call cap (16 of 64 at 16×4, 12 of 48
-at 12 containers). An explicit value is clamped to that cap, so an
+at 12 containers). A local server (`KOKORO_LOCAL=1`) is not quartered:
+its call cap is already the lane count, including when `KOKORO_RUNTIME`
+is still `onnx`. An explicit value is clamped to that cap, so an
 operator can still give one book the whole call fleet. `TTS_SECTIONS_PER_TICK` is the
 Edge wave size and does not cap these lanes. `planKokoroBookLanes` divides the fleet
 **exactly** among the running Kokoro books, oldest first, then the per-book

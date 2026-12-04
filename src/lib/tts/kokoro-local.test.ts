@@ -20,7 +20,7 @@ import {
 import { drewEndpoint, drewReady } from "@/lib/tts/drew-voice";
 import { georgeEndpoint } from "@/lib/tts/george-voice";
 import { heartEndpoint } from "@/lib/tts/heart-voice";
-import { sowellCallCap, sowellEndpoint } from "@/lib/tts/sowell-voice";
+import { sowellBookLanes, sowellCallCap, sowellEndpoint } from "@/lib/tts/sowell-voice";
 
 const LOCAL = "http://127.0.0.1:8794";
 
@@ -118,6 +118,18 @@ describe("Kokoro on this host", () => {
     expect(
       sowellCallCap({ KOKORO_RUNTIME: "onnx", SOWELL_MAX_CONTAINERS: "16" })
     ).toBe(64);
+  });
+
+  it("keeps every local lane when the worker still says ONNX", () => {
+    // A Modal ONNX worker keeps KOKORO_RUNTIME=onnx. Moving that env onto
+    // the local box must not turn five lanes into floor(5/4).
+    const env = withLocal({ KOKORO_RUNTIME: "onnx" });
+    expect(sowellCallCap(env)).toBe(KOKORO_LOCAL_CONCURRENCY_DEFAULT);
+    expect(sowellBookLanes(env)).toBe(KOKORO_LOCAL_CONCURRENCY_DEFAULT);
+    expect(
+      sowellBookLanes(withLocal({ KOKORO_RUNTIME: "onnx", KOKORO_LOCAL_CONCURRENCY: "2" }))
+    ).toBe(2);
+    expect(sowellBookLanes({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toBe(16);
   });
 
   it("clamps an explicit lane count to the local ceiling", () => {
