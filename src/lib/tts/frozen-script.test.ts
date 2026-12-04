@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { uploadFile } from "@/lib/storage";
+import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { anchorChapterTree, setChapterAnchorPauseForTests } from "@/lib/player/playback-chapters";
 import {
   buildAndPersistFrozenScript,
   buildFrozenScript,
   loadOrBuildFrozenScript,
   persistFrozenScript,
+  dropPlaybackChapterWalkForTests,
+  playbackChapterAnchor,
+  playbackChaptersPath,
 } from "@/lib/tts/frozen-script";
 import { ListenPrepDeferredError } from "@/lib/tts/listen-prep-cache";
 import {
@@ -53,6 +57,86 @@ describe("frozen script", () => {
     });
     expect(built.speakable).toContain("Early Days");
     expect(built.speakable).toContain("Part Two");
+  });
+
+  it("stores sections.json before the chapter anchor finishes", async () => {
+    const jobId = "anchor-after-sections";
+    const rawText = ["Part One", "Opening words introduce the first part. ".repeat(30),
+      "Early Days", "The early days continue the story. ".repeat(30),
+      "Part Two", "The second part concludes the story. ".repeat(30)].join("\n\n");
+    const chapter = (title: string, level: number) => ({
+      index: 0, title, level, charStart: rawText.indexOf(title), charEnd: rawText.length, match: title,
+    });
+    const doc = { version: 1, source: "pdf-outline", chapters: [
+      { ...chapter("Part One", 1), children: [chapter("Early Days", 2)] }, chapter("Part Two", 1),
+    ] };
+    await uploadFile("pdfs/anchor-after", "chapters.json", Buffer.from(JSON.stringify(doc)), "application/json");
+    let releaseAnchor: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseAnchor = resolve;
+    });
+    setChapterAnchorPauseForTests(() => gate);
+    try {
+    const built = await buildAndPersistFrozenScript(jobId, {
+      rawText, maxChars: 800, pdfStoragePath: "pdfs/anchor-after/content.txt",
+    });
+    expect(await fileExists(playbackChaptersPath(jobId))).toBe(false);
+    releaseAnchor();
+    setChapterAnchorPauseForTests(null);
+    await playbackChapterAnchor(jobId);
+    const stored = JSON.parse((await downloadFile(playbackChaptersPath(jobId))).toString("utf8")) as {
+      chapters: Array<{ title: string; charStart: number; children?: Array<{ title: string; charStart: number }> }>;
+    };
+    const anchored = anchorChapterTree(doc.chapters, built.speakable);
+    expect(stored.chapters.map((chapter) => chapter.title)).toEqual(anchored.map((chapter) => chapter.title));
+    expect(stored.chapters.map((chapter) => chapter.charStart)).toEqual(
+      anchored.map((chapter) => chapter.charStart)
+    );
+    expect(stored.chapters[0]?.children?.[0]?.charStart).toBe(anchored[0]?.children?.[0]?.charStart);
+    } finally {
+      setChapterAnchorPauseForTests(null);
+    }
+  });
+
+  it("starts the chapter walk again after a restart drops the in-memory promise", async () => {
+    const jobId = "anchor-after-restart";
+    const rawText = ["Part One", "Opening words introduce the first part. ".repeat(30),
+      "Early Days", "The early days continue the story. ".repeat(30),
+      "Part Two", "The second part concludes the story. ".repeat(30)].join("\n\n");
+    const chapter = (title: string, level: number) => ({
+      index: 0, title, level, charStart: rawText.indexOf(title), charEnd: rawText.length, match: title,
+    });
+    const doc = { version: 1, source: "pdf-outline", chapters: [
+      { ...chapter("Part One", 1), children: [chapter("Early Days", 2)] }, chapter("Part Two", 1),
+    ] };
+    await uploadFile("pdfs/anchor-restart", "chapters.json", Buffer.from(JSON.stringify(doc)), "application/json");
+    let releaseAnchor: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseAnchor = resolve;
+    });
+    setChapterAnchorPauseForTests(() => gate);
+    const input = {
+      rawText, maxChars: 800, pdfStoragePath: "pdfs/anchor-restart/content.txt",
+    };
+    try {
+      const built = await buildAndPersistFrozenScript(jobId, input);
+      expect(await fileExists(playbackChaptersPath(jobId))).toBe(false);
+      dropPlaybackChapterWalkForTests(jobId);
+      setChapterAnchorPauseForTests(null);
+      const loaded = await loadOrBuildFrozenScript(jobId, input);
+      expect(loaded.rebuilt).toBe(false);
+      await playbackChapterAnchor(jobId);
+      const stored = JSON.parse((await downloadFile(playbackChaptersPath(jobId))).toString("utf8")) as {
+        chapters: Array<{ title: string; charStart: number; children?: Array<{ title: string; charStart: number }> }>;
+      };
+      const anchored = anchorChapterTree(doc.chapters, built.speakable);
+      expect(stored.chapters.map((row) => row.title)).toEqual(anchored.map((row) => row.title));
+      expect(stored.chapters[0]?.children?.[0]?.charStart).toBe(anchored[0]?.children?.[0]?.charStart);
+    } finally {
+      releaseAnchor();
+      setChapterAnchorPauseForTests(null);
+      dropPlaybackChapterWalkForTests(jobId);
+    }
   });
 
   it("reuses sections.json instead of re-splitting when the cleaner would change", async () => {

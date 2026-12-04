@@ -23,6 +23,7 @@ import { ensureJobScratchRoot } from "@/lib/tts/job-scratch";
 import {
   loadFrozenSectionOutline,
   loadFrozenSpeakable,
+  playbackChapterAnchor,
   PLAYBACK_CHAPTERS_NAME,
 } from "@/lib/tts/frozen-script";
 import {
@@ -683,6 +684,7 @@ export async function materializeFullAudiobook(
             const start = streamed.sectionStarts?.[position];
             if (typeof start === "number") startsBySection[segment.index] = start;
           });
+          await playbackChapterAnchor(jobId);
           const storedTree = await readPlaybackTree(jobId);
           const timedTree =
             storedTree && outline

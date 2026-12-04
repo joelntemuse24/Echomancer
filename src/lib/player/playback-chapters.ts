@@ -333,58 +333,114 @@ function locateChapterHeading(
   return at;
 }
 
+type AnchorState = {
+  text: string;
+  ordered: PlaybackSourceChapter[];
+  runningHeaders: Set<string>;
+  foldedCache: ReturnType<typeof buildFoldedCache>;
+  out: PlaybackSourceChapter[];
+  kept: boolean[];
+  cursor: number;
+};
+
+function startAnchor(chapters: PlaybackSourceChapter[], text: string): AnchorState {
+  const ordered = [...chapters].sort((a, b) => a.charStart - b.charStart);
+  return {
+    text,
+    ordered,
+    runningHeaders: repeatedMatchKeys(ordered),
+    foldedCache: buildFoldedCache(text),
+    out: [],
+    kept: [],
+    cursor: 0,
+  };
+}
+
+function pushParent(state: AnchorState, chapter: PlaybackSourceChapter): void {
+  const usableMatch = usableChapterMatch(chapter, state.runningHeaders);
+  let at = -1;
+  let still = false;
+  if (chapter.charStart >= state.cursor && headingStillThere(state.text, chapter)) {
+    at = chapter.charStart;
+    still = true;
+  } else {
+    // Deep chapters must skip the front-matter TOC rows that share their words.
+    const nearFrom =
+      chapter.charStart > 4000
+        ? Math.max(state.cursor, Math.floor(chapter.charStart * 0.5))
+        : state.cursor;
+    at = locateChapterHeading(state.text, chapter, usableMatch, nearFrom, state.foldedCache);
+    if (at < 0 && nearFrom > state.cursor) {
+      at = locateChapterHeading(state.text, chapter, usableMatch, state.cursor, state.foldedCache);
+    }
+    // A chapters.json offset is still a real position when TTS rewrote its
+    // digits or quotes; keep it rather than dropping the chapter.
+    if (at < 0 && chapter.charStart >= state.cursor && chapter.charStart < state.text.length) {
+      at = Math.min(state.text.length - 1, Math.max(state.cursor, chapter.charStart));
+    }
+    if (at < 0) return;
+  }
+  state.out.push({ ...chapter, charStart: at });
+  state.kept.push(still);
+  state.cursor = at + 1;
+}
+
+function attachChildren(state: AnchorState, index: number): void {
+  const end = state.out[index + 1]?.charStart ?? state.text.length;
+  const source = state.out[index]!.children;
+  if (!source?.length) return;
+  const children = state.kept[index]
+    ? source.filter(
+        (child) => child.charStart >= state.out[index]!.charStart && child.charStart < end
+      )
+    : anchorChildren(source, state.text, state.out[index]!.charStart, end);
+  if (children.length > 0) state.out[index]!.children = children;
+  else delete state.out[index]!.children;
+}
+
+function defaultChapterAnchorPause(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+let chapterAnchorPause: () => Promise<void> = defaultChapterAnchorPause;
+
+/** Tests replace the yield between chapters. Production yields with setImmediate. */
+export function setChapterAnchorPauseForTests(pause: (() => Promise<void>) | null): void {
+  chapterAnchorPause = pause ?? defaultChapterAnchorPause;
+}
+
 /** Move a stored tree onto the speakable text the audio was packed from. */
 export function anchorChapterTree(
   chapters: PlaybackSourceChapter[],
   text: string
 ): PlaybackSourceChapter[] {
-  const foldedCache = buildFoldedCache(text);
-  const ordered = [...chapters].sort((a, b) => a.charStart - b.charStart);
-  const runningHeaders = repeatedMatchKeys(ordered);
-  const out: PlaybackSourceChapter[] = [];
-  let cursor = 0;
-  const kept: boolean[] = [];
-  for (const chapter of ordered) {
-    const usableMatch = usableChapterMatch(chapter, runningHeaders);
-    let at = -1;
-    let still = false;
-    if (chapter.charStart >= cursor && headingStillThere(text, chapter)) {
-      at = chapter.charStart;
-      still = true;
-    } else {
-      // Deep chapters must skip the front-matter TOC rows that share their words.
-      const nearFrom =
-        chapter.charStart > 4000
-          ? Math.max(cursor, Math.floor(chapter.charStart * 0.5))
-          : cursor;
-      at = locateChapterHeading(text, chapter, usableMatch, nearFrom, foldedCache);
-      if (at < 0 && nearFrom > cursor) {
-        at = locateChapterHeading(text, chapter, usableMatch, cursor, foldedCache);
-      }
-      // A chapters.json offset is still a real position when TTS rewrote its
-      // digits or quotes; keep it rather than dropping the chapter.
-      if (at < 0 && chapter.charStart >= cursor && chapter.charStart < text.length) {
-        at = Math.min(text.length - 1, Math.max(cursor, chapter.charStart));
-      }
-      if (at < 0) continue;
-    }
-    out.push({ ...chapter, charStart: at });
-    kept.push(still);
-    cursor = at + 1;
+  const state = startAnchor(chapters, text);
+  for (const chapter of state.ordered) pushParent(state, chapter);
+  for (let i = 0; i < state.out.length; i++) attachChildren(state, i);
+  return state.out;
+}
+
+/**
+ * The same tree as {@link anchorChapterTree}, one chapter per event-loop turn.
+ * A long outline used to run the whole walk before the first synthesis call.
+ */
+export async function anchorChapterTreeYielding(
+  chapters: PlaybackSourceChapter[],
+  text: string
+): Promise<PlaybackSourceChapter[]> {
+  await chapterAnchorPause();
+  const state = startAnchor(chapters, text);
+  for (const chapter of state.ordered) {
+    await chapterAnchorPause();
+    pushParent(state, chapter);
   }
-  for (let i = 0; i < out.length; i++) {
-    const end = out[i + 1]?.charStart ?? text.length;
-    const source = out[i]!.children;
-    if (!source?.length) continue;
-    const children = kept[i]
-      ? source.filter(
-          (child) => child.charStart >= out[i]!.charStart && child.charStart < end
-        )
-      : anchorChildren(source, text, out[i]!.charStart, end);
-    if (children.length > 0) out[i]!.children = children;
-    else delete out[i]!.children;
+  for (let i = 0; i < state.out.length; i++) {
+    await chapterAnchorPause();
+    attachChildren(state, i);
   }
-  return out;
+  return state.out;
 }
 
 function anchorChildren(

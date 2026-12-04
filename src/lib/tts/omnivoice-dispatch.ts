@@ -1,3 +1,5 @@
+import { mapPool } from "@/lib/async-pool";
+
 /**
  * Cached sections ahead of the first miss, and the misses to send.
  * A hit that sits after a miss stays out of both lists so it is not
@@ -24,6 +26,125 @@ export function splitOmniVoicePending(
     if (index === 0) break;
   }
   return { leading, misses };
+}
+
+/** Parallel storage reads for one OmniVoice cache round. */
+export const OMNIVOICE_CACHE_PROBE_CONCURRENCY = 8;
+
+/**
+ * The unresolved indexes this round has to read.
+ *
+ * A known miss counts toward the row budget and is not read again. The
+ * first round reads only enough unknowns to fill that budget (one section
+ * after section 0). Once a round comes back entirely cached, the next
+ * round reads a full window so a long cached prefix is not a serial HEAD
+ * of every section. The walk stops as soon as the budget is filled, so a
+ * cold book does not read the rest of its pending list.
+ */
+export function nextOmniVoiceCacheProbe(opts: {
+  pending: readonly number[];
+  knownMiss: ReadonlySet<number>;
+  knownHit: ReadonlySet<number>;
+  retry?: (index: number) => boolean;
+  limit: number;
+  /** True after a round whose reads were all cache hits. */
+  widen: boolean;
+  concurrency?: number;
+}): number[] {
+  const concurrency = Math.max(1, opts.concurrency ?? OMNIVOICE_CACHE_PROBE_CONCURRENCY);
+  const probe: number[] = [];
+  let confirmed = 0;
+  for (const index of opts.pending) {
+    const retry = opts.retry?.(index) ?? false;
+    if (opts.knownHit.has(index) && !retry) continue;
+    if (retry || opts.knownMiss.has(index)) {
+      confirmed += 1;
+      if (index === 0 || confirmed >= opts.limit) return probe;
+      continue;
+    }
+    const room = Math.max(1, opts.limit - confirmed);
+    const cap = opts.widen ? concurrency : Math.min(concurrency, room);
+    probe.push(index);
+    if (index === 0 || probe.length >= cap) return probe;
+  }
+  return probe;
+}
+
+/**
+ * Classify only the prefix this call needs. `knownMiss` / `knownHit` are
+ * updated so the next call in the same tick does not read those indexes
+ * again. A cached section stays a hit: it is published and not rendered.
+ */
+export async function scanOmniVoiceSectionCache(opts: {
+  pending: readonly number[];
+  limitFor: (firstMiss: number | undefined) => number;
+  knownMiss: Set<number>;
+  knownHit: Set<number>;
+  retry?: (index: number) => boolean;
+  read: (index: number) => Promise<boolean>;
+  concurrency?: number;
+}): Promise<{ leading: number[]; misses: number[]; reads: number }> {
+  const retry = opts.retry ?? (() => false);
+  const concurrency = opts.concurrency ?? OMNIVOICE_CACHE_PROBE_CONCURRENCY;
+  const isHit = (index: number) => opts.knownHit.has(index) && !retry(index);
+  let widen = false;
+  let reads = 0;
+
+  for (let guard = 0; guard <= opts.pending.length; guard++) {
+    const prefix: number[] = [];
+    for (const index of opts.pending) {
+      if (retry(index) || opts.knownMiss.has(index) || opts.knownHit.has(index)) {
+        prefix.push(index);
+      } else break;
+    }
+    const firstMiss = prefix.find((index) => !isHit(index));
+    const limit = opts.limitFor(firstMiss);
+    const missesInPrefix = prefix.filter((index) => !isHit(index)).length;
+    if (
+      prefix.length === opts.pending.length ||
+      (firstMiss !== undefined && missesInPrefix >= limit)
+    ) {
+      return { ...splitOmniVoicePending(prefix, isHit, limit), reads };
+    }
+    const probe = nextOmniVoiceCacheProbe({
+      pending: opts.pending,
+      knownMiss: opts.knownMiss,
+      knownHit: opts.knownHit,
+      retry,
+      limit,
+      widen,
+      concurrency,
+    });
+    if (probe.length === 0) {
+      return { ...splitOmniVoicePending(prefix, isHit, limit), reads };
+    }
+    const hits = await mapPool(probe, concurrency, async (index) => {
+      if (retry(index)) return false;
+      reads += 1;
+      return opts.read(index);
+    });
+    let roundWasHits = true;
+    for (let i = 0; i < probe.length; i++) {
+      const index = probe[i]!;
+      if (retry(index) || !hits[i]) {
+        if (!retry(index)) {
+          opts.knownMiss.add(index);
+          opts.knownHit.delete(index);
+        }
+        roundWasHits = false;
+      } else {
+        opts.knownHit.add(index);
+        opts.knownMiss.delete(index);
+      }
+    }
+    widen = roundWasHits;
+  }
+
+  const firstMiss = opts.pending.find((index) => !isHit(index));
+  return {
+    ...splitOmniVoicePending(opts.pending, isHit, opts.limitFor(firstMiss)),
+    reads,
+  };
 }
 
 export type OmniVoiceStageHooks = {

@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { chainOmniVoiceBatches, splitOmniVoicePending } from "@/lib/tts/omnivoice-dispatch";
+import {
+  chainOmniVoiceBatches,
+  OMNIVOICE_CACHE_PROBE_CONCURRENCY,
+  scanOmniVoiceSectionCache,
+  splitOmniVoicePending,
+} from "@/lib/tts/omnivoice-dispatch";
 import { LeaseLostError } from "@/lib/tts/process-job";
 
 describe("OmniVoice cache split", () => {
@@ -24,6 +29,82 @@ describe("OmniVoice cache split", () => {
       leading: [0, 1],
       misses: [],
     });
+  });
+});
+
+describe("OmniVoice bounded cache scan", () => {
+  const limitFor = (firstMiss: number | undefined) => (firstMiss == null || firstMiss <= 0 ? 1 : 4);
+
+  it("reads the one section a cold book will render, not the rest of the pending list", async () => {
+    const pending = Array.from({ length: 337 }, (_, index) => index);
+    const read = vi.fn(async () => false);
+    const knownMiss = new Set<number>();
+    const knownHit = new Set<number>();
+    const scanned = await scanOmniVoiceSectionCache({
+      pending,
+      limitFor,
+      knownMiss,
+      knownHit,
+      read,
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(0);
+    expect(scanned).toMatchObject({ leading: [], misses: [0], reads: 1 });
+    expect(knownMiss.has(0)).toBe(true);
+  });
+
+  it("does not read an index already known to be pending", async () => {
+    const pending = Array.from({ length: 337 }, (_, index) => index + 1);
+    const read = vi.fn(async () => false);
+    const knownMiss = new Set(pending.slice(0, 4));
+    const scanned = await scanOmniVoiceSectionCache({
+      pending,
+      limitFor,
+      knownMiss,
+      knownHit: new Set(),
+      read,
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(scanned.misses).toEqual([1, 2, 3, 4]);
+    expect(scanned.reads).toBe(0);
+  });
+
+  it("keeps a cached prefix off the GPU and reads that prefix in parallel", async () => {
+    const pending = Array.from({ length: 300 }, (_, index) => index);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const read = vi.fn(async (index: number) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return index < 10;
+    });
+    const scanned = await scanOmniVoiceSectionCache({
+      pending,
+      limitFor: () => 1,
+      knownMiss: new Set(),
+      knownHit: new Set(),
+      read,
+    });
+    expect(scanned.leading).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(scanned.misses).toEqual([10]);
+    expect(read.mock.calls.length).toBeLessThan(30);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(OMNIVOICE_CACHE_PROBE_CONCURRENCY);
+  });
+
+  it("does not treat a hit after the first miss as something to render", async () => {
+    const read = vi.fn(async (index: number) => index === 1);
+    const scanned = await scanOmniVoiceSectionCache({
+      pending: [0, 1, 2, 3],
+      limitFor: () => 4,
+      knownMiss: new Set(),
+      knownHit: new Set(),
+      read,
+    });
+    expect(scanned).toMatchObject({ leading: [], misses: [0] });
+    expect(scanned.misses).not.toContain(1);
   });
 });
 
