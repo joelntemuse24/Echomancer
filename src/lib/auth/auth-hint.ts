@@ -13,39 +13,14 @@ export const NAME_HINT_MAX = 80;
 export type AuthHint = "in" | "out" | "unknown";
 
 /**
- * Runs before first paint. Sets `data-auth` only. The display name is
- * written with `textContent` by {@link authHintNameScript}, never here.
+ * Runs at the end of `<body>`, before first paint. Sets `data-auth` and,
+ * when the header slot is already parsed, the display name via `textContent`.
+ * The source is static. The cookie value is never interpolated.
  */
 export const AUTH_HINT_BOOT =
-  "(function(){try{var p=document.cookie.split(';');function read(n){var k=n+'=';for(var i=0;i<p.length;i++){var s=p[i].replace(/^\\s+/,'');if(s.indexOf(k)===0)return s.slice(k.length);}return '';}var v=read('ec_signed_in');if(v==='1')document.documentElement.dataset.auth='in';else if(v==='0')document.documentElement.dataset.auth='out';}catch(e){}})();";
-
-/**
- * Inline script placed immediately after the name slot. The source is
- * static: the cookie value is applied with `textContent` after the same
- * checks as {@link paintAuthHintName}. `elementId` is a React `useId`.
- */
-export function authHintNameScript(elementId: string): string {
-  return (
-    "(function(){try{var el=document.getElementById(" +
-    JSON.stringify(elementId) +
-    ");if(!el)return;var p=document.cookie.split(';');function read(n){var k=n+'=';for(var i=0;i<p.length;i++){var s=p[i].replace(/^\\s+/,'');if(s.indexOf(k)===0)return s.slice(k.length);}return '';}function clear(){el.textContent='';delete document.documentElement.dataset.name;}if(read('ec_signed_in')!=='1'){clear();return;}var raw=read('ec_name');var name='';try{name=decodeURIComponent(raw.replace(/\\+/g,' '));}catch(e){name='';}name=name.replace(/\\s+/g,' ').trim();if(!name||name.length>" +
-    NAME_HINT_MAX +
-    "||name.indexOf('@')>=0||/user_|anon_/i.test(name)){clear();return;}document.documentElement.dataset.name='1';el.textContent=name;}catch(e){}})();"
-  );
-}
-
-/** Same rules as the inline script. Used after hydration and on soft navigations. */
-export function paintAuthHintName(el: HTMLElement, cookie: string): void {
-  const root = el.ownerDocument.documentElement;
-  const name = parseAuthHintCookie(cookie) === "in" ? parseNameHintCookie(cookie) : null;
-  if (!name) {
-    el.textContent = "";
-    delete root.dataset.name;
-    return;
-  }
-  root.dataset.name = "1";
-  el.textContent = name;
-}
+  "(function(){try{var p=document.cookie.split(';');function read(n){var k=n+'=';for(var i=0;i<p.length;i++){var s=p[i].replace(/^\\s+/,'');if(s.indexOf(k)===0)return s.slice(k.length);}return '';}var root=document.documentElement;var v=read('ec_signed_in');if(v==='1')root.dataset.auth='in';else if(v==='0')root.dataset.auth='out';var slot=document.querySelector('.auth-hint-name');function clear(){delete root.dataset.name;if(slot)slot.textContent='';}if(v!=='1'){clear();return;}var raw=read('ec_name');var name='';try{name=decodeURIComponent(raw.replace(/\\+/g,' '));}catch(e){if(raw&&!/%[0-9A-Fa-f]/.test(raw))name=raw.replace(/\\+/g,' ');}name=name.replace(/[\\r\\n\\t]/g,' ').replace(/\\s+/g,' ').trim();if(!name||name.length>" +
+  NAME_HINT_MAX +
+  "||name.indexOf('@')>=0||/user_|anon_/i.test(name)){clear();return;}if(!slot)return;slot.textContent=name;root.dataset.name='1';}catch(e){}})();";
 
 export function authHintFromValue(value: string | undefined | null): AuthHint {
   if (value === "1") return "in";
@@ -81,12 +56,19 @@ export function nameHintValue(name: string | null | undefined): string | null {
   return trimmed;
 }
 
+/**
+ * One decode of a Cookie header or `document.cookie` value. A `%` that
+ * starts a hex escape but does not decode is dropped. A literal percent
+ * (`100%`, already decoded, or stored that way) is kept.
+ */
 export function nameHintFromCookieValue(raw: string | undefined | null): string | null {
   if (!raw) return null;
+  const plus = raw.replace(/\+/g, " ");
   try {
-    return nameHintValue(decodeURIComponent(raw.replace(/\+/g, " ")));
+    return nameHintValue(decodeURIComponent(plus));
   } catch {
-    return null;
+    if (/%[0-9A-Fa-f]/.test(plus)) return null;
+    return nameHintValue(plus);
   }
 }
 
@@ -101,7 +83,40 @@ export function authHintFromCookiePair(
 ): { auth: AuthHint; name: string | null } {
   const auth = authHintFromValue(signedIn);
   if (auth !== "in") return { auth, name: null };
-  return { auth, name: nameHintFromCookieValue(name) };
+  // `cookies().get().value` is already decoded. Decoding again drops "100%".
+  return { auth, name: nameHintValue(name) };
+}
+
+/**
+ * Puts the hint cookies onto `<html>` after hydration. The boot script does
+ * this before paint; React can clear an attribute it does not render.
+ */
+export function applyDocumentAuthHint(cookie: string | null | undefined): string | null {
+  if (typeof document === "undefined") return null;
+  const root = document.documentElement;
+  const auth = parseAuthHintCookie(cookie);
+  switch (auth) {
+    case "in":
+      root.dataset.auth = "in";
+      break;
+    case "out":
+      root.dataset.auth = "out";
+      break;
+    case "unknown":
+      delete root.dataset.auth;
+      break;
+    default: {
+      const unreachable: never = auth;
+      return unreachable;
+    }
+  }
+  const name = auth === "in" ? parseNameHintCookie(cookie) : null;
+  if (!name) {
+    delete root.dataset.name;
+    return null;
+  }
+  root.dataset.name = "1";
+  return name;
 }
 
 /** Cookie read for the header. Null unless the signed-in bit and the name both pass. */

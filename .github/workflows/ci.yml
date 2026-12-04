@@ -8,7 +8,7 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,6 +23,20 @@ jobs:
       - run: npm run lint
       - run: npm run test:run
       - run: npm run build
+      # The flicker spec needs the production server. The default Playwright
+      # config starts the clip-slider harness instead, so it ignores this file.
+      - run: npx playwright install chromium
+      - run: |
+          SESSION_SECRET=test-session-secret \
+          INTERNAL_JOB_SECRET=test-internal-secret \
+          AUTH_SECRET=test-session-secret \
+          npx next start -H 127.0.0.1 -p 4173 &
+          for i in $(seq 1 40); do
+            curl -sf -o /dev/null http://127.0.0.1:4173/ && break
+            sleep 1
+          done
+          curl -sf -o /dev/null http://127.0.0.1:4173/
+          CI=1 npx playwright test -c e2e/name-hint.config.mjs
 
   # The self-hosted Kokoro server answers the same contract as the Modal class
   # (scripts/kokoro/contract.py). These are offline: a fake engine, no model

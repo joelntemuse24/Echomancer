@@ -1,10 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { signInWithGoogle } from "@/lib/auth/actions";
-import { hintedNameFromCookieHeader } from "@/lib/auth/auth-hint";
-import { useServerNameHint } from "@/components/auth-hint-provider";
+import { applyDocumentAuthHint, hintedNameFromCookieHeader } from "@/lib/auth/auth-hint";
 import { publishAuthChangeFromHere } from "@/components/viewer-identity";
 import type { ViewerIdentity } from "@/lib/auth/identity";
 import { LANDING, NAV } from "@/lib/ux-copy";
@@ -31,15 +30,26 @@ export function AuthControls({
   /** Signed out: open a small menu from "Sign in" instead of signing in directly. */
   menu?: boolean;
 }) {
-  const serverName = useServerNameHint();
-  const cookieName = useSyncExternalStore(
-    subscribeAuthHint,
-    readDocumentNameHint,
-    () => serverName
-  );
-  // Until the viewer answers, the server hint is the label. A signed-out
-  // answer clears it so a leftover cookie cannot keep painting.
+  // Static HTML has no name. Hydration uses that snapshot, then the client
+  // snapshot (the cookie) replaces it before paint.
+  const cookieName = useSyncExternalStore(subscribeAuthHint, readDocumentNameHint, () => null);
   const pendingName = identity == null ? cookieName : null;
+  const hintRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (identity?.signedIn) {
+      root.dataset.auth = "in";
+      return;
+    }
+    if (identity && !identity.signedIn) {
+      root.dataset.auth = "out";
+      delete root.dataset.name;
+      return;
+    }
+    const name = applyDocumentAuthHint(document.cookie);
+    const slot = hintRef.current;
+    if (slot && name) slot.textContent = name;
+  }, [identity]);
   const providersOff =
     identity != null && !identity.googleEnabled && !identity.emailEnabled;
   const signIn = providersOff ? null : identity?.signedIn ? null : identity ? (
@@ -89,7 +99,9 @@ export function AuthControls({
           <AccountMenu identity={identity} />
         ) : (
           <span className="text-sm text-muted-foreground" aria-hidden="true">
-            <span className="auth-hint-name">{pendingName}</span>
+            <span className="auth-hint-name" ref={hintRef} suppressHydrationWarning>
+              {pendingName ?? ""}
+            </span>
             {pendingName ? null : <span className="auth-hint-fallback">{NAV.account}</span>}
           </span>
         )}

@@ -1,9 +1,7 @@
 import type { Metadata } from "next";
-import { cookies } from "next/headers";
 import { Cormorant_Garamond, Inter } from "next/font/google";
 import { Toaster } from "sonner";
-import { AUTH_HINT_BOOT, AUTH_HINT_COOKIE, NAME_HINT_COOKIE, authHintFromCookiePair } from "@/lib/auth/auth-hint";
-import { AuthHintProvider } from "@/components/auth-hint-provider";
+import { AUTH_HINT_BOOT } from "@/lib/auth/auth-hint";
 import { NavigationWarmup } from "@/components/navigation-warmup";
 import { PlaybackProvider } from "@/components/playback-provider";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -30,40 +28,27 @@ export const metadata: Metadata = {
     "Upload a book or paste text. Turn it into an audiobook.",
 };
 
-export default async function RootLayout({
+export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const jar = await cookies();
-  const hint = authHintFromCookiePair(
-    jar.get(AUTH_HINT_COOKIE)?.value,
-    jar.get(NAME_HINT_COOKIE)?.value
-  );
   return (
-    <html
-      lang="en"
-      suppressHydrationWarning
-      className="dark"
-      data-auth={hint.auth === "unknown" ? undefined : hint.auth}
-      data-name={hint.name ? "1" : undefined}
-    >
+    <html lang="en" suppressHydrationWarning className="dark">
       <body
         className={`${cormorantGaramond.variable} ${inter.variable} antialiased min-h-screen bg-background font-serif`}
       >
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="dark"
+          enableSystem={false}
+          disableTransitionOnChange={false}
+        >
+          <NavigationWarmup />
+          <PlaybackProvider>{children}</PlaybackProvider>
+          <Toaster position="bottom-right" />
+        </ThemeProvider>
         <script dangerouslySetInnerHTML={{ __html: AUTH_HINT_BOOT }} />
-        <AuthHintProvider name={hint.name}>
-          <ThemeProvider
-            attribute="class"
-            defaultTheme="dark"
-            enableSystem={false}
-            disableTransitionOnChange={false}
-          >
-            <NavigationWarmup />
-            <PlaybackProvider>{children}</PlaybackProvider>
-            <Toaster position="bottom-right" />
-          </ThemeProvider>
-        </AuthHintProvider>
       </body>
     </html>
   );

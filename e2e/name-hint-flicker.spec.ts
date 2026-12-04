@@ -70,6 +70,11 @@ for (const path of routes) {
         return pending;
       }) as typeof fetch;
     });
+    const warnings: string[] = [];
+    page.on("console", (msg) => {
+      const text = msg.text();
+      if (/hydration|did not match/i.test(text)) warnings.push(text);
+    });
     await page.goto(path, { waitUntil: "commit" });
     const samples: { t: number; visible: string; slot: boolean; viewer: boolean }[] = [];
     const started = Date.now();
@@ -82,8 +87,9 @@ for (const path of routes) {
         };
         const button = shown(slot?.querySelector("button") ?? null);
         const hint = shown(slot?.querySelector(".auth-hint-name") ?? null);
+        const fallback = shown(slot?.querySelector(".auth-hint-fallback") ?? null);
         return {
-          visible: button || hint,
+          visible: [button, hint, fallback].filter(Boolean).join(" "),
           slot: Boolean(slot),
           viewer: Boolean((window as Window & { __viewerDone?: boolean }).__viewerDone),
         };
@@ -96,5 +102,6 @@ for (const path of routes) {
     for (const sample of before) {
       expect(sample.visible, `t=${sample.t}`).toBe(hinted);
     }
+    expect(warnings).toEqual([]);
   });
 }

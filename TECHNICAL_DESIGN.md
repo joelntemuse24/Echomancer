@@ -2646,10 +2646,15 @@ that the proxy sets from the already-verified session, and `ec_name`
 the name beside the session cookie. Sign-out clears it with the hint.
 `GET /api/viewer` sets it when a signed-in visitor is missing it or the
 stored name changed, so an existing session picks it up without signing
-in again. The root layout reads those cookies and renders
-`html[data-auth]` and the display name as a React text node, so the
-first paint shows the name and hydration does not drop it. The name is
-validated before it is rendered. It is not written with `innerHTML`.
+in again. A parser-blocking script at the end of `<body>` reads those
+cookies and sets `html[data-auth]` and the display name with
+`textContent`, so the first paint shows the name. The pages stay static:
+the root layout does not call `cookies()`. Hydration does not render
+`data-auth`, and a layout effect puts the attribute and the name back
+before paint if that pass clears them. The client snapshot then keeps
+the same name until the viewer replaces it. The name is validated before
+it is written. It is not written with `innerHTML`. A literal percent in
+a name (`100%`) is kept; a broken `%` escape is dropped.
 Sign in shows for a signed-out visitor without `GET /api/viewer`. A
 signed-in visitor with a name sees that name; without one the header
 still says Account until the viewer returns. The viewer replaces the
