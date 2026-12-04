@@ -190,6 +190,11 @@ CREATE TABLE IF NOT EXISTS cloned_voices (
   preview_bake_running_until INTEGER,
   preview_storage_path TEXT,
   preview_probed_at INTEGER,
+  omnivoice_ref_path TEXT,
+  omnivoice_ref_transcript TEXT,
+  omnivoice_ref_wpm REAL,
+  omnivoice_ref_sample_path TEXT,
+  omnivoice_ref_source_transcript TEXT,
   created_at INTEGER DEFAULT (unixepoch()),
   deleted_at INTEGER
 )`;
@@ -221,6 +226,14 @@ const CLONED_VOICE_COLUMNS: { name: string; def: string }[] = [
   // preview_probed_at is the miss clock so a later bake is found again.
   { name: "preview_storage_path", def: "TEXT" },
   { name: "preview_probed_at", def: "INTEGER" },
+  // Stored OmniVoice reference. Rebuilt when the sample path or the
+  // source transcript no longer matches. The transcript is the words
+  // inside the cut, and wpm is measured from that clip.
+  { name: "omnivoice_ref_path", def: "TEXT" },
+  { name: "omnivoice_ref_transcript", def: "TEXT" },
+  { name: "omnivoice_ref_wpm", def: "REAL" },
+  { name: "omnivoice_ref_sample_path", def: "TEXT" },
+  { name: "omnivoice_ref_source_transcript", def: "TEXT" },
 ];
 
 /**

@@ -3483,6 +3483,16 @@ worker to drain the calls it holds (`requestBookDrain`).
   then joins it. It does not post a second while that one is open.
   `scaledown_window` stays at most 10s and `min_containers` stays 0.
   S2 is not that call. A clone book does not gain an S2 warm from create.
+  Each clone stores one aligned OmniVoice reference (at most 10s, cut on
+  a Whisper word boundary, transcript equal to those words, measured wpm
+  on `cloned_voices`). A sample of 10.5s or less is kept whole. The
+  request `speed` is the saved narration speed, lowered only when that
+  reference is faster than about 165 wpm, clamped to 0.75–1.0, and named
+  in `omnivoiceCacheVariant` (`-spd`). `echomancer-omnivoice` must be
+  redeployed before `generate(speed=)` runs; the aligned reference does
+  not need that redeploy. Cancel and drain abort the book's in-flight
+  fetches. A follow-up that then finds the lease gone is caught on that
+  job, so the worker process stays up.
   After section 0, an OmniVoice call is one section
   (`OMNIVOICE_FOLLOWUP_BATCH`, default 1, max 8). The next call starts
   once the previous body has been read and the rows are audio, before

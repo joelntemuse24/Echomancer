@@ -80,6 +80,12 @@ export async function chainOmniVoiceBatches<T>(opts: {
         early = begin();
       },
     });
+    // The follow-up starts while the previous body is still being capped.
+    // Nothing awaits it until that work finishes. A lease loss in that
+    // window used to reject with nobody listening, and Node then exited
+    // the whole worker. This catch only keeps the rejection observed;
+    // the await below still receives it and stops that job.
+    void result.catch(() => undefined);
     return {
       result,
       early: () => early,

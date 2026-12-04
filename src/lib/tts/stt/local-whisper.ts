@@ -20,8 +20,17 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
+export type WhisperWord = { word: string; start: number; end: number };
+
 export type WhisperResult =
-  | { ok: true; text: string; audioSec: number | null; sttSec: number | null; model: string | null }
+  | {
+      ok: true;
+      text: string;
+      audioSec: number | null;
+      sttSec: number | null;
+      model: string | null;
+      words?: WhisperWord[];
+    }
   | { ok: false; error: string };
 
 const SCRIPT_NAME = "whisper-qa.py";
@@ -53,7 +62,8 @@ export function localWhisperAvailable(env: NodeJS.ProcessEnv = process.env): boo
 export function transcribeWithLocalWhisper(
   audio: Buffer,
   env: NodeJS.ProcessEnv = process.env,
-  waitMs = 30_000
+  waitMs = 30_000,
+  options?: { words?: boolean }
 ): Promise<WhisperResult> {
   const script = whisperScriptPath(env);
   if (!existsSync(script)) {
@@ -72,7 +82,7 @@ export function transcribeWithLocalWhisper(
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(whisperPython(env), [script], {
+      child = spawn(whisperPython(env), options?.words ? [script, "--words"] : [script], {
         stdio: ["pipe", "pipe", "pipe"],
         env,
       });
@@ -105,14 +115,25 @@ export function transcribeWithLocalWhisper(
           audioSec?: number;
           sttSec?: number;
           model?: string;
+          words?: unknown;
         };
         if (parsed.ok && typeof parsed.text === "string") {
+          const words = Array.isArray(parsed.words)
+            ? parsed.words.flatMap((item) => {
+                if (!item || typeof item !== "object") return [];
+                const row = item as { word?: unknown; start?: unknown; end?: unknown };
+                if (typeof row.word !== "string") return [];
+                if (typeof row.start !== "number" || typeof row.end !== "number") return [];
+                return [{ word: row.word, start: row.start, end: row.end }];
+              })
+            : undefined;
           finish({
             ok: true,
             text: parsed.text,
             audioSec: typeof parsed.audioSec === "number" ? parsed.audioSec : null,
             sttSec: typeof parsed.sttSec === "number" ? parsed.sttSec : null,
             model: typeof parsed.model === "string" ? parsed.model : null,
+            ...(words ? { words } : {}),
           });
           return;
         }

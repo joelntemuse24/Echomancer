@@ -107,6 +107,19 @@ def test_batch_requires_one_reference_and_a_transcript():
         )
 
 
+def test_speed_is_optional_and_only_slows():
+    assert parse_batch_request(_body())["speed"] is None
+    assert parse_batch_request(_body(speed=0.85))["speed"] == 0.85
+    assert parse_batch_request(_body(speed=1.4))["speed"] == 1.0
+    assert parse_batch_request(_body(speed=0.1))["speed"] == 0.75
+    with pytest.raises(OmniVoiceRequestError):
+        parse_batch_request(_body(speed=True))
+    src = (Path(__file__).parent / "omnivoice_worker.py").read_text()
+    assert 'if parsed["speed"] is not None:' in src
+    assert 'gen_kwargs["speed"] = parsed["speed"]' in src
+    assert "self.model.generate(**gen_kwargs)" in src
+
+
 def test_request_preprocess_flag_is_what_the_recipe_names():
     parsed = parse_batch_request(_body(preprocess_prompt=True, num_step=32))
     assert parsed["preprocess_prompt"] is True

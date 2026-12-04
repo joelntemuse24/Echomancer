@@ -116,6 +116,46 @@ describe("OmniVoice is the default clone engine", () => {
     expect(body.items).toEqual([{ key: "0", text: "A short sentence." }]);
     expect(body.preprocess_prompt).toBe(false);
     expect(body.num_step).toBe(16);
+    expect(body.speed).toBe(1);
+  });
+
+  it("sends a caller speed with the reference it was given", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              key: "0",
+              audio_b64: Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]).toString(
+                "base64"
+              ),
+              duration_s: 1,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await synthesizeOmniVoiceBatch({
+      catalogVoiceId: "clone:saved-id",
+      voiceId: "private-fish-id",
+      items: [{ key: "0", text: "One." }],
+      seed: 1,
+      speed: 0.85,
+      reference: {
+        userId: "user_a",
+        catalogVoiceId: "clone:saved-id",
+        audio: Buffer.from("reference-bytes"),
+        transcript: "sample",
+      },
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body));
+    expect(body.speed).toBe(0.85);
+    expect(body.reference_transcript).toBe("sample");
+    expect(vi.mocked(queryOne)).not.toHaveBeenCalled();
   });
 
   it("bills only the rows that came back", async () => {

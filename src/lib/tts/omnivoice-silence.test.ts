@@ -3,12 +3,6 @@ import {
   capOmniVoicePauses,
   omnivoiceSectionCacheText,
   omnivoiceSilenceFilter,
-  referenceCutSec,
-  referenceKeepWindow,
-  silenceSpansFromDetectLog,
-  silenceStartsFromDetectLog,
-  transcriptForCut,
-  trimOmniVoiceReference,
 } from "@/lib/tts/omnivoice-silence";
 
 function toneWav(parts: Array<{ sec: number; hz: number }>, rate = 16000): Buffer {
@@ -79,76 +73,10 @@ describe("OmniVoice pause cap", () => {
   });
 });
 
-describe("OmniVoice reference trim", () => {
-  it("cuts on the silence nearest 10 seconds", () => {
-    expect(referenceCutSec(8, [4])).toBeNull();
-    expect(referenceCutSec(28, [2, 9.6, 18])).toBe(9.6);
-    expect(referenceCutSec(28, [2, 18])).toBe(10);
-  });
-
-  it("keeps the same fraction of the transcript", () => {
-    const words = "one two three four five six seven eight nine ten";
-    expect(transcriptForCut(words, 10, 20)).toBe("one two three four five");
-    expect(transcriptForCut("", 10, 20)).toBe("");
-    expect(transcriptForCut(words, 19.9, 20)).toBe(words);
-  });
-
-  it("counts words by speech time, and drops a leading silence", () => {
-    const words = Array.from({ length: 60 }, (_, i) => `w${i + 1}`).join(" ");
-    const pause = [{ start: 8, end: 22 }];
-    expect(transcriptForCut(words, 8, 30, pause, 0).split(" ")).toHaveLength(30);
-    const lead = [{ start: 0, end: 8 }];
-    expect(referenceKeepWindow(20, lead)).toEqual({ start: 8, end: 18 });
-    expect(transcriptForCut(words, 18, 20, lead, 8).split(" ")).toHaveLength(50);
-    expect(referenceKeepWindow(28, [{ start: 13.4, end: 14 }])?.end).toBe(13.4);
-  });
-
-  it("reads silence spans and keeps sparse pauses out of the normal cache key", () => {
-    expect(
-      silenceSpansFromDetectLog(
-        "silence_start: 0\nsilence_end: 1.5 | silence_duration: 1.5\nsilence_start: 9.2\n",
-        12
-      )
-    ).toEqual([
-      { start: 0, end: 1.5 },
-      { start: 9.2, end: 12 },
-    ]);
+describe("OmniVoice section cache text", () => {
+  it("keeps a sparse pause out of the normal cache key", () => {
     expect(omnivoiceSectionCacheText("hello", "normal")).not.toBe(
       omnivoiceSectionCacheText("hello", "sparse")
     );
-  });
-
-  it("reads silence_start lines from ffmpeg", () => {
-    expect(
-      silenceStartsFromDetectLog(
-        "[silencedetect @ 0x1] silence_start: 9.840\n[silencedetect @ 0x1] silence_end: 10.4\n"
-      )
-    ).toEqual([9.84]);
-  });
-
-  it("trims a long sample at the quiet boundary and shortens the transcript", async () => {
-    const source = toneWav([
-      { sec: 8, hz: 220 },
-      { sec: 0.5, hz: 0 },
-      { sec: 8, hz: 330 },
-    ]);
-    const words = "one two three four five six seven eight nine ten";
-    const trimmed = await trimOmniVoiceReference(source, words);
-    expect(trimmed.audio.equals(source)).toBe(false);
-    const again = await capOmniVoicePauses(trimmed.audio, "normal");
-    expect(again.durationSec).not.toBeNull();
-    expect(again.durationSec!).toBeGreaterThan(6);
-    expect(again.durationSec!).toBeLessThan(11);
-    const kept = trimmed.transcript.split(/\s+/);
-    expect(kept.length).toBeGreaterThanOrEqual(4);
-    expect(kept.length).toBeLessThanOrEqual(7);
-    expect(trimmed.transcript.startsWith("one two")).toBe(true);
-  });
-
-  it("leaves a sample that is already about 10 seconds", async () => {
-    const source = toneWav([{ sec: 4, hz: 220 }]);
-    const trimmed = await trimOmniVoiceReference(source, "already short");
-    expect(trimmed.audio.equals(source)).toBe(true);
-    expect(trimmed.transcript).toBe("already short");
   });
 });

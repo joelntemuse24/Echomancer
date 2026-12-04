@@ -45,14 +45,24 @@ export function omnivoiceFallbackPin(
 /**
  * Cache identity. The prefix matches `recipe_id` in
  * `modal/omnivoice_contract.py` (fp16, step count, container reference
- * trim). `-ref10` is the app-side 10s reference window and the pause cap,
- * so a take recorded with the long gaps is not replayed. Sparse and
- * normal keeps differ in the hashed section text, not in this string.
+ * trim). `-ref10` is the stored 10s reference. `-spd` is the pace sent
+ * on the request, so a take recorded at another speed is not replayed.
+ * Sparse and normal keeps differ in the hashed section text, not here.
  */
-export function omnivoiceCacheVariant(env: NodeJS.ProcessEnv = process.env): string {
+export function omnivoiceCacheVariant(
+  env: NodeJS.ProcessEnv = process.env,
+  speed?: number | null
+): string {
   const step = omnivoiceNumStep(env);
   const trim = omnivoicePreprocess(env) ? "trim" : "raw";
-  return `omnivoice-fp16-step${step}-${trim}-ref10`;
+  return `omnivoice-fp16-step${step}-${trim}-ref10-spd${omnivoiceSpeedLabel(speed)}`;
+}
+
+/** Two decimals inside 0.75–1.0. Omitted speed is 1.00. */
+export function omnivoiceSpeedLabel(speed?: number | null): string {
+  const n = typeof speed === "number" && Number.isFinite(speed) ? speed : 1;
+  const clamped = Math.min(1, Math.max(0.75, n));
+  return clamped.toFixed(2);
 }
 
 export function omnivoiceNumStep(env: NodeJS.ProcessEnv = process.env): number {

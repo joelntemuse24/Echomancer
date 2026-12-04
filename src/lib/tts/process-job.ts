@@ -78,6 +78,11 @@ import {
 } from "@/lib/tts/providers/modal-clone-lanes";
 import { cloneNarrationRecipeId } from "@/lib/tts/clone-narration-recipe";
 import { omnivoiceSectionCacheText } from "@/lib/tts/omnivoice-silence";
+import { omnivoiceSpeechSpeed } from "@/lib/tts/omnivoice-align";
+import {
+  ensureOmniVoiceReference,
+  type OmniVoicePrepared,
+} from "@/lib/tts/omnivoice-reference";
 import { chainOmniVoiceBatches, splitOmniVoicePending } from "@/lib/tts/omnivoice-dispatch";
 import {
   OMNIVOICE_FALLBACK_WARNING,
@@ -101,8 +106,10 @@ import {
 import { FALLBACK_CALL_WALL_MS } from "@/lib/tts/providers/modal-clone-call";
 import {
   OmniVoiceBusyError,
+  OmniVoiceCancelledError,
   OmniVoiceColdError,
   OmniVoiceProviderError,
+  abortOmniVoiceFetches,
   omnivoiceSeed,
   synthesizeOmniVoiceBatch,
 } from "@/lib/tts/providers/omnivoice";
@@ -574,10 +581,11 @@ export function takehomeCacheLatency(
 export function takehomeCacheVariant(
   providerId: string,
   catalogVoiceId?: string | null,
-  clonePin?: CloneProviderChoice | null
+  clonePin?: CloneProviderChoice | null,
+  omnivoiceSpeed?: number | null
 ): string {
   if (providerId === "fish") {
-    if (clonePin === "omnivoice") return omnivoiceCacheVariant();
+    if (clonePin === "omnivoice") return omnivoiceCacheVariant(process.env, omnivoiceSpeed);
     // A stored S2 pin keeps the S2 recipe even when the env default is
     // OmniVoice. An unpinned call still follows `usesModalClone`.
     if (clonePin === "modal" || (clonePin == null && usesModalClone(catalogVoiceId))) {
@@ -639,7 +647,8 @@ export function takehomeSectionCacheKey(opts: {
     variant: takehomeCacheVariant(
       opts.providerId,
       opts.catalogVoiceId,
-      opts.clonePin
+      opts.clonePin,
+      opts.clonePin === "omnivoice" ? opts.speed : undefined
     ),
   });
 }
@@ -897,9 +906,14 @@ async function takehomeLeaseStopped(jobId: string, lease: string): Promise<boole
     const reason = row?.deleted_at != null ? "deleted" : "cancelled";
     haltBook(jobId, reason);
     releaseJobFlights(jobId);
+    abortOmniVoiceFetches(jobId);
     return true;
   }
-  return row.processing_lease_token !== lease;
+  if (row.processing_lease_token !== lease) {
+    abortOmniVoiceFetches(jobId);
+    return true;
+  }
+  return false;
 }
 
 async function heartbeatLease(
@@ -1250,9 +1264,14 @@ async function stageOmniVoiceWave(opts: {
   model: string;
   providerId: string;
   catalogVoiceId?: string | null;
-  speed: number | undefined;
+  /** Saved `tts_options.narrationSpeed`. The reference wpm may slow it. */
+  narrationSpeed?: number | null;
   spoken: (index: number) => string;
-  earlyReference: Promise<Awaited<ReturnType<typeof loadCloneReference>> | Error> | null;
+  prepared: Promise<OmniVoicePrepared | Error> | null;
+  /** Set on the tick that writes the pin, so the first POST can report the gap. */
+  pinnedAt?: number | null;
+  /** The pace the cache key and the request both use. */
+  onPace?: (speed: number) => void;
   waitStartedAt?: number | string | null;
   pauseStyle?: string | null;
   userId?: string | null;
@@ -1265,6 +1284,46 @@ async function stageOmniVoiceWave(opts: {
   if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
     throw new LeaseLostError(opts.jobId);
   }
+  const refAt = Date.now();
+  let prepared: OmniVoicePrepared;
+  try {
+    const loaded = opts.prepared
+      ? await opts.prepared
+      : await ensureOmniVoiceReference({
+          catalogVoiceId: opts.catalogVoiceId,
+          voiceId: opts.voiceId,
+          narrationSpeed: opts.narrationSpeed,
+        });
+    if (loaded instanceof Error) throw loaded;
+    prepared = loaded;
+  } catch (err) {
+    return renderOmniVoiceMisses(
+      {
+        jobId: opts.jobId,
+        lease: opts.lease,
+        sections: opts.sections,
+        segments: opts.segments,
+        voiceId: opts.voiceId,
+        catalogVoiceId: opts.catalogVoiceId,
+        spoken: opts.spoken,
+        waitStartedAt: opts.waitStartedAt,
+        pauseStyle: opts.pauseStyle,
+        userId: opts.userId,
+        prepareError: err,
+      },
+      [],
+      false,
+      () => ""
+    );
+  }
+  const pace = omnivoiceSpeechSpeed({
+    narrationSpeed: opts.narrationSpeed,
+    referenceWpm: prepared.wpm,
+  });
+  opts.onPace?.(pace);
+  console.log(
+    `[Job ${opts.jobId}] omnivoice reference ready ms=${Date.now() - refAt} wpm=${prepared.wpm ?? "na"} speed=${pace.toFixed(2)}`
+  );
   const cacheOn =
     process.env.TTS_SECTION_CACHE !== "0" &&
     !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1");
@@ -1277,12 +1336,13 @@ async function stageOmniVoiceWave(opts: {
       voiceId: opts.voiceId,
       model: opts.model,
       index,
-      speed: opts.speed,
+      speed: pace,
       providerId: opts.providerId,
       catalogVoiceId: opts.catalogVoiceId,
       clonePin: "omnivoice",
     });
   const cached = new Set<number>();
+  const scanAt = Date.now();
   if (cacheOn) {
     for (const index of opts.pending) {
       const retrying = opts.segments.some(
@@ -1293,6 +1353,9 @@ async function stageOmniVoiceWave(opts: {
       if (audio && !isEmptyOrSilentAudio(audio)) cached.add(index);
     }
   }
+  console.log(
+    `[Job ${opts.jobId}] omnivoice cache scan pending=${opts.pending.length} hits=${cached.size} ms=${Date.now() - scanAt}`
+  );
   const firstMiss = opts.pending.find((index) => !cached.has(index));
   const limit = omnivoiceMissLimit(firstMiss);
   const { leading, misses } = splitOmniVoicePending(
@@ -1305,7 +1368,12 @@ async function stageOmniVoiceWave(opts: {
   }
   // The cached prefix is playable now. Master it while the misses render,
   // and do not return it in `staged` or the chain masters it twice.
-  const gpu = renderOmniVoiceMisses(opts, misses, cacheOn, cacheKeyFor);
+  const gpu = renderOmniVoiceMisses(
+    { ...opts, prepared, pace },
+    misses,
+    cacheOn,
+    cacheKeyFor
+  );
   try {
     if (leading.length > 0 && opts.publishCached) await opts.publishCached(leading);
   } catch (err) {
@@ -1324,7 +1392,10 @@ async function renderOmniVoiceMisses(
     voiceId: string;
     catalogVoiceId?: string | null;
     spoken: (index: number) => string;
-    earlyReference: Promise<Awaited<ReturnType<typeof loadCloneReference>> | Error> | null;
+    prepared?: OmniVoicePrepared;
+    pace?: number;
+    pinnedAt?: number | null;
+    prepareError?: unknown;
     waitStartedAt?: number | string | null;
     pauseStyle?: string | null;
     userId?: string | null;
@@ -1340,10 +1411,11 @@ async function renderOmniVoiceMisses(
   // call keeps the lease or a second worker starts the same book.
   const cover = coverLeaseUntil(opts.jobId, Date.now() + omnivoiceTimeoutMs() + 30_000);
   try {
-    const loaded = opts.earlyReference
-      ? await opts.earlyReference
-      : await loadCloneReference(opts.catalogVoiceId, opts.voiceId);
-    if (loaded instanceof Error) throw loaded;
+    if (opts.prepareError) throw opts.prepareError;
+    const loaded = opts.prepared;
+    if (!loaded) {
+      throw new ModalCloneReferenceError("Clone reference sample is unavailable");
+    }
     if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
       throw new LeaseLostError(opts.jobId);
     }
@@ -1353,15 +1425,24 @@ async function renderOmniVoiceMisses(
     // Page-visit warm often never reaches Modal. One warm here, then the
     // book joins that POST. A warm that is already live is only joined,
     // so this does not open a second GPU (max_containers is 2).
+    const warmAt = Date.now();
     if (opts.userId && !omnivoicePrewarmLive(opts.userId)) {
       await beginOmniVoicePrewarm(opts.userId).catch(() => undefined);
     }
     await joinOmniVoicePrewarm(opts.userId).catch(() => undefined);
+    if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
+      throw new LeaseLostError(opts.jobId);
+    }
+    const sincePin = opts.pinnedAt == null ? "na" : Date.now() - opts.pinnedAt;
+    console.log(
+      `[Job ${opts.jobId}] omnivoice dispatch since_pin_ms=${sincePin} prewarm_ms=${Date.now() - warmAt} sections=${misses.join(",")} speed=${(opts.pace ?? 1).toFixed(2)}`
+    );
     const batch = await synthesizeOmniVoiceBatch({
       jobId: opts.jobId,
       catalogVoiceId: opts.catalogVoiceId,
       voiceId: opts.voiceId,
       reference: loaded,
+      speed: opts.pace,
       items: misses.map((index) => ({
         key: String(index),
         text: opts.spoken(index),
@@ -1390,6 +1471,7 @@ async function renderOmniVoiceMisses(
     }
     return { staged: misses };
   } catch (err) {
+    if (err instanceof OmniVoiceCancelledError) throw new LeaseLostError(opts.jobId);
     if (err instanceof LeaseLostError) throw err;
     if (err instanceof ModalCloneReferenceError) {
       await stopBook(opts.jobId, opts.lease, err.message, null);
@@ -2206,11 +2288,17 @@ async function runClaimedTick(
   const s2Book = pinForPack === "modal";
   const omnivoiceBook = pinForPack === "omnivoice";
   const earlyReference: Promise<Awaited<ReturnType<typeof loadCloneReference>> | Error> | null =
-    cloneReferenceId &&
-    (s2Book || omnivoiceBook)
+    cloneReferenceId && s2Book
       ? loadCloneReference(cloneReferenceId, voiceId).catch((err) =>
           err instanceof Error ? err : new Error(String(err))
         )
+      : null;
+  const omnivoicePrepared: Promise<OmniVoicePrepared | Error> | null =
+    cloneReferenceId && omnivoiceBook
+      ? ensureOmniVoiceReference({
+          catalogVoiceId: cloneReferenceId,
+          voiceId,
+        }).catch((err) => (err instanceof Error ? err : new Error(String(err))))
       : null;
 
   let ttsOptions = parseTtsOptions(job.tts_options);
@@ -2615,6 +2703,7 @@ async function runClaimedTick(
   // current env, which means changing `CLONE_TTS_PROVIDER` mid-book does not
   // change a book that is already running.
   let clonePin: CloneProviderChoice | null = pinForPack;
+  let pinnedAt: number | null = null;
   // A book stored before Drama 3 was removed is re-pinned to an engine that
   // actually speaks this clone. Its already-stored sections stay untouched;
   // only what is left to render moves. `pinForPack` already resolved it.
@@ -2635,6 +2724,7 @@ async function runClaimedTick(
        WHERE id = ? AND processing_lease_token = ? AND provider_pin IS NULL`,
       [clonePin, jobId, lease]
     ).catch(() => undefined);
+    pinnedAt = Date.now();
     console.log(`[Job ${jobId}] clone provider pinned to ${clonePin}`);
   }
 
@@ -2696,6 +2786,7 @@ async function runClaimedTick(
         previousText: index > 0 ? (sections[index - 1] ?? "") : "",
         marks: performanceMarks,
       });
+    let omnivoicePace = fishSpeedForRequest(ttsOptions.narrationSpeed);
     const omnivoiceSectionCached = async (index: number): Promise<boolean> => {
       if (!voiceId) return false;
       if (process.env.TTS_SECTION_CACHE === "0") return false;
@@ -2711,7 +2802,7 @@ async function runClaimedTick(
         voiceId,
         model: modelSlug || catalog?.model || "",
         index,
-        speed: fishSpeedForRequest(ttsOptions.narrationSpeed),
+        speed: omnivoicePace,
         providerId: provider.id,
         catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
         clonePin: "omnivoice",
@@ -2861,9 +2952,10 @@ async function runClaimedTick(
           return { result: synthesized, store: async () => {} };
         }
         if (
-          // Modal and OmniVoice never receive narrationSpeed. Calibrating
-          // from that duration moves the cache key and the staged take looks
-          // missing, so the next section pays for the same audio again.
+          // OmniVoice sends one speed for the book: the saved narrationSpeed,
+          // slowed further only when the reference is faster than about 165 wpm.
+          // Recalibrating from a measured take would change that speed and miss
+          // the cache. Modal still does not receive narrationSpeed.
           !narrationSpeedStaysPut(clonePin, provider.id) &&
           synthesized.durationHintSeconds &&
           synthesized.durationHintSeconds > 0
@@ -3144,9 +3236,13 @@ async function runClaimedTick(
           model: modelSlug ?? "",
           providerId: provider.id,
           catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
-          speed: fishSpeedForRequest(ttsOptions.narrationSpeed),
+          narrationSpeed: ttsOptions.narrationSpeed,
           spoken: spokenFishSection,
-          earlyReference,
+          prepared: omnivoicePrepared,
+          pinnedAt,
+          onPace: (speed) => {
+            omnivoicePace = speed;
+          },
           waitStartedAt: job.clone_wait_started_at,
           pauseStyle: ttsOptions.pauseStyle,
           userId: job.user_id,

@@ -73,6 +73,12 @@ SAMPLE_RATE = 24_000
 # least this long, so it does not abandon a call Modal is still rendering.
 CONTAINER_TIMEOUT_S = 600
 
+# Optional per-call pace. Absent leaves the model default. A number only
+# ever slows: 0.75 through 1.0. The app sends the saved narration speed
+# and may lower it when the reference itself is faster than about 165 wpm.
+SPEED_MIN = 0.75
+SPEED_MAX = 1.0
+
 # A hung memory-snapshot restore is killed here so Modal retries it on a
 # new container. Healthy restores are about 20–30s. 90s is above that and
 # below the old 180s hang. This is not the function timeout, and it does
@@ -259,6 +265,7 @@ def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, A
         preprocess = False
     seed = body.get("seed")
     seed_int = int(seed) if isinstance(seed, int) and not isinstance(seed, bool) else 0
+    speed = _parse_speed(body.get("speed")) if "speed" in body else None
 
     return {
         "reference_audio": audio,
@@ -267,8 +274,24 @@ def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, A
         "num_step": step,
         "preprocess_prompt": preprocess,
         "seed": seed_int & 0x7FFFFFFF,
+        "speed": speed,
         "recipe": recipe_id(num_step=step, preprocess_prompt=preprocess),
     }
+
+
+def _parse_speed(raw: Any) -> float:
+    """A pace multiplier. Only slows, and only inside 0.75–1.0."""
+
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise OmniVoiceRequestError("speed must be a number")
+    value = float(raw)
+    if value != value or value == float("inf") or value == float("-inf"):
+        raise OmniVoiceRequestError("speed must be a number")
+    if value < SPEED_MIN:
+        return SPEED_MIN
+    if value > SPEED_MAX:
+        return SPEED_MAX
+    return value
 
 
 def _maybe_int(raw: Any) -> int | None:

@@ -720,11 +720,16 @@ busy-not-cold backstop.
   OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
-  as a normal one. The reference
-  sent with that call is cut near 10s of speech on a silence boundary,
-  after a leading silence, and the transcript keeps that fraction of
-  the words. A pause just outside that window is the cut, so it is not
-  in the middle of a word. A take that is still
+  as a normal one. Each clone stores one OmniVoice reference: at most
+  10s, mono, cut on a Whisper word boundary, with the transcript exactly
+  the words inside the cut and the measured wpm on the row. It is built
+  on first use and again when the sample path or `reference_transcript`
+  changes. A sample of 10.5s or less is kept whole. The request sends
+  the saved narration speed, and may slow a reference faster than about
+  165 wpm. That speed only goes down, stays inside 0.75–1.0, and is part
+  of the section cache variant. Cancel and drain abort that book's
+  in-flight OmniVoice fetches, and a follow-up that finds the lease gone
+  stops only that job. A take that is still
   long after that is kept. A take that is far too short, silent, or
   truncated is spoken again. `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already

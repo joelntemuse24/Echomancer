@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { chainOmniVoiceBatches, splitOmniVoicePending } from "@/lib/tts/omnivoice-dispatch";
+import { LeaseLostError } from "@/lib/tts/process-job";
 
 describe("OmniVoice cache split", () => {
   const hit = (index: number) => index === 0 || index === 1 || index === 5;
@@ -145,6 +146,45 @@ describe("OmniVoice batch dispatch", () => {
     });
     expect(events.indexOf("body-1")).toBeGreaterThanOrEqual(0);
     expect(events.indexOf("body-1")).toBeLessThan(events.indexOf("local-0"));
+  });
+
+  it("keeps a follow-up lease loss on that job", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let started = 0;
+      let releaseParent: () => void = () => {};
+      const parentGate = new Promise<void>((resolve) => {
+        releaseParent = resolve;
+      });
+      const run = chainOmniVoiceBatches({
+        stage: async (hooks) => {
+          const id = started;
+          started += 1;
+          if (id === 0) {
+            hooks.onResponse(200, [0]);
+            await parentGate;
+            return { staged: [0] };
+          }
+          throw new LeaseLostError("job-1");
+        },
+        staged: (value) =>
+          value && typeof value === "object" && "staged" in value ? value.staged : null,
+        publish: async () => undefined,
+      });
+      await vi.waitUntil(() => started >= 2);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      releaseParent();
+      await expect(run).rejects.toBeInstanceOf(LeaseLostError);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 
   it("waits out a follow-up already started when the same sections come back", async () => {
