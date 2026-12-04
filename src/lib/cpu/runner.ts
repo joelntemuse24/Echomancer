@@ -270,6 +270,8 @@ const cpuRedispatchInflight = new Set<string>();
 /**
  * Start queued CPU tasks again. Claim is the lock: a live owner is not
  * posted a second time, and a row already inside this process is skipped.
+ * A concat whose output is already the book's audio file is marked done
+ * and is not posted.
  */
 export async function redispatchQueuedCpuTasks(): Promise<number> {
   const ids = await listQueuedCpuTaskIds();
@@ -367,6 +369,24 @@ async function placementBody(response: Response): Promise<string> {
 }
 
 /**
+ * A queued concat for a ready book that already names this file. Claim
+ * already owns the row. Mark it done and do not post or stitch again.
+ * A null path, or a book that is still processing, still stitches: a
+ * rolling full.mp3 can exist at this key before it covers the book.
+ */
+async function finishStoredConcat(task: CpuTaskRow, owner: string): Promise<boolean> {
+  if (task.kind !== "concat" || !task.job_id || !task.output_path) return false;
+  const job = await queryOne<{ audio_storage_path: string | null; status: string }>(
+    `SELECT audio_storage_path, status FROM jobs WHERE id = ? AND deleted_at IS NULL`,
+    [task.job_id]
+  );
+  if (job?.status !== "ready") return false;
+  if (job.audio_storage_path !== task.output_path) return false;
+  if (!(await fileExists(task.output_path))) return false;
+  return completeCpuTask(task.id, owner);
+}
+
+/**
  * Place one owner, then POST. The accept timeout is not the container
  * budget. A timeout or a lost connection leaves that owner in place so
  * a late completion can still finish, owner-fenced. A 429 or a refused
@@ -387,9 +407,13 @@ async function postCpuPlacement(
     cpuWorkBudgetSeconds(kind)
   );
   if (!claimed) return resultFromRow(taskId);
+  const task = await getCpuTask(taskId);
+  if (task && (await finishStoredConcat(task, owner))) {
+    logCpu({ event: "cpu_dispatch", id: taskId, kind, result: "done", posted: false });
+    return "done";
+  }
   const token = process.env.MODAL_CPU_TOKEN || process.env.WORKER_SECRET || "";
   const acceptMs = cpuDispatchWaitMs(kind);
-  const task = await getCpuTask(taskId);
   let response: Response;
   let remoteCallRefusal: (err: unknown) => "cancelled" | "in_flight" | null = () => null;
   try {
@@ -571,6 +595,7 @@ async function runOwned(
       await cancelCpuTask(taskId, owner);
       return "cancelled";
     }
+    if (await finishStoredConcat(row, owner)) return "done";
     if (row.deadline_at != null && row.deadline_at <= Math.floor(Date.now() / 1000)) {
       await failCpuTask(taskId, owner, "cpu deadline passed before the task started");
       return "failed";
@@ -774,6 +799,11 @@ export async function holdBookConcat(jobId: string): Promise<
       return { kind: "already", path: output };
     }
     return { kind: "deferred" };
+  }
+  const claimedRow = await getCpuTask(id);
+  if (claimedRow && (await finishStoredConcat(claimedRow, owner))) {
+    if (slot !== "unavailable") await slot.release();
+    return { kind: "already", path: output };
   }
   let finished = false;
   return {

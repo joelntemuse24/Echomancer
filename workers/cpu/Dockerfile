@@ -55,18 +55,24 @@ RUN apt-get update \
 
 # Bookworm's ffmpeg is 5.1. Its linear loudnorm is wrong under about 3
 # seconds. The short-clip path does not use that filter. Sections of 3
-# seconds and longer still do, so the binaries on PATH are a pinned static
-# GPL build (n8.1.3, libmp3lame included). Apt ffmpeg stays installed;
-# only these two programs are replaced. PyAV keeps the apt libraries.
-ARG FFMPEG_STATIC_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-18-12-39/ffmpeg-n8.1.3-36-ge22a4510c9-linux64-gpl-8.1.tar.xz
-ARG FFMPEG_STATIC_SHA256=fce424851b0a982bdd4ac4e96f0e7b32cf29de999e54500676d41ad175ed0c79
-RUN curl -fsSL -o /tmp/ffmpeg-static.tar.xz "$FFMPEG_STATIC_URL" \
-  && echo "${FFMPEG_STATIC_SHA256}  /tmp/ffmpeg-static.tar.xz" | sha256sum -c - \
+# seconds and longer still do, so the binaries on PATH are BtbN's n8.1
+# GPL static build (libmp3lame included). Dated autobuild tags are
+# deleted; the floating `latest` asset is the URL that stays. Its
+# checksum is the one published next to that asset. Apt ffmpeg stays
+# installed; only these two programs are replaced. PyAV keeps the apt
+# libraries.
+ARG FFMPEG_STATIC_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
+ARG FFMPEG_STATIC_SUMS=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256
+RUN curl -fsSL -o /tmp/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz "$FFMPEG_STATIC_URL" \
+  && curl -fsSL -o /tmp/ffmpeg-checksums.sha256 "$FFMPEG_STATIC_SUMS" \
+  && grep ' ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz$' /tmp/ffmpeg-checksums.sha256 > /tmp/ffmpeg-one.sha256 \
+  && test -s /tmp/ffmpeg-one.sha256 \
+  && (cd /tmp && sha256sum -c ffmpeg-one.sha256) \
   && mkdir -p /tmp/ffmpeg-static \
-  && tar -xJf /tmp/ffmpeg-static.tar.xz -C /tmp/ffmpeg-static \
+  && tar -xJf /tmp/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz -C /tmp/ffmpeg-static \
   && install -m 755 /tmp/ffmpeg-static/*/bin/ffmpeg /usr/bin/ffmpeg \
   && install -m 755 /tmp/ffmpeg-static/*/bin/ffprobe /usr/bin/ffprobe \
-  && rm -rf /tmp/ffmpeg-static /tmp/ffmpeg-static.tar.xz \
+  && rm -rf /tmp/ffmpeg-static /tmp/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz /tmp/ffmpeg-checksums.sha256 /tmp/ffmpeg-one.sha256 \
   && python3 -c "import re,subprocess; line=subprocess.check_output(['ffmpeg','-version'],text=True).splitlines()[0]; m=re.search(r'(\d+)\.(\d+)', line); assert m and (int(m.group(1)), int(m.group(2))) >= (6, 1), line"
 
 WORKDIR /opt/echomancer

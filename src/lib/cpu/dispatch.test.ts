@@ -18,7 +18,7 @@ import {
   seedUpload,
 } from "@/test/harness";
 import { execute, query } from "@/lib/turso";
-import { fileExists } from "@/lib/storage";
+import { fileExists, uploadFile } from "@/lib/storage";
 import {
   cpuConcatBudgetSeconds,
   cpuDispatchAcceptMs,
@@ -624,6 +624,126 @@ describe("queued cpu tasks are redispatched", () => {
       expect((await getCpuTask("concat:job-late"))?.attempts).toBe(1);
       expect((await getCpuTask("concat:job-spent"))?.status).toBe("queued");
       expect((await getCpuTask("concat:job-open"))?.status).toBe("claimed");
+    } finally {
+      await close(live.server);
+    }
+  });
+
+  it("closes a concat whose output is already the book and still posts one whose file is missing", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "2000";
+    const posted: string[] = [];
+    const live = await listen(async (body) => {
+      if (body.taskId) posted.push(body.taskId);
+      return { status: 202, json: { ok: true, accepted: true } };
+    });
+    process.env.MODAL_CPU_URL = live.url;
+    const kept = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const missing = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    try {
+      const upload = await seedUpload({
+        id: "33333333-3333-4333-8333-333333333333",
+        userId: USER_A,
+        text: "The harbor was quiet.",
+      });
+      const keptPath = `audiobooks/${kept}/full.mp3`;
+      const missingPath = `audiobooks/${missing}/full.mp3`;
+      await seedJob({
+        id: kept,
+        userId: USER_A,
+        pdfStoragePath: upload,
+        status: "ready",
+        audioStoragePath: keptPath,
+        totalSections: 1,
+      });
+      await seedJob({
+        id: missing,
+        userId: USER_A,
+        pdfStoragePath: upload,
+        status: "ready",
+        audioStoragePath: missingPath,
+        totalSections: 1,
+      });
+      await execute(`UPDATE jobs SET duration_seconds = ? WHERE id = ?`, [32892, kept]);
+      await uploadFile(`audiobooks/${kept}`, "full.mp3", fakeMp3(), "audio/mpeg");
+      await enqueueCpuTask({
+        id: `concat:${kept}`,
+        kind: "concat",
+        jobId: kept,
+        outputPath: keptPath,
+      });
+      await enqueueCpuTask({
+        id: `concat:${missing}`,
+        kind: "concat",
+        jobId: missing,
+        outputPath: missingPath,
+      });
+      expect(await redispatchQueuedCpuTasks()).toBe(2);
+      expect(posted).toEqual([`concat:${missing}`]);
+      expect((await getCpuTask(`concat:${kept}`))?.status).toBe("done");
+      expect((await getCpuTask(`concat:${kept}`))?.attempts).toBe(1);
+      expect((await getCpuTask(`concat:${missing}`))?.status).toBe("claimed");
+      expect((await jobRow(kept))?.audio_storage_path).toBe(keptPath);
+      expect((await jobRow(kept))?.duration_seconds).toBe(32892);
+      expect(await fileExists(keptPath)).toBe(true);
+    } finally {
+      await close(live.server);
+    }
+  });
+
+  it("still posts a concat when the stored object is not the ready book's path", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "2000";
+    const posted: string[] = [];
+    const live = await listen(async (body) => {
+      if (body.taskId) posted.push(body.taskId);
+      return { status: 202, json: { ok: true, accepted: true } };
+    });
+    process.env.MODAL_CPU_URL = live.url;
+    const stale = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const rolling = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    try {
+      const upload = await seedUpload({
+        id: "44444444-4444-4444-8444-444444444444",
+        userId: USER_A,
+        text: "The harbor was quiet.",
+      });
+      const stalePath = `audiobooks/${stale}/full.mp3`;
+      const rollingPath = `audiobooks/${rolling}/full.mp3`;
+      await seedJob({
+        id: stale,
+        userId: USER_A,
+        pdfStoragePath: upload,
+        status: "ready",
+        totalSections: 1,
+      });
+      await seedJob({
+        id: rolling,
+        userId: USER_A,
+        pdfStoragePath: upload,
+        status: "processing",
+        audioStoragePath: rollingPath,
+        totalSections: 2,
+      });
+      await uploadFile(`audiobooks/${stale}`, "full.mp3", fakeMp3(), "audio/mpeg");
+      await uploadFile(`audiobooks/${rolling}`, "full.mp3", fakeMp3(), "audio/mpeg");
+      await enqueueCpuTask({
+        id: `concat:${stale}`,
+        kind: "concat",
+        jobId: stale,
+        outputPath: stalePath,
+      });
+      await enqueueCpuTask({
+        id: `concat:${rolling}`,
+        kind: "concat",
+        jobId: rolling,
+        outputPath: rollingPath,
+      });
+      expect(await redispatchQueuedCpuTasks()).toBe(2);
+      expect(posted.sort()).toEqual([`concat:${rolling}`, `concat:${stale}`].sort());
+      expect((await getCpuTask(`concat:${stale}`))?.status).toBe("claimed");
+      expect((await getCpuTask(`concat:${rolling}`))?.status).toBe("claimed");
+      expect((await jobRow(stale))?.audio_storage_path ?? null).toBeNull();
     } finally {
       await close(live.server);
     }
