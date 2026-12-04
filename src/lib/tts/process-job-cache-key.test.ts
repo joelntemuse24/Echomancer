@@ -12,14 +12,18 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fishSpeedForRequest } from "@/lib/tts/narration-pace";
+import { omnivoiceSectionCacheText } from "@/lib/tts/omnivoice-silence";
 import {
   TAKEHOME_FIRST_SECTION_FISH_LATENCY,
   TAKEHOME_FISH_LATENCY,
+  omnivoiceTakehomeSectionCacheKey,
+  omnivoiceTakehomeSpeed,
   takehomeCacheLatency,
   takehomeCacheVariant,
   takehomeSectionCacheKey,
 } from "@/lib/tts/process-job";
-import { sectionCacheKey } from "@/lib/tts/section-cache";
+import { readSectionCache, sectionCacheKey, writeSectionCache } from "@/lib/tts/section-cache";
 
 /** Modal configured: the default clone engine when the endpoint is set. */
 function configureModalClone() {
@@ -118,6 +122,84 @@ describe("takehomeSectionCacheKey", () => {
     const slow = takehomeSectionCacheKey({ ...base, index: 1, speed: 0.85 });
     const normal = takehomeSectionCacheKey({ ...base, index: 1 });
     expect(slow).not.toBe(normal);
+  });
+
+  it("keeps a wave take as a publish hit when narrationSpeed is the stored 0.85", async () => {
+    const spoken = "The harbor was quiet.";
+    const fields = {
+      text: spoken,
+      voiceId: "clone-ref",
+      model: "omnivoice",
+      index: 0,
+      catalogVoiceId: "clone:b4d8c66c",
+      narrationSpeed: 0.85,
+      referenceWpm: 140,
+    };
+    const wave = omnivoiceTakehomeSectionCacheKey(fields);
+    const publish = omnivoiceTakehomeSectionCacheKey(fields);
+    const audio = Buffer.from("wave-take-stored-default-speed");
+    await writeSectionCache(wave, "mp3", audio, "audio/mpeg");
+    expect((await readSectionCache(publish, "mp3"))?.equals(audio)).toBe(true);
+    expect(omnivoiceTakehomeSpeed(0.85, 140)).toBe(1);
+    const asFishDefault = takehomeSectionCacheKey({
+      text: omnivoiceSectionCacheText(spoken),
+      voiceId: fields.voiceId,
+      model: fields.model,
+      index: 0,
+      speed: fishSpeedForRequest(0.85),
+      providerId: "fish",
+      catalogVoiceId: fields.catalogVoiceId,
+      clonePin: "omnivoice",
+    });
+    expect(asFishDefault).not.toBe(wave);
+    expect(await readSectionCache(asFishDefault, "mp3")).toBeNull();
+  });
+
+  it("keeps a wave take as a publish hit for an explicit user speed", async () => {
+    const spoken = "The harbor was quiet.";
+    const chosen = {
+      text: spoken,
+      voiceId: "clone-ref",
+      model: "omnivoice",
+      index: 1,
+      catalogVoiceId: "clone:b4d8c66c",
+      narrationSpeed: 0.8,
+      referenceWpm: 140,
+    };
+    const wave = omnivoiceTakehomeSectionCacheKey(chosen);
+    const publish = omnivoiceTakehomeSectionCacheKey(chosen);
+    const audio = Buffer.from("wave-take-explicit-speed");
+    await writeSectionCache(wave, "mp3", audio, "audio/mpeg");
+    expect((await readSectionCache(publish, "mp3"))?.equals(audio)).toBe(true);
+    expect(omnivoiceTakehomeSpeed(0.8, 140)).toBe(0.8);
+    expect(wave).not.toBe(
+      omnivoiceTakehomeSectionCacheKey({ ...chosen, narrationSpeed: 0.85 })
+    );
+    // A fast sample slows the pace below the chosen speed. Both sides use that min.
+    const paced = {
+      ...chosen,
+      index: 2,
+      narrationSpeed: 0.9,
+      referenceWpm: 189,
+    };
+    const pacedWave = omnivoiceTakehomeSectionCacheKey(paced);
+    const pacedAudio = Buffer.from("wave-take-paced-under-choice");
+    await writeSectionCache(pacedWave, "mp3", pacedAudio, "audio/mpeg");
+    expect(
+      (await readSectionCache(omnivoiceTakehomeSectionCacheKey(paced), "mp3"))?.equals(pacedAudio)
+    ).toBe(true);
+    expect(omnivoiceTakehomeSpeed(0.9, 189)).toBe(0.85);
+    const asChosenFish = takehomeSectionCacheKey({
+      text: omnivoiceSectionCacheText(spoken),
+      voiceId: paced.voiceId,
+      model: paced.model,
+      index: paced.index,
+      speed: fishSpeedForRequest(0.9),
+      providerId: "fish",
+      catalogVoiceId: paced.catalogVoiceId,
+      clonePin: "omnivoice",
+    });
+    expect(asChosenFish).not.toBe(pacedWave);
   });
 
   it("keeps a Drama 3 take out of the S2 entry", () => {
