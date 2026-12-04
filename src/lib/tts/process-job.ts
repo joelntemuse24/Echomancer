@@ -78,7 +78,7 @@ import {
 } from "@/lib/tts/providers/modal-clone-lanes";
 import { cloneNarrationRecipeId } from "@/lib/tts/clone-narration-recipe";
 import { omnivoiceSectionCacheText } from "@/lib/tts/omnivoice-silence";
-import { omnivoiceSpeechSpeed } from "@/lib/tts/omnivoice-align";
+import { explicitOmniVoiceSpeed, omnivoiceSpeechSpeed } from "@/lib/tts/omnivoice-align";
 import {
   ensureOmniVoiceReference,
   type OmniVoicePrepared,
@@ -1264,7 +1264,10 @@ async function stageOmniVoiceWave(opts: {
   model: string;
   providerId: string;
   catalogVoiceId?: string | null;
-  /** Saved `tts_options.narrationSpeed`. The reference wpm may slow it. */
+  /**
+   * Stored `tts_options.narrationSpeed`. The 0.85 clone default is ignored.
+   * A different stored value is a choice and can slow the reference pace.
+   */
   narrationSpeed?: number | null;
   spoken: (index: number) => string;
   prepared: Promise<OmniVoicePrepared | Error> | null;
@@ -1289,10 +1292,9 @@ async function stageOmniVoiceWave(opts: {
   try {
     const loaded = opts.prepared
       ? await opts.prepared
-      : await ensureOmniVoiceReference({
+        : await ensureOmniVoiceReference({
           catalogVoiceId: opts.catalogVoiceId,
           voiceId: opts.voiceId,
-          narrationSpeed: opts.narrationSpeed,
         });
     if (loaded instanceof Error) throw loaded;
     prepared = loaded;
@@ -1317,8 +1319,8 @@ async function stageOmniVoiceWave(opts: {
     );
   }
   const pace = omnivoiceSpeechSpeed({
-    narrationSpeed: opts.narrationSpeed,
     referenceWpm: prepared.wpm,
+    chosenSpeed: explicitOmniVoiceSpeed(opts.narrationSpeed),
   });
   opts.onPace?.(pace);
   console.log(
@@ -2786,7 +2788,9 @@ async function runClaimedTick(
         previousText: index > 0 ? (sections[index - 1] ?? "") : "",
         marks: performanceMarks,
       });
-    let omnivoicePace = fishSpeedForRequest(ttsOptions.narrationSpeed);
+    let omnivoicePace = omnivoiceSpeechSpeed({
+      chosenSpeed: explicitOmniVoiceSpeed(ttsOptions.narrationSpeed),
+    });
     const omnivoiceSectionCached = async (index: number): Promise<boolean> => {
       if (!voiceId) return false;
       if (process.env.TTS_SECTION_CACHE === "0") return false;
@@ -2952,10 +2956,9 @@ async function runClaimedTick(
           return { result: synthesized, store: async () => {} };
         }
         if (
-          // OmniVoice sends one speed for the book: the saved narrationSpeed,
-          // slowed further only when the reference is faster than about 165 wpm.
-          // Recalibrating from a measured take would change that speed and miss
-          // the cache. Modal still does not receive narrationSpeed.
+          // OmniVoice pace is min(1, 165 / reference wpm). Recalibrating
+          // from a measured take would change that speed and miss the cache.
+          // Modal still does not receive narrationSpeed.
           !narrationSpeedStaysPut(clonePin, provider.id) &&
           synthesized.durationHintSeconds &&
           synthesized.durationHintSeconds > 0

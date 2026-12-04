@@ -178,13 +178,10 @@ export async function synthesizeOmniVoiceBatch(opts: {
   signal?: AbortSignal;
   reference?: CloneReference;
   /**
-   * Pace for this call. The take-home tick passes the saved narration
-   * speed, already slowed when the reference is faster than about 165 wpm.
-   * Omitted on a caller that passed its own reference and no pace.
+   * Pace for this call: min(1, 165 / reference wpm), clamped to 0.75–1.0.
+   * Omitted when this call builds the reference and uses that pace.
    */
   speed?: number;
-  /** Saved narration speed, used when this call builds the reference. */
-  narrationSpeed?: number | null;
   /** Sparse keeps a shorter pause. Anything else keeps the normal one. */
   pauseStyle?: string | null;
   /** Set on a take-home call so the attempt is visible in remote_calls. */
@@ -208,7 +205,6 @@ export async function synthesizeOmniVoiceBatch(opts: {
     : await ensureOmniVoiceReference({
         catalogVoiceId: opts.catalogVoiceId,
         voiceId: opts.voiceId,
-        narrationSpeed: opts.narrationSpeed,
       });
   const reference: CloneReference = opts.reference ?? {
     audio: prepared!.audio,

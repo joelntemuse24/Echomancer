@@ -3486,8 +3486,9 @@ worker to drain the calls it holds (`requestBookDrain`).
   Each clone stores one aligned OmniVoice reference (at most 10s, cut on
   a Whisper word boundary, transcript equal to those words, measured wpm
   on `cloned_voices`). A sample of 10.5s or less is kept whole. The
-  request `speed` is the saved narration speed, lowered only when that
-  reference is faster than about 165 wpm, clamped to 0.75–1.0, and named
+  request `speed` is min(1, 165 / reference wpm), clamped to 0.75–1.0.
+  The stored 0.85 clone default is not applied. A different stored
+  speed is a choice and can only slow that pace. The value is named
   in `omnivoiceCacheVariant` (`-spd`). `echomancer-omnivoice` must be
   redeployed before `generate(speed=)` runs; the aligned reference does
   not need that redeploy. Cancel and drain abort the book's in-flight

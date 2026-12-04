@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  explicitOmniVoiceSpeed,
   measuredWpm,
   omnivoiceSpeechSpeed,
   referenceWindowForWords,
@@ -36,13 +37,20 @@ describe("OmniVoice reference window", () => {
 });
 
 describe("OmniVoice speech speed", () => {
-  it("sends the saved speed and only slows a fast reference", () => {
-    expect(omnivoiceSpeechSpeed({ narrationSpeed: 0.85, referenceWpm: 189 })).toBe(0.85);
-    expect(omnivoiceSpeechSpeed({ narrationSpeed: 1, referenceWpm: 209 })).toBe(0.79);
-    expect(omnivoiceSpeechSpeed({ narrationSpeed: 0.5, referenceWpm: 189 })).toBe(0.75);
-    expect(omnivoiceSpeechSpeed({ narrationSpeed: 1.2, referenceWpm: 140 })).toBe(1);
-    expect(omnivoiceSpeechSpeed({ narrationSpeed: 1, referenceWpm: 165 })).toBe(1);
+  it("uses the reference pace and ignores the 0.85 clone default", () => {
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 87 })).toBe(1);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 189 })).toBe(0.87);
+    expect(omnivoiceSpeechSpeed({ referenceWpm: 209 })).toBe(0.79);
+    expect(omnivoiceSpeechSpeed({ referenceWpm: 230 })).toBe(0.75);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 1, referenceWpm: 140 })).toBe(1);
+    expect(omnivoiceSpeechSpeed({ referenceWpm: 165 })).toBe(1);
     expect(omnivoiceSpeechSpeed({ referenceWpm: 140 })).toBe(1);
+    expect(omnivoiceSpeechSpeed({})).toBe(1);
+    expect(explicitOmniVoiceSpeed(0.85)).toBeNull();
+    expect(explicitOmniVoiceSpeed(1)).toBeNull();
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 87 })).toBe(0.9);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 209 })).toBe(0.79);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.5, referenceWpm: 189 })).toBe(0.75);
   });
 
   it("measures words per minute from the clip that is sent", () => {
@@ -54,6 +62,12 @@ describe("OmniVoice speech speed", () => {
 describe("OmniVoice cache key", () => {
   it("changes when the speed changes", () => {
     expect(omnivoiceCacheVariant(process.env)).toBe("omnivoice-fp16-step16-raw-ref10-spd1.00");
+    expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 87 }))).toBe(
+      "omnivoice-fp16-step16-raw-ref10-spd1.00"
+    );
+    expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 189 }))).toBe(
+      "omnivoice-fp16-step16-raw-ref10-spd0.87"
+    );
     expect(omnivoiceCacheVariant(process.env, 0.79)).toBe(
       "omnivoice-fp16-step16-raw-ref10-spd0.79"
     );

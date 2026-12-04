@@ -724,10 +724,11 @@ busy-not-cold backstop.
   10s, mono, cut on a Whisper word boundary, with the transcript exactly
   the words inside the cut and the measured wpm on the row. It is built
   on first use and again when the sample path or `reference_transcript`
-  changes. A sample of 10.5s or less is kept whole. The request sends
-  the saved narration speed, and may slow a reference faster than about
-  165 wpm. That speed only goes down, stays inside 0.75–1.0, and is part
-  of the section cache variant. Cancel and drain abort that book's
+  changes. A sample of 10.5s or less is kept whole. The request speed
+  is min(1, 165 / reference wpm), clamped to 0.75–1.0. The stored 0.85
+  clone default is not applied. A different stored speed is a choice
+  and can only slow that pace. The speed is part of the section cache
+  variant. Cancel and drain abort that book's
   in-flight OmniVoice fetches, and a follow-up that finds the lease gone
   stops only that job. A take that is still
   long after that is kept. A take that is far too short, silent, or

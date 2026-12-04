@@ -32,7 +32,7 @@ export type OmniVoicePrepared = {
   userId: string;
   catalogVoiceId: string;
   wpm: number | null;
-  /** Saved narration speed, slowed when the reference is faster than ~165 wpm. */
+  /** `min(1, 165 / wpm)`, clamped to 0.75–1.0. A chosen speed is applied by the caller. */
   speed: number;
 };
 
@@ -83,8 +83,7 @@ function preparedFrom(
   userId: string,
   audio: Buffer,
   transcript: string,
-  wpm: number | null,
-  narrationSpeed?: number | null
+  wpm: number | null
 ): OmniVoicePrepared {
   return {
     audio,
@@ -92,7 +91,7 @@ function preparedFrom(
     userId,
     catalogVoiceId,
     wpm,
-    speed: omnivoiceSpeechSpeed({ narrationSpeed, referenceWpm: wpm }),
+    speed: omnivoiceSpeechSpeed({ referenceWpm: wpm }),
   };
 }
 
@@ -140,7 +139,6 @@ async function persistRef(opts: {
 export async function ensureOmniVoiceReference(opts: {
   catalogVoiceId: string;
   voiceId: string;
-  narrationSpeed?: number | null;
 }): Promise<OmniVoicePrepared> {
   if (!opts.catalogVoiceId.startsWith("clone:")) {
     throw new ModalCloneReferenceError("OmniVoice reference is only for a cloned voice");
@@ -177,8 +175,7 @@ export async function ensureOmniVoiceReference(opts: {
           userId,
           audio,
           row.omnivoice_ref_transcript.trim(),
-          Number.isFinite(wpm) ? wpm : null,
-          opts.narrationSpeed
+          Number.isFinite(wpm) ? wpm : null
         );
       }
     } catch {
@@ -212,7 +209,7 @@ export async function ensureOmniVoiceReference(opts: {
       sourceTranscript: transcript,
       fillTranscript: storedTranscript ? null : transcript,
     });
-    return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, wpm, opts.narrationSpeed);
+    return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, wpm);
   }
 
   const heard = await transcribeWords(sample);
@@ -246,14 +243,7 @@ export async function ensureOmniVoiceReference(opts: {
     sourceTranscript: full,
     fillTranscript: storedTranscript ? null : full,
   });
-  return preparedFrom(
-    opts.catalogVoiceId,
-    userId,
-    audio,
-    window.transcript,
-    wpm,
-    opts.narrationSpeed
-  );
+  return preparedFrom(opts.catalogVoiceId, userId, audio, window.transcript, wpm);
 }
 
 /** Word count of a prepared transcript. Logs use this, not the words. */

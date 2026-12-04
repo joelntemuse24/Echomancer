@@ -85,7 +85,6 @@ describe("stored OmniVoice reference", () => {
     const first = await ensureOmniVoiceReference({
       catalogVoiceId: "clone:long-clone",
       voiceId: VOICE,
-      narrationSpeed: 0.85,
     });
     expect(calls).toBe(1);
     expect(first.audio.equals(source)).toBe(false);
@@ -98,7 +97,7 @@ describe("stored OmniVoice reference", () => {
       .map((word) => word.word);
     expect(first.transcript.split(/\s+/)).toEqual(spoken);
     expect(first.transcript.split(/\s+/)).toHaveLength(20);
-    expect(first.speed).toBe(0.85);
+    expect(first.speed).toBe(1);
 
     const row = await queryOne<{
       omnivoice_ref_transcript: string;

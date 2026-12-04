@@ -7,6 +7,7 @@
  * here is the words whose timestamps sit inside the cut, and nothing else.
  */
 
+import { DEFAULT_NARRATION_SPEED, INITIAL_SLOW_SPEED } from "@/lib/tts/narration-pace";
 import { OMNIVOICE_REFERENCE_TARGET_SEC } from "@/lib/tts/omnivoice-silence";
 
 export const OMNIVOICE_PACE_TARGET_WPM = 165;
@@ -76,23 +77,35 @@ export function measuredWpm(transcript: string, durationSec: number): number | n
 }
 
 /**
- * Speed sent to OmniVoice. The saved narration speed is the start.
- * A reference faster than about 165 wpm may slow that further.
- * The result is never above 1 and never below 0.75: this only slows.
+ * A stored narration speed the person actually chose.
+ *
+ * Clones are filled with 0.85 by `initialNarrationSpeed` before any take,
+ * and 1.0 is the unset pace. Neither is a choice. Anything else is.
+ */
+export function explicitOmniVoiceSpeed(speed: number | null | undefined): number | null {
+  if (typeof speed !== "number" || !Number.isFinite(speed) || !(speed > 0)) return null;
+  const rounded = Math.round(speed * 100) / 100;
+  if (rounded === INITIAL_SLOW_SPEED || rounded === DEFAULT_NARRATION_SPEED) return null;
+  return rounded;
+}
+
+/**
+ * Speed sent to OmniVoice. Pace is `min(1, 165 / reference wpm)`,
+ * clamped to 0.75–1.0, so a slow sample is left alone and a fast one
+ * is only slowed. A chosen speed, when there is one, can slow that
+ * further. The 0.85 clone default is not a chosen speed.
  */
 export function omnivoiceSpeechSpeed(opts: {
-  narrationSpeed?: number | null;
   referenceWpm?: number | null;
+  chosenSpeed?: number | null;
 }): number {
   let speed = OMNIVOICE_SPEED_MAX;
-  const saved = opts.narrationSpeed;
-  if (typeof saved === "number" && Number.isFinite(saved) && saved > 0) {
-    speed = Math.min(speed, saved);
-  }
   const wpm = opts.referenceWpm;
-  if (typeof wpm === "number" && Number.isFinite(wpm) && wpm > OMNIVOICE_PACE_TARGET_WPM) {
+  if (typeof wpm === "number" && Number.isFinite(wpm) && wpm > 0) {
     speed = Math.min(speed, OMNIVOICE_PACE_TARGET_WPM / wpm);
   }
+  const chosen = explicitOmniVoiceSpeed(opts.chosenSpeed);
+  if (chosen != null) speed = Math.min(speed, chosen);
   speed = Math.min(OMNIVOICE_SPEED_MAX, Math.max(OMNIVOICE_SPEED_MIN, speed));
   return Math.round(speed * 100) / 100;
 }
