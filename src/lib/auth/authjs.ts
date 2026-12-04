@@ -18,6 +18,7 @@ import {
 import { handleApiError } from "@/lib/errors";
 import {
   SESSION_COOKIE,
+  attachNameHint,
   attachSessionCookie,
   getAuthSecret,
   mintSessionFor,
@@ -25,7 +26,7 @@ import {
   verifySessionToken,
 } from "@/lib/auth/session";
 
-type PendingSignIn = { appUserId?: string };
+type PendingSignIn = { appUserId?: string; name?: string | null };
 
 const pendingSignIn = new AsyncLocalStorage<PendingSignIn>();
 
@@ -77,7 +78,10 @@ function createNextAuth() {
           });
           token.appUserId = result.user.id;
           const store = pendingSignIn.getStore();
-          if (store) store.appUserId = result.user.id;
+          if (store) {
+            store.appUserId = result.user.id;
+            store.name = result.user.name;
+          }
         }
         return token;
       },
@@ -126,9 +130,11 @@ async function finalizeAuthResponse(res: Response): Promise<NextResponse> {
     headers: res.headers,
   });
 
-  const appUserId = pendingSignIn.getStore()?.appUserId;
+  const pending = pendingSignIn.getStore();
+  const appUserId = pending?.appUserId;
   if (typeof appUserId === "string" && appUserId.startsWith("user_")) {
     attachSessionCookie(out, await mintSessionFor(appUserId));
+    attachNameHint(out, pending?.name);
   }
 
   stripAuthjsSessionCookies(out);

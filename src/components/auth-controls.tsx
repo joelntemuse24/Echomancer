@@ -70,7 +70,8 @@ export function AuthControls({
           <AccountMenu identity={identity} />
         ) : (
           <span className="text-sm text-muted-foreground" aria-hidden="true">
-            {NAV.account}
+            <span className="auth-hint-name" />
+            <span className="auth-hint-fallback">{NAV.account}</span>
           </span>
         )}
       </div>

@@ -14,6 +14,7 @@ import {
   seedUpload,
 } from "@/test/harness";
 import { execute, query } from "@/lib/turso";
+import { NAME_HINT_COOKIE } from "@/lib/auth/auth-hint";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
 import { completeGoogleSignIn, findUserByGoogleSub } from "@/lib/auth/google";
 import {
@@ -235,6 +236,7 @@ describe("POST /api/auth/email/verify", () => {
 
     const session = await verifySessionToken(sessionFrom(response));
     expect(session?.userId).toMatch(/^user_/);
+    expect(response.headers.getSetCookie().join("\n")).toContain(`${NAME_HINT_COOKIE}=;`);
     expect((await jobRow(JOB_A))?.user_id).toBe(session!.userId);
 
     const user = await query<{ email: string; email_verified: number; google_sub: string }>(
@@ -260,6 +262,17 @@ describe("POST /api/auth/email/verify", () => {
     await requestLink("JOEL@example.com");
     const second = await verifySessionToken(sessionFrom(await confirm(tokenFromLastEmail())));
     expect(second?.userId).toBe(first?.userId);
+  });
+
+  it("sets the name hint from the account name", async () => {
+    stubResend();
+    await requestLink("joel@example.com");
+    const first = await confirm(tokenFromLastEmail());
+    const session = await verifySessionToken(sessionFrom(first));
+    await execute(`UPDATE users SET name = ? WHERE id = ?`, ["Joel", session!.userId]);
+    await requestLink("joel@example.com");
+    const response = await confirm(tokenFromLastEmail());
+    expect(response.headers.getSetCookie().join("\n")).toContain(`${NAME_HINT_COOKIE}=Joel`);
   });
 
   it("rejects an expired token", async () => {

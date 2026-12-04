@@ -171,7 +171,7 @@ not a ceiling the code enforces.
 
 | Piece | Where it runs (Implemented unless marked) |
 |-------|----------------|
-| App + API | Next.js App Router on Vercel (`echomancer.xyz`; package name and README host `echomancer-v2`). Upload presign, job create/list, storage proxy, Live Listen, Live Stream, auth. `vercel.json` is the empty schema: no Vercel cron. |
+| App + API | Next.js App Router on Vercel (`echomancer.xyz`; package name and README host `echomancer-v2`). Upload presign, job create/list, storage proxy, Live Listen, Live Stream, auth. Functions run in `dub1` (`vercel.json` `regions`), next to Turso in `aws-eu-west-1`. No Vercel cron. |
 | Database | Turso (libSQL). It is also the queue: jobs, leases, CPU tasks, provider slots, remote-call ledger (§7, §19, §28). |
 | Objects | Cloudflare R2 (`src/lib/r2-storage.ts`), local disk when R2 is unset. |
 | Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
@@ -364,7 +364,7 @@ scripts/
   rechapter-takehome.ts, refinalize-takehome.ts, repair-raw-masters.ts, whisper-qa.py
 docker-compose.yml             # Optional Docker path (pm2 is primary)
 migrate-turso.sql              # Additive SQL mirror of runtime migrator
-vercel.json                    # Empty schema (no crons)
+vercel.json                    # dub1 only (no crons)
 ```
 
 ---
@@ -2640,16 +2640,24 @@ the player. A stream still requires `uploads.status = ready`
 
 Moving between Home, Library, Voices, and a player does not wait on a
 server render of the viewer. Those shells are client pages. The first paint
-reads a non-HttpOnly `ec_signed_in` hint (`1` or `0`, no name or email)
-that the proxy sets from the already-verified session. An inline script
-sets `html[data-auth]` before paint, so Sign in shows for a signed-out
-visitor without `GET /api/viewer`, and a signed-in visitor does not flash
-either. The header slot keeps its size. Unknown stays blank
-until the viewer answers. `GET /api/viewer` (`src/app/api/viewer/route.ts`)
-then fills the name: a signed-out cookie never touches Turso, and a
-signed-in one is a user-row read plus `isMarkupOperator`. A missing user
-row is still signed in, with a blank name. A database error is 503 and is
-not stored as signed out. The payload includes a `key` (a hash of the
+reads a non-HttpOnly `ec_signed_in` hint (`1` or `0`)
+that the proxy sets from the already-verified session, and `ec_name`
+(display name only: no email, no id). Google and email-link success set
+the name beside the session cookie. Sign-out clears it with the hint.
+`GET /api/viewer` sets it when a signed-in visitor is missing it or the
+stored name changed, so an existing session picks it up without signing
+in again. An inline script sets `html[data-auth]` and, when a name is
+present, `--auth-name` before paint. Sign in shows for a signed-out
+visitor without `GET /api/viewer`. A signed-in visitor with a name sees
+that name; without one the header still says Account until the viewer
+returns. The viewer replaces the label. A slower response cannot paint
+an earlier person's name. The header slot keeps its size. Unknown stays
+blank until the viewer answers. `GET /api/viewer`
+(`src/app/api/viewer/route.ts`) is a session check and a `users` select
+(`lookupUserById`). It does not run `ensureTtsJobColumns`. Markup uses
+that same row. A missing user row is still signed in, with a blank name.
+A database error is 503 and is not stored as signed out. The payload
+includes a `key` (a hash of the
 session id). When that key changes, the tab drops its screen cache.
 `src/components/navigation-warmup.tsx` starts only that viewer read. Jobs
 are warmed from Home and the dashboard chrome. Voices are warmed from the

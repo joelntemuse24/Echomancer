@@ -13,7 +13,7 @@
  */
 
 import type { NextRequest, NextResponse } from "next/server";
-import { AUTH_HINT_COOKIE } from "@/lib/auth/auth-hint";
+import { AUTH_HINT_COOKIE, NAME_HINT_COOKIE, nameHintValue } from "@/lib/auth/auth-hint";
 
 export const SESSION_COOKIE = "ec_session";
 
@@ -280,11 +280,27 @@ export function attachAuthHint<T extends NextResponse>(
   response: T,
   userId: string
 ): T {
-  response.cookies.set(
-    AUTH_HINT_COOKIE,
-    isDurableUserId(userId) ? "1" : "0",
-    authHintCookieOptions()
-  );
+  const durable = isDurableUserId(userId);
+  response.cookies.set(AUTH_HINT_COOKIE, durable ? "1" : "0", authHintCookieOptions());
+  // Sign-out and a fresh anonymous session must not keep the previous name.
+  // A signed-in request does not clear it: the proxy does not know the name.
+  if (!durable) clearNameHint(response);
+  return response;
+}
+
+/** Display name only. Null clears the hint. */
+export function attachNameHint<T extends NextResponse>(
+  response: T,
+  name: string | null | undefined
+): T {
+  const value = nameHintValue(name);
+  if (!value) return clearNameHint(response);
+  response.cookies.set(NAME_HINT_COOKIE, value, authHintCookieOptions());
+  return response;
+}
+
+export function clearNameHint<T extends NextResponse>(response: T): T {
+  response.cookies.set(NAME_HINT_COOKIE, "", { ...authHintCookieOptions(), maxAge: 0 });
   return response;
 }
 

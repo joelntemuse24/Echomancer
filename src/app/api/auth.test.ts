@@ -20,6 +20,7 @@ import {
   seedUpload,
   sessionCookieFor,
 } from "@/test/harness";
+import { NAME_HINT_COOKIE } from "@/lib/auth/auth-hint";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
 import { completeGoogleSignIn } from "@/lib/auth/google";
 import { signOutToAnonymous } from "@/lib/auth/sign-out";
@@ -167,6 +168,7 @@ describe("sign-out", () => {
     const session = await verifySessionToken(token);
     expect(session?.userId).toMatch(/^anon_[0-9a-f]{32}$/);
     expect(session?.userId).not.toBe(signedIn.userId);
+    expect(response.cookies.get(NAME_HINT_COOKIE)?.value).toBe("");
 
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,

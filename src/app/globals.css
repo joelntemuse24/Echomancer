@@ -228,6 +228,13 @@ html[data-auth="out"] .auth-pane-out,
 html[data-auth="in"] .auth-pane-in {
   display: contents;
 }
+/* Name hint is a CSS variable set before paint. The Account word stays in the HTML. */
+html[data-auth="in"][data-name="1"] .auth-hint-fallback {
+  display: none;
+}
+html[data-auth="in"][data-name="1"] .auth-hint-name::before {
+  content: var(--auth-name);
+}
 
 /* The mini player's seek strip: a thin track with a small thumb. */
 .mini-seek::-webkit-slider-thumb {
