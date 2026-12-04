@@ -21,10 +21,17 @@ export interface TakehomeRunResult {
 export interface TakehomeRunner {
   runUntilSettled: (
     jobId: string,
-    budgetMs: number
+    budgetMs: number,
+    signal?: AbortSignal
   ) => Promise<TakehomeRunResult>;
   listDrainable: (limit?: number) => Promise<string[]>;
   releaseExpired: () => Promise<number>;
+  /**
+   * False when this process no longer owns the lease. The drain aborts
+   * that run and drops it from `inflight` so the row can be claimed again.
+   * Omitted: the loop does not abort in-flight work.
+   */
+  leaseHeld?: (jobId: string) => Promise<boolean>;
 }
 
 export interface TakehomeWorkerLoopOptions {
@@ -59,6 +66,7 @@ export function leaseContentionBackoffMs(now = Date.now()): number {
 
 export class TakehomeWorkerLoop {
   private readonly inflight = new Map<string, Promise<void>>();
+  private readonly abortControllers = new Map<string, AbortController>();
   private drainInFlight: Promise<{ started: string[]; released: number }> | null =
     null;
   private stopped = false;
@@ -120,6 +128,7 @@ export class TakehomeWorkerLoop {
     if (now < this.nextDrainAt) return { started: [], released: 0 };
     try {
       const released = await this.opts.runner.releaseExpired();
+      await this.dropAbandoned();
       if (this.inflight.size >= this.concurrency) {
         // The extract-finished wake often lands here: the deferred job still
         // holds the only slot. Remember it so that job gets one more drain
@@ -167,6 +176,30 @@ export class TakehomeWorkerLoop {
     ]);
   }
 
+  /**
+   * A lease the reaper already cleared still occupies `inflight` until the
+   * hung run settles. Abort it and forget the id so this drain can start
+   * the row again. The replacement run is a different promise: the old
+   * `finally` must not delete it.
+   */
+  private async dropAbandoned(): Promise<void> {
+    const held = this.opts.runner.leaseHeld;
+    if (!held) return;
+    for (const jobId of [...this.inflight.keys()]) {
+      let still = true;
+      try {
+        still = await held(jobId);
+      } catch (err) {
+        this.log.error(`[takehome-worker] lease check failed for ${jobId}`, err);
+        continue;
+      }
+      if (still) continue;
+      this.abortControllers.get(jobId)?.abort();
+      this.inflight.delete(jobId);
+      this.abortControllers.delete(jobId);
+    }
+  }
+
   private start(jobId: string): void {
     if (this.inflight.has(jobId)) return;
     // A `deferred` run means the book's text is not extracted yet. The job
@@ -174,8 +207,10 @@ export class TakehomeWorkerLoop {
     // picks it up again, so one waiting book cannot hold a TTS slot.
     let deferred = false;
     let settled = "failed";
+    const controller = new AbortController();
+    this.abortControllers.set(jobId, controller);
     const run = this.opts.runner
-      .runUntilSettled(jobId, this.opts.budgetMs)
+      .runUntilSettled(jobId, this.opts.budgetMs, controller.signal)
       .then((result) => {
         settled = result.status;
         deferred = result.status === "deferred";
@@ -187,7 +222,11 @@ export class TakehomeWorkerLoop {
         this.log.error(`[takehome-worker] job ${jobId} failed`, err);
       })
       .finally(() => {
+        if (this.inflight.get(jobId) !== run) return;
         this.inflight.delete(jobId);
+        if (this.abortControllers.get(jobId) === controller) {
+          this.abortControllers.delete(jobId);
+        }
         if (settled === "busy") {
           const now = this.opts.now?.() ?? Date.now();
           const delay =

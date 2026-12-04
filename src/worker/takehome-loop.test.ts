@@ -309,4 +309,52 @@ describe("TakehomeWorkerLoop", () => {
       await loop.waitIdle(1_000);
     }
   });
+
+  it("drops an abandoned lease from inflight so the job can be reclaimed", async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const signals: AbortSignal[] = [];
+    let heldChecks = 0;
+    const runner = {
+      runUntilSettled: vi.fn(
+        async (_jobId: string, _budget: number, signal?: AbortSignal) => {
+          signals.push(signal!);
+          if (signals.length === 1) {
+            await first.promise;
+            return { status: "abandoned" };
+          }
+          await second.promise;
+          return { status: "ready" };
+        }
+      ),
+      listDrainable: vi.fn(async () => ["book"]),
+      releaseExpired: vi.fn(async () => 1),
+      leaseHeld: vi.fn(async () => {
+        heldChecks += 1;
+        return heldChecks > 1;
+      }),
+    };
+    const loop = new TakehomeWorkerLoop({
+      concurrency: 1,
+      budgetMs: 1_000,
+      runner,
+      log: { info: () => {}, error: () => {} },
+    });
+    expect(loop.enqueue("book")).toBe(true);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(loop.inflightCount).toBe(1);
+    const drain = await loop.drain();
+    expect(signals[0]!.aborted).toBe(true);
+    expect(drain.started).toEqual(["book"]);
+    expect(runner.runUntilSettled).toHaveBeenCalledTimes(2);
+    expect(loop.inflightCount).toBe(1);
+    expect(signals[1]!.aborted).toBe(false);
+    first.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(loop.inflightCount).toBe(1);
+    loop.stop();
+    second.resolve();
+    await loop.waitIdle(1_000);
+    expect(loop.inflightCount).toBe(0);
+  });
 });

@@ -124,6 +124,55 @@ export async function sealLiveJoinUploads(jobId: string): Promise<void> {
  */
 export const LIVE_JOIN_BATCH = 16;
 
+/**
+ * How long a finish or a lease handback waits on the shared live-join queue.
+ * A section-parts book does not wait at all. A rolling flush that is still
+ * going after this falls through to the streamed concat.
+ */
+export const LIVE_JOIN_AWAIT_MS = 20_000;
+
+export function liveJoinAwaitMs(): number {
+  const raw = Number(process.env.LIVE_JOIN_AWAIT_MS ?? String(LIVE_JOIN_AWAIT_MS));
+  if (!Number.isFinite(raw) || raw < 0) return LIVE_JOIN_AWAIT_MS;
+  return Math.min(120_000, Math.floor(raw));
+}
+
+/**
+ * The wait ended. Distinct from a finished call that returned null:
+ * null means there was nothing to publish.
+ */
+export const LIVE_JOIN_TIMED_OUT: unique symbol = Symbol("LIVE_JOIN_TIMED_OUT");
+
+export function isLiveJoinTimedOut(
+  value: unknown
+): value is typeof LIVE_JOIN_TIMED_OUT {
+  return value === LIVE_JOIN_TIMED_OUT;
+}
+
+/** The work's result, or {@link LIVE_JOIN_TIMED_OUT} when the wait ends first. */
+export async function withDeadline<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<T | typeof LIVE_JOIN_TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await new Promise<T | typeof LIVE_JOIN_TIMED_OUT>((resolve, reject) => {
+      timer = setTimeout(() => resolve(LIVE_JOIN_TIMED_OUT), Math.max(0, timeoutMs));
+      if (signal) {
+        onAbort = () => resolve(LIVE_JOIN_TIMED_OUT);
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }
+      work.then(resolve, reject);
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function enqueue<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
   const prev = queues.get(jobId) ?? Promise.resolve();
   const run = prev.then(fn, fn);
@@ -137,11 +186,32 @@ function enqueue<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** Wait for this book's rolling upload before the lease is released. */
-export async function awaitLiveJoin(jobId: string): Promise<void> {
+/**
+ * Wait for this book's live-join queue.
+ * Returns false when `timeoutMs` elapses or `signal` aborts first.
+ * With neither, waits until the queue settles.
+ */
+export async function awaitLiveJoin(
+  jobId: string,
+  timeoutMs?: number,
+  signal?: AbortSignal
+): Promise<boolean> {
   const pending = queues.get(jobId);
-  if (!pending) return;
-  await pending.catch(() => undefined);
+  if (!pending) return true;
+  const settled = pending.then(
+    () => true,
+    () => true
+  );
+  if (timeoutMs === undefined && !signal) {
+    await settled;
+    return true;
+  }
+  const settledOrTimedOut = await withDeadline(
+    settled,
+    timeoutMs ?? liveJoinAwaitMs(),
+    signal
+  );
+  return settledOrTimedOut === true;
 }
 
 function masteredPrefix(segments: JobSegment[]): JobSegment[] {
@@ -859,13 +929,24 @@ export async function finalizeLiveJoin(opts: {
         chapters: id3,
         timeoutMs: 60_000,
       });
-      if (opts.holdsLease && !(await opts.holdsLease())) return null;
-      await uploadFile(
-        `audiobooks/${opts.jobId}`,
-        "full.mp3",
-        await readFile(dest),
-        "audio/mpeg"
-      );
+      // The finish wait is shorter than this mux. The gate opens before
+      // the superseded read so a timeout that seals during that read waits
+      // for this PUT, and a seal that already finished refuses it. The
+      // streamed concat writes the same object.
+      const gate = openLiveUpload(opts.jobId);
+      if (!gate) return null;
+      try {
+        if (superseded.has(opts.jobId)) return null;
+        if (opts.holdsLease && !(await opts.holdsLease())) return null;
+        await uploadFile(
+          `audiobooks/${opts.jobId}`,
+          "full.mp3",
+          await readFile(dest),
+          "audio/mpeg"
+        );
+      } finally {
+        gate.finish();
+      }
     }
   } catch (err) {
     console.warn(

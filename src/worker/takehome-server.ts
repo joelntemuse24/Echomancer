@@ -17,6 +17,7 @@ import {
   releaseExpiredTakehomeLeases,
   releaseInFlightTakehomeLeases,
   runTakehomeUntilSettled,
+  takehomeLeaseStillHeld,
 } from "@/lib/tts/process-job";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
@@ -157,6 +158,7 @@ async function main(): Promise<void> {
       runUntilSettled: runTakehomeUntilSettled,
       listDrainable: listDrainableTakehomeJobs,
       releaseExpired: releaseExpiredTakehomeLeases,
+      leaseHeld: takehomeLeaseStillHeld,
     },
   });
   setExtractFinishedHandler((uploadId) => {

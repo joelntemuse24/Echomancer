@@ -220,12 +220,16 @@ import {
   awaitLiveJoin,
   extendLiveJoin,
   finalizeLiveJoin,
+  isLiveJoinTimedOut,
+  liveJoinAwaitMs,
   liveJoinCovers,
   liveJoinIncludesSection,
+  playlistUsesSectionParts,
   resumeLiveJoin,
   sealLiveJoinUploads,
   supersedeLiveJoin,
   syncLiveSectionPlaylist,
+  withDeadline,
 } from "@/lib/tts/live-join";
 import { masterSlotCap, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import {
@@ -528,6 +532,22 @@ function dropInFlightTakehomeLease(jobId: string, token: string) {
   if (inFlightTakehomeLeases.get(jobId) === token) {
     inFlightTakehomeLeases.delete(jobId);
   }
+}
+
+/**
+ * True while this process still owns the row's lease.
+ * A token that has not been claimed yet is not abandoned. A token the
+ * reaper already cleared is: the drain must be able to start the job again.
+ */
+export async function takehomeLeaseStillHeld(jobId: string): Promise<boolean> {
+  const token = inFlightTakehomeLeases.get(jobId);
+  if (!token) return true;
+  const row = await queryOne<{ processing_lease_token: string | null }>(
+    `SELECT processing_lease_token FROM jobs WHERE id = ? AND deleted_at IS NULL`,
+    [jobId]
+  );
+  if (!row) return false;
+  return row.processing_lease_token === token;
 }
 
 /**
@@ -1108,7 +1128,8 @@ async function releaseLease(
     sealLease?: boolean;
   }
 ): Promise<boolean> {
-  await awaitLiveJoin(jobId);
+  const joined = await awaitLiveJoin(jobId, liveJoinAwaitMs());
+  if (!joined) supersedeLiveJoin(jobId);
   const delay = patch.notBeforeSec && patch.notBeforeSec > 0 ? patch.notBeforeSec : 0;
   if (delay > 0 && patch.sealLease) {
     const sealed = await execute(
@@ -2054,13 +2075,18 @@ async function prewarmCloneBook(
 
 export async function processTakehomeTick(
   jobId: string,
-  opts?: { deadlineMs?: number; sectionsPerTick?: number }
+  opts?: { deadlineMs?: number; sectionsPerTick?: number; signal?: AbortSignal }
 ): Promise<{
   done: boolean;
   nextIndex: number;
   total: number;
   busy?: boolean;
   deferred?: boolean;
+  /**
+   * The drain aborted this run because the lease was already gone.
+   * The row is not released again: that wait is the queue this tick left.
+   */
+  abandoned?: boolean;
   /** Why the claim UPDATE matched nothing. Set only when `busy` and not deferred. */
   claimMiss?: TakehomeClaimMiss;
   /**
@@ -2223,7 +2249,7 @@ async function purgeDeletedAudiobookIfNeeded(jobId: string): Promise<void> {
 async function runClaimedTick(
   job: StockJobRow,
   lease: string,
-  opts?: { deadlineMs?: number; sectionsPerTick?: number }
+  opts?: { deadlineMs?: number; sectionsPerTick?: number; signal?: AbortSignal }
 ): Promise<{
   done: boolean;
   nextIndex: number;
@@ -2232,6 +2258,8 @@ async function runClaimedTick(
   deferred?: boolean;
   /** Let another take-home use the GPU before this wave continues. */
   yieldSlot?: boolean;
+  /** The drain aborted this run. The lease is already gone, so it is not released again. */
+  abandoned?: boolean;
 }> {
   const jobId = job.id;
   let handGpuOff = false;
@@ -4729,56 +4757,115 @@ async function runClaimedTick(
       );
     };
     let rolling: Awaited<ReturnType<typeof finalizeLiveJoin>> = null;
+    let liveJoinFlushTimedOut = false;
     if (liveJoinOn && complete && holesLeft === 0) {
+      if (opts?.signal?.aborted) {
+        supersedeLiveJoin(jobId);
+        return { done: false, nextIndex: total, total, abandoned: true };
+      }
+      // Every section is already stored. The player leaves "Finishing"
+      // before any playlist flush or rolling join. Book e06d56b9 sat here
+      // for 15 minutes: `repairLivePlaylist({flush:true})` awaits the shared
+      // queue (`syncLiveSectionPlaylist`, then `extendLiveJoin`), and a
+      // section-parts book is not `liveJoinCovers`, so the next line was an
+      // unbounded `awaitLiveJoin`. Neither path runs ffmpeg or creates a
+      // scratch dir. The section-parts writer was the task on that queue.
+      await markReady(null, { sectionsOnly: true });
       const crossfadeMs =
         typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
-      await repairLivePlaylist({
-        jobId,
-        lease,
-        segments,
-        joinKinds: packed.map((section) => section.joinKind),
-        crossfadeMs,
-        liveJoinOn,
-        flush: true,
-      });
+      const joinKinds = packed.map((section) => section.joinKind);
+      const waitMs = liveJoinAwaitMs();
+      const partsResult = await withDeadline(
+        playlistUsesSectionParts(jobId).catch(() => false),
+        waitMs,
+        opts?.signal
+      );
+      const parts = partsResult === true;
       const covered = await liveJoinCovers(jobId, total);
-      if (!covered) {
-        // The render is done. A backlog of copy-joins must not delay the
-        // book: drop the queue and let the streamed concat write full.mp3.
+      if (opts?.signal?.aborted) {
         supersedeLiveJoin(jobId);
-        await awaitLiveJoin(jobId);
+        return { done: false, nextIndex: total, total, abandoned: true };
+      }
+      if (parts && !covered) {
+        // The playlist is one file per section. There is no rolling
+        // `live.mp3` to finish. Do not wait for a join that is not running.
+        void syncLiveSectionPlaylist(jobId, segments, { complete: true }).catch(
+          () => undefined
+        );
+      } else if (!covered) {
+        supersedeLiveJoin(jobId);
       } else {
-        try {
-          await extendLiveJoin({
-            jobId,
-            segments,
-            joinKinds: packed.map((section) => section.joinKind),
-            crossfadeMs,
-            flush: true,
-            holdsLease: () => liveJoinHoldsLease(jobId, lease),
-          });
-        } catch (err) {
-          console.warn(
-            `[Job ${jobId}] live-join flush:`,
-            err instanceof Error ? err.message : err
-          );
+        const caughtUp = await awaitLiveJoin(jobId, waitMs, opts?.signal);
+        if (opts?.signal?.aborted) {
+          supersedeLiveJoin(jobId);
+          return { done: false, nextIndex: total, total, abandoned: true };
         }
+        if (!caughtUp) {
+          supersedeLiveJoin(jobId);
+          liveJoinFlushTimedOut = true;
+        } else {
+          try {
+            const flushed = await withDeadline(
+              extendLiveJoin({
+                jobId,
+                segments,
+                joinKinds,
+                crossfadeMs,
+                flush: true,
+                holdsLease: () => liveJoinHoldsLease(jobId, lease),
+              }),
+              waitMs,
+              opts?.signal
+            );
+            if (isLiveJoinTimedOut(flushed)) {
+              supersedeLiveJoin(jobId);
+              liveJoinFlushTimedOut = true;
+            }
+          } catch (err) {
+            console.warn(
+              `[Job ${jobId}] live-join flush:`,
+              err instanceof Error ? err.message : err
+            );
+          }
+        }
+      }
+      if (opts?.signal?.aborted) {
+        supersedeLiveJoin(jobId);
+        return { done: false, nextIndex: total, total, abandoned: true };
       }
       try {
         // A flush that throws must not hide a file that already covers
         // every section. That file is the book; the Modal concat below
-        // (and its 20s accept wait) does not run.
-        rolling = await finalizeLiveJoin({
-          jobId,
-          total,
-          holdsLease: () => liveJoinHoldsLease(jobId, lease),
-        });
+        // (and its 20s accept wait) does not run. A section-parts book
+        // has no rolling state, so this returns immediately.
+        const finished = await withDeadline(
+          finalizeLiveJoin({
+            jobId,
+            total,
+            holdsLease: () => liveJoinHoldsLease(jobId, lease),
+          }),
+          waitMs,
+          opts?.signal
+        );
+        if (isLiveJoinTimedOut(finished)) {
+          supersedeLiveJoin(jobId);
+          liveJoinFlushTimedOut = true;
+        } else {
+          rolling = finished;
+        }
       } catch (err) {
         console.warn(
           `[Job ${jobId}] live-join finalize:`,
           err instanceof Error ? err.message : err
         );
       }
+    }
+    if (liveJoinFlushTimedOut) {
+      // Stop a flush that is still inside join or chapter mux, then wait
+      // only for a full.mp3 PUT that already opened the gate. The streamed
+      // concat below writes the same object.
+      supersedeLiveJoin(jobId);
+      await sealLiveJoinUploads(jobId);
     }
     if (rolling) {
       audioPath = rolling.path;
@@ -4818,6 +4905,10 @@ async function runClaimedTick(
       return { done: true, nextIndex, total };
     }
     if (concatHold.kind === "deferred") throw new CpuBacklogError();
+    if (opts?.signal?.aborted) {
+      supersedeLiveJoin(jobId);
+      return { done: false, nextIndex: total, total, abandoned: true };
+    }
     if (complete && holesLeft === 0) {
       await markReady(null, { sectionsOnly: true });
     }
@@ -5746,12 +5837,14 @@ function extensionForContentType(contentType: string): string {
  */
 export async function runTakehomeWave(
   jobId: string,
-  budgetMs = Number(process.env.TTS_WORKER_WAVE_BUDGET_MS || "240000")
+  budgetMs = Number(process.env.TTS_WORKER_WAVE_BUDGET_MS || "240000"),
+  signal?: AbortSignal
 ): Promise<{
   deferred: boolean;
   changed: boolean;
   yieldSlot?: boolean;
   claimMiss?: TakehomeClaimMiss;
+  abandoned?: boolean;
 }> {
   const deadline = Date.now() + budgetMs;
   const maxTicks = Number(process.env.TTS_MAX_TICKS_PER_WAVE || "40");
@@ -5762,12 +5855,19 @@ export async function runTakehomeWave(
   console.log(`[Job ${jobId}] take-home wave starting (budget=${budgetMs}ms)`);
 
   while (ticks < maxTicks && Date.now() < deadline) {
+    if (signal?.aborted) {
+      return { deferred: false, changed: false, abandoned: true };
+    }
     ticks += 1;
     try {
       const result = await processTakehomeTick(jobId, {
         deadlineMs: deadline,
         sectionsPerTick,
+        signal,
       });
+      if (result.abandoned || signal?.aborted) {
+        return { deferred: false, changed: false, abandoned: true };
+      }
       const step = takehomeWaveAfterTick(result);
       if (step === "yield") {
         console.log(
@@ -5923,10 +6023,12 @@ export function listenerBufferMs(
  */
 export async function runTakehomeUntilSettled(
   jobId: string,
-  budgetMs = DEFAULT_VM_WAVE_BUDGET_MS
+  budgetMs = DEFAULT_VM_WAVE_BUDGET_MS,
+  signal?: AbortSignal
 ): Promise<{ status: string }> {
   const maxWaves = Number(process.env.TTS_MAX_WAVES_PER_RUN || "80");
   for (let n = 0; n < maxWaves; n++) {
+    if (signal?.aborted) return { status: "abandoned" };
     const job = await queryOne<{ status: string }>(
       `SELECT status FROM jobs WHERE id = ? AND deleted_at IS NULL`,
       [jobId]
@@ -5941,7 +6043,8 @@ export async function runTakehomeUntilSettled(
     }
 
     try {
-      const outcome = await runTakehomeWave(jobId, budgetMs);
+      const outcome = await runTakehomeWave(jobId, budgetMs, signal);
+      if (outcome.abandoned || signal?.aborted) return { status: "abandoned" };
       // The book's text is not extracted yet. Hot-looping waves here would
       // hammer the row for nothing — hand it back to the drain cadence.
       if (outcome.deferred) return { status: "deferred" };

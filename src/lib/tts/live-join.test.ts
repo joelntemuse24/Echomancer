@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readHlsPlaylist } from "@/lib/player/live-playlist";
 import { playbackChaptersWithTimes } from "@/lib/player/playback-chapters";
 import {
@@ -13,9 +13,24 @@ import {
   publishedPrefix,
   type LiveJoinCursor,
 } from "@/lib/tts/section-master";
-import { cursorAfterFold, extendLiveJoin, finalizeLiveJoin, foldSectionStarts, liveJoinIncludesSection, repairPublishedPlaylist, syncLiveSectionPlaylist } from "@/lib/tts/live-join";
+import {
+  cursorAfterFold,
+  extendLiveJoin,
+  finalizeLiveJoin,
+  foldSectionStarts,
+  isLiveJoinTimedOut,
+  LIVE_JOIN_TIMED_OUT,
+  liveJoinIncludesSection,
+  repairPublishedPlaylist,
+  resumeLiveJoin,
+  supersedeLiveJoin,
+  syncLiveSectionPlaylist,
+  withDeadline,
+} from "@/lib/tts/live-join";
+import * as id3 from "@/lib/tts/id3-chapters";
 import { jobScratchDir, removeJobScratch } from "@/lib/tts/job-scratch";
-import { downloadFile, uploadFile } from "@/lib/storage";
+import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import * as storage from "@/lib/storage";
 import { spawnFfmpeg } from "@/lib/tts/stream-finalize";
 import type { JobSegment } from "@/lib/tts/types";
 
@@ -605,6 +620,77 @@ describe("per-section live parts", () => {
     expect(text).toContain("#ECH-PARTS:section");
     expect(text).toContain("live/0000.mp3");
     expect((await downloadFile(`audiobooks/${jobId}/live/0000.mp3`)).equals(audio)).toBe(true);
+  });
+
+  it("reports a deadline as a timeout and a null result as null", async () => {
+    const timedOut = await withDeadline(new Promise<null>(() => undefined), 20);
+    expect(timedOut).toBe(LIVE_JOIN_TIMED_OUT);
+    expect(isLiveJoinTimedOut(timedOut)).toBe(true);
+    const finished = await withDeadline(Promise.resolve(null), 1_000);
+    expect(finished).toBeNull();
+    expect(isLiveJoinTimedOut(finished)).toBe(false);
+  });
+
+  it("does not upload full.mp3 when the join is superseded during the chapter mux", async () => {
+    const jobId = "live-finalize-supersede";
+    const scratch = jobScratchDir(jobId);
+    await mkdir(scratch, { recursive: true });
+    await writeFile(path.join(scratch, "live.mp3"), Buffer.from("audio"));
+    await writeFile(
+      path.join(scratch, "live-join.json"),
+      JSON.stringify({
+        joined: 1,
+        publishedBytes: 5,
+        stable: true,
+        sectionStarts: [0],
+        totalSeconds: 3,
+        lastBodyByte: 0,
+        lastHeadSeconds: 0,
+      })
+    );
+    await uploadFile(
+      `audiobooks/${jobId}`,
+      "sections.json",
+      Buffer.from(
+        JSON.stringify([
+          {
+            index: 0,
+            text: "The harbor was quiet.",
+            chapterIndex: 0,
+            chapterTitle: "One",
+            charStart: 0,
+            charEnd: 22,
+          },
+        ])
+      ),
+      "application/json"
+    );
+    let releaseMux: () => void = () => undefined;
+    const muxStarted = new Promise<void>((resolve) => {
+      vi.spyOn(id3, "muxChaptersIntoMp3").mockImplementation(async (opts) => {
+        resolve();
+        await new Promise<void>((release) => {
+          releaseMux = release;
+        });
+        await writeFile(opts.destPath, Buffer.from("tagged"));
+      });
+    });
+    const uploaded: string[] = [];
+    vi.spyOn(storage, "uploadFile").mockImplementation(async (dir, name, body) => {
+      uploaded.push(name);
+      return { path: `${dir}/${name}`, size: body.byteLength };
+    });
+    const pending = finalizeLiveJoin({ jobId, total: 1 });
+    await muxStarted;
+    supersedeLiveJoin(jobId);
+    releaseMux();
+    await expect(pending).resolves.toBeNull();
+    expect(id3.muxChaptersIntoMp3).toHaveBeenCalled();
+    expect(uploaded.filter((name) => name === "full.mp3")).toEqual([]);
+    expect(await fileExists(`audiobooks/${jobId}/full.mp3`)).toBe(false);
+    resumeLiveJoin(jobId);
+    vi.restoreAllMocks();
+    await removeJobScratch(jobId);
   });
 
   it("treats a section under the joined count as already in the rolling file", async () => {

@@ -93,6 +93,7 @@ beforeEach(async () => {
   delete process.env.SOWELL_MAX_CONTAINERS;
   delete process.env.KOKORO_RUNTIME;
   delete process.env.TTS_LIVE_JOIN;
+  delete process.env.LIVE_JOIN_AWAIT_MS;
   delete process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY;
 });
 
@@ -104,6 +105,7 @@ afterEach(() => {
   delete process.env.SOWELL_MAX_CONTAINERS;
   delete process.env.KOKORO_RUNTIME;
   delete process.env.TTS_LIVE_JOIN;
+  delete process.env.LIVE_JOIN_AWAIT_MS;
 });
 
 describe("Kokoro rolling pool", () => {
@@ -332,6 +334,117 @@ describe("Kokoro rolling pool", () => {
     expect(row?.status).toBe("ready");
     expect(row?.audio_storage_path).toBe(`audiobooks/${JOB_ID}/full.mp3`);
   });
+
+  it("finishes a section-parts book while the playlist writer is stuck", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    const jobId = "eeeeeeee-0000-4000-8000-0000000000a1";
+    await seedKokoroJob(jobId);
+    const storage = await import("@/lib/storage");
+    await storage.uploadFile(
+      `audiobooks/${jobId}`,
+      "live.m3u8",
+      Buffer.from(
+        "#EXTM3U\n#ECH-PARTS:section\n#EXTINF:1.000,\nlive/0000.mp3\n#EXT-X-ENDLIST\n"
+      ),
+      "application/vnd.apple.mpegurl"
+    );
+    const originalDownload = storage.downloadFile;
+    let releaseHang: (audio: Buffer) => void = () => {};
+    const hang = new Promise<Buffer>((resolve) => {
+      releaseHang = resolve;
+    });
+    let hung = false;
+    vi.spyOn(storage, "downloadFile").mockImplementation(async (key: string) => {
+      if (key.includes("/sections/")) {
+        hung = true;
+        return hang;
+      }
+      return originalDownload(key);
+    });
+    const live = await import("@/lib/tts/live-join");
+    void live
+      .syncLiveSectionPlaylist(jobId, [
+        {
+          index: 0,
+          path: `audiobooks/${jobId}/sections/0000.mp3`,
+          status: "ready",
+          mastered: true,
+        },
+      ])
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(hung).toBe(true));
+    expect(await live.awaitLiveJoin(jobId, 40)).toBe(false);
+    let statusAtJoin: string | null = null;
+    const concat = await import("@/lib/tts/concat-audio");
+    const materialize = vi
+      .spyOn(concat, "materializeFullAudiobook")
+      .mockImplementation(async (jobId, _segments, _total, opts) => {
+        statusAtJoin = (await jobRow(jobId))?.status ?? null;
+        const path = `audiobooks/${jobId}/full.mp3`;
+        await opts?.onDryUploaded?.(path);
+        return path;
+      });
+    await installKokoroProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const started = Date.now();
+    try {
+      await processTakehomeTick(jobId, { deadlineMs: Date.now() + 30_000 });
+    } finally {
+      releaseHang(Buffer.alloc(0));
+    }
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(materialize).toHaveBeenCalled();
+    expect(statusAtJoin).toBe("ready");
+    expect((await jobRow(jobId))?.status).toBe("ready");
+  }, 30_000);
+
+  it("stops waiting on a rolling flush and assembles the book", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.LIVE_JOIN_AWAIT_MS = "200";
+    const jobId = "eeeeeeee-0000-4000-8000-0000000000a2";
+    await seedKokoroJob(jobId);
+    const live = await import("@/lib/tts/live-join");
+    vi.spyOn(live, "playlistUsesSectionParts").mockResolvedValue(false);
+    vi.spyOn(live, "liveJoinCovers").mockResolvedValue(true);
+    vi.spyOn(live, "extendLiveJoin").mockImplementation(
+      () => new Promise(() => undefined)
+    );
+    vi.spyOn(live, "finalizeLiveJoin").mockResolvedValue(null);
+    const order: string[] = [];
+    const realSupersede = live.supersedeLiveJoin;
+    vi.spyOn(live, "supersedeLiveJoin").mockImplementation((id: string) => {
+      order.push("supersede");
+      realSupersede(id);
+    });
+    const realSeal = live.sealLiveJoinUploads;
+    vi.spyOn(live, "sealLiveJoinUploads").mockImplementation(async (id: string) => {
+      order.push("seal");
+      await realSeal(id);
+    });
+    const materialize = await stubConcat();
+    materialize.mockImplementation(async (id, _segments, _total, opts) => {
+      order.push("materialize");
+      const path = `audiobooks/${id}/full.mp3`;
+      await opts?.onDryUploaded?.(path);
+      return path;
+    });
+    await installKokoroProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const started = Date.now();
+    await processTakehomeTick(jobId, { deadlineMs: Date.now() + 30_000 });
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(materialize).toHaveBeenCalled();
+    const sealed = order.indexOf("seal");
+    expect(order[sealed - 1]).toBe("supersede");
+    expect(order.indexOf("materialize")).toBeGreaterThan(sealed);
+    expect((await jobRow(jobId))?.status).toBe("ready");
+  }, 30_000);
 
   it("keeps more than 32 ONNX calls in flight for one book", async () => {
     process.env.KOKORO_RUNTIME = "onnx";
