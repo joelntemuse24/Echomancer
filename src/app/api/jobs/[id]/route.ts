@@ -104,7 +104,7 @@ export async function GET(
       // A copy-joined book's byte length says nothing about its play time. Fill
       // the measured length here so the player has it before metadata loads.
       if (!serialized.duration_seconds) {
-        const measured = await readStoredSectionStarts(id);
+        const measured = await readStoredSectionStarts(id, current.audio_storage_path);
         if (measured?.totalSeconds) {
           serialized = { ...serialized, duration_seconds: Math.round(measured.totalSeconds) };
         }
@@ -355,10 +355,10 @@ export async function PATCH(
   }
 }
 
-async function readStoredPlaybackChapters(jobId: string): Promise<PlayerChapter[] | null> {
+async function readStoredPlaybackChapters(path: string): Promise<PlayerChapter[] | null> {
   try {
     const parsed = JSON.parse(
-      (await downloadFile(playbackChaptersPath(jobId))).toString("utf8")
+      (await downloadFile(path)).toString("utf8")
     ) as { chapters?: unknown };
     if (!Array.isArray(parsed.chapters)) return null;
     // Optional subtitle, level, and children pass through. Detection stays elsewhere.
@@ -369,10 +369,11 @@ async function readStoredPlaybackChapters(jobId: string): Promise<PlayerChapter[
 }
 
 async function readStoredSectionStarts(
-  jobId: string
+  jobId: string,
+  audioPath: unknown
 ): Promise<{ sectionStarts: number[]; totalSeconds: number } | null> {
   try {
-    const parsed = JSON.parse((await downloadFile(sectionStartsPath(jobId))).toString("utf8")) as {
+    const parsed = JSON.parse((await downloadFile(sectionStartsPath(jobId, audioPath))).toString("utf8")) as {
       sectionStarts?: unknown;
       totalSeconds?: unknown;
     };
@@ -393,11 +394,14 @@ async function readStoredSectionStarts(
 /** Titled chapters for a finished whole book. Empty while it is still generating. */
 async function chaptersForReadyJob(job: Record<string, unknown>) {
   if (job.status !== "ready" || job.job_kind === "stream") return [];
-  const stored = await readStoredPlaybackChapters(String(job.id));
+  const id = String(job.id);
+  const timingPath = playbackChaptersPath(id, job.audio_storage_path);
+  const stored = (await readStoredPlaybackChapters(timingPath)) ??
+    (timingPath !== playbackChaptersPath(id) ? await readStoredPlaybackChapters(playbackChaptersPath(id)) : null);
   if (stored) return stored;
   const sections = await loadFrozenSectionOutline(String(job.id));
   if (!sections?.length) return [];
-  const measured = await readStoredSectionStarts(String(job.id));
+  const measured = await readStoredSectionStarts(String(job.id), job.audio_storage_path);
   if (measured) {
     return playbackChaptersFromSections(
       sections,

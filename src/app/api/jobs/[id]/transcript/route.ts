@@ -51,7 +51,7 @@ export async function GET(
         })),
         // Measured MP3-frame clock from finalize (the same clock chapters
         // use). Without it the transcript falls back to provider estimates.
-        measuredStarts: await readMeasuredStarts(id),
+        measuredStarts: await readMeasuredStarts(id, job.audio_storage_path),
         totalSeconds:
           typeof job.duration_seconds === "number" && job.duration_seconds > 0
             ? job.duration_seconds
@@ -96,10 +96,10 @@ function durationsByIndex(raw: string | null): Map<number, number> {
 }
 
 /** Measured section starts from finalize, when the book has them. */
-async function readMeasuredStarts(jobId: string): Promise<MeasuredSectionStarts | null> {
+async function readMeasuredStarts(jobId: string, audioPath: unknown): Promise<MeasuredSectionStarts | null> {
   try {
     const parsed = JSON.parse(
-      (await downloadFile(sectionStartsPath(jobId))).toString("utf8")
+      (await downloadFile(sectionStartsPath(jobId, audioPath))).toString("utf8")
     ) as { sectionStarts?: unknown; totalSeconds?: unknown };
     if (!Array.isArray(parsed.sectionStarts) || typeof parsed.totalSeconds !== "number") {
       return null;
