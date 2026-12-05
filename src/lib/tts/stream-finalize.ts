@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import { open, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { ffmpegFailureReporter, type FfmpegContext, type FfmpegStage } from "@/lib/tts/ffmpeg-failure";
 import { createWavHeader } from "@/lib/tts/pcm-wav";
 import {
   ConcatAssembleError,
@@ -69,7 +70,7 @@ export type StreamFinalizeDeps = {
     contentType: string,
     skipBytes: number
   ) => Promise<string>;
-  run: (args: string[], timeoutMs: number) => Promise<void>;
+  run: (args: string[], timeoutMs: number, context?: FfmpegContext) => Promise<void>;
 };
 
 /** Run `fn` over `items` with at most `limit` in flight, preserving order. */
@@ -310,27 +311,43 @@ export function stepTimeoutMs(
   return Math.max(STEP_FLOOR_MS, Math.min(budget, deadline - now));
 }
 
-export function spawnFfmpeg(args: string[], timeoutMs: number): Promise<void> {
+export function spawnFfmpeg(
+  args: string[],
+  timeoutMs: number,
+  context?: FfmpegContext
+): Promise<void> {
   const bin = process.env.FFMPEG_PATH || process.env.TTS_FFMPEG_PATH || "ffmpeg";
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const report = context && ffmpegFailureReporter(child, context);
+    let settled = false;
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
       if (stderr.length > 8_000) stderr = stderr.slice(-8_000);
     });
     const timer = setTimeout(() => {
+      settled = true;
+      report?.("timeout");
       child.kill("SIGKILL");
       reject(new Error(`ffmpeg timed out after ${timeoutMs}ms`));
     }, timeoutMs);
     child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      report?.("spawn-error");
       reject(err);
     });
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new Error(`ffmpeg exit ${code}: ${stderr.slice(-400)}`));
+      else {
+        report?.("exit", code, signal);
+        reject(new Error(`ffmpeg exit ${signal ?? code}: ${stderr.slice(-400)}`));
+      }
     });
   });
 }
@@ -520,7 +537,7 @@ async function uploadBookFile(
   const dest = path.join(scratch, "full-chapters.mp3");
   try {
     await muxChaptersIntoMp3({
-      run: deps.run,
+      run: (args, timeout) => deps.run(args, timeout, { jobId, stage: "chapter-mux" }),
       srcPath: outPath,
       destPath: dest,
       workDir: scratch,
@@ -633,7 +650,7 @@ export async function streamFinalizeAudiobook(
           crossfadeMs,
           outPath,
           workDir: scratch,
-          run: deps.run,
+          run: (args, timeout) => deps.run(args, timeout, { jobId, stage: "mastered-copy-join" }),
           timeoutMs: step(copyJoinTimeoutMs()),
           env,
         });
@@ -677,7 +694,7 @@ export async function streamFinalizeAudiobook(
       const decodedSeconds =
         section.extension === "mp3" ? await mp3FileDuration(src) : null;
       const decode = () => decodeToWav(
-        deps.run,
+        (args, timeout) => deps.run(args, timeout, { jobId, stage: "section-decode" }),
         src,
         wav,
         // One section's decode, plus the master chain when it needs one.
@@ -706,7 +723,7 @@ export async function streamFinalizeAudiobook(
     const plannedSamples = plannedJoinSamples(planned.spans, planned.pieces);
     const outputCap = (plannedSamples / SAMPLE_RATE + 1).toFixed(3);
     const encodeTimeoutMs = fullEncodeTimeoutMs(plannedSamples / SAMPLE_RATE);
-    const encode = async (filter: string | null, dest: string) => {
+    const encode = async (stage: FfmpegStage, filter: string | null, dest: string) => {
       const args = ["-y", "-f", "concat", "-safe", "0", "-i", listPath, "-ac", "1", "-t", outputCap];
       if (filter) args.push("-af", filter);
       if (dest.endsWith(".wav")) {
@@ -722,44 +739,44 @@ export async function streamFinalizeAudiobook(
           dest
         );
       }
-      await deps.run(args, step(encodeTimeoutMs));
+      await deps.run(args, step(encodeTimeoutMs), { jobId, stage });
     };
 
     let deliveryMastered = false;
     if (mode === "join" && !premasteredFallback) {
-      await encode(null, joinedWav);
+      await encode("joined-wav", null, joinedWav);
       try {
         const worker = await import(
           /* webpackIgnore: true */
           "./mastering-worker"
         );
-        await worker.remasterAudioFile(joinedWav, outPath);
+        await worker.remasterAudioFile(joinedWav, outPath, jobId);
         deliveryMastered = true;
       } catch (err) {
         console.warn(
           `[finalize ${jobId}] DeepFilter file remaster failed, delivery chain:`,
           err instanceof Error ? err.message : err
         );
-        await encode(masterProfessionalAf(), outPath);
+        await encode("encode-delivery", masterProfessionalAf(), outPath);
         deliveryMastered = true;
       }
     } else if (premasteredFallback) {
       // Each section was already loudnormed. A second one-pass on a short
       // book lands near −17 LUFS instead of −16.
-      await encode(null, outPath);
+      await encode("encode-premastered", null, outPath);
       deliveryMastered = true;
     } else if (mode === "loudnorm") {
-      await encode(masterLoudnormAf(), outPath);
+      await encode("encode-loudnorm", masterLoudnormAf(), outPath);
     } else {
       try {
-        await encode(masterProfessionalAf(), outPath);
+        await encode("encode-delivery", masterProfessionalAf(), outPath);
         deliveryMastered = true;
       } catch (err) {
         console.warn(
           `[finalize ${jobId}] delivery chain failed, loudnorm-only:`,
           err instanceof Error ? err.message : err
         );
-        await encode(masterLoudnormAf(), outPath);
+        await encode("encode-loudnorm", masterLoudnormAf(), outPath);
       }
     }
 
