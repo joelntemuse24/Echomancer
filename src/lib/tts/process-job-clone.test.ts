@@ -29,6 +29,12 @@ import {
 } from "@/lib/tts/providers/modal-endpoints.fixture";
 import { CLONE_ENGINE_FAILED, voiceEngineStarting } from "@/lib/ux-copy";
 import * as omniPrewarm from "@/lib/tts/omnivoice-prewarm";
+import * as sectionCache from "@/lib/tts/section-cache";
+import * as sectionPublish from "@/lib/cpu/section-publish";
+import { processTakehomeTick } from "@/lib/tts/process-job";
+import * as omniSilence from "@/lib/tts/omnivoice-silence";
+import { uploadFile as uploadTestFile } from "@/lib/storage";
+import { buildAndPersistFrozenScript, loadFrozenScript } from "@/lib/tts/frozen-script";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
 const CLONE_ID = "clone:96a74157-aaaa-4bbb-8ccc-ddddeeeeffff";
@@ -140,6 +146,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   delete process.env.MODAL_S2_TTS_URL;
   delete process.env.MODAL_S2_TOKEN;
   delete process.env.TTS_SECTION_CACHE;
@@ -314,6 +321,115 @@ describe("clone provider pinning", () => {
       reference_audio_base64: expect.any(String),
     });
     expect(bodies[0].warm).toBeUndefined();
+  });
+
+  it.each([false, true])("packs the OmniVoice opening (existing outline: %s)", async (existing) => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", "https://acme--echomancer-omnivoice-synthesize-batch.modal.run");
+    vi.stubEnv("OMNIVOICE_TOKEN", "omni-token");
+    vi.stubEnv("OMNIVOICE_SECTION_CHARS", "2500");
+    const opening = [
+      "The old road curved around the foot of the hill.",
+      "A narrow creek ran beside it, clear enough to show the stones beneath the current.",
+      "Mara stopped at the bridge and listened to the water as it passed through the reeds.",
+      "There was no wind, and the smoke from the houses rose straight into the morning sky.",
+      "She had taken this path many times before, but that day the village felt unusually quiet.",
+    ].join(" ");
+    const continuation = [
+      "At the far end of the bridge she noticed a man setting out baskets for the market, one at a time, in a neat row along the wall.",
+      "He lifted a hand as she drew near and asked whether she had seen the boats come in that morning.",
+      "She shook her head and pointed toward the harbor, where the first light was beginning to touch the rooftops.",
+    ].join(" ");
+    const text = [opening, ...Array<string>(30).fill(continuation)].join("\n\n");
+    await seedCloneJob(text);
+    const legacy = existing ? await buildAndPersistFrozenScript(JOB_ID, {
+      rawText: text,
+      maxChars: 2500,
+      hardMaxChars: 2500,
+      firstSectionMaxChars: 1500,
+    }) : null;
+
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValue(
+      new DOMException("The operation timed out", "TimeoutError")
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    const frozen = (await loadFrozenScript(JOB_ID))!;
+    const first = frozen.sections[0]!.text;
+    if (legacy) {
+      expect(first.length).toBeGreaterThan(1000);
+      expect(frozen.sections).toEqual(legacy.sections);
+    } else {
+      expect(first.length).toBeGreaterThanOrEqual(550);
+      expect(first.length).toBeLessThanOrEqual(650);
+      expect(first).toMatch(/\.$/);
+      const estimatedSeconds = first.split(/\s+/).length * 60 / 160;
+      expect(estimatedSeconds).toBeGreaterThanOrEqual(25);
+      expect(frozen.sections[1]!.text.length).toBeGreaterThan(2000);
+      expect(frozen.sections.every(({ text }) => text.length <= 2500)).toBe(true);
+    }
+    const joined = frozen.sections.map(({ text }) => text).join(" ");
+    expect(joined.replace(/\s+/g, " ")).toBe(text.replace(/\s+/g, " "));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).items).toMatchObject([{ key: "0", text: first }]);
+  });
+
+  it("starts opening OmniVoice mastering while its cache upload is blocked", async () => {
+    process.env.TTS_SECTION_CACHE = "1";
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    await seedCloneJob("A short sentence for the audiobook opening.");
+    const adapter = await fakeAdapter();
+    const audio = fakeMp3(2048, 13);
+    vi.spyOn(omniSilence, "capOmniVoicePauses").mockResolvedValue({ audio, durationSec: 4 });
+    const originalWrite = sectionCache.writeSectionCache;
+    const uploadStarted = Promise.withResolvers<void>();
+    const read = vi.spyOn(sectionCache, "readSectionCache");
+    const finishUpload = Promise.withResolvers<void>();
+    const write = vi.spyOn(sectionCache, "writeSectionCache").mockImplementation(async (...args) => {
+      uploadStarted.resolve();
+      await finishUpload.promise;
+      await originalWrite(...args);
+    });
+    const enterMaster = vi.spyOn(sectionPublish, "commitSectionAudio").mockImplementation(
+      async ({ jobId, audio, contentType }) => {
+        const uploaded = await uploadTestFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, contentType);
+        return {
+          ready: true,
+          path: uploaded.path,
+          contentType,
+          durationSeconds: 4,
+          mastered: true,
+        };
+      });
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      if (String(url) !== process.env.OMNIVOICE_TTS_URL) throw new Error(`unexpected ${String(url)}`);
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      expect(body.items).toEqual([expect.objectContaining({ key: "0" })]);
+      return Response.json({ items: [{ key: "0", audio_b64: audio.toString("base64"), duration_s: 4 }] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tick = processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+    try {
+      await Promise.race([
+        uploadStarted.promise,
+        tick.then(() => { throw new Error("Tick finished before staging the opening take"); }),
+      ]);
+      await vi.waitFor(() => expect(enterMaster).toHaveBeenCalledWith(expect.objectContaining({
+        index: 0,
+        audio,
+      })));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(adapter.calls).toHaveLength(0);
+    } finally {
+      finishUpload.resolve();
+      await tick;
+    }
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(enterMaster).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1); // Initial cache probe only.
   });
 
   it("joins a user's in-flight OmniVoice warm before rendering", async () => {
