@@ -83,8 +83,8 @@ type JobSummary = { id?: string; chapters?: unknown };
  * Local edits pass `stamp: false` so they do not pretend a fetch just happened.
  * A network list passes `prune: true` and drops books that are gone.
  */
-export function rememberJobsList(
-  body: { jobs?: JobSummary[] | null },
+export function rememberJobsList<T extends { jobs?: JobSummary[] | null }>(
+  body: T,
   opts?: { stamp?: boolean; prune?: boolean }
 ): void {
   if (serverRender()) return;

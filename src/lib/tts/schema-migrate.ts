@@ -68,6 +68,7 @@ const JOB_COLUMNS: { name: string; def: string }[] = [
   // the book is waiting on CPU or a full provider cap so the same row
   // does not spin and hold the only orchestrator slot.
   { name: "sched_not_before", def: "INTEGER" },
+  { name: "library_folder_id", def: "TEXT" },
   // Bumped when the book is deleted or its owner changes, so a playback
   // grant signed for the previous value stops on the next storage read.
   { name: "playback_nonce", def: "INTEGER DEFAULT 0" },
@@ -115,6 +116,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   provider_pin TEXT,
   clone_wait_started_at INTEGER,
   sched_not_before INTEGER,
+  library_folder_id TEXT,
   playback_nonce INTEGER DEFAULT 0
 )`;
 
@@ -546,6 +548,13 @@ CREATE TABLE IF NOT EXISTS remote_brake (
   updated_at INTEGER NOT NULL
 )`;
 
+const CREATE_LIBRARY_FOLDERS_SQL = `
+CREATE TABLE IF NOT EXISTS library_folders (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL
+)`;
+
 /**
  * One playhead mark per tap, owned by the same user id as the book.
  * `label` is kept for rows already stored. New marks leave it empty:
@@ -602,7 +611,7 @@ SELECT
     'fish_inflight', 'users', 'email_login_tokens', 'youtube_search_cache',
     'youtube_clips', 'takehome_create_keys', 'provider_slots', 'takehome_fairness',
     'provider_throttle', 'cpu_tasks', 'capacity_warms', 'modal_gpu_leases',
-    'remote_calls', 'remote_brake', 'bookmarks', 'playback_positions'
+    'remote_calls', 'remote_brake', 'bookmarks', 'playback_positions', 'library_folders'
   )) AS tables_ok,
   (SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name IN (${JOB_COLUMN_NAMES_SQL})) AS jobs_col,
   (SELECT COUNT(*) FROM pragma_table_info('uploads') WHERE name IN (
@@ -755,7 +764,7 @@ async function schemaAlreadyCurrent(): Promise<boolean> {
       `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'`
     );
     return (
-      Number(row?.tables_ok || 0) >= 21 &&
+      Number(row?.tables_ok || 0) >= 22 &&
       Number(row?.jobs_col || 0) >= JOB_COLUMNS.length &&
       Number(row?.uploads_col || 0) >= 4 &&
       Number(row?.users_col || 0) >= USER_COLUMNS.length &&
@@ -816,6 +825,7 @@ async function runSchemaEnsure(): Promise<"hot" | "migrated"> {
         { sql: CREATE_REMOTE_CALLS_SQL },
         { sql: CREATE_REMOTE_BRAKE_SQL },
         { sql: CREATE_BOOKMARKS_SQL },
+        { sql: CREATE_LIBRARY_FOLDERS_SQL },
         { sql: CREATE_PLAYBACK_POSITIONS_SQL },
       ]);
     } catch {
@@ -839,6 +849,7 @@ async function runSchemaEnsure(): Promise<"hot" | "migrated"> {
       await execute(CREATE_REMOTE_CALLS_SQL);
       await execute(CREATE_REMOTE_BRAKE_SQL);
       await execute(CREATE_BOOKMARKS_SQL);
+      await execute(CREATE_LIBRARY_FOLDERS_SQL);
       await execute(CREATE_PLAYBACK_POSITIONS_SQL);
     }
 

@@ -8,7 +8,7 @@
  */
 
 import { AppError } from "@/lib/errors";
-import { execute, queryOne } from "@/lib/turso";
+import { execute, executeBatch, queryOne } from "@/lib/turso";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   isAnonymousUserId,
@@ -207,11 +207,17 @@ export async function mergeAnonymousOwnership(
     return;
   }
   await ensureTtsJobColumns();
-  await execute(
-    `UPDATE jobs SET user_id = ?, playback_nonce = COALESCE(playback_nonce, 0) + 1
-     WHERE user_id = ?`,
-    [durableUserId, anonUserId]
-  );
+  await executeBatch([
+    {
+      sql: `UPDATE library_folders SET user_id = ? WHERE user_id = ?`,
+      args: [durableUserId, anonUserId],
+    },
+    {
+      sql: `UPDATE jobs SET user_id = ?, playback_nonce = COALESCE(playback_nonce, 0) + 1
+            WHERE user_id = ?`,
+      args: [durableUserId, anonUserId],
+    },
+  ]);
   await execute(`UPDATE uploads SET user_id = ? WHERE user_id = ?`, [
     durableUserId,
     anonUserId,
