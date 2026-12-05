@@ -209,7 +209,7 @@ export async function createStreamAudioIterator(
   const streamClaim = await execute(
     `UPDATE jobs SET status = 'processing', processing_started_at = unixepoch(),
      updated_at = unixepoch(), stream_timeline_json = ?
-     WHERE id = ? AND (
+     WHERE id = ? AND deleted_at IS NULL AND (
        status IN ('queued', 'ready')
        OR (status = 'processing' AND processing_started_at IS NOT NULL
            AND unixepoch() - processing_started_at > ?)
@@ -237,11 +237,19 @@ export async function createStreamAudioIterator(
     if (err instanceof ProviderSlotBusyError) {
       await execute(
         `UPDATE jobs SET status = 'queued', processing_started_at = NULL,
-         updated_at = unixepoch() WHERE id = ?`,
+         updated_at = unixepoch() WHERE id = ? AND deleted_at IS NULL AND status = 'processing'`,
         [jobId]
       ).catch(() => undefined);
     }
     throw err;
+  }
+
+  async function stillProcessing(): Promise<boolean> {
+    const row = await queryOne<{ id: string }>(
+      `SELECT id FROM jobs WHERE id = ? AND deleted_at IS NULL AND status = 'processing'`,
+      [jobId]
+    );
+    return row !== null;
   }
 
   async function* iterate(): AsyncGenerator<Uint8Array, void, unknown> {
@@ -275,6 +283,7 @@ export async function createStreamAudioIterator(
         // over-steered input is a known cause of empty provider responses.
         let delivered = { bytes: 0, audible: false, chunks: [] as Uint8Array[] };
         for (let attempt = 0; attempt < 2; attempt++) {
+          if (!(await stillProcessing())) return;
           const useDirection = supportsDirection && attempt === 0;
           const synthText = narrationScriptForSynthesis(window, provider.id, {
             deliveryPrefix: delivery.deliveryPrefix,
@@ -312,6 +321,8 @@ export async function createStreamAudioIterator(
             // so time-to-first-sound is not hurt by the guard.
             if (audible && bytes >= MIN_AUDIBLE_BYTES) break;
           }
+
+          if (!(await stillProcessing())) return;
 
           if (
             !signal?.aborted &&
@@ -365,10 +376,10 @@ export async function createStreamAudioIterator(
           );
         }
 
-        await execute(
+        const saved = await execute(
           `UPDATE jobs SET stream_cursor = ?, stream_chars_used = ?,
            progress = ?, stream_timeline_json = ?,
-           updated_at = unixepoch() WHERE id = ?`,
+           updated_at = unixepoch() WHERE id = ? AND deleted_at IS NULL AND status = 'processing'`,
           [
             Math.min(localCursor, text.length),
             Math.min(localUsed, maxBudget),
@@ -377,14 +388,15 @@ export async function createStreamAudioIterator(
             jobId,
           ]
         );
+        if (saved.rowsAffected === 0) return;
       }
 
       const finished = localCursor >= text.length || localUsed >= maxBudget;
 
-      await execute(
+      const settled = await execute(
         `UPDATE jobs SET status = ?, progress = ?, stream_cursor = ?,
          stream_chars_used = ?, processing_started_at = NULL,
-         updated_at = unixepoch() WHERE id = ?`,
+         updated_at = unixepoch() WHERE id = ? AND deleted_at IS NULL AND status = 'processing'`,
         [
           finished ? "ready" : "queued",
           finished
@@ -396,7 +408,7 @@ export async function createStreamAudioIterator(
         ]
       );
 
-      if (!signal?.aborted) {
+      if (settled.rowsAffected > 0 && !signal?.aborted) {
         await logUsage({
           userId: job!.user_id,
           action: "stream_session",
@@ -411,17 +423,20 @@ export async function createStreamAudioIterator(
       if (isAbort) {
         await execute(
           `UPDATE jobs SET status = 'queued', stream_cursor = ?, stream_chars_used = ?,
-           processing_started_at = NULL, updated_at = unixepoch() WHERE id = ?`,
+           processing_started_at = NULL, updated_at = unixepoch()
+           WHERE id = ? AND deleted_at IS NULL AND status = 'processing'`,
           [localCursor, localUsed, jobId]
         ).catch(() => {});
         return;
       }
       const message = err instanceof Error ? err.message : "Stream failed";
-      await execute(
+      const failed = await execute(
         `UPDATE jobs SET status = 'failed', error_message = ?,
-         processing_started_at = NULL, updated_at = unixepoch() WHERE id = ?`,
+         processing_started_at = NULL, updated_at = unixepoch()
+         WHERE id = ? AND deleted_at IS NULL AND status = 'processing'`,
         [message, jobId]
       ).catch(() => {});
+      if (failed?.rowsAffected === 0) return;
       throw err;
     } finally {
       await capacity?.release();
