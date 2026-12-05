@@ -1,5 +1,9 @@
 import { etaLabelSuffix } from "@/lib/tts/eta";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
+import { WAIT } from "@/lib/ux-copy";
+
+const DOWNLOAD_PREPARING = "Preparing download…";
+const LISTEN_WITHOUT_DOWNLOAD = `Ready to listen · ${DOWNLOAD_PREPARING}`;
 
 const OPEN = new Set(["queued", "processing", "waiting"]);
 
@@ -23,13 +27,12 @@ export interface GenerationInput {
   etaLabel?: string | null;
   etaState?: string | null;
   waitingForText?: boolean | null;
-  /** Accepted so Kokoro, Fish, and S2 share this view. The math does not branch on it. */
-  provider?: string | null;
+  downloadPreparing?: boolean | null;
 }
 
 export interface GenerationView {
   phase: GenerationPhase;
-  /** Player status line. Null for a ready or failed book, which has its own copy. */
+  /** Status to show alongside the player or Library progress. */
   line: string | null;
   showStop: boolean;
   /** Ready sections over the outline. Null while the outline is unknown. */
@@ -57,12 +60,6 @@ function readySections(
     ready.add(index);
   });
   return ready.size;
-}
-
-function etaBit(input: GenerationInput): string {
-  if (input.waitingForText) return "Estimating…";
-  if (!input.etaLabel) return "Estimating…";
-  return etaLabelSuffix(input.etaLabel, input.etaState) || "Estimating…";
 }
 
 /**
@@ -99,7 +96,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
   if (status === "ready") {
     return {
       phase: "ready",
-      line: null,
+      line: input.downloadPreparing ? LISTEN_WITHOUT_DOWNLOAD : null,
       showStop: false,
       percent: 100,
       meter: 100,
@@ -123,32 +120,35 @@ export function generationStatus(input: GenerationInput): GenerationView {
     fromSegments != null
       ? fromSegments
       : Math.max(0, Math.floor(input.currentSection ?? 0));
-  const eta = etaBit(input);
 
-  if (input.waitingForText || !(total > 0)) {
+  const reading = status === "waiting" || input.waitingForText;
+  if (reading || !(total > 0) || done === 0) {
+    const line = reading ? WAIT.ingest[0]
+      : status === "queued" ? WAIT.queued[0]
+      : WAIT.generating[0];
     return {
       phase: "running",
-      line: "Estimating…",
+      line,
       showStop: true,
-      percent: null,
+      percent: !reading && total > 0 ? 0 : null,
       meter: 0,
-      meterLabel: "Estimating…",
+      meterLabel: line,
     };
   }
 
   if (done >= total) {
-    const tail = eta && eta !== "Estimating…" ? ` · ${eta}` : "";
     return {
       phase: "finishing",
-      line: `Finishing…${tail}`,
+      line: LISTEN_WITHOUT_DOWNLOAD,
       showStop: true,
       percent: 100,
       meter: 100,
-      meterLabel: "Finishing…",
+      meterLabel: DOWNLOAD_PREPARING,
     };
   }
 
   const percent = narrationProgressPercent(done, total);
+  const eta = input.etaState === "live" ? etaLabelSuffix(input.etaLabel) : "";
   const tail = eta ? ` · ${eta}` : "";
   return {
     phase: "running",

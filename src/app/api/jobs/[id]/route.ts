@@ -319,6 +319,7 @@ export async function PATCH(
     // Failed sections are holes again. Timings restart with the attempt:
     // ETA measures throughput from the first section of this run, not from
     // one finished days ago.
+    await ensureTtsJobColumns();
     const requeued = await execute(
       `UPDATE jobs SET status = 'queued', progress = ?, current_section = ?,
        next_section_index = ?, segments_json = ?, error_message = NULL,
@@ -326,7 +327,7 @@ export async function PATCH(
        processing_started_at = NULL, processing_lease_token = NULL,
        lease_expires_at = NULL, audio_storage_path = NULL,
        generation_started_at = NULL, first_section_at = NULL,
-       last_section_at = NULL,
+       last_section_at = NULL, download_ready_at = NULL,
        updated_at = unixepoch()
        WHERE id = ? AND deleted_at IS NULL AND status = 'failed'`,
       [

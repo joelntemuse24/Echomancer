@@ -28,8 +28,7 @@ import { libraryCardCanOpen, libraryCardCanPlay } from "@/lib/library/card-play"
 import { omitRemovedJobs } from "@/lib/library/omit-removed-jobs";
 import { libraryResumeLabel } from "@/lib/player/playback-position";
 import { generationStatus } from "@/lib/player/generation-status";
-import { libraryStatus, UX, voiceEngineStarting, WAIT } from "@/lib/ux-copy";
-import { etaLabelSuffix } from "@/lib/tts/eta";
+import { libraryStatus, playerStatusLine, UX } from "@/lib/ux-copy";
 import { smoothedLabelFor, type EtaPrevMap } from "@/hooks/use-smoothed-eta";
 import {
   audiobookDownloadUrl,
@@ -61,6 +60,7 @@ function progressSignature(jobs: Job[]): string {
         j.status,
         j.progress,
         j.current_section,
+        j.download_preparing ? 1 : 0,
         j.total_sections,
         j.segments?.filter((s) => s.status === "ready").length ?? 0,
         j.error_message ?? "",
@@ -80,6 +80,7 @@ interface Job {
   audio_url?: string | null;
   /** Presigned R2 attachment link for a finished book (see direct-download.ts). */
   download_url?: string;
+  download_preparing?: boolean;
   duration_seconds: number | null;
   error_message: string | null;
   warning?: string | null;
@@ -101,7 +102,9 @@ interface Job {
   eta_seconds?: number | null;
   eta_label?: string | null;
   catalog_voice_id?: string | null;
+  generation_started_at?: number | null;
   first_section_at?: number | null;
+  last_section_at?: number | null;
   waiting_for_text?: boolean | null;
   eta_state?: "estimating" | "live" | "finalizing" | "done" | null;
   elapsed_seconds?: number | null;
@@ -214,7 +217,7 @@ export default function QueuePage() {
   const refreshRef = useRef(refreshJobs);
   refreshRef.current = refreshJobs;
   const hasActive = [...jobs, ...olderJobs].some(
-    (j) => j.status === "processing" || j.status === "queued" || j.status === "waiting"
+    (j) => j.status === "processing" || j.status === "queued" || j.status === "waiting" || j.download_preparing
   );
   // Each poll is a Vercel invocation: start at 5s, stretch ×1.5 up to 30s
   // while no book moves, and snap back on any change or when the tab returns.
@@ -255,7 +258,7 @@ export default function QueuePage() {
     };
   }, [hasActive]);
 
-  // Ready books are not in the active poll, so their download_url would age
+  // Finished downloads are not in the active poll, so their download_url would age
   // out on a tab left open. Refresh on return and every half hour.
   useEffect(() => {
     const pull = () => {
@@ -553,7 +556,7 @@ export default function QueuePage() {
           const etaLabel = open && active
             ? smoothedLabelFor(etaPrevRef.current, job, Date.now() / 1000)
             : null;
-          const progress = open && active && job.job_kind !== "stream"
+          const progress = open && (active || job.download_preparing) && job.job_kind !== "stream"
             ? generationStatus({
                 status: job.status,
                 currentSection: job.current_section,
@@ -562,12 +565,13 @@ export default function QueuePage() {
                 etaLabel,
                 etaState: job.eta_state,
                 waitingForText: job.waiting_for_text,
-                provider: job.tts_provider,
+                downloadPreparing: job.download_preparing,
               })
             : null;
           const meter = progress?.meter ?? job.progress;
-          const etaSuffix = etaLabelSuffix(etaLabel, job.eta_state);
-          const status = voiceEngineStarting(job) ? WAIT.startingEngine[0] : libraryStatus(job).label;
+          const status = progress && (progress.percent == null || progress.meter === 0 || progress.phase === "ready")
+            ? playerStatusLine(job, progress.line)
+            : libraryStatus(job).label;
           const message = job.status === "failed"
             ? customerBookStatus(job.error_message, "failed")
             : job.status === "ready" ? customerBookStatus(job.warning, "ready") : null;
@@ -620,11 +624,11 @@ export default function QueuePage() {
                           <dd><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "medium" })}</time></dd>
                         </div>
                       ) : null}
-                      {active ? (
+                      {active && (progress == null || (progress.percent != null && progress.meter > 0)) ? (
                         <div className="space-y-1">
                           <dt className="sr-only">Progress</dt>
                           <dd className="space-y-1 text-xs text-muted-foreground">
-                            <p>{progress?.line ?? `${meter}%${etaSuffix ? ` · ${etaSuffix}` : ""}`}</p>
+                            <p>{progress?.line ?? `${meter}%`}</p>
                             <progress className="block h-1 w-full accent-foreground" aria-label="Generation progress" value={meter} max={100} />
                           </dd>
                         </div>

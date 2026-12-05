@@ -4627,6 +4627,7 @@ async function runClaimedTick(
           jobId,
           lease,
           `UPDATE jobs SET status = 'ready', audio_storage_path = ?, warning = NULL,
+             download_ready_at = COALESCE(download_ready_at, unixepoch()),
              updated_at = unixepoch()
            WHERE status = 'ready' AND deleted_at IS NULL AND id = ? AND processing_lease_token = ?`,
           [path]
@@ -4670,6 +4671,7 @@ async function runClaimedTick(
       const readySql = `UPDATE jobs SET status = ?, progress = ?, next_section_index = ?,
            segments_json = ?, audio_storage_path = ?, current_section = ?,
            total_sections = ?, warning = ?, error_message = ?,
+           ${complete && playable ? "download_ready_at = COALESCE(download_ready_at, unixepoch())," : ""}
            ${
              keepLease
                ? ""

@@ -77,12 +77,6 @@ async function scrubTo(page: Page, fraction: number) {
   });
 }
 
-async function statusMark(page: Page): Promise<number | null> {
-  const text = await page.locator("body").innerText();
-  const mark = text.match(/mark (\d+)/);
-  return mark ? Number(mark[1]) : null;
-}
-
 /**
  * Desktop Chrome reports MediaSource audio/mpeg and a non-empty HLS
  * canPlayType. A generating book publishes live.m3u8 as a page path. The
@@ -131,10 +125,14 @@ test("a parts tap past the appended audio plays on, and the job poll keeps movin
   test.setTimeout(90_000);
   const server = await startLiveGeneratingServer({ initialReady: 12, total: 12, growMs: 0 });
   try {
+    let polls = 0;
+    page.on("response", (response) => {
+      if (response.ok() && /\/api\/jobs\/[^/]+$/.test(new URL(response.url()).pathname)) polls++;
+    });
     await page.goto(server.url);
     await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(0.4);
-    const before = await statusMark(page);
+    const before = polls;
     await page.getByRole("button", { name: "Parts" }).click({ force: true });
     await page.getByRole("button", { name: "09Ready" }).click({ force: true });
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(100);
@@ -143,10 +141,7 @@ test("a parts tap past the appended audio plays on, and the job poll keeps movin
     expect(held).toContain("/sections/0008.mp3");
     expect(held.startsWith("blob:")).toBe(false);
     await playsOn(page, 30_000, landed.t, true);
-    const after = await statusMark(page);
-    expect(before).not.toBeNull();
-    expect(after).not.toBeNull();
-    expect(after!).toBeGreaterThan(before!);
+    expect(polls).toBeGreaterThan(before);
   } finally {
     await server.close();
   }

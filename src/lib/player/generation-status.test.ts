@@ -1,26 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { acceptJobPoll, commitUserStop, generationStatus } from "./generation-status";
 
-const providers = ["drew", "heart", "george", "sowell", "fish", "modal", "edge"] as const;
-
 describe("generationStatus", () => {
-  it("uses the same section ratio for Kokoro, Fish, and S2", () => {
-    const lines = providers.map((provider) =>
-      generationStatus({
-        status: "processing",
-        provider,
-        currentSection: 1,
-        totalSections: 20,
-        etaLabel: "under a minute",
-        etaState: "live",
-        segments: [
-          { status: "ready", path: "audiobooks/j/sections/0000.mp3" },
-          { status: "pending", path: "" },
-        ],
-      })
-    );
-    expect(new Set(lines.map((view) => view.line)).size).toBe(1);
-    const view = lines[0]!;
+  it("shows the ready section ratio beside a measured ETA", () => {
+    const view = generationStatus({
+      status: "processing",
+      currentSection: 1,
+      totalSections: 20,
+      etaLabel: "under a minute",
+      etaState: "live",
+      segments: [
+        { status: "ready", path: "audiobooks/j/sections/0000.mp3" },
+        { status: "pending", path: "" },
+      ],
+    });
     expect(view.percent).toBe(5);
     expect(view.line).toBe("1 of 20 · 5% · under a minute left");
     expect(view.line).not.toContain("99%");
@@ -38,33 +31,24 @@ describe("generationStatus", () => {
       segments: [{ status: "ready", path: "audiobooks/j/sections/0000.mp3" }],
     });
     expect(view.phase).toBe("finishing");
-    expect(view.line).toBe("Finishing… · under a minute left");
-    expect(view.meterLabel).toBe("Finishing…");
+    expect(view.line).toBe("Ready to listen · Preparing download…");
+    expect(view.meterLabel).toBe("Preparing download…");
     expect(view.line).not.toContain("99%");
     expect(view.showStop).toBe(true);
   });
 
-  it("shows a duration once the outline is known, and Estimating only when it is not", () => {
-    const waiting = generationStatus({
-      status: "queued",
-      totalSections: 0,
-      currentSection: 0,
-      etaLabel: "Estimating…",
-      etaState: "estimating",
-    });
-    expect(waiting.line).toBe("Estimating…");
-    expect(waiting.percent).toBeNull();
-    expect(waiting.showStop).toBe(true);
+  it("keeps phase copy separate from an old countdown", () => {
+    const base = { totalSections: 80, currentSection: 0, etaLabel: "~22 min", etaState: "estimating" };
+    expect(generationStatus({ ...base, status: "waiting" }).line).toBe("Reading your book");
+    expect(generationStatus({ ...base, status: "queued" }).line).toBe("Waiting to start");
+    expect(generationStatus({ ...base, status: "processing" }).line).toBe("Making the audiobook");
+    expect(generationStatus({ ...base, status: "processing", currentSection: 16 }).line).toBe("16 of 80 · 20%");
+  });
 
-    const outlined = generationStatus({
-      status: "processing",
-      totalSections: 24,
-      currentSection: 0,
-      etaLabel: "~6 min",
-      etaState: "estimating",
+  it("says a sections-only ready book is listenable while its download is being prepared", () => {
+    expect(generationStatus({ status: "ready", downloadPreparing: true })).toMatchObject({
+      phase: "ready", line: "Ready to listen · Preparing download…", showStop: false,
     });
-    expect(outlined.line).toBe("0 of 24 · 0% · ~6 min left");
-    expect(outlined.percent).toBe(0);
   });
 
   it("counts every stored section while a hole still blocks the prefix", () => {

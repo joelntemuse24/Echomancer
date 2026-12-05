@@ -64,8 +64,10 @@ it("keeps the successor's published bytes when a reclaimed concat finishes late"
     resumeStaleUpload();
   }
   expect(await staleRun).toBe("lost");
-  const path = (await jobRow(jobId))?.audio_storage_path;
+  const published = await jobRow(jobId);
+  const path = published?.audio_storage_path;
   expect(path).toBeTruthy();
+  expect(published?.download_ready_at).toEqual(expect.any(Number));
   expect((await downloadFile(String(path))).toString()).toBe("winner");
   expect((await getCpuTask(id))?.output_path).toBe(path);
   expect(await holdBookConcat(jobId)).toEqual({ kind: "already", path });

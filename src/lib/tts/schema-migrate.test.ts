@@ -60,6 +60,22 @@ describe("ensureTtsJobColumns", () => {
     expect(await ensureTtsJobColumns()).toBe("hot");
   });
 
+  it("leaves historical download publication times unknown", async () => {
+    await resetDatabase();
+    const columns = await query<{ name: string }>(`SELECT name FROM pragma_table_info('jobs')`);
+    if (columns.some((column) => column.name === "download_ready_at")) {
+      await execute(`ALTER TABLE jobs DROP COLUMN download_ready_at`);
+    }
+    await execute(`INSERT INTO jobs (id, status, pdf_storage_path, audio_storage_path, updated_at)
+      VALUES ('legacy-download', 'ready', 'pdfs/old/book.pdf', 'audiobooks/legacy-download/full.mp3', 12345)`);
+    resetSchemaMigrationCache();
+    expect(await ensureTtsJobColumns()).toBe("migrated");
+    expect(await query(`SELECT download_ready_at, updated_at FROM jobs WHERE id = 'legacy-download'`))
+      .toEqual([{ download_ready_at: null, updated_at: 12345 }]);
+    resetSchemaMigrationCache();
+    expect(await ensureTtsJobColumns()).toBe("hot");
+  });
+
   it.each(["phase", "accept_quality_risk"])(
     "does not take the hot path when youtube_clips.%s is missing",
     async (column) => {

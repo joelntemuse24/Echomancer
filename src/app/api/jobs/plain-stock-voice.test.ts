@@ -498,6 +498,10 @@ describe("plain stock job create", () => {
         "Section 1: boom",
       ]
     );
+    await execute(`UPDATE jobs SET audio_storage_path = ?, download_ready_at = unixepoch() WHERE id = ?`, [
+      "audiobooks/job-echomancer-andrew-retry/full.mp3",
+      "job-echomancer-andrew-retry",
+    ]);
 
     const { PATCH } = await import("@/app/api/jobs/[id]/route");
     const response = await PATCH(
@@ -512,6 +516,8 @@ describe("plain stock job create", () => {
 
     const row = await jobRow("job-echomancer-andrew-retry");
     expect(row?.status).toBe("queued");
+    expect(row?.audio_storage_path).toBeNull();
+    expect(row?.download_ready_at).toBeNull();
     expect(row?.next_section_index).toBe(1);
     expect(row?.tts_provider).toBe("paradee");
     expect(row?.provider_voice_id).toBe("paradee-v1.1-int8");

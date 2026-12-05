@@ -973,6 +973,7 @@ describe("Whole book Fish quality settings", () => {
     // the warning explains why there is no single download.
     expect(row?.status).toBe("ready");
     expect(row?.audio_storage_path ?? null).toBeNull();
+    expect(row?.download_ready_at).toBeNull();
     expect(String(row?.warning || "")).toMatch(/plays section by section/);
   });
 
@@ -1750,6 +1751,7 @@ describe("ready before the full file is joined", () => {
     });
     let statusAtConcat: string | null = null;
     let pathAtConcat: string | null = null;
+    const publication: { row?: Awaited<ReturnType<typeof jobRow>> } = {};
     const concat = await import("@/lib/tts/concat-audio");
     const concatSpy = vi
       .spyOn(concat, "materializeFullAudiobook")
@@ -1760,6 +1762,7 @@ describe("ready before the full file is joined", () => {
         await gate;
         const path = `audiobooks/${jobId}/full.mp3`;
         await opts?.onDryUploaded?.(path);
+        publication.row = await jobRow(JOB_ID);
         return path;
       });
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
@@ -1775,10 +1778,14 @@ describe("ready before the full file is joined", () => {
     expect(mid?.processing_lease_token).toBeTruthy();
     release();
     const result = await tick;
+    expect(mid?.download_ready_at).toBeNull();
     expect(result.done).toBe(true);
     const done = await jobRow(JOB_ID);
     expect(done?.status).toBe("ready");
     expect(done?.audio_storage_path).toBe(`audiobooks/${JOB_ID}/full.mp3`);
+    expect(publication.row?.audio_storage_path).toBe(done?.audio_storage_path);
+    expect(publication.row?.download_ready_at).toEqual(expect.any(Number));
+    expect(done?.download_ready_at).toBe(publication.row?.download_ready_at);
     expect(done?.processing_lease_token).toBeNull();
     concatSpy.mockRestore();
   });

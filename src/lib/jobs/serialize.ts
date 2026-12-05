@@ -42,12 +42,14 @@ export interface SerializedJob {
   price_estimate_eur: unknown;
   parent_job_id: unknown;
   audio_url?: string;
+  /** Audio is playable while a worker is still preparing the complete file. */
+  download_preparing: boolean;
   /** Added by `withDirectDownloadUrl`, not by `serializeJob`. */
   download_url?: string;
   stream_url?: string;
   eta_seconds: number | null;
   eta_label: string | null;
-  /** Where the estimate came from: pre-live heuristic, measured, or finalize. */
+  /** Whether a measured estimate is available, or narration has finished. */
   eta_state: string | null;
   elapsed_seconds: number | null;
   elapsed_label: string | null;
@@ -83,6 +85,7 @@ export function serializeJob(job: Record<string, unknown>): SerializedJob {
   const updatedAt = num(job.updated_at) ?? 0;
   const generationStartedAt = num(job.generation_started_at);
   const currentSection = num(job.current_section);
+  const now = Date.now() / 1000;
 
   // A live listen has no finite section queue: the char budget is the progress
   // signal, so a section ETA would be fiction.
@@ -93,14 +96,9 @@ export function serializeJob(job: Record<string, unknown>): SerializedJob {
           status: String(job.status),
           current_section: currentSection,
           total_sections: num(job.total_sections),
-          progress: num(job.progress),
-          generation_started_at: generationStartedAt,
-          created_at: createdAt,
-          updated_at: updatedAt,
           first_section_at: num(job.first_section_at),
           last_section_at: num(job.last_section_at),
-          char_count: num(job.char_count),
-          max_chars_per_request: num(job.max_chars_per_request),
+          now,
         });
   const etaSeconds = eta.state === "done" ? null : eta.seconds;
   const etaLabel = eta.state === "done" ? null : eta.label;
@@ -141,6 +139,9 @@ export function serializeJob(job: Record<string, unknown>): SerializedJob {
     audio_url: job.audio_storage_path
       ? `/api/storage/${job.audio_storage_path}`
       : undefined,
+    download_preparing:
+      job.job_kind !== "stream" && job.status === "ready" && !job.audio_storage_path &&
+      Boolean(job.processing_lease_token) && (num(job.lease_expires_at) ?? 0) > now,
     stream_url:
       job.job_kind === "stream" ? `/api/jobs/${job.id}/stream` : undefined,
     eta_seconds: etaSeconds,

@@ -11,7 +11,6 @@ import {
   estimateJobEtaSeconds,
   estimateLiveEtaSeconds,
   formatEtaSeconds,
-  finalizeEtaSeconds,
   smoothEta,
   type JobEtaInput,
 } from "./eta";
@@ -21,27 +20,43 @@ function job(patch: Partial<JobEtaInput>): JobEtaInput {
     status: "processing",
     total_sections: 20,
     current_section: 0,
-    generation_started_at: 1_000,
     now: 1_100,
     ...patch,
   };
 }
 
 describe("computeJobEta", () => {
-  it("stays in the estimating state with a friendly label until there is enough to measure", () => {
-    const eta = computeJobEta(
-      job({
-        current_section: 2,
-        first_section_at: 1_005,
-        last_section_at: 1_080,
-        now: 1_100,
-      })
-    );
+  it.each(["queued", "processing", "waiting"])("keeps a %s book with no audio free of a countdown", (status) => {
+    expect(computeJobEta(job({ status, total_sections: 80, now: 1_200 }))).toEqual({
+      state: "estimating", seconds: null, label: null,
+    });
+  });
 
-    expect(eta.state).toBe("estimating");
-    expect(eta.label).toBe("~5 min");
-    expect(eta.seconds).not.toBeNull();
-    expect(eta.seconds!).toBeGreaterThan(0);
+  it.each([1_000, 1_001, undefined])("does not treat a batched publish as sustained throughput (last: %s)", (last) => {
+    expect(computeJobEta(job({
+      total_sections: 80, current_section: 25,
+      first_section_at: 1_000, last_section_at: last, now: 1_100,
+    }))).toEqual({ state: "estimating", seconds: null, label: null });
+  });
+
+  it("hides a stale estimate, then shows it again when more audio arrives", () => {
+    const base = { current_section: 6, total_sections: 30, first_section_at: 1_005, last_section_at: 1_100 };
+    expect(computeJobEta(job({ ...base, now: 1_400 }), { seconds: 60, at: 1_395 })).toEqual({
+      state: "estimating", seconds: null, label: null,
+    });
+    expect(computeJobEta(job({ ...base, current_section: 7, last_section_at: 1_401, now: 1_401 })).state).toBe("live");
+  });
+
+  it("does not predict a download finish time from completed sections", () => {
+    expect(computeJobEta(job({ current_section: 20, last_section_at: 1_070, now: 1_400 }))).toEqual({
+      state: "finalizing", seconds: null, label: null,
+    });
+  });
+
+  it("requires at least three completed sections", () => {
+    expect(computeJobEta(job({
+      current_section: 2, first_section_at: 1_005, last_section_at: 1_080,
+    }))).toEqual({ state: "estimating", label: null, seconds: null });
   });
 
   it("switches to the measured rate after 3 sections and 30s of throughput", () => {
@@ -59,54 +74,10 @@ describe("computeJobEta", () => {
     expect(eta.label).not.toMatch(/^~0 min$/);
   });
 
-  it("heuristic fallback divides by an explicit fanout of 1 by default", () => {
-    const single = computeJobEta(
-      job({
-        status: "queued",
-        current_section: 0,
-        total_sections: 20,
-        generation_started_at: null,
-        created_at: 1_000,
-        now: 1_010,
-        latency_class: "balanced",
-      })
-    );
-    const explicitOne = computeJobEta(
-      job({
-        status: "queued",
-        current_section: 0,
-        total_sections: 20,
-        generation_started_at: null,
-        created_at: 1_000,
-        now: 1_010,
-        latency_class: "balanced",
-        fanout: 1,
-      })
-    );
-    const fanoutFour = computeJobEta(
-      job({
-        status: "queued",
-        current_section: 0,
-        total_sections: 20,
-        generation_started_at: null,
-        created_at: 1_000,
-        now: 1_010,
-        latency_class: "balanced",
-        fanout: 4,
-      })
-    );
-
-    // 20 sections × 16s + 15s finalize.
-    expect(explicitOne.seconds).toBe(335);
-    expect(single.seconds).toBe(explicitOne.seconds);
-    expect(fanoutFour.seconds).toBe(95);
-    expect(single.seconds!).toBeGreaterThan(fanoutFour.seconds! * 3);
-  });
-
   it("uses character weights when per-section sizes are known", () => {
     const even = computeJobEta(
       job({
-        current_section: 2,
+        current_section: 3,
         total_sections: 4,
         first_section_at: 1_000,
         last_section_at: 1_100,
@@ -116,12 +87,12 @@ describe("computeJobEta", () => {
     );
     const heavyTail = computeJobEta(
       job({
-        current_section: 2,
+        current_section: 3,
         total_sections: 4,
         first_section_at: 1_000,
         last_section_at: 1_100,
         now: 1_100,
-        section_chars: [50, 50, 400, 400],
+        section_chars: [50, 50, 50, 400],
       })
     );
 
@@ -132,7 +103,6 @@ describe("computeJobEta", () => {
     // Sections land every 10s for the first five, then one every 90s. A rate
     // measured from generation start (queue + startup) would keep the ETA low
     // and then crash to zero as the tail dragged.
-    const start = 1_000;
     const finishes = [1_010, 1_020, 1_030, 1_040, 1_050, 1_140, 1_230, 1_320];
     const total = 20;
 
@@ -144,15 +114,15 @@ describe("computeJobEta", () => {
         job({
           current_section: i + 1,
           total_sections: total,
-          generation_started_at: start,
           first_section_at: finishes[0],
           last_section_at: now,
           now,
         }),
         prev
       );
-      trace.push(eta.seconds!);
-      prev = { seconds: eta.seconds!, at: now };
+      if (eta.seconds == null) continue;
+      trace.push(eta.seconds);
+      prev = { seconds: eta.seconds, at: now };
     }
 
     // The fast start pulls the estimate down (that part was genuinely fast),
@@ -176,22 +146,6 @@ describe("computeJobEta", () => {
     }
   });
 
-  it("grows the estimate during a long stall instead of freezing", () => {
-    const base = {
-      current_section: 6,
-      total_sections: 30,
-      first_section_at: 1_005,
-      last_section_at: 1_100,
-    };
-    const moving = computeJobEta(job({ ...base, now: 1_130 }));
-    const stalled = computeJobEta(job({ ...base, now: 1_400 }));
-
-    expect(moving.state).toBe("live");
-    expect(stalled.seconds!).toBeGreaterThan(moving.seconds!);
-    // 300s of silence against a ~19s mean interval leaves ~262s of excess.
-    expect(stalled.seconds! - moving.seconds!).toBeGreaterThan(100);
-  });
-
   it("measures throughput from section finishes, so silence does not dilute the rate", () => {
     const base = {
       current_section: 6,
@@ -203,9 +157,16 @@ describe("computeJobEta", () => {
     const shortlyAfter = computeJobEta(job({ ...base, now: 1_130 }));
 
     expect(atLast.state).toBe("live");
-    // Before the stall threshold (2× the mean interval) the silence adds
-    // nothing, and it must not slow the measured rate either.
-    expect(shortlyAfter.seconds).toBe(atLast.seconds);
+    expect(shortlyAfter.seconds).toBe(atLast.seconds! - 30);
+  });
+
+  it("withdraws a countdown once it runs out while work remains", () => {
+    const eta = computeJobEta(job({
+      current_section: 5, total_sections: 6, first_section_at: 1_000,
+      last_section_at: 1_040, now: 1_051,
+    }));
+    expect(eta.seconds).toBeNull();
+    expect(eta.label).toBeNull();
   });
 
   it("smoothEta counts down the previous estimate and clamps the move", () => {
@@ -218,49 +179,6 @@ describe("computeJobEta", () => {
     expect(smoothEta({ seconds: 5, at: 1_000 }, 0, 1_100)).toBe(
       smoothEta(null, 1, 1_100)
     );
-  });
-
-  it("includes the finalize step instead of reporting zero when sections finish", () => {
-    const eta = computeJobEta(
-      job({
-        current_section: 20,
-        total_sections: 20,
-        first_section_at: 1_000,
-        last_section_at: 1_300,
-        now: 1_310,
-      })
-    );
-
-    expect(eta.state).toBe("finalizing");
-    expect(eta.seconds).toBe(finalizeEtaSeconds(20));
-    expect(eta.seconds!).toBeGreaterThanOrEqual(15);
-    expect(eta.seconds!).toBeLessThanOrEqual(600);
-    expect(eta.label).not.toBeNull();
-  });
-
-  it("caps the finalize estimate at ten minutes", () => {
-    expect(finalizeEtaSeconds(0)).toBe(15);
-    expect(finalizeEtaSeconds(10)).toBe(17);
-    expect(finalizeEtaSeconds(100_000)).toBe(600);
-  });
-
-  it("never reports 0 or '~0 min' while work remains", () => {
-    const traces: JobEtaInput[] = [
-      job({ status: "queued", current_section: 0, total_sections: 20 }),
-      job({ current_section: 1, first_section_at: 1_000, last_section_at: 1_000 }),
-      job({ current_section: 19, total_sections: 20, now: 1_100 }),
-      job({ current_section: 20, total_sections: 20 }),
-      job({ status: "processing", total_sections: 0, char_count: 4_000, now: 1_100 }),
-    ];
-
-    for (const trace of traces) {
-      const eta = computeJobEta(trace);
-      expect(eta.seconds).not.toBeNull();
-      expect(eta.seconds!).toBeGreaterThanOrEqual(1);
-      if (eta.state !== "estimating") {
-        expect(eta.label).not.toMatch(/\b0 min\b/);
-      }
-    }
   });
 
   it("reports done only when the job is ready", () => {
@@ -348,7 +266,7 @@ describe("computeJobEta", () => {
     }
   });
 
-  it("handles a steady fanout of 4 without assuming it in the heuristic", () => {
+  it("includes parallel completions in the measured rate", () => {
     // Eight sections in 100s is two sections per 25s: the measured rate
     // already includes all four lanes.
     const eta = computeJobEta(
@@ -362,14 +280,14 @@ describe("computeJobEta", () => {
     );
 
     expect(eta.state).toBe("live");
-    // 32 remaining / (7 sections per 100s) ≈ 457s, plus ~15s finalize.
+    // 32 remaining / (7 sections per 100s) ≈ 457s for narration.
     expect(eta.seconds!).toBeGreaterThan(400);
     expect(eta.seconds!).toBeLessThan(560);
   });
 });
 
 describe("legacy exports", () => {
-  it("estimateLiveEtaSeconds returns the measured or finalize value", () => {
+  it("estimateLiveEtaSeconds returns only the measured value", () => {
     expect(
       estimateLiveEtaSeconds(
         job({ current_section: 1, first_section_at: 1_000, now: 1_100 })
@@ -382,14 +300,14 @@ describe("legacy exports", () => {
     ).toBeGreaterThan(0);
     expect(
       estimateLiveEtaSeconds(job({ current_section: 20, total_sections: 20 }))
-    ).toBeGreaterThan(0);
+    ).toBeNull();
   });
 
-  it("estimateJobEtaSeconds delegates and never returns 0 for running work", () => {
+  it("estimateJobEtaSeconds omits a countdown during finalization", () => {
     const eta = estimateJobEtaSeconds(
       job({ current_section: 20, total_sections: 20 })
     );
-    expect(eta).toBe(finalizeEtaSeconds(20));
+    expect(eta).toBeNull();
   });
 
   it("formatEtaSeconds stays the label formatter", () => {

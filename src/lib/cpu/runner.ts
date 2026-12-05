@@ -219,6 +219,9 @@ async function executeConcat(row: CpuTaskRow, owner: string): Promise<CpuRunResu
     },
     {
       sql: `UPDATE jobs SET audio_storage_path = ?, warning = NULL,
+        download_ready_at = CASE
+          WHEN status = 'ready' AND NULLIF(audio_storage_path, '') IS NULL
+          THEN COALESCE(download_ready_at, unixepoch()) ELSE download_ready_at END,
         duration_seconds = COALESCE(?, duration_seconds, ?), updated_at = unixepoch()
         WHERE id = ? AND ? AND (audio_storage_path IS NULL OR audio_storage_path = '' OR audio_storage_path = ?)
           AND deleted_at IS NULL AND status != 'cancelled' AND ${thisCompletion}`,

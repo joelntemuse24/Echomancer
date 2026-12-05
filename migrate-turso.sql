@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   voice_name TEXT DEFAULT 'Narrator',
   pdf_storage_path TEXT NOT NULL,
   audio_storage_path TEXT,
+  download_ready_at INTEGER,
   status TEXT DEFAULT 'queued'
     CHECK (status IN ('queued', 'processing', 'ready', 'failed', 'cancelled', 'waiting')),
   progress INTEGER DEFAULT 0,

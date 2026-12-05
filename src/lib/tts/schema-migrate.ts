@@ -55,6 +55,7 @@ const JOB_COLUMNS: { name: string; def: string }[] = [
   { name: "generation_started_at", def: "INTEGER" },
   { name: "first_section_at", def: "INTEGER" },
   { name: "last_section_at", def: "INTEGER" },
+  { name: "download_ready_at", def: "INTEGER" },
   { name: "stream_timeline_json", def: "TEXT" },
   // Clone engine this book is committed to (`modal` | `fish`). Written once,
   // so a section that falls back cannot change the narrator halfway through
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   generation_started_at INTEGER,
   first_section_at INTEGER,
   last_section_at INTEGER,
+  download_ready_at INTEGER,
   stream_timeline_json TEXT,
   provider_pin TEXT,
   clone_wait_started_at INTEGER,

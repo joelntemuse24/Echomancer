@@ -12,6 +12,12 @@ describe("voiceEngineStarting", () => {
     ).toBe(true);
   });
 
+  it("distinguishes a new queued clone from a claimed clone parked before first audio", () => {
+    const queued = { catalog_voice_id: "clone:abc", status: "queued" };
+    expect(voiceEngineStarting(queued)).toBe(false);
+    expect(voiceEngineStarting({ ...queued, generation_started_at: 1 })).toBe(true);
+  });
+
   it("is not extract, a stock voice, or a book that already has audio", () => {
     expect(
       voiceEngineStarting({
