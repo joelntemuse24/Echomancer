@@ -19,34 +19,34 @@ describe("late CPU output", () => {
   it("adopts a file written after the attempt and ignores an older one", async () => {
     await resetDatabase();
     await enqueueCpuTask({
-      id: "concat:job-late",
-      kind: "concat",
+      id: "master:job-late:0",
+      kind: "master",
       jobId: "job-late",
-      outputPath: "audiobooks/job-late/full.mp3",
+      outputPath: "audiobooks/job-late/sections/0000.mp3",
     });
-    await uploadFile("audiobooks/job-late", "full.mp3", Buffer.from("old"), "audio/mpeg");
-    const row = await getCpuTask("concat:job-late");
+    await uploadFile("audiobooks/job-late/sections", "0000.mp3", Buffer.from("old"), "audio/mpeg");
+    const row = await getCpuTask("master:job-late:0");
     expect(row).toBeTruthy();
     await import("@/lib/turso").then(({ execute }) =>
       execute(`UPDATE cpu_tasks SET status = 'claimed', started_at = unixepoch() + 60 WHERE id = ?`, [
-        "concat:job-late",
+        "master:job-late:0",
       ])
     );
     expect(
       await waitForLateCpuOutput({
-        taskId: "concat:job-late",
-        outputPath: "audiobooks/job-late/full.mp3",
+        taskId: "master:job-late:0",
+        outputPath: "audiobooks/job-late/sections/0000.mp3",
         waitMs: 0,
       })
     ).toBe(false);
     await import("@/lib/turso").then(({ execute }) =>
-      execute(`UPDATE cpu_tasks SET started_at = unixepoch() - 60 WHERE id = ?`, ["concat:job-late"])
+      execute(`UPDATE cpu_tasks SET started_at = unixepoch() - 60 WHERE id = ?`, ["master:job-late:0"])
     );
-    await uploadFile("audiobooks/job-late", "full.mp3", Buffer.from("new-audio"), "audio/mpeg");
+    await uploadFile("audiobooks/job-late/sections", "0000.mp3", Buffer.from("new-audio"), "audio/mpeg");
     expect(
       await waitForLateCpuOutput({
-        taskId: "concat:job-late",
-        outputPath: "audiobooks/job-late/full.mp3",
+        taskId: "master:job-late:0",
+        outputPath: "audiobooks/job-late/sections/0000.mp3",
         waitMs: 0,
       })
     ).toBe(true);

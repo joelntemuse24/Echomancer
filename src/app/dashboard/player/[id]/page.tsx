@@ -274,6 +274,7 @@ function PlayerPageInner({ id }: { id: string }) {
 
   const [job, setJob] = useState<Job | null>(() => peekJob<Job>(id));
   const [stopping, setStopping] = useState(false);
+  const [stopErrorJobId, setStopErrorJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -2561,23 +2562,32 @@ function PlayerPageInner({ id }: { id: string }) {
           </p>
         ) : null}
         {narration.showStop ? (
-          <button
-            type="button"
-            disabled={stopping}
-            onClick={() => {
-              setStopping(true);
-              void fetch(`/api/jobs/${job.id}/cancel`, { method: "POST" })
-                .then((response) => {
-                  if (!response.ok) return;
-                  const prev = jobRef.current?.id === job.id ? jobRef.current : job;
-                  setJob(commitUserStop(jobRef, prev));
-                })
-                .finally(() => setStopping(false));
-            }}
-            className="tap text-xs text-muted-foreground hover:text-foreground disabled:opacity-40"
-          >
-            {stopping ? "Stopping…" : "Stop"}
-          </button>
+          <div className="space-y-1">
+            <button
+              type="button"
+              disabled={stopping}
+              onClick={async () => {
+                setStopping(true);
+                setStopErrorJobId(null);
+                try {
+                  const response = await fetch(`/api/jobs/${job.id}/cancel`, { method: "POST" });
+                  if (!response.ok) throw new Error(String(response.status));
+                  const current = jobRef.current;
+                  if (current?.id === job.id) setJob(commitUserStop(jobRef, current));
+                } catch {
+                  setStopErrorJobId(job.id);
+                } finally {
+                  setStopping(false);
+                }
+              }}
+              className="tap text-xs text-muted-foreground hover:text-foreground disabled:opacity-40"
+            >
+              {stopping ? "Stopping…" : "Stop"}
+            </button>
+            {stopErrorJobId === job.id ? (
+              <p role="alert" className="text-sm text-destructive">Couldn&apos;t stop generation. Try again.</p>
+            ) : null}
+          </div>
         ) : null}
         {notice ? (
           <p className="text-xs text-muted-foreground" role="status">

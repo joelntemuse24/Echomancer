@@ -457,11 +457,13 @@ async function runSmoke(runId: string, local: boolean): Promise<Summary> {
     inputPath: `audiobooks/${runId}`,
   });
   const joined = await finishTask(concatId, runCpuTask, local, null);
-  const full = await downloadFile(`${prefix}full.mp3`);
-  const job = await queryOne<{ status: string; deleted_at: number | null }>(
-    `SELECT status, deleted_at FROM jobs WHERE id = ?`,
+  const job = await queryOne<{ status: string; deleted_at: number | null; audio_storage_path: string | null }>(
+    `SELECT status, deleted_at, audio_storage_path FROM jobs WHERE id = ?`,
     [runId]
   );
+  if (!job?.audio_storage_path) throw new Error("Concat did not publish an audiobook");
+  assertDeletableSmokeKey(runId, job.audio_storage_path);
+  const full = await downloadFile(job.audio_storage_path);
   checks.concat = {
     ...joined,
     outputBytes: full.length,

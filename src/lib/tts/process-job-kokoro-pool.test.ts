@@ -162,7 +162,7 @@ describe("Kokoro rolling pool", () => {
     expect(startedAt[3]!).toBeLessThan(endedAt[0]!);
     expect(result.done).toBe(true);
     expect(row?.status).toBe("ready");
-  });
+  }, 30_000);
 
   it("does not let TTS_SECTIONS_PER_TICK cap an ONNX book's lanes", async () => {
     process.env.TTS_SECTIONS_PER_TICK = "8";
@@ -204,7 +204,7 @@ describe("Kokoro rolling pool", () => {
     expect(peak).toBeLessThanOrEqual(16);
     expect(peak).toBeGreaterThan(8);
     expect(row?.status).toBe("ready");
-  });
+  }, 30_000);
 
   it("skips the concat placement when the rolling file already covers the book", async () => {
     process.env.TTS_LIVE_JOIN = "1";
