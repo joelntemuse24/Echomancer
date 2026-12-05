@@ -12,6 +12,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import {
   USER_A,
   USER_B,
@@ -240,6 +242,55 @@ describe("Kokoro rolling pool", () => {
     expect(row?.audio_storage_path).toBe(`${finalize.mock.calls[0]?.[0].outputPrefix}/full.mp3`);
     expect(finalize.mock.calls[0]?.[0].outputPrefix).toContain(`/final/`);
   });
+
+  it("publishes a rolling upload that completes after the finalize deadline", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.LIVE_JOIN_AWAIT_MS = "250";
+    const jobId = "eeeeeeee-0000-4000-8000-0000000000a3";
+    await seedKokoroJob(jobId, USER_A, "drew", "The harbor was quiet after the rain. ".repeat(8));
+    await installKokoroProvider(async () => ({ audio: fakeMp3(), contentType: "audio/mpeg" }));
+    const { jobScratchDir, removeJobScratch } = await import("@/lib/tts/job-scratch");
+    const scratch = jobScratchDir(jobId);
+    const audio = fakeMp3();
+    await mkdir(scratch, { recursive: true });
+    await writeFile(path.join(scratch, "live.mp3"), audio);
+    await writeFile(path.join(scratch, "live-join.json"), JSON.stringify({
+      joined: 1, sectionStarts: [0], totalSeconds: 120,
+    }));
+
+    const live = await import("@/lib/tts/live-join");
+    vi.spyOn(live, "extendLiveJoin").mockResolvedValue(null);
+    const seal = vi.spyOn(live, "sealLiveJoinUploads");
+    const storage = await import("@/lib/storage");
+    const uploadFromPath = storage.uploadFileFromPath;
+    let rollingPath: string | undefined;
+    let releaseUpload!: () => void;
+    const pending = new Promise<void>((resolve) => { releaseUpload = resolve; });
+    vi.spyOn(storage, "uploadFileFromPath").mockImplementation(async (...args) => {
+      rollingPath = `${args[0]}/${args[1]}`;
+      await pending;
+      return uploadFromPath(...args);
+    });
+    const materialize = await stubConcat();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(jobId, { deadlineMs: Date.now() + 30_000 });
+    try {
+      await vi.waitFor(() => expect(rollingPath).toMatch(/\/final\/[^/]+-rolling\/full\.mp3$/));
+      await vi.waitFor(() => expect(seal).toHaveBeenCalledWith(jobId));
+      expect((await jobRow(jobId))?.audio_storage_path).toBeNull();
+      releaseUpload();
+      await tick;
+      const row = await jobRow(jobId);
+      expect(row?.audio_storage_path).toBe(rollingPath);
+      expect(row?.duration_seconds).toBe(120);
+      expect(await storage.downloadFile(rollingPath!)).toEqual(audio);
+      expect(materialize).not.toHaveBeenCalled();
+    } finally {
+      releaseUpload();
+      await tick.catch(() => undefined);
+      await removeJobScratch(jobId);
+    }
+  }, 30_000);
 
   it("admits 64 kokoro calls so one book can fill 16 containers", async () => {
     const slots = await import("@/lib/tts/provider-slots");

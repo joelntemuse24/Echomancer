@@ -4788,19 +4788,19 @@ async function runClaimedTick(
         // every section. That file is the book; the Modal concat below
         // (and its 20s accept wait) does not run. A section-parts book
         // has no rolling state, so this returns immediately.
-        const finished = await withDeadline(
-          finalizeLiveJoin({
-            jobId,
-            total,
-            outputPrefix: rollingPrefix,
-            holdsLease: () => liveJoinHoldsLease(jobId, lease),
-          }),
-          waitMs,
-          opts?.signal
-        );
+        let uploadStarted = false;
+        const finalize = finalizeLiveJoin({
+          jobId,
+          total,
+          outputPrefix: rollingPrefix,
+          holdsLease: () => liveJoinHoldsLease(jobId, lease),
+          onUploadStart: () => { uploadStarted = true; },
+        });
+        const finished = await withDeadline(finalize, waitMs, opts?.signal);
         if (isLiveJoinTimedOut(finished)) {
           supersedeLiveJoin(jobId);
-          liveJoinFlushTimedOut = true;
+          await sealLiveJoinUploads(jobId);
+          if (uploadStarted) rolling = await finalize;
         } else {
           rolling = finished;
         }
@@ -4812,11 +4812,14 @@ async function runClaimedTick(
       }
     }
     if (liveJoinFlushTimedOut) {
-      // Stop a flush that is still inside join or chapter mux, then wait
-      // only for a full.mp3 PUT that already opened the gate. The streamed
-      // concat below writes the same object.
       supersedeLiveJoin(jobId);
       await sealLiveJoinUploads(jobId);
+    }
+    if (opts?.signal?.aborted) {
+      if (rolling && ownsFinalPath(rolling.path)) {
+        await deleteFile(rolling.path).catch(() => undefined);
+      }
+      return { done: false, nextIndex: total, total, abandoned: true };
     }
     if (rolling) {
       audioPath = rolling.path;

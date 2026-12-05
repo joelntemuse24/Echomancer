@@ -915,6 +915,7 @@ export async function finalizeLiveJoin(opts: {
   total: number;
   outputPrefix?: string;
   holdsLease?: () => Promise<boolean>;
+  onUploadStart?: () => void;
 }): Promise<LiveJoinResult | null> {
   const state = await readState(opts.jobId);
   if (!state || state.joined < opts.total || opts.total <= 0) return null;
@@ -951,6 +952,7 @@ export async function finalizeLiveJoin(opts: {
       try {
         if (superseded.has(opts.jobId)) return null;
         if (opts.holdsLease && !(await opts.holdsLease())) return null;
+        opts.onUploadStart?.();
         await uploadFileFromPath(
           outputPrefix,
           "full.mp3",
@@ -973,6 +975,7 @@ export async function finalizeLiveJoin(opts: {
     if (!gate) return null;
     try {
       if (opts.holdsLease && !(await opts.holdsLease())) return null;
+      opts.onUploadStart?.();
       await uploadFileFromPath(outputPrefix, "full.mp3", audioPath(opts.jobId), "audio/mpeg");
     } finally {
       gate.finish();
