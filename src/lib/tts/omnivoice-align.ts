@@ -105,6 +105,36 @@ export function measuredWpm(transcript: string, durationSec: number): number | n
   return Math.round((words / durationSec) * 60 * 10) / 10;
 }
 
+function speechSpanSeconds(words: TimedWord[]): number {
+  const clean = cleanWords(words);
+  if (clean.length === 0) return 0;
+  return clean[clean.length - 1]!.end - clean[0]!.start;
+}
+
+/**
+ * Pace of the whole reference.
+ *
+ * Word times win when they span real speech. The clock is the span from the
+ * first word to the last. `transcript` is the whole sample. A span under
+ * 0.2s uses that transcript over the file duration, because a shorter span
+ * would divide a handful of words by the whole file.
+ */
+export function omnivoiceReferencePaceWpm(input: {
+  words?: TimedWord[] | null;
+  transcript?: string | null;
+  durationSec?: number | null;
+}): number | null {
+  if (input.words && input.words.length > 0 && speechSpanSeconds(input.words) > 0.2) {
+    const fromWords = wholeSampleWpm(input.words, input.durationSec);
+    if (fromWords != null) return fromWords;
+  }
+  const text = input.transcript?.trim() ?? "";
+  if (text && typeof input.durationSec === "number" && input.durationSec > 0.2) {
+    return measuredWpm(text, input.durationSec);
+  }
+  return null;
+}
+
 /**
  * A stored narration speed the person actually chose.
  *

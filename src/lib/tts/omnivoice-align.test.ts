@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   explicitOmniVoiceSpeed,
   measuredWpm,
+  omnivoiceReferencePaceWpm,
   omnivoiceSpeechSpeed,
   referenceWindowForWords,
   wholeSampleWpm,
@@ -74,11 +75,32 @@ describe("OmniVoice speech speed", () => {
     expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.5, referenceWpm: 189 })).toBe(0.75);
   });
 
-  it("measures words per minute from the clip that is sent", () => {
+  it("measures words per minute on the speech span, not the file and not a cut", () => {
     expect(measuredWpm("one two three four", 2)).toBe(120);
     expect(measuredWpm("", 10)).toBeNull();
     const words = wordsThrough(20, 1, 0.5);
-    expect(wholeSampleWpm(words, 70)).toBe(measuredWpm(words.map((word) => word.word).join(" "), words[19]!.end - words[0]!.start));
+    const span = words[19]!.end - words[0]!.start;
+    expect(wholeSampleWpm(words, 70)).toBe(
+      measuredWpm(words.map((word) => word.word).join(" "), span)
+    );
+    const pace = omnivoiceReferencePaceWpm({
+      words,
+      transcript: "cut words only",
+      durationSec: 70,
+    });
+    expect(pace).toBe(wholeSampleWpm(words, 70));
+    expect(pace).not.toBe(measuredWpm(words.map((word) => word.word).join(" "), 70));
+  });
+
+  it("uses the whole transcript when word times do not span speech", () => {
+    const blip: TimedWord[] = [{ word: "um", start: 0.05, end: 0.12 }];
+    const full = Array.from({ length: 40 }, (_, i) => `word${i + 1}`).join(" ");
+    expect(
+      omnivoiceReferencePaceWpm({ words: blip, transcript: full, durationSec: 20 })
+    ).toBe(measuredWpm(full, 20));
+    expect(
+      omnivoiceReferencePaceWpm({ words: blip, transcript: "um", durationSec: 20 })
+    ).toBe(measuredWpm("um", 20));
   });
 });
 
