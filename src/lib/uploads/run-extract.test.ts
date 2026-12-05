@@ -75,6 +75,31 @@ describe("runUploadExtract", () => {
     expect(mem.row()?.status).toBe("ready");
   });
 
+  it("does not parse twice when the same host starts overlapping runs", async () => {
+    const mem = memoryIo({
+      status: "extracting",
+      sourcePath: "pdfs/u/source.txt",
+      fileName: "book.txt",
+      contentType: "text/plain",
+      errorMessage: null,
+      extractHost: "node",
+    });
+    let reads = 0;
+    const release = Promise.withResolvers<Uint8Array>();
+    const entered = Promise.withResolvers<void>();
+    mem.io.readSource = async () => {
+      reads += 1;
+      entered.resolve();
+      return release.promise;
+    };
+    const first = runUploadExtract("u", "node", mem.io);
+    await entered.promise;
+    const duplicate = runUploadExtract("u", "node", mem.io);
+    release.resolve(new TextEncoder().encode(text));
+    expect((await Promise.all([first, duplicate])).map((result) => result.outcome)).toEqual(["ready", "skipped"]);
+    expect(reads).toBe(1);
+  });
+
   it("does not let Cloudflare claim a row Node already owns", async () => {
     const mem = memoryIo({
       status: "extracting",

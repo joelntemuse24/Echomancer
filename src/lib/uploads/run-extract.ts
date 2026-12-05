@@ -84,6 +84,24 @@ export async function runUploadExtract(
   host: ExtractHost,
   io: ExtractIo
 ): Promise<ExtractRunResult> {
+  if (activeExtracts.has(uploadId)) return { outcome: "skipped" };
+  activeExtracts.add(uploadId);
+  try {
+    return await runClaimedExtract(uploadId, host, io);
+  } finally {
+    activeExtracts.delete(uploadId);
+  }
+}
+
+// A host tag describes placement. Prevent duplicate invocations in the same
+// process even when dispatch is duplicated.
+const activeExtracts = new Set<string>();
+
+async function runClaimedExtract(
+  uploadId: string,
+  host: ExtractHost,
+  io: ExtractIo
+): Promise<ExtractRunResult> {
   const row = await io.load(uploadId);
   if (!row) return { outcome: "missing" };
   if (row.status === "ready") return { outcome: "skipped" };
@@ -92,15 +110,8 @@ export async function runUploadExtract(
     return { outcome: "failed", message: row.errorMessage };
   }
 
-  if (!owns(row, host)) {
-    const claimed = await io.claim(uploadId, host);
-    if (!claimed) {
-      const latest = await io.load(uploadId);
-      if (!latest || latest.status === "ready") return { outcome: "skipped" };
-      if (latest.extractHost && latest.extractHost !== host) {
-        return { outcome: "skipped" };
-      }
-    }
+  if (!owns(row, host) && !(await io.claim(uploadId, host))) {
+    return { outcome: "skipped" };
   }
 
   const sourcePath = row.sourcePath;
@@ -154,8 +165,7 @@ export async function runUploadExtract(
   }
 
   const beforeWrite = await io.load(uploadId);
-  if (beforeWrite?.status === "ready") return { outcome: "skipped" };
-  if (beforeWrite?.extractHost && beforeWrite.extractHost !== host) {
+  if (!beforeWrite || !owns(beforeWrite, host)) {
     return { outcome: "skipped" };
   }
 
@@ -166,6 +176,8 @@ export async function runUploadExtract(
     "text/plain; charset=utf-8"
   );
 
+  const beforeChapters = await io.load(uploadId);
+  if (!beforeChapters || !owns(beforeChapters, host)) return { outcome: "skipped" };
   try {
     await io.writeObject(
       `pdfs/${uploadId}/${CHAPTERS_JSON_NAME}`,
@@ -180,6 +192,8 @@ export async function runUploadExtract(
   // Persist the extractor's own outline (page offsets, PDF page indexes,
   // anchors, printed-TOC lines) so a later re-align does not have to re-parse
   // the source. Advisory only: a failure here must not fail the upload.
+  const beforeOutline = await io.load(uploadId);
+  if (!beforeOutline || !owns(beforeOutline, host)) return { outcome: "skipped" };
   try {
     await io.writeObject(
       `pdfs/${uploadId}/${OUTLINE_JSON_NAME}`,
@@ -193,8 +207,7 @@ export async function runUploadExtract(
   }
 
   const beforeFinish = await io.load(uploadId);
-  if (beforeFinish?.status === "ready") return { outcome: "skipped" };
-  if (beforeFinish?.extractHost && beforeFinish.extractHost !== host) {
+  if (!beforeFinish || !owns(beforeFinish, host)) {
     return { outcome: "skipped" };
   }
 
