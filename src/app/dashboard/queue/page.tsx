@@ -114,7 +114,7 @@ export default function QueuePage() {
   const cachedJobs = peekScreen<{ jobs?: Job[] }>(SCREEN_JOBS);
   const [jobs, setJobs] = useState<Job[]>(cachedJobs?.jobs ?? []);
   const [isLoading, setIsLoading] = useState(!cachedJobs);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchError, setFetchError] = useState<"load" | "refresh" | null>(null);
   /** One quiet line per row for the last action on that book. */
   const [notices, setNotices] = useState<Record<string, string>>({});
   /** The action in flight per job, so its button can spin and ignore a second tap. */
@@ -132,23 +132,19 @@ export default function QueuePage() {
   // First paint uses the cache. A miss shows the heading and a quiet mark.
   const fetchJobs = useCallback(async () => {
     if (!peekScreen(SCREEN_JOBS)) setIsLoading(true);
-    setFetchError(null);
     try {
       const data = await loadScreen<{ jobs?: Job[] }>(SCREEN_JOBS, "/api/jobs");
       const next = omitRemovedJobs(data.jobs || [], removedJobIdsRef.current);
       setJobs(next);
       setFetchError(null);
-    } catch (error) {
-      console.error("Failed to fetch jobs:", error);
-      if (!peekScreen(SCREEN_JOBS)) {
-        setFetchError(error instanceof Error ? error.message : "Couldn't load your library.");
-      }
+    } catch {
+      setFetchError(peekScreen(SCREEN_JOBS) ? "refresh" : "load");
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  // Background poll — silently updates data, NEVER toggles the loader
+  // Background polls keep the current list visible, including on errors.
   // Returns whether any book's progress moved, so the poll can back off.
   const lastProgressRef = useRef<string>("");
   const refreshJobs = useCallback(async (): Promise<boolean> => {
@@ -156,12 +152,13 @@ export default function QueuePage() {
       const data = await loadScreen<{ jobs?: Job[] }>(SCREEN_JOBS, "/api/jobs");
       const next = omitRemovedJobs(data.jobs || [], removedJobIdsRef.current);
       setJobs(next);
+      setFetchError(null);
       const signature = progressSignature(next);
       const changed = signature !== lastProgressRef.current;
       lastProgressRef.current = signature;
       return changed;
     } catch {
-      // Silently ignore polling errors
+      setFetchError("refresh");
       return false;
     }
   }, []);
@@ -409,7 +406,7 @@ export default function QueuePage() {
 
   const statusFor = (job: Job) => libraryStatus(job);
 
-  const showBlockingError = Boolean(fetchError) && jobs.length === 0;
+  const showBlockingError = fetchError === "load";
   const showPending = isLoading && jobs.length === 0 && !fetchError;
 
   return (
@@ -427,12 +424,21 @@ export default function QueuePage() {
 
       {showBlockingError ? (
         <div className="text-center py-24 space-y-3">
-          <p className="text-sm text-destructive">{fetchError}</p>
+          <p role="status" className="text-sm text-destructive">Couldn&apos;t load your library.</p>
           <button
             type="button"
             onClick={() => fetchJobs()}
             className="tap text-sm text-muted-foreground hover:text-foreground transition-colors"
           >
+            Retry
+          </button>
+        </div>
+      ) : null}
+
+      {fetchError === "refresh" ? (
+        <div className="flex flex-wrap items-center gap-x-3 text-sm">
+          <p role="status" className="text-muted-foreground">Couldn&apos;t refresh your library.</p>
+          <button type="button" onClick={() => void fetchJobs()} className="min-h-11 underline underline-offset-4">
             Retry
           </button>
         </div>
@@ -697,12 +703,13 @@ export default function QueuePage() {
         ))}
 
         {jobs.length === 0 && !isLoading && (
-          <div className="py-24 text-center">
+          <div className="flex flex-col items-center gap-3 rounded-xl border border-border/50 px-5 py-12 text-center">
+            <h2 className="font-serif text-2xl">No audiobooks yet</h2>
             <Link
               href={CREATE_HREF}
               prefetch={PREFETCH_SCREEN}
               onClick={() => prepareNewAudiobook()}
-              className="tap text-sm text-muted-foreground hover:text-foreground transition-colors"
+              className="inline-flex min-h-11 items-center rounded-full bg-foreground px-5 text-sm text-background transition-opacity hover:opacity-85"
             >
               New audiobook
             </Link>

@@ -17,7 +17,7 @@ const rows: Array<{ id: string; kind: VoiceRowKind }> = [
 ];
 
 describe("voice row selection", () => {
-  it("submits the voice that preview pressed, for every row type", () => {
+  it("keeps Drew selected when previewing any row type", () => {
     for (const row of rows) {
       const selected = voiceIdAfterRowAction({
         action: "preview",
@@ -25,11 +25,11 @@ describe("voice row selection", () => {
         selectedId: "drew",
         kind: row.kind,
       });
-      expect(rowIsPressed(selected, row.id)).toBe(true);
-      expect(submittedVoiceId(selected)).toBe(row.id);
+      expect(rowIsPressed(selected, row.id)).toBe(row.id === "drew");
+      expect(submittedVoiceId(selected)).toBe("drew");
       for (const other of rows) {
         if (other.id === row.id) continue;
-        expect(rowIsPressed(selected, other.id)).toBe(false);
+        expect(rowIsPressed(selected, other.id)).toBe(other.id === "drew");
       }
     }
   });
@@ -46,7 +46,7 @@ describe("voice row selection", () => {
     expect(rowIsPressed(selected, "drew")).toBe(true);
   });
 
-  it("presses Drew on a fresh load, and keeps Walter pressed after it was previewed", () => {
+  it("presses Drew on a fresh load, and keeps Walter pressed after it was explicitly selected", () => {
     const ids = ["drew", "ava", "libby", "george", "sowell"];
     const fresh = resolveStockSelection({
       availableIds: ids,
@@ -58,15 +58,15 @@ describe("voice row selection", () => {
     expect(rowIsPressed(fresh, "sowell")).toBe(false);
     expect(submittedVoiceId(fresh)).toBe("drew");
 
-    const afterPreview = voiceIdAfterRowAction({
-      action: "preview",
+    const afterSelection = voiceIdAfterRowAction({
+      action: "select",
       voiceId: "sowell",
       selectedId: fresh,
       kind: "kokoro",
     });
     const reloaded = resolveStockSelection({
       availableIds: ids,
-      explicitId: afterPreview,
+      explicitId: afterSelection,
       suggestedId: "drew",
     });
     expect(reloaded).toBe("sowell");

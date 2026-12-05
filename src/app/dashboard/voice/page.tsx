@@ -123,7 +123,6 @@ import {
   isUserCloneVoice,
   parseVoicePath,
   selectionOnStandardPath,
-  stockCardAudition,
   voicesForMainList,
   voicesForPath,
   withVoicePathParam,
@@ -289,8 +288,8 @@ function previewGlyph(state: ClonePreviewButtonState) {
       </span>
     );
   }
-  if (state === "playing") return <Square className="h-3.5 w-3.5" />;
-  return <Play className="h-3.5 w-3.5" />;
+  if (state === "playing") return <Square className="h-3.5 w-3.5" aria-hidden="true" />;
+  return <Play className="h-3.5 w-3.5" aria-hidden="true" />;
 }
 
 async function previewFailure(
@@ -939,27 +938,11 @@ export default function VoiceSelectionPage() {
     if (playingThis || preparingThis) {
       previewTokenRef.current += 1;
       previewOwnerRef.current = 0;
-      const kept = voiceIdAfterRowAction({
-        action: "stop-preview",
-        voiceId: voice.id,
-        selectedId: selectedVoiceId,
-      });
-      if (kept) setSelectedVoiceId(kept);
       stopPreviewPlayback();
       setPreviewingId(null);
       setPreviewPreparingId(null);
       setPreviewFailedId(null);
       setPreviewLoading(null);
-      return;
-    }
-    if (stockCardAudition(voice) === "select-only") {
-      stopPreviewPlayback();
-      const next = voiceIdAfterRowAction({
-        action: "select",
-        voiceId: voice.id,
-        selectedId: selectedVoiceId,
-      });
-      if (next) selectVoice(next, { dismissSample: true });
       return;
     }
     if (Date.now() < previewCooldownUntil) {
@@ -974,12 +957,6 @@ export default function VoiceSelectionPage() {
       return;
     }
     stopPreviewPlayback();
-    const next = voiceIdAfterRowAction({
-      action: "preview",
-      voiceId: voice.id,
-      selectedId: selectedVoiceId,
-    });
-    if (next) selectVoice(next, { dismissSample: !isClonedVoice(voice) });
     const token = ++previewTokenRef.current;
     previewOwnerRef.current = token;
     const opening = clonePreviewUiOnPlay(voice.id);
@@ -1414,8 +1391,6 @@ export default function VoiceSelectionPage() {
 
   const renderVoiceCard = (voice: CatalogVoice) => {
     const cloned = isClonedVoice(voice);
-    const audition = stockCardAudition(voice);
-    const selectOnly = audition === "select-only";
     const isPlaying = previewingId === voice.id;
     const isSelected = rowIsPressed(selectedVoiceId, voice.id) && !pendingSample;
     const isLoadingPreview = previewLoading === voice.id;
@@ -1451,14 +1426,14 @@ export default function VoiceSelectionPage() {
     const previewBusyElsewhere =
       (!!previewLoading && previewLoading !== voice.id) ||
       (previewOnCooldown && previewingId !== voice.id);
-    const lineClass = (active: boolean) =>
-      `flex w-full min-h-11 touch-manipulation items-center gap-1 text-left font-serif text-lg tracking-tight transition-colors disabled:opacity-30 disabled:cursor-not-allowed ${
-        active
-          ? "text-foreground"
-          : "text-muted-foreground hover:text-foreground"
-      }`;
-    const glyph = previewGlyph(previewState);
-    const previewWide = isPreparing || isPreviewFailed;
+    const selectNarrator = () => {
+      const next = voiceIdAfterRowAction({
+        action: "select",
+        voiceId: voice.id,
+        selectedId: selectedVoiceId,
+      });
+      if (next) selectVoice(next, { dismissSample: !cloned });
+    };
     const saveRename = async () => {
       if (renameCancelRef.current) {
         renameCancelRef.current = false;
@@ -1496,116 +1471,69 @@ export default function VoiceSelectionPage() {
       }
     };
     return (
-      <div key={voice.id} className="flex items-start gap-1 py-3">
-        <div className="min-w-0 flex-1 text-left">
-          {cloned ? (
-            <div className={lineClass(isSelected)} style={{ fontWeight: 300 }}>
+      <div key={voice.id} className="flex items-start gap-1 py-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1">
+            {renamingId === voice.id ? (
+              <input
+                autoFocus
+                value={renameDraft}
+                maxLength={80}
+                aria-label="Voice name"
+                onChange={(event) => setRenameDraft(event.target.value)}
+                onFocus={(event) => event.currentTarget.select()}
+                onBlur={() => void saveRename()}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    renameCancelRef.current = true;
+                    setRenamingId(null);
+                  }
+                }}
+                className="min-w-0 flex-1 border-b border-foreground/40 bg-transparent font-serif text-lg"
+              />
+            ) : (
               <button
                 type="button"
-                disabled={previewBusyElsewhere}
                 aria-pressed={isSelected}
-                aria-label={previewLabel}
-                onClick={() => {
-                  void previewVoice(voice);
-                }}
-                aria-busy={isPreparing || previewState === "loading" || undefined}
-                className={`inline-flex h-11 shrink-0 items-center justify-center border-0 bg-transparent p-0 text-muted-foreground ${
-                  previewWide ? "w-auto gap-1 px-1" : "w-11"
-                }`}
+                onClick={selectNarrator}
+                className={`flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left font-serif text-lg font-light tracking-tight transition-colors hover:bg-accent ${isSelected ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"}`}
               >
-                {glyph}
+                <span className="min-w-0 break-words">{label}</span>
+                {isSelected ? <Check aria-hidden="true" className="ml-auto h-4 w-4 shrink-0" /> : null}
               </button>
-              {renamingId === voice.id ? (
-                <input
-                  autoFocus
-                  value={renameDraft}
-                  maxLength={80}
-                  aria-label="Voice name"
-                  onChange={(event) => setRenameDraft(event.target.value)}
-                  onFocus={(event) => event.currentTarget.select()}
-                  onBlur={() => void saveRename()}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      event.currentTarget.blur();
-                    } else if (event.key === "Escape") {
-                      event.preventDefault();
-                      renameCancelRef.current = true;
-                      setRenamingId(null);
-                    }
-                  }}
-                  className="min-w-0 flex-1 border-b border-foreground/40 bg-transparent font-serif text-lg outline-none"
-                />
-              ) : (
-                <span className="flex min-w-0 flex-1 items-center">
-                  <button
-                    type="button"
-                    aria-pressed={isSelected}
-                    className="min-w-0 flex-1 truncate border-0 bg-transparent p-0 text-left"
-                    onClick={() => {
-                      const next = voiceIdAfterRowAction({
-                        action: "select",
-                        voiceId: voice.id,
-                        selectedId: selectedVoiceId,
-                      });
-                      if (next) selectVoice(next);
-                    }}
-                  >
-                    {label}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Rename ${label}`}
-                    onClick={() => {
-                      renameCancelRef.current = false;
-                      setRenameDraft(voiceTitle(voice));
-                      setRenamingId(voice.id);
-                    }}
-                    className="inline-flex h-11 w-11 shrink-0 items-center justify-center border-0 bg-transparent p-0 text-muted-foreground hover:text-foreground"
-                  >
-                    <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
-                  </button>
-                </span>
-              )}
-              {isSelected ? (
-                <Check
-                  aria-hidden="true"
-                  className="ml-auto h-3.5 w-3.5 shrink-0 text-foreground"
-                  strokeWidth={1.35}
-                />
-              ) : null}
-            </div>
-          ) : (
-          <button
-            type="button"
-            disabled={selectOnly ? false : previewBusyElsewhere}
-            aria-pressed={isSelected}
-            aria-label={selectOnly ? label : previewLabel}
-            onClick={() => {
-              void previewVoice(voice);
-            }}
-            className={lineClass(isSelected)}
-            style={{ fontWeight: 300 }}
-          >
-            <span
-              className={`inline-flex h-11 shrink-0 items-center justify-center text-muted-foreground ${
-                previewWide ? "w-auto px-1" : "w-11"
-              }`}
+            )}
+            <button
+              type="button"
+              disabled={previewBusyElsewhere}
+              aria-label={previewLabel}
+              aria-busy={isPreparing || isLoadingPreview || undefined}
+              onClick={() => void previewVoice(voice)}
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
             >
-              {selectOnly ? null : glyph}
-            </span>
-            <span className="min-w-0 truncate">{label}</span>
-            {isSelected ? (
-              <Check
-                aria-hidden="true"
-                className="ml-auto h-3.5 w-3.5 shrink-0 text-foreground"
-                strokeWidth={1.35}
-              />
+              {previewGlyph(previewState)}
+              {previewState === "play" ? <span>Sample</span> : null}
+            </button>
+            {cloned && renamingId !== voice.id ? (
+              <button
+                type="button"
+                aria-label={`Rename ${label}`}
+                onClick={() => {
+                  renameCancelRef.current = false;
+                  setRenameDraft(voiceTitle(voice));
+                  setRenamingId(voice.id);
+                }}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+              >
+                <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
             ) : null}
-          </button>
-          )}
+          </div>
           {voiceNote ? (
-            <p className="pl-11 text-xs leading-snug text-muted-foreground">{voiceNote}</p>
+            <p className="px-2 text-xs leading-snug text-muted-foreground">{voiceNote}</p>
           ) : null}
         </div>
         {cloned ? (
@@ -1617,7 +1545,7 @@ export default function VoiceSelectionPage() {
             }}
             className="shrink-0 inline-flex min-h-11 min-w-11 touch-manipulation items-center justify-center text-muted-foreground hover:text-foreground transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
             title="Delete"
-            aria-label="Delete"
+            aria-label={`Delete ${label}`}
           >
             {deletingCloneId === voice.id ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1894,14 +1822,16 @@ export default function VoiceSelectionPage() {
       ) : null}
 
       {showContinue ? (
-        <div className="flex justify-center pb-4 pt-16">
+        <div className="flex flex-col items-center gap-2 pb-4 pt-10">
+          {continueDecision.type === "start-selected" && selectedVoice && !pendingSample ? (
+            <p className="text-sm text-muted-foreground">Narrated by {voiceTitle(selectedVoice)}</p>
+          ) : null}
           <button
             type="button"
             aria-label={continueLabel}
             disabled={continueDecision.type === "blocked"}
             onClick={() => void continueVoiceStep()}
-            className="inline-flex min-h-11 items-center justify-center gap-2 border-b border-foreground px-1 pb-1 font-serif text-lg tracking-tight text-foreground transition-opacity hover:opacity-70 disabled:cursor-not-allowed disabled:opacity-30"
-            style={{ fontWeight: 300 }}
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-foreground px-6 py-2.5 text-sm text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {creating || cloning ? (
               <Loader2 className="h-4 w-4 animate-spin" />
