@@ -22,6 +22,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { ffmpegFailureReporter, type FfmpegContext } from "@/lib/tts/ffmpeg-failure";
 import { ensureJobScratchRoot } from "@/lib/tts/job-scratch";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import {
@@ -69,7 +70,8 @@ export function resolveFfmpegBin(): string {
 function runCommand(
   cmd: string,
   args: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  context?: FfmpegContext
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -82,26 +84,34 @@ function runCommand(
     };
 
     const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const report = context && ffmpegFailureReporter(child, context);
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
       if (stderr.length > 8_000) stderr = stderr.slice(-8_000);
     });
     const timer = setTimeout(() => {
+      report?.("timeout");
       child.kill("SIGKILL");
       finish(
         new Error(`${path.basename(cmd)} timed out after ${timeoutMs}ms`)
       );
     }, timeoutMs);
-    child.on("error", (err) => finish(err));
-    child.on("close", (code) => {
+    child.on("error", (err) => {
+      if (settled) return;
+      report?.("spawn-error");
+      finish(err);
+    });
+    child.on("close", (code, signal) => {
+      if (settled) return;
       if (code === 0) {
         finish();
         return;
       }
+      report?.("exit", code, signal);
       finish(
         new Error(
-          `${path.basename(cmd)} exited ${code}: ${stderr.trim() || "no stderr"}`
+          `${path.basename(cmd)} exited ${signal ?? code}: ${stderr.trim() || "no stderr"}`
         )
       );
     });
@@ -171,7 +181,8 @@ async function enhanceWav(
   deepFilter: string,
   dryWav: string,
   workDir: string,
-  timeoutMs: number
+  timeoutMs: number,
+  fileRemaster?: { jobId?: string }
 ): Promise<string> {
   const enhanceDir = path.join(workDir, "dfn");
   await mkdir(enhanceDir, { recursive: true });
@@ -210,7 +221,8 @@ async function enhanceWav(
       "copy",
       path.join(chunkIn, "part_%03d.wav"),
     ],
-    timeoutMs
+    timeoutMs,
+    fileRemaster && { ...fileRemaster, stage: "file-remaster-segment" }
   );
 
   const parts = (await readdir(chunkIn))
@@ -244,7 +256,8 @@ async function enhanceWav(
   await runCommand(
     ffmpeg,
     ["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", joined],
-    timeoutMs
+    timeoutMs,
+    fileRemaster && { ...fileRemaster, stage: "file-remaster-concat" }
   );
 
   const trimmed = path.join(enhanceDir, "enhanced.wav");
@@ -260,7 +273,8 @@ async function enhanceWav(
       "pcm_s16le",
       trimmed,
     ],
-    timeoutMs
+    timeoutMs,
+    fileRemaster && { ...fileRemaster, stage: "file-remaster-trim" }
   );
   return trimmed;
 }
@@ -390,7 +404,8 @@ export async function enhanceConcatenatedAudiobook(
  */
 export async function remasterAudioFile(
   inputWav: string,
-  outMp3: string
+  outMp3: string,
+  jobId?: string
 ): Promise<void> {
   const ffmpeg = resolveFfmpegBin();
   const deepFilter = resolveDeepFilterBin();
@@ -406,9 +421,10 @@ export async function remasterAudioFile(
         await runCommand(
           ffmpeg,
           ["-y", "-i", inputWav, "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", dryWav],
-          timeoutMs
+          timeoutMs,
+          { jobId, stage: "file-remaster-decode" }
         );
-        enhancedWav = await enhanceWav(ffmpeg, deepFilter, dryWav, dir, timeoutMs);
+        enhancedWav = await enhanceWav(ffmpeg, deepFilter, dryWav, dir, timeoutMs, { jobId });
       } catch (err) {
         console.warn(
           "[master] DeepFilter skipped, ffmpeg-only remaster:",
@@ -440,7 +456,8 @@ export async function remasterAudioFile(
           MASTER_OUTPUT_MP3_BITRATE,
           outMp3,
         ],
-        timeoutMs
+        timeoutMs,
+        { jobId, stage: "file-remaster-encode" }
       );
     } else {
       await runCommand(
@@ -461,7 +478,8 @@ export async function remasterAudioFile(
           MASTER_OUTPUT_MP3_BITRATE,
           outMp3,
         ],
-        timeoutMs
+        timeoutMs,
+        { jobId, stage: "file-remaster-encode" }
       );
     }
     console.log(`[master] file remaster done in ${Date.now() - started}ms`);
