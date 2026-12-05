@@ -7,6 +7,7 @@ import {
   listFiles,
   readObjectStat,
   uploadFile,
+  uploadFileFromPath,
 } from "@/lib/storage";
 import { jobScratchDir } from "@/lib/tts/job-scratch";
 import { muxChaptersIntoMp3, type Id3Chapter } from "@/lib/tts/id3-chapters";
@@ -912,6 +913,7 @@ async function joinPrefix(
 export async function finalizeLiveJoin(opts: {
   jobId: string;
   total: number;
+  outputPrefix?: string;
   holdsLease?: () => Promise<boolean>;
 }): Promise<LiveJoinResult | null> {
   const state = await readState(opts.jobId);
@@ -919,6 +921,8 @@ export async function finalizeLiveJoin(opts: {
   if (opts.holdsLease && !(await opts.holdsLease())) return null;
   await playbackChapterAnchor(opts.jobId);
   let chapters: PlaybackChapter[] = [];
+  const outputPrefix = opts.outputPrefix ?? `audiobooks/${opts.jobId}`;
+  let uploaded = false;
   try {
     const outline = await loadFrozenSectionOutline(opts.jobId);
     const spans = outline ? chapterSpansFromSections(outline) : [];
@@ -941,19 +945,19 @@ export async function finalizeLiveJoin(opts: {
       });
       // The finish wait is shorter than this mux. The gate opens before
       // the superseded read so a timeout that seals during that read waits
-      // for this PUT, and a seal that already finished refuses it. The
-      // streamed concat writes the same object.
+      // for this PUT, and a seal that already finished refuses it.
       const gate = openLiveUpload(opts.jobId);
       if (!gate) return null;
       try {
         if (superseded.has(opts.jobId)) return null;
         if (opts.holdsLease && !(await opts.holdsLease())) return null;
-        await uploadFile(
-          `audiobooks/${opts.jobId}`,
+        await uploadFileFromPath(
+          outputPrefix,
           "full.mp3",
-          await readFile(dest),
+          dest,
           "audio/mpeg"
         );
+        uploaded = true;
       } finally {
         gate.finish();
       }
@@ -964,6 +968,17 @@ export async function finalizeLiveJoin(opts: {
       err instanceof Error ? err.message : err
     );
   }
+  if (opts.outputPrefix && !uploaded) {
+    const gate = openLiveUpload(opts.jobId);
+    if (!gate) return null;
+    try {
+      if (opts.holdsLease && !(await opts.holdsLease())) return null;
+      await uploadFileFromPath(outputPrefix, "full.mp3", audioPath(opts.jobId), "audio/mpeg");
+    } finally {
+      gate.finish();
+    }
+  }
+  if (opts.holdsLease && !(await opts.holdsLease())) return null;
   const body = Buffer.from(
     JSON.stringify({
       chapters,
@@ -984,7 +999,7 @@ export async function finalizeLiveJoin(opts: {
     "application/json"
   );
   return {
-    path: `audiobooks/${opts.jobId}/full.mp3`,
+    path: `${outputPrefix}/full.mp3`,
     joined: state.joined,
     totalSeconds: state.totalSeconds,
     sectionStarts: state.sectionStarts,

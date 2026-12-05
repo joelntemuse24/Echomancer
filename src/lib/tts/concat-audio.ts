@@ -583,10 +583,14 @@ export async function materializeFullAudiobook(
     allowHoles?: boolean;
     joinKinds?: Array<SectionJoinKind | undefined>;
     remux?: RemuxFn;
+    outputPrefix?: string;
+    leaseToken?: string;
     /** Fired after the playable full file is on storage, before any second pass. */
     onDryUploaded?: (path: string) => Promise<void>;
   }
 ): Promise<string | null> {
+  const outputPrefix = opts?.outputPrefix ?? `audiobooks/${jobId}`;
+  const leaseToken = opts?.leaseToken;
   const expected = total ?? readySegmentsSorted(segments).length;
   if (!opts?.remux && !opts?.enhance && ffmpegConcatAvailable()) {
     const ready = readySegmentsSorted(segments);
@@ -637,7 +641,7 @@ export async function materializeFullAudiobook(
             upload: async (localPath, contentType) => {
               const uploaded = await putAudiobookObject(jobId, () =>
                 uploadFileFromPath(
-                  `audiobooks/${jobId}`,
+                  outputPrefix,
                   "full.mp3",
                   localPath,
                   contentType
@@ -648,7 +652,7 @@ export async function materializeFullAudiobook(
             uploadWithPrefix: async (prefix, localPath, contentType, skipBytes) => {
               const uploaded = await putAudiobookObject(jobId, () =>
                 uploadFileWithPrefix(
-                  `audiobooks/${jobId}`,
+                  outputPrefix,
                   "full.mp3",
                   prefix,
                   localPath,
@@ -675,8 +679,8 @@ export async function materializeFullAudiobook(
           // a copy-joined book, so persist it for the player.
           await execute(
             `UPDATE jobs SET duration_seconds = ?, updated_at = unixepoch()
-             WHERE id = ? AND deleted_at IS NULL`,
-            [Math.round(streamed.totalSeconds), jobId]
+             WHERE id = ? AND deleted_at IS NULL${leaseToken ? " AND processing_lease_token = ?" : ""}`,
+            [Math.round(streamed.totalSeconds), jobId, ...(leaseToken ? [leaseToken] : [])]
           ).catch(() => undefined);
           // sectionStarts follow the `ready` array order; chapters index sections.
           const startsBySection: number[] = [];
@@ -792,7 +796,7 @@ export async function materializeFullAudiobook(
 
   const dry = await putAudiobookObject(jobId, () =>
     uploadFile(
-      `audiobooks/${jobId}`,
+      outputPrefix,
       `full.${built.format.extension}`,
       built.buffer,
       built.format.contentType
@@ -815,7 +819,7 @@ export async function materializeFullAudiobook(
   if (mastered.mastered && !mastered.buffer.equals(built.buffer)) {
     await putAudiobookObject(jobId, () =>
       uploadFile(
-        `audiobooks/${jobId}`,
+        outputPrefix,
         `full.${built.format.extension}`,
         mastered.buffer,
         built.format.contentType

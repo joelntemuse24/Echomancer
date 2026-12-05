@@ -35,12 +35,13 @@ const BOOK_TEXT = Array.from({ length: 5 }, (_, i) =>
 async function seedKokoroJob(
   id = JOB_ID,
   userId = USER_A,
-  provider: "drew" | "sowell" | "george" = "drew"
+  provider: "drew" | "sowell" | "george" = "drew",
+  text = BOOK_TEXT
 ) {
   const pdfPath = await seedUpload({
     id,
     userId,
-    text: BOOK_TEXT,
+    text,
   });
   await seedJob({
     id,
@@ -205,31 +206,39 @@ describe("Kokoro rolling pool", () => {
 
   it("skips the concat placement when the rolling file already covers the book", async () => {
     process.env.TTS_LIVE_JOIN = "1";
-    await seedKokoroJob();
+    await seedKokoroJob(JOB_ID, USER_A, "drew", "The harbor was quiet after the rain. ".repeat(15));
     await installKokoroProvider(async () => ({
       audio: fakeMp3(),
       contentType: "audio/mpeg",
     }));
     const live = await import("@/lib/tts/live-join");
-    vi.spyOn(live, "finalizeLiveJoin").mockResolvedValue({
-      path: `audiobooks/${JOB_ID}/full.mp3`,
-      joined: 40,
-      totalSeconds: 120,
-      sectionStarts: [0],
-      durationSeconds: 120,
-      chapters: [],
-    });
+    vi.spyOn(live, "extendLiveJoin").mockResolvedValue(null);
+    vi.spyOn(live, "liveJoinCovers").mockResolvedValue(true);
+    vi.spyOn(live, "awaitLiveJoin").mockResolvedValue(true);
+    const finalize = vi.spyOn(live, "finalizeLiveJoin").mockImplementation(
+      async ({ outputPrefix, total }) => ({
+        path: `${outputPrefix}/full.mp3`,
+        joined: total,
+        totalSeconds: 120,
+        sectionStarts: [0],
+        durationSeconds: 120,
+        chapters: [],
+      })
+    );
     const runner = await import("@/lib/cpu/runner");
     const hold = vi.spyOn(runner, "holdBookConcat");
     const concat = await import("@/lib/tts/concat-audio");
     const materialize = vi.spyOn(concat, "materializeFullAudiobook");
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    expect(finalize).toHaveBeenCalledOnce();
     expect(hold).not.toHaveBeenCalled();
     expect(materialize).not.toHaveBeenCalled();
     const row = await jobRow(JOB_ID);
     expect(row?.status).toBe("ready");
-    expect(row?.audio_storage_path).toBe(`audiobooks/${JOB_ID}/full.mp3`);
+    expect(row?.duration_seconds).toBe(120);
+    expect(row?.audio_storage_path).toBe(`${finalize.mock.calls[0]?.[0].outputPrefix}/full.mp3`);
+    expect(finalize.mock.calls[0]?.[0].outputPrefix).toContain(`/final/`);
   });
 
   it("admits 64 kokoro calls so one book can fill 16 containers", async () => {

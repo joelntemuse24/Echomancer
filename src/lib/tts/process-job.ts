@@ -4608,6 +4608,10 @@ async function runClaimedTick(
         : null;
     let audioPath: string | null = null;
     let uploadedPath: string | null = null;
+    const finalPrefix = `audiobooks/${jobId}/final/${lease}`;
+    const rollingPrefix = `${finalPrefix}-rolling`;
+    const ownsFinalPath = (path: string | null) =>
+      path?.startsWith(`${finalPrefix}/`) || path?.startsWith(`${rollingPrefix}/`);
     let markedReady = false;
     let readyKeepsLease = false;
     // The user deleted or cancelled the job while we were finalizing. The
@@ -4619,19 +4623,23 @@ async function runClaimedTick(
     ) => {
       if (publishRefused) return;
       if (markedReady && path && isPlayableBookPath(path)) {
-        await execute(
+        await writeWithLease(
+          jobId,
+          lease,
           `UPDATE jobs SET status = 'ready', audio_storage_path = ?, warning = NULL,
              updated_at = unixepoch()
-           WHERE id = ? AND status != 'cancelled' AND deleted_at IS NULL`,
-          [path, jobId]
+           WHERE status = 'ready' AND deleted_at IS NULL AND id = ? AND processing_lease_token = ?`,
+          [path]
         );
         return;
       }
       if (markedReady && path && !isPlayableBookPath(path)) {
-        await execute(
+        await writeWithLease(
+          jobId,
+          lease,
           `UPDATE jobs SET audio_storage_path = NULL, warning = ?, updated_at = unixepoch()
-           WHERE id = ? AND status = 'ready' AND deleted_at IS NULL`,
-          [UNJOINED_BOOK_WARNING, jobId]
+           WHERE status = 'ready' AND deleted_at IS NULL AND id = ? AND processing_lease_token = ?`,
+          [UNJOINED_BOOK_WARNING]
         );
         return;
       }
@@ -4680,36 +4688,13 @@ async function runClaimedTick(
         playable || keepLease ? warning : UNJOINED_BOOK_WARNING,
         failureMessage,
       ];
-      try {
-        await writeWithLease(
-          jobId,
-          lease,
-          `${readySql}
-         WHERE id = ? AND processing_lease_token = ?`,
-          readyArgs
-        );
-      } catch (err) {
-        if (!(err instanceof LeaseLostError)) throw err;
-        // The full file is already in storage. A lease that expired during
-        // a long finalize must not leave the job failed, and must not be
-        // required to publish the file we just uploaded. A deleted row is
-        // included here: publishing it would resurrect a job the user removed.
-        const published = await execute(
-          `${readySql}
-           WHERE id = ? AND status != 'cancelled' AND deleted_at IS NULL`,
-          [...readyArgs, jobId]
-        );
-        if (published.rowsAffected === 0) {
-          const row = await queryOne<{
-            status: string;
-            deleted_at: number | null;
-          }>(`SELECT status, deleted_at FROM jobs WHERE id = ?`, [jobId]);
-          if (row && (row.deleted_at != null || row.status === "cancelled")) {
-            publishRefused = true;
-          }
-          throw err;
-        }
-      }
+      await writeWithLease(
+        jobId,
+        lease,
+        `${readySql}
+         WHERE status != 'cancelled' AND deleted_at IS NULL AND id = ? AND processing_lease_token = ?`,
+        readyArgs
+      );
       markedReady = true;
       if (keepLease) readyKeepsLease = true;
       console.log(
@@ -4807,6 +4792,7 @@ async function runClaimedTick(
           finalizeLiveJoin({
             jobId,
             total,
+            outputPrefix: rollingPrefix,
             holdsLease: () => liveJoinHoldsLease(jobId, lease),
           }),
           waitMs,
@@ -4835,11 +4821,17 @@ async function runClaimedTick(
     if (rolling) {
       audioPath = rolling.path;
       uploadedPath = rolling.path;
-      await markReady(rolling.path);
-      await execute(
-        `UPDATE jobs SET duration_seconds = ? WHERE id = ? AND deleted_at IS NULL`,
-        [rolling.durationSeconds, jobId]
-      ).catch(() => undefined);
+      try {
+        await writeWithLease(jobId, lease,
+          `UPDATE jobs SET duration_seconds = ? WHERE deleted_at IS NULL
+           AND id = ? AND processing_lease_token = ?`, [rolling.durationSeconds]);
+        await markReady(rolling.path);
+      } catch (err) {
+        if (err instanceof LeaseLostError && ownsFinalPath(rolling.path)) {
+          await deleteFile(rolling.path).catch(() => undefined);
+        }
+        throw err;
+      }
     } else {
     if (await repairReadySectionDurations(segments)) {
       await writeWithLease(
@@ -4893,15 +4885,19 @@ async function runClaimedTick(
                   : undefined,
               allowHoles: holesLeft > 0,
               joinKinds: packed.map((s) => s.joinKind ?? "paragraph"),
+              outputPrefix: finalPrefix,
+              leaseToken: lease,
               onDryUploaded: async (path) => {
                 uploadedPath = path;
                 await markReady(path);
               },
             })
           );
-          await concatHold.finish(Boolean(audioPath));
+          if (await liveJoinHoldsLease(jobId, lease)) {
+            await concatHold.finish(Boolean(audioPath), audioPath ?? undefined);
+          }
         } catch (err) {
-          await concatHold.finish(false);
+          if (await liveJoinHoldsLease(jobId, lease)) await concatHold.finish(false);
           throw err;
         } finally {
           await concatHold.release();
@@ -4913,8 +4909,9 @@ async function runClaimedTick(
         await execute(
           `UPDATE jobs SET warning = ?, updated_at = unixepoch()
            WHERE id = ? AND status = 'ready' AND deleted_at IS NULL
+             AND processing_lease_token = ?
              AND audio_storage_path IS NULL`,
-          ["The full download is still being prepared.", jobId]
+          ["The full download is still being prepared.", jobId, lease]
         ).catch(() => undefined);
       }
     } finally {
@@ -4927,7 +4924,10 @@ async function runClaimedTick(
     const afterFinalize = await queryOne<{
       status: string;
       deleted_at: number | null;
-    }>(`SELECT status, deleted_at FROM jobs WHERE id = ?`, [jobId]);
+      processing_lease_token: string | null;
+      audio_storage_path: string | null;
+    }>(`SELECT status, deleted_at, processing_lease_token, audio_storage_path
+         FROM jobs WHERE id = ?`, [jobId]);
     if (
       afterFinalize &&
       (afterFinalize.deleted_at != null || afterFinalize.status === "cancelled")
@@ -4955,6 +4955,13 @@ async function runClaimedTick(
       await removeUploadedFullFile();
       console.log(`[Job ${jobId}] job was deleted or cancelled mid-finalize`);
       return { done: true, nextIndex: total, total };
+    }
+    if ((!markedReady || readyKeepsLease) && afterFinalize?.processing_lease_token !== lease) {
+      const orphan = uploadedPath ?? audioPath;
+      if (ownsFinalPath(orphan) && orphan !== afterFinalize?.audio_storage_path) {
+        await removeUploadedFullFile();
+      }
+      throw new LeaseLostError(jobId);
     }
     if (!markedReady && uploadedPath) {
       try {
