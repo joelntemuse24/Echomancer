@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getCpuTask } from "@/lib/cpu/tasks";
 import { openDownloadBody } from "@/lib/storage";
 import { execute } from "@/lib/turso";
 import { handleApiError } from "@/lib/errors";
@@ -108,8 +109,12 @@ export async function GET(
           { status: 404 }
         );
       }
-      const zipPath = `audiobooks/${id}/sections.zip`;
-      const zipped = await openDownloadBody(zipPath, request.signal).catch(() => null);
+      const task = await getCpuTask(`concat:${id}`).catch(() => null);
+      const taskPath = task?.status === "done" ? task.output_path : null;
+      const storedZip = taskPath?.startsWith(`audiobooks/${id}/final/cpu-`) &&
+        taskPath.endsWith("/sections.zip") ? taskPath : null;
+      const zipped = (storedZip && await openDownloadBody(storedZip, request.signal).catch(() => null)) ||
+        await openDownloadBody(`audiobooks/${id}/sections.zip`, request.signal).catch(() => null);
       if (zipped) {
         return new NextResponse(zipped.body, {
           headers: attachmentHeaders(

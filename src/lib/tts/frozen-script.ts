@@ -63,6 +63,7 @@ import { hasValidChapterStructure } from "@/lib/tts/chapter-choice";
 export const FROZEN_SPEAKABLE_NAME = "speakable.txt";
 export const FROZEN_SECTIONS_NAME = "sections.json";
 export const PLAYBACK_CHAPTERS_NAME = "playback-chapters.json";
+export const SECTION_STARTS_NAME = "section-starts.json";
 
 export type FrozenScript = {
   speakable: string;
@@ -467,8 +468,8 @@ export async function loadOrBuildFrozenScript(
   return buildAndPersistFrozenScript(jobId, input);
 }
 
-export function playbackChaptersPath(jobId: string): string {
-  return `${frozenScriptPrefix(jobId)}/${PLAYBACK_CHAPTERS_NAME}`;
+export function playbackChaptersPath(jobId: string, audioPath?: unknown): string {
+  return `${playbackTimingPrefix(jobId, audioPath)}/${PLAYBACK_CHAPTERS_NAME}`;
 }
 
 type PlaybackAnchorToken = object;
@@ -616,8 +617,16 @@ export function ensurePlaybackChapters(
 }
 
 /** Measured section starts written beside the playback chapters at finalize. */
-export function sectionStartsPath(jobId: string): string {
-  return `${frozenScriptPrefix(jobId)}/section-starts.json`;
+export function sectionStartsPath(jobId: string, audioPath?: unknown): string {
+  return `${playbackTimingPrefix(jobId, audioPath)}/${SECTION_STARTS_NAME}`;
+}
+
+function playbackTimingPrefix(jobId: string, audioPath: unknown): string {
+  const root = frozenScriptPrefix(jobId);
+  if (typeof audioPath === "string" && audioPath.startsWith(`${root}/final/cpu-`)) {
+    return audioPath.slice(0, audioPath.lastIndexOf("/"));
+  }
+  return root;
 }
 
 function uploadIdFromContentPath(path: string | null | undefined): string | null {

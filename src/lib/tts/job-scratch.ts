@@ -1,9 +1,7 @@
 /**
- * Per-job scratch on local disk. Finalize streams audio through these
- * directories and deletes them when the upload finishes or fails.
- * Nothing here is a library artifact.
+ * Local scratch for rolling live joins and individual finalization attempts.
  */
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -46,14 +44,13 @@ export async function ensureJobScratchRoot(
   return root;
 }
 
-export async function createJobScratch(
+export async function createFinalizeScratch(
   jobId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
-  const dir = jobScratchDir(jobId, env);
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
-  return dir;
+  const prefix = `${jobScratchDir(jobId, env)}.finalize-`;
+  await ensureJobScratchRoot(env);
+  return mkdtemp(prefix);
 }
 
 export async function removeJobScratch(
