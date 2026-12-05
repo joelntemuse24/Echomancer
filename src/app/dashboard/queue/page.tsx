@@ -3,7 +3,7 @@
 import {
   Download,
   Loader2,
-  AlertCircle,
+  Ellipsis,
   ArrowRight,
   RotateCcw,
   Trash2,
@@ -12,7 +12,6 @@ import {
 import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { customerBookStatus } from "@/lib/errors-ui";
-import { WaitMark } from "@/components/wait-mark";
 import { EditableBookTitle } from "@/components/editable-book-title";
 import { prepareNewAudiobook } from "@/lib/capacity/client";
 import { CREATE_HREF, PREFETCH_SCREEN } from "@/lib/nav/routes";
@@ -39,13 +38,8 @@ import {
   startAudiobookDownload,
 } from "@/lib/download-client";
 
-/**
- * Three lines on a phone (a real book title is often longer than two), one
- * truncated line from the md breakpoint up. `wrap-anywhere` keeps a single
- * unbroken word from pushing the row wider than the screen.
- */
-const bookTitleClass =
-  "min-w-0 max-w-full basis-full wrap-anywhere font-medium text-lg font-serif leading-snug max-md:line-clamp-3 md:basis-auto md:truncate";
+const bookTitleClass = "block wrap-anywhere font-medium text-lg font-serif leading-snug";
+const detailActionClass = "flex min-h-11 w-full items-center gap-3 rounded-md px-2 text-left text-sm hover:bg-accent disabled:opacity-50";
 
 const LIBRARY_POLL_MIN_MS = 5_000;
 const LIBRARY_POLL_MAX_MS = 30_000;
@@ -353,6 +347,7 @@ export default function QueuePage() {
       forgetJob(jobId);
       invalidateScreen(SCREEN_JOBS);
       setJobs((prev) => omitRemovedJobs(prev, removedJobIdsRef.current));
+      setDetailsJobId((openId) => openId === jobId ? null : openId);
       setNotice(jobId, null);
     });
   };
@@ -391,20 +386,32 @@ export default function QueuePage() {
     });
   };
 
-  const formatDate = (dateStr: string) => {
-    return new Date(dateStr).toLocaleDateString();
-  };
-
-  // Server-owned ETA, smoothed between polls. The library card shows the same
-  // label the player does; neither side derives its own numbers.
+  const [detailsJobId, setDetailsJobId] = useState<string | null>(null);
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const detailsButtonRef = useRef<HTMLButtonElement>(null);
   const etaPrevRef = useRef<EtaPrevMap>(new Map());
-  const progressSuffix = (job: Job, now: number): string => {
-    const label = smoothedLabelFor(etaPrevRef.current, job, now);
-    const suffix = etaLabelSuffix(label, job.eta_state);
-    return suffix ? ` · ${suffix}` : "";
-  };
 
-  const statusFor = (job: Job) => libraryStatus(job);
+  useEffect(() => {
+    if (!detailsJobId) return;
+    const dismissOutside = (event: Event) => {
+      if (event.target instanceof Node && !detailsRef.current?.contains(event.target)) {
+        setDetailsJobId(null);
+      }
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (detailsRef.current?.contains(document.activeElement)) detailsButtonRef.current?.focus();
+      setDetailsJobId(null);
+    };
+    document.addEventListener("click", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
+    document.addEventListener("keydown", dismissOnEscape);
+    return () => {
+      document.removeEventListener("click", dismissOutside);
+      document.removeEventListener("focusin", dismissOutside);
+      document.removeEventListener("keydown", dismissOnEscape);
+    };
+  }, [detailsJobId]);
 
   const showBlockingError = fetchError === "load";
   const showPending = isLoading && jobs.length === 0 && !fetchError;
@@ -445,262 +452,132 @@ export default function QueuePage() {
       ) : null}
 
       {!showPending && !showBlockingError ? (
-      <div className="min-w-0 divide-y divide-border/30" aria-live="polite" aria-busy={hasActive}>
-        {jobs.map((job) => (
-          <div key={job.id} className="group w-full min-w-0 py-5">
-            <div className="flex w-full min-w-0 flex-col justify-between gap-6 md:flex-row md:items-center">
-              <div className="w-full min-w-0 flex-1 space-y-1">
-                <div className="flex w-full min-w-0 flex-wrap items-center gap-3">
-                  <EditableBookTitle
-                    jobId={job.id}
-                    title={job.book_title}
-                    onRenamed={(title) =>
-                      setJobs((prev) =>
-                        prev.map((j) => (j.id === job.id ? { ...j, book_title: title } : j))
-                      )
-                    }
-                    inputClassName="text-lg font-serif leading-snug"
-                  >
-                    {canOpen(job) ? (
-                      <Link
-                        href={playerHref(job)}
-                        className={`${bookTitleClass} transition-colors hover:text-foreground/70`}
-                      >
-                        {job.book_title}
-                      </Link>
-                    ) : (
-                      <h3 className={bookTitleClass}>{job.book_title}</h3>
-                    )}
-                  </EditableBookTitle>
-                  {(() => {
-                    const st = statusFor(job);
-                    if (st.id === "ready") {
-                      return (
-                        <span className="text-xs px-2 py-0.5 rounded-sm bg-accent text-muted-foreground">
-                          {st.label}
-                        </span>
-                      );
-                    }
-                    if (st.id === "ready_to_play") {
-                      return (
-                        <span className="text-xs px-2 py-0.5 rounded-sm bg-accent text-muted-foreground">
-                          {st.label}
-                        </span>
-                      );
-                    }
-                    if (st.id === "failed") {
-                      return (
-                        <span className="text-xs px-2 py-0.5 rounded-sm bg-destructive/10 text-destructive border border-destructive/20 flex items-center gap-1.5">
-                          <AlertCircle className="w-3 h-3" />
-                          {st.label}
-                        </span>
-                      );
-                    }
-                    if (st.id === "listening") {
-                      return (
-                        <span className="text-xs px-2 py-0.5 rounded-sm bg-accent text-muted-foreground">
-                          {st.label}
-                        </span>
-                      );
-                    }
-                    // Plain generating: the progress bar beside the title
-                    // already carries the state, so no second label.
-                    if (st.id === "generating") return null;
-                    return (
-                      <span className="text-xs px-2 py-0.5 rounded-sm bg-accent text-muted-foreground">
-                        {st.label}
-                      </span>
-                    );
-                  })()}
-                </div>
-                {job.status === "failed" && customerBookStatus(job.error_message, "failed") ? (
-                  <p className="text-xs text-muted-foreground mt-1">{customerBookStatus(job.error_message, "failed")}</p>
-                ) : null}
-                {job.status === "ready" && customerBookStatus(job.warning, "ready") ? (
-                  <p className="text-xs text-muted-foreground mt-1">{customerBookStatus(job.warning, "ready")}</p>
-                ) : null}
-                {notices[job.id] && (
-                  <p className="text-xs text-muted-foreground mt-1" role="status">
-                    {notices[job.id]}
-                  </p>
-                )}
-                <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
-                  <span>{job.voice_name}</span>
-                  <span className="w-1 h-1 rounded-full bg-border" />
-                  <span>{formatDate(job.created_at)}</span>
-                </div>
-              </div>
-
-              <div className="flex w-full min-w-0 flex-wrap items-center gap-4 md:w-auto">
-                {job.status === "processing" ||
-                job.status === "queued" ||
-                job.status === "waiting" ? (
-                  <div className="flex items-center gap-4 w-full md:w-auto">
-                    <Link
-                      href={playerHref(job)}
-                      className="flex flex-col items-end gap-2 flex-1 md:w-48 min-w-0"
-                      aria-label={`Progress for ${job.book_title}`}
-                    >
-                      <div className="flex items-center justify-between w-full text-xs">
-                        <span className="text-muted-foreground">
-                          {job.job_kind === "stream" ? (
-                            statusFor(job).label
-                          ) : (
-                            <WaitMark
-                              phrases={
-                                voiceEngineStarting(job)
-                                  ? WAIT.startingEngine
-                                  : WAIT.generating
-                              }
-                            />
-                          )}
-                        </span>
-                        <span className="font-medium">
-                          {job.job_kind === "stream"
-                            ? `${job.progress}%${progressSuffix(job, Date.now() / 1000)}`
-                            : generationStatus({
-                                status: job.status,
-                                currentSection: job.current_section,
-                                totalSections: job.total_sections,
-                                segments: job.segments,
-                                etaLabel: smoothedLabelFor(
-                                  etaPrevRef.current,
-                                  job,
-                                  Date.now() / 1000
-                                ),
-                                etaState: job.eta_state,
-                                waitingForText: job.waiting_for_text,
-                                provider: job.tts_provider,
-                              }).line}
-                        </span>
-                      </div>
-                      <div
-                        className="w-full h-1 bg-accent rounded-full overflow-hidden"
-                        role="progressbar"
-                        aria-label={`${job.book_title} generation progress`}
-                        aria-valuenow={
-                          job.job_kind === "stream"
-                            ? job.progress
-                            : generationStatus({
-                                status: job.status,
-                                currentSection: job.current_section,
-                                totalSections: job.total_sections,
-                                segments: job.segments,
-                                provider: job.tts_provider,
-                              }).meter
-                        }
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                      >
-                        <div
-                          className="h-full bg-foreground transition-all duration-500 ease-out"
-                          style={{
-                            width: `${
-                              job.job_kind === "stream"
-                                ? job.progress
-                                : generationStatus({
-                                    status: job.status,
-                                    currentSection: job.current_section,
-                                    totalSections: job.total_sections,
-                                    segments: job.segments,
-                                    provider: job.tts_provider,
-                                  }).meter
-                            }%`,
-                          }}
-                        />
-                      </div>
-                      <span className="text-xs text-muted-foreground self-start">
-                        {openLabel(job)} →
-                      </span>
+      <div className="min-w-0 divide-y divide-border/30">
+        {jobs.map((job) => {
+          const open = detailsJobId === job.id;
+          const panelId = `book-details-${job.id}`;
+          const active = job.status === "processing" || job.status === "queued" || job.status === "waiting";
+          const date = new Date(job.created_at);
+          const validDate = Number.isFinite(date.getTime());
+          const etaLabel = open && active
+            ? smoothedLabelFor(etaPrevRef.current, job, Date.now() / 1000)
+            : null;
+          const progress = open && active && job.job_kind !== "stream"
+            ? generationStatus({
+                status: job.status,
+                currentSection: job.current_section,
+                totalSections: job.total_sections,
+                segments: job.segments,
+                etaLabel,
+                etaState: job.eta_state,
+                waitingForText: job.waiting_for_text,
+                provider: job.tts_provider,
+              })
+            : null;
+          const meter = progress?.meter ?? job.progress;
+          const etaSuffix = etaLabelSuffix(etaLabel, job.eta_state);
+          const status = voiceEngineStarting(job) ? WAIT.startingEngine[0] : libraryStatus(job).label;
+          const message = job.status === "failed"
+            ? customerBookStatus(job.error_message, "failed")
+            : job.status === "ready" ? customerBookStatus(job.warning, "ready") : null;
+          return (
+            <div key={job.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-3">
+              <div className="min-w-0">
+                <h2 className={bookTitleClass}>
+                  {canOpen(job) ? (
+                    <Link href={playerHref(job)} className="hover:underline underline-offset-4">
+                      {job.book_title}
                     </Link>
-                    <button
-                      type="button"
-                      disabled={pending[job.id] === "cancel"}
-                      onClick={(e) => handleCancel(e, job.id)}
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center text-sm text-muted-foreground hover:text-destructive transition-colors disabled:opacity-50"
-                      aria-label={`Cancel ${job.book_title}`}
-                    >
-                      {pending[job.id] === "cancel" ? (
-                        <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <XCircle aria-hidden="true" className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                ) : job.status === "failed" || job.status === "cancelled" ? (
-                  <div className="flex items-center gap-3">
-                    {/* A cancelled job was stopped on purpose, so it is not offered a retry. */}
-                    {job.status === "failed" && (
+                  ) : job.book_title}
+                </h2>
+                {job.voice_name ? <p className="wrap-anywhere text-sm text-muted-foreground">{job.voice_name}</p> : null}
+              </div>
+              <div className="contents" ref={open ? detailsRef : null}>
+                <button
+                  type="button"
+                  ref={open ? detailsButtonRef : null}
+                  aria-label={`Details for ${job.book_title}`}
+                  aria-expanded={open}
+                  aria-controls={open ? panelId : undefined}
+                  onClick={() => setDetailsJobId(open ? null : job.id)}
+                  className="grid size-11 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
+                >
+                  <Ellipsis aria-hidden="true" className="size-5" />
+                </button>
+                {open ? (
+                  <section
+                    id={panelId}
+                    aria-label={`Details for ${job.book_title}`}
+                    className="col-span-full mt-2 w-full max-w-64 justify-self-end rounded-xl border border-border bg-popover p-3 text-popover-foreground"
+                  >
+                    <dl className="space-y-2 px-2 pb-3 text-sm">
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-muted-foreground">Status</dt>
+                        <dd className="text-right">{status}</dd>
+                      </div>
+                      {validDate ? (
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-muted-foreground">Created</dt>
+                          <dd><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "medium" })}</time></dd>
+                        </div>
+                      ) : null}
+                      {active ? (
+                        <div className="space-y-1">
+                          <dt className="sr-only">Progress</dt>
+                          <dd className="space-y-1 text-xs text-muted-foreground">
+                            <p>{progress?.line ?? `${meter}%${etaSuffix ? ` · ${etaSuffix}` : ""}`}</p>
+                            <progress className="block h-1 w-full accent-foreground" aria-label="Generation progress" value={meter} max={100} />
+                          </dd>
+                        </div>
+                      ) : null}
+                    </dl>
+                    {message ? <p className="wrap-anywhere px-2 pb-3 text-xs text-muted-foreground">{message}</p> : null}
+                    {notices[job.id] ? <p className="wrap-anywhere px-2 pb-3 text-xs text-muted-foreground" role="status">{notices[job.id]}</p> : null}
+                    <div className="border-t border-border pt-1">
+                      {canOpen(job) ? (
+                        <Link href={playerHref(job)} className={detailActionClass}>
+                          <ArrowRight aria-hidden="true" className="size-4" /> {openLabel(job)}
+                        </Link>
+                      ) : null}
+                      <EditableBookTitle
+                        jobId={job.id}
+                        title={job.book_title}
+                        showRenameAction
+                        buttonClassName={`${detailActionClass} justify-start text-foreground`}
+                        onRenamed={(title) => setJobs((prev) => prev.map((item) => (
+                          item.id === job.id ? { ...item, book_title: title } : item
+                        )))}
+                      />
+                      {job.status === "ready" && job.job_kind !== "stream" ? (
+                        <button type="button" className={detailActionClass} onClick={(e) => handleDownload(e, job)} aria-label={`Download ${job.book_title}`}>
+                          <Download aria-hidden="true" className="size-4" /> Download
+                        </button>
+                      ) : null}
+                      {job.status === "failed" ? (
+                        <button type="button" disabled={Boolean(pending[job.id])} className={detailActionClass} onClick={(e) => void handleRetry(e, job)} aria-label={`Retry ${job.book_title}`}>
+                          {pending[job.id] === "retry" ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : <RotateCcw aria-hidden="true" className="size-4" />}
+                          Retry
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        disabled={pending[job.id] === "retry"}
-                        onClick={(e) => handleRetry(e, job)}
-                        className="tap flex items-center gap-2 text-sm text-foreground hover:text-foreground/80 transition-colors disabled:opacity-50"
-                        aria-label={`Retry ${job.book_title}`}
+                        disabled={Boolean(pending[job.id])}
+                        className={`${detailActionClass} text-destructive`}
+                        onClick={(e) => void (active ? handleCancel(e, job.id) : handleDelete(e, job.id))}
+                        aria-label={`${active ? "Stop" : "Delete"} ${job.book_title}`}
                       >
-                        {pending[job.id] === "retry" ? (
-                          <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <RotateCcw aria-hidden="true" className="w-4 h-4" />
-                        )}
-                        Retry
+                        {pending[job.id] === (active ? "cancel" : "delete")
+                          ? <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                          : active ? <XCircle aria-hidden="true" className="size-4" /> : <Trash2 aria-hidden="true" className="size-4" />}
+                        {active ? "Stop generation" : "Delete"}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={pending[job.id] === "delete"}
-                      onClick={(e) => handleDelete(e, job.id)}
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center text-sm text-muted-foreground hover:text-destructive transition-colors disabled:opacity-50"
-                      aria-label={`Delete ${job.book_title}`}
-                    >
-                      {pending[job.id] === "delete" ? (
-                        <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Trash2 aria-hidden="true" className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex max-w-full flex-wrap items-center gap-4 transition-opacity md:opacity-40 md:group-hover:opacity-100 md:focus-within:opacity-100">
-                    {job.job_kind !== "stream" && (
-                      <button
-                        type="button"
-                        onClick={(e) => handleDownload(e, job)}
-                        className="inline-flex min-h-11 min-w-11 items-center justify-center text-sm text-muted-foreground hover:text-foreground transition-colors"
-                        aria-label={`Download ${job.book_title}`}
-                      >
-                        <Download aria-hidden="true" className="w-4 h-4" />
-                      </button>
-                    )}
-                    {canPlay(job) && (
-                      <Link
-                        href={playerHref(job)}
-                        className="inline-flex min-h-11 items-center gap-2 text-sm font-medium rounded-sm"
-                        aria-label={`${listenLabel(job)} ${job.book_title}`}
-                      >
-                        {listenLabel(job)}
-                        <ArrowRight aria-hidden="true" className="w-4 h-4" />
-                      </Link>
-                    )}
-                    <button
-                      type="button"
-                      disabled={pending[job.id] === "delete"}
-                      onClick={(e) => handleDelete(e, job.id)}
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center text-sm text-muted-foreground hover:text-destructive transition-colors disabled:opacity-50"
-                      aria-label={`Delete ${job.book_title}`}
-                    >
-                      {pending[job.id] === "delete" ? (
-                        <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Trash2 aria-hidden="true" className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                )}
+                    </div>
+                  </section>
+                ) : null}
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
 
         {jobs.length === 0 && !isLoading && (
           <div className="flex flex-col items-center gap-3 rounded-xl border border-border/50 px-5 py-12 text-center">
