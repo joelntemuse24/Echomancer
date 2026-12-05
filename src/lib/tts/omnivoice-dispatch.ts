@@ -175,7 +175,7 @@ export async function chainOmniVoiceBatches<T>(opts: {
   stage: (hooks: OmniVoiceStageHooks) => Promise<T>;
   /** Indexes this result wrote. Null when the call did not stage audio. */
   staged: (result: T) => number[] | null;
-  publish: (indexes: number[]) => Promise<void>;
+  publish: (indexes: number[], result: T) => Promise<void>;
   /**
    * Runs before the follow-up GPU call starts, so that call can skip the
    * indexes this publish is about to master. Without it the follow-up
@@ -256,7 +256,7 @@ export async function chainOmniVoiceBatches<T>(opts: {
       follow = begin();
     }
     try {
-      await opts.publish(indexes);
+      await opts.publish(indexes, latest);
     } catch (err) {
       // Publish failed, usually because the lease moved. The batch already
       // in flight finishes and is cached. Do not post the one after it.
