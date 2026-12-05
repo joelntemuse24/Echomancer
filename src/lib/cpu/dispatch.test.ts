@@ -561,6 +561,29 @@ describe("modal placement", () => {
 });
 
 describe("queued cpu tasks are redispatched", () => {
+  it("retires opening Whisper tasks left by an older worker and dispatches index 2", async () => {
+    process.env.CPU_RUNNER = "modal";
+    const posted: string[] = [];
+    const live = await listen(async ({ taskId }) => {
+      posted.push(taskId!);
+      return { status: 202, json: { ok: true } };
+    });
+    process.env.MODAL_CPU_URL = live.url;
+    const ids = [0, 1, 2].map((index) => `whisper:job-old:${index}`);
+    try {
+      for (const [index, id] of ids.entries()) {
+        await enqueueCpuTask({ id, kind: "whisper", jobId: "job-old", sectionIndex: index });
+      }
+      await redispatchQueuedCpuTasks();
+      expect(posted).toEqual([ids[2]]);
+      expect((await getCpuTask(ids[0]!))?.status).toBe("cancelled");
+      expect((await getCpuTask(ids[1]!))?.status).toBe("cancelled");
+      expect((await getCpuTask(ids[2]!))?.status).toBe("claimed");
+    } finally {
+      await close(live.server);
+    }
+  });
+
   it("posts a queued row once and does not post a live claim again", async () => {
     process.env.CPU_RUNNER = "modal";
     process.env.CPU_DISPATCH_ACCEPT_MS = "2000";

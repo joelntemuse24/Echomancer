@@ -98,10 +98,8 @@ import {
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
 import {
-  beginOmniVoicePrewarm,
   finishOmniVoicePrewarm,
   joinOmniVoicePrewarm,
-  omnivoicePrewarmLive,
 } from "@/lib/tts/omnivoice-prewarm";
 import { FALLBACK_CALL_WALL_MS } from "@/lib/tts/providers/modal-clone-call";
 import {
@@ -264,10 +262,12 @@ import {
   nextClaimableIndex,
   parseSegmentMap,
   readyCount,
+  readyIndexSet,
   sectionDurationForStore,
   runIndexBoundFanout,
   runRollingIndexPool,
   upsertSegment,
+  usableSectionDuration,
 } from "@/lib/tts/section-index";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import {
@@ -1523,13 +1523,9 @@ async function renderOmniVoiceMisses(
     await noteCloneGpuWait(opts.jobId, opts.lease, {
       clone_wait_started_at: opts.waitStartedAt,
     });
-    // A page-open warm holds 60s and stops when the tab hides. Make
-    // starts or lengthens the full hold, then joins that POST so the
-    // render uses the same container (max_containers is 2).
+    // Let the render restore the container when no warm is in flight.
+    // Joining an existing warm avoids racing it for another container.
     const warmAt = Date.now();
-    if (opts.userId && !omnivoicePrewarmLive(opts.userId)) {
-      await beginOmniVoicePrewarm(opts.userId).catch(() => undefined);
-    }
     await joinOmniVoicePrewarm(opts.userId).catch(() => undefined);
     if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
       throw new LeaseLostError(opts.jobId);
@@ -2702,6 +2698,25 @@ async function runClaimedTick(
   }
 
   let segments = parseSegments(job.segments_json);
+  const publishMasterResults = async (next: JobSegment[]) => {
+    const wasReady = readyIndexSet(segments);
+    const nowReady = readyIndexSet(next);
+    const newlyReady = [...nowReady].some((index) => !wasReady.has(index));
+    const timing = newlyReady
+      ? `first_section_at = COALESCE(first_section_at, unixepoch()),
+         last_section_at = unixepoch(),`
+      : "";
+    await writeWithLease(
+      jobId,
+      lease,
+      `UPDATE jobs SET segments_json = ?, current_section = ?, progress = ?,
+         ${timing}
+         updated_at = unixepoch()
+       WHERE id = ? AND processing_lease_token = ?`,
+      [JSON.stringify(next), nowReady.size, narrationProgressPercent(nowReady.size, total)]
+    );
+    segments = next;
+  };
   const recovered = await recoverOrphanRawSections({
     jobId,
     segments,
@@ -2720,14 +2735,7 @@ async function runClaimedTick(
   }
   const promoted = await promoteFinishedSections(jobId, segments);
   if (promoted.changed) {
-    segments = promoted.segments;
-    await writeWithLease(
-      jobId,
-      lease,
-      `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
-       WHERE id = ? AND processing_lease_token = ?`,
-      [JSON.stringify(segments)]
-    );
+    await publishMasterResults(promoted.segments);
   }
   if (promoted.unavailable) {
     await stopBook(jobId, lease, MODAL_WORKSPACE_DISABLED_MESSAGE, null);
@@ -3008,8 +3016,7 @@ async function runClaimedTick(
      */
     const renderSection = async (
       index: number,
-      nextWriteIndex: () => number,
-      sectionOpts?: { skipSectionQa?: boolean }
+      nextWriteIndex: () => number
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
@@ -3068,7 +3075,6 @@ async function runClaimedTick(
             omnivoiceReferenceWpm:
               clonePin === "omnivoice" ? omnivoiceReferenceWpm : undefined,
             squeakGuard,
-            skipSectionQa: sectionOpts?.skipSectionQa === true,
             callWallMs: omnivoiceFallback ? FALLBACK_CALL_WALL_MS : undefined,
           },
           speechRate
@@ -3366,21 +3372,19 @@ async function runClaimedTick(
     /** Render then store, in one call. The non-Kokoro paths use this. */
     const processSection = async (
       index: number,
-      nextWriteIndex: () => number,
-      sectionOpts?: { skipSectionQa?: boolean }
+      nextWriteIndex: () => number
     ): Promise<SynthesisSuccess | SynthesisFailure> => {
-      const rendered = await renderSection(index, nextWriteIndex, sectionOpts);
+      const rendered = await renderSection(index, nextWriteIndex);
       await rendered.store();
       return rendered.result;
     };
 
     const workSection = async (
       index: number,
-      nextWriteIndex: () => number,
-      sectionOpts?: { skipSectionQa?: boolean }
+      nextWriteIndex: () => number
     ): Promise<SynthesisSuccess | SynthesisFailure> => {
       try {
-        return await processSection(index, nextWriteIndex, sectionOpts);
+        return await processSection(index, nextWriteIndex);
       } catch (err) {
         if (!(err instanceof ProviderSlotBusyError)) throw err;
         // Do not mark the section failed. The pool keeps the sections that
@@ -3611,7 +3615,7 @@ async function runClaimedTick(
               `[Job ${jobId}] S2 lane staged section ${index} (${durationSeconds}s)`
             );
           };
-          const publishIndexes = async (indexes: number[], skipQaIndex?: number) => {
+          const publishIndexes = async (indexes: number[]) => {
             if (indexes.length === 0) return;
             const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
             await writeWithLease(
@@ -3627,14 +3631,7 @@ async function runClaimedTick(
             );
             await runIndexBoundFanout(
               indexes,
-              (index) =>
-                workSection(
-                  index,
-                  () => nextUnclaimed,
-                  // An S2 book does not transcribe. `skipSectionQa` remains for
-                  // the Edge first-light path; this pin never loads Whisper.
-                  skipQaIndex === index ? { skipSectionQa: true } : undefined
-                ),
+              (index) => workSection(index, () => nextUnclaimed),
               indexes.length
             );
           };
@@ -3721,9 +3718,7 @@ async function runClaimedTick(
             const fresh = indexes.filter((index) => !published.has(index));
             for (const index of fresh) published.add(index);
             if (fresh.length === 0) return Promise.resolve();
-            const run = publishChain.then(() =>
-              publishIndexes(fresh, fresh.includes(0) ? 0 : undefined)
-            );
+            const run = publishChain.then(() => publishIndexes(fresh));
             publishChain = run.then(
               () => undefined,
               () => undefined
@@ -4529,9 +4524,6 @@ async function runClaimedTick(
 
   if (edgeGate) bindEdgeGoogleGate(null);
 
-  const doneCount = readyCount(segments);
-  const nextIndex = lowestUnreadyIndex(segments, total);
-  const stillClaimable = claimableIndexes(segments, total);
   /**
    * A book is only finished when every index is ready.
    *
@@ -4552,14 +4544,7 @@ async function runClaimedTick(
   if (segments.some((segment) => segment.status === "mastering")) {
     const adopted = await adoptLandedMasters(jobId, segments);
     if (adopted.changed) {
-      segments = adopted.segments;
-      await writeWithLease(
-        jobId,
-        lease,
-        `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
-         WHERE id = ? AND processing_lease_token = ?`,
-        [JSON.stringify(segments)]
-      );
+      await publishMasterResults(adopted.segments);
       await repairLivePlaylist({
         jobId,
         lease,
@@ -4575,6 +4560,9 @@ async function runClaimedTick(
     throw new CpuBacklogError();
   }
 
+  const doneCount = readyCount(segments);
+  const nextIndex = lowestUnreadyIndex(segments, total);
+  const stillClaimable = claimableIndexes(segments, total);
   const complete = allIndexesReady(segments, total);
   const canAssemble = complete || (stillClaimable.length === 0 && doneCount > 0);
 
@@ -4627,6 +4615,7 @@ async function runClaimedTick(
           jobId,
           lease,
           `UPDATE jobs SET status = 'ready', audio_storage_path = ?, warning = NULL,
+             download_ready_at = COALESCE(download_ready_at, unixepoch()),
              updated_at = unixepoch()
            WHERE status = 'ready' AND deleted_at IS NULL AND id = ? AND processing_lease_token = ?`,
           [path]
@@ -4670,6 +4659,7 @@ async function runClaimedTick(
       const readySql = `UPDATE jobs SET status = ?, progress = ?, next_section_index = ?,
            segments_json = ?, audio_storage_path = ?, current_section = ?,
            total_sections = ?, warning = ?, error_message = ?,
+           ${complete && playable ? "download_ready_at = COALESCE(download_ready_at, unixepoch())," : ""}
            ${
              keepLease
                ? ""
@@ -5211,8 +5201,6 @@ async function synthesizeChecked(
     ttsOptions: TtsOptions;
     clonePin?: CloneProviderChoice | null;
     squeakGuard?: SqueakGuardContext | null;
-    /** First-light section 0. The transcript check waits; playback does not. */
-    skipSectionQa?: boolean;
     /** Hard cap for one OmniVoice fallback call. */
     callWallMs?: number;
     /** Whole-sample wpm the OmniVoice wave used for this book's pace. */
@@ -5286,7 +5274,6 @@ async function synthesizeSettled(
     modelSlug?: string;
     ttsOptions: TtsOptions;
     clonePin?: CloneProviderChoice | null;
-    skipSectionQa?: boolean;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5368,19 +5355,17 @@ async function synthesizeSettled(
       durationHintSeconds: settled.durationSec ?? first.durationHintSeconds,
     };
   }
-  if (args.skipSectionQa) {
-    console.log(
-      `[Job ${args.jobId}] section ${args.index} published before transcript QA`
-    );
-    return first;
-  }
   let settled: Awaited<ReturnType<typeof settleSectionTake>>;
   try {
     settled = await settleSectionTake({
       jobId: args.jobId,
       index: args.index,
       sourceText: args.sectionText,
-      first,
+      first: {
+        audio: first.audio,
+        contentType: first.contentType,
+        durationSec: usableSectionDuration(first.durationHintSeconds),
+      },
       rate,
       regenerationBudgetMs: qaRegenerationBudgetMs(sectionAttemptBudgetMs(args.provider.id, args.sectionText)),
       synthesize: async (text, remainingMs) => {
@@ -5392,7 +5377,13 @@ async function synthesizeSettled(
           maxAttempts: 1,
           deadlineMs: Date.now() + remainingMs,
         });
-        return again.ok ? { audio: again.audio, contentType: again.contentType } : null;
+        return again.ok
+          ? {
+              audio: again.audio,
+              contentType: again.contentType,
+              durationSec: usableSectionDuration(again.durationHintSeconds),
+            }
+          : null;
       },
     });
   } catch (err) {

@@ -62,8 +62,6 @@ export async function startLiveGeneratingServer(options?: {
       progress: Math.min(99, 40 + Math.floor((Date.now() - started) / 2000)),
       current_section: n,
       total_sections: total,
-      eta_label: `mark ${Math.floor((Date.now() - started) / 2000)}`,
-      eta_state: "scheduled",
       audio_url: `/api/storage/audiobooks/${JOB}/full.mp3`,
       duration_seconds: (gapIndex == null ? n : Math.min(n, gapIndex)) * LIVE_SECTION_SECONDS,
       error_message: null,

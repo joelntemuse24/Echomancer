@@ -56,6 +56,7 @@ export interface RouteTakehomeWorkerInput {
     pools: string[]
   ) => Promise<Record<string, string>> | Record<string, string>;
   /** OmniVoice `{warm:true}` plus the hold. Not S2. */
+  prepareCloneReference?: (userId: string, catalogVoiceId: string) => void;
   warmOmniVoice?: (userId: string, holdMs?: number) => void;
   /** Stop the hold pings. The tab was hidden or closed. */
   stopOmniVoice?: (userId: string) => void;
@@ -212,6 +213,32 @@ export async function routeTakehomeWorkerRequest(
     }
     input.startListenPrep?.(uploadId);
     return json(202, { ok: true, accepted: true, uploadId });
+  }
+
+  if (method === "POST" && path === "/clone-reference-prep") {
+    if (!authorizeWorkerRequest({
+      authorization: input.authorization,
+      workerSecret: input.workerSecret,
+      internalSecret: input.internalSecret,
+    })) {
+      return json(401, { ok: false, error: "Unauthorized" });
+    }
+    let userId: unknown;
+    let catalogVoiceId: unknown;
+    try {
+      ({ userId, catalogVoiceId } = JSON.parse(input.bodyText || "{}"));
+    } catch {
+      return json(400, { ok: false, error: "Invalid reference request" });
+    }
+    if (
+      typeof userId !== "string" || !/^(user|anon)_[0-9a-f]{32}$/i.test(userId) ||
+      typeof catalogVoiceId !== "string" || !/^clone:[\w-]{1,80}$/.test(catalogVoiceId)
+    ) {
+      return json(400, { ok: false, error: "Invalid reference request" });
+    }
+    if (!input.prepareCloneReference) return json(503, { ok: false, error: "Not available" });
+    input.prepareCloneReference(userId, catalogVoiceId);
+    return json(202, { ok: true });
   }
 
   if (method === "POST" && path === "/clone-prewarm") {

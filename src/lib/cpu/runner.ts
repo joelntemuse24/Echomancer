@@ -21,6 +21,7 @@ import {
   CPU_TASK_LEASE_SECONDS,
   CPU_TASK_MAX_ATTEMPTS,
   cancelCpuTask,
+  cancelUnclaimedWhisperTask,
   claimCpuTask,
   completeCpuTask,
   cpuTaskLeaseLive,
@@ -51,7 +52,7 @@ import { syncLiveSectionPlaylist } from "@/lib/tts/live-join";
 import { parseSegmentMap } from "@/lib/tts/section-index";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
 import type { JobSegment } from "@/lib/tts/types";
-import { checkTranscriptAlignment, transcribeLocally } from "@/lib/tts/transcript-qa";
+import { checkTranscriptAlignment, skipsOpeningWhisperQa, transcribeLocally } from "@/lib/tts/transcript-qa";
 
 export type CpuRunResult =
   | "done"
@@ -219,6 +220,9 @@ async function executeConcat(row: CpuTaskRow, owner: string): Promise<CpuRunResu
     },
     {
       sql: `UPDATE jobs SET audio_storage_path = ?, warning = NULL,
+        download_ready_at = CASE
+          WHEN status = 'ready' AND NULLIF(audio_storage_path, '') IS NULL
+          THEN COALESCE(download_ready_at, unixepoch()) ELSE download_ready_at END,
         duration_seconds = COALESCE(?, duration_seconds, ?), updated_at = unixepoch()
         WHERE id = ? AND ? AND (audio_storage_path IS NULL OR audio_storage_path = '' OR audio_storage_path = ?)
           AND deleted_at IS NULL AND status != 'cancelled' AND ${thisCompletion}`,
@@ -693,6 +697,11 @@ export async function runCpuTask(
   if (existing.status === "done") return "done";
   if (existing.status === "cancelled") return "cancelled";
   if (existing.status === "failed") return "failed";
+  if (existing.kind === "whisper" && skipsOpeningWhisperQa(existing.section_index)) {
+    if (opts?.adoptOwner) await cancelCpuTask(taskId, opts.adoptOwner);
+    else await cancelUnclaimedWhisperTask(taskId);
+    return "cancelled";
+  }
   if (
     existing.attempts >= CPU_TASK_MAX_ATTEMPTS &&
     !(await cpuTaskLeaseLive(taskId))

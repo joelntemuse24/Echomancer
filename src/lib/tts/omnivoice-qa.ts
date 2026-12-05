@@ -25,7 +25,7 @@ import { execute, queryOne } from "@/lib/turso";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { writeSectionCache } from "@/lib/tts/section-cache";
 import { transcribeWithLocalWhisper } from "@/lib/tts/stt/local-whisper";
-import { checkTranscriptAlignment } from "@/lib/tts/transcript-qa";
+import { checkTranscriptAlignment, skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 
 export type OmniVoiceQaAudio = {
   audio: Buffer;
@@ -431,6 +431,7 @@ export function enqueueOmniVoiceSectionQa(
   job: OmniVoiceQaJob,
   env: NodeJS.ProcessEnv = process.env
 ): "queued" | "skipped" {
+  if (skipsOpeningWhisperQa(job.index)) return "skipped";
   if (!omnivoiceQaEnabled(env)) {
     console.log(`[Job ${job.jobId}] section ${job.index} qa skipped: omnivoice off`);
     return "skipped";

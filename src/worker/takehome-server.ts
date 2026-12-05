@@ -17,6 +17,7 @@ import {
   releaseExpiredTakehomeLeases,
   releaseInFlightTakehomeLeases,
   runTakehomeUntilSettled,
+  resolveCloneProviderPin,
   takehomeLeaseStillHeld,
 } from "@/lib/tts/process-job";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
@@ -25,6 +26,7 @@ import {
   omnivoicePrewarmTracked,
   stopOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
+import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
 import { prepareUploadForListening } from "@/lib/tts/listen-prep-cache";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
@@ -356,6 +358,16 @@ async function handle(
       bakeClonePreview: async (catalogVoiceId, opts) => {
         const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
         await bakeClonePreview(catalogVoiceId, opts);
+      },
+      prepareCloneReference: (userId, catalogVoiceId) => {
+        const provider = resolveCloneProviderPin({
+          modalConfigured: Boolean(process.env.MODAL_S2_TTS_URL?.trim()),
+          env: process.env,
+        });
+        if (provider !== "omnivoice") return;
+        void prepareOwnedOmniVoiceReference(userId, catalogVoiceId).catch(() => {
+          console.warn("[takehome-worker] OmniVoice reference preparation failed");
+        });
       },
       warmOmniVoice: (userId, holdMs) => {
         void beginOmniVoicePrewarm(userId, process.env, fetch, holdMs).catch((err) => {

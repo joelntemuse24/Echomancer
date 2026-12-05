@@ -10,6 +10,7 @@ import {
   seedUpload,
 } from "@/test/harness";
 import { execute } from "@/lib/turso";
+import { serializeJob } from "@/lib/jobs/serialize";
 import {
   admitRemoteCall,
   haltBook,
@@ -120,6 +121,48 @@ describe("PATCH retry reopens failed sections", () => {
       )
     ).toBe(false);
     releaseJobFlights(JOB_ID);
+  });
+
+  it("measures retry ETA from new publications and counts all saved sections toward progress", async () => {
+    const pdfPath = await seedUpload({ id: JOB_ID, userId: USER_A, text: "An unfinished book." });
+    await seedJob({
+      id: JOB_ID,
+      userId: USER_A,
+      pdfStoragePath: pdfPath,
+      status: "failed",
+      totalSections: 8,
+      segments: [
+        ...[0, 2, 4].map((index) => ({
+          index, path: `audiobooks/${JOB_ID}/sections/${index}.mp3`, status: "ready" as const,
+        })),
+        { index: 1, path: "", status: "failed", attempts: 3 },
+      ],
+    });
+    const response = await PATCH(
+      await buildRequest(`/api/jobs/${JOB_ID}`, {
+        userId: USER_A,
+        method: "PATCH",
+        body: { action: "retry" },
+      }),
+      routeParams({ id: JOB_ID })
+    );
+    expect(response.status).toBe(200);
+    expect(await jobRow(JOB_ID)).toMatchObject({ current_section: 3 });
+
+    await execute(`UPDATE jobs SET status = 'processing', current_section = 5,
+      first_section_at = unixepoch() - 40, last_section_at = unixepoch() WHERE id = ?`, [JOB_ID]);
+    expect(serializeJob((await jobRow(JOB_ID))!)).toMatchObject({
+      current_section: 5, eta_state: "estimating", eta_seconds: null,
+    });
+
+    await execute(`UPDATE jobs SET current_section = 6, first_section_at = unixepoch() - 90,
+      last_section_at = unixepoch() WHERE id = ?`, [JOB_ID]);
+    const resumed = serializeJob((await jobRow(JOB_ID))!);
+    expect(resumed).toMatchObject({ current_section: 6, eta_state: "live" });
+    // Three fresh finishes over 90s give two 45s intervals, with two sections left.
+    expect(resumed.eta_seconds).toBeGreaterThanOrEqual(89);
+    expect(resumed.eta_seconds).toBeLessThanOrEqual(90);
+    expect(resumed).not.toHaveProperty("generation_baseline_sections");
   });
 
   it("retries a failed section while an open flight on another section stays", async () => {

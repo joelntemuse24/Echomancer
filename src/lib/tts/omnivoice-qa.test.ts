@@ -90,47 +90,36 @@ describe("omnivoiceSectionReplaceable", () => {
 });
 
 describe("enqueueOmniVoiceSectionQa", () => {
-  it("keeps the caller off the whisper wait for several books", async () => {
+  it("does not invoke Whisper for indexes 0 and 1, and invokes it for 2", async () => {
+    const transcribers = [0, 1, 2].map(() => vi.fn(async () => SOURCE));
     const env = { OMNIVOICE_QA_CONCURRENCY: "2" } as NodeJS.ProcessEnv;
-    const burns: number[] = [];
-    const transcribe = async () => {
-      await new Promise((resolve) => setImmediate(resolve));
-      const start = process.cpuUsage();
-      const until = Date.now() + 8;
-      while (Date.now() < until) Math.sqrt(Math.random());
-      const spent = process.cpuUsage(start);
-      burns.push(spent.user + spent.system);
-      return SOURCE;
-    };
-    const wallStart = Date.now();
-    const cpuStart = process.cpuUsage();
-    const posts: string[] = [];
-    for (let book = 0; book < 8; book++) {
-      posts.push(
-        enqueueOmniVoiceSectionQa(
-          job({
-            jobId: `book-${book}`,
-            index: 0,
-            sourceText: SOURCE,
-            transcribe,
-          }),
-          env
-        )
-      );
-    }
-    const loopCpu = process.cpuUsage(cpuStart);
-    const loopMs = Date.now() - wallStart;
-    const loopCpuUs = loopCpu.user + loopCpu.system;
-    expect(posts.filter((status) => status === "queued").length).toBeGreaterThan(0);
-    expect(loopMs).toBeLessThan(40);
-    expect(loopCpuUs).toBeLessThan(20_000);
-    await omnivoiceQaIdle();
-    const qaCpuUs = burns.reduce((sum, n) => sum + n, 0);
-    expect(burns.length).toBeGreaterThan(0);
-    expect(qaCpuUs).toBeGreaterThan(loopCpuUs);
-    console.log(
-      `[omnivoice-qa] books=8 loopMs=${loopMs} loopCpuUs=${loopCpuUs} qaCpuUs=${qaCpuUs} queued=${posts.filter((s) => s === "queued").length} skipped=${posts.filter((s) => s === "skipped").length}`
+    const statuses = transcribers.map((transcribe, index) =>
+      enqueueOmniVoiceSectionQa(job({ index, transcribe }), env)
     );
+    await omnivoiceQaIdle();
+    expect(statuses).toEqual(["skipped", "skipped", "queued"]);
+    expect(transcribers[0]).not.toHaveBeenCalled();
+    expect(transcribers[1]).not.toHaveBeenCalled();
+    expect(transcribers[2]).toHaveBeenCalledOnce();
+  });
+
+  it("returns queue decisions while Whisper is still running", async () => {
+    const env = { OMNIVOICE_QA_CONCURRENCY: "2" } as NodeJS.ProcessEnv;
+    let release!: (text: string) => void;
+    const gate = new Promise<string>((resolve) => { release = resolve; });
+    const transcribe = vi.fn(() => gate);
+    try {
+      const posts = Array.from({ length: 8 }, (_, book) => enqueueOmniVoiceSectionQa(
+        job({ jobId: `book-${book}`, index: 2, transcribe }), env
+      ));
+      expect(posts.filter((status) => status === "queued")).toHaveLength(4);
+      expect(omnivoiceQaDepth()).toEqual({ active: 2, waiting: 2 });
+      expect(transcribe).toHaveBeenCalledTimes(2);
+    } finally {
+      release(SOURCE);
+      await omnivoiceQaIdle();
+    }
+    expect(transcribe).toHaveBeenCalledTimes(4);
   });
 
   it("skips a section when the shared queue is already full", async () => {
@@ -141,9 +130,9 @@ describe("enqueueOmniVoiceSectionQa", () => {
     });
     const transcribe = () => gate.then(() => SOURCE);
     try {
-      expect(enqueueOmniVoiceSectionQa(job({ index: 0, transcribe }), env)).toBe("queued");
-      expect(enqueueOmniVoiceSectionQa(job({ index: 1, transcribe }), env)).toBe("queued");
-      expect(enqueueOmniVoiceSectionQa(job({ index: 2, transcribe }), env)).toBe("skipped");
+      expect(enqueueOmniVoiceSectionQa(job({ index: 2, transcribe }), env)).toBe("queued");
+      expect(enqueueOmniVoiceSectionQa(job({ index: 3, transcribe }), env)).toBe("queued");
+      expect(enqueueOmniVoiceSectionQa(job({ index: 4, transcribe }), env)).toBe("skipped");
       expect(omnivoiceQaDepth()).toEqual({ active: 1, waiting: 1 });
     } finally {
       release();
@@ -154,7 +143,7 @@ describe("enqueueOmniVoiceSectionQa", () => {
   it("still runs when the stock QA flag is off, and stops when its own flag is off", async () => {
     const ran = vi.fn(async () => SOURCE);
     expect(
-      enqueueOmniVoiceSectionQa(job({ index: 0, transcribe: ran }), {
+      enqueueOmniVoiceSectionQa(job({ index: 2, transcribe: ran }), {
         TTS_SECTION_QA_ENABLED: "0",
         OMNIVOICE_QA_CONCURRENCY: "1",
       } as NodeJS.ProcessEnv)
@@ -164,7 +153,7 @@ describe("enqueueOmniVoiceSectionQa", () => {
 
     const blocked = vi.fn(async () => SOURCE);
     expect(
-      enqueueOmniVoiceSectionQa(job({ index: 1, transcribe: blocked }), {
+      enqueueOmniVoiceSectionQa(job({ index: 2, transcribe: blocked }), {
         OMNIVOICE_SECTION_QA: "0",
       } as NodeJS.ProcessEnv)
     ).toBe("skipped");

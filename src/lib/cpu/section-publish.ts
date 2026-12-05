@@ -22,6 +22,7 @@ import {
 } from "@/lib/tts/section-index";
 import { shouldSectionMaster } from "@/lib/tts/section-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
+import { skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 import type { JobSegment } from "@/lib/tts/types";
 import { noteCpuMasterWarm, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
@@ -291,7 +292,9 @@ async function masterReadyTogether(
   const indexes: number[] = [];
   for (const segment of segments) {
     if (segment.status !== "mastering") continue;
-    const whisper = await getCpuTask(cpuTaskId("whisper", jobId, segment.index));
+    const whisper = skipsOpeningWhisperQa(segment.index)
+      ? null
+      : await getCpuTask(cpuTaskId("whisper", jobId, segment.index));
     if (
       whisper &&
       whisper.status !== "done" &&
@@ -419,7 +422,8 @@ export async function promoteFinishedSections(
     }
     const whisperId = cpuTaskId("whisper", jobId, segment.index);
     const masterId = cpuTaskId("master", jobId, segment.index);
-    const whisper = await getCpuTask(whisperId);
+    // A deferred opening take can resume mastering without the old transcript verdict.
+    const whisper = skipsOpeningWhisperQa(segment.index) ? null : await getCpuTask(whisperId);
     if (whisper && whisper.status !== "done" && whisper.status !== "failed" && whisper.status !== "cancelled") {
       const ran = await runCpuTask(whisperId);
       if (ran === "unavailable") {

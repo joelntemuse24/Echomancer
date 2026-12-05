@@ -22,11 +22,13 @@ export interface EtaJob {
   eta_seconds?: number | null;
   eta_label?: string | null;
   eta_state?: JobEtaState | string | null;
+  last_section_at?: number | null;
 }
 
 /** The smoothed estimate plus the server value it was blended from. */
 export interface EtaEntry extends JobEtaPrevious {
   serverSeconds: number;
+  lastSectionAt: number | null;
 }
 
 export type EtaPrevMap = Map<string, EtaEntry>;
@@ -36,7 +38,7 @@ const TICK_MS = 10_000;
 
 /**
  * Label for one job, keeping `map` up to date. Only a live estimate is
- * smoothed; estimating and finalizing labels are the server's own words.
+ * smoothed. Entries without a live estimate clear the previous value.
  * A repeated server value only counts the stored estimate down, so renders
  * between polls do not blend the same number in twice.
  */
@@ -48,25 +50,26 @@ export function smoothedLabelFor(
   const serverSeconds = job.eta_seconds;
   if (job.eta_state !== "live" || serverSeconds == null) {
     map.delete(job.id);
-    return job.eta_label ?? null;
+    return null;
   }
   const prev = map.get(job.id) ?? null;
+  const lastSectionAt = job.last_section_at ?? null;
   const seconds =
-    prev && prev.serverSeconds === serverSeconds
+    prev && prev.serverSeconds === serverSeconds && prev.lastSectionAt === lastSectionAt
       ? Math.max(0, prev.seconds - Math.max(0, now - prev.at))
       : smoothEta(prev, serverSeconds, now);
-  map.set(job.id, { seconds, at: now, serverSeconds });
-  return formatEtaSeconds(seconds);
+  map.set(job.id, { seconds, at: now, serverSeconds, lastSectionAt });
+  return seconds > 0 ? formatEtaSeconds(seconds) : null;
 }
 
 /** Live label for a single job: smoothed across polls, refreshed as it ticks down. */
 export function useSmoothedEtaLabel(job: EtaJob): string | null {
   const prevRef = useRef<EtaPrevMap>(new Map());
   const [label, setLabel] = useState<string | null>(job.eta_label ?? null);
-  const { id: jobId, eta_seconds, eta_label, eta_state } = job;
+  const { id: jobId, eta_seconds, eta_state, last_section_at } = job;
 
   useEffect(() => {
-    const current = { id: jobId, eta_seconds, eta_label, eta_state };
+    const current = { id: jobId, eta_seconds, eta_state, last_section_at };
     const update = () =>
       setLabel(smoothedLabelFor(prevRef.current, current, Date.now() / 1000));
     update();
@@ -75,7 +78,7 @@ export function useSmoothedEtaLabel(job: EtaJob): string | null {
     if (eta_state !== "live") return;
     const timer = window.setInterval(update, TICK_MS);
     return () => window.clearInterval(timer);
-  }, [jobId, eta_seconds, eta_label, eta_state]);
+  }, [jobId, eta_seconds, eta_state, last_section_at]);
 
-  return label;
+  return eta_state === "live" ? label : null;
 }

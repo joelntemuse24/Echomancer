@@ -87,6 +87,41 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("hands an explicit owned clone selection to the book worker without starting a warm", async () => {
+    await resetDatabase();
+    process.env.WORKER_URL = "https://worker.example";
+    process.env.WORKER_SECRET = "worker-secret";
+    await execute(
+      `INSERT INTO cloned_voices
+         (id, user_id, fish_voice_id, title, sample_storage_path, state, model)
+       VALUES (?, ?, 'fish-ref', 'Ada', 'clones/ada/sample.wav', 'trained', 's2.1-pro-base')`,
+      [CLONE, USER_A]
+    );
+    const post = vi.fn(async (_url: string, _init: RequestInit) => new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", post);
+    const request = (userId: string) => buildRequest("http://localhost/api/capacity/omnivoice-warm", {
+      method: "POST",
+      userId,
+      body: { voiceId: `clone:${CLONE}`, prepareReference: true },
+    });
+
+    const foreign = await POST(await request(USER_B));
+    expect(await foreign.json()).toEqual({ ok: true, posted: false });
+    expect(post).not.toHaveBeenCalled();
+
+    const owned = await POST(await request(USER_A));
+    expect(await owned.json()).toEqual({ ok: true, posted: false, accepted: true });
+    expect(post).toHaveBeenCalledExactlyOnceWith("https://worker.example/clone-reference-prep", expect.objectContaining({
+      method: "POST",
+      headers: expect.objectContaining({ Authorization: "Bearer worker-secret" }),
+      body: JSON.stringify({ userId: USER_A, catalogVoiceId: `clone:${CLONE}` }),
+    }));
+
+    post.mockRejectedValueOnce(new Error("worker offline"));
+    const offline = await POST(await request(USER_A));
+    expect(await offline.json()).toEqual({ ok: true, posted: false, accepted: false });
+  });
+
   it("stays unconfigured when the worker cannot be addressed, even with a Modal token", async () => {
     await resetDatabase();
     process.env.OMNIVOICE_TTS_URL = "https://omnivoice.example.modal.run";

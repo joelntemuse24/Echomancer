@@ -60,11 +60,11 @@ describe("serializeJob ETA", () => {
     });
 
     expect(job.eta_state).toBe("finalizing");
-    expect(job.eta_seconds).toBeGreaterThanOrEqual(15);
-    expect(job.eta_label).toBeTruthy();
+    expect(job.eta_seconds).toBeNull();
+    expect(job.eta_label).toBeNull();
   });
 
-  it("never applies an assumed fanout of 4 to the heuristic", () => {
+  it("leaves a queued book without a countdown", () => {
     const created = now() - 10;
     const job = serializeJob({
       id: "j",
@@ -75,10 +75,22 @@ describe("serializeJob ETA", () => {
       created_at: created,
     });
 
-    // 10 sections × 16s + 15s finalize, divided by the fanout of 1.
-    expect(job.eta_seconds).toBe(175);
+    expect(job.eta_seconds).toBeNull();
     expect(job.eta_state).toBe("estimating");
-    expect(job.eta_label).toBe("~3 min");
+    expect(job.eta_label).toBeNull();
+  });
+
+  it("only reports download preparation for a ready sections-only book with a live lease", () => {
+    const base = {
+      id: "j", status: "ready", processing_lease_token: "internal", lease_expires_at: now() + 60,
+    };
+    const preparing = serializeJob(base);
+    expect(preparing.download_preparing).toBe(true);
+    expect(preparing).not.toHaveProperty("processing_lease_token");
+    expect(preparing.eta_label).toBeNull();
+    expect(serializeJob({ ...base, lease_expires_at: now() - 1 }).download_preparing).toBe(false);
+    expect(serializeJob({ ...base, audio_storage_path: "a/full.mp3" }).download_preparing).toBe(false);
+    expect(serializeJob({ ...base, job_kind: "stream" }).download_preparing).toBe(false);
   });
 
   it("leaves stream jobs without a section ETA", () => {

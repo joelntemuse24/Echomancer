@@ -30,6 +30,7 @@ export const UX = {
 /** One quiet line under the waiting dots. */
 export const WAIT = {
   ingest: ["Reading your book"],
+  queued: ["Waiting to start"],
   generating: ["Making the audiobook"],
   startingEngine: ["Starting the clone voice…"],
 } as const;
@@ -49,12 +50,13 @@ export function voiceEngineStarting(job: {
   catalog_voice_id?: string | null;
   status?: string | null;
   waiting_for_text?: boolean | null;
+  generation_started_at?: number | null;
   first_section_at?: number | null;
   audio_url?: string | null;
   segments?: Array<{ path?: string | null; status?: string | null }> | null;
 }): boolean {
   if (job.waiting_for_text) return false;
-  if (job.status !== "processing" && job.status !== "queued") return false;
+  if (job.status !== "processing" && !(job.status === "queued" && job.generation_started_at)) return false;
   const voice = job.catalog_voice_id ?? "";
   if (!voice.startsWith("clone:")) return false;
   if (job.first_section_at) return false;

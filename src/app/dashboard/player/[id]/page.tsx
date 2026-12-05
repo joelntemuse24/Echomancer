@@ -73,6 +73,7 @@ import {
   mediaSessionFields,
   type PlayerChapter,
 } from "@/lib/player/chapter-nav";
+import { GenerationSubtitle } from "@/components/generation-subtitle";
 import { PlayerSeekGroup } from "@/components/player-seek-group";
 import { PlayerSpeedControl } from "@/components/player-speed-control";
 import { assignPlaybackRate } from "@/lib/player/playback-speed";
@@ -173,6 +174,7 @@ interface Job {
   audio_url?: string | null;
   /** Presigned R2 attachment link for a finished book (see direct-download.ts). */
   download_url?: string;
+  download_preparing?: boolean;
   duration_seconds: number | null;
   error_message: string | null;
   warning?: string | null;
@@ -201,7 +203,9 @@ interface Job {
   eta_seconds?: number | null;
   eta_label?: string | null;
   catalog_voice_id?: string | null;
+  generation_started_at?: number | null;
   first_section_at?: number | null;
+  last_section_at?: number | null;
   eta_state?: "estimating" | "live" | "finalizing" | "done" | null;
   playback_grant?: string | null;
 }
@@ -899,9 +903,10 @@ function PlayerPageInner({ id }: { id: string }) {
   useEffect(() => {
     if (!jobStatus) return;
     const isStream = forceStream || jobKind === "stream";
-    // Poll take-home while generating; also poll streams for budget/status.
+    // Section playback can be ready while the complete download is still being prepared.
     const finished =
-      jobStatus === "ready" && (forceSegments || Boolean(job?.audio_url));
+      jobStatus === "ready" && !job?.download_preparing &&
+      (forceSegments || Boolean(job?.audio_url));
     if (
       !isStream &&
       (jobStatus === "failed" || jobStatus === "cancelled" || finished)
@@ -960,10 +965,7 @@ function PlayerPageInner({ id }: { id: string }) {
               currentSection: jobRef.current?.current_section,
               totalSections: jobRef.current?.total_sections,
               segments: jobRef.current?.segments,
-              etaLabel: jobRef.current?.eta_label,
-              etaState: jobRef.current?.eta_state,
               waitingForText: jobRef.current?.waiting_for_text,
-              provider: jobRef.current?.tts_provider,
             }).phase === "finishing",
         });
       }
@@ -1000,6 +1002,10 @@ function PlayerPageInner({ id }: { id: string }) {
             prev.current_section !== next.current_section ||
             prev.total_sections !== next.total_sections ||
             prev.audio_url !== next.audio_url ||
+            prev.download_preparing !== next.download_preparing ||
+            prev.generation_started_at !== next.generation_started_at ||
+            prev.first_section_at !== next.first_section_at ||
+            prev.last_section_at !== next.last_section_at ||
             prev.error_message !== next.error_message ||
             prev.duration_seconds !== next.duration_seconds ||
             prev.waiting_for_text !== next.waiting_for_text ||
@@ -1055,7 +1061,7 @@ function PlayerPageInner({ id }: { id: string }) {
       document.removeEventListener("visibilitychange", onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, jobStatus, jobKind, job?.audio_url, forceStream, forceSegments]);
+  }, [id, jobStatus, jobKind, job?.audio_url, job?.download_preparing, forceStream, forceSegments]);
 
   useEffect(() => {
     if (forceStream || forceSegments || jobStatus !== "ready" ||
@@ -2490,15 +2496,23 @@ function PlayerPageInner({ id }: { id: string }) {
 
   const narration = generationStatus({
     status: job.status,
+    jobKind: isStreamMode ? "stream" : job.job_kind,
+    catalogVoiceId: job.catalog_voice_id,
+    generationStartedAt: job.generation_started_at,
+    firstSectionAt: job.first_section_at,
+    audioUrl: job.audio_url,
     currentSection: job.current_section,
     totalSections: job.total_sections,
     segments: job.segments,
-    etaLabel: job.waiting_for_text ? "Estimating…" : smoothedEtaLabel,
-    etaState: job.waiting_for_text ? "estimating" : job.eta_state,
+    etaLabel: smoothedEtaLabel,
+    etaState: job.eta_state,
     waitingForText: job.waiting_for_text,
-    provider: job.tts_provider,
+    downloadPreparing: job.download_preparing,
   });
-  const statusLine = playerStatusLine(job, narration.line);
+  const statusLine = narration.activity
+    ? (narration.percent ?? 0) > 0 ? narration.line : null
+    : playerStatusLine(job, narration.line);
+  const showFocus = Boolean(focusTranscript && transcript);
   const showPlay = playerShowsPlay(job.status);
 
   return (
@@ -2547,11 +2561,7 @@ function PlayerPageInner({ id }: { id: string }) {
         {chapterNav && view.line ? (
           <NowPlayingLine line={view.line} open={chaptersOpen} onToggle={toggleChapters} />
         ) : null}
-        {statusLine ? (
-          <p className="text-xs text-muted-foreground" role="status">
-            {statusLine}
-          </p>
-        ) : null}
+        <GenerationSubtitle activity={narration.activity} line={statusLine} announce={!showFocus} />
         {job.status === "failed" ? (
           <p className="text-xs text-muted-foreground" role="alert">
             {customerBookStatus(job.error_message, "failed") ?? UX.failed}
@@ -2698,6 +2708,7 @@ function PlayerPageInner({ id }: { id: string }) {
           playback={showPlay}
           bookTitle={job.book_title}
           statusLine={statusLine}
+          generationActivity={narration.activity}
           chapterTitle={chapterNav ? view.dragLabel : null}
           playing={isPlaying}
           speed={speed}

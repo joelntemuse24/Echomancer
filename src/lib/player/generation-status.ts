@@ -1,5 +1,9 @@
 import { etaLabelSuffix } from "@/lib/tts/eta";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
+import { voiceEngineStarting, WAIT } from "@/lib/ux-copy";
+
+const DOWNLOAD_PREPARING = "Preparing download…";
+const LISTEN_WITHOUT_DOWNLOAD = `Ready to listen · ${DOWNLOAD_PREPARING}`;
 
 const OPEN = new Set(["queued", "processing", "waiting"]);
 
@@ -13,6 +17,11 @@ export type GenerationPhase =
 
 export interface GenerationInput {
   status: string;
+  jobKind?: string | null;
+  catalogVoiceId?: string | null;
+  generationStartedAt?: number | null;
+  firstSectionAt?: number | null;
+  audioUrl?: string | null;
   currentSection?: number | null;
   totalSections?: number | null;
   segments?: Array<{
@@ -23,14 +32,15 @@ export interface GenerationInput {
   etaLabel?: string | null;
   etaState?: string | null;
   waitingForText?: boolean | null;
-  /** Accepted so Kokoro, Fish, and S2 share this view. The math does not branch on it. */
-  provider?: string | null;
+  downloadPreparing?: boolean | null;
 }
 
 export interface GenerationView {
   phase: GenerationPhase;
-  /** Player status line. Null for a ready or failed book, which has its own copy. */
+  /** Status to show alongside the player or Library progress. */
   line: string | null;
+  /** Stable phase copy for the subtitle and polite announcements. */
+  activity: string | null;
   showStop: boolean;
   /** Ready sections over the outline. Null while the outline is unknown. */
   percent: number | null;
@@ -59,12 +69,6 @@ function readySections(
   return ready.size;
 }
 
-function etaBit(input: GenerationInput): string {
-  if (input.waitingForText) return "Estimating…";
-  if (!input.etaLabel) return "Estimating…";
-  return etaLabelSuffix(input.etaLabel, input.etaState) || "Estimating…";
-}
-
 /**
  * One view of a generating book for the player (main and focus) and the library.
  *
@@ -76,10 +80,12 @@ function etaBit(input: GenerationInput): string {
  */
 export function generationStatus(input: GenerationInput): GenerationView {
   const status = input.status;
+  const takehome = input.jobKind !== "stream";
   if (status === "cancelled") {
     return {
       phase: "stopped",
       line: "Stopped",
+      activity: null,
       showStop: false,
       percent: null,
       meter: 0,
@@ -90,6 +96,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
     return {
       phase: "failed",
       line: null,
+      activity: null,
       showStop: false,
       percent: null,
       meter: 0,
@@ -99,7 +106,8 @@ export function generationStatus(input: GenerationInput): GenerationView {
   if (status === "ready") {
     return {
       phase: "ready",
-      line: null,
+      line: input.downloadPreparing ? LISTEN_WITHOUT_DOWNLOAD : null,
+      activity: takehome && input.downloadPreparing ? LISTEN_WITHOUT_DOWNLOAD : null,
       showStop: false,
       percent: 100,
       meter: 100,
@@ -110,6 +118,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
     return {
       phase: "idle",
       line: null,
+      activity: null,
       showStop: false,
       percent: null,
       meter: 0,
@@ -123,36 +132,62 @@ export function generationStatus(input: GenerationInput): GenerationView {
     fromSegments != null
       ? fromSegments
       : Math.max(0, Math.floor(input.currentSection ?? 0));
-  const eta = etaBit(input);
 
-  if (input.waitingForText || !(total > 0)) {
+  const reading = status === "waiting" || input.waitingForText;
+  let activity: string | null = null;
+  if (takehome) {
+    if (reading) activity = WAIT.ingest[0];
+    else if (total > 0 && done >= total) activity = LISTEN_WITHOUT_DOWNLOAD;
+    else if (Array.isArray(input.segments) && input.segments.some((segment) => segment?.status === "mastering")) {
+      activity = "Mastering the audio";
+    } else if (done === 0 && voiceEngineStarting({
+      status,
+      catalog_voice_id: input.catalogVoiceId,
+      generation_started_at: input.generationStartedAt,
+      first_section_at: input.firstSectionAt,
+      audio_url: input.audioUrl,
+    })) {
+      activity = "Preparing cloned narration";
+    } else if (status === "queued" && done === 0 && !input.generationStartedAt) {
+      activity = WAIT.queued[0];
+    } else {
+      activity = total > 0 ? "Rendering narration" : WAIT.generating[0];
+    }
+  }
+  if (reading || !(total > 0) || done === 0) {
+    const line = reading ? WAIT.ingest[0]
+      : status === "queued" ? WAIT.queued[0]
+      : WAIT.generating[0];
     return {
       phase: "running",
-      line: "Estimating…",
+      line,
+      activity,
       showStop: true,
-      percent: null,
+      percent: !reading && total > 0 ? 0 : null,
       meter: 0,
-      meterLabel: "Estimating…",
+      meterLabel: line,
     };
   }
 
   if (done >= total) {
-    const tail = eta && eta !== "Estimating…" ? ` · ${eta}` : "";
     return {
       phase: "finishing",
-      line: `Finishing…${tail}`,
+      line: LISTEN_WITHOUT_DOWNLOAD,
+      activity,
       showStop: true,
       percent: 100,
       meter: 100,
-      meterLabel: "Finishing…",
+      meterLabel: DOWNLOAD_PREPARING,
     };
   }
 
   const percent = narrationProgressPercent(done, total);
+  const eta = input.etaState === "live" ? etaLabelSuffix(input.etaLabel) : "";
   const tail = eta ? ` · ${eta}` : "";
   return {
     phase: "running",
     line: `${done} of ${total} · ${percent}%${tail}`,
+    activity,
     showStop: true,
     percent,
     meter: percent,
