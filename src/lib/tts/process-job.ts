@@ -98,10 +98,8 @@ import {
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
 import {
-  beginOmniVoicePrewarm,
   finishOmniVoicePrewarm,
   joinOmniVoicePrewarm,
-  omnivoicePrewarmLive,
 } from "@/lib/tts/omnivoice-prewarm";
 import { FALLBACK_CALL_WALL_MS } from "@/lib/tts/providers/modal-clone-call";
 import {
@@ -1523,13 +1521,9 @@ async function renderOmniVoiceMisses(
     await noteCloneGpuWait(opts.jobId, opts.lease, {
       clone_wait_started_at: opts.waitStartedAt,
     });
-    // A page-open warm holds 60s and stops when the tab hides. Make
-    // starts or lengthens the full hold, then joins that POST so the
-    // render uses the same container (max_containers is 2).
+    // Let the render restore the container when no warm is in flight.
+    // Joining an existing warm avoids racing it for another container.
     const warmAt = Date.now();
-    if (opts.userId && !omnivoicePrewarmLive(opts.userId)) {
-      await beginOmniVoicePrewarm(opts.userId).catch(() => undefined);
-    }
     await joinOmniVoicePrewarm(opts.userId).catch(() => undefined);
     if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
       throw new LeaseLostError(opts.jobId);

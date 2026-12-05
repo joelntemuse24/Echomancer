@@ -28,6 +28,7 @@ import {
   endpointOf,
 } from "@/lib/tts/providers/modal-endpoints.fixture";
 import { CLONE_ENGINE_FAILED, voiceEngineStarting } from "@/lib/ux-copy";
+import * as omniPrewarm from "@/lib/tts/omnivoice-prewarm";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
 const CLONE_ID = "clone:96a74157-aaaa-4bbb-8ccc-ddddeeeeffff";
@@ -126,6 +127,7 @@ function warmPool(sections: number) {
 
 beforeEach(async () => {
   vi.restoreAllMocks();
+  omniPrewarm.resetOmniVoicePrewarmForTests();
   await resetDatabase();
   process.env.TTS_SECTIONS_PER_TICK = "2";
   delete process.env.TTS_TAKEHOME_FANOUT;
@@ -271,7 +273,7 @@ describe("clone provider pinning", () => {
     expect(String(moved?.warning ?? "")).toContain("OmniVoice");
   });
 
-  it("does not switch engines when the OmniVoice call times out", async () => {
+  it("posts a cold OmniVoice render directly and keeps the pin on timeout", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
     );
@@ -303,12 +305,52 @@ describe("clone provider pinning", () => {
     expect(row?.status).toBe("queued");
     expect(row?.processing_lease_token).toBeNull();
     expect(Number(row?.sched_not_before ?? 0)).toBeGreaterThan(Math.floor(Date.now() / 1000));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const bodies = fetchMock.mock.calls.map((call) =>
       JSON.parse(String((call[1] as RequestInit | undefined)?.body))
     );
-    expect(bodies.filter((body) => body.warm === true)).toHaveLength(1);
-    expect(bodies.filter((body) => Array.isArray(body.items))).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({
+      items: [expect.objectContaining({ key: "0", text: expect.any(String) })],
+      reference_audio_base64: expect.any(String),
+    });
+    expect(bodies[0].warm).toBeUndefined();
+  });
+
+  it("joins a user's in-flight OmniVoice warm before rendering", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    const warmResponse = Promise.withResolvers<Response>();
+    const requests: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      if (String(url) !== process.env.OMNIVOICE_TTS_URL) {
+        throw new Error(`unexpected ${String(url)}`);
+      }
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (body.warm === true) {
+        requests.push("warm");
+        return warmResponse.promise;
+      }
+      requests.push("render");
+      return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await seedCloneJob("A sentence. ".repeat(40));
+    await fakeAdapter();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const warm = omniPrewarm.beginOmniVoicePrewarm(USER_A);
+    const join = vi.spyOn(omniPrewarm, "joinOmniVoicePrewarm");
+    const tick = processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+    try {
+      await vi.waitFor(() => expect(join).toHaveBeenCalledWith(USER_A), { timeout: 10_000 });
+      expect(requests).toEqual(["warm"]);
+    } finally {
+      warmResponse.resolve(new Response(JSON.stringify({ ok: true, warm: true })));
+      await Promise.all([warm, tick]);
+    }
+    expect(requests).toEqual(["warm", "render"]);
+    expect((await tick).deferred).toBe(true);
   });
 
   it("aborts an in-flight OmniVoice call when the book is cancelled", async () => {
@@ -361,7 +403,8 @@ describe("clone provider pinning", () => {
             items?: unknown;
           };
           return Array.isArray(body.items);
-        })
+        }),
+        { timeout: 10_000 }
       );
       await execute(
         `UPDATE jobs SET status = 'cancelled', error_message = 'Cancelled by user',
