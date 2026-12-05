@@ -27,13 +27,15 @@ import {
 } from "@/lib/cpu/deadlines";
 import { commitSectionAudio, promoteFinishedSections } from "@/lib/cpu/section-publish";
 import {
+  claimCpuTask,
   completeCpuTask,
   CPU_TASK_MAX_ATTEMPTS,
   enqueueCpuTask,
   getCpuTask,
   requeueExpiredCpuTasks,
 } from "@/lib/cpu/tasks";
-import { publishFinishedConcat, redispatchQueuedCpuTasks, runCpuTask } from "@/lib/cpu/runner";
+import { redispatchQueuedCpuTasks, runCpuTask } from "@/lib/cpu/runner";
+import * as concatAudio from "@/lib/tts/concat-audio";
 import { resetModalWorkspaceDisabled } from "@/lib/modal/workspace-disabled";
 import { haltBook, resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { readFileSync } from "node:fs";
@@ -749,7 +751,7 @@ describe("queued cpu tasks are redispatched", () => {
     }
   });
 
-  it("records the full file on a ready job that has no path yet", async () => {
+  it.each([null, "missing"])("publishes a full file when the ready book's path is %s", async (storedPath) => {
     const live = await import("@/lib/tts/live-join");
     const playlist = vi.spyOn(live, "syncLiveSectionPlaylist").mockResolvedValue(undefined);
     const upload = await seedUpload({
@@ -763,7 +765,7 @@ describe("queued cpu tasks are redispatched", () => {
       userId: USER_A,
       pdfStoragePath: upload,
       status: "ready",
-      audioStoragePath: null,
+      audioStoragePath: storedPath ? `audiobooks/${jobId}/missing/full.mp3` : null,
       totalSections: 1,
       segments: [
         {
@@ -778,16 +780,18 @@ describe("queued cpu tasks are redispatched", () => {
       `UPDATE jobs SET warning = ?, duration_seconds = NULL WHERE id = ?`,
       ["The full download is still being prepared.", jobId]
     );
-    await publishFinishedConcat(jobId, `audiobooks/${jobId}/full.mp3`, [
-      {
-        index: 0,
-        status: "ready",
-        path: `audiobooks/${jobId}/sections/0000.mp3`,
-        durationSeconds: 4,
-      },
-    ]);
+    vi.spyOn(concatAudio, "materializeFullAudiobook").mockImplementation(
+      async (_id, _segments, _total, opts) =>
+        (await uploadFile(opts!.outputPrefix!, "full.mp3", fakeMp3(), "audio/mpeg")).path
+    );
+    const taskId = `concat:${jobId}`;
+    const owner = "c".repeat(32);
+    await enqueueCpuTask({ id: taskId, kind: "concat", jobId });
+    expect(await claimCpuTask(taskId, owner)).toBe(true);
+    expect(await runCpuTask(taskId, { adoptOwner: owner })).toBe("done");
     const row = await jobRow(jobId);
-    expect(row?.audio_storage_path).toBe(`audiobooks/${jobId}/full.mp3`);
+    expect(row?.audio_storage_path).toMatch(new RegExp(`^audiobooks/${jobId}/final/cpu-${owner}-[a-f0-9]{32}/full\\.mp3$`));
+    expect((await getCpuTask(taskId))?.output_path).toBe(row?.audio_storage_path);
     expect(row?.duration_seconds).toBe(4);
     expect(row?.warning).toBeNull();
     expect(playlist).toHaveBeenCalledWith(
@@ -795,11 +799,6 @@ describe("queued cpu tasks are redispatched", () => {
       expect.any(Array),
       { complete: true }
     );
-    await execute(`UPDATE jobs SET status = 'cancelled', audio_storage_path = NULL WHERE id = ?`, [
-      jobId,
-    ]);
-    await publishFinishedConcat(jobId, `audiobooks/${jobId}/full.mp3`, []);
-    expect((await jobRow(jobId))?.audio_storage_path).toBeNull();
   });
 });
 

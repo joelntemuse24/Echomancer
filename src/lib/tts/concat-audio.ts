@@ -25,6 +25,7 @@ import {
   loadFrozenSpeakable,
   playbackChapterAnchor,
   PLAYBACK_CHAPTERS_NAME,
+  SECTION_STARTS_NAME,
 } from "@/lib/tts/frozen-script";
 import {
   chapterSpansFromSections,
@@ -585,12 +586,14 @@ export async function materializeFullAudiobook(
     remux?: RemuxFn;
     outputPrefix?: string;
     leaseToken?: string;
+    attemptTiming?: { onDuration: (seconds: number) => void };
     /** Fired after the playable full file is on storage, before any second pass. */
     onDryUploaded?: (path: string) => Promise<void>;
   }
 ): Promise<string | null> {
   const outputPrefix = opts?.outputPrefix ?? `audiobooks/${jobId}`;
   const leaseToken = opts?.leaseToken;
+  const timingPrefix = opts?.attemptTiming ? outputPrefix : `audiobooks/${jobId}`;
   const expected = total ?? readySegmentsSorted(segments).length;
   if (!opts?.remux && !opts?.enhance && ffmpegConcatAvailable()) {
     const ready = readySegmentsSorted(segments);
@@ -677,10 +680,12 @@ export async function materializeFullAudiobook(
         ) {
           // The measured length is the only source a browser can trust for
           // a copy-joined book, so persist it for the player.
-          await execute(
+          const measuredSeconds = Math.round(streamed.totalSeconds);
+          if (opts?.attemptTiming) opts.attemptTiming.onDuration(measuredSeconds);
+          else await execute(
             `UPDATE jobs SET duration_seconds = ?, updated_at = unixepoch()
              WHERE id = ? AND deleted_at IS NULL${leaseToken ? " AND processing_lease_token = ?" : ""}`,
-            [Math.round(streamed.totalSeconds), jobId, ...(leaseToken ? [leaseToken] : [])]
+            [measuredSeconds, jobId, ...(leaseToken ? [leaseToken] : [])]
           ).catch(() => undefined);
           // sectionStarts follow the `ready` array order; chapters index sections.
           const startsBySection: number[] = [];
@@ -706,7 +711,7 @@ export async function materializeFullAudiobook(
           if (chapters.length > 0) {
             await putAudiobookObject(jobId, () =>
               uploadFile(
-                `audiobooks/${jobId}`,
+                timingPrefix,
                 PLAYBACK_CHAPTERS_NAME,
                 Buffer.from(
                   JSON.stringify({
@@ -722,8 +727,8 @@ export async function materializeFullAudiobook(
               .then(async () => {
                 await putAudiobookObject(jobId, () =>
                   uploadFile(
-                    `audiobooks/${jobId}`,
-                    "section-starts.json",
+                    timingPrefix,
+                    SECTION_STARTS_NAME,
                     Buffer.from(
                       JSON.stringify({
                         sectionStarts: startsBySection,
@@ -779,12 +784,12 @@ export async function materializeFullAudiobook(
   } catch (err) {
     if (err instanceof ConcatAssembleError && opts?.allowHoles) {
       console.warn(`[Job ${jobId}] remux failed with holes — shipping section zip`);
-      return zipAndUploadSections(jobId, segments);
+      return zipAndUploadSections(jobId, segments, timingPrefix);
     }
     if (err instanceof ConcatAssembleError) {
       console.error(`[Job ${jobId}] assemble failed:`, err.message);
       try {
-        return await zipAndUploadSections(jobId, segments);
+        return await zipAndUploadSections(jobId, segments, timingPrefix);
       } catch (zipErr) {
         console.error(`[Job ${jobId}] section zip also failed:`, zipErr);
         return null;
@@ -838,7 +843,8 @@ export async function materializeFullAudiobook(
 
 async function zipAndUploadSections(
   jobId: string,
-  segments: JobSegment[]
+  segments: JobSegment[],
+  outputPrefix: string
 ): Promise<string | null> {
   const ready = readySegmentsSorted(segments);
   if (ready.length === 0) return null;
@@ -855,7 +861,7 @@ async function zipAndUploadSections(
   if (parts.length === 0) return null;
   const zip = await zipSectionBuffers(parts);
   const uploaded = await putAudiobookObject(jobId, () =>
-    uploadFile(`audiobooks/${jobId}`, "sections.zip", zip, "application/zip")
+    uploadFile(outputPrefix, "sections.zip", zip, "application/zip")
   );
   console.log(
     `[Job ${jobId}] shipped section zip ${uploaded.path} (${parts.length} sections) because remux was unavailable`

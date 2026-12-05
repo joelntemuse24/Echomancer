@@ -14,9 +14,9 @@ import {
   cpuDispatchWaitMs,
   cpuPlacementLeaseSeconds,
   cpuWorkBudgetSeconds,
+  lateCpuObjectWaitMs,
 } from "@/lib/cpu/deadlines";
 import { CpuSaturatedError } from "@/lib/cpu/errors";
-import { waitForLateCpuOutput } from "@/lib/cpu/late-output";
 import {
   CPU_TASK_LEASE_SECONDS,
   CPU_TASK_MAX_ATTEMPTS,
@@ -44,9 +44,11 @@ import {
 } from "@/lib/modal/workspace-disabled";
 import { runInsideCpuTask, tryCpuSlot, type LocalCpuKind } from "@/lib/cpu/task-slot";
 import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
-import { execute, queryOne } from "@/lib/turso";
-import { isPlayableBookPath } from "@/lib/tts/concat-audio";
+import { execute, executeBatch, queryOne } from "@/lib/turso";
+import { isPlayableBookPath, materializeFullAudiobook } from "@/lib/tts/concat-audio";
+import { PLAYBACK_CHAPTERS_NAME, SECTION_STARTS_NAME } from "@/lib/tts/frozen-script";
 import { syncLiveSectionPlaylist } from "@/lib/tts/live-join";
+import { parseSegmentMap } from "@/lib/tts/section-index";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
 import type { JobSegment } from "@/lib/tts/types";
 import { checkTranscriptAlignment, transcribeLocally } from "@/lib/tts/transcript-qa";
@@ -100,7 +102,6 @@ async function jobStopped(jobId: string | null): Promise<boolean> {
 async function executeTask(row: CpuTaskRow): Promise<void> {
   if (row.kind === "master") await executeMaster(row);
   else if (row.kind === "whisper") await executeWhisper(row);
-  else if (row.kind === "concat") await executeConcat(row);
   else if (row.kind === "extract") await executeExtract(row);
   else throw new Error(`unknown cpu task ${row.kind}`);
 }
@@ -166,103 +167,91 @@ async function executeWhisper(row: CpuTaskRow): Promise<void> {
   }
 }
 
-async function executeConcat(row: CpuTaskRow): Promise<void> {
-  if (!row.job_id) throw new Error("concat task is missing a job");
-  const { materializeFullAudiobook } = await import("@/lib/tts/concat-audio");
-  const { parseSegmentMap } = await import("@/lib/tts/section-index");
+async function executeConcat(row: CpuTaskRow, owner: string): Promise<CpuRunResult> {
+  const jobId = row.job_id;
+  if (!jobId) throw new Error("concat task is missing a job");
   const job = await queryOne<{
     segments_json: string | null;
     total_sections: number | null;
+    audio_storage_path: string | null;
     status: string;
     deleted_at: number | null;
-  }>(
-    `SELECT segments_json, total_sections, status, deleted_at FROM jobs WHERE id = ?`,
-    [row.job_id]
-  );
+  }>(`SELECT segments_json, total_sections, audio_storage_path, status, deleted_at FROM jobs WHERE id = ?`,
+    [jobId]);
   if (!job || job.deleted_at != null || job.status === "cancelled") {
     throw new Error("job cancelled before concat");
   }
   const segments = parseSegmentMap(job.segments_json);
-  const originalSegments = job.segments_json;
-  // section-publish imports this module, so the repair stays a call-time import.
-  const { repairReadySectionDurations } = await import("@/lib/cpu/section-publish");
-  if (originalSegments != null && (await repairReadySectionDurations(segments))) {
-    // Only replace the JSON this task read. A later segment write wins.
-    await execute(
-      `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
-       WHERE id = ? AND segments_json = ?`,
-      [JSON.stringify(segments), row.job_id, originalSegments]
-    );
-  }
   const total = job.total_sections ?? segments.length;
-  const ready = segments.filter((segment) => segment.status === "ready").length;
-  if (ready !== total || segments.some((segment) => segment.status !== "ready")) {
+  if (segments.length !== total || segments.some((segment) => segment.status !== "ready")) {
     throw new Error("concat refused: the book is not complete");
   }
-  const produced = await materializeFullAudiobook(row.job_id, segments, total, {
+  // section-publish imports this module, so the repair stays a call-time import.
+  const { repairReadySectionDurations } = await import("@/lib/cpu/section-publish");
+  const repaired = job.segments_json != null && (await repairReadySectionDurations(segments));
+  const outputPrefix = `audiobooks/${jobId}/final/cpu-${owner}-${newToken()}`;
+  let measuredDuration: number | null = null;
+  const produced = await materializeFullAudiobook(jobId, segments, total, {
     allowHoles: false,
+    outputPrefix,
+    attemptTiming: {
+      onDuration: (seconds) => { measuredDuration = seconds; },
+    },
   });
   if (!produced) throw new Error("concat produced no file");
-  if (await jobStopped(row.job_id)) {
-    await deleteFile(produced).catch(() => undefined);
-    throw new Error("job cancelled before concat");
-  }
-  await publishFinishedConcat(row.job_id, produced, segments);
-}
 
-/**
- * A book can already be `ready` with a null `audio_storage_path` when this
- * concat runs. The drain does not claim that row again, so the file, the
- * duration, and the playlist end have to land here.
- */
-export async function publishFinishedConcat(
-  jobId: string,
-  path: string,
-  segments: JobSegment[]
-): Promise<void> {
-  if (!isPlayableBookPath(path)) return;
-  const job = await queryOne<{
-    status: string;
-    deleted_at: number | null;
-    audio_storage_path: string | null;
-    duration_seconds: number | null;
-  }>(
-    `SELECT status, deleted_at, audio_storage_path, duration_seconds FROM jobs WHERE id = ?`,
-    [jobId]
-  );
-  if (!job || job.deleted_at != null || job.status === "cancelled") return;
-  if (!job.audio_storage_path) {
-    await execute(
-      `UPDATE jobs SET audio_storage_path = ?, warning = NULL, updated_at = unixepoch()
-       WHERE id = ? AND status != 'cancelled' AND deleted_at IS NULL
-         AND (audio_storage_path IS NULL OR audio_storage_path = '')`,
-      [path, jobId]
-    );
+  const playable = isPlayableBookPath(produced);
+  const storedPath = job.audio_storage_path;
+  const missingPath =
+    playable && job.status === "ready" && storedPath && !(await fileExists(storedPath))
+      ? storedPath
+      : null;
+  const estimatedDuration = segments.reduce((sum, segment) => sum + (segment.durationSeconds ?? 0), 0);
+  // Publish the exact output recorded by the live claim in this write batch.
+  const thisCompletion = `EXISTS (SELECT 1 FROM cpu_tasks WHERE id = ? AND status = 'done' AND output_path = ?)`;
+  const [completion] = await executeBatch([
+    {
+      sql: `UPDATE cpu_tasks SET status = 'done', output_path = ?, owner_token = NULL,
+        lease_expires_at = NULL, error_message = NULL, finished_at = unixepoch(), updated_at = unixepoch()
+        WHERE id = ? AND owner_token = ? AND status = 'claimed' AND lease_expires_at > unixepoch()
+          AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND deleted_at IS NULL AND status != 'cancelled')`,
+      args: [produced, row.id, owner, jobId],
+    },
+    {
+      sql: `UPDATE jobs SET audio_storage_path = ?, warning = NULL,
+        duration_seconds = COALESCE(?, duration_seconds, ?), updated_at = unixepoch()
+        WHERE id = ? AND ? AND (audio_storage_path IS NULL OR audio_storage_path = '' OR audio_storage_path = ?)
+          AND deleted_at IS NULL AND status != 'cancelled' AND ${thisCompletion}`,
+      args: [produced, measuredDuration, estimatedDuration || null, jobId, playable, missingPath, row.id, produced],
+    },
+    {
+      sql: `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
+        WHERE id = ? AND ? AND segments_json = ?
+          AND deleted_at IS NULL AND status != 'cancelled' AND ${thisCompletion}`,
+      args: [JSON.stringify(segments), jobId, repaired, job.segments_json, row.id, produced],
+    },
+  ]);
+  if (completion?.rowsAffected !== 1) {
+    const outputs = [
+      produced,
+      `${outputPrefix}/${PLAYBACK_CHAPTERS_NAME}`,
+      `${outputPrefix}/${SECTION_STARTS_NAME}`,
+    ];
+    await Promise.all(outputs.map((path) => deleteFile(path).catch(() => undefined)));
+    if (await jobStopped(jobId)) throw new Error("job cancelled before concat");
+    return "lost";
   }
-  if (job.duration_seconds == null) {
-    const total = segments.reduce(
-      (sum, segment) => sum + (segment.durationSeconds ?? 0),
-      0
+  if (playable) {
+    const playlistSegments = segments.map((segment) =>
+      segment.status === "ready" && segment.path.endsWith(".mp3")
+        ? { ...segment, mastered: true }
+        : segment
     );
-    if (total > 0) {
-      await execute(
-        `UPDATE jobs SET duration_seconds = ?
-         WHERE id = ? AND duration_seconds IS NULL
-           AND deleted_at IS NULL AND status != 'cancelled'`,
-        [total, jobId]
-      );
-    }
+    await syncLiveSectionPlaylist(jobId, playlistSegments, { complete: true }).catch((err) => {
+      console.warn(`[cpu] ${row.id} playlist update failed`, err);
+    });
   }
-  if (segments.length === 0) return;
-  // Concat already required every section to be ready. The playlist
-  // prefix stops at the first section that is not flagged mastered, so
-  // a finished book closes from the ready mp3s.
-  const playlistSegments = segments.map((segment) =>
-    segment.status === "ready" && segment.path.endsWith(".mp3")
-      ? { ...segment, mastered: true }
-      : segment
-  );
-  await syncLiveSectionPlaylist(jobId, playlistSegments, { complete: true });
+  return "done";
 }
 
 const cpuRedispatchInflight = new Set<string>();
@@ -600,11 +589,12 @@ async function runOwned(
       await failCpuTask(taskId, owner, "cpu deadline passed before the task started");
       return "failed";
     }
-    await runInsideCpuTask(() => executeTask(owned));
-    const live = await heartbeatCpuTask(taskId, owner);
-    if (!live) return "lost";
-    const ok = await completeCpuTask(taskId, owner);
-    const result: CpuRunResult = ok ? "done" : "lost";
+    const result = await runInsideCpuTask(async () => {
+      if (row.kind === "concat") return executeConcat(row, owner);
+      await executeTask(owned);
+      if (!(await heartbeatCpuTask(taskId, owner))) return "lost";
+      return (await completeCpuTask(taskId, owner)) ? "done" : "lost";
+    });
     const finished = await getCpuTask(taskId);
     logCpu({
       event: "cpu_task",
@@ -774,16 +764,18 @@ export async function holdBookConcat(jobId: string): Promise<
   }
   if (cpuRunner() === "modal") {
     const result = await runCpuTask(id);
-    if (result === "done" && (await fileExists(output))) {
-      return { kind: "already", path: output };
-    }
     if (result === "failed") return { kind: "failed" };
     if (result === "unavailable") return { kind: "unavailable" };
-    // The accept timeout keeps the placement. The encode can still land
-    // full.mp3. Waiting here publishes it in this wave.
-    if (result === "accepted") {
-      if (await waitForLateCpuOutput({ taskId: id, outputPath: output })) {
-        return { kind: "already", path: output };
+    if (result === "accepted" || result === "done") {
+      const deadline = Date.now() + lateCpuObjectWaitMs();
+      for (;;) {
+        const settled = await getCpuTask(id);
+        if (settled?.status === "done" && settled.output_path && (await fileExists(settled.output_path))) {
+          return { kind: "already", path: settled.output_path };
+        }
+        if (settled?.status === "failed") return { kind: "failed" };
+        if (settled?.status !== "claimed" || Date.now() >= deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }
     return { kind: "deferred" };
@@ -801,9 +793,9 @@ export async function holdBookConcat(jobId: string): Promise<
     return { kind: "deferred" };
   }
   const claimedRow = await getCpuTask(id);
-  if (claimedRow && (await finishStoredConcat(claimedRow, owner))) {
+  if (claimedRow?.output_path && (await finishStoredConcat(claimedRow, owner))) {
     if (slot !== "unavailable") await slot.release();
-    return { kind: "already", path: output };
+    return { kind: "already", path: claimedRow.output_path };
   }
   let finished = false;
   return {
