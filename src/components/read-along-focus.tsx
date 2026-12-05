@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { GenerationSubtitle } from "@/components/generation-subtitle";
 import { PlayerSeekGroup } from "@/components/player-seek-group";
 import { PlayerSpeedControl } from "@/components/player-speed-control";
 import { usePreciseSeek } from "@/hooks/use-precise-seek";
@@ -69,6 +70,7 @@ export function ReadAlongFocus({
   onSeek,
   bookTitle,
   statusLine,
+  generationActivity = null,
   chapterTitle,
   playing,
   speed,
@@ -90,6 +92,7 @@ export function ReadAlongFocus({
   onSeek?: (charIndex: number) => void;
   bookTitle: string;
   statusLine?: string | null;
+  generationActivity?: string | null;
   chapterTitle: string | null;
   playing: boolean;
   speed: number;
@@ -192,11 +195,7 @@ export function ReadAlongFocus({
       <div className="flex shrink-0 items-start justify-between gap-3 px-4 pt-3 md:px-8">
         <div className="min-w-0">
           <p className="truncate font-serif text-sm text-muted-foreground">{bookTitle}</p>
-          {statusLine ? (
-            <p className="text-xs text-muted-foreground" role="status">
-              {statusLine}
-            </p>
-          ) : null}
+          <GenerationSubtitle activity={generationActivity} line={statusLine} />
           {chapterTitle ? (
             <p className="truncate font-serif text-base text-foreground">{chapterTitle}</p>
           ) : null}

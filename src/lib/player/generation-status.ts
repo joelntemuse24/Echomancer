@@ -1,6 +1,6 @@
 import { etaLabelSuffix } from "@/lib/tts/eta";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
-import { WAIT } from "@/lib/ux-copy";
+import { voiceEngineStarting, WAIT } from "@/lib/ux-copy";
 
 const DOWNLOAD_PREPARING = "Preparing download…";
 const LISTEN_WITHOUT_DOWNLOAD = `Ready to listen · ${DOWNLOAD_PREPARING}`;
@@ -17,6 +17,11 @@ export type GenerationPhase =
 
 export interface GenerationInput {
   status: string;
+  jobKind?: string | null;
+  catalogVoiceId?: string | null;
+  generationStartedAt?: number | null;
+  firstSectionAt?: number | null;
+  audioUrl?: string | null;
   currentSection?: number | null;
   totalSections?: number | null;
   segments?: Array<{
@@ -34,6 +39,8 @@ export interface GenerationView {
   phase: GenerationPhase;
   /** Status to show alongside the player or Library progress. */
   line: string | null;
+  /** Stable phase copy for the subtitle and polite announcements. */
+  activity: string | null;
   showStop: boolean;
   /** Ready sections over the outline. Null while the outline is unknown. */
   percent: number | null;
@@ -73,10 +80,12 @@ function readySections(
  */
 export function generationStatus(input: GenerationInput): GenerationView {
   const status = input.status;
+  const takehome = input.jobKind !== "stream";
   if (status === "cancelled") {
     return {
       phase: "stopped",
       line: "Stopped",
+      activity: null,
       showStop: false,
       percent: null,
       meter: 0,
@@ -87,6 +96,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
     return {
       phase: "failed",
       line: null,
+      activity: null,
       showStop: false,
       percent: null,
       meter: 0,
@@ -97,6 +107,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
     return {
       phase: "ready",
       line: input.downloadPreparing ? LISTEN_WITHOUT_DOWNLOAD : null,
+      activity: takehome && input.downloadPreparing ? LISTEN_WITHOUT_DOWNLOAD : null,
       showStop: false,
       percent: 100,
       meter: 100,
@@ -107,6 +118,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
     return {
       phase: "idle",
       line: null,
+      activity: null,
       showStop: false,
       percent: null,
       meter: 0,
@@ -122,6 +134,26 @@ export function generationStatus(input: GenerationInput): GenerationView {
       : Math.max(0, Math.floor(input.currentSection ?? 0));
 
   const reading = status === "waiting" || input.waitingForText;
+  let activity: string | null = null;
+  if (takehome) {
+    if (reading) activity = WAIT.ingest[0];
+    else if (total > 0 && done >= total) activity = LISTEN_WITHOUT_DOWNLOAD;
+    else if (Array.isArray(input.segments) && input.segments.some((segment) => segment?.status === "mastering")) {
+      activity = "Mastering the audio";
+    } else if (done === 0 && voiceEngineStarting({
+      status,
+      catalog_voice_id: input.catalogVoiceId,
+      generation_started_at: input.generationStartedAt,
+      first_section_at: input.firstSectionAt,
+      audio_url: input.audioUrl,
+    })) {
+      activity = "Preparing cloned narration";
+    } else if (status === "queued" && done === 0 && !input.generationStartedAt) {
+      activity = WAIT.queued[0];
+    } else {
+      activity = total > 0 ? "Rendering narration" : WAIT.generating[0];
+    }
+  }
   if (reading || !(total > 0) || done === 0) {
     const line = reading ? WAIT.ingest[0]
       : status === "queued" ? WAIT.queued[0]
@@ -129,6 +161,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
     return {
       phase: "running",
       line,
+      activity,
       showStop: true,
       percent: !reading && total > 0 ? 0 : null,
       meter: 0,
@@ -140,6 +173,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
     return {
       phase: "finishing",
       line: LISTEN_WITHOUT_DOWNLOAD,
+      activity,
       showStop: true,
       percent: 100,
       meter: 100,
@@ -153,6 +187,7 @@ export function generationStatus(input: GenerationInput): GenerationView {
   return {
     phase: "running",
     line: `${done} of ${total} · ${percent}%${tail}`,
+    activity,
     showStop: true,
     percent,
     meter: percent,

@@ -28,7 +28,8 @@ import { libraryCardCanOpen, libraryCardCanPlay } from "@/lib/library/card-play"
 import { omitRemovedJobs } from "@/lib/library/omit-removed-jobs";
 import { libraryResumeLabel } from "@/lib/player/playback-position";
 import { generationStatus } from "@/lib/player/generation-status";
-import { libraryStatus, playerStatusLine, UX } from "@/lib/ux-copy";
+import { GenerationSubtitle } from "@/components/generation-subtitle";
+import { libraryStatus, UX } from "@/lib/ux-copy";
 import { smoothedLabelFor, type EtaPrevMap } from "@/hooks/use-smoothed-eta";
 import {
   audiobookDownloadUrl,
@@ -559,6 +560,10 @@ export default function QueuePage() {
           const progress = open && (active || job.download_preparing) && job.job_kind !== "stream"
             ? generationStatus({
                 status: job.status,
+                catalogVoiceId: job.catalog_voice_id,
+                generationStartedAt: job.generation_started_at,
+                firstSectionAt: job.first_section_at,
+                audioUrl: job.audio_url,
                 currentSection: job.current_section,
                 totalSections: job.total_sections,
                 segments: job.segments,
@@ -569,9 +574,7 @@ export default function QueuePage() {
               })
             : null;
           const meter = progress?.meter ?? job.progress;
-          const status = progress && (progress.percent == null || progress.meter === 0 || progress.phase === "ready")
-            ? playerStatusLine(job, progress.line)
-            : libraryStatus(job).label;
+          const status = libraryStatus(job).label;
           const message = job.status === "failed"
             ? customerBookStatus(job.error_message, "failed")
             : job.status === "ready" ? customerBookStatus(job.warning, "ready") : null;
@@ -616,7 +619,9 @@ export default function QueuePage() {
                     <dl className="space-y-2 px-2 pb-3 text-sm">
                       <div className="flex justify-between gap-3">
                         <dt className="text-muted-foreground">Status</dt>
-                        <dd className="text-right">{status}</dd>
+                        <dd className="text-right">
+                          {progress?.activity ? <GenerationSubtitle activity={progress.activity} /> : status}
+                        </dd>
                       </div>
                       {validDate ? (
                         <div className="flex justify-between gap-3">
@@ -628,7 +633,7 @@ export default function QueuePage() {
                         <div className="space-y-1">
                           <dt className="sr-only">Progress</dt>
                           <dd className="space-y-1 text-xs text-muted-foreground">
-                            <p>{progress?.line ?? `${meter}%`}</p>
+                            {progress?.phase !== "finishing" ? <p>{progress?.line ?? `${meter}%`}</p> : null}
                             <progress className="block h-1 w-full accent-foreground" aria-label="Generation progress" value={meter} max={100} />
                           </dd>
                         </div>

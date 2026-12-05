@@ -73,6 +73,7 @@ import {
   mediaSessionFields,
   type PlayerChapter,
 } from "@/lib/player/chapter-nav";
+import { GenerationSubtitle } from "@/components/generation-subtitle";
 import { PlayerSeekGroup } from "@/components/player-seek-group";
 import { PlayerSpeedControl } from "@/components/player-speed-control";
 import { assignPlaybackRate } from "@/lib/player/playback-speed";
@@ -1002,6 +1003,7 @@ function PlayerPageInner({ id }: { id: string }) {
             prev.audio_url !== next.audio_url ||
             prev.download_preparing !== next.download_preparing ||
             prev.generation_started_at !== next.generation_started_at ||
+            prev.first_section_at !== next.first_section_at ||
             prev.last_section_at !== next.last_section_at ||
             prev.error_message !== next.error_message ||
             prev.duration_seconds !== next.duration_seconds ||
@@ -2493,6 +2495,11 @@ function PlayerPageInner({ id }: { id: string }) {
 
   const narration = generationStatus({
     status: job.status,
+    jobKind: isStreamMode ? "stream" : job.job_kind,
+    catalogVoiceId: job.catalog_voice_id,
+    generationStartedAt: job.generation_started_at,
+    firstSectionAt: job.first_section_at,
+    audioUrl: job.audio_url,
     currentSection: job.current_section,
     totalSections: job.total_sections,
     segments: job.segments,
@@ -2501,7 +2508,10 @@ function PlayerPageInner({ id }: { id: string }) {
     waitingForText: job.waiting_for_text,
     downloadPreparing: job.download_preparing,
   });
-  const statusLine = playerStatusLine(job, narration.line);
+  const statusLine = narration.activity
+    ? (narration.percent ?? 0) > 0 ? narration.line : null
+    : playerStatusLine(job, narration.line);
+  const showFocus = Boolean(focusTranscript && transcript);
   const showPlay = playerShowsPlay(job.status);
 
   return (
@@ -2550,11 +2560,7 @@ function PlayerPageInner({ id }: { id: string }) {
         {chapterNav && view.line ? (
           <NowPlayingLine line={view.line} open={chaptersOpen} onToggle={toggleChapters} />
         ) : null}
-        {statusLine ? (
-          <p className="text-xs text-muted-foreground" role="status">
-            {statusLine}
-          </p>
-        ) : null}
+        <GenerationSubtitle activity={narration.activity} line={statusLine} announce={!showFocus} />
         {job.status === "failed" ? (
           <p className="text-xs text-muted-foreground" role="alert">
             {customerBookStatus(job.error_message, "failed") ?? UX.failed}
@@ -2701,6 +2707,7 @@ function PlayerPageInner({ id }: { id: string }) {
           playback={showPlay}
           bookTitle={job.book_title}
           statusLine={statusLine}
+          generationActivity={narration.activity}
           chapterTitle={chapterNav ? view.dragLabel : null}
           playing={isPlaying}
           speed={speed}
