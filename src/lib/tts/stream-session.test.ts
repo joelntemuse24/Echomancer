@@ -8,6 +8,8 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createStreamAudioIterator } from "@/lib/tts/stream-session";
+import { execute } from "@/lib/turso";
 import {
   UPLOAD_ID_A,
   USER_A,
@@ -99,6 +101,32 @@ describe("createStreamAudioIterator", () => {
     expect(Number(row?.stream_cursor)).toBeGreaterThan(0);
     expect(Number(row?.stream_chars_used)).toBeGreaterThan(0);
   });
+
+  it.each(["audio", "silence", "error", "aborted", "deleted"] as const)(
+    "keeps a closed row unchanged when an in-flight call returns %s",
+    async (outcome) => {
+      await seedStreamJob();
+      const abort = new AbortController();
+      let closedRow: Awaited<ReturnType<typeof jobRow>> = null;
+      const fake = await useProvider(async (_input, index) => {
+        if (index === 0) {
+          await execute(outcome === "deleted"
+            ? `UPDATE jobs SET deleted_at = unixepoch() WHERE id = ?`
+            : `UPDATE jobs SET status = 'cancelled', processing_started_at = NULL WHERE id = ?`,
+            [JOB_ID]);
+          closedRow = await jobRow(JOB_ID);
+          if (outcome === "error") throw new Error("Provider disconnected");
+          if (outcome === "aborted") abort.abort();
+          if (outcome === "silence") return { audio: emptyWav(), contentType: "audio/wav" };
+        }
+        return { audio: fakeMp3(1024), contentType: "audio/mpeg" };
+      });
+      await drain((await createStreamAudioIterator(JOB_ID, abort.signal)).iterator);
+      expect(fake.calls).toHaveLength(1);
+      expect(closedRow).not.toBeNull();
+      expect(await jobRow(JOB_ID)).toEqual(closedRow);
+    }
+  );
 
   it("records each window's text range and measured audio length for the read-along clock", async () => {
     await seedStreamJob();
