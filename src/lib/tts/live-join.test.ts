@@ -448,10 +448,13 @@ describe("incremental mastered join", () => {
         });
       }
       await stat(path.join(jobScratchDir(jobId), "fold-1", "body_0.mp3"));
-      const covered = await finalizeLiveJoin({ jobId, total: segments.length });
+      const outputPrefix = `audiobooks/${jobId}/final/attempt`;
+      const covered = await finalizeLiveJoin({ jobId, total: segments.length, outputPrefix });
       expect(covered).not.toBeNull();
       expect(covered!.joined).toBe(segments.length);
-      const full = await downloadFile(`audiobooks/${jobId}/full.mp3`);
+      expect(covered!.path).toBe(`${outputPrefix}/full.mp3`);
+      const full = await downloadFile(covered!.path);
+      expect(full).toEqual(await downloadFile(`audiobooks/${jobId}/full.mp3`));
       const duration = mp3IndexedDuration(await indexMp3Packets(full));
       const first = mp3IndexedDuration(await indexMp3Packets(await readFile(path.join(root, "s0.mp3"))));
       expect(duration).toBeGreaterThan(first + 10);

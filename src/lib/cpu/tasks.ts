@@ -259,18 +259,23 @@ export async function heartbeatCpuTask(
   return result.rowsAffected === 1;
 }
 
-export async function completeCpuTask(id: string, ownerToken: string): Promise<boolean> {
+export async function completeCpuTask(
+  id: string,
+  ownerToken: string,
+  outputPath?: string
+): Promise<boolean> {
   await ensureCpuTaskTable();
   const result = await execute(
     `UPDATE cpu_tasks SET
        status = 'done',
+       output_path = COALESCE(?, output_path),
        owner_token = NULL,
        lease_expires_at = NULL,
        error_message = NULL,
        finished_at = unixepoch(),
        updated_at = unixepoch()
      WHERE id = ? AND owner_token = ? AND status = 'claimed'`,
-    [id, ownerToken]
+    [outputPath ?? null, id, ownerToken]
   );
   return result.rowsAffected === 1;
 }

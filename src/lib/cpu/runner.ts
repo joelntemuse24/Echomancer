@@ -746,7 +746,7 @@ export async function holdBookConcat(jobId: string): Promise<
   | {
       kind: "local";
       release: () => Promise<void>;
-      finish: (ok: boolean) => Promise<void>;
+      finish: (ok: boolean, outputPath?: string) => Promise<void>;
     }
 > {
   const { enqueueCpuTask } = await import("@/lib/cpu/tasks");
@@ -760,8 +760,8 @@ export async function holdBookConcat(jobId: string): Promise<
     inputPath: `audiobooks/${jobId}`,
   });
   const row = await getCpuTask(id);
-  if (row?.status === "done" && (await fileExists(output))) {
-    return { kind: "already", path: output };
+  if (row?.status === "done" && row.output_path && (await fileExists(row.output_path))) {
+    return { kind: "already", path: row.output_path };
   }
   if (row?.status === "failed") return { kind: "failed" };
   if (
@@ -795,8 +795,8 @@ export async function holdBookConcat(jobId: string): Promise<
   if (!claimed) {
     if (slot !== "unavailable") await slot.release();
     const again = await getCpuTask(id);
-    if (again?.status === "done" && (await fileExists(output))) {
-      return { kind: "already", path: output };
+    if (again?.status === "done" && again.output_path && (await fileExists(again.output_path))) {
+      return { kind: "already", path: again.output_path };
     }
     return { kind: "deferred" };
   }
@@ -812,9 +812,9 @@ export async function holdBookConcat(jobId: string): Promise<
       if (slot !== "unavailable") await slot.release();
       if (!finished) await requeueCpuTask(id, owner);
     },
-    finish: async (ok: boolean) => {
+    finish: async (ok: boolean, outputPath?: string) => {
       finished = true;
-      if (ok) await completeCpuTask(id, owner);
+      if (ok) await completeCpuTask(id, owner, outputPath);
       else await failCpuTask(id, owner, "concat failed");
     },
   };

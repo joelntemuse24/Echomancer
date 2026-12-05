@@ -925,7 +925,7 @@ describe("Whole book Fish quality settings", () => {
     expect((await jobRow(JOB_ID))?.status).toBe("ready");
   });
 
-  it("stays ready when the lease is gone by the time the full file is uploaded", async () => {
+  it("leaves the successor processing when the lease is gone during upload", async () => {
     await seedTakehomeJob("Hello world. ".repeat(40));
     await useProvider();
     const concat = await import("@/lib/tts/concat-audio");
@@ -945,9 +945,10 @@ describe("Whole book Fish quality settings", () => {
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 5 });
     const row = await jobRow(JOB_ID);
-    expect(result.done).toBe(true);
-    expect(row?.status).toBe("ready");
-    expect(row?.audio_storage_path).toBe(`audiobooks/${JOB_ID}/full.mp3`);
+    expect(result.done).toBe(false);
+    expect(row?.status).toBe("processing");
+    expect(row?.processing_lease_token).toBe("stolen");
+    expect(row?.audio_storage_path ?? null).toBeNull();
     expect(String(row?.error_message || "")).not.toMatch(/remux failed/);
   });
 
@@ -1465,6 +1466,39 @@ describe("full-book finalize lease", () => {
 });
 
 describe("full-book finalize after a delete", () => {
+  it("does not publish over a successor that took the lease during concat", async () => {
+    await seedTakehomeJob("Hello world. ".repeat(40));
+    await useProvider();
+    const concat = await import("@/lib/tts/concat-audio");
+    const { uploadFile, downloadFile, fileExists } = await import("@/lib/storage");
+    const winningPath = `audiobooks/${JOB_ID}/final/successor/full.mp3`;
+    let stalePath = "";
+    vi.spyOn(concat, "materializeFullAudiobook").mockImplementation(
+      async (jobId, _segments, _total, opts) => {
+        await execute(
+          `UPDATE jobs SET status = 'ready', processing_lease_token = 'successor',
+             lease_expires_at = unixepoch() + 300, audio_storage_path = ?,
+             duration_seconds = 123, warning = 'winner' WHERE id = ?`,
+          [winningPath, jobId]
+        );
+        await uploadFile(`audiobooks/${jobId}/final/successor`, "full.mp3", Buffer.from("winner"));
+        expect(opts?.outputPrefix).toMatch(new RegExp(`^audiobooks/${jobId}/final/`));
+        stalePath = (await uploadFile(opts!.outputPrefix!, "full.mp3", Buffer.from("stale"))).path;
+        await opts?.onDryUploaded?.(stalePath);
+        return stalePath;
+      }
+    );
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 5 });
+    const row = await jobRow(JOB_ID);
+    expect(row?.audio_storage_path).toBe(winningPath);
+    expect(row?.processing_lease_token).toBe("successor");
+    expect(row?.duration_seconds).toBe(123);
+    expect(row?.warning).toBe("winner");
+    expect(await downloadFile(winningPath)).toEqual(Buffer.from("winner"));
+    expect(await fileExists(stalePath)).toBe(false);
+  });
+
   it("keeps a deleted job cancelled and removes the full file it uploaded", async () => {
     await seedTakehomeJob("Hello world. ".repeat(40));
     await useProvider();
