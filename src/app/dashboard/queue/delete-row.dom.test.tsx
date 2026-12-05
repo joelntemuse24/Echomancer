@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetScreenCache } from "@/lib/nav/screen-cache";
 import QueuePage from "./page";
 
+const FOLDER_ID = "afb1ce6c-53e2-477e-9161-4e81bc303dcd";
 const JOB_ID = "7c1bcf22-0000-4000-8000-000000000293";
 
 function book() {
@@ -53,6 +54,13 @@ describe("library delete", () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (init?.method === "DELETE") return json({ success: true, message: "Job deleted" }, deleteStatus);
+        if (url === "/api/library/folders") {
+          const moved = init?.method === "POST";
+          return json({
+            folders: [{ id: FOLDER_ID, name: "Coastal reading" }],
+            assignments: moved ? [{ id: JOB_ID, folder_id: FOLDER_ID }] : [],
+          });
+        }
         if (url.includes("/api/jobs")) return json({ jobs: listed });
         return json({});
       })
@@ -84,6 +92,18 @@ describe("library delete", () => {
     fireEvent.keyDown(action, { key: "Escape" });
     expect(details.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(details);
+  });
+
+  it("moves a selection into a folder and opens it from the Library", async () => {
+    render(<QueuePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select titles" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Harbor Lights" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Move to" }), { target: { value: FOLDER_ID } });
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Harbor Lights" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Coastal reading, 1 title" }));
+    expect(screen.getByRole("heading", { name: "Coastal reading" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Harbor Lights" })).toBeTruthy();
   });
 
   it("removes the row on success and keeps it gone when a stale poll returns it", async () => {
