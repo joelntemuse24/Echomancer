@@ -94,7 +94,7 @@ export function LandingPage() {
     e.preventDefault();
     dragCounter.current = 0;
     setIsDraggingBook(false);
-    void handleBookFile(e.dataTransfer.files[0]);
+    if (!isUploading && !bookReading) void handleBookFile(e.dataTransfer.files[0]);
   };
 
   const goToVoice = (data: {
@@ -212,7 +212,7 @@ export function LandingPage() {
 
   const chooseHint = (() => {
     if (isUploading || canSubmit) return null;
-    if (mode === "document") return bookReading ? null : LANDING.needBook;
+    if (mode === "document") return null;
     if (pasteKind === "url") {
       return pasteUrl.trim() ? null : LANDING.needLink;
     }
@@ -237,19 +237,21 @@ export function LandingPage() {
         <AuthControls identity={identity} callbackUrl="/" />
       </nav>
 
-      <section className="px-8 pb-28 pt-28 sm:pt-36">
-        <div className="mx-auto max-w-lg space-y-16 text-center">
+      <section className="px-5 pb-20 pt-14 sm:px-8 sm:pt-24">
+        <div className="mx-auto max-w-lg space-y-10 sm:space-y-14 text-center">
           <div>
             <h1>
               <Wordmark size="hero" />
             </h1>
           </div>
 
-          <div className="space-y-8 font-sans">
+          <div className="space-y-5 font-sans">
             <div className="flex justify-center gap-10 text-sm">
               <button
                 type="button"
                 onClick={() => setMode("document")}
+                aria-pressed={mode === "document"}
+                disabled={isUploading}
                 className={`tap pb-1 transition-colors ${
                   mode === "document"
                     ? "border-b border-copper text-foreground"
@@ -261,6 +263,8 @@ export function LandingPage() {
               <button
                 type="button"
                 onClick={() => setMode("paste")}
+                aria-pressed={mode === "paste"}
+                disabled={isUploading}
                 className={`tap pb-1 transition-colors ${
                   mode === "paste"
                     ? "border-b border-copper text-foreground"
@@ -277,34 +281,39 @@ export function LandingPage() {
                 onDragOver={(e) => e.preventDefault()}
                 onDragEnter={handleDragEnter}
                 onDragLeave={handleDragLeave}
-                className={`group relative cursor-pointer border border-border/40 p-20 transition-colors hover:border-border ${
+                className={`group relative rounded-xl border border-dashed border-border px-5 py-8 transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-4 focus-within:outline-foreground ${
                   isDraggingBook ? "border-border bg-accent" : "bg-background"
                 }`}
               >
                 <input
                   type="file"
                   accept={SUPPORTED_DOCUMENT_ACCEPT}
-                  aria-label="Choose a book"
+                  aria-label={bookFile ? "Change file" : "Choose a file"}
+                  aria-describedby={bookFile ? "book-pick-name" : "book-formats"}
+                  disabled={isUploading || bookReading}
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     // Reset so picking the same Drive file again still fires.
                     e.target.value = "";
                     void handleBookFile(file);
                   }}
-                  className="absolute inset-0 opacity-0 cursor-pointer"
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-wait"
                 />
                 <div className="text-center space-y-3">
                   <Upload
                     aria-hidden="true"
                     className="w-5 h-5 mx-auto text-muted-foreground group-hover:text-foreground transition-colors"
                   />
-                  <div className="text-sm" data-testid="book-pick-state">
-                    {bookReading
-                      ? "Reading…"
-                      : bookFile
-                        ? bookTitleFromFileName(bookFile.name)
-                        : "Your book"}
+                  <div id="book-pick-name" className="break-all text-sm font-medium" data-testid="book-pick-state" role="status">
+                    {bookReading ? "Checking file…" : bookFile?.name ?? "Choose a file"}
                   </div>
+                  {bookFile ? (
+                    <span className="text-sm text-muted-foreground underline underline-offset-4">Change file</span>
+                  ) : (
+                    <p id="book-formats" className="text-xs text-muted-foreground">
+                      PDF, EPUB, Word, text, and Kindle files
+                    </p>
+                  )}
                 </div>
               </div>
             ) : (
@@ -394,17 +403,20 @@ export function LandingPage() {
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={isUploading || !canSubmit}
-              className="inline-flex min-h-11 min-w-24 items-center justify-center gap-2 rounded-full px-6 py-2.5 text-sm bg-foreground text-background hover:bg-foreground/85 transition-colors disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
-            >
-              {isUploading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : null}
-              {ctaLabel}
-            </button>
+            {mode === "paste" || bookFile || isUploading ? (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={isUploading || !canSubmit}
+                className="inline-flex min-h-11 min-w-24 items-center justify-center gap-2 rounded-full px-6 py-2.5 text-sm bg-foreground text-background hover:bg-foreground/85 transition-colors disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
+              >
+                {isUploading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : null}
+                {ctaLabel}
+              </button>
+            ) : null}
+            <span className="sr-only" role="status">{isUploading ? ctaLabel : ""}</span>
             {chooseHint ? (
               <p className="text-xs text-muted-foreground">{chooseHint}</p>
             ) : null}

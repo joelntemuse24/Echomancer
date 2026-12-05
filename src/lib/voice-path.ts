@@ -74,9 +74,7 @@ export function isPersistableStandardVoiceId(id?: string | null): boolean {
 }
 
 /**
- * Every listed card is one control: previewing it selects it.
- * Walter's sample is still the committed file (`stockPreviewUrl`); that
- * does not give the row a second pressed state.
+ * Every listed stock voice has a sample, separate from narrator selection.
  */
 export function stockCardAudition(
   voice: PathVoice

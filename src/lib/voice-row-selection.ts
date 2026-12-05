@@ -1,9 +1,7 @@
 export type VoiceRowKind = "stock" | "kokoro" | "clone";
 
 /**
- * Every row uses this rule. Previewing a voice selects it. Stopping a preview
- * that is already playing leaves the selection where it is. The pressed row
- * and the id that will be submitted are the same value.
+ * Only an explicit selection changes the narrator submitted with the book.
  */
 export function voiceIdAfterRowAction(input: {
   action: "preview" | "stop-preview" | "select";
@@ -11,8 +9,7 @@ export function voiceIdAfterRowAction(input: {
   selectedId: string | null;
   kind?: VoiceRowKind;
 }): string | null {
-  if (input.action === "stop-preview") return input.selectedId;
-  return input.voiceId;
+  return input.action === "select" ? input.voiceId : input.selectedId;
 }
 
 export function rowIsPressed(selectedId: string | null, voiceId: string): boolean {

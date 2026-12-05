@@ -7,7 +7,7 @@ export const UX = {
   /** Per-voice play control: short stock demo, not the uploaded book. */
   preview: "Play",
   /** Voice-step primary. Visible label on the continue control. */
-  makeAudiobook: "Make audiobook",
+  makeAudiobook: "Create",
 
   liveListenStop: "Stop",
   saveFullBook: "Save the book",
