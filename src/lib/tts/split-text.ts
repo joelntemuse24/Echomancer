@@ -47,6 +47,8 @@ export type SplitTextOptions = {
    * the target is larger. Live Listen passes a window already under that.
    */
   firstSectionMaxChars?: number;
+  /** Try to fill a short opening with whole sentences from the next paragraph. */
+  fillFirstSection?: boolean;
   /**
    * Take-home section 1. Clone books pass the steady width here. Other
    * providers leave it unset and keep `maxChars`.
@@ -765,7 +767,8 @@ export function packSpeakableSections(
       // The first take-home window should land near its target. A 55% fill
       // would close a ~450-character paragraph and leave the opening short.
       const fillRatio =
-        (finished.length === 0 && firstTarget >= FIRST_SECTION_CHARS) || onTightRamp()
+        (finished.length === 0 && (opts?.fillFirstSection || firstTarget >= FIRST_SECTION_CHARS)) ||
+        onTightRamp()
           ? 0.9
           : MIN_FILL_RATIO;
       const filledEnough = currentLen >= effectiveTarget * fillRatio;

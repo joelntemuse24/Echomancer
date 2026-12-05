@@ -2620,6 +2620,7 @@ async function runClaimedTick(
                 OMNIVOICE_OPENING_SECTION_CHARS,
                 packChars
               ),
+              fillFirstSection: true,
             }
           : {}),
       // Even packing is for parallel Fish workers, where sections only need to
