@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +10,6 @@ import {
   sectionEdgeKeepMs,
   trimPcm16EdgeSilence,
 } from "./crossfade-audio";
-import { jobScratchDir } from "./job-scratch";
 import {
   MAX_EDGE_READ_SAMPLES,
   DEFAULT_FINALIZE_WALL_CLOCK_MS,
@@ -122,7 +121,7 @@ describe("streamFinalizeAudiobook", () => {
       expect(join).toHaveBeenCalledTimes(1);
       expect(run.mock.calls.every(([args]) => !args.includes("-af"))).toBe(true);
       expect(result.deliveryMastered).toBe(true);
-      await expect(stat(jobScratchDir("mixed", ENV))).rejects.toThrow();
+      await expect(stat(path.dirname(d.uploaded[0]!))).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       master.mockRestore();
       join.mockRestore();
@@ -291,11 +290,9 @@ describe("streamFinalizeAudiobook", () => {
       expect(downloadOrder.slice(0, total)).toEqual(
         Array.from({ length: total }, (_item, i) => `mixed_${i}.${i === 0 ? "mp3" : "wav"}`)
       );
-      expect(joinFiles[0]).toEqual([
-        path.join(jobScratchDir("job-concurrent", ENV), "mixed_0.mp3"),
-        ...Array.from({ length: total - 1 }, (_item, i) =>
-          path.join(jobScratchDir("job-concurrent", ENV), `mixed_mastered_${i + 1}.mp3`)
-        ),
+      expect(joinFiles[0]?.map((file) => path.basename(file))).toEqual([
+        "mixed_0.mp3",
+        ...Array.from({ length: total - 1 }, (_item, i) => `mixed_mastered_${i + 1}.mp3`),
       ]);
     } finally {
       master.mockRestore();
@@ -317,7 +314,40 @@ describe("streamFinalizeAudiobook", () => {
     );
     expect(result.storagePath).toBe(`audiobooks/${jobId}/full.mp3`);
     expect(d.uploaded).toHaveLength(1);
-    await expect(stat(jobScratchDir(jobId, ENV))).rejects.toThrow();
+    await expect(stat(path.dirname(d.uploaded[0]!))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps a paused upload's files when another attempt for the same job cleans up", async () => {
+    const sections = [{ storagePath: "a.mp3", extension: "mp3", join: "paragraph" }] as const;
+    const first = deps(false);
+    const second = deps(false);
+    let signalUpload!: (localPath: string) => void;
+    const uploadStarted = new Promise<string>((resolve) => { signalUpload = resolve; });
+    let resumeUpload!: () => void;
+    const uploadPaused = new Promise<void>((resolve) => { resumeUpload = resolve; });
+    const paused = streamFinalizeAudiobook(jobId, [...sections], 120, {
+      ...first,
+      upload: async (localPath) => {
+        signalUpload(localPath);
+        await uploadPaused;
+        return first.upload(localPath, "audio/mpeg");
+      },
+    }, ENV);
+
+    let pausedFile: string;
+    try {
+      pausedFile = await Promise.race([uploadStarted, paused.then(() => {
+        throw new Error("Finalization finished without uploading");
+      })]);
+      await streamFinalizeAudiobook(jobId, [...sections], 120, second, ENV);
+      await expect(stat(path.dirname(second.uploaded[0]!))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFile(pausedFile, "utf8")).resolves.toBe("ID3-fake-mp3");
+    } finally {
+      resumeUpload();
+      await Promise.allSettled([paused]);
+    }
+    await expect(paused).resolves.toMatchObject({ storagePath: `audiobooks/${jobId}/full.mp3` });
+    await expect(stat(path.dirname(pausedFile))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("refuses a fallback encode that is many times the decoded audio", async () => {
@@ -372,16 +402,17 @@ describe("streamFinalizeAudiobook", () => {
 
   it("deletes the scratch dir when ffmpeg fails", async () => {
     const d = deps(true);
+    const download = vi.fn(d.download);
     await expect(
       streamFinalizeAudiobook(
         jobId,
         [{ storagePath: "a.mp3", extension: "mp3", join: "paragraph" }],
         120,
-        d,
+        { ...d, download },
         ENV
       )
     ).rejects.toThrow(/ffmpeg exploded/);
-    await expect(stat(jobScratchDir(jobId, ENV))).rejects.toThrow();
+    await expect(stat(path.dirname(download.mock.calls[0]![1]))).rejects.toMatchObject({ code: "ENOENT" });
     expect(d.uploaded).toHaveLength(0);
   });
 });
@@ -424,7 +455,7 @@ describe.skipIf(!hasFfmpeg)("ffmpeg streaming finalize", () => {
     await make("a.mp3", 220);
     await make("b.mp3", 330);
     const jobId = "job-ffmpeg";
-    let sawFile = false;
+    let uploadedFile: string | undefined;
     const result = await streamFinalizeAudiobook(
       jobId,
       [
@@ -440,7 +471,7 @@ describe.skipIf(!hasFfmpeg)("ffmpeg streaming finalize", () => {
         upload: async (localPath) => {
           const info = await stat(localPath);
           expect(info.size).toBeGreaterThan(1000);
-          sawFile = true;
+          uploadedFile = localPath;
           return "audiobooks/job-ffmpeg/full.mp3";
         },
         run: (await import("./stream-finalize")).spawnFfmpeg,
@@ -448,8 +479,8 @@ describe.skipIf(!hasFfmpeg)("ffmpeg streaming finalize", () => {
       { ...ENV, TTS_MASTER_SKIP: "1" }
     );
     expect(result.deliveryMastered).toBe(false);
-    expect(sawFile).toBe(true);
-    await expect(stat(jobScratchDir(jobId, ENV))).rejects.toThrow();
+    expect(uploadedFile).toEqual(expect.any(String));
+    await expect(stat(path.dirname(uploadedFile!))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("keeps a mastered-join fallback near the section duration", async () => {

@@ -29,7 +29,7 @@ import {
   masterLoudnormAf,
   masterProfessionalAf,
 } from "@/lib/tts/mastering";
-import { createJobScratch, removeJobScratch } from "@/lib/tts/job-scratch";
+import { createFinalizeScratch } from "@/lib/tts/job-scratch";
 import { indexMp3Packets, joinMasteredMp3s, masterSectionBuffer, mp3IndexedDuration, withFfmpegSlot } from "@/lib/tts/section-master";
 import {
   playbackChaptersWithTimes,
@@ -580,7 +580,7 @@ export async function streamFinalizeAudiobook(
     throw new ConcatAssembleError("ffmpeg is not available on this host");
   }
   if (sections.length === 0) throw new ConcatAssembleError("no sections to finalize");
-  const scratch = await createJobScratch(jobId, env);
+  const scratch = await createFinalizeScratch(jobId, env);
   const started = Date.now();
   const deadline = started + finalizeWallClockMs(env);
   const step = (budget: number) => stepTimeoutMs(budget, deadline, Date.now());
@@ -805,6 +805,6 @@ export async function streamFinalizeAudiobook(
       totalSeconds: timing.totalSeconds,
     };
   } finally {
-    await removeJobScratch(jobId, env);
+    await rm(scratch, { recursive: true, force: true });
   }
 }
