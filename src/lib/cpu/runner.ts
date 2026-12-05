@@ -21,6 +21,7 @@ import {
   CPU_TASK_LEASE_SECONDS,
   CPU_TASK_MAX_ATTEMPTS,
   cancelCpuTask,
+  cancelUnclaimedWhisperTask,
   claimCpuTask,
   completeCpuTask,
   cpuTaskLeaseLive,
@@ -51,7 +52,7 @@ import { syncLiveSectionPlaylist } from "@/lib/tts/live-join";
 import { parseSegmentMap } from "@/lib/tts/section-index";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
 import type { JobSegment } from "@/lib/tts/types";
-import { checkTranscriptAlignment, transcribeLocally } from "@/lib/tts/transcript-qa";
+import { checkTranscriptAlignment, skipsOpeningWhisperQa, transcribeLocally } from "@/lib/tts/transcript-qa";
 
 export type CpuRunResult =
   | "done"
@@ -696,6 +697,11 @@ export async function runCpuTask(
   if (existing.status === "done") return "done";
   if (existing.status === "cancelled") return "cancelled";
   if (existing.status === "failed") return "failed";
+  if (existing.kind === "whisper" && skipsOpeningWhisperQa(existing.section_index)) {
+    if (opts?.adoptOwner) await cancelCpuTask(taskId, opts.adoptOwner);
+    else await cancelUnclaimedWhisperTask(taskId);
+    return "cancelled";
+  }
   if (
     existing.attempts >= CPU_TASK_MAX_ATTEMPTS &&
     !(await cpuTaskLeaseLive(taskId))

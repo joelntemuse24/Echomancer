@@ -569,6 +569,11 @@ function logNoTranscript(jobId: string, why: string): void {
   console.log(`[Job ${jobId}] qa skipped: no transcript (${why})`);
 }
 
+/** Whole-book indexes, independent of the order in which a worker renders them. */
+export function skipsOpeningWhisperQa(index: number | null): boolean {
+  return index === 0 || index === 1;
+}
+
 export type CheapTake = {
   audio: Buffer;
   contentType: string;
@@ -664,8 +669,8 @@ export async function settleSectionTake(opts: {
   jobId: string;
   index: number;
   sourceText: string;
-  first: { audio: Buffer; contentType: string };
-  synthesize: (text: string, remainingMs: number) => Promise<{ audio: Buffer; contentType: string } | null>;
+  first: CheapTake;
+  synthesize: (text: string, remainingMs: number) => Promise<CheapTake | null>;
   regenerationBudgetMs?: number;
   rate: SpeechRate;
   env?: NodeJS.ProcessEnv;
@@ -680,8 +685,9 @@ export async function settleSectionTake(opts: {
     logQaSkipped(opts.jobId, env);
     return { ...opts.first, durationSec: null };
   }
+  const budgetMs = opts.regenerationBudgetMs ?? qaRegenerationBudgetMs(60_000);
   const started = Date.now();
-  const deadline = started + (opts.regenerationBudgetMs ?? qaRegenerationBudgetMs(60_000));
+  const deadline = started + budgetMs;
   let attempts = QA_REGENERATION_ATTEMPTS;
   const remaining = () => {
     const ms = deadline - Date.now();
@@ -706,6 +712,13 @@ export async function settleSectionTake(opts: {
     if (attempts-- <= 0) throw new Error("qa regeneration attempts");
     return bounded((ms) => opts.synthesize(text, ms));
   };
+  if (provider === "local" && skipsOpeningWhisperQa(opts.index)) {
+    return settleTakeWithoutTranscript({
+      ...opts,
+      why: "opening sections",
+      synthesize: () => synthesize(opts.sourceText),
+    });
+  }
 
   let fallback: { audio: Buffer; contentType: string; durationSec: number | null } = {
     ...opts.first,

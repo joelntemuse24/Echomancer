@@ -267,6 +267,7 @@ import {
   runIndexBoundFanout,
   runRollingIndexPool,
   upsertSegment,
+  usableSectionDuration,
 } from "@/lib/tts/section-index";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import {
@@ -3015,8 +3016,7 @@ async function runClaimedTick(
      */
     const renderSection = async (
       index: number,
-      nextWriteIndex: () => number,
-      sectionOpts?: { skipSectionQa?: boolean }
+      nextWriteIndex: () => number
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
@@ -3075,7 +3075,6 @@ async function runClaimedTick(
             omnivoiceReferenceWpm:
               clonePin === "omnivoice" ? omnivoiceReferenceWpm : undefined,
             squeakGuard,
-            skipSectionQa: sectionOpts?.skipSectionQa === true,
             callWallMs: omnivoiceFallback ? FALLBACK_CALL_WALL_MS : undefined,
           },
           speechRate
@@ -3373,21 +3372,19 @@ async function runClaimedTick(
     /** Render then store, in one call. The non-Kokoro paths use this. */
     const processSection = async (
       index: number,
-      nextWriteIndex: () => number,
-      sectionOpts?: { skipSectionQa?: boolean }
+      nextWriteIndex: () => number
     ): Promise<SynthesisSuccess | SynthesisFailure> => {
-      const rendered = await renderSection(index, nextWriteIndex, sectionOpts);
+      const rendered = await renderSection(index, nextWriteIndex);
       await rendered.store();
       return rendered.result;
     };
 
     const workSection = async (
       index: number,
-      nextWriteIndex: () => number,
-      sectionOpts?: { skipSectionQa?: boolean }
+      nextWriteIndex: () => number
     ): Promise<SynthesisSuccess | SynthesisFailure> => {
       try {
-        return await processSection(index, nextWriteIndex, sectionOpts);
+        return await processSection(index, nextWriteIndex);
       } catch (err) {
         if (!(err instanceof ProviderSlotBusyError)) throw err;
         // Do not mark the section failed. The pool keeps the sections that
@@ -3618,7 +3615,7 @@ async function runClaimedTick(
               `[Job ${jobId}] S2 lane staged section ${index} (${durationSeconds}s)`
             );
           };
-          const publishIndexes = async (indexes: number[], skipQaIndex?: number) => {
+          const publishIndexes = async (indexes: number[]) => {
             if (indexes.length === 0) return;
             const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
             await writeWithLease(
@@ -3634,14 +3631,7 @@ async function runClaimedTick(
             );
             await runIndexBoundFanout(
               indexes,
-              (index) =>
-                workSection(
-                  index,
-                  () => nextUnclaimed,
-                  // An S2 book does not transcribe. `skipSectionQa` remains for
-                  // the Edge first-light path; this pin never loads Whisper.
-                  skipQaIndex === index ? { skipSectionQa: true } : undefined
-                ),
+              (index) => workSection(index, () => nextUnclaimed),
               indexes.length
             );
           };
@@ -3728,9 +3718,7 @@ async function runClaimedTick(
             const fresh = indexes.filter((index) => !published.has(index));
             for (const index of fresh) published.add(index);
             if (fresh.length === 0) return Promise.resolve();
-            const run = publishChain.then(() =>
-              publishIndexes(fresh, fresh.includes(0) ? 0 : undefined)
-            );
+            const run = publishChain.then(() => publishIndexes(fresh));
             publishChain = run.then(
               () => undefined,
               () => undefined
@@ -5213,8 +5201,6 @@ async function synthesizeChecked(
     ttsOptions: TtsOptions;
     clonePin?: CloneProviderChoice | null;
     squeakGuard?: SqueakGuardContext | null;
-    /** First-light section 0. The transcript check waits; playback does not. */
-    skipSectionQa?: boolean;
     /** Hard cap for one OmniVoice fallback call. */
     callWallMs?: number;
     /** Whole-sample wpm the OmniVoice wave used for this book's pace. */
@@ -5288,7 +5274,6 @@ async function synthesizeSettled(
     modelSlug?: string;
     ttsOptions: TtsOptions;
     clonePin?: CloneProviderChoice | null;
-    skipSectionQa?: boolean;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5370,19 +5355,17 @@ async function synthesizeSettled(
       durationHintSeconds: settled.durationSec ?? first.durationHintSeconds,
     };
   }
-  if (args.skipSectionQa) {
-    console.log(
-      `[Job ${args.jobId}] section ${args.index} published before transcript QA`
-    );
-    return first;
-  }
   let settled: Awaited<ReturnType<typeof settleSectionTake>>;
   try {
     settled = await settleSectionTake({
       jobId: args.jobId,
       index: args.index,
       sourceText: args.sectionText,
-      first,
+      first: {
+        audio: first.audio,
+        contentType: first.contentType,
+        durationSec: usableSectionDuration(first.durationHintSeconds),
+      },
       rate,
       regenerationBudgetMs: qaRegenerationBudgetMs(sectionAttemptBudgetMs(args.provider.id, args.sectionText)),
       synthesize: async (text, remainingMs) => {
@@ -5394,7 +5377,13 @@ async function synthesizeSettled(
           maxAttempts: 1,
           deadlineMs: Date.now() + remainingMs,
         });
-        return again.ok ? { audio: again.audio, contentType: again.contentType } : null;
+        return again.ok
+          ? {
+              audio: again.audio,
+              contentType: again.contentType,
+              durationSec: usableSectionDuration(again.durationHintSeconds),
+            }
+          : null;
       },
     });
   } catch (err) {

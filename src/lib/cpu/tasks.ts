@@ -451,6 +451,23 @@ export async function cancelCpuTask(id: string, ownerToken: string): Promise<voi
   );
 }
 
+/** Retire obsolete section QA without taking the lease from an active worker. */
+export async function cancelUnclaimedWhisperTask(id: string): Promise<void> {
+  await ensureCpuTaskTable();
+  await execute(
+    `UPDATE cpu_tasks SET
+       status = 'cancelled',
+       owner_token = NULL,
+       lease_expires_at = NULL,
+       finished_at = unixepoch(),
+       updated_at = unixepoch()
+     WHERE id = ? AND kind = 'whisper' AND (
+       status = 'queued' OR (status = 'claimed' AND lease_expires_at <= unixepoch())
+     )`,
+    [id]
+  );
+}
+
 export async function cancelCpuTasksForJob(jobId: string): Promise<void> {
   await ensureCpuTaskTable();
   await execute(

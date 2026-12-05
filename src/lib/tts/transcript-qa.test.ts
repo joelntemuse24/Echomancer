@@ -16,6 +16,8 @@ import {
   localWhisperAvailable,
   transcribeWithLocalWhisper,
 } from "@/lib/tts/stt/local-whisper";
+import * as localWhisper from "@/lib/tts/stt/local-whisper";
+import { runInsideCpuTask } from "@/lib/cpu/task-slot";
 
 const NEIGHBOURS =
   "the harbor was quiet after the rain she closed the ledger and said they would leave at dawn";
@@ -192,6 +194,39 @@ function listen(
 }
 
 describe("settleSectionTake duration", () => {
+  it("checks opening durations and sends only index 2 to local Whisper", async () => {
+    const durationSec = audioDurationSeconds(edgeLikeMp3(300));
+    const transcribe = vi.spyOn(localWhisper, "transcribeWithLocalWhisper").mockResolvedValue({
+      ok: true,
+      text: NEIGHBOURS,
+      audioSec: durationSec,
+      sttSec: 0,
+      model: null,
+    });
+    const replacement = { audio: edgeLikeMp3(300), contentType: "audio/mpeg", durationSec };
+    const synthesize = vi.fn(async () => replacement);
+    const third = edgeLikeMp3(300);
+    try {
+      for (const [index, audio] of [edgeLikeMp3(50), Buffer.alloc(4096), third].entries()) {
+        const settled = await runInsideCpuTask(() => settleSectionTake({
+          jobId: "job-opening-whisper",
+          index,
+          sourceText: NEIGHBOURS,
+          first: { audio, contentType: "audio/mpeg", durationSec: audioDurationSeconds(audio) },
+          synthesize,
+          rate: { chars: 0, seconds: 0 },
+          env: { TTS_QA_PROVIDER: "local" } as NodeJS.ProcessEnv,
+        }));
+        expect(settled.audio).toBe(index === 2 ? third : replacement.audio);
+        expect(settled.durationSec).toBeCloseTo(durationSec!);
+      }
+      expect(transcribe.mock.calls.map(([audio]) => audio)).toEqual([third]);
+      expect(synthesize).toHaveBeenCalledTimes(2);
+    } finally {
+      transcribe.mockRestore();
+    }
+  });
+
   it("keeps a matching transcript and reports duration inside the same wait", async () => {
     const frames = 200;
     const audio = edgeLikeMp3(frames);
