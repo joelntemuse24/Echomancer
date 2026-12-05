@@ -3,12 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { uploadFile } from "@/lib/storage";
+import { getFileMetadata, uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { resetDatabase } from "@/test/harness";
 import { probeOmniVoiceAudioDuration } from "@/lib/tts/omnivoice-silence";
 import {
   ensureOmniVoiceReference,
+  prepareOwnedOmniVoiceReference,
   setOmniVoiceWordTranscriberForTests,
   type OmniVoicePrepared,
 } from "@/lib/tts/omnivoice-reference";
@@ -70,6 +71,78 @@ afterEach(() => {
 });
 
 describe("stored OmniVoice reference", () => {
+  it("shares selection preparation with the book and persists it for later use", async () => {
+    await resetDatabase();
+    await seed("selected-clone", "sample.wav", toneWav(12), "source transcript");
+    const { promise: aligning, resolve: started } = Promise.withResolvers<void>();
+    const { promise: release, resolve: finish } = Promise.withResolvers<void>();
+    const transcribe = vi.fn(async () => {
+      started();
+      await release;
+      return { text: "spoken words", words: timedWords() };
+    });
+    setOmniVoiceWordTranscriberForTests(transcribe);
+
+    const prep = prepareOwnedOmniVoiceReference("user_a", "clone:selected-clone");
+    await aligning;
+    const book = ensureOmniVoiceReference({ catalogVoiceId: "clone:selected-clone", voiceId: VOICE });
+    const repeated = prepareOwnedOmniVoiceReference("user_a", "clone:selected-clone");
+    finish();
+    const [prepared] = await Promise.all([book, prep, repeated]);
+    const later = await ensureOmniVoiceReference({ catalogVoiceId: "clone:selected-clone", voiceId: VOICE });
+
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(later).toEqual(prepared);
+    expect(later.transcript).toContain("spoken20");
+  });
+
+  it("retries alignment for a book joining a speculative miss without storing the trim", async () => {
+    await resetDatabase();
+    const id = "selection-miss";
+    const catalogVoiceId = `clone:${id}`;
+    await seed(id, "sample.wav", toneWav(12), "guessed transcript ".repeat(20).trim());
+    const { promise: aligning, resolve: started } = Promise.withResolvers<void>();
+    const { promise: release, resolve: finish } = Promise.withResolvers<void>();
+    const transcribe = vi.fn()
+      .mockImplementationOnce(async () => {
+        started();
+        await release;
+        return null;
+      })
+      .mockResolvedValueOnce(null)
+      .mockImplementationOnce(async () => {
+        expect(await queryOne(`SELECT omnivoice_ref_path FROM cloned_voices WHERE id = ?`, [id]))
+          .toMatchObject({ omnivoice_ref_path: null });
+        expect(await getFileMetadata(`clones/${id}/omnivoice-ref.mp3`)).toBeNull();
+        return { text: "spoken words", words: timedWords() };
+      });
+    setOmniVoiceWordTranscriberForTests(transcribe);
+
+    const prep = prepareOwnedOmniVoiceReference("user_a", catalogVoiceId);
+    await aligning;
+    const book = ensureOmniVoiceReference({ catalogVoiceId, voiceId: VOICE });
+    finish();
+    const [prepared] = await Promise.all([book, prep]);
+
+    expect(prepared.transcript).toContain("spoken20");
+    expect(transcribe).toHaveBeenCalledTimes(3);
+  });
+
+  it("skips foreign and deleted clones before reference preparation", async () => {
+    await resetDatabase();
+    await seed("foreign-clone", "sample.wav", toneWav(12), "source transcript");
+    const transcribe = vi.fn(async () => ({ text: "spoken words", words: timedWords() }));
+    setOmniVoiceWordTranscriberForTests(transcribe);
+
+    await prepareOwnedOmniVoiceReference("user_b", "clone:foreign-clone");
+    await execute(`UPDATE cloned_voices SET deleted_at = 1 WHERE id = 'foreign-clone'`);
+    await prepareOwnedOmniVoiceReference("user_a", "clone:foreign-clone");
+
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(await queryOne(`SELECT omnivoice_ref_path FROM cloned_voices WHERE id = 'foreign-clone'`))
+      .toMatchObject({ omnivoice_ref_path: null });
+  });
+
   it("aligns the cut transcript to the words inside the audio", async () => {
     await resetDatabase();
     const source = toneWav(12);

@@ -903,9 +903,10 @@ function PlayerPageInner({ id }: { id: string }) {
   useEffect(() => {
     if (!jobStatus) return;
     const isStream = forceStream || jobKind === "stream";
-    // Poll take-home while generating; also poll streams for budget/status.
+    // Section playback can be ready while the complete download is still being prepared.
     const finished =
-      jobStatus === "ready" && (forceSegments || Boolean(job?.audio_url));
+      jobStatus === "ready" && !job?.download_preparing &&
+      (forceSegments || Boolean(job?.audio_url));
     if (
       !isStream &&
       (jobStatus === "failed" || jobStatus === "cancelled" || finished)
@@ -1060,7 +1061,7 @@ function PlayerPageInner({ id }: { id: string }) {
       document.removeEventListener("visibilitychange", onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, jobStatus, jobKind, job?.audio_url, forceStream, forceSegments]);
+  }, [id, jobStatus, jobKind, job?.audio_url, job?.download_preparing, forceStream, forceSegments]);
 
   useEffect(() => {
     if (forceStream || forceSegments || jobStatus !== "ready" ||

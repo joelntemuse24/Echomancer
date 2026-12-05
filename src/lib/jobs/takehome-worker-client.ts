@@ -138,6 +138,27 @@ export async function enqueueExtractOnWorker(uploadId: string): Promise<void> {
   }
 }
 
+/** Best-effort handoff. The worker acknowledges without waiting for alignment. */
+export async function requestWorkerCloneReference(userId: string, catalogVoiceId: string): Promise<boolean> {
+  const url = takehomeWorkerUrl();
+  const secret = takehomeWorkerSecret();
+  if (!url || !secret) return false;
+  try {
+    const response = await fetch(`${url}/clone-reference-prep`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ userId, catalogVoiceId }),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+    return response.status === 202;
+  } catch {
+    return false;
+  }
+}
+
 /** Ask the worker to drain one book's remote calls. A missing worker is not a failure. */
 export async function requestBookDrain(jobId: string): Promise<boolean> {
   const url = takehomeWorkerUrl();

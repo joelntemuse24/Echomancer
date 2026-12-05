@@ -385,7 +385,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
   forgetJob(JOB);
+  window.history.replaceState(null, "", window.location.pathname);
 });
+
+it.each([null, `/api/storage/audiobooks/${JOB}/full.mp3`])(
+  "refreshes forced-segments playback until download preparation ends (download: %s)",
+  async (downloadUrl) => {
+    window.history.replaceState(null, "", "?mode=segments");
+    jobBody = baseJob({
+      audio_url: null,
+      download_preparing: true,
+      segments: [{ index: 0, path: `audiobooks/${JOB}/sections/0000.mp3`, status: "ready" }],
+    });
+    await enterPlayer();
+    expect(screen.getByText(/Preparing download/)).toBeTruthy();
+    const sectionSrc = audio().getAttribute("src");
+    expect(sectionSrc).toContain("/sections/0000.mp3");
+
+    jobBody = { ...jobBody, audio_url: downloadUrl, download_preparing: false };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.queryByText(/Preparing download/)).toBeNull();
+    expect(audio().getAttribute("src")).toBe(sectionSrc);
+
+    vi.mocked(fetch).mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(fetch).not.toHaveBeenCalledWith(`/api/jobs/${JOB}`, expect.anything());
+  }
+);
 
 describe("re-entering a book from the mini player", () => {
   it("follows a notification pause and resume while the page is open", async () => {

@@ -131,6 +131,8 @@ export function etaLabelSuffix(
 export interface JobEtaInput {
   status: string;
   current_section?: number | null;
+  /** Ready sections already saved when the current generation attempt started. */
+  generation_baseline_sections?: number | null;
   total_sections?: number | null;
   /** Epoch seconds of the first finished section, when a worker records it. */
   first_section_at?: number | null;
@@ -251,7 +253,9 @@ export function computeJobEta(
   if (total > 0 && done >= total) {
     return { seconds: null, label: null, state: "finalizing" };
   }
-  if (!total || done < MIN_LIVE_SECTIONS) return NO_ETA;
+  const baseline = Math.max(0, Math.floor(finiteOr(input.generation_baseline_sections, 0)));
+  const attemptDone = done - baseline;
+  if (!total || attemptDone < MIN_LIVE_SECTIONS) return NO_ETA;
 
   const first = finiteOr(input.first_section_at, 0);
   const last = finiteOr(input.last_section_at, 0);
@@ -259,11 +263,13 @@ export function computeJobEta(
   // Queuing, warm-up, and silence after a batch are not throughput samples.
   if (first <= 0 || last > now || span < MIN_LIVE_WINDOW_SECONDS) return NO_ETA;
 
-  const meanInterval = span / (done - 1);
+  const meanInterval = span / (attemptDone - 1);
   const silence = now - last;
   if (silence > Math.max(MIN_LIVE_WINDOW_SECONDS, 2 * meanInterval)) return NO_ETA;
 
-  const chars = consumedSectionWeight(input.section_chars, done, total);
+  // A retry can preserve sections anywhere in the book. The count alone
+  // cannot identify which character weights belong to the current attempt.
+  const chars = consumedSectionWeight(baseline === 0 ? input.section_chars : null, done, total);
   const remainingWeight = chars.avgSectionChars > 0 && chars.remainingChars > 0
     ? chars.remainingChars / chars.avgSectionChars
     : total - done;

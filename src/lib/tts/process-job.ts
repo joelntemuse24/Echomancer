@@ -262,6 +262,7 @@ import {
   nextClaimableIndex,
   parseSegmentMap,
   readyCount,
+  readyIndexSet,
   sectionDurationForStore,
   runIndexBoundFanout,
   runRollingIndexPool,
@@ -2696,6 +2697,25 @@ async function runClaimedTick(
   }
 
   let segments = parseSegments(job.segments_json);
+  const publishMasterResults = async (next: JobSegment[]) => {
+    const wasReady = readyIndexSet(segments);
+    const nowReady = readyIndexSet(next);
+    const newlyReady = [...nowReady].some((index) => !wasReady.has(index));
+    const timing = newlyReady
+      ? `first_section_at = COALESCE(first_section_at, unixepoch()),
+         last_section_at = unixepoch(),`
+      : "";
+    await writeWithLease(
+      jobId,
+      lease,
+      `UPDATE jobs SET segments_json = ?, current_section = ?, progress = ?,
+         ${timing}
+         updated_at = unixepoch()
+       WHERE id = ? AND processing_lease_token = ?`,
+      [JSON.stringify(next), nowReady.size, narrationProgressPercent(nowReady.size, total)]
+    );
+    segments = next;
+  };
   const recovered = await recoverOrphanRawSections({
     jobId,
     segments,
@@ -2714,14 +2734,7 @@ async function runClaimedTick(
   }
   const promoted = await promoteFinishedSections(jobId, segments);
   if (promoted.changed) {
-    segments = promoted.segments;
-    await writeWithLease(
-      jobId,
-      lease,
-      `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
-       WHERE id = ? AND processing_lease_token = ?`,
-      [JSON.stringify(segments)]
-    );
+    await publishMasterResults(promoted.segments);
   }
   if (promoted.unavailable) {
     await stopBook(jobId, lease, MODAL_WORKSPACE_DISABLED_MESSAGE, null);
@@ -4523,9 +4536,6 @@ async function runClaimedTick(
 
   if (edgeGate) bindEdgeGoogleGate(null);
 
-  const doneCount = readyCount(segments);
-  const nextIndex = lowestUnreadyIndex(segments, total);
-  const stillClaimable = claimableIndexes(segments, total);
   /**
    * A book is only finished when every index is ready.
    *
@@ -4546,14 +4556,7 @@ async function runClaimedTick(
   if (segments.some((segment) => segment.status === "mastering")) {
     const adopted = await adoptLandedMasters(jobId, segments);
     if (adopted.changed) {
-      segments = adopted.segments;
-      await writeWithLease(
-        jobId,
-        lease,
-        `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
-         WHERE id = ? AND processing_lease_token = ?`,
-        [JSON.stringify(segments)]
-      );
+      await publishMasterResults(adopted.segments);
       await repairLivePlaylist({
         jobId,
         lease,
@@ -4569,6 +4572,9 @@ async function runClaimedTick(
     throw new CpuBacklogError();
   }
 
+  const doneCount = readyCount(segments);
+  const nextIndex = lowestUnreadyIndex(segments, total);
+  const stillClaimable = claimableIndexes(segments, total);
   const complete = allIndexesReady(segments, total);
   const canAssemble = complete || (stillClaimable.length === 0 && doneCount > 0);
 

@@ -9,6 +9,7 @@
 
 import { downloadFile, uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
+import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { ModalCloneReferenceError } from "@/lib/tts/providers/modal-clone";
 import {
@@ -163,14 +164,41 @@ async function persistRef(opts: {
   );
 }
 
+type ReferenceId = { catalogVoiceId: string; voiceId: string };
+const builds = new Map<string, {
+  speculative: boolean;
+  result: Promise<OmniVoicePrepared | undefined>;
+}>();
+let preparingSelection = false;
+
+/** At most one speculative CPU reference build per worker. */
+export async function prepareOwnedOmniVoiceReference(userId: string, catalogVoiceId: string): Promise<void> {
+  if (preparingSelection || !catalogVoiceId.startsWith("clone:")) return;
+  preparingSelection = true;
+  try {
+    const clone = await getClonedVoiceForUser(userId, catalogVoiceId.slice("clone:".length));
+    if (!clone?.fish_voice_id || !clone.sample_storage_path) return;
+    await loadReference({ catalogVoiceId, voiceId: clone.fish_voice_id }, userId);
+  } finally {
+    preparingSelection = false;
+  }
+}
+
 /**
  * The reference this clone should send to OmniVoice.
  * A stored row is reused until the sample path or the transcript changes.
  */
-export async function ensureOmniVoiceReference(opts: {
-  catalogVoiceId: string;
-  voiceId: string;
-}): Promise<OmniVoicePrepared> {
+export function ensureOmniVoiceReference(opts: ReferenceId): Promise<OmniVoicePrepared> {
+  return loadReference(opts);
+}
+
+// A selection only builds missing artifacts. The book reads their bytes.
+function loadReference(opts: ReferenceId, selectionOwner: string): Promise<OmniVoicePrepared | undefined>;
+function loadReference(opts: ReferenceId): Promise<OmniVoicePrepared>;
+async function loadReference(
+  opts: ReferenceId,
+  selectionOwner?: string
+): Promise<OmniVoicePrepared | undefined> {
   if (!opts.catalogVoiceId.startsWith("clone:")) {
     throw new ModalCloneReferenceError("OmniVoice reference is only for a cloned voice");
   }
@@ -191,6 +219,7 @@ export async function ensureOmniVoiceReference(opts: {
   }
   const userId = row.user_id || "anonymous";
   const samplePath = row.sample_storage_path;
+  if (selectionOwner !== undefined && row.user_id !== selectionOwner) return;
   const storedTranscript = (row.reference_transcript ?? "").trim();
   if (
     storedTranscript &&
@@ -198,6 +227,7 @@ export async function ensureOmniVoiceReference(opts: {
     row.omnivoice_ref_path &&
     row.omnivoice_ref_transcript
   ) {
+    if (selectionOwner !== undefined) return;
     try {
       const audio = await downloadFile(row.omnivoice_ref_path);
       if (audio.length > 0 && audio.length <= MAX_REFERENCE_BYTES) {
@@ -215,6 +245,31 @@ export async function ensureOmniVoiceReference(opts: {
     }
   }
 
+  const key = JSON.stringify([cloneId, opts.voiceId, userId, samplePath, storedTranscript]);
+  const speculative = selectionOwner !== undefined;
+  for (let existing = builds.get(key); existing; existing = builds.get(key)) {
+    if (speculative || !existing.speculative) return existing.result;
+    try {
+      const prepared = await existing.result;
+      if (prepared) return prepared;
+    } catch {
+      // A book still gets its own alignment attempt after background prep fails.
+    }
+  }
+  const result = buildReference(opts, cloneId, userId, samplePath, storedTranscript, speculative)
+    .finally(() => builds.delete(key));
+  builds.set(key, { speculative, result });
+  return result;
+}
+
+async function buildReference(
+  opts: ReferenceId,
+  cloneId: string,
+  userId: string,
+  samplePath: string,
+  storedTranscript: string,
+  speculative: boolean
+): Promise<OmniVoicePrepared | undefined> {
   const sample = await downloadFile(samplePath);
   if (!sample.length || sample.length > MAX_REFERENCE_BYTES) {
     throw new ModalCloneReferenceError("Clone reference must be between 1 byte and 15 MiB");
@@ -275,6 +330,7 @@ export async function ensureOmniVoiceReference(opts: {
     return preparedFrom(opts.catalogVoiceId, userId, audio, window.transcript, sampleWpm);
   }
 
+  if (speculative) return;
   console.warn(
     `[omnivoice-ref] alignment failed for ${opts.catalogVoiceId}; using the proportional trim`
   );

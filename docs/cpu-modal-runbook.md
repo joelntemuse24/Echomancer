@@ -198,6 +198,13 @@ rollout.
 
 ## Deploy
 
+For an upgrade that adds a job column used by the CPU image, roll out and
+start the matching take-home VM worker against the same Turso database
+first. Its startup runs `ensureTtsJobColumns()`. Before deploying a CPU
+image that writes `jobs.download_ready_at`, verify that the column exists
+in that database with `PRAGMA table_info(jobs)`. Existing Modal endpoints
+can keep serving the VM during this schema step.
+
 From the repo root, with the Modal CLI logged in and the secret saved:
 
 ```bash

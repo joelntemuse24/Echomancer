@@ -5,6 +5,7 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
 import { createRateLimiter, rateLimitIdentity } from "@/lib/rate-limit";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
+import { requestWorkerCloneReference } from "@/lib/jobs/takehome-worker-client";
 import {
   OMNIVOICE_PREWARM_DISPATCH_MS,
   OMNIVOICE_PREWARM_VISIT_HOLD_MS,
@@ -27,6 +28,9 @@ export const runtime = "nodejs";
 const limitPrewarm = createRateLimiter("omnivoice-prewarm", 4, 10 * 60 * 1000, {
   onError: "closed",
 });
+const limitReferencePrep = createRateLimiter("clone-reference-prep", 8, 10 * 60 * 1000, {
+  onError: "closed",
+});
 
 function logWarm(event: Record<string, unknown>): void {
   console.info(`[omnivoice-warm] ${JSON.stringify(event)}`);
@@ -47,6 +51,7 @@ export async function POST(request: NextRequest) {
       voiceId?: unknown;
       hold?: unknown;
       release?: unknown;
+      prepareReference?: unknown;
     };
     if (body.release === true) {
       await dispatchOmniVoicePrewarmStop(session.userId);
@@ -67,6 +72,15 @@ export async function POST(request: NextRequest) {
       logWarm({ userId: session.userId, posted: false, reason: "not-owned" });
       return NextResponse.json({ ok: true, posted: false });
     }
+    if (body.prepareReference === true) {
+      const identity = await rateLimitIdentity({ userId: session.userId });
+      if (!(await limitReferencePrep(identity))) {
+        return NextResponse.json({ ok: true, posted: false, accepted: false });
+      }
+      const accepted = await requestWorkerCloneReference(session.userId, voiceId);
+      return NextResponse.json({ ok: true, posted: false, accepted });
+    }
+
     const worker = omnivoiceWorkerTarget();
     if (!worker.origin || !worker.hasWorkerSecret) {
       logWarm({

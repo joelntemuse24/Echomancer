@@ -69,6 +69,7 @@ import {
   requestCapacityWarm,
   requestOmniVoicePageWarm,
   requestOmniVoicePrewarm,
+  requestSelectedCloneReference,
 } from "@/lib/capacity/client";
 import { useViewerIdentity } from "@/components/viewer-identity";
 import { stockPreviewUrl } from "@/lib/tts/stock-preview";
@@ -752,7 +753,10 @@ export default function VoiceSelectionPage() {
     rememberVoice(id);
     const warm = capacityWarmForVoiceSelect(id);
     if (warm) requestCapacityWarm(warm);
-    if (id.startsWith("clone:")) requestOmniVoicePrewarm(id, "action");
+    if (id.startsWith("clone:")) {
+      requestSelectedCloneReference(id);
+      requestOmniVoicePrewarm(id, "action");
+    }
     if (activePath === "clone" && isPersistableStandardVoiceId(id)) {
       setVoicePath(null);
     }

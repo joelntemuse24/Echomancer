@@ -95,6 +95,7 @@ export function serializeJob(job: Record<string, unknown>): SerializedJob {
       : computeJobEta({
           status: String(job.status),
           current_section: currentSection,
+          generation_baseline_sections: num(job.generation_baseline_sections),
           total_sections: num(job.total_sections),
           first_section_at: num(job.first_section_at),
           last_section_at: num(job.last_section_at),

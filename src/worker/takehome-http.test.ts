@@ -298,6 +298,28 @@ describe("takehome worker HTTP routes", () => {
     expect(result.body).toMatchObject({ ok: true, result: { report: { verdict: "pass" } } });
   });
 
+  it("accepts reference prep only on the authenticated worker route", async () => {
+    setSecret("reference-secret");
+    const userId = `anon_${"a".repeat(32)}`;
+    const catalogVoiceId = "clone:selected-voice";
+    const prepareCloneReference = vi.fn();
+    const input = {
+      url: "/clone-reference-prep",
+      method: "POST",
+      loop: loop(),
+      startedAt: Date.now(),
+      bodyText: JSON.stringify({ userId, catalogVoiceId }),
+      prepareCloneReference,
+    };
+    expect((await routeTakehomeWorkerRequest(input)).status).toBe(401);
+    expect(prepareCloneReference).not.toHaveBeenCalled();
+    expect((await routeTakehomeWorkerRequest({
+      ...input,
+      authorization: "Bearer reference-secret",
+    })).status).toBe(202);
+    expect(prepareCloneReference).toHaveBeenCalledExactlyOnceWith(userId, catalogVoiceId);
+  });
+
   it("POST /clone-prewarm requires the secret and a durable user id", async () => {
     setSecret("s3cret");
     const userId = "user_" + "c".repeat(32);

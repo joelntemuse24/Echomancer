@@ -108,6 +108,17 @@ export function requestOmniVoicePrewarm(
   postWarm({ voiceId, hold });
 }
 
+/** Explicit picker selection only. Independent of the GPU warm and Create. */
+export function requestSelectedCloneReference(voiceId: string): void {
+  if (!voiceId.startsWith("clone:")) return;
+  void fetch("/api/capacity/omnivoice-warm", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ voiceId, prepareReference: true }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
 export function requestCapacityWarm(input: {
   voiceId?: string | null;
   reason: "create" | "voice";

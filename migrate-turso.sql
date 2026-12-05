@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   processing_lease_token TEXT,
   lease_expires_at INTEGER,
   generation_started_at INTEGER,
+  generation_baseline_sections INTEGER,
   -- Drain skips a book until this unix time. Null means eligible now.
   sched_not_before INTEGER
 );
