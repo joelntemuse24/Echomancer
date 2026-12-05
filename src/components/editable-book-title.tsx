@@ -28,14 +28,16 @@ export function EditableBookTitle({
   children,
   inputClassName,
   buttonClassName,
+  showRenameAction = false,
 }: {
   jobId: string;
   title: string;
   onRenamed: (title: string) => void;
   /** The title as it normally renders (heading or link). */
-  children: ReactNode;
+  children?: ReactNode;
   inputClassName?: string;
   buttonClassName?: string;
+  showRenameAction?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [offer, setOffer] = useState(false);
@@ -142,7 +144,7 @@ export function EditableBookTitle({
       }}
     >
       {children}
-      {offer ? (
+      {offer || showRenameAction ? (
         <button
           type="button"
           onClick={start}
@@ -153,6 +155,7 @@ export function EditableBookTitle({
           )}
         >
           <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+          {showRenameAction ? "Rename" : null}
         </button>
       ) : null}
     </span>

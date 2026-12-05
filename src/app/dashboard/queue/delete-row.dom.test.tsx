@@ -66,9 +66,30 @@ describe("library delete", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps status, date, and actions behind the details button", async () => {
+    render(<QueuePage />);
+    const details = await screen.findByRole("button", { name: "Details for Harbor Lights" });
+    expect(screen.getByRole("link", { name: "Harbor Lights" })).toBeTruthy();
+    expect(screen.getByText("Drew")).toBeTruthy();
+    expect(screen.queryByText("Ready")).toBeNull();
+    expect(screen.queryByText("Created")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete Harbor Lights" })).toBeNull();
+
+    fireEvent.click(details);
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Ready")).toBeTruthy();
+    expect(screen.getByText("Created")).toBeTruthy();
+    const action = screen.getByRole("button", { name: "Delete Harbor Lights" });
+    action.focus();
+    fireEvent.keyDown(action, { key: "Escape" });
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(details);
+  });
+
   it("removes the row on success and keeps it gone when a stale poll returns it", async () => {
     render(<QueuePage />);
-    const button = await screen.findByRole("button", { name: "Delete Harbor Lights" });
+    fireEvent.click(await screen.findByRole("button", { name: "Details for Harbor Lights" }));
+    const button = screen.getByRole("button", { name: "Delete Harbor Lights" });
     fireEvent.click(button);
 
     await waitFor(() => {
@@ -95,7 +116,8 @@ describe("library delete", () => {
   it("leaves the row in place when delete fails", async () => {
     deleteStatus = 500;
     render(<QueuePage />);
-    const button = await screen.findByRole("button", { name: "Delete Harbor Lights" });
+    fireEvent.click(await screen.findByRole("button", { name: "Details for Harbor Lights" }));
+    const button = screen.getByRole("button", { name: "Delete Harbor Lights" });
     fireEvent.click(button);
 
     expect((await screen.findByRole("status")).textContent).toContain(
