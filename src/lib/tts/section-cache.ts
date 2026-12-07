@@ -66,14 +66,16 @@ export async function writeSectionCache(
   key: string,
   extension: string,
   audio: Buffer,
-  contentType: string
+  contentType: string,
+  abortSignal?: AbortSignal
 ): Promise<void> {
   try {
     await uploadFile(
       "tts-cache",
       `${key}.${extension}`,
       audio,
-      contentType
+      contentType,
+      abortSignal ? { abortSignal } : undefined
     );
   } catch (err) {
     console.warn(

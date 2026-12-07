@@ -1327,7 +1327,7 @@ type OmniVoiceWaveResult =
   | "fish"
   | null
   | { holdSec: number; queued?: boolean }
-  | { staged: number[] };
+  | { staged: number[]; openingAudio?: Buffer };
 
 /** A clone GPU call is in flight. The per-user slot ignores this row. */
 async function noteCloneGpuWait(
@@ -1552,21 +1552,36 @@ async function renderOmniVoiceMisses(
       pauseStyle: opts.pauseStyle,
       onResponse: opts.onResponse,
     });
+    const writeTake = (index: number, audio: Buffer, abortSignal?: AbortSignal) =>
+      writeSectionCache(cacheKeyFor(index), "mp3", audio, "audio/mpeg", abortSignal)
+        .then(() => {
+          opts.knownMiss?.delete(index);
+          opts.knownHit?.add(index);
+        })
+        .catch((err) => {
+          console.warn(
+            `[Job ${opts.jobId}] OmniVoice cache write failed`,
+            err instanceof Error ? err.message : err
+          );
+        });
+    // The opening call is one row. Hand its pause-capped take straight to
+    // the checked publish path while the reusable cache copy uploads.
+    if (cacheOn && misses[0] === 0 && misses.length === 1) {
+      const opening = batch.items.find((row) => row.key === "0");
+      if (opening) {
+        // This content-addressed copy owns no lease and cannot delay later
+        // sections or cancellation. Skip silence so a retry can cache good audio.
+        if (!isEmptyOrSilentAudio(opening.audio)) {
+          void writeTake(0, opening.audio, AbortSignal.timeout(30_000));
+        }
+        return { staged: misses, openingAudio: opening.audio };
+      }
+    }
     if (cacheOn) {
       for (const row of batch.items) {
         const index = Number(row.key);
         if (!misses.includes(index)) continue;
-        await writeSectionCache(cacheKeyFor(index), "mp3", row.audio, "audio/mpeg")
-          .then(() => {
-            opts.knownMiss?.delete(index);
-            opts.knownHit?.add(index);
-          })
-          .catch((err) => {
-            console.warn(
-              `[Job ${opts.jobId}] OmniVoice cache write failed`,
-              err instanceof Error ? err.message : err
-            );
-          });
+        await writeTake(index, row.audio);
       }
     }
     return { staged: misses };
@@ -2602,6 +2617,7 @@ async function runClaimedTick(
                 OMNIVOICE_OPENING_SECTION_CHARS,
                 packChars
               ),
+              fillFirstSection: true,
             }
           : {}),
       // Even packing is for parallel Fish workers, where sections only need to
@@ -3016,7 +3032,8 @@ async function runClaimedTick(
      */
     const renderSection = async (
       index: number,
-      nextWriteIndex: () => number
+      nextWriteIndex: () => number,
+      openingAudio?: Buffer
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
@@ -3071,6 +3088,7 @@ async function runClaimedTick(
             catalog,
             modelSlug,
             ttsOptions,
+            openingAudio,
             clonePin,
             omnivoiceReferenceWpm:
               clonePin === "omnivoice" ? omnivoiceReferenceWpm : undefined,
@@ -3372,19 +3390,21 @@ async function runClaimedTick(
     /** Render then store, in one call. The non-Kokoro paths use this. */
     const processSection = async (
       index: number,
-      nextWriteIndex: () => number
+      nextWriteIndex: () => number,
+      openingAudio?: Buffer
     ): Promise<SynthesisSuccess | SynthesisFailure> => {
-      const rendered = await renderSection(index, nextWriteIndex);
+      const rendered = await renderSection(index, nextWriteIndex, openingAudio);
       await rendered.store();
       return rendered.result;
     };
 
     const workSection = async (
       index: number,
-      nextWriteIndex: () => number
+      nextWriteIndex: () => number,
+      openingAudio?: Buffer
     ): Promise<SynthesisSuccess | SynthesisFailure> => {
       try {
-        return await processSection(index, nextWriteIndex);
+        return await processSection(index, nextWriteIndex, openingAudio);
       } catch (err) {
         if (!(err instanceof ProviderSlotBusyError)) throw err;
         // Do not mark the section failed. The pool keeps the sections that
@@ -3429,7 +3449,12 @@ async function runClaimedTick(
       // call still publishes it instead of rendering it twice.
       const knownMiss = new Set<number>();
       const knownHit = new Set<number>();
-      const publishOmniVoiceIndexes = async (indexes: number[]) => {
+      const publishOmniVoiceIndexes = async (
+        indexes: number[],
+        result?: OmniVoiceWaveResult
+      ) => {
+        const staged =
+          result && typeof result === "object" && "staged" in result ? result : null;
         // Mastering this batch can outlive the wave budget. The cover
         // keeps the lease until the rows are stored, then the next wave
         // claims at once instead of waiting out a paused heartbeat.
@@ -3444,13 +3469,11 @@ async function runClaimedTick(
              WHERE id = ? AND processing_lease_token = ?`,
             [nextUnclaimed, total]
           );
-          // The batch is already cached. Publishing it masters every row,
-          // and that fan-out used to open one CPU container per row. The
-          // same fair cap as the later claim applies here.
+          // Keep the same fair mastering cap for the opening and cached rows.
           await runWithMasterSlots(
             jobId,
             indexes,
-            (index) => workSection(index, () => nextUnclaimed),
+            (index) => workSection(index, () => nextUnclaimed, staged?.openingAudio),
             masterSlotCap()
           );
         } finally {
@@ -5199,6 +5222,7 @@ async function synthesizeChecked(
     catalog: Awaited<ReturnType<typeof getCatalogVoice>>;
     modelSlug?: string;
     ttsOptions: TtsOptions;
+    openingAudio?: Buffer;
     clonePin?: CloneProviderChoice | null;
     squeakGuard?: SqueakGuardContext | null;
     /** Hard cap for one OmniVoice fallback call. */
@@ -5273,6 +5297,7 @@ async function synthesizeSettled(
     catalog: Awaited<ReturnType<typeof getCatalogVoice>>;
     modelSlug?: string;
     ttsOptions: TtsOptions;
+    openingAudio?: Buffer;
     clonePin?: CloneProviderChoice | null;
   },
   rate: SpeechRate
@@ -5421,6 +5446,7 @@ async function synthesizeSection(args: {
   catalog: Awaited<ReturnType<typeof getCatalogVoice>>;
   modelSlug?: string;
   ttsOptions: TtsOptions;
+  openingAudio?: Buffer;
   /** Engine this book is pinned to, when it has a clone voice. */
   clonePin?: CloneProviderChoice | null;
   useCache?: boolean;
@@ -5531,9 +5557,15 @@ async function synthesizeSection(args: {
       !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1");
 
     try {
-      const cached = cacheEnabled
-        ? await readSectionCache(cacheKey, "mp3")
-        : null;
+      // Use the fresh opening take exactly like a cache hit, with the same
+      // silence check and downstream duration/truncation checks. Retries
+      // using useCache:false must render a different take.
+      const opening =
+        args.clonePin === "omnivoice" && args.index === 0 && cacheEnabled && attempt === 0
+          ? args.openingAudio
+          : undefined;
+
+      const cached = opening ?? (cacheEnabled ? await readSectionCache(cacheKey, "mp3") : null);
       if (cached && !isEmptyOrSilentAudio(cached)) {
         return {
           ok: true,
