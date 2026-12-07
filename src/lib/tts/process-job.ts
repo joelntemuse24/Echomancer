@@ -1327,7 +1327,7 @@ type OmniVoiceWaveResult =
   | "fish"
   | null
   | { holdSec: number; queued?: boolean }
-  | { staged: number[]; openingAudio?: Buffer; openingCacheWrite?: Promise<void> };
+  | { staged: number[]; openingAudio?: Buffer };
 
 /** A clone GPU call is in flight. The per-user slot ignores this row. */
 async function noteCloneGpuWait(
@@ -1552,8 +1552,8 @@ async function renderOmniVoiceMisses(
       pauseStyle: opts.pauseStyle,
       onResponse: opts.onResponse,
     });
-    const writeTake = (index: number, audio: Buffer) =>
-      writeSectionCache(cacheKeyFor(index), "mp3", audio, "audio/mpeg")
+    const writeTake = (index: number, audio: Buffer, abortSignal?: AbortSignal) =>
+      writeSectionCache(cacheKeyFor(index), "mp3", audio, "audio/mpeg", abortSignal)
         .then(() => {
           opts.knownMiss?.delete(index);
           opts.knownHit?.add(index);
@@ -1569,15 +1569,12 @@ async function renderOmniVoiceMisses(
     if (cacheOn && misses[0] === 0 && misses.length === 1) {
       const opening = batch.items.find((row) => row.key === "0");
       if (opening) {
-        return {
-          staged: misses,
-          openingAudio: opening.audio,
-          // A silent row goes through the usual synthesis retry. Never race
-          // that retry's cache write with a write of this silent take.
-          openingCacheWrite: isEmptyOrSilentAudio(opening.audio)
-            ? undefined
-            : writeTake(0, opening.audio),
-        };
+        // This content-addressed copy owns no lease and cannot delay later
+        // sections or cancellation. Skip silence so a retry can cache good audio.
+        if (!isEmptyOrSilentAudio(opening.audio)) {
+          void writeTake(0, opening.audio, AbortSignal.timeout(30_000));
+        }
+        return { staged: misses, openingAudio: opening.audio };
       }
     }
     if (cacheOn) {
@@ -3480,7 +3477,6 @@ async function runClaimedTick(
             masterSlotCap()
           );
         } finally {
-          await staged?.openingCacheWrite;
           cover.end();
         }
       };

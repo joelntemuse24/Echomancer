@@ -303,16 +303,15 @@ function endsWithSentence(text: string): boolean {
 
 /**
  * Offset just past the last complete sentence of `piece` that keeps
- * `current + piece` within `limit`. Zero when the first sentence does not
+ * `prefix + piece` within `limit`. Zero when the first sentence does not
  * fit. Never a word boundary.
  */
 function sentencePrefixThatFits(
-  current: string,
+  prefix: string,
   piece: string,
   limit: number,
   measure: SizeFn
 ): number {
-  const joiner = current ? "\n\n" : "";
   let searchFrom = 0;
   let best = 0;
   for (const sentence of splitSentences(piece)) {
@@ -321,7 +320,7 @@ function sentencePrefixThatFits(
     if (at < 0) break;
     const end = at + sentence.length;
     const head = piece.slice(0, end).trim();
-    if (!head || measure(`${current}${joiner}${head}`) > limit) break;
+    if (!head || measure(`${prefix}${head}`) > limit) break;
     best = end;
     searchFrom = end;
   }
@@ -502,17 +501,13 @@ function splitOversizedParagraph(
 }
 
 type OpenSection = {
-  parts: string[];
+  text: string;
   chapterIndex: number;
   chapterTitle: string | null;
   charStart: number;
   joinKind: SectionJoinKind;
   marks: FrozenChapterMark[];
 };
-
-function openSectionText(section: OpenSection): string {
-  return section.parts.join("\n\n").trim();
-}
 
 /**
  * Chapter-aware packer. Prefer this when callers need offsets / join kind.
@@ -585,7 +580,7 @@ export function packSpeakableSections(
   };
 
   const emit = (section: OpenSection) => {
-    const body = openSectionText(section);
+    const body = section.text;
     if (!body) return;
     const charStart = section.charStart;
     const charEnd = charStart + body.length;
@@ -618,7 +613,7 @@ export function packSpeakableSections(
     nextTitle: string | null
   ) => {
     open = {
-      parts: [first],
+      text: first.trim(),
       chapterIndex: nextChapterIndex,
       chapterTitle: nextTitle,
       charStart: cursor,
@@ -697,13 +692,13 @@ export function packSpeakableSections(
           : minSectionChars;
       if (absorbing !== null) {
         const held: OpenSection = absorbing;
-        const body = openSectionText(held);
+        const body = held.text;
         if (measure(body) < breakAt && measure(`${body}\n\n${unit.text}`) <= hardMax) {
           if (seenContent) chapterIndex += 1;
           chapterTitle = title;
           const charOffset = body.length === 0 ? 0 : body.length + 2;
           held.marks.push({ chapterIndex, title, charOffset });
-          held.parts.push(unit.text);
+          held.text = `${body}\n\n${unit.text}`;
           seenContent = true;
           continue;
         }
@@ -753,14 +748,16 @@ export function packSpeakableSections(
       }
 
       const currentOpen: OpenSection = open;
-      const current = openSectionText(currentOpen);
-      const nextJoined = current ? `${current}\n\n${piece}` : piece;
+      const current = currentOpen.text;
+      const joiner = joinKind === "mid-paragraph" ? " " : "\n\n";
+      const prefix = current ? current + joiner : "";
+      const nextJoined = prefix + piece;
       const nextLen = measure(nextJoined);
       const currentLen = measure(current);
       const effectiveTarget = targetForNext();
 
       if (nextLen <= effectiveTarget) {
-        currentOpen.parts.push(piece);
+        currentOpen.text = nextJoined;
         continue;
       }
 
@@ -777,15 +774,15 @@ export function packSpeakableSections(
       // the next sentence end, or close a section that already has a body.
       // Never cut a word in the middle of a sentence.
       if (!filledEnough && nextLen > overflowCeiling()) {
-        const fitted = sentencePrefixThatFits(current, piece, overflowCeiling(), measure);
+        const fitted = sentencePrefixThatFits(prefix, piece, overflowCeiling(), measure);
         const stub = currentLen < Math.min(400, effectiveTarget * 0.5);
         const end = fitted > 0 ? fitted : stub ? throughNextSentence(piece) : 0;
         if (end > 0) {
           const head = piece.slice(0, end).trim();
           const rest = piece.slice(end).trim();
-          const joined = head ? `${current}\n\n${head}` : current;
+          const joined = prefix + head;
           if (head && measure(joined) <= hardMax) {
-            currentOpen.parts.push(head);
+            currentOpen.text = joined;
             emit(currentOpen);
             if (rest) openWithinCeiling(rest, "mid-paragraph", null);
             else open = null;
@@ -802,7 +799,7 @@ export function packSpeakableSections(
         continue;
       }
 
-      currentOpen.parts.push(piece);
+      currentOpen.text = nextJoined;
     }
   }
 
