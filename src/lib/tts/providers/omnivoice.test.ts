@@ -51,7 +51,9 @@ describe("OmniVoice is the default clone engine", () => {
     expect(omnivoiceFollowupBatch({} as NodeJS.ProcessEnv)).toBe(1);
     expect(omnivoiceFollowupBatch({ OMNIVOICE_FOLLOWUP_BATCH: "99" } as NodeJS.ProcessEnv)).toBe(8);
     expect(omnivoiceMissLimit(0)).toBe(1);
-    expect(omnivoiceMissLimit(1, { OMNIVOICE_FOLLOWUP_BATCH: "1" } as NodeJS.ProcessEnv)).toBe(1);
+    const batched = { OMNIVOICE_FOLLOWUP_BATCH: "8" } as NodeJS.ProcessEnv;
+    expect(omnivoiceMissLimit(1, batched)).toBe(1);
+    expect(omnivoiceMissLimit(2, batched)).toBe(8);
   });
 
   it("falls back to S2, then Fish, then nothing", () => {

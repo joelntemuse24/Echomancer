@@ -87,6 +87,7 @@ import { chainOmniVoiceBatches, scanOmniVoiceSectionCache } from "@/lib/tts/omni
 import {
   OMNIVOICE_FALLBACK_WARNING,
   OMNIVOICE_OPENING_SECTION_CHARS,
+  OMNIVOICE_SECOND_SECTION_CHARS,
   omnivoiceMissLimit,
   omnivoiceConfigured,
   omnivoiceFallbackPin,
@@ -2618,6 +2619,7 @@ async function runClaimedTick(
                 packChars
               ),
               fillFirstSection: true,
+              secondSectionMaxChars: OMNIVOICE_SECOND_SECTION_CHARS,
             }
           : {}),
       // Even packing is for parallel Fish workers, where sections only need to

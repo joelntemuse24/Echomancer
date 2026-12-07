@@ -22,7 +22,9 @@ export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
 export const OMNIVOICE_SECTION_CHARS_MIN = 800;
 export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
 /** Sentence-aligned target for the first render of a newly packed book. */
-export const OMNIVOICE_OPENING_SECTION_CHARS = 600;
+export const OMNIVOICE_OPENING_SECTION_CHARS = 180;
+/** Short follow-up to build playback buffer before steady-size sections. */
+export const OMNIVOICE_SECOND_SECTION_CHARS = 550;
 
 export function omnivoiceConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.OMNIVOICE_TTS_URL?.trim() && env.OMNIVOICE_TOKEN?.trim());
@@ -85,12 +87,12 @@ export function omnivoiceFollowupBatch(env: NodeJS.ProcessEnv = process.env): nu
   return clampInt(env.OMNIVOICE_FOLLOWUP_BATCH, 1, 1, OMNIVOICE_BATCH_MAX);
 }
 
-/** Section 0 is one row. Every later call uses the follow-up size. */
+/** The opening and its short buffer are separate calls. */
 export function omnivoiceMissLimit(
   firstMiss: number | undefined,
   env: NodeJS.ProcessEnv = process.env
 ): number {
-  if (firstMiss == null || firstMiss <= 0) return 1;
+  if (firstMiss == null || firstMiss < 2) return 1;
   return omnivoiceFollowupBatch(env);
 }
 

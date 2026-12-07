@@ -360,12 +360,13 @@ describe("clone provider pinning", () => {
       expect(first.length).toBeGreaterThan(1000);
       expect(frozen.sections).toEqual(legacy.sections);
     } else {
-      expect(first.length).toBeGreaterThanOrEqual(550);
-      expect(first.length).toBeLessThanOrEqual(650);
+      expect(first.length).toBeLessThanOrEqual(260);
       expect(first).toMatch(/\.$/);
-      const estimatedSeconds = first.split(/\s+/).length * 60 / 160;
-      expect(estimatedSeconds).toBeGreaterThanOrEqual(25);
-      expect(frozen.sections[1]!.text.length).toBeGreaterThan(2000);
+      const second = frozen.sections[1]!.text;
+      expect(second.length).toBeGreaterThanOrEqual(400);
+      expect(second.length).toBeLessThanOrEqual(550);
+      expect(second).toMatch(/\.$/);
+      expect(frozen.sections[2]!.text.length).toBeGreaterThan(2000);
       expect(frozen.sections.every(({ text }) => text.length <= 2500)).toBe(true);
     }
     const joined = frozen.sections.map(({ text }) => text).join(" ");
@@ -374,12 +375,12 @@ describe("clone provider pinning", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).items).toMatchObject([{ key: "0", text: first }]);
   });
 
-  it("sends continuous prose and real paragraph breaks to OmniVoice", async () => {
+  it.each([22, 105])("sends continuous prose and preserves real paragraph breaks (%i sentences)", async (count) => {
     vi.stubEnv("OMNIVOICE_TTS_URL", "https://acme--echomancer-omnivoice-synthesize-batch.modal.run");
     vi.stubEnv("OMNIVOICE_TOKEN", "omni-token");
     vi.stubEnv("OMNIVOICE_SECTION_CHARS", "2500");
     const sentence = "Mara stopped at the bridge and listened to the water below.";
-    const prose = Array<string>(22).fill(sentence).join(" ");
+    const prose = Array<string>(count).fill(sentence).join(" ");
     const paragraph = "Across the harbor, the town was waking.";
     await seedCloneJob(`${prose}\n\n${paragraph}`);
     const audio = fakeMp3(2048, 13);
@@ -396,8 +397,21 @@ describe("clone provider pinning", () => {
 
     const first = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).items[0];
     const next = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)).items[0];
-    expect(first.text.length).toBeLessThanOrEqual(650);
-    expect(`${first.text} ${next.text}`).toBe(`${prose}\n\n${paragraph}`);
+    const { sections } = (await loadFrozenScript(JOB_ID))!;
+    expect(first).toMatchObject({ key: "0", text: sections[0]!.text });
+    expect(next).toMatchObject({ key: "1", text: sections[1]!.text });
+    expect(first.text.length).toBeLessThanOrEqual(260);
+    expect(next.text.length).toBeGreaterThanOrEqual(400);
+    expect(next.text.length).toBeLessThanOrEqual(550);
+    expect(next.text).toMatch(/\.$/);
+    if (count > 22) {
+      expect(sections[2]!.text.length).toBeGreaterThan(2000);
+      expect(sections.every(({ text }) => text.length <= 2500)).toBe(true);
+    }
+    const joined = sections.map((section, index) =>
+      `${index === 0 ? "" : section.joinKind === "mid-paragraph" ? " " : "\n\n"}${section.text}`
+    ).join("");
+    expect(joined).toBe(`${prose}\n\n${paragraph}`);
   });
 
   it("publishes the next OmniVoice section while the opening cache upload is blocked", async () => {
@@ -463,18 +477,21 @@ describe("clone provider pinning", () => {
         expect(JSON.parse(String(row?.segments_json))).toEqual(expect.arrayContaining([
           expect.objectContaining({ index: 0, status: "ready" }),
           expect.objectContaining({ index: 1, status: "ready" }),
+          expect.objectContaining({ index: 2, status: "ready" }),
         ]));
         expect(row?.processing_lease_token).toBeNull();
       });
-      expect(enterMaster.mock.calls.map(([section]) => section.index)).toEqual([0, 1]);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(enterMaster.mock.calls.map(([section]) => section.index)).toEqual([0, 1, 2]);
+      expect(fetchMock.mock.calls.map(([, init]) =>
+        JSON.parse(String(init?.body)).items.map(({ key }: { key: string }) => key)
+      )).toEqual([["0"], ["1"], ["2"]]);
       expect(adapter.calls).toHaveLength(0);
     } finally {
       finishUpload.resolve();
       await tick;
       if (write.mock.calls.length > 0) await openingStored.promise;
     }
-    expect(write).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(3);
     const openingCacheKey = write.mock.calls[0]![0];
     expect(read.mock.calls.filter(([key]) => key === openingCacheKey)).toHaveLength(1);
   });

@@ -2414,7 +2414,11 @@ books or doubling provider calls:
   (default 20s), not the container budget. A timeout, a reset, or a
   response that never completed leaves the lease live and returns
   `accepted`, so a late owner can still finish and a second caller does
-  not POST. `429`, `400`, and `401` release that placement. A connection
+  not POST. The take-home worker watches an accepted opening-section master
+  for up to `CPU_LATE_OBJECT_MS` (default 12s). When the mastered MP3 lands,
+  it publishes that section for playback while later sections can still
+  be rendering. Longer waits use the existing deferred mastering path.
+  `429`, `400`, and `401` release that placement. A connection
   that never opened (`ECONNREFUSED`, `ENOTFOUND`) releases it too. A
   `RemoteCallRefused` of `budget` or `cancelled` is the same release: the
   log is `result: deferred` with that code, and the row is not left
@@ -3574,8 +3578,11 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   not need that redeploy. Cancel and drain abort the book's in-flight
   fetches. A follow-up that then finds the lease gone is caught on that
   job, so the worker process stays up.
-  After section 0, an OmniVoice call is one section
-  (`OMNIVOICE_FOLLOWUP_BATCH`, default 1, max 8). Before that POST the
+  Newly packed OmniVoice books target 180 characters for the opening and 550
+  for the follow-up. Each renders on its own so playback can start on the
+  first completed MP3 while the next part renders. Frozen outlines keep their
+  original indexes. From section 2 on, call width is controlled by
+  `OMNIVOICE_FOLLOWUP_BATCH` (default 1, max 8). Before each POST the
   stage reads only the sections this call will render, at most 8 at a
   time, and skips indexes already known to be missing or cached this
   tick. A cold book is one HEAD, not one HEAD per remaining section.

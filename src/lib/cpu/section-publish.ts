@@ -255,7 +255,16 @@ export async function commitSectionAudio(input: {
       unavailable: true,
     };
   }
-  if (ran !== "done" || !(await fileExists(output))) {
+  // A remote master acknowledges placement before it finishes. Watch the
+  // opening's output here so it can publish while later speech is rendering.
+  // Other sections keep the normal deferred path and the wave never reposts
+  // an accepted task just to check whether the object has landed.
+  const landed = ran === "done"
+    ? await fileExists(output)
+    : input.index === 0 && ran === "accepted" &&
+      await waitForLateCpuOutput({ taskId: masterId, outputPath: output });
+  if (landed && ran === "accepted") noteCpuMasterWarm();
+  if (!landed) {
     return {
       ready: false,
       path: "",

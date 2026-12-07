@@ -82,8 +82,8 @@ a smaller fleet.
 ## Sections
 
 Kokoro-CPU books (Drew, Walter, George) pack at `KOKORO_CPU_SECTION_CHARS`
-(**default 700**, clamped 300..2000) with a 400-character opening and a
-550-character second section. One section is one container call, so a shorter
+(**default 700**, clamped 300..2000) with a 180-character opening target and a
+350-character buffer target. The player can hear the opening while other sections render. One section is one container call, so a shorter
 section means a shorter tail: ~30 s of audio and 8-15 s of wall per section
 against ~90 s and 22-47 s at 2,000. Other engines are unchanged. The
 container still refuses a request over 2,000 characters and splits at 510

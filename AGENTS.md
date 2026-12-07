@@ -471,8 +471,8 @@ never failed. The 16-lane / 5 s-idle default keeps the idle tail short. A Kokoro
 (`KOKORO_WARM_HOLD_MS`), about a 20 s boot plus the 5 s idle.
 
 Kokoro-CPU books pack at `KOKORO_CPU_SECTION_CHARS` (default **700** on torch,
-**350** when `KOKORO_RUNTIME=onnx`, clamped 300..2000) with a 400-character
-opening and a 550-character second section, each clamped to the target;
+**350** when `KOKORO_RUNTIME=onnx`, clamped 300..2000) with a 180-character
+opening target and a 350-character buffer target, each clamped to the steady target;
 one section is one container call, so the smaller target shortens the tail.
 The container still refuses over 2,000 characters and splits at 510 phonemes
 internally. Other engines keep their own packing. `scripts/sowell/split_for_loadtest.ts`

@@ -61,10 +61,10 @@ export const KOKORO_CPU_SECTION_CHARS_MIN = 300;
 export const KOKORO_CPU_SECTION_CHARS_MAX = 2000;
 /** Absolute per-request ceiling in the Modal container (`MAX_CHARS`). */
 export const KOKORO_CPU_REQUEST_MAX_CHARS = 2000;
-/** First section: about 15-20 s of audio, so first sound is fast. */
-export const KOKORO_CPU_FIRST_SECTION_CHARS = 400;
+/** Sentence-aligned first chunk so playback can begin during synthesis. */
+export const KOKORO_CPU_FIRST_SECTION_CHARS = 180;
 /** Second section: a step up before the steady target. */
-export const KOKORO_CPU_SECOND_SECTION_CHARS = 550;
+export const KOKORO_CPU_SECOND_SECTION_CHARS = 350;
 
 /** True for the catalog ids served by the Kokoro CPU fleet. */
 export function isKokoroCpuProvider(provider?: string | null): boolean {

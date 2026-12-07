@@ -247,7 +247,8 @@ describe("Kokoro rolling pool", () => {
     process.env.TTS_LIVE_JOIN = "1";
     process.env.LIVE_JOIN_AWAIT_MS = "250";
     const jobId = "eeeeeeee-0000-4000-8000-0000000000a3";
-    await seedKokoroJob(jobId, USER_A, "drew", "The harbor was quiet after the rain. ".repeat(8));
+    // The scratch fixture below covers exactly one section.
+    await seedKokoroJob(jobId, USER_A, "drew", "The harbor was quiet after the rain.");
     await installKokoroProvider(async () => ({ audio: fakeMp3(), contentType: "audio/mpeg" }));
     const { jobScratchDir, removeJobScratch } = await import("@/lib/tts/job-scratch");
     const scratch = jobScratchDir(jobId);
