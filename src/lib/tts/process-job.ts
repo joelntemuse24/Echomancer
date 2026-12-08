@@ -98,6 +98,7 @@ import {
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
 import {
+  awaitOmniVoiceWarm,
   finishOmniVoicePrewarm,
   joinOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
@@ -1373,6 +1374,11 @@ async function stageOmniVoiceWave(opts: {
   waitStartedAt?: number | string | null;
   pauseStyle?: string | null;
   userId?: string | null;
+  /**
+   * GPU restore started with the reference download. Awaited beside it
+   * so section 0 does not pay the cold start after the sample is ready.
+   */
+  warm?: Promise<void> | null;
   /** Master cached sections while the GPU call for the misses is in flight. */
   publishCached?: (indexes: number[]) => Promise<void>;
   /** The miss call's body is in and its rows are audio. */
@@ -1387,14 +1393,19 @@ async function stageOmniVoiceWave(opts: {
     throw new LeaseLostError(opts.jobId);
   }
   const refAt = Date.now();
+  const warmAt = Date.now();
   let prepared: OmniVoicePrepared;
   try {
-    const loaded = opts.prepared
-      ? await opts.prepared
-        : await ensureOmniVoiceReference({
+    const reference = opts.prepared
+      ? opts.prepared
+      : ensureOmniVoiceReference({
           catalogVoiceId: opts.catalogVoiceId,
           voiceId: opts.voiceId,
         });
+    const [loaded] = await Promise.all([
+      reference,
+      (opts.warm ?? awaitOmniVoiceWarm(opts.userId)).catch(() => undefined),
+    ]);
     if (loaded instanceof Error) throw loaded;
     prepared = loaded;
   } catch (err) {
@@ -1420,7 +1431,7 @@ async function stageOmniVoiceWave(opts: {
   const pace = omnivoiceTakehomeSpeed(opts.narrationSpeed, prepared.wpm);
   opts.onPace?.(pace, prepared.wpm);
   console.log(
-    `[Job ${opts.jobId}] omnivoice reference ready ms=${Date.now() - refAt} wpm=${prepared.wpm ?? "na"} speed=${pace.toFixed(2)}`
+    `[Job ${opts.jobId}] omnivoice reference ready ms=${Date.now() - refAt} warm_ms=${Date.now() - warmAt} wpm=${prepared.wpm ?? "na"} speed=${pace.toFixed(2)}`
   );
   const cacheOn =
     process.env.TTS_SECTION_CACHE !== "0" &&
@@ -2417,6 +2428,12 @@ async function runClaimedTick(
           voiceId,
         }).catch((err) => (err instanceof Error ? err : new Error(String(err))))
       : null;
+  // The reference download is several seconds. Start the GPU beside it
+  // so a cold restore is not paid again after the sample is in hand.
+  const omnivoiceWarm: Promise<void> | null =
+    omnivoiceBook && job.user_id
+      ? awaitOmniVoiceWarm(job.user_id).catch(() => undefined)
+      : null;
 
   let ttsOptions = parseTtsOptions(job.tts_options);
   const modelSlug = ttsOptions.model || catalog?.model;
@@ -2617,7 +2634,7 @@ async function runClaimedTick(
                 OMNIVOICE_OPENING_SECTION_CHARS,
                 packChars
               ),
-              fillFirstSection: true,
+              closeOpeningOnFirstSentence: true,
             }
           : {}),
       // Even packing is for parallel Fish workers, where sections only need to
@@ -3220,6 +3237,7 @@ async function runClaimedTick(
           qaDeferred: synthesized.qaDeferred === true,
           sourceText: sections[index],
           premastered: synthesized.mastered,
+          playNow: index === 0 && clonePin === "omnivoice",
         });
         if (!stored.ready) {
           const durationSeconds = sectionDurationForStore({
@@ -3505,6 +3523,7 @@ async function runClaimedTick(
           waitStartedAt: job.clone_wait_started_at,
           pauseStyle: ttsOptions.pauseStyle,
           userId: job.user_id,
+          warm: omnivoiceWarm,
           publishCached: publishOmniVoiceIndexes,
           onResponse: hooks.onResponse,
           knownMiss,

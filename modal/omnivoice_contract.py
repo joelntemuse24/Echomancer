@@ -45,7 +45,6 @@ SCALEDOWN_MAX_S = 10
 # One HTTP call, several sentences or sections, packed into one generate.
 # Six is the L4 default: a page of short sections stays under 24 GB. Eight
 # is the hard cap so a long row cannot open a wide batch on that GPU.
-BATCH_DEFAULT = 6
 BATCH_MAX = 8
 
 # Upstream's faster setting. 32 is the paper default; 16 is the documented
@@ -133,15 +132,9 @@ def scaledown_seconds(env: dict[str, str] | None = None) -> int:
 
 
 def batch_limit(env: dict[str, str] | None = None) -> int:
-    import os
-
-    source = env if env is not None else os.environ
-    return _clamp_int(
-        _maybe_int(source.get("OMNIVOICE_BATCH_SIZE")),
-        BATCH_DEFAULT,
-        1,
-        BATCH_MAX,
-    )
+    """One section per call. The container still accepts a short list."""
+    del env
+    return 1
 
 
 def num_step(env: dict[str, str] | None = None) -> int:

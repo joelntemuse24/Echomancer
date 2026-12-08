@@ -735,10 +735,15 @@ busy-not-cold backstop.
   not answer keeps the 3-minute claim. The new-book click still warms
   CPU. The container still scales down 10s after the last ping, and
   `min_containers` stays 0.
-  Section 0 is one row. Every later call sends `OMNIVOICE_BATCH_SIZE`
-  sections (default 6, max 8) in one `generate` on that same container.
-  The next POST starts only after that body is read, so a second container
-  is not opened. `max_inputs` stays 1.
+  Each OmniVoice call is one section. The next POST starts only after
+  that body is read, so a second container is not opened. `max_inputs`
+  stays 1. The opening section is the first sentence, so it speaks in a
+  few seconds. Its MP3 is stored for playback without waiting on the
+  Modal CPU master; later sections still master. The reference download
+  starts beside the GPU warm, and a warm whose tab hid is still joined
+  if that restore is in flight. A hold that already ended starts one
+  `{warm:true}` at the beginning of the book, overlapping the reference,
+  and section 0 is the next input on that container.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed

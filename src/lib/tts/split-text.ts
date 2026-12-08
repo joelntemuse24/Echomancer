@@ -50,6 +50,12 @@ export type SplitTextOptions = {
   /** Try to fill a short opening with whole sentences from the next paragraph. */
   fillFirstSection?: boolean;
   /**
+   * Section 0 closes on its first sentence (or the whole first paragraph
+   * when that paragraph has no sentence end). Later sections keep the
+   * normal target.
+   */
+  closeOpeningOnFirstSentence?: boolean;
+  /**
    * Take-home section 1. Clone books pass the steady width here. Other
    * providers leave it unset and keep `maxChars`.
    */
@@ -636,6 +642,34 @@ export function packSpeakableSections(
     let kindNow = joinKind;
     let titleNow = title;
     while (remaining) {
+      if (
+        opts?.closeOpeningOnFirstSentence &&
+        finished.length === 0 &&
+        !open
+      ) {
+        const end = throughNextSentence(remaining);
+        const head = remaining.slice(0, end).trim();
+        const rest = remaining.slice(end).trim();
+        if (head) {
+          const ceiling = overflowCeiling();
+          const cut =
+            measure(head) > ceiling
+              ? sentencePrefixThatFits("", head, ceiling, measure)
+              : head.length;
+          const spoken = cut > 0 ? head.slice(0, cut).trim() : head;
+          const unspoken = cut > 0 && cut < head.length ? head.slice(cut).trim() : "";
+          if (spoken) {
+            startOpen(spoken, kindNow, chapterIndex, titleNow);
+            seenContent = true;
+            emit(open!);
+            remaining = [unspoken, rest].filter(Boolean).join(" ");
+            kindNow = "mid-paragraph";
+            titleNow = null;
+            if (!remaining) return;
+            continue;
+          }
+        }
+      }
       const ceiling = overflowCeiling();
       if (measure(remaining) > ceiling) {
         const end = sentencePrefixThatFits("", remaining, ceiling, measure);
@@ -749,6 +783,22 @@ export function packSpeakableSections(
 
       const currentOpen: OpenSection = open;
       const current = currentOpen.text;
+      if (opts?.closeOpeningOnFirstSentence && finished.length === 0) {
+        const end = throughNextSentence(piece);
+        const head = piece.slice(0, end).trim();
+        const rest = piece.slice(end).trim();
+        if (head) {
+          const joiner = joinKind === "mid-paragraph" ? " " : "\n\n";
+          const joined = current ? current + joiner + head : head;
+          if (measure(joined) <= hardMax) {
+            currentOpen.text = joined;
+            emit(currentOpen);
+            if (rest) openWithinCeiling(rest, "mid-paragraph", null);
+            else open = null;
+            continue;
+          }
+        }
+      }
       const joiner = joinKind === "mid-paragraph" ? " " : "\n\n";
       const prefix = current ? current + joiner : "";
       const nextJoined = prefix + piece;

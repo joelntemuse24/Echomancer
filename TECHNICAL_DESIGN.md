@@ -3574,13 +3574,15 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   not need that redeploy. Cancel and drain abort the book's in-flight
   fetches. A follow-up that then finds the lease gone is caught on that
   job, so the worker process stays up.
-  After section 0, an OmniVoice call is `OMNIVOICE_BATCH_SIZE` sections
-  (default 6, max 8) in one `generate`. Section 0 stays one row. Before that POST the
-  stage reads only the sections this call will render, at most 8 at a
-  time, and skips indexes already known to be missing or cached this
-  tick. A cold book is one HEAD, not one HEAD per remaining section.
-  The next call starts once the previous body has been read and the
-  rows are audio, before pause capping and the cache write. The download is not overlapped:
+  Every OmniVoice call is one section. The opening section is the first
+  sentence. Its file is playable as soon as it is stored; the Modal CPU
+  master is not on that path. Later sections still master. The reference
+  download and the GPU warm run together from the start of the tick. A
+  restore that is already in flight is waited on, including after the
+  tab hid. A hold that has ended posts one `{warm:true}` then, and
+  section 0 uses that container. The next call starts once the previous
+  body has been read and the rows are audio, before pause capping and the
+  cache write. The download is not overlapped:
   `@modal.concurrent(max_inputs=1)` is still that input until the body
   arrives, and a second POST then opens another container. Publishing
   still runs beside that one follow-up. A master or the final concat that

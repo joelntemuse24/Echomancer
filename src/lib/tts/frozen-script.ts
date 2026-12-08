@@ -77,6 +77,8 @@ export type BuildFrozenScriptInput = {
   hardMaxChars?: number;
   firstSectionMaxChars?: number;
   fillFirstSection?: boolean;
+  /** Section 0 closes on its first sentence. */
+  closeOpeningOnFirstSentence?: boolean;
   /** Clone section 1. Steady sections stay on `maxChars`. */
   secondSectionMaxChars?: number;
   /** Clone section 2. Section 3 onward stays on `maxChars`. */
@@ -269,6 +271,7 @@ function packFromSpeakable(
     hardMaxChars,
     firstSectionMaxChars: pack.firstSectionMaxChars,
     fillFirstSection: input.fillFirstSection,
+    closeOpeningOnFirstSentence: input.closeOpeningOnFirstSentence,
     secondSectionMaxChars: pack.secondSectionMaxChars,
     thirdSectionMaxChars: pack.thirdSectionMaxChars,
     fitSecondSection: pack.fitSecondSection,

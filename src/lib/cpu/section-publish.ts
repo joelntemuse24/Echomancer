@@ -120,6 +120,12 @@ export async function commitSectionAudio(input: {
    * task, when mastering is on and no transcript check is pending.
    */
   premastered?: Buffer;
+  /**
+   * Store these bytes on the section key and return ready without a CPU
+   * master. Section 0 of an OmniVoice book uses this so first audio is
+   * not waiting on a Modal CPU placement.
+   */
+  playNow?: boolean;
 }): Promise<SectionCommit> {
   if (await jobAudiobookClosed(input.jobId)) {
     return {
@@ -129,6 +135,22 @@ export async function commitSectionAudio(input: {
       mastered: false,
     };
   }
+  if (input.playNow && !input.qaDeferred && !isEmptyOrSilentAudio(input.audio)) {
+    const uploaded = await uploadFile(
+      `audiobooks/${input.jobId}`,
+      sectionObjectName(input.index, input.extension),
+      input.audio,
+      input.contentType
+    );
+    return {
+      ready: true,
+      path: uploaded.path,
+      contentType: input.contentType,
+      mastered: false,
+      durationSeconds: durationOfBuffer(input.audio),
+    };
+  }
+
   const masterOn = shouldSectionMaster();
   if (!masterOn && !input.qaDeferred) {
     const uploaded = await uploadFile(
