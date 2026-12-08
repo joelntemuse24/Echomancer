@@ -35,8 +35,8 @@ export const OMNIVOICE_CACHE_PROBE_CONCURRENCY = 8;
  * The unresolved indexes this round has to read.
  *
  * A known miss counts toward the row budget and is not read again. The
- * first round reads only enough unknowns to fill that budget (one section
- * when the miss is section 0, otherwise `OMNIVOICE_BATCH_SIZE`). Once a
+ * first round reads only enough unknowns to fill that budget (one section).
+ * Once a
  * round comes back entirely cached, the next
  * round reads a full window so a long cached prefix is not a serial HEAD
  * of every section. The walk stops as soon as the budget is filled, so a

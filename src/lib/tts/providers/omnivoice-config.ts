@@ -15,9 +15,6 @@ export const OMNIVOICE_FALLBACK_WARNING =
 export const OMNIVOICE_USAGE_ACTION = "omnivoice_clone";
 
 export const OMNIVOICE_NUM_STEP_DEFAULT = 16;
-/** Sections per GPU call after the opening. Eight is the L4 hard cap. */
-export const OMNIVOICE_BATCH_DEFAULT = 6;
-export const OMNIVOICE_BATCH_MAX = 8;
 export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
 export const OMNIVOICE_SECTION_CHARS_MIN = 800;
 export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
@@ -73,22 +70,14 @@ export function omnivoicePreprocess(env: NodeJS.ProcessEnv = process.env): boole
   return (env.OMNIVOICE_PREPROCESS ?? "").trim() === "1";
 }
 
-export function omnivoiceBatchItems(env: NodeJS.ProcessEnv = process.env): number {
-  return clampInt(env.OMNIVOICE_BATCH_SIZE, OMNIVOICE_BATCH_DEFAULT, 1, OMNIVOICE_BATCH_MAX);
-}
-
 /**
- * Section 0 is one row so first audio is not held for the rest of the page.
- * Every later call is one `generate` of {@link omnivoiceBatchItems} sections
- * (`OMNIVOICE_BATCH_SIZE`, default 6, hard cap 8). A second HTTP call while
- * that body is still in flight would open another container.
+ * One section per GPU call. A multi-section `generate` holds every row
+ * until the page finishes, so the listener waits on the slowest section.
+ * A second HTTP call while that body is still in flight would open
+ * another container; the next section starts only after the body is read.
  */
-export function omnivoiceMissLimit(
-  firstMiss: number | undefined,
-  env: NodeJS.ProcessEnv = process.env
-): number {
-  if (firstMiss == null || firstMiss <= 0) return 1;
-  return omnivoiceBatchItems(env);
+export function omnivoiceMissLimit(_firstMiss?: number): number {
+  return 1;
 }
 
 export function omnivoiceSectionChars(env: NodeJS.ProcessEnv = process.env): number {

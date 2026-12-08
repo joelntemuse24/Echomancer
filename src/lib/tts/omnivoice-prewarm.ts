@@ -290,14 +290,26 @@ export function beginOmniVoicePrewarm(
   if (existing && !existing.released && existing.joined) {
     return Promise.resolve("busy");
   }
-  if (existing && !existing.released && (existing.inflight || existing.readyAt)) {
-    // The container is restoring or already answered. Lengthen the hold.
-    // A page open does not POST a second time.
+  if (existing && !existing.released && existing.inflight) {
+    // The restore is already on the wire. A second POST opens another GPU.
     if (holdMs > OMNIVOICE_PREWARM_VISIT_HOLD_MS) {
       hiddenUsers.delete(userId);
       existing.stopped = false;
       applyHold(existing, holdMs);
-      if (existing.readyAt) ensureHoldLoop(existing, userId);
+    }
+    return Promise.resolve("busy");
+  }
+  if (
+    existing &&
+    !existing.released &&
+    !existing.stopped &&
+    existing.readyAt &&
+    Date.now() < existing.holdUntil
+  ) {
+    if (holdMs > OMNIVOICE_PREWARM_VISIT_HOLD_MS) {
+      hiddenUsers.delete(userId);
+      applyHold(existing, holdMs);
+      ensureHoldLoop(existing, userId);
     }
     return Promise.resolve("busy");
   }
@@ -332,7 +344,13 @@ export function beginOmniVoicePrewarm(
     logOmniVoiceWarm({ userId, phase: "post", result, hasCallId: Boolean(row.callId) });
     void recordOmniVoiceWarm(userId, result, postedAt, row.callId);
     if (slots.get(userId) === slot) slot.inflight = null;
-    if (slot.stopped || slot.released || slot.joined || result !== "ready") {
+    if (slot.released || slot.joined || result !== "ready") {
+      slot.holdUntil = 0;
+      return;
+    }
+    // A hidden tab stops pings. The book clears `stopped` while this POST
+    // is still open, and the container then stays up for the hold.
+    if (slot.stopped) {
       slot.holdUntil = 0;
       return;
     }
@@ -364,13 +382,57 @@ export function stopOmniVoicePrewarm(userId: string | null | undefined): void {
 export function joinOmniVoicePrewarm(userId: string | null | undefined): Promise<void> {
   if (!userId) return Promise.resolve();
   const slot = slots.get(userId);
-  if (!slot || slot.stopped) return Promise.resolve();
+  if (!slot || slot.released) return Promise.resolve();
+  const pending = slot.inflight;
   slot.joined = true;
   slot.stopped = true;
   slot.holdUntil = 0;
   slot.wake?.();
   slot.wake = null;
-  return slot.inflight ?? Promise.resolve();
+  return pending ?? Promise.resolve();
+}
+
+/**
+ * Have a container up before section 0 is posted.
+ *
+ * A warm already restoring is waited on, including one whose tab hid and
+ * stopped the pings. A container that answered inside the scaledown
+ * window is held again. Otherwise one `{warm:true}` starts now. The
+ * caller waits on this beside the reference download, then joins so the
+ * section POST is the next input on that GPU.
+ */
+export async function awaitOmniVoiceWarm(userId: string | null | undefined): Promise<void> {
+  if (!userId) return;
+  hiddenUsers.delete(userId);
+  const slot = slots.get(userId);
+  if (slot && !slot.released && !slot.joined && slot.inflight) {
+    slot.stopped = false;
+    await slot.inflight;
+    return;
+  }
+  if (
+    slot &&
+    !slot.released &&
+    !slot.joined &&
+    slot.readyAt &&
+    !slot.inflight &&
+    Date.now() < slot.readyAt + OMNIVOICE_SCALEDOWN_S * 1000
+  ) {
+    slot.stopped = false;
+    applyHold(slot, OMNIVOICE_PREWARM_HOLD_MS);
+    ensureHoldLoop(slot, userId);
+    return;
+  }
+  if (
+    slot &&
+    !slot.released &&
+    !slot.joined &&
+    !slot.stopped &&
+    Date.now() < slot.holdUntil
+  ) {
+    return;
+  }
+  await beginOmniVoicePrewarm(userId);
 }
 
 function sleepUntil(ms: number, slot: Slot): Promise<void> {
