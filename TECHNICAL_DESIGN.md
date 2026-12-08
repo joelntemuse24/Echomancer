@@ -3574,8 +3574,8 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   not need that redeploy. Cancel and drain abort the book's in-flight
   fetches. A follow-up that then finds the lease gone is caught on that
   job, so the worker process stays up.
-  After section 0, an OmniVoice call is one section
-  (`OMNIVOICE_FOLLOWUP_BATCH`, default 1, max 8). Before that POST the
+  After section 0, an OmniVoice call is `OMNIVOICE_BATCH_SIZE` sections
+  (default 6, max 8) in one `generate`. Section 0 stays one row. Before that POST the
   stage reads only the sections this call will render, at most 8 at a
   time, and skips indexes already known to be missing or cached this
   tick. A cold book is one HEAD, not one HEAD per remaining section.

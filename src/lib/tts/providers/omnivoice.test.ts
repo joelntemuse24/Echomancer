@@ -6,7 +6,6 @@ import { startFishHttpStream } from "./fish";
 import { usesModalClone } from "./modal-clone";
 import {
   omnivoiceBatchItems,
-  omnivoiceFollowupBatch,
   omnivoiceMissLimit,
   omnivoiceFallbackPin,
   omnivoiceTimeoutHoldSec,
@@ -48,10 +47,10 @@ describe("OmniVoice is the default clone engine", () => {
     expect(omnivoiceBatchItems({} as NodeJS.ProcessEnv)).toBe(6);
     expect(omnivoiceBatchItems({ OMNIVOICE_BATCH_SIZE: "99" } as NodeJS.ProcessEnv)).toBe(8);
     expect(omnivoiceBatchItems({ OMNIVOICE_BATCH_SIZE: "1" } as NodeJS.ProcessEnv)).toBe(1);
-    expect(omnivoiceFollowupBatch({} as NodeJS.ProcessEnv)).toBe(1);
-    expect(omnivoiceFollowupBatch({ OMNIVOICE_FOLLOWUP_BATCH: "99" } as NodeJS.ProcessEnv)).toBe(8);
     expect(omnivoiceMissLimit(0)).toBe(1);
-    expect(omnivoiceMissLimit(1, { OMNIVOICE_FOLLOWUP_BATCH: "1" } as NodeJS.ProcessEnv)).toBe(1);
+    expect(omnivoiceMissLimit(1)).toBe(6);
+    expect(omnivoiceMissLimit(1, { OMNIVOICE_BATCH_SIZE: "1" } as NodeJS.ProcessEnv)).toBe(1);
+    expect(omnivoiceMissLimit(1, { OMNIVOICE_BATCH_SIZE: "99" } as NodeJS.ProcessEnv)).toBe(8);
   });
 
   it("falls back to S2, then Fish, then nothing", () => {
