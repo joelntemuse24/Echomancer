@@ -1,9 +1,0 @@
-HTTP/2 200 
-alt-svc: h3=":443"; ma=2592000
-content-type: application/json
-date: Wed, 21 Oct 2026 20:15:43 GMT
-server: uvicorn
-vary: Origin
-via: 1.1 Caddy
-content-length: 151708
-
