@@ -1,8 +1,0 @@
-/workspace/audio8-trial/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
-  return _methods._mean(a, axis=axis, dtype=dtype,
-/workspace/audio8-trial/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
-  ret = ret.dtype.type(ret / rcount)
-natural__pride__s1234 {"asr_fillers": 0, "filler_hits": [["single?", "Oh,", 26.44]], "text_fillers": 1, "gap_voiced_bursts": 1, "n_chunks": 13, "tail_mean_s": 0.095, "tail_max_s": 0.4, "tails_over_150ms": 2, "tail_rms_db_max": -24.2}
-natural__pride__s20250101 {"asr_fillers": 0, "filler_hits": [["single?", "Oh!", 26.76]], "text_fillers": 1, "gap_voiced_bursts": 3, "n_chunks": 13, "tail_mean_s": 0.109, "tail_max_s": 0.35, "tails_over_150ms": 3, "tail_rms_db_max": -19.6}
-natural__walden__s1234 {"asr_fillers": 0, "filler_hits": [], "text_fillers": 0, "gap_voiced_bursts": 1, "n_chunks": 8, "tail_mean_s": 0.001, "tail_max_s": 0.01, "tails_over_150ms": 0, "tail_rms_db_max": -45.3}
-natural__walden__s20250101 {"asr_fillers": 0, "filler_hits": [], "text_fillers": 0, "gap_voiced_bursts": 1, "n_chunks": 8, "tail_mean_s": 0.004, "tail_max_s": 0.02, "tails_over_150ms": 0, "tail_rms_db_max": -43.4}
