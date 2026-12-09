@@ -1264,10 +1264,10 @@ in `YT_SERVER_CLIPS_EMAILS` can queue `POST /api/clips`. The queue-time
 it (`APIFY_TOKEN` on the worker only, never logged). Sources of 30 minutes
 or more (`CLIP_SEGMENT_SOURCE_SEC`) go to the segment actor
 `entertained_rattlesnake/youtube-audio-segment-downloader` first
-(`{ videos: [url], format: "wav", startTime, endTime, transcribe: false }`,
-`maxTotalChargeUsd` $0.15); shorter ones go to `utils/youtube-link`
+(`{ videos: [url], format: "wav", startTime, endTime, transcribe: false }`);
+shorter ones go to `utils/youtube-link`
 (`{ videos: [{ url, timeframe, audioQuality: "best" }] }`, original
-container, `maxTotalChargeUsd` $0.05). A classified failure — bot check,
+container). The start request does not send `maxTotalChargeUsd`. A classified failure — bot check,
 sabr-gapped, timeout, empty or invalid file, wrong duration, or a file past
 the 16 MiB cap — falls back to the other actor once; a 402 budget stop does
 not. Each attempt has its own wall clock (90s; 180s for the link actor on a

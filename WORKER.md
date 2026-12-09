@@ -145,8 +145,8 @@ length stored at queue time (`youtube_clips.video_seconds`):
 
 | Actor | Used for | Input | Price |
 |-------|----------|-------|-------|
-| `utils/youtube-link` | sources under `CLIP_SEGMENT_SOURCE_SEC` (default 30 min) | `{ videos: [{ url, timeframe, audioQuality: "best" }] }`, `maxTotalChargeUsd=0.05` | $0.015 + $0.004 per 10-minute source block |
-| `entertained_rattlesnake/youtube-audio-segment-downloader` | long sources | `{ videos: [url], format: "wav", startTime, endTime, transcribe: false }`, `maxTotalChargeUsd=0.15` | $0.05 per video + $0.04 per started audio minute (~$0.09 a clip) |
+| `utils/youtube-link` | sources under `CLIP_SEGMENT_SOURCE_SEC` (default 30 min) | `{ videos: [{ url, timeframe, audioQuality: "best" }] }` | $0.015 + $0.004 per 10-minute source block |
+| `entertained_rattlesnake/youtube-audio-segment-downloader` | long sources | `{ videos: [url], format: "wav", startTime, endTime, transcribe: false }` | $0.05 per video + $0.04 per started audio minute (~$0.09 a clip) |
 
 A classified failure (bot check, `sabr-gapped`, timeout, empty or invalid
 file, wrong duration, or a file past the 16 MiB cap) falls back to the

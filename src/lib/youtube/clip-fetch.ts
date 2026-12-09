@@ -31,7 +31,6 @@ import {
   apifyWaitSeconds,
   clampClipLength,
   clipDurationMatches,
-  clipActorMaxRunUsd,
   clipActorOrder,
   clipAttemptWallMs,
   clipFallbackable,
@@ -299,7 +298,6 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
 
   try {
     const startUrl = new URL(`${API}/acts/${CLIP_ACTOR_IDS[opts.actor]}/runs`);
-    startUrl.searchParams.set("maxTotalChargeUsd", String(clipActorMaxRunUsd(opts.actor)));
     startUrl.searchParams.set("timeout", String(Math.ceil(opts.wallMs / 1000)));
     const firstWait = apifyWaitSeconds(deadline - now());
     if (firstWait > 0) startUrl.searchParams.set("waitForFinish", String(firstWait));

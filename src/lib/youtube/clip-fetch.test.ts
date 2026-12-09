@@ -26,7 +26,7 @@ describe("downloadYoutubeSection", () => {
       expect(url).not.toContain(TOKEN);
       expect(init?.headers && JSON.stringify(init.headers)).toContain(TOKEN);
       if (url.includes(LINK_RUNS)) {
-        expect(url).toContain("maxTotalChargeUsd=0.05");
+        expect(url).not.toContain("maxTotalChargeUsd");
         const body = JSON.parse(String(init?.body));
         expect(body).toEqual({
           videos: [
@@ -275,7 +275,7 @@ describe("downloadYoutubeSection", () => {
         order.push("start");
         expect(url).toContain("waitForFinish=");
         expect(url).toContain("timeout=90");
-        expect(url).toContain("maxTotalChargeUsd=0.05");
+        expect(url).not.toContain("maxTotalChargeUsd");
         return json({
           data: { id: "run-w", status: "RUNNING", defaultDatasetId: "ds-w", usageTotalUsd: 0 },
         });
@@ -454,7 +454,7 @@ describe("downloadYoutubeSection segment actor", () => {
       const url = String(input);
       calls.push(`${init?.method || "GET"} ${url}`);
       if (url.includes(SEGMENT_RUNS)) {
-        expect(url).toContain("maxTotalChargeUsd=0.15");
+        expect(url).not.toContain("maxTotalChargeUsd");
         expect(url).toContain("timeout=90");
         expect(JSON.parse(String(init?.body))).toEqual({
           videos: ["https://www.youtube.com/watch?v=abcdefghijk"],
