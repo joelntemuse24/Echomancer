@@ -1,0 +1,16 @@
+HTTP/2 200 
+accept-ranges: bytes
+access-control-allow-origin: *
+age: 274203
+cache-control: public, max-age=0, must-revalidate
+content-disposition: inline; filename="voices"
+content-type: text/html; charset=utf-8
+date: Wed, 21 Oct 2026 20:15:14 GMT
+etag: "0c90098f2e38f9818700865e91e4b8a0"
+last-modified: Sun, 18 Oct 2026 16:05:10 GMT
+server: Vercel
+strict-transport-security: max-age=63072000
+x-vercel-cache: HIT
+x-vercel-id: iad1::ffsc8-1792613713988-9df1b0e34478
+content-length: 43950
+
