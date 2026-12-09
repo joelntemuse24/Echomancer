@@ -585,8 +585,7 @@ export type CheapTake = {
 };
 
 /**
- * Obvious failures only: silence, a duration far from the text, or a
- * caller-supplied truncation check. One resynthesis, then the better take.
+ * Obvious failures only: silence or a caller-supplied truncation check. One resynthesis, then the better take.
  * No Whisper, no word-error score, no sentence split.
  *
  * Under Vitest a missing `durationSec` is not judged. Production audio is
@@ -602,12 +601,6 @@ export async function settleTakeWithoutTranscript(opts: {
   synthesize: () => Promise<CheapTake | null>;
   /** True when this duration is an obvious truncated take. */
   truncated?: (durationSec: number | null) => boolean;
-  /**
-   * A take that runs long is kept. Too-short, silent, and truncated takes
-   * still get the one retry. OmniVoice sets this: the extra time is silence
-   * the model left in, and a second call comes back the same length.
-   */
-  acceptLongDuration?: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ audio: Buffer; contentType: string; durationSec: number | null }> {
   const env = opts.env ?? process.env;
@@ -620,14 +613,7 @@ export async function settleTakeWithoutTranscript(opts: {
   };
   const bad = (take: CheapTake, durationSec: number | null): boolean => {
     if (isEmptyOrSilentAudio(take.audio)) return true;
-    if (opts.truncated?.(durationSec)) return true;
-    if (durationSec == null) return false;
-    const chars = spokenCharCount(opts.sourceText);
-    const rate = charsPerSec(opts.rate);
-    if (opts.acceptLongDuration && chars >= 40 && rate > 0 && durationSec > chars / rate) {
-      return false;
-    }
-    return durationDrift(chars, durationSec, rate);
+    return opts.truncated?.(durationSec) ?? false;
   };
   const firstDuration = durationOf(opts.first);
   if (!bad(opts.first, firstDuration)) {
@@ -642,7 +628,7 @@ export async function settleTakeWithoutTranscript(opts: {
   }
   if (!second) {
     console.log(
-      `[Job ${opts.jobId}] section ${opts.index} duration guard action=keep`
+      `[Job ${opts.jobId}] section ${opts.index} retake action=keep`
     );
     return { audio: opts.first.audio, contentType: opts.first.contentType, durationSec: firstDuration };
   }
@@ -650,12 +636,12 @@ export async function settleTakeWithoutTranscript(opts: {
   if (!bad(second, secondDuration)) {
     noteSpeechRate(opts.rate, spokenCharCount(opts.sourceText), secondDuration);
     console.log(
-      `[Job ${opts.jobId}] section ${opts.index} duration guard action=retry`
+      `[Job ${opts.jobId}] section ${opts.index} retake action=retry`
     );
     return { audio: second.audio, contentType: second.contentType, durationSec: secondDuration };
   }
   console.log(
-    `[Job ${opts.jobId}] section ${opts.index} duration guard action=keep`
+    `[Job ${opts.jobId}] section ${opts.index} retake action=keep`
   );
   return { audio: opts.first.audio, contentType: opts.first.contentType, durationSec: firstDuration };
 }

@@ -5364,7 +5364,6 @@ async function synthesizeSettled(
       },
       // A long OmniVoice take is the model's own silence. Speaking it
       // again returns the same length and spends another GPU call.
-      acceptLongDuration: args.clonePin === "omnivoice",
       synthesize: async () => {
         const again = await synthesizeSection({
           ...args,
