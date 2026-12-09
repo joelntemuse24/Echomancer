@@ -14,7 +14,6 @@ const API = "https://api.apify.com/v2";
 const ACTOR = "utils~youtube-link";
 const CAP = 8 * 1024 * 1024;
 const WALL_MS = 90_000;
-const MAX_USD = 0.05;
 
 const CASES = [
   { label: "3-minute talk", id: "V74AxCqOTvg", start: 15 },
@@ -118,7 +117,6 @@ async function one(item) {
   try {
     const deadline = started + WALL_MS;
     const startUrl = new URL(`${API}/acts/${ACTOR}/runs`);
-    startUrl.searchParams.set("maxTotalChargeUsd", String(MAX_USD));
     startUrl.searchParams.set("timeout", "90");
     startUrl.searchParams.set("waitForFinish", "60");
     const startedRun = await fetch(startUrl, {

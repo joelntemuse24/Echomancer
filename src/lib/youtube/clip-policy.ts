@@ -27,10 +27,6 @@ export const CLIP_LINK_LONG_WALL_MS = 180_000;
 export const CLIP_CLIENT_WAIT_MS = CLIP_WALL_MS + CLIP_LINK_LONG_WALL_MS + 60_000;
 /** The runs API accepts at most 60 seconds of waitForFinish. */
 export const APIFY_WAIT_SEC = 60;
-/** Abort the link actor once this run would cost about five cents. */
-export const APIFY_MAX_RUN_USD = 0.05;
-/** The segment actor charges $0.05 + $0.04/min, so one clip is ~$0.09. */
-export const APIFY_SEGMENT_MAX_RUN_USD = 0.15;
 export const APIFY_RESULT_USD = 0.015;
 export const APIFY_LENGTH_BLOCK_USD = 0.004;
 export const APIFY_SEGMENT_VIDEO_USD = 0.05;
@@ -107,10 +103,6 @@ export function clipAttemptWallMs(
   const long =
     videoSeconds != null && Number.isFinite(videoSeconds) && videoSeconds >= clipSegmentSourceSec(env);
   return long ? CLIP_LINK_LONG_WALL_MS : CLIP_WALL_MS;
-}
-
-export function clipActorMaxRunUsd(actor: ClipActor): number {
-  return actor === "segment" ? APIFY_SEGMENT_MAX_RUN_USD : APIFY_MAX_RUN_USD;
 }
 
 export function clipFallbackable(code: ClipErrorCode): boolean {
