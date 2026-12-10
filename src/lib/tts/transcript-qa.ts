@@ -613,7 +613,16 @@ export async function settleTakeWithoutTranscript(opts: {
   };
   const bad = (take: CheapTake, durationSec: number | null): boolean => {
     if (isEmptyOrSilentAudio(take.audio)) return true;
-    return opts.truncated?.(durationSec) ?? false;
+    if (opts.truncated?.(durationSec)) return true;
+    if (durationSec == null) return false;
+    const chars = spokenCharCount(opts.sourceText);
+    const rate = charsPerSec(opts.rate);
+    if (!(rate > 0)) return false;
+    // A take that runs long is kept: the extra time is silence the model left
+    // in, and a second call comes back the same length. A take that runs
+    // short is a real failure, so it still gets the one retry.
+    if (durationSec > chars / rate) return false;
+    return durationDrift(chars, durationSec, rate);
   };
   const firstDuration = durationOf(opts.first);
   if (!bad(opts.first, firstDuration)) {

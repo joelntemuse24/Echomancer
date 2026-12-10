@@ -605,38 +605,22 @@ describe("settleTakeWithoutTranscript", () => {
     expect(result.audio[10]).toBe(4);
   });
 
-  it("speaks a long take again unless the caller is keeping OmniVoice silence", async () => {
+  it("keeps a long take and retries a short one", async () => {
     const long = { audio: Buffer.alloc(2000, 6), contentType: "audio/mpeg", durationSec: 84 };
-    let kokoroCalls = 0;
-    await settleTakeWithoutTranscript({
+    let longCalls = 0;
+    const kept = await settleTakeWithoutTranscript({
       jobId: "duration-long",
       index: 0,
       sourceText: text,
       first: long,
       rate: { chars: 0, seconds: 0 },
-      why: "kokoro",
-      synthesize: async () => {
-        kokoroCalls += 1;
-        return { audio: Buffer.alloc(2000, 7), contentType: "audio/mpeg", durationSec: 30 };
-      },
-    });
-    expect(kokoroCalls).toBe(1);
-
-    let omniCalls = 0;
-    const kept = await settleTakeWithoutTranscript({
-      jobId: "duration-long-omnivoice",
-      index: 0,
-      sourceText: text,
-      first: long,
-      rate: { chars: 0, seconds: 0 },
       why: "s2",
-      acceptLongDuration: true,
       synthesize: async () => {
-        omniCalls += 1;
+        longCalls += 1;
         return null;
       },
     });
-    expect(omniCalls).toBe(0);
+    expect(longCalls).toBe(0);
     expect(kept.durationSec).toBe(84);
   });
 
@@ -649,7 +633,6 @@ describe("settleTakeWithoutTranscript", () => {
       first: { audio: Buffer.alloc(2000, 8), contentType: "audio/mpeg", durationSec: 1 },
       rate: { chars: 0, seconds: 0 },
       why: "s2",
-      acceptLongDuration: true,
       synthesize: async () => {
         calls += 1;
         return { audio: Buffer.alloc(2000, 9), contentType: "audio/mpeg", durationSec: 30 };

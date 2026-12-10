@@ -195,13 +195,14 @@ describe("Kokoro rolling pool", () => {
       rank: 0,
     });
     expect(sowellCallCap()).toBe(64);
-    expect(sowellBookLanes()).toBe(16);
-    expect(planned).toBeLessThanOrEqual(16);
+    // Unset is the whole call cap; the fair quota divides it per book.
+    expect(sowellBookLanes()).toBe(64);
+    expect(planned).toBeLessThanOrEqual(64);
     expect(planned).toBeGreaterThan(8);
     // Peak can sit under the wave-rounded plan when sections finish as the
     // last lanes are still claiming. It stays inside the per-book cap and
     // above the Edge tick (8).
-    expect(peak).toBeLessThanOrEqual(16);
+    expect(peak).toBeLessThanOrEqual(64);
     expect(peak).toBeGreaterThan(8);
     expect(row?.status).toBe("ready");
   }, 30_000);
@@ -564,7 +565,7 @@ describe("Kokoro rolling pool", () => {
     const total = Number(row?.total_sections ?? 0);
     expect(total).toBeGreaterThan(32);
     expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(16);
+    expect(peak).toBeLessThanOrEqual(64);
     expect(row?.status).toBe("ready");
   });
 

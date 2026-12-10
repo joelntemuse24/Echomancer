@@ -551,7 +551,8 @@ describe("audio-sized Kokoro lanes", () => {
     const configured = sowellBookLanes(env);
     const fleet = sowellCallCap(env);
     expect(fleet).toBe(64);
-    expect(configured).toBe(16);
+    // Unset is the whole call cap; the fair quota divides it per book.
+    expect(configured).toBe(64);
     const lone = planKokoroBookLanes({
       configured,
       fleet,
@@ -561,7 +562,7 @@ describe("audio-sized Kokoro lanes", () => {
       streamsPerContainer: 4,
       rank: 0,
     });
-    expect(lone).toBeLessThanOrEqual(16);
+    expect(lone).toBeLessThanOrEqual(64);
     expect(lone).toBeGreaterThan(1);
     const second = planKokoroBookLanes({
       configured,
@@ -573,8 +574,11 @@ describe("audio-sized Kokoro lanes", () => {
       rank: 1,
     });
     expect(second).toBeGreaterThan(0);
-    expect(second).toBeLessThanOrEqual(16);
-    expect(lone + second).toBeLessThan(fleet);
+    expect(second).toBeLessThanOrEqual(32);
+    // `lone` and `second` model different book counts, so they are not
+    // additive. What matters is that each stays inside the fleet.
+    expect(lone).toBeLessThanOrEqual(fleet);
+    expect(second).toBeLessThanOrEqual(fleet);
   });
 
   it("gives one 256-section ONNX book every call in a 16-container fleet", () => {
