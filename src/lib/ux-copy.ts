@@ -150,6 +150,7 @@ export const NAV = {
   signOut: "Sign out",
   /** Header plus. Accessible name, tooltip, and visible label. */
   newBook: "New book",
+  pricing: "Plans",
 } as const;
 
 /**

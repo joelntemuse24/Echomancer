@@ -109,7 +109,17 @@ export function DashboardChrome({
         {children}
       </main>
 
-      <footer className="container mx-auto px-4 pb-24 md:pb-8" />
+      <footer className="container mx-auto px-4 pb-24 md:pb-8">
+        <div className="flex justify-end">
+          <Link
+            href="/pricing"
+            className="font-sans text-xs text-foreground/40 transition-colors hover:text-foreground/80"
+          >
+            {NAV.pricing}
+          </Link>
+        </div>
+      </footer>
+
 
       <nav
         data-tab-bar=""
