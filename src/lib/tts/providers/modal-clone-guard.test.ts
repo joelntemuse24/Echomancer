@@ -118,14 +118,16 @@ describe("there is no generation allowance", () => {
     // accounting, and losing one row cannot stop a book. The write goes through
     // the shared `logUsage`, which already swallows and logs failures.
     const turso = await import("@/lib/turso");
-    const spy = vi.spyOn(turso, "execute").mockRejectedValueOnce(
-      new Error("turso unavailable")
-    );
+    // Both the `month_key` insert and the fallback without it have to fail.
+    const spy = vi
+      .spyOn(turso, "execute")
+      .mockRejectedValue(new Error("turso unavailable"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await expect(recordModalCloneUsage("user_a", 12_000)).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("failed to log"),
+      expect.anything(),
       expect.anything()
     );
     spy.mockRestore();
