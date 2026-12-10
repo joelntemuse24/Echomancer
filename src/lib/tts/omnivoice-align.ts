@@ -8,18 +8,19 @@
  */
 
 import { DEFAULT_NARRATION_SPEED, INITIAL_SLOW_SPEED } from "@/lib/tts/narration-pace";
-import { OMNIVOICE_REFERENCE_TARGET_SEC } from "@/lib/tts/omnivoice-silence";
+import {
+  OMNIVOICE_PAUSE_KEEP_SEC,
+  OMNIVOICE_REFERENCE_MAX_SEC,
+  OMNIVOICE_REFERENCE_MIN_SEC,
+} from "@/lib/tts/omnivoice-silence";
+import type { PitchFrame } from "@/lib/tts/squeak-guard";
 
 /** Output at speed 1 runs faster than the sample, so the target sits under the sample's own rate. */
 export const OMNIVOICE_PACE_TARGET_WPM = 160;
 export const OMNIVOICE_SPEED_MIN = 0.75;
 export const OMNIVOICE_SPEED_MAX = 1;
-/** A 10s cut with fewer words than this is widened, still on word ends. */
-export const OMNIVOICE_MIN_WINDOW_WORDS = 15;
-/** Widened cuts stop here. A 4-word or 12-word window was too short to clone from. */
-export const OMNIVOICE_WINDOW_WIDEN_SEC = 15;
-/** A word that ends this close to the cut still belongs in it. */
-const WORD_END_SLACK_SEC = 0.02;
+/** The stretch of voiced audio a phrase ending is scored on. */
+export const OMNIVOICE_TAIL_SEC = 0.15;
 
 export type TimedWord = { word: string; start: number; end: number };
 
@@ -28,6 +29,8 @@ export type ReferenceWordWindow = {
   end: number;
   transcript: string;
   words: TimedWord[];
+  /** Semitones the phrase endings fall under the speaker's normal pitch. Lower is cleaner. */
+  score: number;
 };
 
 function cleanWords(words: TimedWord[]): TimedWord[] {
@@ -42,6 +45,14 @@ function cleanWords(words: TimedWord[]): TimedWord[] {
   return clean;
 }
 
+/** A word that ends this close to the cut still belongs in it. */
+const WORD_END_SLACK_SEC = 0.02;
+/**
+ * A gap this long between two words is a phrase end. Whisper's token spacing
+ * inside a phrase is well under this; a real breath or comma is over it.
+ */
+export const OMNIVOICE_PHRASE_GAP_SEC = 0.15;
+
 function wordsInside(words: TimedWord[], start: number, seconds: number): TimedWord[] {
   const limit = start + seconds;
   const max = seconds + 0.05;
@@ -52,27 +63,131 @@ function wordsInside(words: TimedWord[], start: number, seconds: number): TimedW
   return kept;
 }
 
+/** `p` from 0 to 1, on an unsorted list. */
+function percentile(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = Math.min(sorted.length - 1, Math.max(0, Math.round(p * (sorted.length - 1))));
+  return sorted[at]!;
+}
+
+/**
+ * Phrase endings inside a window: a word followed by a gap of at least
+ * {@link OMNIVOICE_PHRASE_GAP_SEC}, or the window's last word. Each carries
+ * the mean pitch of the last {@link OMNIVOICE_TAIL_SEC} of voiced audio
+ * before it, or null when no frame was tracked there.
+ */
+function phraseEndPitches(words: TimedWord[], pitches: PitchFrame[]): (number | null)[] {
+  const tails: (number | null)[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    const next = words[i + 1];
+    if (next && next.start - word.end < OMNIVOICE_PHRASE_GAP_SEC) continue;
+    const from = word.end - OMNIVOICE_TAIL_SEC;
+    const tail = pitches.filter((frame) => frame.timeSec >= from && frame.timeSec <= word.end);
+    tails.push(tail.length ? tail.reduce((sum, frame) => sum + frame.hz, 0) / tail.length : null);
+  }
+  return tails;
+}
+
+/**
+ * How far a window's phrase endings fall under the speaker's normal pitch,
+ * in semitones. Zero means the endings hold the pitch the person speaks at;
+ * a positive number is how much lower they drop (deep vocal fry at a
+ * comma). The reference is the sample's 85th-percentile pitch, not the mean,
+ * because a sample that is half creak would otherwise pull its own norm down
+ * and hide the creak. Null when no ending or no pitch could be tracked.
+ * There is no absolute hertz threshold.
+ */
+export function referenceWindowScore(
+  window: Pick<ReferenceWordWindow, "words">,
+  pitches: PitchFrame[]
+): number | null {
+  const voiced = phraseEndPitches(window.words, pitches).filter(
+    (hz): hz is number => hz != null
+  );
+  if (voiced.length === 0 || pitches.length === 0) return null;
+  const normal = percentile(pitches.map((frame) => frame.hz), 0.85);
+  return voiced.reduce((sum, hz) => sum + 12 * Math.log2(normal / hz), 0) / voiced.length;
+}
+
+export type ReferenceWindowChoice = {
+  /** Cleanest window, or null when nothing in the 3–10 s range qualified. */
+  window: ReferenceWordWindow | null;
+  /** Windows that were scored. 0 means no candidate had a readable ending. */
+  candidates: number;
+};
+
+/**
+ * One reference window from OmniVoice's documented 3–10 s range, picked for
+ * clean phrase endings. Windows start and end on Whisper word boundaries,
+ * end on a phrase end ({@link OMNIVOICE_PHRASE_GAP_SEC} of silence after the
+ * last word, or the sample's last word), and never contain a pause longer
+ * than `OMNIVOICE_PAUSE_KEEP_SEC`. Ties go to the longer window, because
+ * that is more voice for the engine. Null when the words are empty.
+ */
+export function pickOmniVoiceReferenceWindow(
+  words: TimedWord[],
+  durationSec: number,
+  pitches: PitchFrame[]
+): ReferenceWindowChoice | null {
+  const clean = cleanWords(words);
+  if (clean.length === 0) return null;
+  let candidates = 0;
+  let best: ReferenceWordWindow | null = null;
+  for (let i = 0; i < clean.length; i++) {
+    const start = clean[i]!.start;
+    for (let j = i; j < clean.length; j++) {
+      const end = clean[j]!.end;
+      const length = end - start;
+      if (length < OMNIVOICE_REFERENCE_MIN_SEC) continue;
+      if (length > OMNIVOICE_REFERENCE_MAX_SEC) break;
+      // The sample's last word ends a phrase even with no pause after it.
+      const next = clean[j + 1];
+      if (next && next.start - end < OMNIVOICE_PHRASE_GAP_SEC) continue;
+      const inside = clean.slice(i, j + 1);
+      let longPause = false;
+      for (let k = 0; k + 1 < inside.length && !longPause; k++) {
+        longPause = inside[k + 1]!.start - inside[k]!.end > OMNIVOICE_PAUSE_KEEP_SEC;
+      }
+      if (longPause) continue;
+      const window: ReferenceWordWindow = {
+        start,
+        end,
+        transcript: inside.map((word) => word.word).join(" "),
+        words: inside,
+        score: 0,
+      };
+      const score = referenceWindowScore(window, pitches);
+      if (score == null) continue;
+      window.score = score;
+      candidates += 1;
+      if (
+        !best ||
+        score < best.score ||
+        (score === best.score && window.end - window.start > best.end - best.start)
+      ) {
+        best = window;
+      }
+    }
+  }
+  return { window: best, candidates };
+}
+
 /**
  * Words that fit in about 10s, starting at the first word so a leading
- * silence is not part of the clip. A window with fewer than 15 words is
- * widened on those same word boundaries up to 15s. Null when the audio
- * is already short enough to send whole, or when no word ends inside
- * the window.
+ * silence is not part of the clip. Null when the audio is already short
+ * enough to send whole, or when no word ends inside the window.
  */
 export function referenceWindowForWords(
   words: TimedWord[],
   durationSec: number,
-  targetSec = OMNIVOICE_REFERENCE_TARGET_SEC
+  targetSec: number = OMNIVOICE_REFERENCE_MAX_SEC
 ): ReferenceWordWindow | null {
-  if (!(durationSec > 10.5)) return null;
+  if (!(durationSec > OMNIVOICE_REFERENCE_MAX_SEC)) return null;
   const clean = cleanWords(words);
   if (clean.length === 0) return null;
   const start = clean[0]!.start;
-  let kept = wordsInside(clean, start, targetSec);
-  if (kept.length < OMNIVOICE_MIN_WINDOW_WORDS) {
-    const widened = wordsInside(clean, start, OMNIVOICE_WINDOW_WIDEN_SEC);
-    if (widened.length > kept.length) kept = widened;
-  }
+  const kept = wordsInside(clean, start, targetSec);
   if (kept.length === 0) return null;
   const end = kept[kept.length - 1]!.end;
   if (!(end > start + 0.2)) return null;
@@ -81,6 +196,7 @@ export function referenceWindowForWords(
     end,
     transcript: kept.map((word) => word.word).join(" "),
     words: kept,
+    score: 0,
   };
 }
 

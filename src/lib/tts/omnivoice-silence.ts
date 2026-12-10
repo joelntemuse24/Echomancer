@@ -19,9 +19,14 @@ import { audioDurationSeconds } from "@/lib/tts/mp3-duration";
  */
 export const OMNIVOICE_PAUSE_KEEP_SEC = 0.65;
 export const OMNIVOICE_PAUSE_KEEP_SPARSE_SEC = 0.5;
-export const OMNIVOICE_REFERENCE_TARGET_SEC = 10;
-/** At or under this, the sample is already the length upstream asks for. */
-export const OMNIVOICE_REFERENCE_KEEP_MAX_SEC = 10.5;
+/**
+ * The reference clip OmniVoice is given: "Use a 3–10 seconds reference audio
+ * clip" — OmniVoice README (k2-fsa/OmniVoice), so 3 s is the floor and 10 s
+ * the ceiling. A window inside that range is chosen by phrase-ending pitch
+ * (`pickOmniVoiceReferenceWindow`); nothing requires the maximum.
+ */
+export const OMNIVOICE_REFERENCE_MIN_SEC = 3;
+export const OMNIVOICE_REFERENCE_MAX_SEC = 10;
 const SILENCE_DB = "-40dB";
 
 export function omnivoicePauseKeepSec(pauseStyle?: string | null): number {
@@ -233,24 +238,24 @@ export type SilenceSpan = { start: number; end: number };
 
 /**
  * Where the reference audio is kept when word timestamps are unavailable.
- * A leading silence is dropped, then the end is the silence nearest 10s
- * of speech. A pause just outside 7–13s is used so the cut is not in the
- * middle of a word. Null means the sample is already short enough to send
- * whole.
+ * A leading silence is dropped, then the end is the silence nearest the
+ * clip maximum. A pause just outside that point is used so the cut is not
+ * in the middle of a word. Null means the sample is already short enough
+ * to send whole (it is at or under the clip maximum).
  */
 export function referenceKeepWindow(
   durationSec: number,
   spans: SilenceSpan[]
 ): { start: number; end: number } | null {
-  if (!(durationSec > OMNIVOICE_REFERENCE_KEEP_MAX_SEC)) return null;
+  if (!(durationSec > OMNIVOICE_REFERENCE_MAX_SEC)) return null;
   const lead = spans.find((span) => span.start <= 0.05 && span.end - span.start >= 0.3);
   const start = lead && lead.end < durationSec - 0.5 ? lead.end : 0;
   const remain = durationSec - start;
-  if (remain <= OMNIVOICE_REFERENCE_KEEP_MAX_SEC) {
+  if (remain <= OMNIVOICE_REFERENCE_MAX_SEC) {
     if (start <= 0.02) return null;
     return { start, end: durationSec };
   }
-  const target = start + OMNIVOICE_REFERENCE_TARGET_SEC;
+  const target = start + OMNIVOICE_REFERENCE_MAX_SEC;
   const end = silenceCutSec(spans, start, target, durationSec);
   if (end - start < 1 || (start <= 0.02 && end >= durationSec - 0.05)) return null;
   return { start, end };
@@ -332,6 +337,34 @@ export function silenceSpansFromDetectLog(log: string, durationSec?: number): Si
 }
 
 /**
+ * 16-bit mono PCM samples from a WAV, so the pitch track can reuse Whisper's
+ * 16 kHz decode instead of spawning a second ffmpeg pass. Null when the
+ * buffer is not a plain mono PCM WAV.
+ */
+export function wavPcmSamples(wav: Buffer | null | undefined): Float32Array | null {
+  if (!wav || wav.length < 44 || wav.subarray(0, 4).toString("ascii") !== "RIFF") return null;
+  // Walk the chunks to `data`; ffmpeg may put a LIST chunk before it.
+  let at = 12;
+  while (at + 8 <= wav.length) {
+    const id = wav.subarray(at, at + 4).toString("ascii");
+    const size = wav.readUInt32LE(at + 4);
+    if (id === "data") {
+      const end = Math.min(wav.length, at + 8 + size);
+      // Header is before this point, so channels/rate live in the `fmt ` chunk.
+      const fmt = 12;
+      if (wav.subarray(fmt, fmt + 4).toString("ascii") !== "fmt ") return null;
+      if (wav.readUInt16LE(fmt + 10) !== 1 || wav.readUInt16LE(fmt + 22) !== 16) return null;
+      const count = Math.floor((end - at - 8) / 2);
+      const samples = new Float32Array(count);
+      for (let i = 0; i < count; i++) samples[i] = wav.readInt16LE(at + 8 + i * 2) / 32768;
+      return samples;
+    }
+    at += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/**
  * WAV bytes so Whisper does not have to sniff a container. An m4a sample
  * fails on a pipe because the moov atom is at the end and stdin is not
  * seekable. Null leaves the caller with the original bytes.
@@ -377,7 +410,7 @@ export async function trimOmniVoiceReference(
     const input = path.join(dir, "in");
     await writeFile(input, audio);
     const duration = await probeDuration(input);
-    if (duration == null || duration <= OMNIVOICE_REFERENCE_KEEP_MAX_SEC) {
+    if (duration == null || duration <= OMNIVOICE_REFERENCE_MAX_SEC) {
       return { audio, transcript };
     }
     const detect = await withFfmpegSlot(() =>

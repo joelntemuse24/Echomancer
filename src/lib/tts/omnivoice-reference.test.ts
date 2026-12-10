@@ -167,13 +167,18 @@ describe("stored OmniVoice reference", () => {
     expect(first.audio.equals(source)).toBe(false);
     const duration = await probeOmniVoiceAudioDuration(first.audio);
     expect(duration).not.toBeNull();
-    expect(duration!).toBeGreaterThan(6);
-    expect(duration!).toBeLessThanOrEqual(10.5);
+    // A window from OmniVoice's 3–10 s range, not a fixed ~10 s cut.
+    expect(duration!).toBeGreaterThanOrEqual(3);
+    expect(duration!).toBeLessThanOrEqual(10.05);
+    // The transcript is exactly the words inside the cut, in cut order.
     const spoken = timedWords()
       .filter((word) => word.word.startsWith("spoken"))
       .map((word) => word.word);
-    expect(first.transcript.split(/\s+/)).toEqual(spoken);
-    expect(first.transcript.split(/\s+/)).toHaveLength(20);
+    const picked = first.transcript.split(/\s+/);
+    expect(picked.length).toBeGreaterThan(0);
+    const from = spoken.indexOf(picked[0]!);
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(spoken.slice(from, from + picked.length)).toEqual(picked);
     expect(first.speed).toBe(1);
 
     const row = await queryOne<{
@@ -209,13 +214,11 @@ describe("stored OmniVoice reference", () => {
     expect(calls).toBe(2);
   });
 
-  it("keeps a short reference byte for byte and does not transcribe it", async () => {
+  it("keeps a whole sample when it has no word timings to pick from", async () => {
     await resetDatabase();
     const source = toneWav(4);
     await seed("short-clone", "sample.wav", source, "already short");
-    setOmniVoiceWordTranscriberForTests(async () => {
-      throw new Error("whisper should not run");
-    });
+    setOmniVoiceWordTranscriberForTests(async () => ({ text: "already short", words: [] }));
     const prepared = await ensureOmniVoiceReference({
       catalogVoiceId: "clone:short-clone",
       voiceId: VOICE,
@@ -249,9 +252,7 @@ describe("stored OmniVoice reference", () => {
   it("rebuilds when the sample path changes", async () => {
     await resetDatabase();
     await seed("swap-clone", "sample.wav", toneWav(4), "first sample");
-    setOmniVoiceWordTranscriberForTests(async () => {
-      throw new Error("whisper should not run");
-    });
+    setOmniVoiceWordTranscriberForTests(async () => ({ text: "first sample", words: [] }));
     await ensureOmniVoiceReference({
       catalogVoiceId: "clone:swap-clone",
       voiceId: VOICE,

@@ -29,28 +29,28 @@ describe("OmniVoice reference window", () => {
     expect(window!.start).toBe(0.4);
   });
 
-  it("does not cut a reference of 10.5s or less", () => {
+  it("does not cut a sample that is already at or under the clip maximum", () => {
     const timed = wordsThrough(12, 0.1, 0.4);
-    expect(referenceWindowForWords(timed, 10.5)).toBeNull();
+    expect(referenceWindowForWords(timed, 10)).toBeNull();
     expect(referenceWindowForWords(timed, 4)).toBeNull();
-    expect(referenceWindowForWords(timed, 10.6)).not.toBeNull();
+    expect(referenceWindowForWords(timed, 10.1)).not.toBeNull();
   });
 
-  it("widens a window of fewer than 15 words out to 15s", () => {
+  it("cuts to the clip maximum, with no widening past it", () => {
     const sparse = wordsThrough(4, 0.2, 2);
     const more = wordsThrough(12, 10.2, 0.35).map((word, i) => ({ ...word, word: `more${i + 1}` }));
     const window = referenceWindowForWords([...sparse, ...more], 20);
     expect(window).not.toBeNull();
-    expect(window!.transcript.split(/\s+/)).toHaveLength(16);
-    expect(window!.end - window!.start).toBeLessThanOrEqual(15.05);
-    expect(window!.end).toBeGreaterThan(10.05);
+    expect(window!.end - window!.start).toBeLessThanOrEqual(10.05);
+    // The cut stops at the last word that fits, not at a 15 s widening.
+    expect(window!.transcript.split(/\s+/)).toHaveLength(4);
   });
 
-  it("keeps a short sample's words when 15s still has fewer than 15", () => {
+  it("keeps a whole short sample's words", () => {
     const few = wordsThrough(8, 0.3, 1.2);
+    expect(referenceWindowForWords(few, 10)).toBeNull();
     const window = referenceWindowForWords(few, 20);
-    expect(window!.words).toHaveLength(8);
-    expect(window!.end - window!.start).toBeLessThanOrEqual(15.05);
+    expect(window!.end - window!.start).toBeLessThanOrEqual(10.05);
   });
 });
 

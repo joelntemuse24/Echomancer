@@ -20,7 +20,15 @@ vi.mock("@/lib/turso", () => ({
   queryOne: vi.fn(),
   execute: vi.fn(async () => ({ rowsAffected: 1 })),
 }));
-vi.mock("@/lib/storage", () => ({ downloadFile: vi.fn() }));
+vi.mock("@/lib/storage", () => ({
+  downloadFile: vi.fn(),
+  // A sample is now cut by the reference picker, so the cut is uploaded even
+  // for one that used to be sent whole.
+  uploadFile: vi.fn(async (directory: string, filename: string) => ({
+    path: `${directory}/${filename}`,
+    size: 1,
+  })),
+}));
 vi.mock("@/lib/turso/jobs", () => ({ logUsage: vi.fn(async () => undefined) }));
 
 const HOST = "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
