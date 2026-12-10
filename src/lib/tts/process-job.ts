@@ -84,6 +84,8 @@ import {
   type OmniVoicePrepared,
 } from "@/lib/tts/omnivoice-reference";
 import { chainOmniVoiceBatches, scanOmniVoiceSectionCache } from "@/lib/tts/omnivoice-dispatch";
+import { synthesizeHybridOpening } from "@/lib/tts/providers/hybrid-opening";
+import { hybridOpeningEnabled, hybridOpeningVariantSuffix } from "@/lib/tts/hybrid-opening";
 import {
   OMNIVOICE_FALLBACK_WARNING,
   OMNIVOICE_OPENING_SECTION_CHARS,
@@ -614,7 +616,15 @@ export function takehomeCacheVariant(
   omnivoiceSpeed?: number | null
 ): string {
   if (providerId === "fish") {
-    if (clonePin === "omnivoice") return omnivoiceCacheVariant(process.env, omnivoiceSpeed);
+    if (clonePin === "omnivoice") {
+      // A hybrid opening is a different engine and a different take, so it
+      // must never be served from a pure OmniVoice key. The suffix is empty
+      // while the flag is off, so old keys still hit.
+      return (
+        omnivoiceCacheVariant(process.env, omnivoiceSpeed) +
+        hybridOpeningVariantSuffix(process.env)
+      );
+    }
     // A stored S2 pin keeps the S2 recipe even when the env default is
     // OmniVoice. An unpinned call still follows `usesModalClone`.
     if (clonePin === "modal" || (clonePin == null && usesModalClone(catalogVoiceId))) {
@@ -1523,6 +1533,34 @@ async function renderOmniVoiceMisses(
   // call keeps the lease or a second worker starts the same book.
   const cover = coverLeaseUntil(opts.jobId, Date.now() + omnivoiceTimeoutMs() + 30_000);
   try {
+    // The hybrid opening speaks section 0 on a hosted engine before the GPU
+    // is touched, so first audio does not wait on a cold restore. A failure
+    // returns null and the normal OmniVoice path below handles the section,
+    // in the same voice.
+    if (
+      misses.length === 1 &&
+      misses[0] === 0 &&
+      hybridOpeningEnabled() &&
+      opts.catalogVoiceId.startsWith("clone:")
+    ) {
+      const opening = await synthesizeHybridOpening({
+        text: opts.spoken(0),
+        catalogVoiceId: opts.catalogVoiceId,
+        voiceId: opts.voiceId,
+      });
+      if (opening) {
+        cover.end();
+        if (cacheOn) {
+          void writeSectionCache(cacheKeyFor(0), "mp3", opening.audio, "audio/mpeg")
+            .catch(() => undefined);
+        }
+        console.log(`[Job ${opts.jobId}] hybrid opening model=${opening.model}`);
+        return { staged: [0], openingAudio: opening.audio };
+      }
+      console.warn(
+        `[Job ${opts.jobId}] hybrid opening unavailable; continuing on OmniVoice`
+      );
+    }
     if (opts.prepareError) throw opts.prepareError;
     const loaded = opts.prepared;
     if (!loaded) {
