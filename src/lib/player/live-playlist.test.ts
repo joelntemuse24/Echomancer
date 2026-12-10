@@ -16,11 +16,27 @@ import {
   pendingSegmentUris,
   readHlsPlaylist,
   seekTargetIfCovered,
+  segmentWindow,
   shouldResumeLive,
 } from "@/lib/player/live-playlist";
 import { commitLiveUpload, planLiveSegments, reconcilePublished } from "@/lib/tts/live-publish";
 
 describe("live playlist", () => {
+  it("starts a late playhead at the section that contains it", () => {
+    const segments = Array.from({ length: 12 }, (_, index) => ({
+      uri: `live/${String(index).padStart(4, "0")}.mp3`,
+      seconds: 15,
+    }));
+    expect(segmentWindow(segments, 150, null, 120)).toEqual({
+      offset: 120,
+      uris: ["live/0008.mp3", "live/0009.mp3"],
+    });
+    expect(segmentWindow(segments, 40, null, 10).uris[0]).toBe("live/0000.mp3");
+    expect(
+      segmentWindow(segments, 200, "live/0008.mp3", 140).uris[0]
+    ).toBe("live/0008.mp3");
+  });
+
   it("lists segments in order and withholds ENDLIST until the book is complete", () => {
     const growing = hlsEventPlaylist(
       [

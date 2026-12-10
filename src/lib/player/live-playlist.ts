@@ -202,18 +202,21 @@ export function chooseLivePart(input: {
 }
 
 /**
- * How far ahead of the playhead the live element appends. The rest of a
- * generated book stays on its section file until the playhead gets there,
- * so a tap does not wait on a fetch of every earlier part.
+ * How far ahead of the playhead the live element appends. A tap does not
+ * wait on a fetch of every earlier part.
  */
 export const LIVE_AHEAD_SECONDS = 30;
 
 /**
- * A section the listener did not choose, whose book time is past this, stays
- * on that file. A deliberate parts tap or scrub stays on the section at any
- * book time. Swapping either for a new Media Source starts at 0:00.
+ * Past this book time a new live buffer starts at the section that contains
+ * the playhead. The earlier files are not downloaded. The buffer is placed
+ * at that section's book start, so the element clock stays the book clock.
  */
 export const LIVE_SECTION_ATTACH_MAX = 90;
+
+function segmentLength(segment: LiveSegment): number {
+  return Number.isFinite(segment.seconds) ? Math.max(0, segment.seconds) : 0;
+}
 
 /** Playlist URIs from the start through `throughSeconds`, including the one that crosses it. */
 export function segmentUrisAhead(
@@ -225,18 +228,63 @@ export function segmentUrisAhead(
   const uris: string[] = [];
   for (const segment of segments) {
     uris.push(segment.uri);
-    sum += Number.isFinite(segment.seconds) ? Math.max(0, segment.seconds) : 0;
+    sum += segmentLength(segment);
     if (sum + 0.05 >= need) break;
   }
   return uris;
 }
 
 /**
- * The element is already on a section file that a live attach would replace
- * with 0:00. A short prefix still attaches when the listener did not choose
- * this file. A section they just chose stays, at any book time, and so does
- * one past the buffered end or the short prefix. An ended section stays so
- * the next file can load.
+ * URIs to append through `throughSeconds`, and the book time of the first.
+ * A session that already reserved a URI continues from that URI. A new
+ * session past {@link LIVE_SECTION_ATTACH_MAX} starts at the section that
+ * contains `playheadSeconds`.
+ */
+export function segmentWindow(
+  segments: readonly LiveSegment[],
+  throughSeconds: number,
+  startUri: string | null,
+  playheadSeconds: number
+): { offset: number; uris: string[] } {
+  const need = Number.isFinite(throughSeconds) ? Math.max(0, throughSeconds) : 0;
+  const playhead = Number.isFinite(playheadSeconds) ? Math.max(0, playheadSeconds) : 0;
+  let start = 0;
+  let offset = 0;
+  if (startUri) {
+    let sum = 0;
+    for (let index = 0; index < segments.length; index++) {
+      if (segments[index]?.uri === startUri) {
+        start = index;
+        offset = sum;
+        break;
+      }
+      sum += segmentLength(segments[index]!);
+    }
+  } else if (playhead > LIVE_SECTION_ATTACH_MAX) {
+    let sum = 0;
+    for (let index = 0; index < segments.length; index++) {
+      const length = segmentLength(segments[index]!);
+      start = index;
+      offset = sum;
+      if (playhead < sum + length - 0.05) break;
+      sum += length;
+    }
+  }
+  const uris: string[] = [];
+  let covered = offset;
+  for (let index = start; index < segments.length; index++) {
+    uris.push(segments[index]!.uri);
+    covered += segmentLength(segments[index]!);
+    if (covered + 0.05 >= need) break;
+  }
+  return { offset, uris };
+}
+
+/**
+ * The element is already on a section file. A section the listener chose
+ * stays, and so does one past the buffer they left. An ended section stays
+ * until the playlist covers that book time. Book time alone does not keep
+ * the file: the live buffer is placed at the section that contains it.
  */
 export function liveSectionHold(input: {
   src: string;
@@ -252,8 +300,7 @@ export function liveSectionHold(input: {
   if (input.chosen) return true;
   const at = Number.isFinite(input.resumeAt) ? input.resumeAt : 0;
   const covered = Number.isFinite(input.bufferedEnd) ? Math.max(0, input.bufferedEnd ?? 0) : 0;
-  if (covered > 0 && at > covered + 0.05) return true;
-  return at > LIVE_SECTION_ATTACH_MAX;
+  return covered > 0 && at > covered + 0.05;
 }
 
 /** Seconds of already-played media to leave in the SourceBuffer. */

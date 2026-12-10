@@ -1,3 +1,4 @@
+import { JOB_POLL_MIN_MS } from "@/lib/player/poll-schedule";
 import {
   chooseLiveTransport,
   evictionEnd,
@@ -8,7 +9,7 @@ import {
   playlistDurationSeconds,
   sectionEndedJoinsLive,
   readHlsPlaylist,
-  segmentUrisAhead,
+  segmentWindow,
   seekTargetIfCovered,
   shouldResumeLive,
   type LiveSegment,
@@ -18,6 +19,8 @@ import {
 type SourceBufferLike = {
   mode: string;
   updating: boolean;
+  /** Book time of the next append. Sequence mode continues from here. */
+  timestampOffset?: number;
   appendBuffer(data: Uint8Array): void;
   abort?(): void;
   remove?(start: number, end: number): void;
@@ -74,6 +77,8 @@ type Session = {
   segments: LiveSegment[];
   playlistUrl: string;
   extending: boolean;
+  /** When the playlist was last read. A growing book is not re-fetched on every tick. */
+  fetchedAt: number;
 };
 
 const sessions = new WeakMap<HTMLAudioElement, Session>();
@@ -142,7 +147,7 @@ function mayRestart(session: Session, listenerPaused: boolean, requested: boolea
 /**
  * The listener left the live element for a section. `leftAt` is the book
  * time they moved to. An in-flight poll stops. A later poll keeps that
- * section, including when the book time is inside the first 90 seconds.
+ * section.
  */
 export function releaseLiveSession(audio: HTMLAudioElement | null, leftAt?: number): void {
   if (!audio) return;
@@ -327,11 +332,21 @@ function maybeResume(audio: HTMLAudioElement, session: Session): void {
   startKeptPlayback(audio, session);
 }
 
-function appendedPlaylistSeconds(session: Session): number {
+/** Book time of the last appended segment. A buffer that started mid-book includes that start. */
+function appendedBookEnd(session: Session): number {
+  const first = session.appended[0];
+  if (!first) return 0;
   let sum = 0;
+  let seen = false;
   for (const segment of session.segments) {
+    const length = Number.isFinite(segment.seconds) ? Math.max(0, segment.seconds) : 0;
+    if (segment.uri === first) seen = true;
+    if (!seen) {
+      sum += length;
+      continue;
+    }
     if (!session.appended.includes(segment.uri)) break;
-    sum += Number.isFinite(segment.seconds) ? Math.max(0, segment.seconds) : 0;
+    sum += length;
   }
   return sum;
 }
@@ -339,20 +354,26 @@ function appendedPlaylistSeconds(session: Session): number {
 /**
  * Keep appending a short window ahead of the playhead. A job poll is not
  * required: once the published length stops changing, timeupdate is what
- * fetches the next segments.
+ * fetches the next segments. Near the end of a book that is still being
+ * written, the playlist is read again so a section mastered after the page
+ * unmounted still joins this element.
  */
 function watchAhead(audio: HTMLAudioElement, session: Session): void {
   if (session.onAhead || session.transport === "hls") return;
   const onAhead = () => {
     if (sessions.get(audio) !== session || session.extending || session.closed) return;
-    const have = appendedPlaylistSeconds(session);
+    const have = appendedBookEnd(session);
     const at = Math.max(
       Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
       session.resumeAt
     );
-    if (have + 0.5 >= at + LIVE_AHEAD_SECONDS) return;
     const published = playlistDurationSeconds(session.segments);
-    if (have + 0.5 >= published) return;
+    const nearEnd = !session.complete && at + LIVE_AHEAD_SECONDS + 0.5 >= published;
+    if (nearEnd) {
+      if (Date.now() - session.fetchedAt < JOB_POLL_MIN_MS) return;
+    } else if (have + 0.5 >= at + LIVE_AHEAD_SECONDS || have + 0.5 >= published) {
+      return;
+    }
     session.extending = true;
     void syncLivePlayback({
       audio,
@@ -367,6 +388,66 @@ function watchAhead(audio: HTMLAudioElement, session: Session): void {
   };
   session.onAhead = onAhead;
   audio.addEventListener("timeupdate", onAhead);
+}
+
+/**
+ * The shell's clock once the page is gone. A live element is already on the
+ * book clock: its buffered end is the generated stream, and a section offset
+ * must not be added on top.
+ */
+export function shellMediaClock(input: {
+  live: boolean;
+  elementSeconds: number;
+  elementDuration: number;
+  bufferedSeconds: number;
+  bookOffset: number;
+}): { position: number; duration: number } {
+  const element = Number.isFinite(input.elementSeconds) ? Math.max(0, input.elementSeconds) : 0;
+  const offset = Number.isFinite(input.bookOffset) ? Math.max(0, input.bookOffset) : 0;
+  const file =
+    Number.isFinite(input.elementDuration) && input.elementDuration > 0 ? input.elementDuration : 0;
+  if (input.live) {
+    const buffered =
+      Number.isFinite(input.bufferedSeconds) && input.bufferedSeconds > 0
+        ? input.bufferedSeconds
+        : 0;
+    return { position: element, duration: buffered > 0 ? buffered : file };
+  }
+  return { position: element + offset, duration: file + offset };
+}
+
+/** Playable length. A live buffer's duration is Infinity; the buffered end is the stream. */
+export function playbackMediaSeconds(audio: HTMLAudioElement): number {
+  if (liveSessionAttached(audio)) {
+    const buffered = liveBufferedSeconds(audio);
+    if (buffered > 0) return buffered;
+  }
+  const duration = audio.duration;
+  return Number.isFinite(duration) && duration > 0 ? duration : 0;
+}
+
+/**
+ * Read the playlist again and append whatever has been mastered since the
+ * last read. The player page is not required: the shell calls this when the
+ * element reaches the end of the bytes it already has.
+ */
+export function extendLivePlayback(audio: HTMLAudioElement): void {
+  const session = sessions.get(audio);
+  if (!session || session.extending || session.closed) return;
+  session.extending = true;
+  const at = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  const play = audio.ended ? !session.hold : !audio.paused;
+  void syncLivePlayback({
+    audio,
+    playlistUrl: session.playlistUrl,
+    jobId: session.jobId,
+    resumeAt: Math.max(session.resumeAt, at),
+    play,
+    listenerPaused: session.hold,
+  }).finally(() => {
+    const current = sessions.get(audio);
+    if (current) current.extending = false;
+  });
 }
 
 function watchResume(audio: HTMLAudioElement, session: Session): void {
@@ -703,6 +784,7 @@ async function syncOnce(
         segments: playlist.segments,
         playlistUrl: opts.playlistUrl,
         extending: false,
+        fetchedAt: Date.now(),
       };
       sessions.set(opts.audio, session);
       if (staleAttach(opts.audio, token)) {
@@ -767,6 +849,7 @@ async function syncOnce(
       segments: playlist.segments,
       playlistUrl: opts.playlistUrl,
       extending: false,
+      fetchedAt: Date.now(),
     };
     sessions.set(opts.audio, session);
     if (staleAttach(opts.audio, token)) {
@@ -780,6 +863,7 @@ async function syncOnce(
   } else {
     session.segments = playlist.segments;
     session.playlistUrl = opts.playlistUrl;
+    session.fetchedAt = Date.now();
     if (!session.resumed) {
       session.resumeAt = Number.isFinite(opts.resumeAt) ? Math.max(0, opts.resumeAt) : 0;
       session.play = opts.play === true;
@@ -798,14 +882,20 @@ async function syncOnce(
       transport: session.transport,
     };
   }
-  const through = Math.max(
+  const playhead = Math.max(
     Number.isFinite(opts.audio.currentTime) ? opts.audio.currentTime : 0,
     session.resumeAt
   );
-  const next = pendingSegmentUris(
-    session.reserved,
-    segmentUrisAhead(playlist.segments, through + LIVE_AHEAD_SECONDS)
+  const span = segmentWindow(
+    playlist.segments,
+    playhead + LIVE_AHEAD_SECONDS,
+    session.reserved[0] ?? null,
+    playhead
   );
+  if (session.reserved.length === 0 && span.offset > 0 && session.buffer) {
+    session.buffer.timestampOffset = span.offset;
+  }
+  const next = pendingSegmentUris(session.reserved, span.uris);
   session.reserved.push(...next);
   const target = session;
   if (next.length > 0 && target.buffer) {

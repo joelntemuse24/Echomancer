@@ -13,6 +13,7 @@ import {
   releaseLiveSession,
   retargetLiveResume,
   setLivePlayIntent,
+  shellMediaClock,
   syncLivePlayback,
 } from "@/lib/player/live-session";
 
@@ -66,6 +67,7 @@ function fakeAudio(): FakeAudio {
 class FakeBuffer {
   mode = "segments";
   updating = false;
+  timestampOffset = 0;
   appends: Uint8Array[] = [];
   removes: number[] = [];
   quota = false;
@@ -93,7 +95,8 @@ class FakeBuffer {
       throw err;
     }
     this.appends.push(data);
-    this.element.duration = this.appends.length === 1 ? 12 : 90;
+    const piece = this.appends.length === 1 ? 12 : 90;
+    this.element.duration = this.timestampOffset + piece;
     this.element.dispatch("durationchange");
     queueMicrotask(() => this.fire("updateend"));
   }
@@ -1000,7 +1003,7 @@ describe("syncLivePlayback", () => {
         ended: false,
         resumeAt: 120,
       })
-    ).toBe(true);
+    ).toBe(false);
     expect(
       liveSectionHold({
         src: "https://app.test/sections/0000.mp3",
@@ -1056,13 +1059,14 @@ describe("syncLivePlayback", () => {
     await vi.waitFor(() => expect(buffer.appends.length).toBeGreaterThan(3));
   });
 
-  it("leaves a far section playing instead of opening the live element at 0:00", async () => {
+  it("joins a later section at its book time without fetching the earlier files", async () => {
     const audio = fakeAudio();
     audio.paused = false;
     const section = "https://app.test/api/storage/audiobooks/job/sections/0008.mp3";
     audio.src = section;
     audio.state.currentTime = 4;
-    installSource(new FakeBuffer(audio));
+    const buffer = new FakeBuffer(audio);
+    installSource(buffer);
     const playlist = hlsEventPlaylist(
       Array.from({ length: 12 }, (_, index) => ({
         uri: `live/${String(index).padStart(4, "0")}.mp3`,
@@ -1071,7 +1075,9 @@ describe("syncLivePlayback", () => {
       100,
       false
     );
+    const fetched: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
+      fetched.push(String(url));
       if (String(url).includes("live.m3u8")) return new Response(playlist, { status: 200 });
       return new Response(new Uint8Array([1]), { status: 200 });
     });
@@ -1082,10 +1088,34 @@ describe("syncLivePlayback", () => {
       resumeAt: 120,
       play: true,
     });
-    expect(result.attached).toBe(false);
-    expect(audio.src).toBe(section);
-    expect(audio.state.currentTime).toBe(4);
-    expect(audio.state.plays).toBe(0);
+    expect(result.attached).toBe(true);
+    expect(audio.src.startsWith("blob:")).toBe(true);
+    expect(audio.state.currentTime).toBe(120);
+    expect(buffer.timestampOffset).toBe(120);
+    expect(fetched.some((url) => url.endsWith("live/0000.mp3"))).toBe(false);
+    expect(fetched.some((url) => url.endsWith("live/0008.mp3"))).toBe(true);
+    expect(audio.state.plays).toBeGreaterThan(0);
+  });
+
+  it("keeps the mini-player clock on the book stream while a live buffer is attached", () => {
+    expect(
+      shellMediaClock({
+        live: true,
+        elementSeconds: 26,
+        elementDuration: Number.POSITIVE_INFINITY,
+        bufferedSeconds: 320,
+        bookOffset: 800,
+      })
+    ).toEqual({ position: 26, duration: 320 });
+    expect(
+      shellMediaClock({
+        live: false,
+        elementSeconds: 26,
+        elementDuration: 41,
+        bufferedSeconds: 0,
+        bookOffset: 0,
+      })
+    ).toEqual({ position: 26, duration: 41 });
   });
 
   it("keeps a section chosen inside the first 90 seconds through the next poll", async () => {
