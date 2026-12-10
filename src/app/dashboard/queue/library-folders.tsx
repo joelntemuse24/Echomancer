@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Folder, FolderPlus, Headphones } from "lucide-react";
+import { ArrowLeft, Folder, FolderPlus } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { onScreenCacheReset } from "@/lib/nav/screen-cache";
 
@@ -13,7 +13,7 @@ type FolderAction =
   | { action: "move"; id: string | null; jobs: string[] };
 const EMPTY: FolderData = { folders: [], assignments: [] };
 const URL = "/api/library/folders";
-const control = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-border px-3 text-sm hover:bg-accent disabled:opacity-50";
+const control = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50";
 
 export function useLibraryFolders() {
   const [data, setData] = useState(EMPTY);
@@ -102,7 +102,7 @@ export function LibraryFolderHeader({ model, folder, counts, total, onOpen }: {
           <ArrowLeft aria-hidden="true" className="size-4" /> Library
         </button>
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0">
           <h1 className="wrap-anywhere font-serif text-4xl font-light tracking-tight sm:text-5xl">{folder?.name ?? "Library"}</h1>
           <p className="mt-2 text-sm text-muted-foreground">{total} {total === 1 ? "title" : "titles"}</p>
@@ -120,9 +120,9 @@ export function LibraryFolderHeader({ model, folder, counts, total, onOpen }: {
         </div> : null}
       </div>
       {editor ? (
-        <form onSubmit={(event) => void save(event)} className="flex flex-wrap items-end gap-2 rounded-xl border border-border bg-card p-4">
+        <form onSubmit={(event) => void save(event)} className="flex flex-wrap items-end gap-2">
           <label className="min-w-0 flex-1 text-sm">Folder name
-            <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={60} required className="mt-1 block min-h-11 w-full rounded-lg border border-border bg-background px-3" />
+            <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={60} required className="mt-1 block min-h-11 w-full bg-transparent px-3" />
           </label>
           <button className={control} disabled={model.busy || !name.trim()}>{editor === "rename" ? "Save" : "Create folder"}</button>
           <button type="button" className={control} onClick={() => setEditor(null)}>Cancel</button>
@@ -133,7 +133,7 @@ export function LibraryFolderHeader({ model, folder, counts, total, onOpen }: {
         {model.folders.map((item) => {
           const count = counts.get(item.id) ?? 0;
           return <li key={item.id} className="min-w-0">
-            <button type="button" onClick={() => { setEditor(null); onOpen(item.id); }} aria-label={`${item.name}, ${count} ${count === 1 ? "title" : "titles"}`} className="flex h-full w-full min-w-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 text-start transition-colors hover:bg-accent">
+            <button type="button" onClick={() => { setEditor(null); onOpen(item.id); }} aria-label={`${item.name}, ${count} ${count === 1 ? "title" : "titles"}`} className="flex h-full w-full min-w-0 flex-col gap-3 p-4 text-start text-muted-foreground transition-colors hover:text-foreground">
               <span className="flex min-w-0 items-start gap-2">
                 <Folder aria-hidden="true" className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
                 <span className="wrap-anywhere font-serif text-lg leading-tight">{item.name}</span>
@@ -145,10 +145,6 @@ export function LibraryFolderHeader({ model, folder, counts, total, onOpen }: {
       </ul> : null}
     </header>
   );
-}
-
-export function LibraryTitleIcon() {
-  return <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-accent text-muted-foreground"><Headphones aria-hidden="true" className="size-4" /></span>;
 }
 
 export function FolderMove({ model, currentFolderId, ids, onDone }: {
@@ -166,7 +162,7 @@ export function FolderMove({ model, currentFolderId, ids, onDone }: {
       if (target && await model.request({ action: "move", id: target === "library" ? null : target, jobs: ids })) onDone();
     }}>
       <label className="min-w-0 flex-1 text-xs text-muted-foreground">Move to
-        <select value={target} onChange={(event) => setTarget(event.target.value)} className="mt-1 block min-h-11 w-full rounded-lg border border-border bg-background px-2 text-sm text-foreground">
+        <select value={target} onChange={(event) => setTarget(event.target.value)} className="mt-1 block min-h-11 w-full bg-transparent px-2 text-sm text-foreground">
           <option value="" disabled>Choose destination</option>
           {currentFolderId ? <option value="library">Library</option> : null}
           {options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
