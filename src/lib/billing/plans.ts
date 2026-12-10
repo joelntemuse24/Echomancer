@@ -121,12 +121,24 @@ export function hoursRefusal(
 }
 
 /**
- * Clones available now: the plan's allowance plus unspent coins. A coin is
- * spent only when the allowance is used up, so the plan is what a person
- * reaches for first.
+ * Clones available now.
+ *
+ * `coins` is the current balance, and a clone already made with a coin has
+ * also reduced that balance. So the honest headroom is the plan's allowance
+ * minus what is owned inside it, plus whatever coins are still unspent.
  */
 export function clonesAvailable(plan: Plan, ownedClones: number, coins: number): number {
-  return Math.max(0, plan.clonesMax + coins - ownedClones);
+  const usedFromAllowance = Math.min(ownedClones, plan.clonesMax);
+  const freeSlots = Math.max(0, plan.clonesMax - usedFromAllowance);
+  return freeSlots + Math.max(0, coins);
+}
+
+/**
+ * Whether the next clone is free or must be paid for with a coin. Past the
+ * plan's own allowance, every clone costs a coin.
+ */
+export function nextCloneCostsCoin(plan: Plan, ownedClones: number): boolean {
+  return ownedClones >= plan.clonesMax;
 }
 
 export function cloneRefusal(

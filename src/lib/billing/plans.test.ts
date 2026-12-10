@@ -70,9 +70,12 @@ describe("hours", () => {
 describe("clones and coins", () => {
   it("spends the plan allowance before coins", () => {
     const plan = PLANS.premium;
+    // Nothing owned yet: two free slots plus twenty coins.
     expect(clonesAvailable(plan, 0, 20)).toBe(22);
+    // Allowance used: the free slots are gone, so only the coins remain.
     expect(clonesAvailable(plan, 2, 20)).toBe(20);
-    expect(clonesAvailable(plan, 22, 20)).toBe(0);
+    // Everything spent.
+    expect(clonesAvailable(plan, 22, 0)).toBe(0);
   });
 
   it("refuses a clone only when the allowance and the coins are both gone", () => {
