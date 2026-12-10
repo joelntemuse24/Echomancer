@@ -31,9 +31,9 @@ describe("GenerationSubtitle", () => {
   });
 
   it("can show the subtitle without announcements behind focus mode", () => {
-    render(<GenerationSubtitle activity="Reading your book" announce={false} />);
+    render(<GenerationSubtitle activity="Reading" announce={false} />);
     const status = screen.getByRole("status");
     expect(status.getAttribute("aria-live")).toBe("off");
-    expect(status.textContent).toBe("Reading your book");
+    expect(status.textContent).toBe("Reading");
   });
 });
