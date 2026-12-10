@@ -2175,10 +2175,12 @@ no longer parks the lanes behind it. Concurrency is
 deadline the pool keeps claiming until the deadline (`shouldStop`); with no
 deadline the per-tick claim budget stays at the provider fan-out so a
 deadline-less worker cannot run away. Kokoro's pool width is
-`sowellBookLanes()` (unset: 16 on torch, a quarter of the ONNX call cap
-otherwise — 16 at 16 containers × 4 streams; a local server keeps its
-lane count, including when `KOKORO_RUNTIME` is still `onnx`). `SOWELL_BOOK_LANES` still
-raises that ceiling up to the call cap. `TTS_SECTIONS_PER_TICK` does not size
+`sowellBookLanes()` (unset: 16 on torch, the whole ONNX call cap
+otherwise — 64 at 16 containers × 4 streams; a local server keeps its
+lane count, including when `KOKORO_RUNTIME` is still `onnx`). The fair
+quota splits that cap among the books running now, so one book cannot
+hold the fleet. `SOWELL_BOOK_LANES` still lowers that ceiling to an
+explicit value. `TTS_SECTIONS_PER_TICK` does not size
 it. Fair share and the audio cap still do. The shared `kokoro` permit uses
 the same call cap. `provider_slots` clamps a requested cap at 64
 (`PROVIDER_SLOT_CAP_CEILING`), not 32: 32 calls is 8 of the 16 containers,
@@ -2209,8 +2211,8 @@ or 503 halves that in-flight cap for the rest of the process and the section
 still uses the existing retry backoff. Each finished section is checked while
 the rest of the wave continues. Kokoro CPU books and S2 clone books do not
 transcribe: no Whisper process, no whisper CPU task, and no transcript retry.
-They retry one take on silence, on a duration more than 25% off the calibrated
-rate, and (S2) on a truncated take. Edge and a Fish-pinned clone still
+They retry one take on silence, on a duration more than 25% short of the calibrated
+rate (a long take is kept), and (S2) on a truncated take. Edge and a Fish-pinned clone still
 transcribe. Transcription for those engines defaults to self-hosted Whisper
 (`TTS_QA_PROVIDER` unset or `local`, `scripts/whisper-qa.py`, `faster-whisper`
 `base` int8 on CPU). `resolveSttProvider` maps an unrecognised value to
