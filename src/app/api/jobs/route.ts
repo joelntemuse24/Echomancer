@@ -47,6 +47,8 @@ import { withDirectDownloadUrl } from "@/lib/jobs/direct-download";
 import { resumeFields } from "@/lib/player/playback-position";
 import { listPlaybackPositions, type PlaybackPosition } from "@/lib/turso/playback-positions";
 import { resolveSessionUserId } from "@/lib/auth/session";
+import { getPlan, monthlyUsage } from "@/lib/billing/store";
+import { refusalForBook } from "@/lib/billing/guard";
 import { requireSession } from "@/lib/auth/guard";
 import { getOwnedUploadByPath, uploadStatus } from "@/lib/turso/uploads";
 import {
@@ -385,6 +387,30 @@ export async function POST(request: NextRequest) {
     const jobKind = parsed.jobKind;
     if (jobKind === "takehome") {
       assertCanDispatchTakehome();
+    }
+    // A take-home book is what a monthly allowance counts. Refused here, before
+    // a row exists, so an over-limit request cannot leave a parked book behind.
+    if (jobKind === "takehome") {
+      const plan = await getPlan(session.userId);
+      if (plan.monthlyHours != null) {
+        const refusal = refusalForBook({
+          plan,
+          usage: await monthlyUsage(session.userId),
+          charCount,
+        });
+        if (refusal) {
+          return NextResponse.json(
+            {
+              error: refusal.message,
+              code: refusal.code,
+              plan: refusal.plan,
+              limitHours: refusal.limitHours,
+              usedHours: refusal.usedHours,
+            },
+            { status: 402 }
+          );
+        }
+      }
     }
     if (jobKind === "takehome" && catalog && !isTakehomeFriendly(catalog)) {
       return NextResponse.json(
