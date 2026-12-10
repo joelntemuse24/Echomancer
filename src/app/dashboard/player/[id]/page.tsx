@@ -41,7 +41,7 @@ import { JOB_POLL_MIN_MS, nextJobPollDelay, shouldPollJob } from "@/lib/player/p
 import { advanceAfterSection, continuePastPublishedPrefix, readySnapshotHandoff } from "@/lib/player/section-advance";
 import { growingFileDuration } from "@/lib/player/growing-file";
 import { chooseLivePart, liveAttachResumeAt, liveChapterSeek, liveEdgeSeconds, liveReadyTransition, restoreLiveEdge, seekTargetIfCovered } from "@/lib/player/live-playlist";
-import { liveAttachToken, liveBufferedSeconds, liveSessionAttached, releaseLiveSession, retargetLiveResume, setLivePlayIntent, syncLivePlayback } from "@/lib/player/live-session";
+import { extendLivePlayback, liveAttachToken, liveBufferedSeconds, liveSessionAttached, playbackMediaSeconds, releaseLiveSession, retargetLiveResume, setLivePlayIntent, syncLivePlayback } from "@/lib/player/live-session";
 import { acceptJobPoll, commitUserStop, generationStatus } from "@/lib/player/generation-status";
 import { nextPlayableIndex } from "@/lib/tts/section-index";
 import { shouldReloadStorageAfterError } from "@/lib/player/storage-reload";
@@ -1313,7 +1313,10 @@ function PlayerPageInner({ id }: { id: string }) {
           if (prev == null || next + 1.5 >= prev) confirmedPlayheadRef.current = next;
         }
       }
-      if (!isDraggingRef.current) setCurrentTime(audio.currentTime);
+      if (!isDraggingRef.current) {
+        setCurrentTime(audio.currentTime);
+        if (liveSessionAttached(audio)) applyDuration(mediaSeconds());
+      }
       // The requested seek landed once playback has moved on from it.
       if (
         lastRequestedSeekRef.current != null &&
@@ -1329,8 +1332,11 @@ function PlayerPageInner({ id }: { id: string }) {
       const pending = pendingChapterSeekRef.current;
       if (!pending) return;
       const live = liveSessionAttached(audio);
-      const elementDuration =
-        Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      const elementDuration = live
+        ? playbackMediaSeconds(audio)
+        : Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : 0;
       const total = live ? elementDuration : effectiveDuration(audio.duration);
       if (!(total > 0 || pending.seconds != null)) return;
       const raw = pending.charIndex != null && pending.document
@@ -1376,8 +1382,10 @@ function PlayerPageInner({ id }: { id: string }) {
       confirmedPlayheadRef.current = book;
       if (seconds > 0.5 || book > 0.5) restoreLandedRef.current = true;
     };
+    const mediaSeconds = () =>
+      liveSessionAttached(audio) ? playbackMediaSeconds(audio) : audio.duration;
     const onDurationChange = () => {
-      applyDuration(audio.duration);
+      applyDuration(mediaSeconds());
       consumePending();
       ensurePendingExpiryRef.current();
     };
@@ -1386,7 +1394,7 @@ function PlayerPageInner({ id }: { id: string }) {
     };
     const onLoadedMetadata = () => {
       clearNoticeIfHealthy();
-      applyDuration(audio.duration);
+      applyDuration(mediaSeconds());
       consumePending();
       ensurePendingExpiryRef.current();
     };
@@ -1416,6 +1424,10 @@ function PlayerPageInner({ id }: { id: string }) {
         }
         return;
       }
+      if (liveSessionAttached(audio)) {
+        extendLivePlayback(audio);
+        return;
+      }
       if (
         audioUrlRef.current?.includes("/sections/") &&
         jobRef.current?.segments?.length
@@ -1428,34 +1440,60 @@ function PlayerPageInner({ id }: { id: string }) {
           ended: true,
         });
         const bookEnd = (span?.startSeconds ?? 0) + local;
-        const step = advanceAfterSection({
-          segments: jobRef.current.segments,
-          from: current,
-          status: jobRef.current.status,
-        });
-        // A poll that is already in flight must not attach somewhere else.
-        releaseLiveSession(audio, bookEnd);
-        if (step.action === "play") {
-          waitingForNextRef.current = false;
-          pinSection(step.index, bookEnd);
-          rememberBookRef.current(bookEnd, "track", step.index);
-          armPendingSeekRef.current({
-            seconds: 0,
-            fraction: 0,
-            bookSeconds: bookEnd,
-            sectionIndex: step.index,
+        const status = jobRef.current.status;
+        const generating =
+          status === "processing" || status === "queued" || status === "waiting";
+        const followSection = (depart: boolean) => {
+          const step = advanceAfterSection({
+            segments: jobRef.current?.segments ?? [],
+            from: current,
+            status: jobRef.current?.status,
           });
-          setSegmentIndex(step.index);
-          setCurrentTime(0);
-          playAfterLoadRef.current = true;
-          setAudioUrl(withPlaybackGrant(`/api/storage/${step.path}`, jobRef.current.playback_grant));
-        } else if (step.action === "wait") {
-          waitingForNextRef.current = true;
-          rememberBookRef.current(bookEnd, "track", current);
-          setCurrentTime(local);
-        } else {
-          rememberBookRef.current(bookEnd, "track", current);
+          // A finished book keeps the section the listener is on. A book
+          // that is still being written does not: the next poll joins the stream.
+          if (depart) releaseLiveSession(audio, bookEnd);
+          if (step.action === "play") {
+            waitingForNextRef.current = false;
+            pinSection(step.index, bookEnd);
+            rememberBookRef.current(bookEnd, "track", step.index);
+            armPendingSeekRef.current({
+              seconds: 0,
+              fraction: 0,
+              bookSeconds: bookEnd,
+              sectionIndex: step.index,
+            });
+            setSegmentIndex(step.index);
+            setCurrentTime(0);
+            playAfterLoadRef.current = true;
+            setAudioUrl(withPlaybackGrant(`/api/storage/${step.path}`, jobRef.current?.playback_grant));
+          } else if (step.action === "wait") {
+            waitingForNextRef.current = true;
+            rememberBookRef.current(bookEnd, "track", current);
+            setCurrentTime(local);
+          } else {
+            rememberBookRef.current(bookEnd, "track", current);
+          }
+        };
+        if (generating && !forceSegments) {
+          void syncLivePlayback({
+            audio,
+            playlistUrl: `/api/storage/audiobooks/${id}/live.m3u8`,
+            jobId: id,
+            resumeAt: bookEnd,
+            play: true,
+            listenerPaused: false,
+          })
+            .then((result) => {
+              if (result.attached && result.url) {
+                if (audioUrlRef.current !== result.url) setAudioUrl(result.url);
+                return;
+              }
+              followSection(false);
+            })
+            .catch(() => followSection(false));
+          return;
         }
+        followSection(true);
       } else {
         captureRef.current("track");
         const endedAt =
@@ -1582,7 +1620,7 @@ function PlayerPageInner({ id }: { id: string }) {
       audio.removeEventListener("pause", onPause);
       audio.removeEventListener("error", onError);
     };
-  }, [audioUrl, forceStream, id, segmentIndex, openStreamUrl, settleAudioStart, startAudio, audioRef]);
+  }, [audioUrl, forceStream, forceSegments, id, segmentIndex, openStreamUrl, settleAudioStart, startAudio, audioRef]);
 
   /**
    * One tap, one decision, taken from the shared element at tap time.
@@ -2182,13 +2220,9 @@ function PlayerPageInner({ id }: { id: string }) {
     ) {
       return;
     }
-    // The worker writes live.m3u8 only once a stable prefix of full.mp3 is
-    // uploaded. Asking before that is a 404, and the section file is the
-    // source until then.
-    const livePublished =
-      Boolean(job.audio_url) ||
-      (typeof job.duration_seconds === "number" && job.duration_seconds > 0);
-    if (!attached && !livePublished) return;
+    // The section playlist is written when the first section is mastered.
+    // A missing playlist leaves the section file, so the first audio is not
+    // held for the stream.
     let stopped = false;
     const onSection = Boolean(
       (audio.getAttribute("src") || audioUrlRef.current || "").includes("/sections/")

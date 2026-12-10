@@ -26,6 +26,13 @@ import {
 } from "@/lib/player/playback-position";
 import { resumeAudioGraphs } from "@/lib/player/audio-graph";
 import { elementIsPlaying } from "@/lib/player/element-playback";
+import {
+  extendLivePlayback,
+  liveBufferedSeconds,
+  liveSessionAttached,
+  retargetLiveResume,
+  shellMediaClock,
+} from "@/lib/player/live-session";
 import { playbackSourceKey } from "@/lib/player/playback-url";
 import {
   installMediaSessionActions,
@@ -200,6 +207,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   /** Book-clock position for the platform UI and the mini strip. */
   const bookClockNow = useCallback(() => {
     const audio = audioRef.current;
+    if (audio && liveSessionAttached(audio)) {
+      return Math.max(0, Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
+    }
     const element = audio && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
     return Math.max(0, element + bookOffsetRef.current);
   }, []);
@@ -327,6 +337,19 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     const audio = audioRef.current;
     if (!audio) return;
     const target = Math.max(0, seconds);
+    if (liveSessionAttached(audio)) {
+      const covered = liveBufferedSeconds(audio);
+      if (!(covered > 0)) return;
+      const at = Math.min(target, Math.max(0, covered - 0.05));
+      try {
+        audio.currentTime = at;
+      } catch {
+        /* the range is not seekable yet */
+      }
+      retargetLiveResume(audio, at, true);
+      if (autoplay && audio.paused) void audio.play().catch(() => undefined);
+      return;
+    }
     const parts = partsRef.current;
     const placed = parts.length > 0 ? placeOnTimeline({ bookSeconds: target, spans: parts }) : null;
 
@@ -541,7 +564,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       const saved = saveShellResume(browserPrefStore(), {
         jobId,
         elementSeconds: audio.currentTime,
-        elementOffset: bookOffsetRef.current,
+        elementOffset: liveSessionAttached(audio) ? 0 : bookOffsetRef.current,
         readyState: audio.readyState,
         nowSeconds: now / 1000,
       });
@@ -555,14 +578,17 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       // platform session back to `paused` after Close set it to `none`, which
       // is a notification that keeps a Play button and its slot.
       if (!jobIdRef.current || !srcRef.current) return;
-      const element = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
-      const elementDuration =
-        Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      const live = liveSessionAttached(audio);
+      const clock = shellMediaClock({
+        live,
+        elementSeconds: audio.currentTime,
+        elementDuration: audio.duration,
+        bufferedSeconds: live ? liveBufferedSeconds(audio) : 0,
+        bookOffset: bookOffsetRef.current,
+      });
       const report = reportRef.current;
-      const offset = bookOffsetRef.current;
-      const position = report?.active ? report.position : element + offset;
-      const duration =
-        report?.active && report.duration > 0 ? report.duration : elementDuration + offset;
+      const position = report?.active ? report.position : clock.position;
+      const duration = report?.active && report.duration > 0 ? report.duration : clock.duration;
       // The same rule the page uses, so the strip and the platform never
       // disagree with the transport about whether audio is running.
       const playing = elementIsPlaying(audio);
@@ -572,21 +598,20 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       // The end of a part with the page gone: keep the book going on the one
       // element. `publish` runs on `ended`, where the report is null, so this
       // is the shell's own continuation.
-      if (
-        audio.ended &&
-        !report &&
-        partsRef.current.length > 0 &&
-        !handingOffRef.current
-      ) {
-        const next = partsRef.current.find(
-          (part) => part.startSeconds > bookOffsetRef.current + 0.5
-        );
-        if (next?.url) {
-          handingOffRef.current = true;
-          moveElementToBookSeconds(next.startSeconds + 0.01, true);
-          window.setTimeout(() => {
-            handingOffRef.current = false;
-          }, 1000);
+      if (audio.ended && !report && !handingOffRef.current) {
+        if (live) {
+          extendLivePlayback(audio);
+        } else if (partsRef.current.length > 0) {
+          const next = partsRef.current.find(
+            (part) => part.startSeconds > bookOffsetRef.current + 0.5
+          );
+          if (next?.url) {
+            handingOffRef.current = true;
+            moveElementToBookSeconds(next.startSeconds + 0.01, true);
+            window.setTimeout(() => {
+              handingOffRef.current = false;
+            }, 1000);
+          }
         }
       }
       setIdentity((prev) => {
@@ -613,7 +638,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       saveShellResume(browserPrefStore(), {
         jobId,
         elementSeconds: audio.currentTime,
-        elementOffset: bookOffsetRef.current,
+        elementOffset: liveSessionAttached(audio) ? 0 : bookOffsetRef.current,
         readyState: audio.readyState,
         nowSeconds: Date.now() / 1000,
       });
@@ -658,9 +683,6 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     // scrubber does not report the old rate until the next playhead move.
     // The page's report wins while it is mounted — it knows whether the book
     // is playable, while the element is only "not paused" for a moment.
-    const element = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
-    const elementDuration =
-      Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
     const report = reportRef.current;
     if (report?.active) {
       // The element decides whether this is playing; the page only reports
@@ -668,11 +690,15 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       publishSession(report.position, report.duration, elementIsPlaying(audioRef.current));
       return;
     }
-    publishSession(
-      element + bookOffsetRef.current,
-      elementDuration + bookOffsetRef.current,
-      elementIsPlaying(audio)
-    );
+    const live = liveSessionAttached(audio);
+    const clock = shellMediaClock({
+      live,
+      elementSeconds: audio.currentTime,
+      elementDuration: audio.duration,
+      bufferedSeconds: live ? liveBufferedSeconds(audio) : 0,
+      bookOffset: bookOffsetRef.current,
+    });
+    publishSession(clock.position, clock.duration, elementIsPlaying(audio));
     // `publishSession` reads everything else through refs on purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [speed]);
@@ -943,14 +969,18 @@ function MiniPlayer({
     const audio = audioRef.current;
     if (!audio) return;
     const read = () => {
-      const offset = bookOffset();
-      const position = (Number.isFinite(audio.currentTime) ? audio.currentTime : 0) + offset;
-      const local = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-      const duration = local + offset;
+      const live = liveSessionAttached(audio);
+      const next = shellMediaClock({
+        live,
+        elementSeconds: audio.currentTime,
+        elementDuration: audio.duration,
+        bufferedSeconds: live ? liveBufferedSeconds(audio) : 0,
+        bookOffset: bookOffset(),
+      });
       setClock((prev) =>
-        Math.abs(prev.position - position) < 0.4 && prev.duration === duration
+        Math.abs(prev.position - next.position) < 0.4 && prev.duration === next.duration
           ? prev
-          : { position, duration }
+          : next
       );
     };
     read();

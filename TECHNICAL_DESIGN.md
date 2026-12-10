@@ -3149,9 +3149,17 @@ published `full.mp3`. That file is the published prefix and it ends.
 The page points the element at a Media Source only when `audio/mpeg` can
 be appended (Managed Media Source on iOS, else MediaSource). Safari, whose
 `canPlayType("application/vnd.apple.mpegurl")` is non-empty, is assigned
-`live.m3u8` only after that playlist exists and lists a segment. Chrome
-and Firefox stay on the section files and walk each ready part as it
-ends. If the element is already the rolling snapshot, the end of that
+`live.m3u8` as soon as the book is still being written. The playlist is
+the one written when the first section is mastered; the page does not
+wait for `full.mp3`. A 404 leaves the section file, so the first audio
+is not held. Chrome and Firefox append that playlist into one Media
+Source. A playhead past the short prefix starts at the section that
+contains it, and the buffer is placed at that section's book time, so
+the scrubber and the clock are the book stream rather than one part.
+The shell does not load the next section file while that session is
+attached. Near the end of the published playlist, `timeupdate` reads it
+again on the job poll interval, so a section mastered after the player
+page unmounts still joins the same element. If the element is already the rolling snapshot, the end of that
 file maps the playhead onto the section that continues past the prefix
 and keeps playing. The playlist URL is a page path. Segment fetches resolve it against the
 document; a path is not a URL base, and the throw used to reload the
@@ -3162,16 +3170,14 @@ snapshot listen both move onto the finished file at the same book time
 and keep playing. A listener already playing a section is
 handed over at that section's offset plus the element's current time, and
 stays playing. A Parts tap or a scrub seeks inside the bytes already appended.
-Sequence mode reports `duration` as Infinity, so that check uses the
-buffered end. Past those bytes the section file plays, and the clock is
-that part's book offset plus the file's current time. A later poll keeps that file
-when the listener just chose it, at any book time, and when the book time
-is past the buffered end. When the file ends, the next ready part starts
-at that book time and keeps playing. If the next part is not ready and the
-live element already has that time, playback joins the live element there
-instead of pausing at 0:00. Play pressed at the end of the bytes already
-appended stays on that end. The short prefix still attaches only for a
-section they did not just choose, so the element is not put back at 0:00. The append window stays a short
+Sequence mode reports `duration` as Infinity, so the scrubber uses the
+buffered end. A later poll keeps a section file when the listener just
+chose it, and when the book time is past the buffer they left. Book time
+alone does not keep the file. When a chosen file ends and the playlist
+does not yet cover that time, the next ready part starts and keeps
+playing. If the playlist does cover it, playback joins the live element
+there instead of pausing at 0:00. Play pressed at the end of the bytes already
+appended stays on that end. The append window stays a short
 stretch ahead of the playhead and grows on `timeupdate`. A segment fetch
 or `appendBuffer` that does not finish is aborted, and one hung job poll
 does not cancel the next. A tick does not store a playhead that jumped
