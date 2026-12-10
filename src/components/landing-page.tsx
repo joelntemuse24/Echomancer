@@ -426,16 +426,7 @@ export function LandingPage() {
         </div>
       </section>
 
-      <footer className="mt-auto px-8 py-12 font-sans">
-        <div className="flex justify-end">
-          <Link
-            href="/privacy"
-            className="text-xs text-foreground/35 transition-colors hover:text-foreground/70"
-          >
-            Privacy
-          </Link>
-        </div>
-      </footer>
+      <footer className="mt-auto px-8 py-12 font-sans" />
     </div>
   );
 }
