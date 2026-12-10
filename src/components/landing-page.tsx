@@ -124,10 +124,12 @@ export function LandingPage() {
     setBookUploadPct(null);
     try {
       const data = await uploadBookFile(bookFile, {
+        background: true,
         onPhase: (phase) => setBookUploadReading(phase === "reading"),
         onProgress: (fraction) =>
           setBookUploadPct(Math.max(1, Math.round(fraction * 100))),
       });
+      // The row exists; the bytes and the read continue in the background.
       goToVoice(data);
     } catch (error: unknown) {
       toast.error(networkOrParseError(error));
