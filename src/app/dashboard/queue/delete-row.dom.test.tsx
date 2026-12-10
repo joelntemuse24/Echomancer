@@ -94,11 +94,10 @@ describe("library delete", () => {
     expect(document.activeElement).toBe(details);
   });
 
-  it("moves a selection into a folder and opens it from the Library", async () => {
+  it("moves a title into a folder from its menu and opens it from the Library", async () => {
     render(<QueuePage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Select titles" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Harbor Lights" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Move to" }), { target: { value: FOLDER_ID } });
+    fireEvent.click(await screen.findByRole("button", { name: "Details for Harbor Lights" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Move to" }), { target: { value: FOLDER_ID } });
     fireEvent.click(screen.getByRole("button", { name: "Move" }));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Harbor Lights" })).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Coastal reading, 1 title" }));

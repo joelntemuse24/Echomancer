@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { AuthControls } from "@/components/auth-controls";
+import { CloneAccountList } from "@/components/clone-account-list";
 import { DarkModeToggle } from "@/components/dark-mode-toggle";
 import type { ViewerIdentity } from "@/lib/auth/identity";
 import { NAV } from "@/lib/ux-copy";
@@ -37,6 +38,8 @@ export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
           <dd className="mt-1 text-foreground">{identity.email || "—"}</dd>
         </div>
       </dl>
+
+      <CloneAccountList />
 
       <DarkModeToggle className="flex w-full items-center justify-between text-sm text-foreground" />
 

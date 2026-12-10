@@ -5,9 +5,7 @@ import {
   ArrowLeft,
   Play,
   Square,
-  Trash2,
   Check,
-  Pencil,
   X,
 } from "lucide-react";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
@@ -27,7 +25,6 @@ import {
 import {
   CloneQualityRiskError,
   completeCloneUpload,
-  updateCloneVoice,
   uploadCloneVoice,
   type CloneQualityRisk,
   uploadIdFromStoragePath,
@@ -113,7 +110,6 @@ import {
   loadScreen,
   onScreenCacheReset,
   peekScreen,
-  replaceScreenValue,
 } from "@/lib/nav/screen-cache";
 import { CloneQualityRiskNotice } from "@/components/clone-quality-risk";
 import { YOUTUBE_COPY } from "@/lib/youtube/messages";
@@ -330,9 +326,6 @@ export default function VoiceSelectionPage() {
   const [pinnedVoiceId, setPinnedVoiceId] = useState<string | null>(null);
   /** After a clone, show only that voice until they ask for the rest. */
   const [soloVoiceId, setSoloVoiceId] = useState<string | null>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const renameCancelRef = useRef(false);
   const [creating, setCreating] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [fishCloneConfigured, setFishCloneConfigured] = useState<boolean | null>(
@@ -369,7 +362,6 @@ export default function VoiceSelectionPage() {
   /** A server clip job is in flight. It does not gate Continue: the row is queued. */
   const [clipBusy, setClipBusy] = useState(false);
   const [cloneUploadPct, setCloneUploadPct] = useState<number | null>(null);
-  const [deletingCloneId, setDeletingCloneId] = useState<string | null>(null);
   const [voicesReloadToken, setVoicesReloadToken] = useState(0);
   // The single upload-status poller. Extraction runs in the background; the
   // voice list and previews never wait on it, and neither does Make audiobook.
@@ -1359,42 +1351,6 @@ export default function VoiceSelectionPage() {
     toast.success(`${clone.displayName || "Voice"} is ready.`);
   };
 
-  const deleteClone = async (voice: CatalogVoice) => {
-    if (!isClonedVoice(voice)) return;
-    const name = voiceTitle(voice);
-    if (!window.confirm(`Delete ${name}? Books already made with it stay.`)) return;
-    setDeletingCloneId(voice.id);
-    try {
-      const res = await fetch(`/api/tts/clones/${encodeURIComponent(voice.id)}`, {
-        method: "DELETE",
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || "Couldn't delete that clone. Try again.");
-      }
-      toast.success("Clone removed.");
-      setAllVoices((prev) => prev.filter((item) => item.id !== voice.id));
-      if (stockPickRef.current?.catalogVoiceId === voice.id) {
-        stockPickRef.current = null;
-        clearStockVoicePick();
-      }
-      if (selectedVoiceId === voice.id) {
-        narratorTouchedRef.current = false;
-        setSelectedVoiceId(null);
-      }
-      setLoading(true);
-      setVoicesReloadToken((n) => n + 1);
-    } catch (err) {
-      toast.error(
-        userFriendlyError(
-          err instanceof Error ? err.message : "Couldn't delete that clone. Try again."
-        )
-      );
-    } finally {
-      setDeletingCloneId(null);
-    }
-  };
-
   const renderVoiceCard = (voice: CatalogVoice) => {
     const cloned = isClonedVoice(voice);
     const isPlaying = previewingId === voice.id;
@@ -1418,17 +1374,17 @@ export default function VoiceSelectionPage() {
       voiceTitle(voice),
       listedSuggestion === voice.id
     );
-    const voiceNote = cloned
-      ? [VOICE_PATH.cloneMark, duplicateCloneDateLabel(cloneVoices, voice)]
-          .filter(Boolean)
-          .join(" · ")
-      : null;
-    const previewLabel = previewControlLabel({
-      preparing: isPreparing,
-      playing: isPlaying && !isPreparing,
-      failed: isPreviewFailed,
-      name: label,
-    });
+    const voiceNote = cloned ? duplicateCloneDateLabel(cloneVoices, voice) : null;
+    const previewName = voiceTitle(voice);
+    const previewLabel =
+      previewState === "play"
+        ? `Play sample of ${previewName}`
+        : previewControlLabel({
+            preparing: isPreparing,
+            playing: isPlaying && !isPreparing,
+            failed: isPreviewFailed,
+            name: previewName,
+          });
     const previewBusyElsewhere =
       (!!previewLoading && previewLoading !== voice.id) ||
       (previewOnCooldown && previewingId !== voice.id);
@@ -1440,126 +1396,34 @@ export default function VoiceSelectionPage() {
       });
       if (next) selectVoice(next, { dismissSample: !cloned });
     };
-    const saveRename = async () => {
-      if (renameCancelRef.current) {
-        renameCancelRef.current = false;
-        setRenamingId(null);
-        return;
-      }
-      const next = renameDraft.replace(/\s+/g, " ").trim();
-      setRenamingId(null);
-      if (!next || next === voiceTitle(voice)) return;
-      try {
-        const updated = await updateCloneVoice(voice.id, { title: next });
-        const name = updated.displayName || next;
-        setAllVoices((prev) =>
-          prev.map((item) =>
-            item.id === voice.id
-              ? { ...item, displayName: name, friendlyName: name }
-              : item
-          )
-        );
-        const cached = peekScreen<VoicesPayload>(SCREEN_VOICES);
-        if (cached?.voices) {
-          replaceScreenValue(SCREEN_VOICES, {
-            ...cached,
-            voices: cached.voices.map((item) =>
-              item.id === voice.id
-                ? { ...item, displayName: name, friendlyName: name }
-                : item
-            ),
-          });
-        }
-      } catch (err) {
-        toast.error(
-          userFriendlyError(err instanceof Error ? err.message : "Couldn't rename. Try again.")
-        );
-      }
-    };
     return (
       <div key={voice.id} className="flex items-start gap-1 py-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1">
-            {renamingId === voice.id ? (
-              <input
-                autoFocus
-                value={renameDraft}
-                maxLength={80}
-                aria-label="Voice name"
-                onChange={(event) => setRenameDraft(event.target.value)}
-                onFocus={(event) => event.currentTarget.select()}
-                onBlur={() => void saveRename()}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    event.currentTarget.blur();
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    renameCancelRef.current = true;
-                    setRenamingId(null);
-                  }
-                }}
-                className="min-w-0 flex-1 border-b border-foreground/40 bg-transparent font-serif text-lg"
-              />
-            ) : (
-              <button
-                type="button"
-                aria-pressed={isSelected}
-                onClick={selectNarrator}
-                className={`flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left font-serif text-lg font-light tracking-tight transition-colors hover:bg-accent ${isSelected ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"}`}
-              >
-                <span className="min-w-0 break-words">{label}</span>
-                {isSelected ? <Check aria-hidden="true" className="ml-auto h-4 w-4 shrink-0" /> : null}
-              </button>
-            )}
+            <button
+              type="button"
+              aria-pressed={isSelected}
+              onClick={selectNarrator}
+              className={`flex min-h-11 min-w-0 flex-1 items-center gap-2 px-2 text-left font-serif text-lg tracking-tight transition-colors ${isSelected ? "font-medium text-foreground" : "font-light text-muted-foreground hover:text-foreground"}`}
+            >
+              <span className="min-w-0 break-words">{label}</span>
+              {isSelected ? <Check aria-hidden="true" className="ml-auto h-4 w-4 shrink-0" /> : null}
+            </button>
             <button
               type="button"
               disabled={previewBusyElsewhere}
               aria-label={previewLabel}
               aria-busy={isPreparing || isLoadingPreview || undefined}
               onClick={() => void previewVoice(voice)}
-              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
             >
               {previewGlyph(previewState)}
-              {previewState === "play" ? <span>Sample</span> : null}
             </button>
-            {cloned && renamingId !== voice.id ? (
-              <button
-                type="button"
-                aria-label={`Rename ${label}`}
-                onClick={() => {
-                  renameCancelRef.current = false;
-                  setRenameDraft(voiceTitle(voice));
-                  setRenamingId(voice.id);
-                }}
-                className="inline-flex h-11 w-11 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
-              >
-                <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
           </div>
           {voiceNote ? (
             <p className="px-2 text-xs leading-snug text-muted-foreground">{voiceNote}</p>
           ) : null}
         </div>
-        {cloned ? (
-          <button
-            type="button"
-            disabled={deletingCloneId === voice.id}
-            onClick={() => {
-              void deleteClone(voice);
-            }}
-            className="shrink-0 inline-flex min-h-11 min-w-11 touch-manipulation items-center justify-center text-muted-foreground hover:text-foreground transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-            title="Delete"
-            aria-label={`Delete ${label}`}
-          >
-            {deletingCloneId === voice.id ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Trash2 className="w-3.5 h-3.5" />
-            )}
-          </button>
-        ) : null}
       </div>
     );
   };
@@ -1626,7 +1490,7 @@ export default function VoiceSelectionPage() {
           >
             All voices
           </button>
-          <div className="divide-y divide-border/40">{renderVoiceCard(soloVoice)}</div>
+          <div>{renderVoiceCard(soloVoice)}</div>
         </div>
       ) : null}
 
@@ -1668,7 +1532,7 @@ export default function VoiceSelectionPage() {
               {showNarratorWait ? <WaitMark phrases={WAIT.ingest} /> : null}
             </div>
           ) : null}
-          <div className="mx-auto max-w-sm divide-y divide-border/40">
+          <div className="mx-auto max-w-sm">
             {mainVoices.map((voice) => renderVoiceCard(voice))}
           </div>
         </>
@@ -1682,7 +1546,7 @@ export default function VoiceSelectionPage() {
           onClick={() => setVoicePath(activePath === "clone" ? null : "clone")}
           className={`flex min-h-11 w-full items-center font-serif text-lg tracking-tight transition-colors ${
             activePath === "clone"
-              ? "border-b border-foreground text-foreground"
+              ? "font-medium text-foreground"
               : "text-muted-foreground hover:text-foreground"
           }`}
           style={{ fontWeight: 300 }}
@@ -1821,7 +1685,7 @@ export default function VoiceSelectionPage() {
       {!soloVoice && activePath === "clone" && cloneVoices.length > 0 ? (
         <div className="mx-auto mt-12 max-w-sm">
           <p className="pb-2 text-xs text-muted-foreground">{VOICE_PATH.yourVoices}</p>
-          <div className="divide-y divide-border/40">
+          <div>
             {cloneVoices.map((voice) => renderVoiceCard(voice))}
           </div>
         </div>

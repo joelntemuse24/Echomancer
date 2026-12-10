@@ -38,10 +38,10 @@ import {
   startAudiobookDownload,
 } from "@/lib/download-client";
 
-import { FolderMove, LibraryFolderHeader, LibraryTitleIcon, useLibraryFolders } from "./library-folders";
+import { FolderMove, LibraryFolderHeader, useLibraryFolders } from "./library-folders";
 
 const bookTitleClass = "block wrap-anywhere font-medium text-lg font-serif leading-snug";
-const detailActionClass = "flex min-h-11 w-full items-center gap-3 rounded-md px-2 text-left text-sm hover:bg-accent disabled:opacity-50";
+const detailActionClass = "flex min-h-11 w-full items-center gap-3 px-2 text-left text-sm text-muted-foreground hover:text-foreground disabled:opacity-50";
 
 type JobsPage = { jobs?: Job[]; pagination?: { total: number; totalPages: number } };
 
@@ -454,8 +454,6 @@ export default function QueuePage() {
 
   const folders = useLibraryFolders();
   const [folderId, setFolderId] = useState<string | null>(null);
-  const [selecting, setSelecting] = useState(false);
-  const [selection, setSelection] = useState<string[]>([]);
   const folder = folders.folders.find((item) => item.id === folderId);
   const assignments = new Map(folders.assignments.map((item) => [item.id, item.folder_id]));
   const counts = new Map<string, number>();
@@ -488,19 +486,16 @@ export default function QueuePage() {
       if (generation === libraryGeneration.current) setLoadingOlder(false);
     }
   };
-  const selectedIds = visibleJobs.filter((job) => selection.includes(job.id)).map((job) => job.id);
-  const exitSelection = () => { setSelecting(false); setSelection([]); };
   const openFolder = (id: string | null) => {
     setFolderId(id);
     setDetailsJobId(null);
-    exitSelection();
   };
 
   const showBlockingError = fetchError === "load";
   const showPending = isLoading && jobs.length === 0 && !fetchError;
 
   return (
-    <div className="mx-auto w-full min-w-0 max-w-3xl space-y-6 pb-16 font-sans">
+    <div className="library-plain mx-auto w-full min-w-0 max-w-3xl space-y-6 pb-16 font-sans">
       <LibraryFolderHeader model={folders} folder={folder} counts={counts} total={total} onOpen={openFolder} />
 
       {showPending ? (
@@ -534,20 +529,7 @@ export default function QueuePage() {
 
       {!showPending && !showBlockingError ? (
       <section aria-label={folder ? "Folder titles" : "Library titles"}>
-        {visibleJobs.length > 0 && (folder || folders.folders.length > 0) ? (
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-medium text-muted-foreground">{folder ? "In this folder" : "Unfiled"}</h2>
-            <button type="button" className="min-h-11 rounded-lg px-3 text-sm hover:bg-accent" onClick={() => {
-              if (selecting) exitSelection();
-              else { setDetailsJobId(null); setSelecting(true); }
-            }}>{selecting ? "Done" : "Select titles"}</button>
-            {selecting ? <div className="w-full rounded-xl border border-border bg-card p-3">
-              <p className="mb-2 text-sm" role="status">{selectedIds.length} selected</p>
-              <FolderMove model={folders} currentFolderId={folder?.id ?? null} ids={selectedIds} onDone={exitSelection} />
-            </div> : null}
-          </div>
-        ) : null}
-        <div className={visibleJobs.length ? "min-w-0 divide-y divide-border/50 rounded-xl border border-border/50 bg-card px-3 sm:px-4" : undefined}>
+        <div className={visibleJobs.length ? "min-w-0 px-3 sm:px-4" : undefined}>
         {visibleJobs.map((job) => {
           const open = detailsJobId === job.id;
           const panelId = `book-details-${job.id}`;
@@ -580,14 +562,7 @@ export default function QueuePage() {
             : job.status === "ready" ? customerBookStatus(job.warning, "ready") : null;
           return (
             <div key={job.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-3">
-              <div className="flex min-w-0 items-center gap-3">
-                {selecting ? <label className="grid size-10 shrink-0 place-items-center rounded-lg bg-accent">
-                  <input type="checkbox" className="size-4 accent-foreground" aria-label={`Select ${job.book_title}`} checked={selection.includes(job.id)} disabled={folders.busy || (!selection.includes(job.id) && selectedIds.length >= 100)} onChange={(event) => {
-                    const checked = event.target.checked;
-                    setSelection((prev) => checked ? [...prev, job.id] : prev.filter((id) => id !== job.id));
-                  }} />
-                </label> : <LibraryTitleIcon />}
-                <div className="min-w-0">
+              <div className="min-w-0">
                 <h2 className={bookTitleClass}>
                   {canOpen(job) ? (
                     <Link href={playerHref(job)} className="hover:underline underline-offset-4">
@@ -597,8 +572,7 @@ export default function QueuePage() {
                 </h2>
                 {job.voice_name ? <p className="wrap-anywhere text-sm text-muted-foreground">{job.voice_name}</p> : null}
               </div>
-                </div>
-              {!selecting ? <div className="contents" ref={open ? detailsRef : null}>
+              <div className="contents" ref={open ? detailsRef : null}>
                 <button
                   type="button"
                   ref={open ? detailsButtonRef : null}
@@ -606,7 +580,7 @@ export default function QueuePage() {
                   aria-expanded={open}
                   aria-controls={open ? panelId : undefined}
                   onClick={() => setDetailsJobId(open ? null : job.id)}
-                  className="grid size-11 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
+                  className="grid size-11 place-items-center rounded-full text-muted-foreground hover:text-foreground aria-expanded:text-foreground"
                 >
                   <Ellipsis aria-hidden="true" className="size-5" />
                 </button>
@@ -614,7 +588,7 @@ export default function QueuePage() {
                   <section
                     id={panelId}
                     aria-label={`Details for ${job.book_title}`}
-                    className="col-span-full mt-2 w-full max-w-64 justify-self-end rounded-xl border border-border bg-popover p-3 text-popover-foreground"
+                    className="col-span-full mt-2 w-full max-w-64 justify-self-end bg-popover p-3 text-popover-foreground"
                   >
                     <dl className="space-y-2 px-2 pb-3 text-sm">
                       <div className="flex justify-between gap-3">
@@ -642,11 +616,11 @@ export default function QueuePage() {
                     {message ? <p className="wrap-anywhere px-2 pb-3 text-xs text-muted-foreground">{message}</p> : null}
                     {notices[job.id] ? <p className="wrap-anywhere px-2 pb-3 text-xs text-muted-foreground" role="status">{notices[job.id]}</p> : null}
                     {folders.ready && (folder || folders.folders.length) ? (
-                      <div className="border-t border-border px-2 py-3">
+                      <div className="px-2 py-3">
                         <FolderMove model={folders} currentFolderId={folder?.id ?? null} ids={[job.id]} onDone={() => setDetailsJobId(null)} />
                       </div>
                     ) : null}
-                    <div className="border-t border-border pt-1">
+                    <div className="pt-1">
                       {canOpen(job) ? (
                         <Link href={playerHref(job)} className={detailActionClass}>
                           <ArrowRight aria-hidden="true" className="size-4" /> {openLabel(job)}
@@ -689,7 +663,7 @@ export default function QueuePage() {
                     </div>
                   </section>
                 ) : null}
-              </div> : null}
+              </div>
             </div>
           );
         })}
@@ -703,13 +677,13 @@ export default function QueuePage() {
         {hasOlder ? (
           <div className="mt-4 text-center">
             {olderError ? <p role="status" className="text-sm text-muted-foreground">Couldn’t load more titles.</p> : null}
-            <button type="button" className="min-h-11 rounded-lg border border-border px-4 text-sm hover:bg-accent" disabled={loadingOlder} onClick={() => void loadOlder()}>
+            <button type="button" className="min-h-11 px-4 text-sm text-muted-foreground hover:text-foreground" disabled={loadingOlder} onClick={() => void loadOlder()}>
               {loadingOlder ? "Loading…" : "Load more titles"}
             </button>
           </div>
         ) : null}
         {jobs.length === 0 && !folder && !isLoading && (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-border/50 px-5 py-12 text-center">
+          <div className="flex flex-col items-center gap-3 px-5 py-12 text-center">
             <h2 className="font-serif text-2xl">No audiobooks yet</h2>
             <Link
               href={CREATE_HREF}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { libraryStatus, NAV, playerStatusLine, VOICE_PATH, voiceEngineStarting, WAIT } from "./ux-copy";
+import { libraryStatus, NAV, playerStatusLine, voiceEngineStarting, WAIT } from "./ux-copy";
 
 describe("voiceEngineStarting", () => {
   it("is the clone book before the first section", () => {
@@ -71,8 +71,7 @@ describe("playerStatusLine", () => {
 });
 
 describe("voice and new-book labels", () => {
-  it("marks a clone and names the header plus", () => {
-    expect(VOICE_PATH.cloneMark).toBe("Your clone");
+  it("names the header plus", () => {
     expect(NAV.newBook).toBe("New book");
   });
 });

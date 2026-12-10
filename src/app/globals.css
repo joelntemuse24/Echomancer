@@ -168,6 +168,13 @@
   :focus:not(:focus-visible) {
     outline: none;
   }
+  /* Library chrome has no drawn focus box. The control's text colour changes. */
+  .library-plain :focus-visible {
+    outline: none;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
   html {
     -webkit-tap-highlight-color: transparent;
   }
