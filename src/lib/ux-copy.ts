@@ -36,6 +36,23 @@ export const WAIT = {
 } as const;
 
 /**
+ * One word per real stage. These are the words a listener sees while the
+ * book is being made, so each names what the machine is actually doing:
+ * `Reading` the file, `Queued` behind another book, `Rendering` speech,
+ * `Mastering` the loudness pass, `Joining` the finished file.
+ */
+export const STAGE = {
+  reading: "Reading",
+  queued: "Queued",
+  rendering: "Rendering",
+  mastering: "Mastering",
+  joining: "Joining",
+  ready: "Ready",
+} as const;
+
+export type StageId = keyof typeof STAGE;
+
+/**
  * Shown when the control endpoint keeps answering 5xx and no section exists.
  * A processing clone book with no section otherwise stays on
  * {@link WAIT.startingEngine}, which is what hid this for minutes.

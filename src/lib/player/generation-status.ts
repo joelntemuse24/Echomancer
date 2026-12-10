@@ -1,6 +1,7 @@
 import { etaLabelSuffix } from "@/lib/tts/eta";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
-import { voiceEngineStarting, WAIT } from "@/lib/ux-copy";
+import { generationStage } from "@/lib/player/generation-stage";
+import { STAGE, voiceEngineStarting, WAIT } from "@/lib/ux-copy";
 
 const DOWNLOAD_PREPARING = "Preparing download…";
 const LISTEN_WITHOUT_DOWNLOAD = `Ready to listen · ${DOWNLOAD_PREPARING}`;
@@ -134,13 +135,24 @@ export function generationStatus(input: GenerationInput): GenerationView {
       : Math.max(0, Math.floor(input.currentSection ?? 0));
 
   const reading = status === "waiting" || input.waitingForText;
+  const stage = generationStage({
+    status,
+    jobKind: input.jobKind,
+    waitingForText: input.waitingForText,
+    generationStartedAt: input.generationStartedAt,
+    firstSectionAt: input.firstSectionAt,
+    audioUrl: input.audioUrl,
+    downloadPreparing: input.downloadPreparing,
+    segments: input.segments,
+    totalSections: input.totalSections,
+    currentSection: input.currentSection,
+  });
   let activity: string | null = null;
   if (takehome) {
     if (reading) activity = WAIT.ingest[0];
-    else if (total > 0 && done >= total) activity = LISTEN_WITHOUT_DOWNLOAD;
-    else if (Array.isArray(input.segments) && input.segments.some((segment) => segment?.status === "mastering")) {
-      activity = "Mastering the audio";
-    } else if (done === 0 && voiceEngineStarting({
+    else if (stage === "mastering") activity = STAGE.mastering;
+    else if (stage === "joining") activity = STAGE.joining;
+    else if (done === 0 && voiceEngineStarting({
       status,
       catalog_voice_id: input.catalogVoiceId,
       generation_started_at: input.generationStartedAt,
@@ -148,11 +160,9 @@ export function generationStatus(input: GenerationInput): GenerationView {
       audio_url: input.audioUrl,
     })) {
       activity = "Preparing cloned narration";
-    } else if (status === "queued" && done === 0 && !input.generationStartedAt) {
-      activity = WAIT.queued[0];
-    } else {
-      activity = total > 0 ? "Rendering narration" : WAIT.generating[0];
-    }
+    } else if (stage === "queued") activity = STAGE.queued;
+    else if (stage === "ready") activity = STAGE.ready;
+    else activity = total > 0 ? STAGE.rendering : WAIT.generating[0];
   }
   if (reading || !(total > 0) || done === 0) {
     const line = reading ? WAIT.ingest[0]
