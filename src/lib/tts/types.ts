@@ -192,6 +192,16 @@ export interface FrozenSection {
   joinKind?: SectionJoinKind;
   /** Headings absorbed into this section. Absent when every heading opened its own. */
   chapterMarks?: FrozenChapterMark[];
+  /**
+   * Catalog voice for this section in a Studio book. Absent on a single-voice
+   * book, which uses `jobs.catalog_voice_id` and is the default flow.
+   */
+  voiceId?: string;
+  /**
+   * Speaker this passage belongs to, when the source named one (`NAME:`).
+   * Absent for narration and for books with no speaker convention.
+   */
+  speaker?: string;
 }
 
 export interface JobSegment {
