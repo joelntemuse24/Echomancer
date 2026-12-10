@@ -59,7 +59,7 @@ P4  ui-focus-and-status      (needs P3)
 P5  remove-privacy           (no deps)
 P6  pricing-foundation       (needs P0)
  ├── P7 usage-limits          (needs P6)
- ├── P8 check-coins-studio    (needs P6)
+ ├── P8 studio-entitlement      (needs P6)
  └── P9 pricing-page          (needs P6, P4 for the shell)
 P10 studio-multi-reader      (needs P6, P8)  ── largest, land last
 ```
@@ -79,9 +79,9 @@ build `EXIT=0`, 521 tests green across every touched surface.
 | P3 | **done** | One word per stage, in `STAGE`. |
 | P4 | **partial** | Focus ring, tap highlight, and slider done. The staged rail (shimmer, spine, node) is **not** built. |
 | P5 | **done** | Page and both links removed. |
-| P6 | **done** | `PLANS` + `resolvePlan` + coin ledger + `usage_logs.month_key`. |
+| P6 | **done** | `PLANS` + `resolvePlan` + `usage_logs.month_key`. |
 | P7 | **partial** | Hours refused at create. The usage **display** and the upgrade flow are **not** built. |
-| P8 | **partial** | Clone gate and coin spend done. The **Stripe** checkout and webhook are **not** built. |
+| P8 | **partial** | Studio entitlement done. The **Stripe** checkout and webhook are **not** built. |
 | P9 | **done** | Live at 200, verified in the DOM at three widths. |
 | P10 | **partial** | Assignment model, entitlement, and API done. **Rendering** a multi-voice book is not: it needs the provider switch threaded through the synthesis wave. |
 
@@ -342,14 +342,13 @@ image, created_at` (`:284-291`).
 **Decision: Stripe**, supporting both EUR and USD as the brief asks. Add
 `stripe` to dependencies, and these to env: `STRIPE_SECRET_KEY`,
 `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_GO`, `STRIPE_PRICE_PREMIUM`. Webhook
-idempotency keys on `coin_ledger.ref_id` and on the plan update, so a replayed
+idempotency keys on the plan update, so a replayed
 event grants nothing twice.
 
 ```
-plans(       id, name, price_eur, price_usd, monthly_hours, monthly_coins, clones_max, studio )
+plans(       id, name, price_eur, price_usd, monthly_hours, studio )
 users        += plan_id, plan_renews_at, billing_customer_id
 usage_logs   += month_key          -- index on (user_id, month_key)
-coin_ledger( id, user_id, delta, reason, ref_id, created_at )
 ```
 
 Tier resolution is one pure function, `resolvePlan(user, now)`, so every
@@ -369,8 +368,7 @@ enforcement point asks the same question.
 `src/lib/turso/jobs.ts`, `src/app/api/jobs/route.ts`,
 `src/app/dashboard/player/[id]/page.tsx`, a new usage strip in the account page.
 
-**The one change.** Gate job creation on the month's hours, and stop clone
-creation at `clones_max`. `usage_logs` already records every action with
+**The one change.** Gate job creation on the month's hours. `usage_logs` already records every action with
 `chars_processed` and `duration_seconds`; it just never had a month bucket or a
 reader.
 
@@ -386,55 +384,21 @@ analytics, but do not let a `price_estimate` column become a usage counter.
 
 **Numbers from the brief.**
 
-| Plan | Hours/month | Clones | Studio | Price |
-|---|---|---|---|---|
-| Standard | 25 | 2 | no | free |
-| Go | 100 | unlimited | no | 8 EUR / 8 USD |
-| Premium | unlimited presets | unlimited | yes | 20 EUR / 20 USD |
-
-**Decision: a coin buys a cloned voice.** That creates an inversion the plan has
-to fix, see P8.
-
+| Plan | Hours/month | Studio | Price |
+|---|---|---|---|
+| Standard | 25 | no | free |
+| Go | 100 | no | 8 EUR / 8 USD |
+| Premium | unlimited presets | yes | 20 EUR / 20 USD |
 **Verification.**
 
 - [ ] Unit: at 24.9 h a Standard user can create; at 25.0 h they get 402 with the plan name.
-- [ ] Unit: the third clone for a Standard user is refused and inserts no row.
 - [ ] Live: exhaust a test month, see the refusal in the UI, upgrade, retry succeeds.
 
 ---
 
-## P8. Coins and the Studio entitlement
+## P8. The Studio entitlement
 
-**Files.** `src/lib/billing/coins.ts`, `src/app/api/billing/coins/*`,
-`src/lib/auth/guard.ts`.
-
-**The one change.** A ledger, not a counter. `spend(userId, amount, reason, refId)`
-is one statement that inserts and refuses on a negative balance.
-
-**Decision: a coin buys a cloned voice.** That answer inverts the tier table as
-written. The brief grants Go "unlimited voice clones" and Premium "20 coins per
-month", so paying less would buy more clones. Three ways out, and the choice
-changes P6's schema:
-
-| Option | Standard | Go | Premium | Consequence |
-|---|---|---|---|---|
-| A | 2 clones | 2 clones + coins | 20 coins/mo | Go's "unlimited clones" is dropped |
-| B | 2 clones | unlimited clones | unlimited clones + 20 coins | coins are not for clones |
-| C | 2 clones | coins only | 20 coins/mo | Go loses clones entirely |
-
-A is the reading that keeps one currency for one thing. It needs a per-plan
-`coins_per_month` column and makes Go's clone allowance `2 + coins`.
-
-**Chosen: A.** Go keeps the Standard clone allowance plus coins, and Premium is
-the only tier with a full Studio entitlement and a monthly coin grant. This is
-the only reading where paying more never buys less. It is reversible: the coin
-grant lives in `plans.monthly_coins`, so changing the table later changes the
-product with no code change.
-
-**Verification.**
-
-- [ ] Unit: two concurrent spends of the last coin produce one success and one refusal.
-- [ ] Unit: a Premium renewal grants exactly 20 coins once, even if the webhook fires twice.
+Studio is the Premium feature that is not measured in hours (`studioAllowed`).
 
 ---
 

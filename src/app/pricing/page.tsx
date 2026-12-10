@@ -29,11 +29,6 @@ function features(plan: Plan): string[] {
       ? "Unlimited preset narration"
       : `${plan.monthlyHours} hours of narration a month`
   );
-  lines.push(
-    plan.monthlyCoins > 0
-      ? `${plan.clonesMax} cloned voices, plus ${plan.monthlyCoins} coins a month`
-      : `${plan.clonesMax} cloned voices`
-  );
   if (plan.studio) lines.push("Studio, for a different voice per chapter");
   return lines;
 }
@@ -123,11 +118,6 @@ export default function PricingPage() {
           );
         })}
       </section>
-
-      <p className="mt-12 max-w-md font-sans text-xs leading-relaxed text-muted-foreground">
-        One coin buys one cloned voice. Coins are granted each month and do not
-        expire while a plan is active.
-      </p>
     </main>
   );
 }

@@ -9,8 +9,6 @@ import {
   CHARS_PER_AUDIO_HOUR,
   PLANS,
   audioHoursForChars,
-  cloneRefusal,
-  clonesAvailable,
   hoursRefusal,
   resolvePlan,
   studioAllowed,
@@ -67,31 +65,7 @@ describe("hours", () => {
   });
 });
 
-describe("clones and coins", () => {
-  it("spends the plan allowance before coins", () => {
-    const plan = PLANS.premium;
-    // Nothing owned yet: two free slots plus twenty coins.
-    expect(clonesAvailable(plan, 0, 20)).toBe(22);
-    // Allowance used: the free slots are gone, so only the coins remain.
-    expect(clonesAvailable(plan, 2, 20)).toBe(20);
-    // Everything spent.
-    expect(clonesAvailable(plan, 22, 0)).toBe(0);
-  });
-
-  it("refuses a clone only when the allowance and the coins are both gone", () => {
-    const plan = PLANS.standard;
-    expect(cloneRefusal(plan, 1, 0)).toBeNull();
-    expect(cloneRefusal(plan, 2, 0)).toEqual({ type: "clones", limit: 2, used: 2 });
-    // A coin buys the third clone.
-    expect(cloneRefusal(plan, 2, 1)).toBeNull();
-  });
-
-  it("gives Go no more clones than Standard, so paying more never buys less", () => {
-    expect(PLANS.go.clonesMax).toBe(PLANS.standard.clonesMax);
-    expect(PLANS.go.monthlyCoins).toBe(0);
-    expect(PLANS.premium.monthlyCoins).toBeGreaterThan(0);
-  });
-
+describe("studio", () => {
   it("keeps Studio on Premium only", () => {
     expect(studioAllowed(PLANS.premium)).toBe(true);
     expect(studioAllowed(PLANS.go)).toBe(false);

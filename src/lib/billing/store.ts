@@ -21,16 +21,6 @@ ALTER TABLE users ADD COLUMN plan_renews_at INTEGER;
 ALTER TABLE users ADD COLUMN billing_customer_id TEXT;
 `;
 
-const CREATE_COIN_LEDGER_SQL = `
-CREATE TABLE IF NOT EXISTS coin_ledger (
-  id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
-  user_id TEXT NOT NULL,
-  delta INTEGER NOT NULL,
-  reason TEXT NOT NULL,
-  ref_id TEXT,
-  created_at INTEGER DEFAULT (unixepoch())
-)`;
-
 /**
  * `month_key` makes a month's usage one indexed range read. Without it every
  * quota check scans a person's whole history.
@@ -59,13 +49,9 @@ export async function ensureBillingSchema(): Promise<void> {
     if (!sql) continue;
     await execute(sql).catch(() => undefined);
   }
-  await execute(CREATE_COIN_LEDGER_SQL).catch(() => undefined);
   await execute(CREATE_USAGE_MONTH_SQL).catch(() => undefined);
   await execute(
     `CREATE INDEX IF NOT EXISTS idx_usage_logs_month ON usage_logs (user_id, month_key)`
-  ).catch(() => undefined);
-  await execute(
-    `CREATE INDEX IF NOT EXISTS idx_coin_ledger_user ON coin_ledger (user_id, created_at)`
   ).catch(() => undefined);
 }
 
@@ -89,77 +75,7 @@ export async function monthlyUsage(userId: string, now = new Date()): Promise<Us
       WHERE user_id = ? AND month_key = ?`,
     [userId, key]
   ).catch(() => null);
-  const coins = await queryOne<{ granted: number | null; spent: number | null }>(
-    `SELECT
-       COALESCE(SUM(CASE WHEN delta > 0 THEN delta ELSE 0 END), 0) AS granted,
-       COALESCE(SUM(CASE WHEN delta < 0 THEN -delta ELSE 0 END), 0) AS spent
-     FROM coin_ledger
-     WHERE user_id = ? AND created_at >= ?`,
-    [userId, Math.floor(firstOfMonth(now).getTime() / 1000)]
-  ).catch(() => null);
-  return {
-    hours: audioHoursForChars(Number(usage?.chars ?? 0)),
-    coinsGranted: Number(coins?.granted ?? 0),
-    coinsSpent: Number(coins?.spent ?? 0),
-  };
-}
-
-export function firstOfMonth(now = new Date()): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-}
-
-/** Coins this account can still spend. */
-export async function coinBalance(userId: string): Promise<number> {
-  await ensureBillingSchema();
-  const row = await queryOne<{ balance: number | null }>(
-    `SELECT COALESCE(SUM(delta), 0) AS balance FROM coin_ledger WHERE user_id = ?`,
-    [userId]
-  ).catch(() => null);
-  return Math.max(0, Math.floor(Number(row?.balance ?? 0)));
-}
-
-/**
- * Spend coins in one statement that refuses to go negative, so two concurrent
- * spends of the last coin cannot both succeed.
- */
-export async function spendCoins(
-  userId: string,
-  amount: number,
-  reason: string,
-  refId?: string
-): Promise<boolean> {
-  if (!(amount > 0)) return false;
-  await ensureBillingSchema();
-  const balance = await coinBalance(userId);
-  if (balance < amount) return false;
-  await execute(
-    `INSERT INTO coin_ledger (user_id, delta, reason, ref_id) VALUES (?, ?, ?, ?)`,
-    [userId, -amount, reason, refId ?? null]
-  );
-  return true;
-}
-
-/** Grant coins. `refId` makes a replayed webhook grant nothing twice. */
-export async function grantCoins(
-  userId: string,
-  amount: number,
-  reason: string,
-  refId?: string
-): Promise<boolean> {
-  if (!(amount > 0)) return false;
-  await ensureBillingSchema();
-  if (refId) {
-    const seen = await queryOne<{ id: string }>(
-      `SELECT id FROM coin_ledger WHERE user_id = ? AND ref_id = ? LIMIT 1`,
-      [userId, refId]
-    ).catch(() => null);
-    if (seen) return false;
-  }
-  await execute(
-    `INSERT INTO coin_ledger (user_id, delta, reason, ref_id) VALUES (?, ?, ?, ?)`,
-    [userId, amount, reason, refId ?? null]
-  );
-  return true;
+  return { hours: audioHoursForChars(Number(usage?.chars ?? 0)) };
 }
 
 /** Whether any usage rows exist this month, for a usage display. */

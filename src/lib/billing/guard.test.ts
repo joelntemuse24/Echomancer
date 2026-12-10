@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { refusalForBook } from "@/lib/billing/guard";
 import { PLANS } from "@/lib/billing/plans";
 
-const usage = (hours: number) => ({ hours, coinsSpent: 0, coinsGranted: 0 });
+const usage = (hours: number) => ({ hours });
 const ONE_HOUR = 54_000;
 
 describe("refusalForBook", () => {
