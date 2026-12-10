@@ -5,7 +5,7 @@ describe("generationStatus", () => {
   it("uses reported activity instead of guessing from elapsed time", () => {
     const clone = { catalogVoiceId: "clone:voice", generationStartedAt: 1 };
     expect(generationStatus({ ...clone, status: "processing", waitingForText: true }).activity)
-      .toBe("Reading your book");
+      .toBe("Reading");
     expect(generationStatus({ status: "queued", catalogVoiceId: "clone:voice" }).activity)
       .toBe("Queued");
     expect(generationStatus({ ...clone, status: "queued" }).activity)
@@ -77,7 +77,7 @@ describe("generationStatus", () => {
 
   it("keeps phase copy separate from an old countdown", () => {
     const base = { totalSections: 80, currentSection: 0, etaLabel: "~22 min", etaState: "estimating" };
-    expect(generationStatus({ ...base, status: "waiting" }).line).toBe("Reading your book");
+    expect(generationStatus({ ...base, status: "waiting" }).line).toBe("Reading");
     expect(generationStatus({ ...base, status: "queued" }).line).toBe("Waiting to start");
     expect(generationStatus({ ...base, status: "processing" }).line).toBe("Making the audiobook");
     expect(generationStatus({ ...base, status: "processing", currentSection: 16 }).line).toBe("16 of 80 · 20%");

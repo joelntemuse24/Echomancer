@@ -29,7 +29,7 @@ export const UX = {
 
 /** One quiet line under the waiting dots. */
 export const WAIT = {
-  ingest: ["Reading your book"],
+  ingest: ["Reading"],
   queued: ["Waiting to start"],
   generating: ["Making the audiobook"],
   startingEngine: ["Starting the clone voice…"],

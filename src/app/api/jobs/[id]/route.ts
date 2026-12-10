@@ -162,7 +162,7 @@ function mayBeWaitingForText(job: Record<string, unknown>): boolean {
 
 /**
  * The player is the only poller once the voice page is gone. A job whose
- * upload is still extracting stays "Reading your book…" here. The path
+ * upload is still extracting stays "Reading…" here. The path
  * comes from a job this session owns, so the storage lookup is not a
  * second ownership check. Each read calls `advanceStuckExtract` (Node,
  * then Cloudflare, then Vercel, one cap) and fails a parked job whose
