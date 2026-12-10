@@ -20,6 +20,24 @@ vi.mock("@/lib/tts/transcript-qa", () => ({ transcribeCloneReference: async () =
 vi.mock("@/lib/turso/clone-uploads", () => uploads);
 vi.mock("@/lib/turso/cloned-voices", () => ({
   insertClonedVoice: vi.fn(async (row: { id: string }) => ({ id: row.id, state: "trained" })),
+  // The clone gate reads the account's existing clones before it trains.
+  listClonedVoicesForUser: vi.fn(async () => []),
+}));
+// A plan and a coin balance are read before a clone is created. The default
+// is a Standard account with no coins, which the gate must still allow once.
+vi.mock("@/lib/billing/store", () => ({
+  getPlan: vi.fn(async () => ({
+    id: "standard",
+    name: "Standard",
+    monthlyHours: 25,
+    clonesMax: 2,
+    monthlyCoins: 0,
+    studio: false,
+    priceEur: null,
+    priceUsd: null,
+  })),
+  coinBalance: vi.fn(async () => 0),
+  spendCoins: vi.fn(async () => true),
 }));
 vi.mock("@/lib/tts/reference-quality/client", () => ({ requestReferenceCheck: vi.fn(async () => null) }));
 

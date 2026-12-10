@@ -7,26 +7,26 @@ describe("generationStatus", () => {
     expect(generationStatus({ ...clone, status: "processing", waitingForText: true }).activity)
       .toBe("Reading your book");
     expect(generationStatus({ status: "queued", catalogVoiceId: "clone:voice" }).activity)
-      .toBe("Waiting to start");
+      .toBe("Queued");
     expect(generationStatus({ ...clone, status: "queued" }).activity)
       .toBe("Preparing cloned narration");
     expect(generationStatus({ status: "processing" }).activity)
       .toBe("Making the audiobook");
     expect(generationStatus({ ...clone, status: "processing", segments: [{ status: "mastering" }] }).activity)
-      .toBe("Mastering the audio");
+      .toBe("Mastering");
     expect(generationStatus({ ...clone, status: "processing", firstSectionAt: 2, totalSections: 10 }).activity)
-      .toBe("Rendering narration");
+      .toBe("Rendering");
   });
 
   it("keeps progress and ETA out of the activity and gives download preparation priority", () => {
     const base = { status: "processing", totalSections: 8, etaState: "live" };
     const first = generationStatus({ ...base, currentSection: 2, etaLabel: "~5 min" });
     const next = generationStatus({ ...base, currentSection: 3, etaLabel: "~4 min" });
-    expect(first.activity).toBe("Rendering narration");
+    expect(first.activity).toBe("Rendering");
     expect(next.activity).toBe(first.activity);
     expect(next.line).not.toBe(first.line);
     expect(generationStatus({ ...base, currentSection: 8 }).activity)
-      .toBe("Ready to listen · Preparing download…");
+      .toBe("Joining");
     expect(generationStatus({ status: "ready", downloadPreparing: true }).activity)
       .toBe("Ready to listen · Preparing download…");
     for (const status of ["ready", "failed", "cancelled"]) {

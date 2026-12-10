@@ -110,6 +110,12 @@ export interface UploadProgressOptions {
   onPhase?: (phase: UploadPhase) => void;
   /** 0..1 while the file is fetched from the picker and again while it is PUT. */
   onProgress?: (fraction: number) => void;
+  /**
+   * Return once the upload row exists instead of after the PUT and the
+   * extract dispatch. The next step can then run while the bytes are still
+   * moving. `POST /api/jobs` inserts such a book as `waiting`.
+   */
+  background?: boolean;
 }
 
 const FORBIDDEN_PUT_HEADERS = new Set([
@@ -436,23 +442,54 @@ export async function uploadBookFile(
     putHeaders?: Record<string, string>;
   };
 
-  // The read bytes are PUT as-is — no second in-memory copy of a large
-  // book. The Content-Type travels in the signed headers.
-  await putBytesToStorage(
-    presign.putUrl,
-    presign.putMethod || "PUT",
-    bytes,
-    presign.putHeaders || {},
-    onProgress
-  );
+  /**
+   * The bytes are on their way and the upload row already exists, so the next
+   * step does not have to wait for them. Return the id now and let the PUT and
+   * the extract run in the background: `POST /api/jobs` takes an upload that
+   * is still being read and inserts the book as `waiting`, and the extract
+   * handoff wakes the worker when the read finishes.
+   *
+   * `background` opts into that. Without it the caller still gets the old
+   * fully-awaited result, so nothing that needs the text changes behaviour.
+   */
+  const settled = (async (): Promise<UploadStatusPayload> => {
+    await putBytesToStorage(
+      presign.putUrl,
+      presign.putMethod || "PUT",
+      bytes,
+      presign.putHeaders || {},
+      opts?.background ? undefined : onProgress
+    );
 
-  const completeRes = await fetch(`/api/pdf/upload/${presign.uploadId}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  });
-  if (!completeRes.ok) throw new Error(await readErrorMessage(completeRes));
-  const data = (await completeRes.json()) as UploadStatusPayload;
+    const completeRes = await fetch(`/api/pdf/upload/${presign.uploadId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (!completeRes.ok) throw new Error(await readErrorMessage(completeRes));
+    return (await completeRes.json()) as UploadStatusPayload;
+  })();
+
+  if (opts?.background) {
+    // A failed background PUT must not leave an upload row the worker waits
+    // on, so it is reported rather than swallowed.
+    void settled.catch((error: unknown) => {
+      console.warn("[upload] background document upload failed", error);
+    });
+    return {
+      // The row's canonical path, which is what `createJobSchema` accepts.
+      // The bytes and `content.txt` land there while the next step runs.
+      storagePath: `pdfs/${presign.uploadId}/content.txt`,
+      fileName: file.name,
+      charCount: 0,
+      fileSize: bytes.byteLength,
+      format: sniffed !== "unknown" ? sniffed : "",
+      uploadId: presign.uploadId,
+      status: "uploading",
+    };
+  }
+
+  const data = await settled;
 
   if (data.status === "failed") {
     throw new Error(

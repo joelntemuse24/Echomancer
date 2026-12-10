@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Cormorant_Garamond, Inter } from "next/font/google";
 import { Toaster } from "sonner";
 import { AUTH_HINT_BOOT } from "@/lib/auth/auth-hint";
@@ -26,6 +26,15 @@ export const metadata: Metadata = {
   title: "Echomancer — document to audiobook",
   description:
     "Upload a book or paste text. Turn it into an audiobook.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  // The page is already responsive; letting a control scale to 1500px on tap
+  // makes a button look broken on iOS.
+  maximumScale: 1,
+  themeColor: "#0a0a0a",
 };
 
 export default function RootLayout({

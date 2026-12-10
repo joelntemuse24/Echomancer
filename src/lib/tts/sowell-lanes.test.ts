@@ -72,11 +72,13 @@ describe("sowell lanes", () => {
     const onnx = { KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv;
     expect(sowellFleetContainers(onnx)).toBe(16);
     expect(sowellCallCap(onnx)).toBe(SOWELL_ONNX_CALL_CEILING);
-    // Unset is a quarter of the call cap, not the whole fleet.
-    expect(defaultSowellBookLanes(onnx)).toBe(16);
-    expect(sowellBookLanes(onnx)).toBe(16);
-    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "abc" })).toBe(16);
-    // An explicit value can still use the fleet. The worker has to set it.
+    // Unset is the whole call cap. `kokoroFairQuota` divides it among the
+    // books running now, so a lone book may use the fleet without starving
+    // the next one.
+    expect(defaultSowellBookLanes(onnx)).toBe(64);
+    expect(sowellBookLanes(onnx)).toBe(64);
+    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "abc" })).toBe(64);
+    // An explicit value is clamped to the call cap.
     expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "64" })).toBe(64);
     expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "16" })).toBe(16);
     expect(
@@ -84,7 +86,7 @@ describe("sowell lanes", () => {
     ).toBe(48);
     expect(
       sowellBookLanes({ KOKORO_RUNTIME: "onnx", SOWELL_MAX_CONTAINERS: "12" } as NodeJS.ProcessEnv)
-    ).toBe(12);
+    ).toBe(48);
     expect(
       sowellBookLanes({
         KOKORO_RUNTIME: "onnx",

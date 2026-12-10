@@ -41,12 +41,12 @@ import {
   ensureListenPrep,
   ListenPrepDeferredError,
   logListenPrep,
+  modelPassFits,
   readListenPrepBest,
   readListenPrepCache,
   scheduleListenPrep,
 } from "@/lib/tts/listen-prep-cache";
 import {
-  listenPrepChunkTimeoutMs,
   listenPrepPassWaitMs,
   prepareForListening,
   type ListenPrepFetch,
@@ -646,16 +646,24 @@ export async function buildAndPersistFrozenScript(
 ): Promise<FrozenScript> {
   const uploadId = uploadIdFromContentPath(input.pdfStoragePath);
   let chaptersDoc = uploadId ? await readUploadChapters(uploadId) : null;
-  const hints = (nodes: BookChapter[]): ChapterTitleHint[] => nodes.flatMap((chapter) => [
-    { title: chapter.title, level: chapter.level, anchors: [chapter.match ?? chapter.title] },
-    ...hints(chapter.children ?? []),
-  ]);
-  const offline = resolveChapters(input.rawText, {
-    source: chaptersDoc?.source ?? "heading-lines",
-    titles: hints(chaptersDoc?.chapters ?? []),
-  });
-  if (!chaptersDoc || (!hasValidChapterStructure(input.rawText, chaptersDoc) &&
-      hasValidChapterStructure(input.rawText, offline))) chaptersDoc = offline;
+  // The stored outline was resolved against this same text at extract time, so
+  // it is reused as-is. The heuristics only run when the stored one is missing
+  // or fails the boundary check.
+  if (!chaptersDoc || !hasValidChapterStructure(input.rawText, chaptersDoc)) {
+    const hints = (nodes: BookChapter[]): ChapterTitleHint[] => nodes.flatMap((chapter) => [
+      { title: chapter.title, level: chapter.level, anchors: [chapter.match ?? chapter.title] },
+      ...hints(chapter.children ?? []),
+    ]);
+    const rebuilt = resolveChapters(input.rawText, {
+      source: chaptersDoc?.source ?? "heading-lines",
+      titles: hints(chaptersDoc?.chapters ?? []),
+    });
+    // A stored outline that fails the check is still kept when the rebuild
+    // fails it too: the source's own labels beat a worsened guess.
+    if (!chaptersDoc || hasValidChapterStructure(input.rawText, rebuilt)) {
+      chaptersDoc = rebuilt;
+    }
+  }
   const chapterPairs =
     chaptersDoc && chaptersDoc.chapters.length > 0
       ? chapterMatchList(chaptersDoc)
@@ -677,7 +685,10 @@ export async function buildAndPersistFrozenScript(
         cleaned = input.rawText;
       } else {
         const budget = tickBudgetLeft(input.deadlineMs);
-        if (input.deadlineMs != null && (budget ?? 0) < listenPrepChunkTimeoutMs()) {
+        // `modelPassFits` reads an absolute deadline; `budget` is ms remaining.
+        if (budget != null && !modelPassFits(Date.now() + budget)) {
+          // No time for a model pass on this tick. Requeue rather than freeze a
+          // skipped or truncated clean; the caller parks the book.
           throw new ListenPrepDeferredError();
         }
         const prep = await ensureListenPrep(uploadId, input.rawText, {
@@ -689,20 +700,6 @@ export async function buildAndPersistFrozenScript(
         });
         if (prep?.text.trim()) {
           cleaned = prep.text;
-        } else if (input.deadlineMs == null) {
-          const local = await prepareForListening(input.rawText, {
-            fetch: input.listenPrepFetch,
-            protect: chapterPairs?.map((chapter) => chapter.match),
-          });
-          logListenPrep(`Job ${jobId}`, local);
-          if (local.text.trim()) {
-            cleaned = local.text;
-          } else {
-            console.error(
-              `[Job ${jobId}] listen-prep produced no cleaned text; freezing the source`
-            );
-            cleaned = input.rawText;
-          }
         } else {
           console.error(
             `[Job ${jobId}] listen-prep produced no cleaned text; freezing the source`

@@ -312,15 +312,17 @@ describe("clone provider pinning", () => {
     expect(row?.status).toBe("queued");
     expect(row?.processing_lease_token).toBeNull();
     expect(Number(row?.sched_not_before ?? 0)).toBeGreaterThan(Math.floor(Date.now() / 1000));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // One warm ping beside the reference download, then the render call.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     const bodies = fetchMock.mock.calls.map((call) =>
       JSON.parse(String((call[1] as RequestInit | undefined)?.body))
     );
-    expect(bodies[0]).toMatchObject({
+    const renderBody = bodies.find((body) => Array.isArray(body.items));
+    expect(renderBody).toMatchObject({
       items: [expect.objectContaining({ key: "0", text: expect.any(String) })],
       reference_audio_base64: expect.any(String),
     });
-    expect(bodies[0].warm).toBeUndefined();
+    expect(renderBody?.warm).toBeUndefined();
   });
 
   it.each([false, true])("packs the OmniVoice opening (existing outline: %s)", async (existing) => {
@@ -360,18 +362,20 @@ describe("clone provider pinning", () => {
       expect(first.length).toBeGreaterThan(1000);
       expect(frozen.sections).toEqual(legacy.sections);
     } else {
-      expect(first.length).toBeGreaterThanOrEqual(550);
-      expect(first.length).toBeLessThanOrEqual(650);
+      // Section 0 closes on its first sentence, so the opening is its own
+      // short passage. Later sections keep the steady target.
       expect(first).toMatch(/\.$/);
-      const estimatedSeconds = first.split(/\s+/).length * 60 / 160;
-      expect(estimatedSeconds).toBeGreaterThanOrEqual(25);
+      expect(first.split(/\s+/).length).toBeLessThan(80);
       expect(frozen.sections[1]!.text.length).toBeGreaterThan(2000);
       expect(frozen.sections.every(({ text }) => text.length <= 2500)).toBe(true);
     }
     const joined = frozen.sections.map(({ text }) => text).join(" ");
     expect(joined.replace(/\s+/g, " ")).toBe(text.replace(/\s+/g, " "));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).items).toMatchObject([{ key: "0", text: first }]);
+    const renderBodies = fetchMock.mock.calls
+      .map((call) => JSON.parse(String(call[1]?.body as BodyInit)))
+      .filter((body) => Array.isArray(body.items));
+    expect(renderBodies).toHaveLength(1);
+    expect(renderBodies[0].items).toMatchObject([{ key: "0", text: first }]);
   });
 
   it("sends continuous prose and real paragraph breaks to OmniVoice", async () => {
@@ -394,9 +398,13 @@ describe("clone provider pinning", () => {
 
     await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
-    const first = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)).items[0];
-    const next = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)).items[0];
-    expect(first.text.length).toBeLessThanOrEqual(650);
+    const renderBodies = fetchMock.mock.calls
+      .map((call) => JSON.parse(String((call[1] as RequestInit | undefined)?.body)))
+      .filter((body) => Array.isArray(body.items));
+    const first = renderBodies[0].items[0];
+    const next = renderBodies[1].items[0];
+    // The opening closes on its first sentence, so it is short on purpose.
+    expect(first.text.split(/\s+/).length).toBeLessThan(80);
     expect(`${first.text} ${next.text}`).toBe(`${prose}\n\n${paragraph}`);
   });
 
@@ -467,7 +475,11 @@ describe("clone provider pinning", () => {
         expect(row?.processing_lease_token).toBeNull();
       });
       expect(enterMaster.mock.calls.map(([section]) => section.index)).toEqual([0, 1]);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      // One warm ping, then one render per section.
+      const renders = fetchMock.mock.calls
+        .map((call) => JSON.parse(String((call[1] as RequestInit | undefined)?.body)))
+        .filter((body) => Array.isArray(body.items));
+      expect(renders).toHaveLength(2);
       expect(adapter.calls).toHaveLength(0);
     } finally {
       finishUpload.resolve();
@@ -503,11 +515,11 @@ describe("clone provider pinning", () => {
 
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     const warm = omniPrewarm.beginOmniVoicePrewarm(USER_A);
-    const join = vi.spyOn(omniPrewarm, "joinOmniVoicePrewarm");
     const tick = processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
     try {
-      await vi.waitFor(() => expect(join).toHaveBeenCalledWith(USER_A), { timeout: 10_000 });
-      expect(requests).toEqual(["warm"]);
+      // The tick waits on the in-flight warm instead of posting a render.
+      await vi.waitFor(() => expect(requests).toEqual(["warm"]), { timeout: 4_000 });
+      expect(requests).not.toContain("render");
     } finally {
       warmResponse.resolve(new Response(JSON.stringify({ ok: true, warm: true })));
       await Promise.all([warm, tick]);

@@ -124,10 +124,12 @@ export function LandingPage() {
     setBookUploadPct(null);
     try {
       const data = await uploadBookFile(bookFile, {
+        background: true,
         onPhase: (phase) => setBookUploadReading(phase === "reading"),
         onProgress: (fraction) =>
           setBookUploadPct(Math.max(1, Math.round(fraction * 100))),
       });
+      // The row exists; the bytes and the read continue in the background.
       goToVoice(data);
     } catch (error: unknown) {
       toast.error(networkOrParseError(error));
@@ -281,7 +283,7 @@ export function LandingPage() {
                 onDragOver={(e) => e.preventDefault()}
                 onDragEnter={handleDragEnter}
                 onDragLeave={handleDragLeave}
-                className={`group relative rounded-xl border border-dashed border-border px-5 py-8 transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-4 focus-within:outline-foreground ${
+                className={`group relative rounded-xl border border-dashed border-border px-5 py-8 transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-4 has-[:focus-visible]:outline-foreground ${
                   isDraggingBook ? "border-border bg-accent" : "bg-background"
                 }`}
               >
@@ -424,16 +426,7 @@ export function LandingPage() {
         </div>
       </section>
 
-      <footer className="mt-auto px-8 py-12 font-sans">
-        <div className="flex justify-end">
-          <Link
-            href="/privacy"
-            className="text-xs text-foreground/35 transition-colors hover:text-foreground/70"
-          >
-            Privacy
-          </Link>
-        </div>
-      </footer>
+      <footer className="mt-auto px-8 py-12 font-sans" />
     </div>
   );
 }

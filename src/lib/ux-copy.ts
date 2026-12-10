@@ -36,6 +36,23 @@ export const WAIT = {
 } as const;
 
 /**
+ * One word per real stage. These are the words a listener sees while the
+ * book is being made, so each names what the machine is actually doing:
+ * `Reading` the file, `Queued` behind another book, `Rendering` speech,
+ * `Mastering` the loudness pass, `Joining` the finished file.
+ */
+export const STAGE = {
+  reading: "Reading",
+  queued: "Queued",
+  rendering: "Rendering",
+  mastering: "Mastering",
+  joining: "Joining",
+  ready: "Ready",
+} as const;
+
+export type StageId = keyof typeof STAGE;
+
+/**
  * Shown when the control endpoint keeps answering 5xx and no section exists.
  * A processing clone book with no section otherwise stays on
  * {@link WAIT.startingEngine}, which is what hid this for minutes.
@@ -133,32 +150,13 @@ export const NAV = {
   signOut: "Sign out",
   /** Header plus. Accessible name, tooltip, and visible label. */
   newBook: "New book",
+  pricing: "Plans",
 } as const;
 
 /**
- * Public /privacy statement. Facts only: what the product actually stores.
+ * A /privacy page was removed at the owner's request. No other surface
+ * carries the anonymous-cookie disclosure, so nothing here replaces it.
  */
-export const PRIVACY = {
-  title: "Privacy",
-  intro:
-    "Echomancer turns a book, pasted text, or a link into an audiobook.",
-  accounts:
-    "A cookie on this browser holds your library until you sign in. It is not an account. Google stores your name, email, and photo. Email stores your address and one link, sent by Resend. One address is one account. Signing in moves those books. Signing out starts a new cookie.",
-  books:
-    "We keep the file and its text until you delete the book. Deleting removes the audio. The file goes when nothing else of yours uses it.",
-  processing:
-    "We send the text out to clean it, suggest a narrator, and speak it.",
-  audio:
-    "A short listen is not saved in full. The finished book is, so you can play and download it. A clone also sends that voice.",
-  clones: "A voice sample is only for your clone. Not for anyone else's books.",
-  storage:
-    "Audio and files are on Cloudflare (R2). Title, voice, and progress are in Turso. No ad profile.",
-  selling: "We don't sell your data, books, voice, or email.",
-  retention:
-    "Books, audio, and samples stay until you delete them. No expiry. Google details stay while you are signed in.",
-  review: "We may review anonymized text to improve narration.",
-  contact: "Questions: ntemusejoel@gmail.com",
-} as const;
 
 export type LibraryStatus =
   | "ready"

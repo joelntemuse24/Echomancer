@@ -43,7 +43,12 @@ export class ListenPrepDeferredError extends Error {
   }
 }
 
-function modelPassFits(deadlineMs?: number): boolean {
+/**
+ * Whether a full model pass fits in the time left before a tick deadline.
+ * Exported so the freeze path can requeue instead of starting a pass it
+ * cannot finish inside the tick.
+ */
+export function modelPassFits(deadlineMs?: number): boolean {
   if (deadlineMs == null) return true;
   return deadlineMs - Date.now() >= listenPrepChunkTimeoutMs();
 }

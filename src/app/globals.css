@@ -156,12 +156,20 @@
   inset: -10px -12px;
 }
 
-/* Keyboard focus gets one quiet hairline in the text colour; pointer users never see it.
-   Layered so a control can still opt out with outline-none. */
+/* Keyboard focus gets one quiet hairline in the text colour. A pointer that
+   taps a control never shows it, which is what made a tap look like a bug on
+   mobile. Touch paints its own highlight too, so that is turned off. */
 @layer base {
   :focus-visible {
     outline: 1px solid var(--foreground);
     outline-offset: 2px;
+  }
+  /* A tap focuses a control but is not keyboard navigation. */
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+  html {
+    -webkit-tap-highlight-color: transparent;
   }
 }
 

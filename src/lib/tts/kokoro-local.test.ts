@@ -129,7 +129,7 @@ describe("Kokoro on this host", () => {
     expect(
       sowellBookLanes(withLocal({ KOKORO_RUNTIME: "onnx", KOKORO_LOCAL_CONCURRENCY: "2" }))
     ).toBe(2);
-    expect(sowellBookLanes({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toBe(16);
+    expect(sowellBookLanes({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toBe(64);
   });
 
   it("clamps an explicit lane count to the local ceiling", () => {
