@@ -55,7 +55,7 @@ function Slider({
           data-slot="slider-thumb"
           key={index}
           aria-valuetext={valueText}
-          className="border-foreground bg-foreground ring-ring/50 relative block size-5 shrink-0 rounded-full border-2 shadow-sm transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50 before:absolute before:inset-[-14px] before:content-['']"
+          className="border-foreground bg-foreground ring-ring/50 relative block size-5 shrink-0 rounded-full border-2 shadow-sm transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden active:ring-0 disabled:pointer-events-none disabled:opacity-50 before:absolute before:inset-[-14px] before:content-['']"
         />
       ))}
     </SliderPrimitive.Root>

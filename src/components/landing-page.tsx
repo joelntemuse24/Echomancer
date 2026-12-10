@@ -283,7 +283,7 @@ export function LandingPage() {
                 onDragOver={(e) => e.preventDefault()}
                 onDragEnter={handleDragEnter}
                 onDragLeave={handleDragLeave}
-                className={`group relative rounded-xl border border-dashed border-border px-5 py-8 transition-colors focus-within:outline focus-within:outline-2 focus-within:outline-offset-4 focus-within:outline-foreground ${
+                className={`group relative rounded-xl border border-dashed border-border px-5 py-8 transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-4 has-[:focus-visible]:outline-foreground ${
                   isDraggingBook ? "border-border bg-accent" : "bg-background"
                 }`}
               >
