@@ -32,6 +32,16 @@ export type SqueakSpan = {
 /** One voiced frame of {@link trackPitch}: the pitch at `timeSec`. */
 export type PitchFrame = { timeSec: number; hz: number };
 
+/**
+ * Voiced frames, plus the times of frames that were loud enough for YIN
+ * and still had no period. {@link trackPitch} keeps returning voiced frames
+ * only, so the squeak-guard profile is unchanged.
+ */
+export type PitchTrack = {
+  voiced: PitchFrame[];
+  unvoicedSec: number[];
+};
+
 /** Analysis rate for detection and pitch. Covers the 150 Hz–4 kHz band. */
 export const SQUEAK_ANALYSIS_RATE = 11_025;
 const FRAME_SEC = 0.06;
@@ -232,22 +242,23 @@ export function squeakRate(spans: SqueakSpan[], durationSec: number): number {
  * unvoiced frames are omitted, so a caller can measure a stretch of speech
  * without being pulled down by silence.
  */
-export function trackPitch(
+function readPitchTrack(
   pcm: Float32Array,
   sampleRate: number,
   opts: { hopSec?: number } = {}
-): PitchFrame[] {
+): PitchTrack {
   const { pcm: x, sampleRate: sr } = downsample(pcm, sampleRate);
   const W = Math.round(0.04 * sr);
   const hop = Math.round((opts.hopSec ?? 0.02) * sr);
   const tauMin = Math.floor(sr / 600);
   const tauMax = Math.ceil(sr / 50);
-  if (x.length < W + tauMax + 1) return [];
+  if (x.length < W + tauMax + 1) return { voiced: [], unvoicedSec: [] };
   let peak = 0;
   for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]!));
   const gate = peak * 0.02;
   const d = new Float64Array(tauMax + 1);
-  const frames: PitchFrame[] = [];
+  const voiced: PitchFrame[] = [];
+  const unvoicedSec: number[] = [];
   for (let o = 0; o + W + tauMax < x.length; o += hop) {
     let e = 0;
     for (let i = 0; i < W; i++) e = Math.max(e, Math.abs(x[o + i]!));
@@ -271,15 +282,35 @@ export function trackPitch(
         break;
       }
     }
-    if (found < 0) continue;
+    if (found < 0) {
+      unvoicedSec.push(o / sr);
+      continue;
+    }
     const a = d[found - 1] ?? d[found]!;
     const b = d[found]!;
     const c = d[found + 1] ?? d[found]!;
     const denom = a - 2 * b + c;
     const refined = denom !== 0 ? found + (0.5 * (a - c)) / denom : found;
-    frames.push({ timeSec: o / sr, hz: sr / refined });
+    voiced.push({ timeSec: o / sr, hz: sr / refined });
   }
-  return frames;
+  return { voiced, unvoicedSec };
+}
+
+export function trackPitch(
+  pcm: Float32Array,
+  sampleRate: number,
+  opts: { hopSec?: number } = {}
+): PitchFrame[] {
+  return readPitchTrack(pcm, sampleRate, opts).voiced;
+}
+
+/** Same pass as {@link trackPitch}, keeping the energetic frames YIN rejected. */
+export function trackPitchTrack(
+  pcm: Float32Array,
+  sampleRate: number,
+  opts: { hopSec?: number } = {}
+): PitchTrack {
+  return readPitchTrack(pcm, sampleRate, opts);
 }
 
 /**

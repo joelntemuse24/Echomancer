@@ -4,9 +4,9 @@
  * Built on the first OmniVoice use and again when the sample or the
  * stored transcript changes. The clip is a window from OmniVoice's 3–10 s
  * range chosen for clean phrase endings (`pickOmniVoiceReferenceWindow`),
- * and the transcript is exactly the words inside that cut. A sample that
- * is already at or under 10 s is still picked out of, because a creaky
- * phrase ending inside it is copied into every pause of the book.
+ * and the transcript is exactly the words inside that cut. Any sample of
+ * at least 3 s is picked, including one of 10 s. Under 3 s the sample is
+ * kept whole. No readable pitch falls back to the previous cut.
  */
 
 import { downloadFile, uploadFile } from "@/lib/storage";
@@ -27,13 +27,13 @@ import {
 import {
   decodeToWav,
   encodeOmniVoiceReferenceSlice,
-  OMNIVOICE_REFERENCE_MAX_SEC,
+  OMNIVOICE_REFERENCE_MIN_SEC,
   probeOmniVoiceAudioDuration,
   trimOmniVoiceReference,
   wavPcmSamples,
 } from "@/lib/tts/omnivoice-silence";
 import { decodeMonoPcm } from "@/lib/tts/section-squeak-guard";
-import { trackPitch } from "@/lib/tts/squeak-guard";
+import { trackPitchTrack } from "@/lib/tts/squeak-guard";
 import { transcribeWithLocalWhisper } from "@/lib/tts/stt/local-whisper";
 
 const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
@@ -305,25 +305,6 @@ async function loadReference(
   return result;
 }
 
-/**
- * The cut this replaces, kept for the log line and as the fallback: the
- * whole sample when it is already at or under 10.5 s, otherwise the first
- * ~10 s starting at the first word. Null means send the whole sample.
- */
-function previousDefaultWindow(
-  words: TimedWord[],
-  durationSec: number
-): ReferenceWordWindow | null {
-  if (durationSec > OMNIVOICE_REFERENCE_MAX_SEC + 0.5) {
-    return referenceWindowForWords(words, durationSec);
-  }
-  if (words.length === 0) return null;
-  const start = words[0]!.start;
-  const end = Math.min(words[words.length - 1]!.end, durationSec);
-  if (!(end > start + 0.2)) return null;
-  return { start, end, transcript: words.map((word) => word.word).join(" "), words, score: 0 };
-}
-
 async function buildReference(
   opts: ReferenceId,
   cloneId: string,
@@ -366,22 +347,42 @@ async function buildReference(
   if (timed.length > 0) {
     // Pitch comes from the YIN tracker the reference gate already uses, run
     // on Whisper's own 16 kHz decode. In-process on the worker; no service.
-    const pcm = wavPcmSamples(heard.wav) ?? (await decodeMonoPcm(sample, 60_000, 16_000));
-    const pitches = trackPitch(pcm, 16_000);
-    const picked = pickOmniVoiceReferenceWindow(timed, duration, pitches);
-    const previous = previousDefaultWindow(timed, duration);
+    // Under 3 s there is no legal window, so the sample stays whole.
+    const track =
+      duration >= OMNIVOICE_REFERENCE_MIN_SEC
+        ? trackPitchTrack(wavPcmSamples(heard.wav) ?? (await decodeMonoPcm(sample, 60_000, 16_000)), 16_000)
+        : { voiced: [], unvoicedSec: [] };
+    const pitches = track.voiced;
+    const picked =
+      duration >= OMNIVOICE_REFERENCE_MIN_SEC && pitches.length > 0
+        ? pickOmniVoiceReferenceWindow(timed, pitches, track.unvoicedSec)
+        : null;
+    // The old cut: the first ~10 s when the sample is longer than that,
+    // otherwise the whole file. Used only when the picker has no window.
+    const previous = referenceWindowForWords(timed, duration);
     const chosen = picked?.window ?? previous;
     const span = (window: ReferenceWordWindow | null) =>
       window ? `${window.start.toFixed(2)}-${window.end.toFixed(2)}` : `whole (${duration.toFixed(2)})`;
-    const score = (window: ReferenceWordWindow | null) =>
-      window ? (referenceWindowScore(window, pitches)?.toFixed(2) ?? "n/a") : "n/a";
+    const scoreOf = (window: ReferenceWordWindow | null) => {
+      const scored = window ? referenceWindowScore(window, pitches, track.unvoicedSec) : null;
+      if (!scored) return "n/a";
+      return scored.creaks > 0 ? `${scored.drop.toFixed(2)} creak=${scored.creaks}` : scored.drop.toFixed(2);
+    };
+    const fallback =
+      picked?.window
+        ? ""
+        : duration < OMNIVOICE_REFERENCE_MIN_SEC
+          ? " fallback=under 3s"
+          : pitches.length === 0
+            ? " fallback=no pitch"
+            : " fallback=no readable ending";
     // One line per build: how many windows were scored, what was cut, and how
     // it compares with the sample-length cut this replaced.
     console.log(
       `[omnivoice-ref] ${opts.catalogVoiceId} candidates=${picked?.candidates ?? 0} ` +
-        `chosen=${span(chosen)} score=${score(chosen)} ` +
-        `previous=${span(previous)} score=${score(previous)}` +
-        `${picked?.window ? "" : " fallback=no readable ending"}`
+        `chosen=${span(chosen)} score=${scoreOf(chosen)} ` +
+        `previous=${span(previous)} score=${scoreOf(previous)}` +
+        fallback
     );
 
     if (!chosen) {
