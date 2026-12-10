@@ -366,6 +366,8 @@ export default function VoiceSelectionPage() {
     startBook: boolean;
   } | null>(null);
   const [cloning, setCloning] = useState(false);
+  /** A server clip job is in flight. It does not gate Continue: the row is queued. */
+  const [clipBusy, setClipBusy] = useState(false);
   const [cloneUploadPct, setCloneUploadPct] = useState<number | null>(null);
   const [deletingCloneId, setDeletingCloneId] = useState<string | null>(null);
   const [voicesReloadToken, setVoicesReloadToken] = useState(0);
@@ -1697,7 +1699,7 @@ export default function VoiceSelectionPage() {
             ref={cloneFileRef}
             type="file"
             accept={SUPPORTED_CLONE_SAMPLE_ACCEPT}
-            disabled={cloning || creating}
+            disabled={cloning || creating || clipBusy}
             onChange={(e) => {
               const file = e.target.files?.[0];
               // Reset so picking the same Drive file again still fires.
@@ -1709,7 +1711,7 @@ export default function VoiceSelectionPage() {
           />
           <button
             type="button"
-            disabled={cloning || creating}
+            disabled={cloning || creating || clipBusy}
             onClick={() => cloneFileRef.current?.click()}
             className="tap text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
           >
@@ -1740,7 +1742,7 @@ export default function VoiceSelectionPage() {
               <button
                 type="button"
                 onClick={clearPendingSample}
-                disabled={cloning || creating}
+                disabled={cloning || creating || clipBusy}
                 className="tap inline-flex shrink-0 items-center gap-1 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
                 aria-label="Remove"
               >
@@ -1752,7 +1754,7 @@ export default function VoiceSelectionPage() {
           <YoutubeClipPicker
             disabled={cloning || creating}
             hideUnavailable={Boolean(cloneFile)}
-            onBusy={setCloning}
+            onBusy={setClipBusy}
             onCloned={adoptClonedVoice}
             onUploadInstead={() => cloneFileRef.current?.click()}
           />
