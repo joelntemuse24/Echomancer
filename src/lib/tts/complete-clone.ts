@@ -7,8 +7,6 @@
 
 import { AppError } from "@/lib/errors";
 import { downloadFile, getFileMetadata } from "@/lib/storage";
-import { grantForClone, type CloneGrant } from "@/lib/billing/clone-grant";
-import { coinBalance, getPlan, spendCoins } from "@/lib/billing/store";
 import {
   MIN_CLONE_SAMPLE_BYTES,
   maxCloneSampleBytes,
@@ -18,32 +16,6 @@ import { cleanupCloneSample } from "@/lib/tts/clone-sample-audio";
 import { analyzeCloneSampleBuffer } from "@/lib/tts/clone-sample-quality-analyze";
 import { requestReferenceCheck, type WorkerReferenceCheck } from "@/lib/tts/reference-quality/client";
 import type { CloneAccent } from "@/lib/tts/clone-accent";
-
-/**
- * A clone this account may not create. The numbers travel with it so the
- * route can answer with the plan and the limit rather than a bare message.
- */
-export class CloneLimitError extends Error {
-  readonly status = 402;
-  constructor(
-    message: string,
-    public readonly limit: CloneGrant["refusal"]
-  ) {
-    super(message);
-    this.name = "CloneLimitError";
-  }
-}
-
-/** Reads this account's plan, clones, and coins, and decides the grant. */
-async function cloneGrantForUser(userId: string): Promise<CloneGrant> {
-  const [plan, owned, coins] = await Promise.all([
-    getPlan(userId),
-    listClonedVoicesForUser(userId),
-    coinBalance(userId),
-  ]);
-  return grantForClone({ plan, ownedClones: owned.length, coins });
-}
-
 import { catalogIdForClone, type ClonedVoiceRow } from "@/lib/tts/fish-clone";
 import {
   createFishVoiceClone,
@@ -51,7 +23,7 @@ import {
 } from "@/lib/tts/providers/fish";
 import { transcribeCloneReference } from "@/lib/tts/transcript-qa";
 import { markCloneUploadCompleted, markCloneUploadFailed, type CloneUploadRow } from "@/lib/turso/clone-uploads";
-import { insertClonedVoice, listClonedVoicesForUser } from "@/lib/turso/cloned-voices";
+import { insertClonedVoice } from "@/lib/turso/cloned-voices";
 
 export type YoutubeCloneSource = {
   kind: "youtube";
@@ -164,16 +136,6 @@ export async function completeStoredClone(opts: {
     opts.signal?.throwIfAborted();
     await opts.beforeCreate?.();
     opts.signal?.throwIfAborted();
-    // Refuse before training a voice. A cloned voice that this account may not
-    // keep would still be created on Fish and then have nowhere to live.
-    const grant = await cloneGrantForUser(opts.userId);
-    if (!grant.allowed && grant.refusal) {
-      throw new CloneLimitError(grant.refusal.message, grant.refusal);
-    }
-    if (grant.costsCoin) {
-      const paid = await spendCoins(opts.userId, 1, "clone", uploadId);
-      if (!paid) throw new CloneLimitError("A coin buys another cloned voice.", null);
-    }
     const fish = await createFishVoiceClone({
       title: opts.title.slice(0, 80),
       audio: prepared.audio,

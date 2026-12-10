@@ -4,10 +4,6 @@
  * Every enforcement point asks `resolvePlan` the same question, so a limit
  * cannot be remembered in one place and forgotten in another. The numbers
  * live in `PLANS`, not in conditionals, so changing the product is a row edit.
- *
- * Premium's coin grant is per month and buys a cloned voice. Go keeps the
- * Standard clone allowance plus coins, because the alternative reading (Go
- * unlimited, Premium twenty) would mean paying more buys fewer clones.
  */
 
 export type PlanId = "standard" | "go" | "premium";
@@ -17,10 +13,6 @@ export interface Plan {
   name: string;
   /** Generation hours included each month. `null` means no measured limit. */
   monthlyHours: number | null;
-  /** Cloned voices included each month, beyond the coins below. */
-  clonesMax: number;
-  /** Coins granted on each renewal. One coin buys one cloned voice. */
-  monthlyCoins: number;
   /** Multi-reader Studio access. */
   studio: boolean;
   priceEur: number | null;
@@ -32,8 +24,6 @@ export const PLANS: Record<PlanId, Plan> = {
     id: "standard",
     name: "Standard",
     monthlyHours: 25,
-    clonesMax: 2,
-    monthlyCoins: 0,
     studio: false,
     priceEur: null,
     priceUsd: null,
@@ -42,8 +32,6 @@ export const PLANS: Record<PlanId, Plan> = {
     id: "go",
     name: "Go",
     monthlyHours: 100,
-    clonesMax: 2,
-    monthlyCoins: 0,
     studio: false,
     priceEur: 8,
     priceUsd: 8,
@@ -52,8 +40,6 @@ export const PLANS: Record<PlanId, Plan> = {
     id: "premium",
     name: "Premium",
     monthlyHours: null,
-    clonesMax: 2,
-    monthlyCoins: 20,
     studio: true,
     priceEur: 20,
     priceUsd: 20,
@@ -98,13 +84,9 @@ export function audioHoursForChars(charCount: number): number {
 
 export interface UsageThisMonth {
   hours: number;
-  coinsSpent: number;
-  coinsGranted: number;
 }
 
-export type LimitRefusal =
-  | { type: "hours"; limit: number; used: number }
-  | { type: "clones"; limit: number; used: number };
+export type LimitRefusal = { type: "hours"; limit: number; used: number };
 
 /**
  * Whether one more book fits this month's hours. `null` limit is unlimited.
@@ -118,36 +100,6 @@ export function hoursRefusal(
   if (plan.monthlyHours == null) return null;
   if (usedHours + nextBookHours <= plan.monthlyHours) return null;
   return { type: "hours", limit: plan.monthlyHours, used: usedHours };
-}
-
-/**
- * Clones available now.
- *
- * `coins` is the current balance, and a clone already made with a coin has
- * also reduced that balance. So the honest headroom is the plan's allowance
- * minus what is owned inside it, plus whatever coins are still unspent.
- */
-export function clonesAvailable(plan: Plan, ownedClones: number, coins: number): number {
-  const usedFromAllowance = Math.min(ownedClones, plan.clonesMax);
-  const freeSlots = Math.max(0, plan.clonesMax - usedFromAllowance);
-  return freeSlots + Math.max(0, coins);
-}
-
-/**
- * Whether the next clone is free or must be paid for with a coin. Past the
- * plan's own allowance, every clone costs a coin.
- */
-export function nextCloneCostsCoin(plan: Plan, ownedClones: number): boolean {
-  return ownedClones >= plan.clonesMax;
-}
-
-export function cloneRefusal(
-  plan: Plan,
-  ownedClones: number,
-  coins: number
-): LimitRefusal | null {
-  if (clonesAvailable(plan, ownedClones, coins) > 0) return null;
-  return { type: "clones", limit: plan.clonesMax, used: ownedClones };
 }
 
 /** Studio is the paid feature that is not measured in hours. */
