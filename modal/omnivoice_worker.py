@@ -427,11 +427,13 @@ class OmniVoiceWorker:
             flush=True,
         )
 
-    def _render(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _render(self, body: dict[str, Any], *, opening_mp3: bool = False) -> dict[str, Any]:
         # The cap is the contract max, not how many containers the app may open.
         parsed = parse_batch_request(body, batch_max=8)
+        items = parsed["items"]
+        opening_mp3 = opening_mp3 and len(items) == 1 and items[0]["key"] == "0"
         waveform, sr = _load_reference(parsed["reference_audio"])
-        texts = [item["text"] for item in parsed["items"]]
+        texts = [item["text"] for item in items]
         started = time.perf_counter()
 
         def _speak() -> list[Any]:
@@ -469,13 +471,18 @@ class OmniVoiceWorker:
         infer_s = time.perf_counter() - started
         rows = []
         audio_s = 0.0
-        for item, audio in zip(parsed["items"], audios):
+        for item, audio in zip(items, audios):
             mp3, duration = _pcm_to_mp3(audio, int(self.model.sampling_rate))
             audio_s += duration
+            audio_field = (
+                {"audio_mp3": mp3}
+                if opening_mp3
+                else {"audio_b64": base64.b64encode(mp3).decode("ascii")}
+            )
             rows.append(
                 {
                     "key": item["key"],
-                    "audio_b64": base64.b64encode(mp3).decode("ascii"),
+                    **audio_field,
                     "duration_s": round(duration, 3),
                     "content_type": "audio/mpeg",
                 }
@@ -503,7 +510,7 @@ class OmniVoiceWorker:
 
     @modal.fastapi_endpoint(method="POST", docs=False)
     def synthesize_batch(self, body: dict, request: Request):
-        from fastapi.responses import JSONResponse
+        from fastapi.responses import JSONResponse, Response
 
         if not _token_ok(_presented_token(request.headers)):
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
@@ -512,7 +519,23 @@ class OmniVoiceWorker:
         if is_warm_request(body):
             return {"ok": True, "warm": True, "boot": self.boot, "kernel": self.kernel}
         try:
-            return self._render(body)
+            result = self._render(
+                body,
+                opening_mp3=request.headers.get("x-omnivoice-response") == "opening-mp3-v1",
+            )
+            rows = result["items"]
+            if rows and "audio_mp3" in rows[0]:
+                return Response(
+                    rows[0]["audio_mp3"],
+                    media_type="audio/mpeg",
+                    headers={
+                        "cache-control": "private, no-store",
+                        "x-omnivoice-duration-s": str(rows[0]["duration_s"]),
+                        "x-omnivoice-recipe": result["recipe"],
+                        "x-omnivoice-infer-s": str(result["infer_s"]),
+                    },
+                )
+            return result
         except OmniVoiceRequestError as err:
             return JSONResponse({"ok": False, "error": str(err)}, status_code=422)
         except Exception as err:

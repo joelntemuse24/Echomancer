@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -143,3 +146,62 @@ def test_warm_request_carries_no_speech():
     assert is_warm_request("warm") is False
     with pytest.raises(OmniVoiceRequestError):
         parse_batch_request({"warm": True})
+
+
+def test_opening_response_negotiation_uses_one_render_and_keeps_auth():
+    # Execute the real handler and render orchestration without loading Modal,
+    # torch, FastAPI, or ffmpeg. The lane substitutes one completed inference.
+    path = Path(__file__).with_name("omnivoice_worker.py")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    worker = next(node for node in tree.body if isinstance(node, ast.ClassDef)
+                  and node.name == "OmniVoiceWorker")
+    methods = [node for node in worker.body if isinstance(node, ast.FunctionDef)
+               and node.name in ("synthesize_batch", "_render")]
+    for method in methods:
+        method.decorator_list = []
+
+    from unittest.mock import patch
+
+    reply = lambda content, **fields: SimpleNamespace(body=content, **fields)
+    calls = []
+
+    def submit(*_, **kwargs):
+        calls.append(kwargs)
+        return [object()]
+
+    namespace = {
+        "Any": Any,
+        "Request": object,
+        "parse_batch_request": parse_batch_request,
+        "is_warm_request": is_warm_request,
+        "OmniVoiceRequestError": OmniVoiceRequestError,
+        "_token_ok": lambda token: token == "token",
+        "_presented_token": lambda headers: headers.get("authorization"),
+        "_load_reference": lambda _: (object(), 24000),
+        "_pcm_to_mp3": lambda *_: (b"ID3demo", 1.25),
+        "CONTAINER_TIMEOUT_S": CONTAINER_TIMEOUT_S,
+        "GPU": "L4",
+        "time": SimpleNamespace(perf_counter=lambda: 0),
+        "base64": base64,
+    }
+    exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"), namespace)
+    instance = SimpleNamespace(_lane=SimpleNamespace(submit=submit),
+                               model=SimpleNamespace(sampling_rate=24000), kernel="fake")
+    instance._render = lambda *args, **kwargs: namespace["_render"](instance, *args, **kwargs)
+    body = _body(items=[{"key": "0", "text": "A short sentence."}])
+    headers = {"authorization": "token", "x-omnivoice-response": "opening-mp3-v1"}
+
+    with patch.dict("sys.modules", {"fastapi.responses": SimpleNamespace(Response=reply, JSONResponse=reply)}):
+        endpoint = namespace["synthesize_batch"]
+        denied = endpoint(instance, body, SimpleNamespace(headers={**headers, "authorization": "bad"}))
+        assert denied.status_code == 401 and len(calls) == 0
+        invalid = endpoint(instance, {**body, "reference_transcript": ""}, SimpleNamespace(headers=headers))
+        assert invalid.status_code == 422 and len(calls) == 0
+        binary = endpoint(instance, body, SimpleNamespace(headers=headers))
+        assert binary.media_type == "audio/mpeg" and binary.body == b"ID3demo"
+        assert binary.headers["x-omnivoice-duration-s"] == "1.25"
+        assert binary.headers["x-omnivoice-recipe"] == "omnivoice-fp16-step16-raw"
+        assert len(calls) == 1
+        legacy = endpoint(instance, body, SimpleNamespace(headers={"authorization": "token"}))
+        assert base64.b64decode(legacy["items"][0]["audio_b64"]) == binary.body
+        assert len(calls) == 2

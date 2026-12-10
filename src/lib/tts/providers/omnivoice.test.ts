@@ -11,6 +11,7 @@ import {
   omnivoiceTimeoutMs,
 } from "./omnivoice-config";
 import {
+  abortOmniVoiceFetches,
   setOmniVoiceCallCancellerForTests,
   synthesizeOmniVoice,
   synthesizeOmniVoiceBatch,
@@ -118,6 +119,112 @@ describe("OmniVoice is the default clone engine", () => {
         return String(call[0]).includes("remote_calls") && params?.includes("job-f549a711");
       })
     ).toBe(true);
+  });
+
+  describe("binary opening transport", () => {
+    const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]);
+    const opening = {
+      jobId: "book-binary",
+      catalogVoiceId: "clone:saved-id",
+      voiceId: "private-fish-id",
+      items: [{ key: "0", text: "One." }],
+      seed: 1,
+      reference: {
+        userId: "user_a",
+        catalogVoiceId: "clone:saved-id",
+        audio: Buffer.from("reference-bytes"),
+        transcript: "sample",
+      },
+    };
+    const headers = {
+      "Content-Type": "audio/mpeg",
+      "x-omnivoice-duration-s": "1.5",
+      "x-omnivoice-recipe": "omnivoice-fp16-step16-raw",
+      "x-modal-function-call-id": "fc-opening",
+    };
+
+    it.each(["binary", "legacy"])("consumes %s audio in one request", async (format) => {
+      vi.stubEnv("OMNIVOICE_OPENING_BINARY", "1");
+      vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+      vi.stubEnv("OMNIVOICE_TOKEN", "token");
+      const response = format === "binary"
+        ? new Response(Uint8Array.from(audio), { headers })
+        : Response.json({ recipe: headers["x-omnivoice-recipe"], items: [
+            { key: "0", audio_b64: audio.toString("base64"), duration_s: 1.5 },
+          ] });
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(response);
+      vi.stubGlobal("fetch", fetchMock);
+      const onResponse = vi.fn();
+
+      expect(await synthesizeOmniVoiceBatch({ ...opening, onResponse })).toEqual({
+        items: [{ key: "0", audio, durationSeconds: 1.5 }],
+        recipe: headers["x-omnivoice-recipe"],
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+        Authorization: "Bearer token",
+        "x-omnivoice-response": "opening-mp3-v1",
+      });
+      expect(onResponse).toHaveBeenCalledExactlyOnceWith(200, [0]);
+      expect(logUsage).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { flag: "0", keys: ["0"] },
+      { flag: "1", keys: ["1"] },
+      { flag: "1", keys: ["0", "1"] },
+    ])("keeps JSON with flag $flag and sections $keys", async ({ flag, keys }) => {
+      vi.stubEnv("OMNIVOICE_OPENING_BINARY", flag);
+      vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+      const items = keys.map((key) => ({ key, text: "One." }));
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+        items: keys.map((key) => ({ key, audio_b64: audio.toString("base64"), duration_s: 1.5 })),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await synthesizeOmniVoiceBatch({ ...opening, items });
+      expect(result.items.map((row) => row.key)).toEqual(keys);
+      expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has("x-omnivoice-response")).toBe(false);
+    });
+
+    it("rejects a malformed opening response without repeating the POST", async () => {
+      vi.stubEnv("OMNIVOICE_OPENING_BINARY", "1");
+      vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("not audio", { headers }));
+      vi.stubGlobal("fetch", fetchMock);
+      const onResponse = vi.fn();
+
+      await expect(synthesizeOmniVoiceBatch({ ...opening, onResponse })).rejects.toThrow("invalid opening MP3");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(onResponse).not.toHaveBeenCalled();
+      expect(logUsage).not.toHaveBeenCalled();
+    });
+
+    it("keeps tracking cancellation until the binary body has arrived", async () => {
+      vi.stubEnv("OMNIVOICE_OPENING_BINARY", "1");
+      vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+      const onResponse = vi.fn();
+      let reading!: () => void;
+      const bodyStarted = new Promise<void>((resolve) => { reading = resolve; });
+      const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+        const reply = new Response(null, { headers });
+        vi.spyOn(reply, "arrayBuffer").mockImplementation(() => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+          reading();
+        }));
+        return reply;
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const result = synthesizeOmniVoiceBatch({ ...opening, onResponse });
+      const settled = expect(result).rejects.toThrow("OmniVoice call was stopped");
+      // Also announce unexpected early rejection so a missing binary branch fails promptly.
+      await Promise.race([bodyStarted, result.catch(() => undefined)]);
+      abortOmniVoiceFetches(opening.jobId);
+      await settled;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(onResponse).not.toHaveBeenCalled();
+      expect(logUsage).not.toHaveBeenCalled();
+    });
   });
 
   it("sends a caller speed with the reference it was given", async () => {
