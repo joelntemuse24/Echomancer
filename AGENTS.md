@@ -747,17 +747,24 @@ busy-not-cold backstop.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
-  as a normal one.   Each clone stores one OmniVoice reference: at most
-  10s, mono, cut on a Whisper word boundary, with the transcript exactly
-  the words inside the cut. A window with fewer than 15 words is widened
-  on those word boundaries up to 15s. The pace uses the whole-sample
+  as a normal one. Each clone stores one OmniVoice reference: a 3–10 s window, mono, cut
+  on Whisper word boundaries and ending on a phrase end (a gap of at least
+  the creak span, or the last word), with no internal pause longer than
+  the pause the clip already keeps. The transcript is exactly the words
+  inside the cut. The window chosen is the one whose phrase endings drop
+  least from that window's own median pitch. An ending with speech energy
+  and no tracked pitch is creak and loses to a voiced ending. A sample
+  under 3 s is kept whole. A sample of at least 3 s is picked, including
+  one of 10 s. When pitch cannot be read, a sample longer than 10 s keeps
+  the old first-10 s cut and a shorter one stays whole. The stored clip
+  is `omnivoice-ref-v2.mp3`, so an older reference rebuilds on the next
+  use. The pace uses the whole-sample
   wpm (Whisper words over the speech span), stored on the row, and the
   request speed is min(1, 160 / that wpm), clamped to 0.75–1.0. A row
   that has no whole-sample wpm is rebuilt, including by the backfill.
   Alignment waits 120s and retries once. If it still has no words, the
   book uses the proportional silence trim and logs a warning. The sample
-  is decoded to WAV before Whisper, so an m4a file is seekable. A sample
-  of 10.5s or less is kept whole. The stored 0.85
+  is decoded to WAV before Whisper, so an m4a file is seekable. The stored 0.85
   clone default is not applied. A different stored speed is a choice
   and can only slow that pace. The pace target and the speed are part of
   the section cache variant (`-w160-spd`). The wave and the per-section

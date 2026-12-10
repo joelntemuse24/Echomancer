@@ -2,9 +2,11 @@
  * One stored OmniVoice reference per clone.
  *
  * Built on the first OmniVoice use and again when the sample or the
- * stored transcript changes. A sample of 10.5s or less is kept as-is.
- * A longer sample is cut on a Whisper word boundary to about 10s, and
- * the transcript is exactly the words inside that cut.
+ * stored transcript changes. The clip is a window from OmniVoice's 3–10 s
+ * range chosen for clean phrase endings (`pickOmniVoiceReferenceWindow`),
+ * and the transcript is exactly the words inside that cut. Any sample of
+ * at least 3 s is picked, including one of 10 s. Under 3 s the sample is
+ * kept whole. No readable pitch falls back to the previous cut.
  */
 
 import { downloadFile, uploadFile } from "@/lib/storage";
@@ -15,20 +17,40 @@ import { ModalCloneReferenceError } from "@/lib/tts/providers/modal-clone";
 import {
   measuredWpm,
   omnivoiceSpeechSpeed,
+  pickOmniVoiceReferenceWindow,
   referenceWindowForWords,
+  referenceWindowScore,
   wholeSampleWpm,
+  type ReferenceWordWindow,
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
 import {
   decodeToWav,
   encodeOmniVoiceReferenceSlice,
-  OMNIVOICE_REFERENCE_KEEP_MAX_SEC,
+  OMNIVOICE_REFERENCE_MIN_SEC,
   probeOmniVoiceAudioDuration,
   trimOmniVoiceReference,
+  wavPcmSamples,
 } from "@/lib/tts/omnivoice-silence";
+import { decodeMonoPcm } from "@/lib/tts/section-squeak-guard";
+import { trackPitchTrack } from "@/lib/tts/squeak-guard";
 import { transcribeWithLocalWhisper } from "@/lib/tts/stt/local-whisper";
 
 const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
+
+/**
+ * Stored-reference version. Part of the stored object's name, not the
+ * section cache: bumping it re-picks the window for a clone that is already
+ * stored, without moving any narration section key. `v2` is the
+ * phrase-ending picker; a row stored as `omnivoice-ref.mp3` has no version
+ * and rebuilds on its next OmniVoice use.
+ */
+export const OMNIVOICE_REFERENCE_VERSION = 2;
+
+/** `clones/<id>/omnivoice-ref-v2.mp3`. */
+function referenceFilename(): string {
+  return `omnivoice-ref-v${OMNIVOICE_REFERENCE_VERSION}.mp3`;
+}
 
 export type OmniVoicePrepared = {
   audio: Buffer;
@@ -76,8 +98,7 @@ async function bytesForWhisper(audio: Buffer): Promise<Buffer> {
   return (await decodeToWav(audio)) ?? audio;
 }
 
-async function hearOnce(audio: Buffer): Promise<WordTranscript | null> {
-  const bytes = await bytesForWhisper(audio);
+async function hearOnce(bytes: Buffer): Promise<WordTranscript | null> {
   if (wordTranscriberForTests) return wordTranscriberForTests(bytes);
   const result = await transcribeWithLocalWhisper(bytes, process.env, OMNIVOICE_ALIGN_ATTEMPT_MS, {
     words: true,
@@ -86,18 +107,39 @@ async function hearOnce(audio: Buffer): Promise<WordTranscript | null> {
   return { text: result.text, words: result.words ?? [] };
 }
 
-/** Word timestamps, with one retry after a cold sidecar misses. */
-async function alignWords(audio: Buffer): Promise<WordTranscript | null> {
+/**
+ * Word timestamps, with one retry after a cold sidecar misses. The last
+ * attempt's text is kept even when it returned no word timings, so a caller
+ * without a stored transcript still has something to store. `wav` is the
+ * 16 kHz decode Whisper consumed, so the pitch track reuses it instead of
+ * decoding the sample again.
+ */
+async function alignWords(
+  audio: Buffer
+): Promise<{ transcript: WordTranscript | null; wav: Buffer | null }> {
+  let last: WordTranscript | null = null;
+  let wav: Buffer | null = null;
   for (let attempt = 0; attempt < OMNIVOICE_ALIGN_ATTEMPTS; attempt++) {
-    const heard = await hearOnce(audio);
-    if (heard && heard.words.length > 0) return heard;
+    const bytes = await bytesForWhisper(audio);
+    wav = bytes === audio ? null : bytes;
+    const heard = await hearOnce(bytes);
+    if (heard && heard.words.length > 0) return { transcript: heard, wav };
+    if (heard?.text.trim()) last = heard;
   }
-  return null;
+  return { transcript: last, wav };
 }
 
+/**
+ * A stored row is current only when it was cut by this picker's version.
+ * Version v1 wrote `omnivoice-ref.mp3`; v2 writes `omnivoice-ref-v2.mp3`, so
+ * a clone made before the phrase-ending window rebuilds from the same sample
+ * on its next OmniVoice use (Bloom does not have to be re-made). The section
+ * cache is untouched.
+ */
 function isCurrent(row: StoredRef, samplePath: string, sourceTranscript: string): boolean {
   const sampleWpm = Number(row.omnivoice_sample_wpm);
   return (
+    (row.omnivoice_ref_path ?? "").endsWith(`/${referenceFilename()}`) &&
     row.omnivoice_ref_sample_path === samplePath &&
     (row.omnivoice_ref_source_transcript ?? "") === sourceTranscript &&
     Boolean(row.omnivoice_ref_path) &&
@@ -152,6 +194,7 @@ async function persistRef(opts: {
     [
       opts.refPath,
       opts.refTranscript,
+      // Both wpm columns are the whole-sample rate; see `schema-migrate.ts`.
       opts.wpm,
       opts.wpm,
       opts.samplePath,
@@ -275,81 +318,134 @@ async function buildReference(
     throw new ModalCloneReferenceError("Clone reference must be between 1 byte and 15 MiB");
   }
   const duration = await probeOmniVoiceAudioDuration(sample);
-  const short = duration == null || duration <= OMNIVOICE_REFERENCE_KEEP_MAX_SEC;
-  if (short) {
-    let transcript = storedTranscript;
+  // Without a duration there is nothing to cut against; send the sample as-is.
+  if (duration == null) {
+    const heard = await hearOnce(await bytesForWhisper(sample));
+    const transcript = storedTranscript || (heard?.text ?? "").trim();
     if (!transcript) {
-      let heard: WordTranscript | null = null;
-      for (let attempt = 0; attempt < OMNIVOICE_ALIGN_ATTEMPTS && !transcript; attempt++) {
-        heard = await hearOnce(sample);
-        transcript = (heard?.text ?? "").trim();
-      }
-      if (!transcript) {
-        throw new ModalCloneReferenceError("Clone reference could not be transcribed");
-      }
+      throw new ModalCloneReferenceError("Clone reference could not be transcribed");
     }
-    const wpm = duration == null ? null : measuredWpm(transcript, duration);
     await persistRef({
       cloneId,
       voiceId: opts.voiceId,
       samplePath,
       refPath: samplePath,
       refTranscript: transcript,
-      wpm,
+      wpm: null,
       sourceTranscript: transcript,
       fillTranscript: storedTranscript ? null : transcript,
     });
-    return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, wpm);
+    return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, null);
   }
-
+  // A sample with no word timings cannot be picked out of; today's cut is
+  // kept for it and the reason is logged below.
   const heard = await alignWords(sample);
-  const window = heard && heard.words.length > 0 ? referenceWindowForWords(heard.words, duration) : null;
-  const audio = window
-    ? await encodeOmniVoiceReferenceSlice(sample, window.start, window.end)
-    : null;
-  if (window && audio) {
-    const sampleWpm =
-      wholeSampleWpm(heard!.words, duration) ?? measuredWpm(heard!.text, duration);
-    const full = storedTranscript || heard!.text.trim();
-    const uploaded = await uploadFile(
-      "clones",
-      `${cloneId}/omnivoice-ref.mp3`,
-      audio,
-      "audio/mpeg"
+  const timed = heard.transcript && heard.transcript.words.length > 0 ? heard.transcript.words : [];
+  const transcript = storedTranscript || (heard.transcript?.text ?? "").trim();
+  const sampleWpm = wholeSampleWpm(timed, duration) ?? measuredWpm(transcript, duration);
+
+  if (timed.length > 0) {
+    // Pitch comes from the YIN tracker the reference gate already uses, run
+    // on Whisper's own 16 kHz decode. In-process on the worker; no service.
+    // Under 3 s there is no legal window, so the sample stays whole.
+    const track =
+      duration >= OMNIVOICE_REFERENCE_MIN_SEC
+        ? trackPitchTrack(wavPcmSamples(heard.wav) ?? (await decodeMonoPcm(sample, 60_000, 16_000)), 16_000)
+        : { voiced: [], unvoicedSec: [] };
+    const pitches = track.voiced;
+    const picked =
+      duration >= OMNIVOICE_REFERENCE_MIN_SEC && pitches.length > 0
+        ? pickOmniVoiceReferenceWindow(timed, pitches, track.unvoicedSec)
+        : null;
+    // The old cut: the first ~10 s when the sample is longer than that,
+    // otherwise the whole file. Used only when the picker has no window.
+    const previous = referenceWindowForWords(timed, duration);
+    const chosen = picked?.window ?? previous;
+    const span = (window: ReferenceWordWindow | null) =>
+      window ? `${window.start.toFixed(2)}-${window.end.toFixed(2)}` : `whole (${duration.toFixed(2)})`;
+    const scoreOf = (window: ReferenceWordWindow | null) => {
+      const scored = window ? referenceWindowScore(window, pitches, track.unvoicedSec) : null;
+      if (!scored) return "n/a";
+      return scored.creaks > 0 ? `${scored.drop.toFixed(2)} creak=${scored.creaks}` : scored.drop.toFixed(2);
+    };
+    const fallback =
+      picked?.window
+        ? ""
+        : duration < OMNIVOICE_REFERENCE_MIN_SEC
+          ? " fallback=under 3s"
+          : pitches.length === 0
+            ? " fallback=no pitch"
+            : " fallback=no readable ending";
+    // One line per build: how many windows were scored, what was cut, and how
+    // it compares with the sample-length cut this replaced.
+    console.log(
+      `[omnivoice-ref] ${opts.catalogVoiceId} candidates=${picked?.candidates ?? 0} ` +
+        `chosen=${span(chosen)} score=${scoreOf(chosen)} ` +
+        `previous=${span(previous)} score=${scoreOf(previous)}` +
+        fallback
     );
-    await persistRef({
-      cloneId,
-      voiceId: opts.voiceId,
-      samplePath,
-      refPath: uploaded.path,
-      refTranscript: window.transcript,
-      wpm: sampleWpm,
-      sourceTranscript: full,
-      fillTranscript: storedTranscript ? null : full,
-    });
-    return preparedFrom(opts.catalogVoiceId, userId, audio, window.transcript, sampleWpm);
+
+    if (!chosen) {
+      // Nothing needed cutting and no window qualified: the sample is kept.
+      if (!transcript) {
+        throw new ModalCloneReferenceError("Clone reference could not be transcribed");
+      }
+      const wpm = measuredWpm(transcript, duration);
+      await persistRef({
+        cloneId,
+        voiceId: opts.voiceId,
+        samplePath,
+        refPath: samplePath,
+        refTranscript: transcript,
+        wpm,
+        sourceTranscript: transcript,
+        fillTranscript: storedTranscript ? null : transcript,
+      });
+      return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, wpm);
+    }
+    const audio = await encodeOmniVoiceReferenceSlice(sample, chosen.start, chosen.end);
+    if (audio) {
+      const uploaded = await uploadFile(
+        "clones",
+        `${cloneId}/${referenceFilename()}`,
+        audio,
+        "audio/mpeg"
+      );
+      await persistRef({
+        cloneId,
+        voiceId: opts.voiceId,
+        samplePath,
+        refPath: uploaded.path,
+        refTranscript: chosen.transcript,
+        wpm: sampleWpm,
+        sourceTranscript: transcript || chosen.transcript,
+        fillTranscript: storedTranscript ? null : transcript || chosen.transcript,
+      });
+      return preparedFrom(opts.catalogVoiceId, userId, audio, chosen.transcript, sampleWpm);
+    }
   }
 
   if (speculative) return;
+  const reason = timed.length === 0 ? "no word timestamps" : "the window could not be cut";
   console.warn(
-    `[omnivoice-ref] alignment failed for ${opts.catalogVoiceId}; using the proportional trim`
+    `[omnivoice-ref] ${reason} for ${opts.catalogVoiceId}; using the proportional trim`
   );
-  const source = storedTranscript || (heard?.text ?? "").trim();
+  const source = transcript;
   const trimmed = await trimOmniVoiceReference(sample, source);
-  const sampleWpm = measuredWpm(source || trimmed.transcript, duration);
   const uploaded = await uploadFile(
     "clones",
-    `${cloneId}/omnivoice-ref.mp3`,
+    `${cloneId}/${referenceFilename()}`,
     trimmed.audio,
     "audio/mpeg"
   );
+  const wpm = measuredWpm(source || trimmed.transcript, duration);
   await persistRef({
     cloneId,
     voiceId: opts.voiceId,
     samplePath,
     refPath: uploaded.path,
     refTranscript: trimmed.transcript || source,
-    wpm: sampleWpm,
+    wpm,
     sourceTranscript: source || trimmed.transcript,
     fillTranscript: storedTranscript ? null : source || trimmed.transcript || null,
   });
@@ -358,6 +454,6 @@ async function buildReference(
     userId,
     trimmed.audio,
     trimmed.transcript || source,
-    sampleWpm
+    wpm,
   );
 }

@@ -3,10 +3,12 @@ import {
   explicitOmniVoiceSpeed,
   measuredWpm,
   omnivoiceSpeechSpeed,
+  pickOmniVoiceReferenceWindow,
   referenceWindowForWords,
   wholeSampleWpm,
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
+import { trackPitchTrack, type PitchFrame } from "@/lib/tts/squeak-guard";
 import { omnivoiceCacheVariant } from "@/lib/tts/providers/omnivoice-config";
 import { takehomeSectionCacheKey } from "@/lib/tts/process-job";
 
@@ -29,30 +31,102 @@ describe("OmniVoice reference window", () => {
     expect(window!.start).toBe(0.4);
   });
 
-  it("does not cut a reference of 10.5s or less", () => {
+  it("does not cut a sample that is already at or under the clip maximum", () => {
     const timed = wordsThrough(12, 0.1, 0.4);
-    expect(referenceWindowForWords(timed, 10.5)).toBeNull();
+    expect(referenceWindowForWords(timed, 10)).toBeNull();
     expect(referenceWindowForWords(timed, 4)).toBeNull();
-    expect(referenceWindowForWords(timed, 10.6)).not.toBeNull();
+    expect(referenceWindowForWords(timed, 10.1)).not.toBeNull();
   });
 
-  it("widens a window of fewer than 15 words out to 15s", () => {
+  it("cuts to the clip maximum, with no widening past it", () => {
     const sparse = wordsThrough(4, 0.2, 2);
     const more = wordsThrough(12, 10.2, 0.35).map((word, i) => ({ ...word, word: `more${i + 1}` }));
     const window = referenceWindowForWords([...sparse, ...more], 20);
     expect(window).not.toBeNull();
-    expect(window!.transcript.split(/\s+/)).toHaveLength(16);
-    expect(window!.end - window!.start).toBeLessThanOrEqual(15.05);
-    expect(window!.end).toBeGreaterThan(10.05);
+    expect(window!.end - window!.start).toBeLessThanOrEqual(10.05);
+    // The cut stops at the last word that fits, not at a 15 s widening.
+    expect(window!.transcript.split(/\s+/)).toHaveLength(4);
   });
 
-  it("keeps a short sample's words when 15s still has fewer than 15", () => {
+  it("keeps a whole short sample's words", () => {
     const few = wordsThrough(8, 0.3, 1.2);
+    expect(referenceWindowForWords(few, 10)).toBeNull();
     const window = referenceWindowForWords(few, 20);
-    expect(window!.words).toHaveLength(8);
-    expect(window!.end - window!.start).toBeLessThanOrEqual(15.05);
+    expect(window!.end - window!.start).toBeLessThanOrEqual(10.05);
+  });
+
+  it("prefers endings that hold the window's own median over a dip", () => {
+    const clean = phrase(0.2, 10, 0.4, "clean");
+    const dipped = phrase(clean[clean.length - 1]!.end + 0.8, 12, 0.4, "dip");
+    const picked = pickOmniVoiceReferenceWindow(
+      [...clean, ...dipped],
+      [...fill(clean, 110), ...fill(dipped, 110, 80)]
+    );
+    expect(picked?.window?.words[0]?.word).toBe("clean1");
+    expect(picked!.window!.score).toBeLessThan(1);
+  });
+
+  it("prefers a flat low window over a higher one whose ending dips", () => {
+    const low = phrase(0.2, 10, 0.4, "low");
+    const high = phrase(low[low.length - 1]!.end + 0.8, 12, 0.4, "high");
+    const picked = pickOmniVoiceReferenceWindow(
+      [...low, ...high],
+      [...fill(low, 70), ...fill(high, 140, 120)]
+    );
+    expect(picked?.window?.words[0]?.word).toBe("low1");
+  });
+
+  it("rejects a window whose phrase ending is energetic and unpitched", () => {
+    const clean = phrase(0.2, 10, 0.4, "clean");
+    const creak = phrase(clean[clean.length - 1]!.end + 0.8, 12, 0.4, "creak");
+    const end = creak[creak.length - 1]!.end;
+    const sr = 16_000;
+    const pcm = new Float32Array(Math.ceil((end + 0.15) * sr));
+    const rand = mulberry32(1);
+    const creakStart = creak[0]!.start;
+    for (let i = 0; i < pcm.length; i++) {
+      const t = i / sr;
+      const noisy = t > end - 0.2 && t <= end;
+      const voiced = (t >= clean[0]!.start && t <= clean[clean.length - 1]!.end) || (t >= creakStart && t <= end - 0.2);
+      pcm[i] = noisy ? (rand() * 2 - 1) * 0.4 : voiced ? Math.sin((2 * Math.PI * 140 * i) / sr) * 0.4 : 0;
+    }
+    const track = trackPitchTrack(pcm, sr);
+    expect(track.unvoicedSec.some((time) => time >= end - 0.15 && time <= end)).toBe(true);
+    expect(track.voiced.some((frame) => frame.timeSec >= end - 0.15 && frame.timeSec <= end)).toBe(false);
+    const picked = pickOmniVoiceReferenceWindow([...clean, ...creak], track.voiced, track.unvoicedSec);
+    expect(picked?.window?.words[0]?.word).toBe("clean1");
   });
 });
+
+function phrase(start: number, count: number, step: number, label: string): TimedWord[] {
+  return Array.from({ length: count }, (_, i) => ({
+    word: `${label}${i + 1}`,
+    start: start + i * step,
+    end: start + i * step + step * 0.7,
+  }));
+}
+
+function fill(words: TimedWord[], hz: number, tailHz = hz): PitchFrame[] {
+  const frames: PitchFrame[] = [];
+  const last = words[words.length - 1]!;
+  for (const word of words) {
+    const tailFrom = word === last ? word.end - 0.15 : word.end;
+    for (let t = word.start; t <= word.end; t += 0.02) {
+      frames.push({ timeSec: Number(t.toFixed(3)), hz: t + 1e-9 >= tailFrom ? tailHz : hz });
+    }
+  }
+  return frames;
+}
+
+function mulberry32(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 describe("OmniVoice speech speed", () => {
   it("uses the reference pace and ignores the 0.85 clone default", () => {
