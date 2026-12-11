@@ -2901,19 +2901,31 @@ function PlayerPageInner({ id }: { id: string }) {
         </div>
       )}
 
-      {/* Download button — ready jobs or any with ready segments */}
-      {(job.status === "ready" || job.segments?.some((s) => s.status === "ready")) &&
-        job.job_kind !== "stream" && (
-        <div className="mt-10 text-center">
-          <button
-            type="button"
-            onClick={handleDownload}
+      {/* Studio and Download belong to the book, not the transport. Studio is
+          shown on a whole book in any state: its outline and saved assignment
+          are stored on the job, so it can be set before the next run rather
+          than only after the file is finished. */}
+      {job.job_kind !== "stream" ? (
+        <div className="mt-10 flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
+          <Link
+            href={`/dashboard/player/${job.id}/studio`}
+            prefetch={PREFETCH_SCREEN}
             className="tap text-sm text-muted-foreground hover:text-foreground transition-colors"
           >
-            Download
-          </button>
+            Studio
+          </Link>
+          {job.status === "ready" ||
+          job.segments?.some((s) => s.status === "ready") ? (
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="tap text-sm text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Download
+            </button>
+          ) : null}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
