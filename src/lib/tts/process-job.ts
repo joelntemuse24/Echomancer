@@ -154,10 +154,7 @@ import {
   persistFrozenSections,
   repackFrozenTail,
 } from "@/lib/tts/frozen-script";
-import {
-  ListenPrepDeferredError,
-  loadStoredPerformanceMarks,
-} from "@/lib/tts/listen-prep-cache";
+import { loadStoredPerformanceMarks } from "@/lib/tts/listen-prep-cache";
 import {
   fishSpokenSection,
   narrationScriptForSynthesis,
@@ -2214,7 +2211,6 @@ export async function processTakehomeTick(
       };
     }
     if (
-      err instanceof ListenPrepDeferredError ||
       err instanceof ProviderSlotBusyError ||
       err instanceof CpuBacklogError
     ) {
@@ -2223,9 +2219,7 @@ export async function processTakehomeTick(
         `[Job ${jobId}] ${
           err instanceof ProviderSlotBusyError
             ? "shared provider cap is full"
-            : err instanceof CpuBacklogError
-              ? "cpu work is queued"
-              : "listen-prep needs a later tick"
+            : "cpu work is queued"
         }`
       );
       await releaseLease(jobId, lease, {
@@ -2684,7 +2678,6 @@ async function runClaimedTick(
         providerId === "fish" && !clonePacked && !omnivoiceBook ? fanout : undefined,
       normalizeTitles: delivery.normalizeTitles,
       packProvider: providerId,
-      deadlineMs: opts?.deadlineMs,
     });
   } else {
     const delivery = resolveDeliverySettings(

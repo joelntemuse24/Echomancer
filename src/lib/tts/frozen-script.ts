@@ -38,19 +38,11 @@ import {
   playbackTreeFromCharStarts,
 } from "@/lib/player/playback-chapters";
 import {
-  ensureListenPrep,
-  ListenPrepDeferredError,
-  logListenPrep,
-  modelPassFits,
   readListenPrepBest,
   readListenPrepCache,
   scheduleListenPrep,
 } from "@/lib/tts/listen-prep-cache";
-import {
-  listenPrepPassWaitMs,
-  prepareForListening,
-  type ListenPrepFetch,
-} from "@/lib/tts/listen-prep";
+import { deterministicCleanText } from "@/lib/tts/listen-prep";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
 import {
   GOOGLE_SSML_HARD_MAX_BYTES,
@@ -111,18 +103,7 @@ export type BuildFrozenScriptInput = {
   packProvider?: string;
   /** `pdfs/<uploadId>/content.txt`, so a cleaned copy can be reused. */
   pdfStoragePath?: string | null;
-  listenPrepFetch?: ListenPrepFetch;
-  /** Absolute time the current tick or route must be finished. */
-  deadlineMs?: number;
 };
-
-function tickBudgetLeft(deadlineMs: number | undefined): number | null {
-  if (deadlineMs == null || !Number.isFinite(deadlineMs)) return null;
-  const left = deadlineMs - Date.now();
-  const headroom =
-    left <= 12_000 ? Math.min(800, Math.floor(Math.max(0, left) * 0.1)) : left <= 60_000 ? 2_000 : 8_000;
-  return Math.max(0, left - headroom);
-}
 
 export function frozenScriptPrefix(jobId: string): string {
   return `audiobooks/${jobId}`;
@@ -639,7 +620,61 @@ function uploadIdFromContentPath(path: string | null | undefined): string | null
   return match?.[1] ?? null;
 }
 
-/** First-claim path: clean the whole book, then pack and persist. */
+/**
+ * The cleaned text freeze packs.
+ *
+ * A pass already stored for this exact source is used as-is: extract starts
+ * one in the background, and a previous book over the same upload may have
+ * finished one. Nothing here waits for a model. With no stored clean the
+ * deterministic pre-pass is frozen, and a model pass is started for the next
+ * book over this upload — it cannot change a script that is already stored
+ * under this job's prefix.
+ */
+async function storedOrDeterministicClean(
+  jobId: string,
+  uploadId: string | null,
+  input: BuildFrozenScriptInput,
+  protectLines: string[] | undefined
+): Promise<string> {
+  const protect = protectLines != null;
+  let cleaned: string | null = null;
+  if (uploadId) {
+    const cached = await readListenPrepCache(uploadId, input.rawText, { protect });
+    if (cached) {
+      cleaned = cached.text;
+      console.log(`[Job ${jobId}] listen-prep cached`);
+    } else {
+      const best = await readListenPrepBest(uploadId, input.rawText, { protect });
+      if (best) {
+        cleaned = best.text;
+        console.log(`[Job ${jobId}] listen-prep ${best.settled ? "cached" : "partial"}`);
+        if (!best.settled) scheduleListenPrep(uploadId);
+      }
+    }
+  }
+  if (cleaned == null) {
+    cleaned = deterministicCleanText(input.rawText, protectLines);
+    // Improve the next book over this upload. Not awaited: the book in hand
+    // must not wait on a model to start speaking.
+    if (uploadId && input.rawText.trim()) scheduleListenPrep(uploadId);
+    console.log(`[Job ${jobId}] listen-prep deterministic`);
+  }
+  return protectLines?.length
+    ? restoreProtectedHeadingBreaks(cleaned, protectLines)
+    : cleaned;
+}
+
+/**
+ * First-claim path: clean the whole book, then pack and persist.
+ *
+ * **No model call is on this path.** `listen-prep` used to run here and block
+ * for 24.8 s on `job 252d55ad` (MiMo, 5 sections, 3 chunks) before
+ * `sections.json` was written, so no audio could start until it returned.
+ * Freeze now takes the deterministic pre-pass for every book, and a model
+ * pass is only a background job that improves the *next* book over the same
+ * upload (`scheduleListenPrep`, below). A cleaned file that is already stored
+ * for this source (the extract handoff, or a previous pass) is still used.
+ */
 export async function buildAndPersistFrozenScript(
   jobId: string,
   input: BuildFrozenScriptInput
@@ -668,59 +703,8 @@ export async function buildAndPersistFrozenScript(
     chaptersDoc && chaptersDoc.chapters.length > 0
       ? chapterMatchList(chaptersDoc)
       : undefined;
-  const protect = chapterPairs != null;
-  let cleaned = input.rawText;
-  if (uploadId) {
-    const cached = await readListenPrepCache(uploadId, input.rawText, { protect });
-    if (cached) {
-      cleaned = cached.text;
-      console.log(`[Job ${jobId}] listen-prep cached`);
-    } else {
-      const best = await readListenPrepBest(uploadId, input.rawText, { protect });
-      if (best) {
-        cleaned = best.text;
-        if (!best.settled) scheduleListenPrep(uploadId);
-        console.log(`[Job ${jobId}] listen-prep ${best.settled ? "cached" : "partial"}`);
-      } else if (!input.rawText.trim()) {
-        cleaned = input.rawText;
-      } else {
-        const budget = tickBudgetLeft(input.deadlineMs);
-        // `modelPassFits` reads an absolute deadline; `budget` is ms remaining.
-        if (budget != null && !modelPassFits(Date.now() + budget)) {
-          // No time for a model pass on this tick. Requeue rather than freeze a
-          // skipped or truncated clean; the caller parks the book.
-          throw new ListenPrepDeferredError();
-        }
-        const prep = await ensureListenPrep(uploadId, input.rawText, {
-          fetch: input.listenPrepFetch,
-          label: `Job ${jobId}`,
-          waitMs: budget == null ? listenPrepPassWaitMs() : Math.min(listenPrepPassWaitMs(), budget),
-          deadlineMs: input.deadlineMs,
-          protect,
-        });
-        if (prep?.text.trim()) {
-          cleaned = prep.text;
-        } else {
-          console.error(
-            `[Job ${jobId}] listen-prep produced no cleaned text; freezing the source`
-          );
-          cleaned = input.rawText;
-        }
-      }
-    }
-  } else {
-    const prep = await prepareForListening(input.rawText, {
-      fetch: input.listenPrepFetch,
-    });
-    logListenPrep(`Job ${jobId}`, prep);
-    cleaned = prep.text;
-  }
-  if (chapterPairs?.length) {
-    cleaned = restoreProtectedHeadingBreaks(
-      cleaned,
-      chapterPairs.map((chapter) => chapter.match)
-    );
-  }
+  const protectLines = chapterPairs?.map((chapter) => chapter.match);
+  const cleaned = await storedOrDeterministicClean(jobId, uploadId, input, protectLines);
   const speakable = toSpeakableText(cleaned, {
     normalizeTitles: input.normalizeTitles,
   });

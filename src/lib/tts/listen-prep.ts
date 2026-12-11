@@ -47,8 +47,6 @@ export const LISTEN_PREP_OUTPUT_TOKENS = 4_000;
 export const LISTEN_PREP_MAX_DROP_SHARE = 0.4;
 /** Failed chunks are retried this many times, then the book proceeds with the best text. */
 export const LISTEN_PREP_MAX_ATTEMPTS = 3;
-/** How long freeze waits for another process's pass before cleaning itself. */
-export const DEFAULT_LISTEN_PREP_PASS_WAIT_MS = 45_000;
 
 const CLUTTER_LINE =
   /copyright|all rights reserved|\bisbn\b|cataloging|table of contents|^contents$|permission|published by|\bindex\b|footnote|gutenberg|^\d{1,4}$/i;
@@ -205,14 +203,6 @@ export function listenPrepChunkTimeoutMs(
   const n = Number(env.LISTEN_PREP_CHUNK_TIMEOUT_MS);
   if (Number.isFinite(n) && n >= 1_000 && n <= 120_000) return Math.floor(n);
   return DEFAULT_LISTEN_PREP_CHUNK_TIMEOUT_MS;
-}
-
-export function listenPrepPassWaitMs(
-  env: NodeJS.ProcessEnv = process.env
-): number {
-  const n = Number(env.LISTEN_PREP_PASS_WAIT_MS);
-  if (Number.isFinite(n) && n >= 0 && n <= 120_000) return Math.floor(n);
-  return DEFAULT_LISTEN_PREP_PASS_WAIT_MS;
 }
 
 /** Bake-off prompt, plus a per-chunk note for the narrator suggestion. */
@@ -652,6 +642,21 @@ export function deterministicPrepass(text: string): string {
   if (drop.length === 0) return text;
   const next = applyListenOps(text, { drop, headings: [] });
   return next.trim() ? next : text;
+}
+
+/**
+ * The whole-book clean with no model call: the deterministic pre-pass, then
+ * the numbers/abbreviations backstop, with chapter headings left as written.
+ *
+ * This is the text `prepareForListening` falls back to with no key and after
+ * both models fail, so a book frozen from here and one frozen from a failed
+ * model pass speak the same script. It does no network I/O, which is why the
+ * freeze path uses it instead of waiting on a model that took 24.8 s on
+ * `job 252d55ad` before any audio could start.
+ */
+export function deterministicCleanText(rawText: string, protect?: string[]): string {
+  const keys = (protect ?? []).map(protectKey).filter((key) => key.length > 0);
+  return normalizeFallbackText(deterministicPrepass(rawText), keys.length ? keys : undefined);
 }
 
 const NOTE_KINDS = ["article", "biography", "history", "nonfiction", "novel"] as const;

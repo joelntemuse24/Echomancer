@@ -1058,18 +1058,20 @@ describe("nudgeStaleTakehomeJobIfNeeded", () => {
   });
 });
 
-describe("runTakehomeWave short nudge", () => {
-  it("requeues instead of freezing when the tick cannot fit a model pass", async () => {
+describe("freeze does not wait on a model pass", () => {
+  it("starts speech in the same tick instead of waiting for listen-prep", async () => {
     await seedTakehomeJob("Hello world. ".repeat(40));
     const fake = await useProvider();
     const { runTakehomeWave } = await import("@/lib/tts/process-job");
 
+    // No listen-prep key and no cleaned file for this upload: the old path
+    // ran a model pass here (24.8 s on job 252d55ad) and could requeue the
+    // whole book when it did not fit. Freeze is deterministic now.
     await runTakehomeWave(JOB_ID, 8_000);
 
-    expect(fake.calls.length).toBe(0);
+    expect(fake.calls.length).toBeGreaterThan(0);
     const row = await jobRow(JOB_ID);
-    expect(row?.status).toBe("queued");
-    expect(Number(row?.next_section_index ?? 0)).toBe(0);
+    expect(row?.status).not.toBe("queued");
   });
 });
 
