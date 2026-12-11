@@ -3582,17 +3582,22 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   not need that redeploy. Cancel and drain abort the book's in-flight
   fetches. A follow-up that then finds the lease gone is caught on that
   job, so the worker process stays up.
-  Every OmniVoice call is one section. The opening section is the first
-  sentence. Its file is playable as soon as it is stored; the Modal CPU
-  master is not on that path. Later sections still master. The reference
-  download and the GPU warm run together from the start of the tick. A
-  restore that is already in flight is waited on, including after the
-  tab hid. A hold that has ended posts one `{warm:true}` then, and
-  section 0 uses that container. The next call starts once the previous
-  body has been read and the rows are audio, before pause capping and the
-  cache write. The download is not overlapped:
-  `@modal.concurrent(max_inputs=1)` is still that input until the body
-  arrives, and a second POST then opens another container. Publishing
+  Every OmniVoice call carries one page of sections. Section 0 goes alone,
+  so the opening section speaks in a few seconds. Every later dispatch
+  sends `OMNIVOICE_BATCH_SIZE` rows (default 6, max 8, the container's
+  `BATCH_MAX`) in one `generate`, which upstream decodes as one batch
+  across rows — the parallel path that a per-section POST loop was paying
+  for one at a time (`job 252d55ad` spent 85 s on five sections). Its
+  file is playable as soon as it is stored; the Modal CPU master is not
+  on that path. Later sections still master. The reference download and
+  the GPU warm run together from the start of the tick. A restore that is
+  already in flight is waited on, including after the tab hid. A hold that
+  has ended posts one `{warm:true}` then, and section 0 uses that
+  container. The next call starts once the previous body has been read
+  and the rows are audio, before pause capping and the cache write. The
+  download is not overlapped: `@modal.concurrent(max_inputs=1)` is still
+  that input until the body arrives, and a second POST then opens another
+  container, so batching is what widens a call. Publishing
   still runs beside that one follow-up. Upstream must not sub-split a row:
   `_render` passes `audio_chunk_threshold=CHUNK_THRESHOLD_S` (1000 s,
   upstream's own eval value) on every `generate`, because the 30 s default

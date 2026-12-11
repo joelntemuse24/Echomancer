@@ -84,13 +84,41 @@ export function omnivoicePreprocess(env: NodeJS.ProcessEnv = process.env): boole
 }
 
 /**
- * One section per GPU call. A multi-section `generate` holds every row
- * until the page finishes, so the listener waits on the slowest section.
- * A second HTTP call while that body is still in flight would open
- * another container; the next section starts only after the body is read.
+ * Rows in one GPU call.
+ *
+ * `modal/omnivoice_contract.py` accepts up to `BATCH_MAX` rows in one
+ * `generate`, and `BATCH_DEFAULT` is the page its L4 budget was measured
+ * with. Those numbers are mirrored here by `omnivoice-contract-mirror.test.ts`
+ * rather than chosen in TypeScript.
  */
-export function omnivoiceMissLimit(_firstMiss?: number): number {
-  return 1;
+export const OMNIVOICE_BATCH_DEFAULT = 6;
+export const OMNIVOICE_BATCH_MAX = 8;
+
+export function omnivoiceBatchRows(env: NodeJS.ProcessEnv = process.env): number {
+  return clampInt(
+    env.OMNIVOICE_BATCH_SIZE,
+    OMNIVOICE_BATCH_DEFAULT,
+    1,
+    OMNIVOICE_BATCH_MAX
+  );
+}
+
+/**
+ * How many sections one dispatch sends.
+ *
+ * Section 0 (and any call with no earlier index) goes alone so first audio
+ * is not held for the rest of a page. Every later dispatch renders
+ * {@link omnivoiceBatchRows} sections in one `generate`, which upstream
+ * decodes as one batch across rows — the parallel path that a per-section
+ * POST loop was paying for one section at a time (`job 252d55ad` spent
+ * 85 s on five sections, one cold restore included). The container still
+ * serves one input at a time (`@modal.concurrent(max_inputs=1)`), so this
+ * widens a call instead of opening a second container; the next call is
+ * posted only once the previous body has been read.
+ */
+export function omnivoiceMissLimit(firstMiss?: number): number {
+  if (firstMiss == null || firstMiss <= 0) return 1;
+  return omnivoiceBatchRows();
 }
 
 export function omnivoiceSectionChars(env: NodeJS.ProcessEnv = process.env): number {

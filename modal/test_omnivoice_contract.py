@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from omnivoice_contract import (
+    BATCH_DEFAULT,
     BATCH_MAX,
     CHUNK_THRESHOLD_S,
     CONTAINER_TIMEOUT_S,
@@ -61,8 +62,8 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "5"}) == 5
     assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "1"}) == SCALEDOWN_MIN_S
     assert num_step({}) == NUM_STEP_DEFAULT == 16
-    assert batch_limit({}) == 1
-    assert batch_limit({"OMNIVOICE_BATCH_SIZE": "99"}) == 1
+    assert batch_limit({}) == BATCH_MAX
+    assert batch_limit({"OMNIVOICE_BATCH_SIZE": "99"}) == BATCH_MAX
     assert "flashinfer-python==0.7.6" in worker
     assert "whl/cu129" in worker
     assert "download-kernels --sm sm89 --sm sm86" in worker
@@ -161,3 +162,12 @@ def test_render_does_not_let_upstream_sub_split_a_packed_section():
     assert "from omnivoice_contract import (" in worker
     # No local 15s/30s literal re-introduces upstream's default.
     assert "audio_chunk_duration" not in worker
+
+
+def test_batch_default_is_the_page_the_container_can_carry():
+    assert BATCH_DEFAULT < BATCH_MAX
+    assert batch_limit({}) == BATCH_MAX
+    parsed = parse_batch_request(
+        _body(items=[{"key": f"s{i}", "text": "Hello."} for i in range(BATCH_DEFAULT)])
+    )
+    assert len(parsed["items"]) == BATCH_DEFAULT

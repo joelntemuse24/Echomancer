@@ -45,6 +45,19 @@ SCALEDOWN_MAX_S = 10
 # One HTTP call, several sentences or sections, packed into one generate.
 # Six is the L4 default: a page of short sections stays under 24 GB. Eight
 # is the hard cap so a long row cannot open a wide batch on that GPU.
+#
+# This is the container's capacity, not the app's policy: the caller decides
+# how many rows to send (`omnivoiceBatchRows`, default `BATCH_DEFAULT`), and
+# `_render` rejects anything past `BATCH_MAX`. Rows are decoded together in
+# one packed forward, so six rows cost one call instead of six — the parallel
+# path a per-section POST loop was paying for one at a time.
+#
+# Wall time is bounded by numbers already measured on this app, not by a new
+# rate constant. A warm OmniVoice section took 12.9–15.0 s (`job 252d55ad`),
+# so a full page of 6 is at worst ~90 s of compute inside the 600 s
+# `CONTAINER_TIMEOUT_S`, and a call that still overruns the client wait parks
+# the book (`OmniVoiceColdError` `timedOut`) instead of failing it.
+BATCH_DEFAULT = 6
 BATCH_MAX = 8
 
 # Upstream's faster setting. 32 is the paper default; 16 is the documented
@@ -149,9 +162,17 @@ def scaledown_seconds(env: dict[str, str] | None = None) -> int:
 
 
 def batch_limit(env: dict[str, str] | None = None) -> int:
-    """One section per call. The container still accepts a short list."""
+    """Rows one call may carry.
+
+    The caller decides how many sections to send (the app's
+    `omnivoiceBatchRows`); the container accepts up to this many. It is
+    `BATCH_MAX` and not 1: the app renders a page of sections in one
+    `generate` instead of one serial POST per section, and one input per
+    container is still what `@modal.concurrent(max_inputs=1)` enforces.
+    """
+
     del env
-    return 1
+    return BATCH_MAX
 
 
 def num_step(env: dict[str, str] | None = None) -> int:

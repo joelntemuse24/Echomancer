@@ -35,6 +35,7 @@ import { processTakehomeTick } from "@/lib/tts/process-job";
 import * as omniSilence from "@/lib/tts/omnivoice-silence";
 import { uploadFile as uploadTestFile } from "@/lib/storage";
 import { buildAndPersistFrozenScript, loadFrozenScript } from "@/lib/tts/frozen-script";
+import { OMNIVOICE_BATCH_DEFAULT } from "@/lib/tts/providers/omnivoice-config";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
 const CLONE_ID = "clone:96a74157-aaaa-4bbb-8ccc-ddddeeeeffff";
@@ -406,6 +407,51 @@ describe("clone provider pinning", () => {
     // The opening closes on its first sentence, so it is short on purpose.
     expect(first.text.split(/\s+/).length).toBeLessThan(80);
     expect(`${first.text} ${next.text}`).toBe(`${prose}\n\n${paragraph}`);
+  });
+
+  it("renders later OmniVoice sections in one batched call instead of one POST each", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    vi.stubEnv("OMNIVOICE_SECTION_CHARS", "800");
+    vi.stubEnv("TTS_SECTION_CACHE", "1");
+    // The page default, so a host override cannot shrink this to 1.
+    vi.stubEnv("OMNIVOICE_BATCH_SIZE", "6");
+    // Five steady sections behind the short opening. One POST per section
+    // is what made job 252d55ad spend 85 s across five sections.
+    const paragraph = Array<string>(9).fill(
+      "Mara stopped at the bridge and listened to the water as it passed through the reeds."
+    ).join(" ");
+    await seedCloneJob(Array<string>(10).fill(paragraph).join("\n\n"));
+    const audio = fakeMp3(2048, 13);
+    vi.spyOn(omniSilence, "capOmniVoicePauses").mockResolvedValue({ audio, durationSec: 4 });
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      return Response.json({
+        items: body.items.map(({ key }: { key: string }) => ({
+          key,
+          audio_b64: audio.toString("base64"),
+          duration_s: 4,
+        })),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await processTakehomeTick(JOB_ID);
+
+    const renders = fetchMock.mock.calls
+      .map((call) => JSON.parse(String((call[1] as RequestInit | undefined)?.body)))
+      .filter((body) => Array.isArray(body.items));
+    // The opening is its own call so first audio is not held for a page.
+    expect(renders[0]!.items).toHaveLength(1);
+    expect(renders[0]!.items[0].key).toBe("0");
+    // Everything after it is batched, so the book is not a serial POST loop.
+    const batched = renders.slice(1).flatMap((body) => body.items.map((item: { key: string }) => item.key));
+    expect(batched.length).toBeGreaterThan(1);
+    expect(renders.slice(1).some((body) => body.items.length > 1)).toBe(true);
+    // No call is wider than the contract page the app is allowed to send.
+    expect(Math.max(...renders.map((body) => body.items.length))).toBe(OMNIVOICE_BATCH_DEFAULT);
+    expect(new Set(batched).size).toBe(batched.length);
   });
 
   it("publishes the next OmniVoice section while the opening cache upload is blocked", async () => {

@@ -53,6 +53,7 @@ except ImportError:  # pragma: no cover
 
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
+    BATCH_MAX,
     CHUNK_THRESHOLD_S,
     CONTAINER_TIMEOUT_S,
     STARTUP_TIMEOUT_S,
@@ -430,7 +431,7 @@ class OmniVoiceWorker:
 
     def _render(self, body: dict[str, Any]) -> dict[str, Any]:
         # The cap is the contract max, not how many containers the app may open.
-        parsed = parse_batch_request(body, batch_max=8)
+        parsed = parse_batch_request(body, batch_max=BATCH_MAX)
         waveform, sr = _load_reference(parsed["reference_audio"])
         texts = [item["text"] for item in parsed["items"]]
         started = time.perf_counter()

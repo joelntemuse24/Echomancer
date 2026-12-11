@@ -5,6 +5,7 @@ import { logUsage } from "@/lib/turso/jobs";
 import { startFishHttpStream } from "./fish";
 import { usesModalClone } from "./modal-clone";
 import {
+  omnivoiceBatchRows,
   omnivoiceMissLimit,
   omnivoiceFallbackPin,
   omnivoiceTimeoutHoldSec,
@@ -50,10 +51,19 @@ describe("OmniVoice is the default clone engine", () => {
     expect(usesModalClone("clone:abc")).toBe(true);
   });
 
-  it("sends six sections per call and stops at eight on an L4", () => {
+  it("sends six sections per later call and keeps the opening alone", () => {
+    // Section 0 (or any call with no earlier index) goes alone so first
+    // audio is not held for the rest of a page.
     expect(omnivoiceMissLimit(0)).toBe(1);
-    expect(omnivoiceMissLimit(1)).toBe(1);
-    expect(omnivoiceMissLimit(6)).toBe(1);
+    expect(omnivoiceMissLimit(undefined)).toBe(1);
+    // Every later dispatch renders the L4 page default in one generate, so
+    // five sections are no longer five serial POSTs (job 252d55ad).
+    expect(omnivoiceMissLimit(1)).toBe(6);
+    expect(omnivoiceMissLimit(6)).toBe(6);
+    // The page default and ceiling are config, not constants in the caller.
+    expect(omnivoiceBatchRows({} as NodeJS.ProcessEnv)).toBe(6);
+    expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "99" } as NodeJS.ProcessEnv)).toBe(8);
+    expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "3" } as NodeJS.ProcessEnv)).toBe(3);
   });
 
   it("falls back to S2, then Fish, then nothing", () => {
