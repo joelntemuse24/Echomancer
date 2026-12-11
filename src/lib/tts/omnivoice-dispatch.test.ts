@@ -287,4 +287,56 @@ describe("OmniVoice batch dispatch", () => {
     expect(result).toEqual({ staged: [0] });
     expect(calls).toBe(2);
   });
+
+  it("keeps the head slot for the first GPU batch after a hybrid opening", async () => {
+    // The hybrid opening is a stage call that stages section 0 without
+    // touching the GPU. The follow-up it triggers is still the first GPU
+    // batch, so it must render the listener's next section alone
+    // (`job 252d55ad` stalled right after the ~7.8 s Fish opening).
+    const heads: boolean[] = [];
+    let calls = 0;
+    await chainOmniVoiceBatches({
+      stage: async (hooks) => {
+        const id = calls;
+        calls += 1;
+        if (id === 0) {
+          // Hybrid opening: stores section 0, never posts to the GPU.
+          hooks.onResponse(200, [0]);
+          return { staged: [0] };
+        }
+        if (id >= 3) return null;
+        heads.push(hooks.headFirst);
+        hooks.onGpuBatch();
+        hooks.onResponse(200, [id]);
+        return { staged: [id] };
+      },
+      staged: (value) =>
+        value && typeof value === "object" && "staged" in value ? value.staged : null,
+      publish: async () => undefined,
+    });
+    // First real GPU batch is the head; everything after it may batch.
+    expect(heads[0]).toBe(true);
+    expect(heads.slice(1).every((head) => head === false)).toBe(true);
+  });
+
+  it("counts a GPU batch as the head even when a later call starts the chain", async () => {
+    // Without a hybrid opening the first stage call is itself the head.
+    const heads: boolean[] = [];
+    let calls = 0;
+    await chainOmniVoiceBatches({
+      stage: async (hooks) => {
+        const id = calls;
+        calls += 1;
+        if (id >= 2) return null;
+        heads.push(hooks.headFirst);
+        hooks.onGpuBatch();
+        hooks.onResponse(200, [id]);
+        return { staged: [id] };
+      },
+      staged: (value) =>
+        value && typeof value === "object" && "staged" in value ? value.staged : null,
+      publish: async () => undefined,
+    });
+    expect(heads).toEqual([true, false]);
+  });
 });

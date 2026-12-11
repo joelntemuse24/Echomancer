@@ -409,6 +409,79 @@ describe("clone provider pinning", () => {
     expect(`${first.text} ${next.text}`).toBe(`${prose}\n\n${paragraph}`);
   });
 
+  it("renders section 1 alone when the hybrid opening already stored section 0", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    vi.stubEnv("OMNIVOICE_SECTION_CHARS", "800");
+    vi.stubEnv("TTS_SECTION_CACHE", "1");
+    vi.stubEnv("OMNIVOICE_BATCH_SIZE", "6");
+    const paragraph = Array<string>(9).fill(
+      "Mara stopped at the bridge and listened to the water as it passed through the reeds."
+    ).join(" ");
+    const text = Array<string>(10).fill(paragraph).join("\n\n");
+    await seedCloneJob(text);
+    // The hybrid opening already spoke section 0 on Fish, so this tick's
+    // pending list starts at 1. Its first OmniVoice dispatch is still the
+    // section the listener is waiting on.
+    const outline = await buildAndPersistFrozenScript(JOB_ID, {
+      rawText: text,
+      maxChars: 800,
+      hardMaxChars: 800,
+      firstSectionMaxChars: 800,
+    });
+    expect(outline.sections.length).toBeGreaterThan(3);
+    await execute(
+      `UPDATE jobs SET total_sections = ?, segments_json = ?,
+         next_section_index = 1, first_section_at = unixepoch()
+       WHERE id = ?`,
+      [
+        outline.sections.length,
+        JSON.stringify([
+          {
+            index: 0,
+            path: `audiobooks/${JOB_ID}/sections/0000.mp3`,
+            status: "ready",
+            contentType: "audio/mpeg",
+            durationSeconds: 7.8,
+          },
+        ]),
+        JOB_ID,
+      ]
+    );
+    const audio = fakeMp3(2048, 13);
+    vi.spyOn(omniSilence, "capOmniVoicePauses").mockResolvedValue({ audio, durationSec: 4 });
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      return Response.json({
+        items: body.items.map(({ key }: { key: string }) => ({
+          key,
+          audio_b64: audio.toString("base64"),
+          duration_s: 4,
+        })),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await processTakehomeTick(JOB_ID);
+
+    const renders = fetchMock.mock.calls
+      .map((call) => JSON.parse(String((call[1] as RequestInit | undefined)?.body)))
+      .filter((body) => Array.isArray(body.items));
+    // Playback resumes right after the ~7.8 s opening, so section 1 must
+    // land on its own. Batching it with 2-6 would stall the listener until
+    // every row in that page finished.
+    expect(renders[0]!.items).toHaveLength(1);
+    expect(renders[0]!.items[0].key).toBe("1");
+    // Only after it has rendered do the remaining sections batch.
+    const later = renders.slice(1).flatMap((body) =>
+      body.items.map((item: { key: string }) => item.key)
+    );
+    expect(later.length).toBeGreaterThan(1);
+    expect(renders.slice(1).some((body) => body.items.length > 1)).toBe(true);
+    expect(later).not.toContain("1");
+  });
+
   it("renders later OmniVoice sections in one batched call instead of one POST each", async () => {
     process.env.OMNIVOICE_TTS_URL =
       "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";

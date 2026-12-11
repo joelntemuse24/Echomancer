@@ -83,7 +83,11 @@ import {
   ensureOmniVoiceReference,
   type OmniVoicePrepared,
 } from "@/lib/tts/omnivoice-reference";
-import { chainOmniVoiceBatches, scanOmniVoiceSectionCache } from "@/lib/tts/omnivoice-dispatch";
+import {
+  chainOmniVoiceBatches,
+  scanOmniVoiceSectionCache,
+  type OmniVoiceStageHooks,
+} from "@/lib/tts/omnivoice-dispatch";
 import { synthesizeHybridOpening } from "@/lib/tts/providers/hybrid-opening";
 import { hybridOpeningEnabled, hybridOpeningVariantSuffix } from "@/lib/tts/hybrid-opening";
 import {
@@ -1390,6 +1394,14 @@ async function stageOmniVoiceWave(opts: {
   publishCached?: (indexes: number[]) => Promise<void>;
   /** The miss call's body is in and its rows are audio. */
   onResponse?: (status: number, indexes: number[]) => void;
+  /**
+   * True on this chain's first dispatch (see `OmniVoiceStageHooks`). That
+   * call renders the lowest missing index alone, because it is the section
+   * the listener is waiting on.
+   */
+  headFirst?: boolean;
+  /** This dispatch is about to post to the GPU. The chain counts these. */
+  onGpuBatch?: () => void;
   /** Indexes already proven absent this tick. Not read again. */
   knownMiss?: Set<number>;
   /** Indexes already proven cached this tick. Not read again. */
@@ -1462,7 +1474,10 @@ async function stageOmniVoiceWave(opts: {
   const scanned = cacheOn
     ? await scanOmniVoiceSectionCache({
         pending: opts.pending,
-        limitFor: omnivoiceMissLimit,
+        // The head dispatch budgets one row, so the scan reads just enough
+        // to locate the lowest miss and that miss renders alone. Later
+        // dispatches budget a page.
+        limitFor: () => omnivoiceMissLimit(opts.headFirst === true),
         knownMiss,
         knownHit,
         retry: retrying,
@@ -1473,7 +1488,7 @@ async function stageOmniVoiceWave(opts: {
       })
     : {
         leading: [] as number[],
-        misses: opts.pending.slice(0, omnivoiceMissLimit(opts.pending[0])),
+        misses: opts.pending.slice(0, omnivoiceMissLimit(opts.headFirst === true)),
         reads: 0,
       };
   const { leading, misses } = scanned;
@@ -1517,6 +1532,10 @@ async function renderOmniVoiceMisses(
     pauseStyle?: string | null;
     userId?: string | null;
     onResponse?: (status: number, indexes: number[]) => void;
+    /** First GPU batch of this chain: the listener's next section. */
+    headFirst?: boolean;
+    /** Announce the GPU POST to the chain before it goes out. */
+    onGpuBatch?: () => void;
     knownMiss?: Set<number>;
     knownHit?: Set<number>;
   },
@@ -1580,6 +1599,9 @@ async function renderOmniVoiceMisses(
     console.log(
       `[Job ${opts.jobId}] omnivoice dispatch since_pin_ms=${sincePin} prewarm_ms=${Date.now() - warmAt} sections=${misses.join(",")} speed=${(opts.pace ?? 1).toFixed(2)}`
     );
+    // This is the GPU call the chain counts. Announce it before the POST so
+    // a follow-up opened by `onResponse` is not treated as the head.
+    opts.onGpuBatch?.();
     const batch = await synthesizeOmniVoiceBatch({
       jobId: opts.jobId,
       catalogVoiceId: opts.catalogVoiceId,
@@ -3529,7 +3551,7 @@ async function runClaimedTick(
           cover.end();
         }
       };
-      const stageOmniVoice = (hooks: { onResponse: (status: number, indexes: number[]) => void }) =>
+      const stageOmniVoice = (hooks: OmniVoiceStageHooks) =>
         stageOmniVoiceWave({
           jobId,
           lease,
@@ -3557,6 +3579,8 @@ async function runClaimedTick(
           warm: omnivoiceWarm,
           publishCached: publishOmniVoiceIndexes,
           onResponse: hooks.onResponse,
+          headFirst: hooks.headFirst,
+          onGpuBatch: hooks.onGpuBatch,
           knownMiss,
           knownHit,
         });

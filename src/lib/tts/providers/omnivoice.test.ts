@@ -51,15 +51,14 @@ describe("OmniVoice is the default clone engine", () => {
     expect(usesModalClone("clone:abc")).toBe(true);
   });
 
-  it("sends six sections per later call and keeps the opening alone", () => {
-    // Section 0 (or any call with no earlier index) goes alone so first
-    // audio is not held for the rest of a page.
-    expect(omnivoiceMissLimit(0)).toBe(1);
-    expect(omnivoiceMissLimit(undefined)).toBe(1);
+  it("sends six sections per later call and keeps the head section alone", () => {
+    // The head dispatch is the section the listener is waiting on, whatever
+    // its index. A Fish hybrid opening stores section 0, so the next tick's
+    // head is section 1 (`job 252d55ad`).
+    expect(omnivoiceMissLimit(true)).toBe(1);
     // Every later dispatch renders the L4 page default in one generate, so
     // five sections are no longer five serial POSTs (job 252d55ad).
-    expect(omnivoiceMissLimit(1)).toBe(6);
-    expect(omnivoiceMissLimit(6)).toBe(6);
+    expect(omnivoiceMissLimit(false)).toBe(6);
     // The page default and ceiling are config, not constants in the caller.
     expect(omnivoiceBatchRows({} as NodeJS.ProcessEnv)).toBe(6);
     expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "99" } as NodeJS.ProcessEnv)).toBe(8);

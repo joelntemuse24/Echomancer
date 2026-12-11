@@ -3582,17 +3582,25 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   not need that redeploy. Cancel and drain abort the book's in-flight
   fetches. A follow-up that then finds the lease gone is caught on that
   job, so the worker process stays up.
-  Every OmniVoice call carries one page of sections. Section 0 goes alone,
-  so the opening section speaks in a few seconds. Every later dispatch
-  sends `OMNIVOICE_BATCH_SIZE` rows (default 6, max 8, the container's
-  `BATCH_MAX`) in one `generate`, which upstream decodes as one batch
-  across rows — the parallel path that a per-section POST loop was paying
-  for one at a time (`job 252d55ad` spent 85 s on five sections). Its
+  Every OmniVoice call carries one page of sections. The head dispatch —
+  the one that renders the lowest missing index, the section the listener
+  is waiting on — goes alone, whatever that index is. It is not "section
+  0": a Fish hybrid opening stores section 0, so the next tick's head is
+  section 1, and batching it with 2–6 stalled playback right after the
+  ~7.8 s opening on `job 252d55ad` (a batch returns only when every row
+  finishes). Every later dispatch sends `OMNIVOICE_BATCH_SIZE` rows
+  (default 6, max 8, the container's `BATCH_MAX`) in one `generate`, which
+  upstream decodes as one batch across rows — the parallel path that a
+  per-section POST loop was paying for one at a time (85 s across five
+  sections on that job). By then the head section is already rendering or
+  stored, so a full section is buffered behind the playhead. The chain
+  counts GPU batches, not stage calls, because the hybrid opening is a
+  stage call that never touches the GPU. Its
   file is playable as soon as it is stored; the Modal CPU master is not
   on that path. Later sections still master. The reference download and
   the GPU warm run together from the start of the tick. A restore that is
   already in flight is waited on, including after the tab hid. A hold that
-  has ended posts one `{warm:true}` then, and section 0 uses that
+  has ended posts one `{warm:true}` then, and the head section uses that
   container. The next call starts once the previous body has been read
   and the rows are audio, before pause capping and the cache write. The
   download is not overlapped: `@modal.concurrent(max_inputs=1)` is still

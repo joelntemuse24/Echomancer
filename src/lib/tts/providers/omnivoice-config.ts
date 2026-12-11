@@ -106,19 +106,29 @@ export function omnivoiceBatchRows(env: NodeJS.ProcessEnv = process.env): number
 /**
  * How many sections one dispatch sends.
  *
- * Section 0 (and any call with no earlier index) goes alone so first audio
- * is not held for the rest of a page. Every later dispatch renders
- * {@link omnivoiceBatchRows} sections in one `generate`, which upstream
- * decodes as one batch across rows — the parallel path that a per-section
- * POST loop was paying for one section at a time (`job 252d55ad` spent
- * 85 s on five sections, one cold restore included). The container still
- * serves one input at a time (`@modal.concurrent(max_inputs=1)`), so this
- * widens a call instead of opening a second container; the next call is
- * posted only once the previous body has been read.
+ * The **head** dispatch — the very first GPU call of a tick, the one that
+ * renders the lowest missing index — sends one row. That is the section the
+ * listener is waiting on right now, so it must land as fast as possible.
+ * Every later dispatch sends {@link omnivoiceBatchRows} sections in one
+ * `generate`, which upstream decodes as one batch across rows — the parallel
+ * path a per-section POST loop was paying for one at a time (`job 252d55ad`
+ * spent 85 s on five sections, one cold restore included). By the time those
+ * batch calls post, the head section is already rendering or stored, so a
+ * ~150 s section is buffered behind the playhead.
+ *
+ * The head is not "index 0". A Fish hybrid opening stores section 0, so the
+ * next tick's first OmniVoice miss is section 1 (`job 252d55ad`). Keying the
+ * rule off the index batched sections 1–6 together, and because a batch
+ * returns only when every row finishes, playback stalled right after the
+ * 7.8 s opening instead of walking a buffered section.
+ *
+ * The container still serves one input at a time
+ * (`@modal.concurrent(max_inputs=1)`), so batching widens a call instead of
+ * opening a second container; the next call is posted only once the previous
+ * body has been read.
  */
-export function omnivoiceMissLimit(firstMiss?: number): number {
-  if (firstMiss == null || firstMiss <= 0) return 1;
-  return omnivoiceBatchRows();
+export function omnivoiceMissLimit(headFirst: boolean): number {
+  return headFirst ? 1 : omnivoiceBatchRows();
 }
 
 export function omnivoiceSectionChars(env: NodeJS.ProcessEnv = process.env): number {
