@@ -244,8 +244,8 @@ def test_plan_pieces_reproduces_upstreams_chunk_width():
     Upstream derives its chunk width from the model's own estimate:
     `audio_chunk_duration * frame_rate / avg_tokens_per_char`, i.e.
     `audio_chunk_duration * chars / estimated_seconds`. `plan_pieces` is fed
-    exactly that rate, so the two widths agree by construction — only the cut
-    position and the join change, not how much audio one pass speaks.
+    exactly that rate, so each piece lands within that same width — only the
+    cut position and the join change, not how much audio one pass speaks.
 
     This holds whatever the estimate's calibration is, because both sides use
     the same estimate. That matters: upstream's estimate is relative to the
@@ -253,12 +253,22 @@ def test_plan_pieces_reproduces_upstreams_chunk_width():
     clock instead would not line up.
     """
     chars = 2482  # job 252d55ad section 1
+    text = ("Mara stopped at the bridge and listened to the water as it passed "
+            "through the reeds. ") * 26
+    text = text[:chars]
+    frame_rate = 75.0
     for estimated_seconds in (172.0, 385.3):
         rate = chars / estimated_seconds
-        frame_rate = 75.0
         avg_tokens_per_char = (estimated_seconds * frame_rate) / chars
         upstream_width = int(PIECE_TARGET_S * frame_rate / avg_tokens_per_char)
-        assert PIECE_TARGET_S * rate == pytest.approx(upstream_width, abs=1.0)
+        pieces = plan_pieces(text, chars_per_second=rate)
+        assert len(pieces) > 1
+        # Every piece is within one upstream chunk width of the target, never
+        # past the hard ceiling, and the full text survives in order.
+        for piece in pieces:
+            assert len(piece) <= upstream_width + 8, (len(piece), upstream_width)
+            assert len(piece) / rate <= PIECE_MAX_S + 0.5
+        assert " ".join(pieces).split() == text.split()
     # With the wall-clock estimate this row splits into the observed seam count.
     assert 10 <= round(chars / (PIECE_TARGET_S * (chars / 172.0))) <= 14
 
