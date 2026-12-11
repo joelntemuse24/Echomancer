@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from typing import Any
 
 APP_NAME_DEFAULT = "echomancer-omnivoice"
@@ -80,22 +81,62 @@ TRANSCRIPT_MAX_CHARS = 2_000
 
 SAMPLE_RATE = 24_000
 
-# Long-form sub-splitting inside one row.
+# Long-form coherence window inside one row.
 #
-# Upstream splits a row into `audio_chunk_duration` (15 s) pieces and stitches
-# them through `cross_fade_chunks` once the row's estimated duration passes
-# `audio_chunk_threshold` (30 s). `cross_fade_chunks` inserts `silence/3` of
-# digital silence plus a fade on each side of every cut — the 0.09–0.12 s
-# drop-out and the delivery reset a listener hears mid-section (job 252d55ad
-# had 11–14 of them in every section).
+# Upstream renders a long row as several short passes, and the evidence says
+# that is required, not incidental: on `job 252d55ad` section 1 (2,482 chars,
+# ~172 s) upstream's chunking measured **0.981** Whisper similarity to the
+# source, and the same payload and seed rendered as one 172 s pass measured
+# **0.013** — repetitive nonsense, no real pauses. So a row longer than the
+# coherent window must be rendered as several short passes.
 #
-# A row is already packed to what one `generate` can speak: at most
-# `ITEM_TEXT_MAX_CHARS` (4,000) characters, which at the slowest measured
-# narration rate this repo uses for budgeting (13 chars/s, `modal/s2_contract.py`)
-# is ~308 s of audio. A threshold above that cannot trigger, so this row is
-# always one piece. 1000 s is upstream's own `examples/run_eval.sh` value for
-# "do not sub-split"; it is a disable switch, not a measured target.
-CHUNK_THRESHOLD_S = 1000.0
+# Upstream does that itself, but two things in its splitter are wrong for a
+# book. `chunk_text_punctuation` treats `.,;:!?` — commas included — as split
+# points, so pieces break mid-sentence. And `cross_fade_chunks` ramps each
+# piece's tail to **zero**, inserts 0.1 s of digital zeros (`silence/3` of its
+# 0.3 s default), then ramps back in: the 0.09–0.12 s / −180 dB dip a
+# listener hears as a seam, 11–14 times per section.
+#
+# This worker therefore splits the text itself, at **sentence** boundaries,
+# into pieces inside the coherent window, renders them as extra rows of the
+# same `generate`, and joins them with an equal-power crossfade (a sum, never
+# a fade to zero).
+#
+# 15 s is upstream's own `audio_chunk_duration` default — the chunk target its
+# splitter used in the 0.981 run — so this window is kept exactly, not widened
+# (widening it is what produced 0.013). Only the split point (sentence, not
+# comma) and the join (equal-power, not fade-to-zero) change.
+# `PIECE_MAX_S` bounds a single over-long sentence.
+#
+# The window is measured in the **model's own estimated duration**, not wall
+# clock. `plan_pieces` is fed `chars_per_second = len(text) / estimate(text)`,
+# so `target_s * rate` is the same character count upstream derives from
+# `audio_chunk_duration * frame_rate / avg_tokens_per_char`. That is
+# deliberate: it reproduces the width of the run that scored 0.981, and only
+# changes where the cut lands and how the pieces are rejoined.
+PIECE_TARGET_S = 15.0
+# Hard ceiling for one piece. A piece past this is where coherence starts to
+# go, so an over-long single sentence is cut further.
+PIECE_MAX_S = 25.0
+
+# Upstream's own gate, `audio_chunk_threshold`, is not set here as a constant.
+# It compares `_estimate_target_tokens(row)` against `threshold*frame_rate`,
+# and that estimate scales with the reference clip — the same 15 s of speech
+# estimates differently for two clones (2.24x the wall duration on
+# `job 252d55ad`). A fixed number could therefore clear one book's pieces and
+# still re-split another's, bringing the comma split and the fade-to-zero join
+# back. `_no_split_threshold` in the worker asks upstream's estimator for the
+# longest piece in the group and sits one frame above it, so the gate is
+# guaranteed not to fire.
+#
+# It is deliberately not part of the cache identity: every gate at or above the
+# longest piece makes upstream's splitter a no-op, so those values all render
+# identical audio. Only the piece window and the join change the take.
+
+# Fallback gate, in frames, for the degenerate case where no estimate can be
+# made (an empty piece list). Upstream's `int(threshold * frame_rate)` then has
+# to clear any realistic row.
+FALLBACK_THRESHOLD_FRAMES = 75 * 60
 
 # The HTTP handler is not cancelled when the worker's fetch aborts. This is
 # the cap on a running GPU call, in seconds. The TypeScript client waits at
@@ -118,10 +159,20 @@ STARTUP_TIMEOUT_S = 90
 # Cache identity. fp16, the decode step count, and whether the single
 # upstream reference trim is on. Nothing else: a git SHA would throw away
 # paid audio on a comment-only deploy. `raw` means preprocess_prompt is off.
+def piece_recipe_id() -> str:
+    """The piece/join recipe, readable on purpose (mirror of the TS variant).
+
+    Only what changes the audio: the piece window and the join. The upstream
+    gate is derived per call and is not identity (see `FALLBACK_THRESHOLD_FRAMES`).
+    """
+
+    return f"p{PIECE_TARGET_S:g}-{PIECE_MAX_S:g}j{JOIN_CROSSFADE_S:g}"
+
+
 def recipe_id(*, num_step: int, preprocess_prompt: bool) -> str:
     step = _clamp_int(num_step, NUM_STEP_DEFAULT, NUM_STEP_MIN, NUM_STEP_MAX)
     trim = "trim" if preprocess_prompt else "raw"
-    return f"omnivoice-fp16-step{step}-{trim}"
+    return f"omnivoice-fp16-step{step}-{trim}-{piece_recipe_id()}"
 
 
 class OmniVoiceRequestError(ValueError):
@@ -135,6 +186,168 @@ def gpu_name(env: dict[str, str] | None = None) -> str:
     if raw not in GPU_CHOICES:
         return GPU_DEFAULT
     return raw
+
+
+# Overlap used to join two rendered pieces. Upstream's `cross_fade_chunks`
+# already spends 0.1 s at each boundary (`silence_duration / 3` of its 0.3 s
+# default), but it spends it on a ramp to digital zero plus 0.1 s of zeros.
+# The same 0.1 s window is used here as an **equal-power crossfade**: the
+# outgoing tail and incoming head are summed, so the join never reaches zero
+# and never inserts silence. No new window length is invented.
+JOIN_CROSSFADE_S = 0.1
+
+# Upstream treats these as sentence ends. Commas are deliberately absent:
+# `chunk_text_punctuation` splits on them, which is what broke pieces
+# mid-sentence.
+SENTENCE_TERMINALS = ".!?…"
+CLOSERS = "\"'”’)]}»"
+
+# Titles whose trailing period is not a sentence end.
+ABBREVIATIONS = {
+    "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "rev.", "fr.",
+    "hon.", "pres.", "gov.", "capt.", "gen.", "sen.", "rep.", "col.",
+    "maj.", "lt.", "cmdr.", "sgt.", "cpl.", "co.", "corp.", "inc.",
+    "ltd.", "est.", "dept.", "st.", "ave.", "blvd.", "rd.", "mt.",
+    "ft.", "no.", "vs.", "etc.", "approx.", "fig.", "def.",
+    "jan.", "feb.", "mar.", "apr.", "jun.", "jul.", "aug.", "sep.",
+    "sept.", "oct.", "nov.", "dec.", "e.g.", "i.e.",
+}
+
+
+def sentence_units(text: str) -> list[str]:
+    """Split into sentences, keeping each one's own punctuation.
+
+    A terminator only ends a unit when what follows is whitespace, so
+    ``Dr. King`` and ``3.50`` stay inside their sentence, and a closing quote
+    or bracket after the mark travels with the sentence.
+    """
+
+    units: list[str] = []
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        char = text[i]
+        if char not in SENTENCE_TERMINALS:
+            i += 1
+            continue
+        # Absorb a run of terminators plus closing marks ("...", `?"`).
+        end = i + 1
+        while end < n and text[end] in SENTENCE_TERMINALS:
+            end += 1
+        while end < n and text[end] in CLOSERS:
+            end += 1
+        if end < n and not text[end].isspace():
+            i = end
+            continue
+        candidate = text[start:end].strip()
+        last = candidate.split()[-1].lower() if candidate.split() else ""
+        if char == "." and last in ABBREVIATIONS:
+            i = end
+            continue
+        if candidate:
+            units.append(candidate)
+        start = end
+        i = end
+    tail = text[start:].strip()
+    if tail:
+        units.append(tail)
+    return units
+
+
+def split_oversized(unit: str, max_chars: int) -> list[str]:
+    """Cut one over-long sentence at a clause, then a word, then a raw slice."""
+
+    if len(unit) <= max_chars:
+        return [unit]
+    for pattern in (r"(?<=[,;:])\s+", r"\s+"):
+        parts: list[str] = []
+        current = ""
+        for word in re.split(pattern, unit):
+            candidate = f"{current} {word}".strip() if current else word
+            if len(candidate) <= max_chars:
+                current = candidate
+                continue
+            if current:
+                parts.append(current)
+            current = word
+        if current:
+            parts.append(current)
+        if all(len(part) <= max_chars for part in parts):
+            return parts
+    # A single token longer than the cap: slice it so the row still fits.
+    return [unit[i : i + max_chars] for i in range(0, len(unit), max_chars)]
+
+
+def plan_pieces(
+    text: str,
+    *,
+    chars_per_second: float,
+    target_s: float = PIECE_TARGET_S,
+    max_s: float = PIECE_MAX_S,
+) -> list[str]:
+    """Sentence-aligned pieces inside OmniVoice's coherent window.
+
+    `chars_per_second` comes from the model's own duration estimate for this
+    row, so the window follows the reference's pace rather than a constant
+    typed here. Pieces are packed up to `target_s` of audio and never exceed
+    `max_s`; a single sentence that long is cut further by
+    `split_oversized`. Text that is already short comes back as one piece, so
+    a short row is unchanged.
+    """
+
+    body = text.strip()
+    if not body:
+        return []
+    rate = chars_per_second if chars_per_second > 0 else 0.0
+    if rate <= 0:
+        return [body]
+    target_chars = max(1, int(target_s * rate))
+    max_chars = max(1, int(max_s * rate))
+    pieces: list[str] = []
+    current = ""
+    for unit in sentence_units(body):
+        for part in split_oversized(unit, max_chars):
+            candidate = f"{current} {part}".strip() if current else part
+            if len(candidate) <= target_chars:
+                current = candidate
+                continue
+            if current:
+                pieces.append(current)
+            current = part
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def crossfade_samples(sample_rate: int, overlap_s: float = JOIN_CROSSFADE_S) -> int:
+    """Samples of equal-power overlap used to join two pieces."""
+
+    return max(0, int(overlap_s * sample_rate))
+
+
+def crossfade_gains(count: int) -> tuple[list[float], list[float]]:
+    """`(outgoing, incoming)` weights for an equal-power join of `count` samples.
+
+    `cos`/`sin` over a quarter turn, so `out**2 + in**2 == 1` at every sample:
+    the join holds constant power instead of dipping. Upstream ramps the
+    outgoing tail linearly to **zero** and then inserts digital zeros, which
+    is the −180 dB dip; here the outgoing gain never has to reach zero across
+    a gap, because the incoming piece starts at the same instant.
+
+    Stdlib only so `pytest modal` can check the curve without numpy.
+    """
+
+    import math
+
+    if count <= 0:
+        return [], []
+    if count == 1:
+        return [1.0], [0.0]
+    step = (math.pi / 2.0) / (count - 1)
+    outgoing = [math.cos(step * i) for i in range(count)]
+    incoming = [math.sin(step * i) for i in range(count)]
+    return outgoing, incoming
 
 
 def max_containers(env: dict[str, str] | None = None) -> int:

@@ -10,8 +10,8 @@ import {
 } from "@/lib/tts/omnivoice-align";
 import { trackPitchTrack, type PitchFrame } from "@/lib/tts/squeak-guard";
 import {
-  OMNIVOICE_CHUNK_THRESHOLD_S,
   omnivoiceCacheVariant,
+  omnivoicePieceRecipeId,
 } from "@/lib/tts/providers/omnivoice-config";
 import { takehomeSectionCacheKey } from "@/lib/tts/process-job";
 
@@ -160,7 +160,7 @@ describe("OmniVoice speech speed", () => {
 });
 
 describe("OmniVoice cache key", () => {
-  const base = `omnivoice-fp16-step16-raw-ref10-w160-c${OMNIVOICE_CHUNK_THRESHOLD_S}`;
+  const base = `omnivoice-fp16-step16-raw-ref10-w160-${omnivoicePieceRecipeId()}`;
   it("changes when the speed changes", () => {
     expect(omnivoiceCacheVariant(process.env)).toBe(`${base}-spd1.00`);
     expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 136 }))).toBe(
@@ -182,5 +182,19 @@ describe("OmniVoice cache key", () => {
     expect(takehomeSectionCacheKey({ ...key, speed: 1 })).not.toBe(
       takehomeSectionCacheKey({ ...key, speed: 0.79 })
     );
+  });
+
+  it("never replays a take from the broken recipes", () => {
+    const variant = omnivoiceCacheVariant(process.env);
+    // A take from the comma-split / fade-to-zero join, or from the single
+    // 172 s pass that lost coherence (Whisper match 0.013), is different
+    // audio and must never answer this key.
+    expect(variant).toMatch(
+      /^omnivoice-fp16-step16-raw-ref10-w160-p15-25j0\.1-spd1\.00$/
+    );
+    expect(variant).not.toContain("c1000");
+    // The previous shape had the gate where the piece recipe now sits.
+    expect(variant).not.toMatch(/w160-c\d+-spd/);
+    expect(variant).toContain(omnivoicePieceRecipeId());
   });
 });

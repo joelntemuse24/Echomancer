@@ -3605,15 +3605,31 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   and the rows are audio, before pause capping and the cache write. The
   download is not overlapped: `@modal.concurrent(max_inputs=1)` is still
   that input until the body arrives, and a second POST then opens another
-  container, so batching is what widens a call. Upstream must not sub-split
-  a row: `_render` passes `audio_chunk_threshold=CHUNK_THRESHOLD_S`
-  (1000 s, upstream's own eval value) on every `generate`, because the
-  30 s default cuts the row into 15 s pieces stitched by `cross_fade_chunks`
-  with 0.1 s of digital silence and a fade at every cut (the 11–14 seams
-  per section on `job 252d55ad`). A packed row is at most 4,000 characters,
-  so it cannot reach 1000 s and always stays one piece. The threshold is
-  part of `omnivoiceCacheVariant` (`-c1000`), so an older stitched take is
-  not replayed. Publishing
+  container, so batching is what widens a call.
+
+  A long row is split by this worker, not upstream. Upstream's long-form
+  path is wrong for a book on both ends: `chunk_text_punctuation` treats
+  `.,;:!?` — commas included — as split points, and `cross_fade_chunks`
+  ramps each piece's tail to **zero**, inserts 0.1 s of digital zeros
+  (`silence/3` of its 0.3 s default), then ramps back in. That is the
+  0.09–0.12 s / −180 dB dip heard 11–14 times per section on `job 252d55ad`.
+  Rendering the row as one pass instead is worse: the same payload and seed
+  measured **0.981** Whisper similarity with upstream's chunking and
+  **0.013** as a single 172 s pass. So `_render` plans pieces at **sentence**
+  boundaries (`plan_pieces`) with `PIECE_TARGET_S` 15 s and `PIECE_MAX_S`
+  25 s, sized from the model's own duration estimate so the window follows
+  the reference's pace. Pieces go out as rows of the same `generate` (in
+  pages of `BATCH_MAX` when a section splits wider than that), and
+  `join_pieces` joins them with an equal-power `cos`/`sin` crossfade
+  (`crossfade_gains`) over the same 0.1 s window, so the boundary sums
+  instead of dipping. Per-piece `fade_duration`/`pad_duration` are passed as
+  0 so a piece arrives at full level, and one fade covers the joined row's
+  outer edges. Upstream's gate (`audio_chunk_threshold`) is derived per call
+  from the longest piece (`_no_split_threshold`), because its estimate is
+  relative to the reference and a fixed value could let a piece reach its
+  comma splitter. The piece recipe is `omnivoiceCacheVariant`'s
+  `-p15-25j0.1`, so a take from the stitched or single-pass recipes is not
+  replayed. Publishing
   still runs beside that one follow-up. A master or the final concat that
   times out at CPU accept is watched for about 12s (`CPU_LATE_OBJECT_MS`),
   including an accept that has not heartbeated yet. It is published when
