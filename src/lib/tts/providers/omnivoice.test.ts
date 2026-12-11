@@ -5,6 +5,7 @@ import { logUsage } from "@/lib/turso/jobs";
 import { startFishHttpStream } from "./fish";
 import { usesModalClone } from "./modal-clone";
 import {
+  omnivoiceBatchRows,
   omnivoiceMissLimit,
   omnivoiceFallbackPin,
   omnivoiceTimeoutHoldSec,
@@ -50,10 +51,18 @@ describe("OmniVoice is the default clone engine", () => {
     expect(usesModalClone("clone:abc")).toBe(true);
   });
 
-  it("sends six sections per call and stops at eight on an L4", () => {
-    expect(omnivoiceMissLimit(0)).toBe(1);
-    expect(omnivoiceMissLimit(1)).toBe(1);
-    expect(omnivoiceMissLimit(6)).toBe(1);
+  it("sends six sections per later call and keeps the head section alone", () => {
+    // The head dispatch is the section the listener is waiting on, whatever
+    // its index. A Fish hybrid opening stores section 0, so the next tick's
+    // head is section 1 (`job 252d55ad`).
+    expect(omnivoiceMissLimit(true)).toBe(1);
+    // Every later dispatch renders the L4 page default in one generate, so
+    // five sections are no longer five serial POSTs (job 252d55ad).
+    expect(omnivoiceMissLimit(false)).toBe(6);
+    // The page default and ceiling are config, not constants in the caller.
+    expect(omnivoiceBatchRows({} as NodeJS.ProcessEnv)).toBe(6);
+    expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "99" } as NodeJS.ProcessEnv)).toBe(8);
+    expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "3" } as NodeJS.ProcessEnv)).toBe(3);
   });
 
   it("falls back to S2, then Fish, then nothing", () => {

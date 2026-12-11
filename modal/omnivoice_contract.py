@@ -45,6 +45,19 @@ SCALEDOWN_MAX_S = 10
 # One HTTP call, several sentences or sections, packed into one generate.
 # Six is the L4 default: a page of short sections stays under 24 GB. Eight
 # is the hard cap so a long row cannot open a wide batch on that GPU.
+#
+# This is the container's capacity, not the app's policy: the caller decides
+# how many rows to send (`omnivoiceBatchRows`, default `BATCH_DEFAULT`), and
+# `_render` rejects anything past `BATCH_MAX`. Rows are decoded together in
+# one packed forward, so six rows cost one call instead of six — the parallel
+# path a per-section POST loop was paying for one at a time.
+#
+# Wall time is bounded by numbers already measured on this app, not by a new
+# rate constant. A warm OmniVoice section took 12.9–15.0 s (`job 252d55ad`),
+# so a full page of 6 is at worst ~90 s of compute inside the 600 s
+# `CONTAINER_TIMEOUT_S`, and a call that still overruns the client wait parks
+# the book (`OmniVoiceColdError` `timedOut`) instead of failing it.
+BATCH_DEFAULT = 6
 BATCH_MAX = 8
 
 # Upstream's faster setting. 32 is the paper default; 16 is the documented
@@ -66,6 +79,23 @@ REFERENCE_MAX_BYTES = 15 * 1024 * 1024
 TRANSCRIPT_MAX_CHARS = 2_000
 
 SAMPLE_RATE = 24_000
+
+# Long-form sub-splitting inside one row.
+#
+# Upstream splits a row into `audio_chunk_duration` (15 s) pieces and stitches
+# them through `cross_fade_chunks` once the row's estimated duration passes
+# `audio_chunk_threshold` (30 s). `cross_fade_chunks` inserts `silence/3` of
+# digital silence plus a fade on each side of every cut — the 0.09–0.12 s
+# drop-out and the delivery reset a listener hears mid-section (job 252d55ad
+# had 11–14 of them in every section).
+#
+# A row is already packed to what one `generate` can speak: at most
+# `ITEM_TEXT_MAX_CHARS` (4,000) characters, which at the slowest measured
+# narration rate this repo uses for budgeting (13 chars/s, `modal/s2_contract.py`)
+# is ~308 s of audio. A threshold above that cannot trigger, so this row is
+# always one piece. 1000 s is upstream's own `examples/run_eval.sh` value for
+# "do not sub-split"; it is a disable switch, not a measured target.
+CHUNK_THRESHOLD_S = 1000.0
 
 # The HTTP handler is not cancelled when the worker's fetch aborts. This is
 # the cap on a running GPU call, in seconds. The TypeScript client waits at
@@ -132,9 +162,17 @@ def scaledown_seconds(env: dict[str, str] | None = None) -> int:
 
 
 def batch_limit(env: dict[str, str] | None = None) -> int:
-    """One section per call. The container still accepts a short list."""
+    """Rows one call may carry.
+
+    The caller decides how many sections to send (the app's
+    `omnivoiceBatchRows`); the container accepts up to this many. It is
+    `BATCH_MAX` and not 1: the app renders a page of sections in one
+    `generate` instead of one serial POST per section, and one input per
+    container is still what `@modal.concurrent(max_inputs=1)` enforces.
+    """
+
     del env
-    return 1
+    return BATCH_MAX
 
 
 def num_step(env: dict[str, str] | None = None) -> int:

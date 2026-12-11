@@ -15,7 +15,6 @@ import {
 } from "@/lib/tts/narrator-suggestion";
 import {
   LISTEN_PREP_MAX_ATTEMPTS,
-  listenPrepChunkTimeoutMs,
   prepareForListening,
   type ListenChunkRecord,
   type ListenNote,
@@ -34,24 +33,6 @@ export const LISTEN_CLEANED_NAME = "listen-cleaned.txt";
 export const LISTEN_PREP_NAME = "listen-prep.json";
 
 const inflight = new Map<string, Promise<ListenPrepCache | null>>();
-
-/** The tick cannot finish a model pass. The job should be queued again. */
-export class ListenPrepDeferredError extends Error {
-  constructor() {
-    super("listen-prep deferred until a later tick");
-    this.name = "ListenPrepDeferredError";
-  }
-}
-
-/**
- * Whether a full model pass fits in the time left before a tick deadline.
- * Exported so the freeze path can requeue instead of starting a pass it
- * cannot finish inside the tick.
- */
-export function modelPassFits(deadlineMs?: number): boolean {
-  if (deadlineMs == null) return true;
-  return deadlineMs - Date.now() >= listenPrepChunkTimeoutMs();
-}
 
 export type ListenPrepCache = {
   text: string;
@@ -280,9 +261,12 @@ async function writePrep(
 
 /**
  * Run cleanup at most once for this upload. A fresh running marker means
- * another caller already started it; this waits briefly, then reuses the
- * result. A settled miss (no notes) is cached so the narrator route does
- * not try again.
+ * another caller already started it; this waits briefly for that one, then
+ * reuses the result. A settled miss (no notes) is cached so the narrator
+ * route does not try again.
+ *
+ * This is a background path: freeze never calls it. Its caller is the worker
+ * handoff at extract (or the narrator suggestion), and no book waits on it.
  */
 export async function ensureListenPrep(
   uploadId: string,
@@ -291,7 +275,6 @@ export async function ensureListenPrep(
     fetch?: ListenPrepFetch;
     label?: string;
     waitMs?: number;
-    deadlineMs?: number;
     /** Require a pass that protected chapter headings; re-runs an unprotected cache. */
     protect?: boolean;
   }
@@ -315,14 +298,11 @@ async function runListenPrep(
     fetch?: ListenPrepFetch;
     label?: string;
     waitMs?: number;
-    deadlineMs?: number;
     protect?: boolean;
   }
 ): Promise<ListenPrepCache | null> {
   const hash = sourceHash(rawText);
   const protect = opts?.protect === true;
-  const budgetLeft = () =>
-    opts?.deadlineMs == null ? null : Math.max(0, opts.deadlineMs - Date.now());
   const record = await readRecord(uploadId);
   const same = record?.sourceHash === hash;
   // An unprotected pass may have dropped headings; its chunks are not reused.
@@ -337,17 +317,14 @@ async function runListenPrep(
     typeof record.startedAt === "number" &&
     Date.now() - record.startedAt < 120_000;
   if (fresh) {
-    const requested = opts?.waitMs ?? 8_000;
-    const left = budgetLeft();
     const found = await waitForRunningPrep(
       uploadId,
       rawText,
-      left == null ? requested : Math.min(requested, left),
+      opts?.waitMs ?? 8_000,
       record,
       protect
     );
     if (found) return found;
-    if (!modelPassFits(opts?.deadlineMs)) throw new ListenPrepDeferredError();
   }
   if (same && (record?.attempts || 0) >= LISTEN_PREP_MAX_ATTEMPTS) {
     const best = await readListenPrepBest(uploadId, rawText, { protect });
@@ -360,7 +337,6 @@ async function runListenPrep(
       };
     }
   }
-  if (!modelPassFits(opts?.deadlineMs)) throw new ListenPrepDeferredError();
   try {
     await writeRunning(uploadId, hash, record, protect);
   } catch {

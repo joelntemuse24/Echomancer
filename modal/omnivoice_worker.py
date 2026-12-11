@@ -25,7 +25,12 @@ GPU after restore; the default also snapshots GPU memory, including the
 FlashInfer graphs. A missing FlashInfer package logs and stays on PyTorch.
 Reference silence-trim is off
 unless the request sets `preprocess_prompt` (the worker only does that when
-`OMNIVOICE_PREPROCESS=1`). Output fade and pad stay off.
+`OMNIVOICE_PREPROCESS=1`). `postprocess_output=False` turns off upstream's
+silence *removal* only. Upstream still applies its `fade_and_pad_audio`
+edge pass at the row's own ends (its 0.1s defaults, which the worker does
+not override); that is a section boundary the app already crossfades, not
+a mid-section seam. Mid-section seams come from upstream's long-form
+chunking, which this worker disables with `CHUNK_THRESHOLD_S`.
 
 Secret `echomancer-omnivoice`: `OMNIVOICE_TOKEN`. The HTTP handler compares
 `Authorization: Bearer` or `x-echomancer-token`. An empty token answers 401.
@@ -53,6 +58,8 @@ except ImportError:  # pragma: no cover
 
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
+    BATCH_MAX,
+    CHUNK_THRESHOLD_S,
     CONTAINER_TIMEOUT_S,
     STARTUP_TIMEOUT_S,
     OPENING_SECTION_CHARS,
@@ -429,7 +436,7 @@ class OmniVoiceWorker:
 
     def _render(self, body: dict[str, Any]) -> dict[str, Any]:
         # The cap is the contract max, not how many containers the app may open.
-        parsed = parse_batch_request(body, batch_max=8)
+        parsed = parse_batch_request(body, batch_max=BATCH_MAX)
         waveform, sr = _load_reference(parsed["reference_audio"])
         texts = [item["text"] for item in parsed["items"]]
         started = time.perf_counter()
@@ -452,6 +459,11 @@ class OmniVoiceWorker:
                 "num_step": parsed["num_step"],
                 "preprocess_prompt": parsed["preprocess_prompt"],
                 "postprocess_output": False,
+                # Each row is already a packed section. Upstream's 30 s
+                # default would sub-split it every 15 s and stitch the pieces
+                # with a fade plus digital silence, which is the seam a
+                # listener hears mid-section.
+                "audio_chunk_threshold": CHUNK_THRESHOLD_S,
             }
             if parsed["speed"] is not None:
                 gen_kwargs["speed"] = parsed["speed"]

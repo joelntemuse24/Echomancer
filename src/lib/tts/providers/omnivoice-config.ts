@@ -15,6 +15,15 @@ export const OMNIVOICE_FALLBACK_WARNING =
 export const OMNIVOICE_USAGE_ACTION = "omnivoice_clone";
 
 export const OMNIVOICE_NUM_STEP_DEFAULT = 16;
+/**
+ * Upstream's long-form split threshold, mirrored from `CHUNK_THRESHOLD_S` in
+ * `modal/omnivoice_contract.py`. A row is already packed to what one
+ * `generate` can speak, so the container asks upstream not to sub-split it
+ * into 15 s pieces stitched with fades and digital silence. The value is in
+ * the cache variant because the same text renders differently with and
+ * without it. `omnivoice-contract-mirror.test.ts` fails if the two drift.
+ */
+export const OMNIVOICE_CHUNK_THRESHOLD_S = 1000;
 export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
 export const OMNIVOICE_SECTION_CHARS_MIN = 800;
 export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
@@ -42,6 +51,10 @@ export function omnivoiceFallbackPin(
  * `modal/omnivoice_contract.py` (fp16, step count, container reference
  * trim). `-ref10` is the stored reference. `-w160` is the whole-sample
  * pace target, so a take paced from the 10s window is not replayed.
+ * `-c` is the container's long-form chunk threshold: the same text rendered
+ * with upstream's 30s default is stitched from 15s pieces and sounds
+ * different, so it must not replay a whole-section take. The value is
+ * mirrored from `CHUNK_THRESHOLD_S` by `omnivoice-contract-mirror.test.ts`.
  * `-spd` is the pace sent on the request.
  * Sparse and normal keeps differ in the hashed section text, not here.
  */
@@ -51,7 +64,7 @@ export function omnivoiceCacheVariant(
 ): string {
   const step = omnivoiceNumStep(env);
   const trim = omnivoicePreprocess(env) ? "trim" : "raw";
-  return `omnivoice-fp16-step${step}-${trim}-ref10-w160-spd${omnivoiceSpeedLabel(speed)}`;
+  return `omnivoice-fp16-step${step}-${trim}-ref10-w160-c${OMNIVOICE_CHUNK_THRESHOLD_S}-spd${omnivoiceSpeedLabel(speed)}`;
 }
 
 /** Two decimals inside 0.75–1.0. Omitted speed is 1.00. */
@@ -71,13 +84,51 @@ export function omnivoicePreprocess(env: NodeJS.ProcessEnv = process.env): boole
 }
 
 /**
- * One section per GPU call. A multi-section `generate` holds every row
- * until the page finishes, so the listener waits on the slowest section.
- * A second HTTP call while that body is still in flight would open
- * another container; the next section starts only after the body is read.
+ * Rows in one GPU call.
+ *
+ * `modal/omnivoice_contract.py` accepts up to `BATCH_MAX` rows in one
+ * `generate`, and `BATCH_DEFAULT` is the page its L4 budget was measured
+ * with. Those numbers are mirrored here by `omnivoice-contract-mirror.test.ts`
+ * rather than chosen in TypeScript.
  */
-export function omnivoiceMissLimit(_firstMiss?: number): number {
-  return 1;
+export const OMNIVOICE_BATCH_DEFAULT = 6;
+export const OMNIVOICE_BATCH_MAX = 8;
+
+export function omnivoiceBatchRows(env: NodeJS.ProcessEnv = process.env): number {
+  return clampInt(
+    env.OMNIVOICE_BATCH_SIZE,
+    OMNIVOICE_BATCH_DEFAULT,
+    1,
+    OMNIVOICE_BATCH_MAX
+  );
+}
+
+/**
+ * How many sections one dispatch sends.
+ *
+ * The **head** dispatch — the very first GPU call of a tick, the one that
+ * renders the lowest missing index — sends one row. That is the section the
+ * listener is waiting on right now, so it must land as fast as possible.
+ * Every later dispatch sends {@link omnivoiceBatchRows} sections in one
+ * `generate`, which upstream decodes as one batch across rows — the parallel
+ * path a per-section POST loop was paying for one at a time (`job 252d55ad`
+ * spent 85 s on five sections, one cold restore included). By the time those
+ * batch calls post, the head section is already rendering or stored, so a
+ * ~150 s section is buffered behind the playhead.
+ *
+ * The head is not "index 0". A Fish hybrid opening stores section 0, so the
+ * next tick's first OmniVoice miss is section 1 (`job 252d55ad`). Keying the
+ * rule off the index batched sections 1–6 together, and because a batch
+ * returns only when every row finishes, playback stalled right after the
+ * 7.8 s opening instead of walking a buffered section.
+ *
+ * The container still serves one input at a time
+ * (`@modal.concurrent(max_inputs=1)`), so batching widens a call instead of
+ * opening a second container; the next call is posted only once the previous
+ * body has been read.
+ */
+export function omnivoiceMissLimit(headFirst: boolean): number {
+  return headFirst ? 1 : omnivoiceBatchRows();
 }
 
 export function omnivoiceSectionChars(env: NodeJS.ProcessEnv = process.env): number {

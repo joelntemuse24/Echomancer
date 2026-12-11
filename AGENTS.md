@@ -597,12 +597,14 @@ line fills the suggestion in when the notes are ready. The cleaned text and
 a hash of the source are stored as `pdfs/<uploadId>/listen-cleaned.txt` and
 `listen-prep.json`, including when nothing was dropped. A chunk that failed
 or used the fallback model is retried on the next claim, up to three
-attempts, and only those chunks are sent again. Freeze uses the best cleaned text for this source and does not
-wait when that file exists. With nothing saved yet it waits for the
-other pass (up to `LISTEN_PREP_PASS_WAIT_MS`, default 45s). If the tick
-cannot fit a full model pass it requeues instead of freezing a skipped
-or truncated clean, and it does not write a running record for that
-skip. It does not persist raw text. The cleanup model may drop a paragraph or replace it with spoken wording (links, glued words, lists, symbols, mangled entities). A replacement that deletes more than a tenth of the paragraph's letters is discarded and the original is read, unless the paragraph is clutter. The listen-prep pre-pass drops
+attempts, and only those chunks are sent again. A take-home script is
+never frozen behind a model pass: `buildAndPersistFrozenScript` uses a
+cleaned file already stored for this source, and otherwise freezes
+`deterministicPrepass(rawText)` and schedules the model pass in the
+background for the next book over that upload. The 24.8 s wait that
+preceded `sections.json` on `job 252d55ad` is gone; there is no
+`LISTEN_PREP_PASS_WAIT_MS` and nothing requeues a book for a skipped clean.
+It does not persist raw text. The cleanup model may drop a paragraph or replace it with spoken wording (links, glued words, lists, symbols, mangled entities). A replacement that deletes more than a tenth of the paragraph's letters is discarded and the original is read, unless the paragraph is clutter. The listen-prep pre-pass drops
 sequential page numbers, Gutenberg boilerplate, and an exact running
 header that sits above or below a page number at least five times.
 Digits are not stripped. A digit-stripped OCR match also drops
@@ -733,15 +735,36 @@ busy-not-cold backstop.
   not answer keeps the 3-minute claim. The new-book click still warms
   CPU. The container still scales down 10s after the last ping, and
   `min_containers` stays 0.
-  Each OmniVoice call is one section. The next POST starts only after
-  that body is read, so a second container is not opened. `max_inputs`
-  stays 1. The opening section is the first sentence, so it speaks in a
-  few seconds. Its MP3 is stored for playback without waiting on the
+  The head dispatch is one row: the call that renders the lowest missing
+  index — the section the listener is waiting on right now — always goes
+  alone, whatever that index is. It is not "section 0": a Fish hybrid
+  opening stores section 0, so the next tick's head is section 1, and
+  batching it with 2–6 stalled playback right after the ~7.8 s opening on
+  `job 252d55ad` (a batch returns only when every row finishes). Every
+  later dispatch sends `OMNIVOICE_BATCH_SIZE` sections (default 6, max 8,
+  the container's `BATCH_MAX`) in one `generate`, which upstream decodes
+  as one batch across rows — the parallel path that a per-section POST
+  loop was paying for one at a time (85 s across five sections on that
+  job). By then the head section is already rendering or stored, so a
+  full section is buffered behind the playhead. The chain counts GPU
+  batches for this, not stage calls, because the hybrid opening is a
+  stage call that never touches the GPU. The next POST starts only after
+  that body is read, so a second container is not opened and `max_inputs`
+  stays 1. The opening MP3 is stored for playback without waiting on the
   Modal CPU master; later sections still master. The reference download
-  starts beside the GPU warm, and a warm whose tab hid is still joined
-  if that restore is in flight. A hold that already ended starts one
+  starts beside the GPU warm, and a warm whose tab hid is still joined if
+  that restore is in flight. A hold that already ended starts one
   `{warm:true}` at the beginning of the book, overlapping the reference,
-  and section 0 is the next input on that container.
+  and the head section is the next input on that container.
+  A row is never sub-split by upstream. `_render` passes
+  `audio_chunk_threshold=CHUNK_THRESHOLD_S` (1000 s, upstream's own eval
+  value) on every `generate`, because upstream's 30 s default splits the
+  row into 15 s pieces and stitches them through `cross_fade_chunks`,
+  which inserts 0.1 s of digital silence plus a fade at every cut. That
+  was the 11–14 seams per section on `job 252d55ad`; a packed row is at
+  most 4,000 characters, so it cannot reach 1000 s and always stays one
+  piece. The threshold is part of `omnivoiceCacheVariant` (`-c1000`), so
+  an older stitched take is not replayed.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
@@ -1728,6 +1751,7 @@ XAI_TTS_URL=https://api.x.ai/v1/tts
 # MODAL_S2_NARROW_FPS=60 # 1-wide codec fps (~2.8×, ~44 chars/s). Wide batches interpolate up to MODAL_S2_WIDE_FPS.
 # MODAL_S2_WIDE_FPS=190 # 4-row codec fps (~8.8×). A 24-row call uses the 528 chars/s smoke, not this fps.
 # MODAL_S2_BATCH_SIZE= # Explicit rows per call, 1–32. Unset: 32 only after /ready reports r2 AND max_batch_items >= 32, else 24.
+# OMNIVOICE_BATCH_SIZE=6 # Sections per OmniVoice GPU call after the head section (1–8). The head (lowest missing index) always goes alone.
 
 # ── Clone engine on the Modal app (deploy-time; baked into S2C_BUILD) ──────
 # S2C_ENGINE=v9 # v9 (default) is the deployed behaviour. v10 is the staged speedup path.

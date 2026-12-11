@@ -71,3 +71,6 @@ delete process.env.TAKEHOME_WORKER_SECRET;
 delete process.env.TTS_MASTER_SKIP;
 delete process.env.TTS_MASTER_FULL_BOOK;
 delete process.env.DEEP_FILTER_BIN;
+// The OmniVoice page size is asserted from the code default. A host override
+// must not change how many sections one call carries.
+delete process.env.OMNIVOICE_BATCH_SIZE;

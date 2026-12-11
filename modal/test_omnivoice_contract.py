@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from omnivoice_contract import (
+    BATCH_DEFAULT,
     BATCH_MAX,
+    CHUNK_THRESHOLD_S,
     CONTAINER_TIMEOUT_S,
     STARTUP_TIMEOUT_S,
     GPU_DEFAULT,
@@ -60,8 +62,8 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "5"}) == 5
     assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "1"}) == SCALEDOWN_MIN_S
     assert num_step({}) == NUM_STEP_DEFAULT == 16
-    assert batch_limit({}) == 1
-    assert batch_limit({"OMNIVOICE_BATCH_SIZE": "99"}) == 1
+    assert batch_limit({}) == BATCH_MAX
+    assert batch_limit({"OMNIVOICE_BATCH_SIZE": "99"}) == BATCH_MAX
     assert "flashinfer-python==0.7.6" in worker
     assert "whl/cu129" in worker
     assert "download-kernels --sm sm89 --sm sm86" in worker
@@ -143,3 +145,29 @@ def test_warm_request_carries_no_speech():
     assert is_warm_request("warm") is False
     with pytest.raises(OmniVoiceRequestError):
         parse_batch_request({"warm": True})
+
+
+def test_render_does_not_let_upstream_sub_split_a_packed_section():
+    """A section is already packed, so upstream's 30s chunking must not run.
+
+    Upstream splits a row into 15s pieces and stitches them through
+    `cross_fade_chunks`, which inserts digital silence plus a fade at every
+    cut (job 252d55ad heard 11-14 of them per section). The threshold is
+    passed on every generate so the whole row is one piece.
+    """
+    worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
+    assert CHUNK_THRESHOLD_S > 30
+    # The value reaches the model on the render path.
+    assert '"audio_chunk_threshold": CHUNK_THRESHOLD_S' in worker
+    assert "from omnivoice_contract import (" in worker
+    # No local 15s/30s literal re-introduces upstream's default.
+    assert "audio_chunk_duration" not in worker
+
+
+def test_batch_default_is_the_page_the_container_can_carry():
+    assert BATCH_DEFAULT < BATCH_MAX
+    assert batch_limit({}) == BATCH_MAX
+    parsed = parse_batch_request(
+        _body(items=[{"key": f"s{i}", "text": "Hello."} for i in range(BATCH_DEFAULT)])
+    )
+    assert len(parsed["items"]) == BATCH_DEFAULT

@@ -35,9 +35,9 @@ export const OMNIVOICE_CACHE_PROBE_CONCURRENCY = 8;
  * The unresolved indexes this round has to read.
  *
  * A known miss counts toward the row budget and is not read again. The
- * first round reads only enough unknowns to fill that budget (one section).
- * Once a
- * round comes back entirely cached, the next
+ * first round reads only enough unknowns to fill that budget (one section
+ * when the first miss is section 0, otherwise `OMNIVOICE_BATCH_SIZE`).
+ * Once a round comes back entirely cached, the next
  * round reads a full window so a long cached prefix is not a serial HEAD
  * of every section. The walk stops as soon as the budget is filled, so a
  * cold book does not read the rest of its pending list.
@@ -157,6 +157,30 @@ export type OmniVoiceStageHooks = {
    * before the follow-up snapshots pending.
    */
   onResponse: (status: number, indexes: number[]) => void;
+  /**
+   * True when no GPU batch has been posted by this chain yet: the call
+   * about to go out is the one the listener is waiting on, so it renders
+   * the lowest missing index alone.
+   *
+   * It cannot be inferred from the index. When section 0 was a Fish hybrid
+   * opening it is already cached by the next tick, so the first OmniVoice
+   * miss is section 1 (`job 252d55ad`). Keying the "render it alone" rule
+   * off `firstMiss === 0` batched sections 1–6 into one call, and a batch
+   * returns only when every row finishes, so playback stalled right after
+   * the ~7.8 s opening instead of walking a buffered section.
+   *
+   * It is also not "the first stage call", because the hybrid opening is a
+   * stage call that never touches the GPU: it stages section 0 and returns.
+   * The follow-up it triggers is still the first GPU batch of that tick, so
+   * it must be the head too.
+   */
+  headFirst: boolean;
+  /**
+   * The stage is about to post to the GPU. The chain counts these, not
+   * stage calls, so a hybrid opening that only stages section 0 does not
+   * spend the head slot.
+   */
+  onGpuBatch: () => void;
 };
 
 type OmniRun<T> = {
@@ -188,11 +212,21 @@ export async function chainOmniVoiceBatches<T>(opts: {
 }): Promise<T> {
   const seen = new Set<number>();
   let stop = false;
+  // GPU batches posted so far. The hybrid opening is a stage call that
+  // never reaches the GPU, so counting stage calls would spend the head
+  // slot on it and let the follow-up batch section 1.
+  let gpuBatches = 0;
 
   const begin = (): OmniRun<T> => {
     let early: OmniRun<T> | null = null;
     let reserved: number[] = [];
+    // Read before the stage runs; `onGpuBatch` bumps it inside the stage.
+    const headFirst = gpuBatches === 0;
     const result = opts.stage({
+      headFirst,
+      onGpuBatch: () => {
+        gpuBatches += 1;
+      },
       onResponse: (status, indexes) => {
         if (stop || early) return;
         if (status < 200 || status >= 300 || indexes.length === 0) return;
