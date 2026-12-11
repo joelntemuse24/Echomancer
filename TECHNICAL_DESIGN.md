@@ -3593,7 +3593,15 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   cache write. The download is not overlapped:
   `@modal.concurrent(max_inputs=1)` is still that input until the body
   arrives, and a second POST then opens another container. Publishing
-  still runs beside that one follow-up. A master or the final concat that
+  still runs beside that one follow-up. Upstream must not sub-split a row:
+  `_render` passes `audio_chunk_threshold=CHUNK_THRESHOLD_S` (1000 s,
+  upstream's own eval value) on every `generate`, because the 30 s default
+  cuts the row into 15 s pieces stitched by `cross_fade_chunks` with 0.1 s
+  of digital silence and a fade at every cut (the 11–14 seams per section
+  on `job 252d55ad`). A packed row is at most 4,000 characters, so it
+  cannot reach 1000 s and always stays one piece. The threshold is part of
+  `omnivoiceCacheVariant` (`-c1000`), so an older stitched take is not
+  replayed. A master or the final concat that
   times out at CPU accept is watched for about 12s (`CPU_LATE_OBJECT_MS`),
   including an accept that has not heartbeated yet. It is published when
   `sections/NNNN.mp3` or `full.mp3` was written after that attempt's

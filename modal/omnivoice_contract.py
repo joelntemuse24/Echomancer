@@ -67,6 +67,23 @@ TRANSCRIPT_MAX_CHARS = 2_000
 
 SAMPLE_RATE = 24_000
 
+# Long-form sub-splitting inside one row.
+#
+# Upstream splits a row into `audio_chunk_duration` (15 s) pieces and stitches
+# them through `cross_fade_chunks` once the row's estimated duration passes
+# `audio_chunk_threshold` (30 s). `cross_fade_chunks` inserts `silence/3` of
+# digital silence plus a fade on each side of every cut — the 0.09–0.12 s
+# drop-out and the delivery reset a listener hears mid-section (job 252d55ad
+# had 11–14 of them in every section).
+#
+# A row is already packed to what one `generate` can speak: at most
+# `ITEM_TEXT_MAX_CHARS` (4,000) characters, which at the slowest measured
+# narration rate this repo uses for budgeting (13 chars/s, `modal/s2_contract.py`)
+# is ~308 s of audio. A threshold above that cannot trigger, so this row is
+# always one piece. 1000 s is upstream's own `examples/run_eval.sh` value for
+# "do not sub-split"; it is a disable switch, not a measured target.
+CHUNK_THRESHOLD_S = 1000.0
+
 # The HTTP handler is not cancelled when the worker's fetch aborts. This is
 # the cap on a running GPU call, in seconds. The TypeScript client waits at
 # least this long, so it does not abandon a call Modal is still rendering.

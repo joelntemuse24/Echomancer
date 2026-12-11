@@ -742,6 +742,15 @@ busy-not-cold backstop.
   if that restore is in flight. A hold that already ended starts one
   `{warm:true}` at the beginning of the book, overlapping the reference,
   and section 0 is the next input on that container.
+  A row is never sub-split by upstream. `_render` passes
+  `audio_chunk_threshold=CHUNK_THRESHOLD_S` (1000 s, upstream's own eval
+  value) on every `generate`, because upstream's 30 s default splits the
+  row into 15 s pieces and stitches them through `cross_fade_chunks`,
+  which inserts 0.1 s of digital silence plus a fade at every cut. That
+  was the 11–14 seams per section on `job 252d55ad`; a packed row is at
+  most 4,000 characters, so it cannot reach 1000 s and always stays one
+  piece. The threshold is part of `omnivoiceCacheVariant` (`-c1000`), so
+  an older stitched take is not replayed.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed

@@ -9,6 +9,7 @@ import pytest
 
 from omnivoice_contract import (
     BATCH_MAX,
+    CHUNK_THRESHOLD_S,
     CONTAINER_TIMEOUT_S,
     STARTUP_TIMEOUT_S,
     GPU_DEFAULT,
@@ -143,3 +144,20 @@ def test_warm_request_carries_no_speech():
     assert is_warm_request("warm") is False
     with pytest.raises(OmniVoiceRequestError):
         parse_batch_request({"warm": True})
+
+
+def test_render_does_not_let_upstream_sub_split_a_packed_section():
+    """A section is already packed, so upstream's 30s chunking must not run.
+
+    Upstream splits a row into 15s pieces and stitches them through
+    `cross_fade_chunks`, which inserts digital silence plus a fade at every
+    cut (job 252d55ad heard 11-14 of them per section). The threshold is
+    passed on every generate so the whole row is one piece.
+    """
+    worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
+    assert CHUNK_THRESHOLD_S > 30
+    # The value reaches the model on the render path.
+    assert '"audio_chunk_threshold": CHUNK_THRESHOLD_S' in worker
+    assert "from omnivoice_contract import (" in worker
+    # No local 15s/30s literal re-introduces upstream's default.
+    assert "audio_chunk_duration" not in worker

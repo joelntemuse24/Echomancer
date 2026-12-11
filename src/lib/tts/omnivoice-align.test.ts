@@ -9,7 +9,10 @@ import {
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
 import { trackPitchTrack, type PitchFrame } from "@/lib/tts/squeak-guard";
-import { omnivoiceCacheVariant } from "@/lib/tts/providers/omnivoice-config";
+import {
+  OMNIVOICE_CHUNK_THRESHOLD_S,
+  omnivoiceCacheVariant,
+} from "@/lib/tts/providers/omnivoice-config";
 import { takehomeSectionCacheKey } from "@/lib/tts/process-job";
 
 function wordsThrough(count: number, from: number, step: number): TimedWord[] {
@@ -157,18 +160,17 @@ describe("OmniVoice speech speed", () => {
 });
 
 describe("OmniVoice cache key", () => {
+  const base = `omnivoice-fp16-step16-raw-ref10-w160-c${OMNIVOICE_CHUNK_THRESHOLD_S}`;
   it("changes when the speed changes", () => {
-    expect(omnivoiceCacheVariant(process.env)).toBe("omnivoice-fp16-step16-raw-ref10-w160-spd1.00");
+    expect(omnivoiceCacheVariant(process.env)).toBe(`${base}-spd1.00`);
     expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 136 }))).toBe(
-      "omnivoice-fp16-step16-raw-ref10-w160-spd1.00"
+      `${base}-spd1.00`
     );
     expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 189 }))).toBe(
-      "omnivoice-fp16-step16-raw-ref10-w160-spd0.85"
+      `${base}-spd0.85`
     );
-    expect(omnivoiceCacheVariant(process.env, 0.77)).toBe(
-      "omnivoice-fp16-step16-raw-ref10-w160-spd0.77"
-    );
-    const base = {
+    expect(omnivoiceCacheVariant(process.env, 0.77)).toBe(`${base}-spd0.77`);
+    const key = {
       text: "A sentence.",
       voiceId: "clone-ref",
       model: "s2.1-pro-base",
@@ -177,8 +179,8 @@ describe("OmniVoice cache key", () => {
       catalogVoiceId: "clone:abc",
       clonePin: "omnivoice" as const,
     };
-    expect(takehomeSectionCacheKey({ ...base, speed: 1 })).not.toBe(
-      takehomeSectionCacheKey({ ...base, speed: 0.79 })
+    expect(takehomeSectionCacheKey({ ...key, speed: 1 })).not.toBe(
+      takehomeSectionCacheKey({ ...key, speed: 0.79 })
     );
   });
 });

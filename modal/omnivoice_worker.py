@@ -53,6 +53,7 @@ except ImportError:  # pragma: no cover
 
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
+    CHUNK_THRESHOLD_S,
     CONTAINER_TIMEOUT_S,
     STARTUP_TIMEOUT_S,
     OPENING_SECTION_CHARS,
@@ -452,6 +453,11 @@ class OmniVoiceWorker:
                 "num_step": parsed["num_step"],
                 "preprocess_prompt": parsed["preprocess_prompt"],
                 "postprocess_output": False,
+                # Each row is already a packed section. Upstream's 30 s
+                # default would sub-split it every 15 s and stitch the pieces
+                # with a fade plus digital silence, which is the seam a
+                # listener hears mid-section.
+                "audio_chunk_threshold": CHUNK_THRESHOLD_S,
             }
             if parsed["speed"] is not None:
                 gen_kwargs["speed"] = parsed["speed"]
