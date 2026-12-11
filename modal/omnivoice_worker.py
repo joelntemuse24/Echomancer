@@ -71,6 +71,7 @@ from omnivoice_contract import (
     FALLBACK_THRESHOLD_FRAMES,
     STARTUP_TIMEOUT_S,
     OPENING_SECTION_CHARS,
+    PIECE_MAX_S,
     SAMPLE_RATE,
     UPSTREAM_COMMIT,
     OmniVoiceRequestError,
