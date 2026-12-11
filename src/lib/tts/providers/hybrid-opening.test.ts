@@ -51,9 +51,14 @@ describe("synthesizeHybridOpening", () => {
     const body = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
     // A stock voice name here would be a substitute narrator.
     expect(body.voice).toBeUndefined();
-    expect(body.references?.[0]?.audio).toBe(
-      Buffer.from("prepared-reference").toString("base64")
-    );
+    // OpenRouter ignores any other field name and speaks its default voice.
+    expect(body.references).toBeUndefined();
+    expect(body.input_references).toEqual([
+      {
+        type: "input_audio",
+        input_audio: { data: Buffer.from("prepared-reference").toString("base64") },
+      },
+    ]);
   });
 
   it("returns null instead of throwing when the hosted call fails", async () => {

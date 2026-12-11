@@ -1,10 +1,12 @@
 /**
  * Section 0 through OpenRouter's hosted Fish tier.
  *
- * The clone's own sample goes in as an inline reference, so the voice is the
- * customer's clone and not a stock voice. OpenRouter forwards `reference_id`
- * to Fish's account, which this app does not own, so an inline reference is
- * the only way a clone can speak through this tier.
+ * The clone's own sample goes in as an inline `input_references` part, so the
+ * voice is the customer's clone and not a stock voice. OpenRouter forwards
+ * `reference_id` to Fish's account, which this app does not own, so an inline
+ * reference is the only way a clone can speak through this tier. Any other
+ * field name is ignored without an error and the model's default voice
+ * speaks instead.
  *
  * A failure here is not fatal. The caller falls through to OmniVoice with the
  * same voice; there is no substitute narrator.
@@ -115,7 +117,12 @@ export async function synthesizeHybridOpening(input: {
         model,
         input: input.text,
         response_format: "mp3",
-        references: [{ audio: reference.toString("base64") }],
+        input_references: [
+          {
+            type: "input_audio",
+            input_audio: { data: reference.toString("base64") },
+          },
+        ],
       }),
       signal,
     });
