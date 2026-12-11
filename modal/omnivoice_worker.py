@@ -25,7 +25,12 @@ GPU after restore; the default also snapshots GPU memory, including the
 FlashInfer graphs. A missing FlashInfer package logs and stays on PyTorch.
 Reference silence-trim is off
 unless the request sets `preprocess_prompt` (the worker only does that when
-`OMNIVOICE_PREPROCESS=1`). Output fade and pad stay off.
+`OMNIVOICE_PREPROCESS=1`). `postprocess_output=False` turns off upstream's
+silence *removal* only. Upstream still applies its `fade_and_pad_audio`
+edge pass at the row's own ends (its 0.1s defaults, which the worker does
+not override); that is a section boundary the app already crossfades, not
+a mid-section seam. Mid-section seams come from upstream's long-form
+chunking, which this worker disables with `CHUNK_THRESHOLD_S`.
 
 Secret `echomancer-omnivoice`: `OMNIVOICE_TOKEN`. The HTTP handler compares
 `Authorization: Bearer` or `x-echomancer-token`. An empty token answers 401.
