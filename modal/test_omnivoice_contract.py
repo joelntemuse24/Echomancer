@@ -361,3 +361,98 @@ def test_batch_default_is_the_page_the_container_can_carry():
         _body(items=[{"key": f"s{i}", "text": "Hello."} for i in range(BATCH_DEFAULT)])
     )
     assert len(parsed["items"]) == BATCH_DEFAULT
+
+
+def _worker_methods(*names: str) -> dict[str, object]:
+    """Compile the worker's own methods against only its `omnivoice_contract` imports.
+
+    The worker module imports `modal`, which this suite does not install, so it
+    cannot be imported. The methods are lifted out of its source instead and run
+    in a namespace holding exactly what the worker imports from the contract. A
+    name the method uses but the worker never imports is then a `NameError`
+    here, not a 500 on the GPU (the `PIECE_MAX_S` import that #414 missed).
+    """
+
+    import ast
+
+    tree = ast.parse(Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8"))
+    imports = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == "omnivoice_contract"
+    ]
+    assert imports, "worker no longer imports omnivoice_contract"
+    cls = next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "OmniVoiceWorker"
+    )
+    funcs = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    assert {f.name for f in funcs} == set(names)
+    module = ast.Module(body=[*imports, *funcs], type_ignores=[])
+    namespace: dict[str, object] = {"Any": object}
+    exec(compile(ast.fix_missing_locations(module), "omnivoice_worker.py", "exec"), namespace)
+    return {name: namespace[name] for name in names}
+
+
+class _Tensor:
+    def __init__(self, n: int) -> None:
+        self._n = n
+
+    def size(self, _dim: int) -> int:
+        return self._n
+
+
+class _StubModel:
+    """Duration estimator at a fixed rate, so a piece plan is deterministic."""
+
+    def __init__(self, seconds_per_char: float, frame_rate: float = 25.0) -> None:
+        self._spc = seconds_per_char
+        outer = self
+
+        class _Config:
+            pass
+
+        class _Tokenizer:
+            config = _Config()
+
+        _Tokenizer.config.frame_rate = frame_rate
+        self.audio_tokenizer = _Tokenizer()
+
+        class _Estimator:
+            def estimate_duration(self, text, ref_text, ref_len, low_threshold=None):
+                return len(text) * outer._spc * frame_rate
+
+        self.duration_estimator = _Estimator()
+
+
+class _StubPrompt:
+    ref_text = "Hello there."
+    ref_audio_tokens = _Tensor(50)
+
+
+def _stub_worker(seconds_per_char: float):
+    methods = _worker_methods("_plan_pieces", "_no_split_threshold")
+
+    class _Worker:
+        model = _StubModel(seconds_per_char)
+        _plan_pieces = methods["_plan_pieces"]
+        _no_split_threshold = methods["_no_split_threshold"]
+
+    return _Worker()
+
+
+def test_worker_plans_one_piece_inside_the_window_and_several_past_it():
+    worker = _stub_worker(seconds_per_char=0.05)
+    short = "A short sentence. " * 5
+    assert worker._plan_pieces(short, _StubPrompt, None) == [short]
+    # 2,000 chars at 0.05 s/char is 100 s: well past PIECE_MAX_S.
+    long_text = "This is one full sentence of narration. " * 50
+    pieces = worker._plan_pieces(long_text, _StubPrompt, None)
+    assert len(pieces) > 1
+    assert "".join(pieces).replace(" ", "") == long_text.replace(" ", "")
+
+
+def test_worker_no_split_gate_sits_above_every_piece():
+    worker = _stub_worker(seconds_per_char=0.05)
+    pieces = ["One sentence here.", "Another sentence follows it."]
+    assert worker._no_split_threshold(pieces, _StubPrompt, None) > 0
+    assert worker._no_split_threshold([], _StubPrompt, None) > 0
