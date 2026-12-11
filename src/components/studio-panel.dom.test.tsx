@@ -165,6 +165,25 @@ describe("StudioPanel", () => {
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
+  it("a refused save leaves nothing to re-send by accident", async () => {
+    // After a 402 the panel is read-only and the only way forward is Save once
+    // the plan allows it again. Whatever is re-sent must come from what was
+    // actually stored, never from the edit that was refused.
+    putStatus = 402;
+    putBody = { error: "Studio is part of Premium.", code: "STUDIO_NOT_IN_PLAN" };
+    studio = studioBody({ assignment: { byChapter: { 0: "heart" }, bySpeaker: {} } });
+    render(<StudioPanel jobId={JOB_ID} />);
+
+    await screen.findByText("The Harbor");
+    fireEvent.change(picker(/MARA/), { target: { value: "george" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("link", { name: "Studio is part of Premium" });
+    expect(savedPayloads.length).toBe(1);
+
+    // The refused edit is discarded with the failure, not kept as pending.
+    expect(picker(/MARA/).value).toBe("");
+  });
+
   it("says plainly when a save fails, and keeps the edit", async () => {
     putStatus = 500;
     putBody = { error: "The database is busy." };

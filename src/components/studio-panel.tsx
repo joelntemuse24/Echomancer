@@ -160,7 +160,11 @@ export function StudioPanel({ jobId }: { jobId: string }) {
         assignment?: StudioPayload["assignment"];
       };
       if (response.status === 402) {
-        // The server, not the picker, decides the plan.
+        // The server, not the picker, decides the plan. The refused edit is
+        // dropped and the read-only panel shows what is actually stored, so a
+        // later save cannot carry it past a plan that has changed.
+        setByChapter(stringMap(data?.assignment?.byChapter));
+        setBySpeaker(stringMap(data?.assignment?.bySpeaker));
         setData((prev) => (prev ? { ...prev, entitled: false } : prev));
         return;
       }
@@ -371,3 +375,4 @@ export function StudioPanel({ jobId }: { jobId: string }) {
     </div>
   );
 }
+
