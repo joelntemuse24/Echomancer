@@ -26,11 +26,19 @@ FlashInfer graphs. A missing FlashInfer package logs and stays on PyTorch.
 Reference silence-trim is off
 unless the request sets `preprocess_prompt` (the worker only does that when
 `OMNIVOICE_PREPROCESS=1`). `postprocess_output=False` turns off upstream's
-silence *removal* only. Upstream still applies its `fade_and_pad_audio`
-edge pass at the row's own ends (its 0.1s defaults, which the worker does
-not override); that is a section boundary the app already crossfades, not
-a mid-section seam. Mid-section seams come from upstream's long-form
-chunking, which this worker disables with `CHUNK_THRESHOLD_S`.
+silence *removal* only. Upstream's `fade_and_pad_audio` would still ramp each
+row's edges to zero, so the worker passes `fade_duration=0, pad_duration=0`
+and applies one fade to the joined row's outer edges itself.
+
+Long rows are the worker's job, not upstream's. Upstream's own long-form path
+splits at commas and rejoins through `cross_fade_chunks`, which ramps each
+piece to zero and inserts 0.1 s of digital zeros — the 0.09–0.12 s / −180 dB
+seam a listener hears. Rendering the row as one pass instead is worse: on
+`job 252d55ad` section 1 that dropped Whisper similarity from 0.981 to 0.013.
+So the worker splits at sentence boundaries into pieces inside the coherent
+window (`PIECE_TARGET_S`), renders them as rows of the same `generate`, and
+joins them with an equal-power crossfade (`join_pieces`) over the same 0.1 s
+window upstream uses.
 
 Secret `echomancer-omnivoice`: `OMNIVOICE_TOKEN`. The HTTP handler compares
 `Authorization: Bearer` or `x-echomancer-token`. An empty token answers 401.
@@ -59,17 +67,20 @@ except ImportError:  # pragma: no cover
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
     BATCH_MAX,
-    CHUNK_THRESHOLD_S,
     CONTAINER_TIMEOUT_S,
+    FALLBACK_THRESHOLD_FRAMES,
     STARTUP_TIMEOUT_S,
     OPENING_SECTION_CHARS,
     SAMPLE_RATE,
     UPSTREAM_COMMIT,
     OmniVoiceRequestError,
+    crossfade_gains,
+    crossfade_samples,
     gpu_name,
     max_containers,
     num_step,
     parse_batch_request,
+    plan_pieces,
     preprocess_prompt,
     is_warm_request,
     scaledown_seconds,
@@ -207,6 +218,48 @@ def _load_reference(raw: bytes) -> tuple[Any, int]:
         if mono.size < SAMPLE_RATE // 5:
             raise OmniVoiceRequestError("reference audio is too short")
         return torch.from_numpy(mono), SAMPLE_RATE
+
+
+def join_pieces(audios: list[Any], sample_rate: int) -> Any:
+    """Join rendered pieces with an equal-power crossfade.
+
+    Upstream's `cross_fade_chunks` ramps each piece's tail to **zero**,
+    inserts 0.1 s of digital zeros, then ramps back in — a dip to −180 dB at
+    every boundary. Here the outgoing tail and incoming head are summed with
+    `cos`/`sin` weights over the same 0.1 s window (`JOIN_CROSSFADE_S`), so
+    the join keeps constant power: no fade to silence, no inserted gap.
+
+    The per-piece fade and pad are switched off by the caller
+    (`fade_duration=0`, `pad_duration=0`), because a piece that is already
+    ramped to zero cannot be crossfaded — the two ramps would multiply and
+    re-create the dip. A short linear fade is applied once to the whole row's
+    outer edges instead, so a section does not begin or end on a hard cut.
+    """
+
+    import numpy as np
+
+    if not audios:
+        raise RuntimeError("no audio to join")
+    out = np.asarray(audios[0], dtype=np.float32).reshape(-1)
+    overlap = crossfade_samples(sample_rate)
+    for nxt in audios[1:]:
+        piece = np.asarray(nxt, dtype=np.float32).reshape(-1)
+        k = min(overlap, out.size, piece.size)
+        if k <= 0:
+            out = np.concatenate([out, piece])
+            continue
+        outgoing, incoming = crossfade_gains(k)
+        mixed = out[-k:] * np.asarray(outgoing, dtype=np.float32) + piece[
+            :k
+        ] * np.asarray(incoming, dtype=np.float32)
+        out = np.concatenate([out[:-k], mixed, piece[k:]])
+
+    # Outer edges only: one fade per row, not per piece.
+    edge = min(overlap, out.size // 2)
+    if edge > 0:
+        out[:edge] *= np.linspace(0.0, 1.0, edge, dtype=np.float32)
+        out[-edge:] *= np.linspace(1.0, 0.0, edge, dtype=np.float32)
+    return out
 
 
 def _pcm_to_mp3(samples: Any, sample_rate: int) -> tuple[bytes, float]:
@@ -434,14 +487,101 @@ class OmniVoiceWorker:
             flush=True,
         )
 
+    def _plan_pieces(self, text: str, prompt: Any, speed: float | None) -> list[str]:
+        """Sentence-aligned pieces inside OmniVoice's coherent window.
+
+        The window comes from the model's own duration estimate for this row,
+        so the piece length follows the reference's pace rather than a
+        constant typed here. A short row comes back as one piece.
+
+        The estimate is taken *raw* (`low_threshold=None`). Upstream's default
+        boost exists to keep very short utterances from being under-budgeted;
+        for a planning decision it would inflate a short row's apparent length
+        and split text that would have fit in one pass. The gate that stops
+        upstream re-splitting a piece uses the boosted estimate instead
+        (`_no_split_threshold`), because that is the value upstream compares
+        against its own threshold.
+        """
+
+        ref_text = prompt.ref_text
+        ref_len = int(prompt.ref_audio_tokens.size(-1))
+        if not ref_text or ref_len <= 0:
+            # Upstream's own fallback when the prompt has no usable reference.
+            ref_text = "Nice to meet you."
+            ref_len = 25
+        frame_rate = self.model.audio_tokenizer.config.frame_rate
+        frames = self.model.duration_estimator.estimate_duration(
+            text,
+            ref_text,
+            ref_len,
+            low_threshold=None,
+        )
+        seconds = frames / frame_rate if frame_rate else 0.0
+        if speed and speed > 0:
+            # A slower speed makes the same text longer, so fewer chars fit in
+            # the window. Mirrors upstream's own division.
+            seconds = seconds / speed
+        if seconds <= 0:
+            return [text]
+        if seconds <= PIECE_MAX_S:
+            # Already inside the coherent window: one pass, no joins at all.
+            return [text]
+        chars_per_second = len(text) / seconds
+        return plan_pieces(text, chars_per_second=chars_per_second)
+
+    def _no_split_threshold(self, pieces: list[str], prompt: Any, speed: float | None) -> float:
+        """`audio_chunk_threshold` that is above every piece upstream will see.
+
+        A fixed number cannot be trusted here. Upstream compares
+        `_estimate_target_tokens(row)` against `audio_chunk_threshold *
+        frame_rate`, and that estimate is relative to the reference clip — the
+        same text estimates at 2.24x its wall duration on `job 252d55ad` — so a
+        gate that clears one book's pieces can fall under another's. This asks
+        upstream's own estimator for the longest piece in the group and sits
+        one frame above it, so the gate is guaranteed not to fire.
+
+        The formula mirrors upstream's `_estimate_target_tokens` using its
+        public `duration_estimator`, rather than reaching into a private
+        method that a pinned-commit bump could rename.
+
+        This is not part of the cache identity. Any gate at or above the
+        longest piece makes upstream's splitter a no-op, so every such value
+        renders identical audio; only the piece window and the join change the
+        take, and those are in the variant.
+        """
+
+        frame_rate = self.model.audio_tokenizer.config.frame_rate
+        if not pieces or not frame_rate:
+            return float(FALLBACK_THRESHOLD_FRAMES) / (frame_rate or 1)
+        ref_text = prompt.ref_text
+        ref_len = int(prompt.ref_audio_tokens.size(-1))
+        if not ref_text or ref_len <= 0:
+            ref_text = "Nice to meet you."
+            ref_len = 25
+        rate = speed if speed is not None and speed > 0 else 1.0
+        longest = 0
+        for piece in pieces:
+            # Mirrors upstream's `_estimate_target_tokens` exactly, including
+            # its default low-duration boost, because that is the value its
+            # `get_indices` tests against the threshold. Using the unboosted
+            # estimate here would understate a short piece and let it split.
+            est = self.model.duration_estimator.estimate_duration(
+                piece, ref_text, ref_len
+            )
+            if rate != 1.0:
+                est = est / rate
+            longest = max(longest, max(1, int(est)))
+        # `int()` in upstream truncates, so add a frame before dividing.
+        return (longest + 1) / frame_rate
+
     def _render(self, body: dict[str, Any]) -> dict[str, Any]:
         # The cap is the contract max, not how many containers the app may open.
         parsed = parse_batch_request(body, batch_max=BATCH_MAX)
         waveform, sr = _load_reference(parsed["reference_audio"])
-        texts = [item["text"] for item in parsed["items"]]
         started = time.perf_counter()
 
         def _speak() -> list[Any]:
+            import numpy as np
             import torch
 
             torch.manual_seed(parsed["seed"])
@@ -452,30 +592,62 @@ class OmniVoiceWorker:
                 ref_text=parsed["reference_transcript"],
                 preprocess_prompt=parsed["preprocess_prompt"],
             )
-            gen_kwargs = {
-                "text": texts,
-                "language": ["English"] * len(texts),
-                "voice_clone_prompt": prompt,
-                "num_step": parsed["num_step"],
-                "preprocess_prompt": parsed["preprocess_prompt"],
-                "postprocess_output": False,
-                # Each row is already a packed section. Upstream's 30 s
-                # default would sub-split it every 15 s and stitch the pieces
-                # with a fade plus digital silence, which is the seam a
-                # listener hears mid-section.
-                "audio_chunk_threshold": CHUNK_THRESHOLD_S,
-            }
-            if parsed["speed"] is not None:
-                gen_kwargs["speed"] = parsed["speed"]
-            audios = self.model.generate(**gen_kwargs)
-            import numpy as np
+            speed = parsed["speed"]
+            # One row per piece, so a long section is several short passes
+            # inside the coherent window and they render in the same call.
+            piece_rows: list[tuple[str, int]] = []
+            pieces_by_item: list[list[str]] = []
+            for item in parsed["items"]:
+                pieces = self._plan_pieces(item["text"], prompt, speed)
+                pieces_by_item.append(pieces)
+                for piece in pieces:
+                    piece_rows.append((piece, len(pieces_by_item) - 1))
 
-            out = []
-            for audio in audios:
-                if hasattr(audio, "detach"):
-                    audio = audio.detach().float().cpu().numpy()
-                out.append(np.asarray(audio, dtype=np.float32))
-            return out
+            spoken: list[Any] = []
+            # `generate` takes at most BATCH_MAX rows. A long section splits
+            # into more pieces than that, so they go in a few calls on this
+            # same container rather than one oversized batch.
+            for at in range(0, len(piece_rows), BATCH_MAX):
+                group = piece_rows[at : at + BATCH_MAX]
+                gen_kwargs: dict[str, Any] = {
+                    "text": [piece for piece, _ in group],
+                    "language": ["English"] * len(group),
+                    "voice_clone_prompt": prompt,
+                    "num_step": parsed["num_step"],
+                    "preprocess_prompt": parsed["preprocess_prompt"],
+                    "postprocess_output": False,
+                    # A piece must reach us at full level: upstream's default
+                    # fade/pad ramps each row to zero, and joining two ramped
+                    # pieces re-creates the dip. `join_pieces` fades the
+                    # row's outer edges once instead.
+                    "fade_duration": 0.0,
+                    "pad_duration": 0.0,
+                    # Our pieces are already inside the coherent window, so
+                    # upstream must leave each one whole. The gate is derived
+                    # from this group's own estimate, because upstream's is
+                    # relative to the reference and a fixed number could let a
+                    # piece through to its comma splitter and fade-to-zero join.
+                    "audio_chunk_threshold": self._no_split_threshold(
+                        [piece for piece, _ in group], prompt, speed
+                    ),
+                }
+                if speed is not None:
+                    gen_kwargs["speed"] = speed
+                audios = self.model.generate(**gen_kwargs)
+                for audio in audios:
+                    if hasattr(audio, "detach"):
+                        audio = audio.detach().float().cpu().numpy()
+                    spoken.append(np.asarray(audio, dtype=np.float32))
+
+            # Join each item's pieces in order. Equal-power, so the boundary
+            # sums instead of ramping to zero and back.
+            per_item: list[list[Any]] = [[] for _ in pieces_by_item]
+            for audio, (_, item_at) in zip(spoken, piece_rows):
+                per_item[item_at].append(audio)
+            return [
+                join_pieces(item_audio, int(self.model.sampling_rate))
+                for item_audio in per_item
+            ]
 
         audios = self._lane.submit(_speak, timeout=CONTAINER_TIMEOUT_S)
         infer_s = time.perf_counter() - started

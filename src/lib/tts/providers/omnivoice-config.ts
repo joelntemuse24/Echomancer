@@ -16,14 +16,19 @@ export const OMNIVOICE_USAGE_ACTION = "omnivoice_clone";
 
 export const OMNIVOICE_NUM_STEP_DEFAULT = 16;
 /**
- * Upstream's long-form split threshold, mirrored from `CHUNK_THRESHOLD_S` in
- * `modal/omnivoice_contract.py`. A row is already packed to what one
- * `generate` can speak, so the container asks upstream not to sub-split it
- * into 15 s pieces stitched with fades and digital silence. The value is in
- * the cache variant because the same text renders differently with and
- * without it. `omnivoice-contract-mirror.test.ts` fails if the two drift.
+ * The container's narration recipe, mirrored from
+ * `modal/omnivoice_contract.py`. A long section is split at **sentence**
+ * boundaries into pieces inside OmniVoice's coherent window and joined with
+ * an equal-power crossfade; upstream's own splitter breaks on commas and
+ * joins through a fade to digital zero, which is the seam this replaces.
+ *
+ * Both numbers, and the join window, are in the cache variant because the
+ * same text renders differently under each.
+ * `omnivoice-contract-mirror.test.ts` fails if the mirror drifts.
  */
-export const OMNIVOICE_CHUNK_THRESHOLD_S = 1000;
+export const OMNIVOICE_PIECE_TARGET_S = 15;
+export const OMNIVOICE_PIECE_MAX_S = 25;
+export const OMNIVOICE_JOIN_CROSSFADE_S = 0.1;
 export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
 export const OMNIVOICE_SECTION_CHARS_MIN = 800;
 export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
@@ -51,10 +56,17 @@ export function omnivoiceFallbackPin(
  * `modal/omnivoice_contract.py` (fp16, step count, container reference
  * trim). `-ref10` is the stored reference. `-w160` is the whole-sample
  * pace target, so a take paced from the 10s window is not replayed.
- * `-c` is the container's long-form chunk threshold: the same text rendered
- * with upstream's 30s default is stitched from 15s pieces and sounds
- * different, so it must not replay a whole-section take. The value is
- * mirrored from `CHUNK_THRESHOLD_S` by `omnivoice-contract-mirror.test.ts`.
+ *
+ * `-p…` names the container's piece recipe, because that is what decides the
+ * audio: a sentence at 15 s and an equal-power join is not the take that
+ * upstream's comma split and fade-to-zero produced, nor the single 172 s
+ * pass that lost coherence. `p15-25j0.1` reads as "target 15 s, max 25 s,
+ * 0.1 s equal-power join". Every number is mirrored from the contract by
+ * `omnivoice-contract-mirror.test.ts`.
+ *
+ * The upstream `audio_chunk_threshold` is not in here: it is derived per call
+ * and every value at or above the longest piece renders identical audio.
+ *
  * `-spd` is the pace sent on the request.
  * Sparse and normal keeps differ in the hashed section text, not here.
  */
@@ -64,7 +76,19 @@ export function omnivoiceCacheVariant(
 ): string {
   const step = omnivoiceNumStep(env);
   const trim = omnivoicePreprocess(env) ? "trim" : "raw";
-  return `omnivoice-fp16-step${step}-${trim}-ref10-w160-c${OMNIVOICE_CHUNK_THRESHOLD_S}-spd${omnivoiceSpeedLabel(speed)}`;
+  return `omnivoice-fp16-step${step}-${trim}-ref10-w160-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}`;
+}
+
+/** The piece/join recipe, readable on purpose (see {@link omnivoiceCacheVariant}). */
+export function omnivoicePieceRecipeId(opts?: {
+  targetS?: number;
+  maxS?: number;
+  joinS?: number;
+}): string {
+  const target = opts?.targetS ?? OMNIVOICE_PIECE_TARGET_S;
+  const max = opts?.maxS ?? OMNIVOICE_PIECE_MAX_S;
+  const join = opts?.joinS ?? OMNIVOICE_JOIN_CROSSFADE_S;
+  return `p${target}-${max}j${join}`;
 }
 
 /** Two decimals inside 0.75–1.0. Omitted speed is 1.00. */

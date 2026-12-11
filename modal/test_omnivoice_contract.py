@@ -10,8 +10,12 @@ import pytest
 from omnivoice_contract import (
     BATCH_DEFAULT,
     BATCH_MAX,
-    CHUNK_THRESHOLD_S,
     CONTAINER_TIMEOUT_S,
+    FALLBACK_THRESHOLD_FRAMES,
+    ITEM_TEXT_MAX_CHARS,
+    JOIN_CROSSFADE_S,
+    PIECE_MAX_S,
+    PIECE_TARGET_S,
     STARTUP_TIMEOUT_S,
     GPU_DEFAULT,
     MAX_CONTAINERS_DEFAULT,
@@ -21,14 +25,19 @@ from omnivoice_contract import (
     SCALEDOWN_MIN_S,
     OmniVoiceRequestError,
     batch_limit,
+    crossfade_gains,
+    crossfade_samples,
     gpu_name,
     max_containers,
     num_step,
     is_warm_request,
     parse_batch_request,
+    piece_recipe_id,
+    plan_pieces,
     preprocess_prompt,
     recipe_id,
     scaledown_seconds,
+    sentence_units,
 )
 
 
@@ -86,9 +95,23 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
 
 def test_recipe_moves_when_the_step_count_or_trim_changes():
     plain = recipe_id(num_step=16, preprocess_prompt=False)
-    assert plain == "omnivoice-fp16-step16-raw"
+    assert plain == f"omnivoice-fp16-step16-raw-{piece_recipe_id()}"
     assert recipe_id(num_step=32, preprocess_prompt=False) != plain
     assert recipe_id(num_step=16, preprocess_prompt=True) != plain
+
+
+def test_recipe_names_the_piece_and_join_recipe():
+    """A take from a different split or join must never answer this key.
+
+    The comma split with a fade-to-zero join, and the single 172 s pass that
+    lost coherence (Whisper match 0.013 on `job 252d55ad`), are different
+    audio from a sentence-split, equal-power join.
+    """
+    recipe = recipe_id(num_step=16, preprocess_prompt=False)
+    assert recipe.endswith(f"-{piece_recipe_id()}")
+    # Neither the previous gate (1000 s) nor the old no-gate shape.
+    assert "c1000" not in recipe
+    assert not recipe.endswith("-raw")
 
 
 def test_batch_requires_one_reference_and_a_transcript():
@@ -96,7 +119,7 @@ def test_batch_requires_one_reference_and_a_transcript():
     assert parsed["reference_transcript"] == "hello there"
     assert parsed["items"][0]["key"] == "s0"
     assert parsed["preprocess_prompt"] is False
-    assert parsed["recipe"] == "omnivoice-fp16-step16-raw"
+    assert parsed["recipe"] == f"omnivoice-fp16-step16-raw-{piece_recipe_id()}"
 
     with pytest.raises(OmniVoiceRequestError):
         parse_batch_request(_body(reference_transcript="  "))
@@ -116,8 +139,8 @@ def test_speed_is_optional_and_only_slows():
     with pytest.raises(OmniVoiceRequestError):
         parse_batch_request(_body(speed=True))
     src = (Path(__file__).parent / "omnivoice_worker.py").read_text()
-    assert 'if parsed["speed"] is not None:' in src
-    assert 'gen_kwargs["speed"] = parsed["speed"]' in src
+    assert 'if speed is not None:' in src
+    assert 'gen_kwargs["speed"] = speed' in src
     assert "self.model.generate(**gen_kwargs)" in src
 
 
@@ -125,7 +148,7 @@ def test_request_preprocess_flag_is_what_the_recipe_names():
     parsed = parse_batch_request(_body(preprocess_prompt=True, num_step=32))
     assert parsed["preprocess_prompt"] is True
     assert parsed["num_step"] == 32
-    assert parsed["recipe"] == "omnivoice-fp16-step32-trim"
+    assert parsed["recipe"] == f"omnivoice-fp16-step32-trim-{piece_recipe_id()}"
 
 
 def test_endpoint_annotates_request_so_fastapi_reads_headers_not_a_query_param():
@@ -147,21 +170,188 @@ def test_warm_request_carries_no_speech():
         parse_batch_request({"warm": True})
 
 
-def test_render_does_not_let_upstream_sub_split_a_packed_section():
-    """A section is already packed, so upstream's 30s chunking must not run.
+def test_render_splits_at_sentences_and_joins_without_a_dip():
+    """A long row is rendered as short pieces, joined without a digital-zero dip.
 
-    Upstream splits a row into 15s pieces and stitches them through
-    `cross_fade_chunks`, which inserts digital silence plus a fade at every
-    cut (job 252d55ad heard 11-14 of them per section). The threshold is
-    passed on every generate so the whole row is one piece.
+    Upstream would do this itself, but `chunk_text_punctuation` splits on
+    commas and `cross_fade_chunks` ramps each piece to zero before inserting
+    0.1 s of digital zeros — the 0.09–0.12 s / −180 dB seam a listener hears
+    (11–14 per section on `job 252d55ad`). The worker does the split and the
+    join itself, so neither upstream behaviour is reachable.
     """
     worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
-    assert CHUNK_THRESHOLD_S > 30
-    # The value reaches the model on the render path.
-    assert '"audio_chunk_threshold": CHUNK_THRESHOLD_S' in worker
+    # Upstream still must not re-split a piece we already made coherent. The
+    # gate is derived per call from this group's own estimate, because
+    # upstream's estimate is relative to the reference and a fixed number can
+    # fall under a long piece on some clone.
+    assert "audio_chunk_threshold" in worker
+    assert "_no_split_threshold(" in worker
     assert "from omnivoice_contract import (" in worker
-    # No local 15s/30s literal re-introduces upstream's default.
+    # Per-piece fade/pad off, or the join would multiply two ramps to zero.
+    assert '"fade_duration": 0.0' in worker
+    assert '"pad_duration": 0.0' in worker
+    # The pieces are planned by the contract, and joined by our own code
+    # using the contract's equal-power gain curve (never a per-piece ramp).
+    assert "plan_pieces" in worker
+    assert "join_pieces" in worker
+    assert "crossfade_gains(k)" in worker
+    # Upstream's own sub-splitter is never invoked with its defaults.
     assert "audio_chunk_duration" not in worker
+
+
+def test_sentence_units_do_not_split_on_commas_or_abbreviations():
+    text = "Dr. King paid $3.50 for 2 books, then left. He was tired; he slept! Was he?"
+    units = sentence_units(text)
+    assert units == [
+        "Dr. King paid $3.50 for 2 books, then left.",
+        "He was tired; he slept!",
+        "Was he?",
+    ]
+    # A comma or an abbreviation period must not end a unit on its own.
+    assert all(not unit.endswith(",") for unit in units)
+    assert "Dr. King" in units[0]
+
+
+def test_sentence_units_keep_a_closing_quote_with_its_sentence():
+    assert sentence_units('He said "go now." Then he left.') == [
+        'He said "go now."',
+        "Then he left.",
+    ]
+
+
+def test_plan_pieces_stays_inside_the_coherent_window():
+    # The measured rate for job 252d55ad section 1: 2,482 chars over ~172 s.
+    rate = 2482 / 172.0
+    text = "A sentence of moderate length here. " * 64
+    pieces = plan_pieces(text, chars_per_second=rate)
+    assert len(pieces) > 1
+    for piece in pieces:
+        # Every piece is a whole sentence boundary, never a mid-sentence cut.
+        assert piece.rstrip().endswith((".", "!", "?", "…"))
+        assert len(piece) / rate <= PIECE_MAX_S + 0.5
+    # The text survives in order, with nothing dropped or reordered.
+    assert " ".join(pieces).split() == text.split()
+
+
+def test_plan_pieces_leaves_a_short_row_whole():
+    text = "One short sentence."
+    assert plan_pieces(text, chars_per_second=14.0) == [text]
+
+
+def test_plan_pieces_reproduces_upstreams_chunk_width():
+    """The window must match the run that scored 0.981, not approximate it.
+
+    Upstream derives its chunk width from the model's own estimate:
+    `audio_chunk_duration * frame_rate / avg_tokens_per_char`, i.e.
+    `audio_chunk_duration * chars / estimated_seconds`. `plan_pieces` is fed
+    exactly that rate, so each piece lands within that same width — only the
+    cut position and the join change, not how much audio one pass speaks.
+
+    This holds whatever the estimate's calibration is, because both sides use
+    the same estimate. That matters: upstream's estimate is relative to the
+    reference clip (2.24x wall clock on this job), so a width derived from wall
+    clock instead would not line up.
+    """
+    chars = 2482  # job 252d55ad section 1
+    text = ("Mara stopped at the bridge and listened to the water as it passed "
+            "through the reeds. ") * 26
+    text = text[:chars]
+    frame_rate = 75.0
+    for estimated_seconds in (172.0, 385.3):
+        rate = chars / estimated_seconds
+        avg_tokens_per_char = (estimated_seconds * frame_rate) / chars
+        upstream_width = int(PIECE_TARGET_S * frame_rate / avg_tokens_per_char)
+        pieces = plan_pieces(text, chars_per_second=rate)
+        assert len(pieces) > 1
+        # Every piece is within one upstream chunk width of the target, never
+        # past the hard ceiling, and the full text survives in order.
+        for piece in pieces:
+            assert len(piece) <= upstream_width + 8, (len(piece), upstream_width)
+            assert len(piece) / rate <= PIECE_MAX_S + 0.5
+        assert " ".join(pieces).split() == text.split()
+    # With the wall-clock estimate this row splits into the observed seam count.
+    assert 10 <= round(chars / (PIECE_TARGET_S * (chars / 172.0))) <= 14
+
+
+def test_plan_pieces_cuts_a_single_over_long_sentence():
+    rate = 14.0
+    long_sentence = ("word " * 900).strip() + "."
+    pieces = plan_pieces(long_sentence, chars_per_second=rate)
+    assert len(pieces) > 1
+    assert all(len(piece) <= PIECE_MAX_S * rate + 1 for piece in pieces)
+    assert " ".join(pieces).split() == long_sentence.split()
+
+
+def test_every_piece_fits_the_item_character_cap():
+    rate = 2482 / 172.0
+    text = "A sentence of moderate length here. " * 200
+    pieces = plan_pieces(text, chars_per_second=rate)
+    assert all(len(piece) <= ITEM_TEXT_MAX_CHARS for piece in pieces)
+
+
+def test_no_split_threshold_is_derived_above_the_longest_piece():
+    """The gate must be computed per call, not fixed.
+
+    Upstream compares `estimate(row)` against `audio_chunk_threshold *
+    frame_rate`, and that estimate is relative to the reference clip, so a
+    constant cannot be trusted to clear every clone's pieces. The worker
+    derives it from the pieces it is about to send; a fixed value would let a
+    long piece reach upstream's comma splitter and fade-to-zero join.
+    """
+    worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
+    assert "def _no_split_threshold(" in worker
+    # One frame of headroom, because upstream truncates with `int()`.
+    assert "(longest + 1) / frame_rate" in worker
+    # A degenerate group still gets a gate that cannot fire.
+    assert FALLBACK_THRESHOLD_FRAMES > 0
+
+
+def test_piece_recipe_is_what_the_cache_key_names():
+    """Only the piece window and the join change the audio, so only they are identity."""
+    recipe = piece_recipe_id()
+    assert recipe == "p15-25j0.1"
+    # The derived gate is not identity: any value above the longest piece
+    # makes upstream's splitter a no-op, so those all render identical audio.
+    assert "-c" not in recipe
+
+
+def test_join_window_is_the_overlap_upstream_already_used():
+    """No invented window length: 0.1 s is `cross_fade_chunks`' own fade size."""
+    assert JOIN_CROSSFADE_S == 0.1
+    assert crossfade_samples(24_000) == 2_400
+    assert crossfade_samples(24_000) / 24_000 == JOIN_CROSSFADE_S
+
+
+def test_crossfade_gains_hold_constant_power_with_no_zero_dip():
+    """The join must sum, not ramp to silence.
+
+    Upstream's `cross_fade_chunks` ramps the outgoing tail to zero and then
+    inserts `silence/3` of digital zeros — a ~100 ms hole at −180 dB. An
+    equal-power join keeps `out**2 + in**2 == 1` throughout, so the seam has
+    no gap and no level collapse.
+    """
+    count = crossfade_samples(24_000)
+    outgoing, incoming = crossfade_gains(count)
+    assert len(outgoing) == len(incoming) == count
+    # Endpoints: fully outgoing at the start, fully incoming at the end.
+    assert outgoing[0] == pytest.approx(1.0)
+    assert incoming[0] == pytest.approx(0.0)
+    assert outgoing[-1] == pytest.approx(0.0, abs=1e-9)
+    assert incoming[-1] == pytest.approx(1.0)
+    # Constant power at every sample of the overlap.
+    for out_gain, in_gain in zip(outgoing, incoming):
+        assert out_gain**2 + in_gain**2 == pytest.approx(1.0, abs=1e-9)
+    # No sample of the overlap is silent: the incoming piece is already
+    # singing by the time the outgoing one hands over.
+    assert all(in_gain > 0.0 for in_gain in incoming[1:])
+    # Monotone hand-over, no oscillation.
+    assert outgoing == sorted(outgoing, reverse=True)
+    assert incoming == sorted(incoming)
+
+
+def test_crossfade_gains_degenerate_sizes():
+    assert crossfade_gains(0) == ([], [])
+    assert crossfade_gains(1) == ([1.0], [0.0])
 
 
 def test_batch_default_is_the_page_the_container_can_carry():

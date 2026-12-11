@@ -756,15 +756,29 @@ busy-not-cold backstop.
   that restore is in flight. A hold that already ended starts one
   `{warm:true}` at the beginning of the book, overlapping the reference,
   and the head section is the next input on that container.
-  A row is never sub-split by upstream. `_render` passes
-  `audio_chunk_threshold=CHUNK_THRESHOLD_S` (1000 s, upstream's own eval
-  value) on every `generate`, because upstream's 30 s default splits the
-  row into 15 s pieces and stitches them through `cross_fade_chunks`,
-  which inserts 0.1 s of digital silence plus a fade at every cut. That
-  was the 11–14 seams per section on `job 252d55ad`; a packed row is at
-  most 4,000 characters, so it cannot reach 1000 s and always stays one
-  piece. The threshold is part of `omnivoiceCacheVariant` (`-c1000`), so
-  an older stitched take is not replayed.
+  A long row is split by this worker, not by upstream, at **sentence**
+  boundaries into pieces of `PIECE_TARGET_S` (15 s) and never past
+  `PIECE_MAX_S` (25 s), using the model's own duration estimate so the
+  window follows the reference's pace. Upstream's long-form path is not
+  used because both halves of it are wrong for a book:
+  `chunk_text_punctuation` treats `.,;:!?` — commas included — as split
+  points, and `cross_fade_chunks` ramps each piece's tail to **zero**,
+  inserts 0.1 s of digital zeros (`silence/3` of its 0.3 s default), then
+  ramps back in. That is the 0.09–0.12 s / −180 dB dip heard 11–14 times
+  per section on `job 252d55ad`. Rendering the row as one pass instead is
+  worse: the same payload and seed that measured **0.981** Whisper
+  similarity with upstream's chunking measured **0.013** as a single 172 s
+  pass. Pieces go out as rows of the same `generate` (in pages of
+  `BATCH_MAX` when a section splits wider than that), and `join_pieces`
+  joins them with an equal-power `cos`/`sin` crossfade over the same 0.1 s
+  window, so the boundary sums instead of dipping. Per-piece
+  `fade_duration`/`pad_duration` are passed as 0 so a piece arrives at full
+  level; one fade covers the joined row's outer edges. Upstream's own gate
+  (`audio_chunk_threshold`) is derived per call from the longest piece,
+  because its estimate is relative to the reference and a fixed value could
+  let a piece reach its comma splitter. The piece recipe is
+  `omnivoiceCacheVariant`'s `-p15-25j0.1`, so a take from the stitched or
+  single-pass recipes is not replayed.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
