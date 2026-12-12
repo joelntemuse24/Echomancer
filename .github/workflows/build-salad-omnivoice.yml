@@ -7,6 +7,13 @@ name: build-salad-omnivoice
 
 on:
   workflow_dispatch:
+    inputs:
+      image_name:
+        description: >-
+          GHCR repository to publish. Override only to work around an
+          unlinked orphan package at the default name; see the README.
+        required: false
+        default: echomancer-omnivoice-salad
   push:
     branches: [salad-omnivoice-slim]
     paths:
@@ -22,9 +29,13 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE: ghcr.io/joelntemuse24/echomancer-omnivoice-salad
+  # The package must be linked to this repository for GITHUB_TOKEN to write
+  # it. An orphan package created outside a workflow is not, and every push
+  # then fails with `denied: permission_denied: read_package`. The OCI source
+  # label below is what performs the link when the package is created here.
+  IMAGE_NAME: ${{ inputs.image_name || 'echomancer-omnivoice-salad' }}
+  IMAGE: ghcr.io/${{ github.repository_owner }}/${{ inputs.image_name || 'echomancer-omnivoice-salad' }}
   TAG: slim
-  PACKAGE: echomancer-omnivoice-salad
 
 jobs:
   test:
@@ -167,9 +178,9 @@ jobs:
       - name: Report compressed manifest size
         run: |
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          import json, subprocess, sys
+          import json, os, subprocess
 
-          image = "ghcr.io/joelntemuse24/echomancer-omnivoice-salad"
+          image = os.environ["IMAGE"]
 
           def raw(ref):
               return json.loads(subprocess.check_output(
@@ -199,9 +210,12 @@ jobs:
       - name: Keep the package private and verify the tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE: ${{ env.IMAGE_NAME }}
         run: |
           gh api --method PATCH "/user/packages/container/${PACKAGE}" \
             -f visibility=private --jq '.visibility' || echo "PATCH refused; verify visibility by hand"
           gh api "/user/packages/container/${PACKAGE}" \
             --jq '{name, visibility, updated_at}' || true
+          gh api "/user/packages/container/${PACKAGE}" \
+            --jq '.repository.full_name' || true
           docker buildx imagetools inspect ${{ env.IMAGE }}:${{ env.TAG }} | sed -n '1,12p'
