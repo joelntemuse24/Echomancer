@@ -95,6 +95,26 @@ STORAGE_PATH=./data/storage
 R2_PUBLIC_URL=...
 ```
 
+### Subscriptions (Stripe)
+
+Go and Premium are sold as Stripe subscriptions. Create one recurring price per
+tier in the Stripe dashboard and put its id (`price_…`) here; the webhook maps
+an event's price back to a plan through these two values, so changing a price
+id is a config change and not a deploy.
+
+```bash
+STRIPE_SECRET_KEY=sk_test_...      # sk_live_... in production
+STRIPE_WEBHOOK_SECRET=whsec_...    # from the endpoint you add below
+STRIPE_PRICE_GO=price_...          # €8 a month
+STRIPE_PRICE_PREMIUM=price_...     # €20 a month
+```
+
+Add the webhook endpoint at `https://your-domain.com/api/billing/webhook` and
+subscribe it to `checkout.session.completed`,
+`customer.subscription.created`, `customer.subscription.updated`,
+`customer.subscription.deleted`, and `invoice.paid`. Checkout and the Billing
+Portal need a signed-in account, because the plan is stored on the `users` row.
+
 ## Sessions
 
 Every job, upload and audio object belongs to a signed session so one visitor

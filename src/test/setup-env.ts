@@ -40,6 +40,11 @@ process.env.STORAGE_PATH = mkdtempSync(path.join(tmpdir(), "echomancer-test-"));
 // snapshot compile. The warm hook spawns `modal run` when a token is set.
 delete process.env.OPENROUTER_API_KEY;
 delete process.env.FISH_API_KEY;
+// Billing is opt-in per test; a host key must never reach Stripe.
+delete process.env.STRIPE_SECRET_KEY;
+delete process.env.STRIPE_WEBHOOK_SECRET;
+delete process.env.STRIPE_PRICE_GO;
+delete process.env.STRIPE_PRICE_PREMIUM;
 delete process.env.MODAL_TOKEN_ID;
 delete process.env.MODAL_TOKEN_SECRET;
 delete process.env.MODAL_PROFILE;

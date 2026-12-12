@@ -7,12 +7,21 @@
  * colour is the copper accent already in the token set.
  *
  * The copy comes from `PLANS`, so this page cannot advertise a limit the
- * enforcement does not use.
+ * enforcement does not use. The signed-in reader's own plan comes from
+ * `resolvePlan`, so "Current plan" cannot disagree with the quota either.
  */
 
 import Link from "next/link";
 import type { Metadata } from "next";
-import { PLANS, type Plan, type PlanId } from "@/lib/billing/plans";
+import { cookies } from "next/headers";
+import { BillingButton } from "@/components/pricing-actions";
+import { PLANS, resolvePlan, type Plan, type PlanId } from "@/lib/billing/plans";
+import { getPlan } from "@/lib/billing/store";
+import {
+  SESSION_COOKIE,
+  isDurableUserId,
+  verifySessionToken,
+} from "@/lib/auth/session";
 
 export const metadata: Metadata = {
   title: "Pricing · Echomancer",
@@ -38,7 +47,20 @@ function price(plan: Plan): string {
   return `€${plan.priceEur}`;
 }
 
-export default function PricingPage() {
+/** The plan this browser is actually entitled to, Standard when signed out. */
+async function planForViewer(): Promise<{ plan: Plan; signedIn: boolean }> {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const session = await verifySessionToken(token).catch(() => null);
+  if (!session || !isDurableUserId(session.userId)) {
+    return { plan: resolvePlan(null), signedIn: false };
+  }
+  const plan = await getPlan(session.userId).catch(() => resolvePlan(null));
+  return { plan, signedIn: true };
+}
+
+export default async function PricingPage() {
+  const { plan, signedIn } = await planForViewer();
+
   return (
     <main className="mx-auto min-h-screen w-full max-w-4xl px-6 py-20 font-serif md:px-10 md:py-28">
       <header className="max-w-xl">
@@ -59,8 +81,13 @@ export default function PricingPage() {
 
       <section className="mt-16 divide-y divide-border/40">
         {ORDER.map((id) => {
-          const plan = PLANS[id];
+          const tier = PLANS[id];
           const recommended = id === "premium";
+          const ctaClass = `font-sans text-sm transition-colors ${
+            recommended
+              ? "text-foreground underline decoration-copper/60 underline-offset-4 hover:decoration-copper"
+              : "text-muted-foreground hover:text-foreground"
+          }`;
           return (
             <div
               key={id}
@@ -72,7 +99,7 @@ export default function PricingPage() {
                     className="text-2xl tracking-tight text-foreground"
                     style={{ fontWeight: 400 }}
                   >
-                    {plan.name}
+                    {tier.name}
                   </h2>
                   {recommended ? (
                     <span className="font-sans text-[0.7rem] tracking-wide text-copper">
@@ -81,7 +108,7 @@ export default function PricingPage() {
                   ) : null}
                 </div>
                 <ul className="mt-4 space-y-2">
-                  {features(plan).map((line) => (
+                  {features(tier).map((line) => (
                     <li
                       key={line}
                       className="font-sans text-sm leading-relaxed text-muted-foreground"
@@ -95,29 +122,51 @@ export default function PricingPage() {
               <div className="flex flex-col gap-4 md:items-end md:text-right">
                 <div className="flex items-baseline gap-1">
                   <span className="text-3xl tracking-tight text-foreground">
-                    {price(plan)}
+                    {price(tier)}
                   </span>
-                  {plan.priceEur != null ? (
+                  {tier.priceEur != null ? (
                     <span className="font-sans text-xs text-muted-foreground">
                       a month
                     </span>
                   ) : null}
                 </div>
-                <Link
-                  href={plan.priceEur == null ? "/dashboard" : "/sign-in"}
-                  className={`font-sans text-sm transition-colors ${
-                    recommended
-                      ? "text-foreground underline decoration-copper/60 underline-offset-4 hover:decoration-copper"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {plan.priceEur == null ? "Start listening" : `Choose ${plan.name}`}
-                </Link>
+                {signedIn && tier.id === plan.id ? (
+                  <span className="font-sans text-sm text-muted-foreground">
+                    Current plan
+                  </span>
+                ) : tier.priceEur == null ? (
+                  <Link href={signedIn ? "/dashboard" : "/sign-in?next=/dashboard"} className={ctaClass}>
+                    Start listening
+                  </Link>
+                ) : signedIn ? (
+                  <BillingButton
+                    action="checkout"
+                    plan={tier.id === "go" ? "go" : "premium"}
+                    label={`Choose ${tier.name}`}
+                    pendingLabel="Opening…"
+                    className={ctaClass}
+                  />
+                ) : (
+                  <Link href="/sign-in?next=/pricing" className={ctaClass}>
+                    Choose {tier.name}
+                  </Link>
+                )}
               </div>
             </div>
           );
         })}
       </section>
+
+      {signedIn && plan.priceEur != null ? (
+        <p className="mt-10 md:text-right">
+          <BillingButton
+            action="portal"
+            label="Manage subscription"
+            pendingLabel="Opening…"
+            className="font-sans text-sm text-muted-foreground transition-colors hover:text-foreground"
+          />
+        </p>
+      ) : null}
     </main>
   );
 }
