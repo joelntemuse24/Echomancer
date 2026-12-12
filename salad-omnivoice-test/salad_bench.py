@@ -302,38 +302,87 @@ def create_group(replicas: int) -> dict:
 
 
 def wait_for_ready(deadline_s: float, poll_s: float = 10.0) -> dict:
-    """Poll instance states, then `/ready`, and record the cold-start split."""
+    """Poll instance states, then `/health`, then `/ready`.
+
+    Records the three phases SaladCloud exposes: image pull
+    (`downloading` + `pulling_progress`), container start (`creating` →
+    `running`), and the app's own boot (weights + load + warmup, read from
+    `/ready`). The gateway may take a moment to route, so `/health` is
+    retried rather than treated as final.
+    """
     started = time.perf_counter()
     timeline = []
+    marks: dict = {}
     last_state = None
+    last_progress = -1.0
+    url = ""
+    health_at = None
     ready_payload = None
+
+    def note(name: str) -> None:
+        if name not in marks:
+            marks[name] = round(time.perf_counter() - started, 1)
+            print(f"[wait] {name} at t={marks[name]}s", flush=True)
+
     while time.perf_counter() - started < deadline_s:
         rows = instances()
         states = [
             (row.get("state"), round(float(row.get("pulling_progress") or 0), 1))
             for row in rows
         ]
-        summary = sorted({s for s, _ in states})
-        if summary != last_state:
+        if states != last_state:
             elapsed = round(time.perf_counter() - started, 1)
-            timeline.append({"t_s": elapsed, "states": states})
-            print(f"[wait] t={elapsed}s states={states}", flush=True)
-            last_state = summary
-        if any(s == "running" for s, _ in states):
+            timeline.append({"t_s": elapsed, "instances": states})
+            print(f"[wait] t={elapsed}s instances={states}", flush=True)
+            last_state = states
+        for state, progress in states:
+            if state == "allocating":
+                note("allocating")
+            elif state == "downloading":
+                note("downloading")
+                if progress != last_progress:
+                    timeline.append({"t_s": round(time.perf_counter() - started, 1), "pull_pct": progress})
+                    last_progress = progress
+                if progress >= 100.0:
+                    note("pull_complete")
+            elif state == "creating":
+                note("creating")
+            elif state == "running":
+                note("running")
+
+        if not url:
             status, body = api("GET", group_path())
             if status == 200 and isinstance(body, dict):
-                url = media_url((body.get("networking") or {}).get("dns", ""))
-                code, payload, took = http_get(f"{url}/ready", timeout=25)
-                print(f"[wait] /ready -> {code} in {took}s", flush=True)
+                dns = (body.get("networking") or {}).get("dns", "")
+                if dns:
+                    url = media_url(dns)
+                    note("gateway_dns")
+                    print(f"[wait] gateway {url}", flush=True)
+
+        if url:
+            if health_at is None:
+                code, payload, _ = http_get(f"{url}/health", timeout=25)
                 if code == 200:
+                    health_at = round(time.perf_counter() - started, 1)
+                    marks["health_200"] = health_at
+                    print(f"[wait] /health 200 at t={health_at}s {payload}", flush=True)
+            else:
+                code, payload, took = http_get(f"{url}/ready", timeout=30)
+                if code == 200:
+                    note("ready_200")
                     ready_payload = payload
-                    ready_payload["_gateway_ready_s"] = round(
-                        time.perf_counter() - started, 3
-                    )
                     ready_payload["_timeline"] = timeline
+                    ready_payload["_marks_s"] = marks
+                    ready_payload["_create_to_ready_s"] = round(
+                        time.perf_counter() - started, 1
+                    )
                     break
+                print(f"[wait] /ready -> {code} ({took}s) {payload.get('phase')}", flush=True)
         time.sleep(poll_s)
-    return ready_payload or {"_timeline": timeline, "_timed_out": True}
+
+    if ready_payload is None:
+        return {"_timeline": timeline, "_marks_s": marks, "_timed_out": True}
+    return ready_payload
 
 
 def main() -> int:

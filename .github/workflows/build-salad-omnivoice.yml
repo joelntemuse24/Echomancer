@@ -73,20 +73,27 @@ jobs:
 
       # Fails the job if trimming triton or the nvidia libraries ever breaks
       # an import the server needs. CPU-only: hosted runners have no GPU.
+      # `server` is imported, not started: the boot thread only runs in main().
       - name: Smoke test the installed stack
         run: |
-          docker run --rm --entrypoint python ${{ env.IMAGE }}:local -c "
+          docker run --rm --workdir /app --entrypoint python ${{ env.IMAGE }}:local -c "
+          import importlib.util as u
           import torch, transformers, soundfile, numpy, pydub, fastapi, uvicorn
           import omnivoice
           from omnivoice import OmniVoice
-          from transformers.models.higgs_audio_v2_tokenizer import HiggsAudioV2TokenizerModel
+          from omnivoice.models.omnivoice import OmniVoiceGenerationConfig
+          from transformers import HiggsAudioV2TokenizerModel
+          import recipe, server
           print('torch', torch.__version__, 'cuda', torch.version.cuda)
           print('transformers', transformers.__version__)
           print('omnivoice', omnivoice.__version__)
+          print('sdpa_supported', OmniVoice._supports_sdpa)
+          print('kernels_installed', u.find_spec('kernels') is not None)
           x = torch.ones(2, 3, dtype=torch.float16)
           print('matmul ok', (x @ x.T).dtype)
-          import recipe
+          print('chunk_defaults', OmniVoiceGenerationConfig().audio_chunk_duration, OmniVoiceGenerationConfig().audio_chunk_threshold)
           print('recipe', recipe.recipe_id(num_step=16, preprocess_prompt=False))
+          print('routes', sorted(r.path for r in server.app.routes))
           "
 
       # The dual-stack listener is a hard requirement for the Container
@@ -107,6 +114,9 @@ jobs:
           echo "--- ipv6 /ready (503 without a GPU is correct)"
           curl -s -o /tmp/ready.json -w "status=%{http_code}\n" "http://[::1]:8080/ready"
           cat /tmp/ready.json; echo
+          echo "--- ipv6 /synthesize while not ready (503)"
+          curl -s -o /dev/null -w "status=%{http_code}\n" -X POST -H 'Content-Type: application/json' \
+            -d '{}' "http://[::1]:8080/synthesize"
           echo "--- logs"
           docker logs slim 2>&1 | tail -n 40
           docker logs slim 2>&1 | grep -q "dual-stack ipv6_only=0"
@@ -130,9 +140,20 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Push :slim
-        run: |
-          docker tag ${{ env.IMAGE }}:local ${{ env.IMAGE }}:${{ env.TAG }}
-          docker push ${{ env.IMAGE }}:${{ env.TAG }}
+        # A second buildx run, fully cached from the step above, so the layers
+        # are published by buildkit rather than by `docker push`. `docker push`
+        # failed on a 403 from a blob HEAD (`unknown: unexpected status from
+        # HEAD request to .../blobs/sha256:... 403 Forbidden`), which is GHCR
+        # answering "no read access" where docker needs "blob missing".
+        uses: docker/build-push-action@v6
+        with:
+          context: salad-omnivoice-test
+          file: salad-omnivoice-test/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Report compressed manifest size
         run: |

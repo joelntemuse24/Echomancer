@@ -163,12 +163,15 @@ def _warmup(model, num_step: int) -> dict:
         ref_text="Hello.",
         preprocess_prompt=False,
     )
+    # The real step count, so the first request after /ready is not the one
+    # that pays for a decode loop it has never run. This is what the live
+    # worker's `_warmup_graphs` does before it snapshots.
     with torch.inference_mode():
         model.generate(
             text=["Hello."],
             language=["English"],
             voice_clone_prompt=prompt,
-            num_step=min(8, num_step),
+            num_step=num_step,
             preprocess_prompt=False,
             postprocess_output=False,
             fade_duration=0.0,
@@ -379,7 +382,13 @@ def _render(parsed: dict) -> dict:
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
     wall_started = time.perf_counter()
-    audios, piece_count = LANE.submit(_speak)
+    try:
+        audios, piece_count = LANE.submit(_speak)
+    except _torch.OutOfMemoryError:
+        # Release the cached blocks so the next, smaller call can run.
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        raise
     torch.cuda.synchronize()
     infer_s = time.perf_counter() - started
     gpu_wall_s = time.perf_counter() - wall_started
@@ -432,6 +441,14 @@ try:
 except ImportError as err:  # pragma: no cover - image always has fastapi
     print(f"fastapi is required: {err}", file=sys.stderr)
     raise
+
+import torch as _torch
+
+
+def torch_oom():
+    """The CUDA OOM class, resolved once. Costs nothing at import time."""
+    return _torch.OutOfMemoryError
+
 
 app = FastAPI(docs_url=None, redoc_url=None)
 
@@ -495,6 +512,17 @@ async def synthesize(request: Request):
         result = await asyncio.to_thread(_render, parsed)
     except R.RecipeError as err:
         return JSONResponse({"ok": False, "error": str(err)}, status_code=422)
+    except torch_oom() as err:
+        # A batch too wide for 8 GB. Saying so is useful; wedging the
+        # container would not be, so the cache is released first.
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "CUDA out of memory; that batch is too wide for this GPU",
+                "detail": str(err)[:400],
+            },
+            status_code=507,
+        )
     except Exception as err:
         print(f"[salad-omnivoice] render failed: {err}", flush=True)
         traceback.print_exc()
