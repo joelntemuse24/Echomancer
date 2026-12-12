@@ -37,7 +37,6 @@ GPU_CLASS = "cb6c1931-89b6-4f76-976f-54047320ccc6"  # RTX 3060 Ti (8 GB)
 GPU_USD_PER_HOUR = 0.030
 IMAGE = "ghcr.io/joelntemuse24/echomancer-omnivoice-salad:slim"
 GHCR_USER = "joelntemuse24"
-
 GATEWAY_TIMEOUT_S = 100
 
 # One section, ~300 characters, which is about 20 s of narration and sits in
@@ -240,7 +239,7 @@ def instances() -> list:
     return body.get("instances", []) or []
 
 
-def create_group(replicas: int) -> dict:
+def create_group(replicas: int, image: str) -> dict:
     body = {
         "name": GROUP,
         "display_name": "OmniVoice slim bench",
@@ -248,7 +247,7 @@ def create_group(replicas: int) -> dict:
         "restart_policy": "always",
         "replicas": replicas,
         "container": {
-            "image": IMAGE,
+            "image": image,
             "image_caching": True,
             "priority": "batch",
             "environment_variables": {
@@ -388,6 +387,7 @@ def wait_for_ready(deadline_s: float, poll_s: float = 10.0) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--replicas", type=int, default=1)
+    parser.add_argument("--image", default=IMAGE)
     parser.add_argument("--reference-wav", default="")
     parser.add_argument("--reference-transcript", default="")
     parser.add_argument("--ready-timeout", type=float, default=1500.0)
@@ -403,11 +403,11 @@ def main() -> int:
                 f"container group {GROUP} already exists; delete it before measuring"
             )
 
-    results: dict = {"gpu_class": GPU_CLASS, "usd_per_hour": GPU_USD_PER_HOUR}
+    results: dict = {"gpu_class": GPU_CLASS, "usd_per_hour": GPU_USD_PER_HOUR, "image": args.image}
     group_created = False
     try:
         if not args.skip_create:
-            created = create_group(args.replicas)
+            created = create_group(args.replicas, args.image)
             group_created = True
             print(
                 f"[create] {created.get('name')} replicas={created.get('replicas')} "
