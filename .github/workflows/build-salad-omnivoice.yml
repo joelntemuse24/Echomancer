@@ -1,0 +1,174 @@
+name: build-salad-omnivoice
+
+# Builds the slim standalone OmniVoice image on a hosted runner, because the
+# laptop has no Docker. The image is inference-only: torch cu129 + the pinned
+# OmniVoice package + this server. No FlashInfer, no baked weights, no demo
+# packages. `salad-omnivoice-test/README.md` explains why.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [salad-omnivoice-slim]
+    paths:
+      - "salad-omnivoice-test/**"
+      - ".github/workflows/build-salad-omnivoice.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-salad-omnivoice-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/joelntemuse24/echomancer-omnivoice-salad
+  TAG: slim
+  PACKAGE: echomancer-omnivoice-salad
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install pytest==9.2.0 numpy==1.26.4
+      # Compares the recipe against modal/omnivoice_contract.py, so the
+      # benchmark cannot measure a recipe that drifted from the live app.
+      - run: python -m pytest salad-omnivoice-test -q
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and load
+        uses: docker/build-push-action@v6
+        with:
+          context: salad-omnivoice-test
+          file: salad-omnivoice-test/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE }}:local
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max
+
+      # Fails the job if trimming triton or the nvidia libraries ever breaks
+      # an import the server needs. CPU-only: hosted runners have no GPU.
+      - name: Smoke test the installed stack
+        run: |
+          docker run --rm --entrypoint python ${{ env.IMAGE }}:local -c "
+          import torch, transformers, soundfile, numpy, pydub, fastapi, uvicorn
+          import omnivoice
+          from omnivoice import OmniVoice
+          from transformers.models.higgs_audio_v2_tokenizer import HiggsAudioV2TokenizerModel
+          print('torch', torch.__version__, 'cuda', torch.version.cuda)
+          print('transformers', transformers.__version__)
+          print('omnivoice', omnivoice.__version__)
+          x = torch.ones(2, 3, dtype=torch.float16)
+          print('matmul ok', (x @ x.T).dtype)
+          import recipe
+          print('recipe', recipe.recipe_id(num_step=16, preprocess_prompt=False))
+          "
+
+      # The dual-stack listener is a hard requirement for the Container
+      # Gateway. Host networking lets the runner curl both stacks, and a
+      # GPU-less container still answers /health 200 while /ready is 503.
+      - name: Smoke test the HTTP server
+        run: |
+          docker run -d --name slim --network host ${{ env.IMAGE }}:local
+          for i in $(seq 1 40); do
+            curl -sf -o /dev/null http://127.0.0.1:8080/health && break
+            sleep 1
+          done
+          echo "--- ipv4 /health"
+          curl -s -o /tmp/health.json -w "status=%{http_code}\n" http://127.0.0.1:8080/health
+          cat /tmp/health.json; echo
+          echo "--- ipv6 /health"
+          curl -s -o /dev/null -w "status=%{http_code}\n" "http://[::1]:8080/health"
+          echo "--- ipv6 /ready (503 without a GPU is correct)"
+          curl -s -o /tmp/ready.json -w "status=%{http_code}\n" "http://[::1]:8080/ready"
+          cat /tmp/ready.json; echo
+          echo "--- logs"
+          docker logs slim 2>&1 | tail -n 40
+          docker logs slim 2>&1 | grep -q "dual-stack ipv6_only=0"
+          docker rm -f slim
+
+      - name: Report uncompressed image size
+        run: |
+          {
+            echo "### Uncompressed image size"
+            echo
+            echo "| measure | size |"
+            echo "| --- | --- |"
+            docker image inspect --format '{{.Size}}' ${{ env.IMAGE }}:local \
+              | awk '{printf "| docker image inspect .Size | %.2f GB (%s bytes) |\n", $1/1e9, $1}'
+            echo
+            echo "| largest layers |"
+            echo "| --- |"
+            docker history --no-trunc --format '{{.Size}} {{.CreatedBy}}' ${{ env.IMAGE }}:local \
+              | sort -hr | head -n 8 \
+              | awk '{printf "| %s |\n", substr($0,1,110)}'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Push :slim
+        run: |
+          docker tag ${{ env.IMAGE }}:local ${{ env.IMAGE }}:${{ env.TAG }}
+          docker push ${{ env.IMAGE }}:${{ env.TAG }}
+
+      - name: Report compressed manifest size
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, subprocess, sys
+
+          image = "ghcr.io/joelntemuse24/echomancer-omnivoice-salad"
+
+          def raw(ref):
+              return json.loads(subprocess.check_output(
+                  ["docker", "buildx", "imagetools", "inspect", "--raw", ref], text=True))
+
+          manifest = raw(f"{image}:slim")
+          if manifest.get("mediaType", "").endswith("image.index.v1+json") or "manifests" in manifest:
+              digest = manifest["manifests"][0]["digest"]
+              manifest = raw(f"{image}@{digest}")
+
+          layers = manifest["layers"]
+          layer_bytes = sum(layer["size"] for layer in layers)
+          config_bytes = manifest["config"]["size"]
+          total = layer_bytes + config_bytes
+
+          print("\n### Compressed manifest size\n")
+          print(f"- layers: {len(layers)}")
+          print(f"- layers total: **{layer_bytes/1e9:.2f} GB** ({layer_bytes:,} bytes)")
+          print(f"- config blob: {config_bytes/1024/1024:.1f} MB")
+          print(f"- manifest total: **{total/1e9:.2f} GB**")
+          print("\n| # | layer | compressed |\n| --- | --- | --- |")
+          for i, layer in enumerate(sorted(layers, key=lambda l: -l["size"]), 1):
+              print(f"| {i} | {layer['digest'][:19]} | {layer['size']/1e6:.0f} MB |")
+          print(f"\n- COMPRESSED_BYTES={total}")
+          PY
+
+      - name: Keep the package private and verify the tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api --method PATCH "/user/packages/container/${PACKAGE}" \
+            -f visibility=private --jq '.visibility' || echo "PATCH refused; verify visibility by hand"
+          gh api "/user/packages/container/${PACKAGE}" \
+            --jq '{name, visibility, updated_at}' || true
+          docker buildx imagetools inspect ${{ env.IMAGE }}:${{ env.TAG }} | sed -n '1,12p'
