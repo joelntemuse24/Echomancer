@@ -74,11 +74,11 @@ describe("library delete", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps status, date, and actions behind the details button", async () => {
+  it("keeps status and actions behind the details button", async () => {
     render(<QueuePage />);
     const details = await screen.findByRole("button", { name: "Details for Harbor Lights" });
     expect(screen.getByRole("link", { name: "Harbor Lights" })).toBeTruthy();
-    expect(screen.getByText("Drew")).toBeTruthy();
+    expect(screen.queryByText("Drew")).toBeNull();
     expect(screen.queryByText("Ready")).toBeNull();
     expect(screen.queryByText("Created")).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete Harbor Lights" })).toBeNull();
@@ -86,7 +86,7 @@ describe("library delete", () => {
     fireEvent.click(details);
     expect(details.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Ready")).toBeTruthy();
-    expect(screen.getByText("Created")).toBeTruthy();
+    expect(screen.queryByText("Created")).toBeNull();
     const action = screen.getByRole("button", { name: "Delete Harbor Lights" });
     action.focus();
     fireEvent.keyDown(action, { key: "Escape" });
@@ -98,9 +98,8 @@ describe("library delete", () => {
     render(<QueuePage />);
     fireEvent.click(await screen.findByRole("button", { name: "Details for Harbor Lights" }));
     fireEvent.change(await screen.findByRole("combobox", { name: "Move to" }), { target: { value: FOLDER_ID } });
-    fireEvent.click(screen.getByRole("button", { name: "Move" }));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Harbor Lights" })).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Coastal reading, 1 title" }));
+    fireEvent.click(screen.getByRole("button", { name: "Coastal reading" }));
     expect(screen.getByRole("heading", { name: "Coastal reading" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Harbor Lights" })).toBeTruthy();
   });

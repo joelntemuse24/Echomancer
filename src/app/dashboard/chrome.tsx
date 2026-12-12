@@ -53,9 +53,10 @@ export function DashboardChrome({
             <Link
               href={CREATE_HREF}
               prefetch={PREFETCH_SCREEN}
+              aria-label="Echomancer"
               className="text-foreground hover:opacity-70 transition-opacity"
             >
-              <Wordmark size="nav" />
+              <Wordmark size="mark" />
             </Link>
 
             <div className="flex items-center gap-6">
@@ -72,9 +73,9 @@ export function DashboardChrome({
                       prefetch={PREFETCH_SCREEN}
                       {...voicesIntent(item.href)}
                       className={cn(
-                        "text-sm transition-colors pb-0.5",
+                        "text-sm transition-colors",
                         isActive
-                          ? "border-b border-foreground font-medium text-foreground"
+                          ? "font-medium text-foreground"
                           : "text-muted-foreground hover:text-foreground"
                       )}
                     >
@@ -123,7 +124,7 @@ export function DashboardChrome({
 
       <nav
         data-tab-bar=""
-        className="md:hidden fixed bottom-0 left-0 right-0 z-50 h-[4.5rem] border-t bg-background"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-50 h-[4.5rem] bg-background"
       >
         <div className="flex h-full items-center justify-around">
           {navItems.map((item) => {

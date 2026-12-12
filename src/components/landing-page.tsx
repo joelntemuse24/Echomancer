@@ -351,7 +351,7 @@ export function LandingPage() {
                   onChange={(e) => setPasteTitle(e.target.value)}
                   placeholder="Title"
                   maxLength={200}
-                  className="w-full h-11 px-3 border border-border/40 bg-background text-sm outline-none focus:border-border"
+                  className="w-full h-11 px-3 bg-secondary text-sm outline-none focus:bg-accent"
                   aria-label="Title"
                 />
                 {pasteKind === "url" ? (
@@ -370,7 +370,7 @@ export function LandingPage() {
                       autoCapitalize="off"
                       autoCorrect="off"
                       spellCheck={false}
-                      className="w-full h-11 px-3 border border-border/40 bg-background text-sm outline-none focus:border-border"
+                      className="w-full h-11 px-3 bg-secondary text-sm outline-none focus:bg-accent"
                       aria-label="Link"
                     />
                     {pasteUrl.trim() && !urlCheck.ok ? (
@@ -386,17 +386,22 @@ export function LandingPage() {
                       onChange={(e) => setPastedText(e.target.value)}
                       placeholder="Paste text"
                       rows={10}
-                      className="w-full min-h-[220px] px-3 py-2 border border-border/40 bg-background text-sm leading-relaxed resize-y outline-none focus:border-border"
+                      className="w-full min-h-[220px] px-3 py-2 bg-secondary text-sm leading-relaxed resize-y outline-none focus:bg-accent"
                       aria-label="Text"
                     />
-                    {pasteLen > 0 ? (
-                      <div className="flex justify-between gap-3 text-[11px] text-muted-foreground">
+                    {pasteLen > 0 &&
+                    (pasteLen < PASTE_MIN_CHARS ||
+                      pasteLen > PASTE_MAX_CHARS * 0.9) ? (
+                      <div
+                        className="text-[11px] text-muted-foreground"
+                        role={pasteLen > PASTE_MAX_CHARS ? "alert" : undefined}
+                      >
                         <span>
                           {pasteLen.toLocaleString()} /{" "}
                           {PASTE_MAX_CHARS.toLocaleString()}
                         </span>
                         {pasteLen < PASTE_MIN_CHARS ? (
-                          <span>At least {PASTE_MIN_CHARS}</span>
+                          <span> · At least {PASTE_MIN_CHARS}</span>
                         ) : null}
                       </div>
                     ) : null}

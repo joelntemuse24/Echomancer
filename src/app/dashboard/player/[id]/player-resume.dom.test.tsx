@@ -415,7 +415,10 @@ describe("player resume", () => {
     });
     element.currentTime = 50;
     fireEvent.click(screen.getByRole("button", { name: "Parts" }));
-    const partTwo = screen.getAllByRole("button").find((button) => button.textContent?.includes("02"));
+    const readyRows = screen
+      .getAllByRole("button")
+      .filter((button) => button.textContent?.trim() === "Ready");
+    const partTwo = readyRows[1];
     if (!partTwo) throw new Error("part 2 row is missing");
     await act(async () => {
       fireEvent.click(partTwo);
@@ -846,7 +849,10 @@ describe("player resume", () => {
     });
     await openPlayer();
     fireEvent.click(screen.getByRole("button", { name: "Parts" }));
-    const partThree = screen.getAllByRole("button").find((button) => button.textContent?.includes("03"));
+    const readyRows = screen
+      .getAllByRole("button")
+      .filter((button) => button.textContent?.trim() === "Ready");
+    const partThree = readyRows[readyRows.length - 1];
     if (!partThree) throw new Error("part 3 row is missing");
     await act(async () => {
       fireEvent.click(partThree);

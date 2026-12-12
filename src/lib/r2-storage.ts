@@ -8,6 +8,7 @@ import {
   S3Client,
   PutObjectCommand,
   GetObjectCommand,
+  CopyObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
   ListObjectsV2Command,
@@ -655,6 +656,33 @@ export async function getFile(key: string): Promise<Buffer> {
     stream.on("error", reject);
     stream.on("end", () => resolve(Buffer.concat(chunks)));
   });
+}
+
+/**
+ * Server-side copy. The bytes never come to this process, which is what a
+ * live playlist needs: one `sections/NNNN.mp3` becomes `live/NNNN.mp3`
+ * without a download+upload round trip per section.
+ */
+export async function copyObject(
+  sourceKey: string,
+  destKey: string,
+  contentType?: string
+): Promise<void> {
+  const client = getR2Client();
+  const source = `${R2_BUCKET_NAME}/${sourceKey}`;
+  await client.send(
+    new CopyObjectCommand({
+      Bucket: R2_BUCKET_NAME,
+      Key: destKey,
+      CopySource: source
+        .split("/")
+        .map((part) => encodeURIComponent(part))
+        .join("/"),
+      ...(contentType
+        ? { ContentType: contentType, MetadataDirective: "REPLACE" as const }
+        : {}),
+    })
+  );
 }
 
 /**

@@ -4,7 +4,7 @@ import { createReadStream } from "fs";
 import { Readable } from "stream";
 import { createWriteStream } from "fs";
 import { pipeline } from "stream/promises";
-import { isR2Configured, openObject, uploadFile as r2UploadFile, uploadFileFromPath as r2UploadFileFromPath, uploadFileWithPrefix as r2UploadFileWithPrefix, downloadFileToPath as r2DownloadFileToPath, getFile as r2GetFile, deleteFile as r2DeleteFile, deleteFiles as r2DeleteFiles, listFiles as r2ListFiles, getDownloadUrl as r2GetDownloadUrl, getPlaybackUrl as r2GetPlaybackUrl } from "@/lib/r2-storage";
+import { isR2Configured, openObject, uploadFile as r2UploadFile, uploadFileFromPath as r2UploadFileFromPath, uploadFileWithPrefix as r2UploadFileWithPrefix, downloadFileToPath as r2DownloadFileToPath, getFile as r2GetFile, copyObject as r2CopyObject, deleteFile as r2DeleteFile, deleteFiles as r2DeleteFiles, listFiles as r2ListFiles, getDownloadUrl as r2GetDownloadUrl, getPlaybackUrl as r2GetPlaybackUrl } from "@/lib/r2-storage";
 import {
   parseByteRange,
   RangeNotSatisfiableError,
@@ -204,8 +204,26 @@ export async function fileExists(storagePath: string): Promise<boolean> {
 }
 
 /**
- * Delete a file
+ * Copy a stored object to another key without moving its bytes through this
+ * process. On R2 this is one server-side `CopyObject`. Local dev and tests
+ * copy the file directly, which is the same result at a smaller scale.
  */
+export async function copyFile(
+  sourcePath: string,
+  destPath: string,
+  contentType?: string
+): Promise<void> {
+  if (sourcePath === destPath) return;
+  if (isR2Configured()) {
+    await r2CopyObject(sourcePath, destPath, contentType);
+    return;
+  }
+  const dest = path.join(STORAGE_ROOT, destPath);
+  await fs.mkdir(path.dirname(dest), { recursive: true });
+  await fs.copyFile(path.join(STORAGE_ROOT, sourcePath), dest);
+}
+
+/** Delete a file. */
 export async function deleteFile(storagePath: string): Promise<void> {
   if (isR2Configured()) {
     return r2DeleteFile(storagePath);

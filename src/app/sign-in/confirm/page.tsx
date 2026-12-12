@@ -34,8 +34,8 @@ export default async function ConfirmSignInPage({
     <main className="min-h-screen px-8 py-24 font-serif text-foreground">
       <div className="mx-auto max-w-sm space-y-12 font-sans">
         <p>
-          <Link href="/" className="text-foreground hover:opacity-70">
-            <Wordmark size="nav" />
+          <Link href="/" aria-label="Echomancer" className="text-foreground hover:opacity-70">
+            <Wordmark size="mark" />
           </Link>
         </p>
         <h1

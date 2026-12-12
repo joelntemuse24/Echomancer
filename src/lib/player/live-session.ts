@@ -803,28 +803,42 @@ async function syncOnce(
     }
     if (transport !== "mms" && transport !== "mse") return missed();
     const Ctor = (transport === "mms" ? available.managed : available.media) as SourceCtor;
-    const media = new Ctor();
-    const url = URL.createObjectURL(media as unknown as MediaSource);
-    if (staleAttach(opts.audio, token)) return missed();
     const previousSrc = opts.audio.src;
     const previousTime = Number.isFinite(opts.audio.currentTime) ? opts.audio.currentTime : 0;
     const keepPlaying = !opts.audio.paused && !opts.audio.ended;
-    opts.audio.src = url;
-    await waitOpen(media);
-    if (staleAttach(opts.audio, token)) {
-      abandonStaleAttach(opts.audio, undefined, url, previousSrc);
-      try {
-        URL.revokeObjectURL(url);
-      } catch {
-        /* already revoked */
-      }
-      return missed();
-    }
-    const buffer = media.addSourceBuffer("audio/mpeg");
+    // Attach defensively. `isTypeSupported("audio/mpeg")` is the only probe the
+    // platform offers, and some Android Chrome builds answer it and then throw
+    // from `addSourceBuffer`, or never fire `sourceopen`. An exception here
+    // used to leave the element pointed at a dead `blob:` with no session, so
+    // every later start looked like a failure. Put the section file back and
+    // report a miss instead: the playlist is tried again on the next poll.
+    let media: MediaSourceLike;
+    let url: string;
+    let buffer: SourceBufferLike;
     try {
-      buffer.mode = "sequence";
+      media = new Ctor();
+      url = URL.createObjectURL(media as unknown as MediaSource);
+      if (staleAttach(opts.audio, token)) return missed();
+      opts.audio.src = url;
+      await waitOpen(media);
+      if (staleAttach(opts.audio, token)) {
+        abandonStaleAttach(opts.audio, undefined, url, previousSrc);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          /* already revoked */
+        }
+        return missed();
+      }
+      buffer = media.addSourceBuffer("audio/mpeg");
+      try {
+        buffer.mode = "sequence";
+      } catch {
+        /* the implementation's default is already sequence */
+      }
     } catch {
-      /* the implementation's default is already sequence */
+      if (previousSrc) opts.audio.src = previousSrc;
+      return missed();
     }
     session = {
       jobId: opts.jobId,

@@ -14,6 +14,7 @@ import {
   type LiveJoinCursor,
 } from "@/lib/tts/section-master";
 import {
+  awaitLiveJoin,
   cursorAfterFold,
   extendLiveJoin,
   finalizeLiveJoin,
@@ -624,6 +625,214 @@ describe("per-section live parts", () => {
     expect(text).toContain("live/0000.mp3");
     expect((await downloadFile(`audiobooks/${jobId}/live/0000.mp3`)).equals(audio)).toBe(true);
   });
+
+  it("publishes section 0 alone, then grows the playlist a chunk at a time", async () => {
+    const jobId = "live-section-incremental";
+    const audio = Buffer.from("section-bytes");
+    const segments: JobSegment[] = [];
+    const publishedAt: number[] = [];
+    const originalUpload = storage.uploadFile;
+    vi.spyOn(storage, "uploadFile").mockImplementation(async (dir, name, body, type, opts) => {
+      if (name === "live.m3u8") {
+        const text = Buffer.from(body as Buffer).toString("utf8");
+        publishedAt.push(readHlsPlaylist(text).segments.length);
+      }
+      return originalUpload(dir, name, body, type, opts);
+    });
+    for (let index = 0; index < 9; index++) {
+      await uploadFile(
+        `audiobooks/${jobId}/sections`,
+        `${String(index).padStart(4, "0")}.mp3`,
+        audio,
+        "audio/mpeg"
+      );
+      segments.push({
+        index,
+        path: `audiobooks/${jobId}/sections/${String(index).padStart(4, "0")}.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      });
+    }
+
+    await syncLiveSectionPlaylist(jobId, segments);
+    // Section 0 is listed on its own first, then every chunk of new prefix
+    // is published before the rest is copied. The old writer published once,
+    // at 9, after walking the whole prefix.
+    expect(publishedAt[0]).toBe(1);
+    expect(publishedAt.length).toBeGreaterThan(1);
+    expect(Math.max(...publishedAt)).toBe(9);
+    expect(Math.min(...publishedAt.slice(1))).toBeGreaterThan(1);
+
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual(
+      Array.from({ length: 9 }, (_, index) => `live/${String(index).padStart(4, "0")}.mp3`)
+    );
+    expect(playlist.complete).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it("keeps a section an aborted pass copied, and never re-downloads it", async () => {
+    const jobId = "live-section-keep";
+    const audio = Buffer.from("section-bytes");
+    const segments: JobSegment[] = [];
+    for (let index = 0; index < 6; index++) {
+      await uploadFile(
+        `audiobooks/${jobId}/sections`,
+        `${String(index).padStart(4, "0")}.mp3`,
+        audio,
+        "audio/mpeg"
+      );
+      segments.push({
+        index,
+        path: `audiobooks/${jobId}/sections/${String(index).padStart(4, "0")}.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      });
+    }
+    // A whole pass ended after copying 0–2 and the playlist only reached 0:
+    // `live/0001.mp3` and `live/0002.mp3` exist but were never listed.
+    await uploadFile(`audiobooks/${jobId}/live`, "0001.mp3", audio, "audio/mpeg");
+    await uploadFile(`audiobooks/${jobId}/live`, "0002.mp3", audio, "audio/mpeg");
+    await uploadFile(
+      `audiobooks/${jobId}`,
+      "live.m3u8",
+      Buffer.from(
+        "#EXTM3U\n#ECH-PARTS:section\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:2.000,\nlive/0000.mp3\n"
+      ),
+      "application/vnd.apple.mpegurl"
+    );
+    await uploadFile(`audiobooks/${jobId}/live`, "0000.mp3", audio, "audio/mpeg");
+
+    const downloads: string[] = [];
+    const originalDownload = storage.downloadFile;
+    vi.spyOn(storage, "downloadFile").mockImplementation(async (key: string) => {
+      if (key.includes("/sections/")) downloads.push(key);
+      return originalDownload(key);
+    });
+    const originalCopy = storage.copyFile;
+    const copies: string[] = [];
+    vi.spyOn(storage, "copyFile").mockImplementation(async (from: string, to: string) => {
+      copies.push(to);
+      return originalCopy(from, to);
+    });
+
+    await syncLiveSectionPlaylist(jobId, segments);
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual(
+      Array.from({ length: 6 }, (_, index) => `live/${String(index).padStart(4, "0")}.mp3`)
+    );
+    // Bytes are copied server-side, not downloaded and re-uploaded.
+    expect(downloads).toEqual([]);
+    // The two objects the aborted pass already wrote are not copied again.
+    expect(copies).toEqual([
+      "audiobooks/live-section-keep/live/0003.mp3",
+      "audiobooks/live-section-keep/live/0004.mp3",
+      "audiobooks/live-section-keep/live/0005.mp3",
+    ]);
+    vi.restoreAllMocks();
+  });
+
+  it("adds only the new sections on a later pass", async () => {
+    const jobId = "live-section-pass-two";
+    const audio = Buffer.from("section-bytes");
+    const segments: JobSegment[] = [];
+    for (let index = 0; index < 4; index++) {
+      await uploadFile(
+        `audiobooks/${jobId}/sections`,
+        `${String(index).padStart(4, "0")}.mp3`,
+        audio,
+        "audio/mpeg"
+      );
+      segments.push({
+        index,
+        path: `audiobooks/${jobId}/sections/${String(index).padStart(4, "0")}.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      });
+    }
+    await syncLiveSectionPlaylist(jobId, segments.slice(0, 2));
+    const first = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(first.segments).toHaveLength(2);
+
+    const originalCopy = storage.copyFile;
+    const rewritten: string[] = [];
+    vi.spyOn(storage, "copyFile").mockImplementation(async (from: string, to: string) => {
+      rewritten.push(to);
+      return originalCopy(from, to);
+    });
+    await syncLiveSectionPlaylist(jobId, segments, { complete: true });
+    // The two sections already listed are not copied again.
+    expect(rewritten).toEqual([
+      "audiobooks/live-section-pass-two/live/0002.mp3",
+      "audiobooks/live-section-pass-two/live/0003.mp3",
+    ]);
+    const second = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(second.segments.map((segment) => segment.uri)).toEqual([
+      "live/0000.mp3",
+      "live/0001.mp3",
+      "live/0002.mp3",
+      "live/0003.mp3",
+    ]);
+    expect(second.complete).toBe(true);
+    vi.restoreAllMocks();
+  });
+
+  it("does not make section 0 wait behind a rolling join on the same book", async () => {
+    const jobId = "live-section-not-behind-join";
+    const root = await mkdtemp(path.join(tmpdir(), "live-parts-queue-"));
+    try {
+      const file = path.join(root, "s0.mp3");
+      await sine(file, 220);
+      const audio = await readFile(file);
+      await uploadFile(`audiobooks/${jobId}/sections`, "0000.mp3", audio, "audio/mpeg");
+      const segments: JobSegment[] = [
+        {
+          index: 0,
+          path: `audiobooks/${jobId}/sections/0000.mp3`,
+          status: "ready",
+          mastered: true,
+        },
+      ];
+      // A rolling join is occupying the live-join queue, as it does through a
+      // whole Kokoro ffmpeg pass: it has started and its lease read never
+      // answers. The playlist write must not be behind it.
+      const join = extendLiveJoin({
+        jobId,
+        segments,
+        joinKinds: ["chapter"],
+        crossfadeMs: 120,
+        holdsLease: () => new Promise<boolean>(() => undefined),
+      });
+      await vi.waitFor(async () => {
+        expect(await awaitLiveJoin(jobId, 200)).toBe(false);
+      });
+      const started = Date.now();
+      await syncLiveSectionPlaylist(jobId, segments);
+      // The playlist is written on its own queue, so it does not wait for the
+      // join. Section 0's audio is listed while the join is still running.
+      expect(Date.now() - started).toBeLessThan(5_000);
+      const text = (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8");
+      expect(text).toContain("live/0000.mp3");
+      expect(await awaitLiveJoin(jobId, 200)).toBe(false);
+      supersedeLiveJoin(jobId);
+      void join.catch(() => undefined);
+    } finally {
+      supersedeLiveJoin(jobId);
+      await removeJobScratch(jobId).catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   it("reports a deadline as a timeout and a null result as null", async () => {
     const timedOut = await withDeadline(new Promise<null>(() => undefined), 20);

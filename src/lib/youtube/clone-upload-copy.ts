@@ -5,7 +5,7 @@ import { YOUTUBE_COPY } from "@/lib/youtube/messages";
  * A chosen file is named here. The YouTube outage is not that sentence.
  */
 export function cloneUploadLead(fileSelected: boolean): string {
-  if (fileSelected) return "Name this voice. You can change it later.";
+  if (fileSelected) return "Name this voice.";
   return YOUTUBE_COPY.sampleGuide;
 }
 

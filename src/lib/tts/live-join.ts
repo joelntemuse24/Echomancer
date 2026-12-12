@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  copyFile,
   downloadFile,
   downloadFileToPath,
   fileExists,
@@ -9,6 +10,7 @@ import {
   uploadFile,
   uploadFileFromPath,
 } from "@/lib/storage";
+import { mapPool } from "@/lib/async-pool";
 import { jobScratchDir } from "@/lib/tts/job-scratch";
 import { muxChaptersIntoMp3, type Id3Chapter } from "@/lib/tts/id3-chapters";
 import {
@@ -588,12 +590,48 @@ const sectionPlaylistLatest = new Map<
 >();
 
 /**
+ * Playlists are written on their own queue, not the live-join queue.
+ *
+ * A Kokoro book's rolling join holds the join queue through whole ffmpeg
+ * passes, and section 0's playlist sat behind one of them: the first audio
+ * existed but `live.m3u8` was written ~36 s later. The two writers touch
+ * different objects (`live/NNNN.mp3` + the playlist vs. the folded slice),
+ * and the folded join refuses to publish once the playlist is section parts,
+ * so they do not need to be serialized against each other.
+ */
+const playlistQueues = new Map<string, Promise<unknown>>();
+
+function enqueuePlaylist<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = playlistQueues.get(jobId) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  playlistQueues.set(
+    jobId,
+    run.then(
+      () => undefined,
+      () => undefined
+    )
+  );
+  return run;
+}
+
+/** Bytes per published `live/NNNN.mp3`, kept across passes for `#ECH-BYTES`. */
+const sectionPartSizes = new Map<string, number[]>();
+
+/** Sections copied per incremental pass. One chunk is published as it lands. */
+export const SECTION_PLAYLIST_CHUNK = 4;
+/** Copy concurrency: R2 `CopyObject` calls are cheap, but stay within a few. */
+export const SECTION_PLAYLIST_COPY_WIDTH = 4;
+
+/**
  * One `live/NNNN.mp3` per mastered section, appended in index order.
  * A later section that finished first stays out until the hole in front
  * of it is filled. Late CPU completions call this again.
  *
- * Writes share the live-join queue, and a newer snapshot replaces one
- * that has not started, so a slow earlier prefix cannot publish last.
+ * Writes share the playlist queue, and a newer snapshot replaces one that
+ * has not started, so a slow earlier prefix cannot publish last. A pass only
+ * touches sections past what is already published: the object is copied
+ * server-side (never downloaded and re-uploaded), an object an aborted pass
+ * already wrote is kept, and the playlist is flushed as each chunk lands.
  */
 export function syncLiveSectionPlaylist(
   jobId: string,
@@ -605,11 +643,58 @@ export function syncLiveSectionPlaylist(
     segments,
     complete: opts?.complete === true || prev?.complete === true,
   });
-  return enqueue(jobId, () => {
+  return enqueuePlaylist(jobId, () => {
     const latest = sectionPlaylistLatest.get(jobId);
     if (!latest) return Promise.resolve();
     return writeSectionPlaylist(jobId, latest.segments, latest.complete);
   });
+}
+
+/** Seconds for one published section, without re-reading its audio when possible. */
+async function sectionPartSeconds(
+  segment: JobSegment,
+  jobId: string,
+  name: string
+): Promise<number> {
+  if (segment.durationSeconds && segment.durationSeconds > 0) return segment.durationSeconds;
+  // No measured duration on the row. Read the copy already stored; those are
+  // the same bytes as the section.
+  try {
+    return await segmentSeconds(await downloadFile(`audiobooks/${jobId}/${name}`));
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Make `live/<index>.mp3` exist for one mastered section and return its
+ * size. An object an earlier pass wrote is kept: it is a copy of an
+ * immutable section file, so its bytes cannot be stale.
+ */
+async function publishSectionPart(
+  jobId: string,
+  segment: JobSegment
+): Promise<{ name: string; size: number }> {
+  const name = `live/${String(segment.index).padStart(4, "0")}.mp3`;
+  const key = `audiobooks/${jobId}/${name}`;
+  const source = await readObjectStat(segment.path);
+  const existing = await readObjectStat(key);
+  if (existing && existing.size > 0 && (!source || existing.size === source.size)) {
+    return { name, size: existing.size };
+  }
+  try {
+    await copyFile(segment.path, key, "audio/mpeg");
+  } catch (err) {
+    // A storage layer without a server-side copy (or one that refused it)
+    // falls back to the download+upload the old writer always did.
+    console.warn(
+      `[Job ${jobId}] live section copy ${name}:`,
+      err instanceof Error ? err.message : err
+    );
+    await uploadFile(`audiobooks/${jobId}`, name, await downloadFile(segment.path), "audio/mpeg");
+  }
+  const stat = await readObjectStat(key);
+  return { name, size: stat?.size ?? source?.size ?? 0 };
 }
 
 async function writeSectionPlaylist(
@@ -622,39 +707,75 @@ async function writeSectionPlaylist(
   const existingText = await playlistText(jobId);
   const sectionParts = existingText != null && existingText.includes(SECTION_PARTS_MARK);
   const existing = sectionParts && existingText ? readHlsPlaylist(existingText) : null;
+
+  // The already-published prefix, and nothing past it. An entry that is not
+  // a `live/NNNN.mp3` in index order (a folded slice from an older pass) ends
+  // the kept prefix, so the playlist is rebuilt once and never again.
   const listed: LiveSegment[] = [];
-  let bytes = 0;
-  for (const segment of prefix) {
-    const name = `live/${String(segment.index).padStart(4, "0")}.mp3`;
-    const key = `audiobooks/${jobId}/${name}`;
-    const prior = existing?.segments[listed.length];
-    const stat = await readObjectStat(key);
-    const keep =
-      sectionParts && prior?.uri === name && stat != null && prior.seconds > 0;
-    let audio: Buffer | null = null;
-    if (!keep) {
-      audio = await downloadFile(segment.path);
-      await uploadFile(`audiobooks/${jobId}`, name, audio, "audio/mpeg");
-    }
-    const seconds = keep
-      ? prior.seconds
-      : segment.durationSeconds && segment.durationSeconds > 0
-        ? segment.durationSeconds
-        : await segmentSeconds(audio ?? (await downloadFile(key)));
-    const size = keep ? stat.size : audio ? audio.length : (await readObjectStat(key))?.size ?? 0;
-    listed.push({ uri: name, seconds });
-    bytes += size;
+  const sizes: number[] = [];
+  const cachedSizes = sectionPartSizes.get(jobId) ?? [];
+  for (let index = 0; index < (existing?.segments.length ?? 0); index++) {
+    const entry = existing!.segments[index]!;
+    if (entry.uri !== `live/${String(index).padStart(4, "0")}.mp3`) break;
+    listed.push(entry);
+    sizes.push(cachedSizes[index] ?? 0);
   }
+
+  // A cold process knows the entries but not their bytes. One HEAD each,
+  // once, keeps `#ECH-BYTES` truthful without touching the audio.
+  const unsized = listed.map((_, index) => index).filter((index) => !(sizes[index]! > 0));
+  if (unsized.length > 0) {
+    await mapPool(unsized, SECTION_PLAYLIST_COPY_WIDTH, async (index) => {
+      const stat = await readObjectStat(`audiobooks/${jobId}/${listed[index]!.uri}`);
+      sizes[index] = stat?.size ?? 0;
+    });
+  }
+  sectionPartSizes.set(jobId, sizes);
+
+  let written = existingText;
+  const publish = async (complete: boolean) => {
+    const bytes = sizes.reduce((sum, size) => sum + (size > 0 ? size : 0), 0);
+    const body = sectionPartsPlaylist(listed, bytes, complete);
+    if (written === body) return;
+    await uploadFile(
+      `audiobooks/${jobId}`,
+      PLAYLIST_FILE,
+      Buffer.from(body),
+      HLS_PLAYLIST_CONTENT_TYPE
+    );
+    written = body;
+  };
+
+  // Section 0 alone first: a listener has nothing to play until it is
+  // listed. Every later pass takes a chunk and publishes it as it lands, so
+  // the player's duration grows while the prefix is still being copied.
+  let index = listed.length;
+  while (index < prefix.length) {
+    const width = index === 0 ? 1 : SECTION_PLAYLIST_CHUNK;
+    const chunk = prefix.slice(index, Math.min(prefix.length, index + width));
+    const published = await mapPool(chunk, SECTION_PLAYLIST_COPY_WIDTH, (segment) =>
+      publishSectionPart(jobId, segment)
+    );
+    for (let offset = 0; offset < chunk.length; offset++) {
+      listed.push({ uri: published[offset]!.name, seconds: 0 });
+      sizes.push(published[offset]!.size);
+    }
+    sectionPartSizes.set(jobId, sizes);
+    for (let offset = 0; offset < chunk.length; offset++) {
+      const at = index + offset;
+      listed[at] = {
+        uri: published[offset]!.name,
+        seconds: await sectionPartSeconds(chunk[offset]!, jobId, published[offset]!.name),
+      };
+    }
+    index += chunk.length;
+    await publish(completeRequested && index >= prefix.length);
+  }
+
   const complete =
-    completeRequested || (existing?.complete === true && listed.length >= existing.segments.length);
-  const body = sectionPartsPlaylist(listed, bytes, complete);
-  if (existingText === body) return;
-  await uploadFile(
-    `audiobooks/${jobId}`,
-    PLAYLIST_FILE,
-    Buffer.from(body),
-    HLS_PLAYLIST_CONTENT_TYPE
-  );
+    completeRequested ||
+    (existing?.complete === true && listed.length >= existing.segments.length);
+  await publish(complete);
 }
 
 async function publishSegment(
