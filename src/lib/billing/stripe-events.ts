@@ -79,7 +79,15 @@ export function isLiveSubscriptionStatus(status: string | null | undefined): boo
   return status !== "canceled" && status !== "incomplete_expired" && status !== "ended";
 }
 
-/** The subscription's price, period end, and status, from its one item. */
+/**
+ * The subscription's price, period end, and status.
+ *
+ * These subscriptions carry one item, but an event can briefly hold two
+ * (an old price and its replacement during a switch). The item this app
+ * sells is the one that decides the plan; falling back to the first item
+ * would read the replaced price. The period end still comes from that same
+ * item, or the subscription, for the older API versions that put it there.
+ */
 function subscriptionFacts(object: Json): {
   priceId: string | null;
   renewsAt: number | null;
@@ -87,7 +95,9 @@ function subscriptionFacts(object: Json): {
 } {
   const items = asObject(object.items);
   const data = items?.data;
-  const item = Array.isArray(data) ? asObject(data[0]) : null;
+  const list = (Array.isArray(data) ? data : []).map((raw) => asObject(raw));
+  const sold = list.find((item) => item && planForPriceId(asString(asObject(item.price)?.id)));
+  const item = sold ?? list[0] ?? null;
   const price = asObject(item?.price) ?? null;
   const status = asString(object.status);
   return {
@@ -122,10 +132,26 @@ function fromSubscription(
   return { kind: "set", ...base, planId };
 }
 
+/** The price id on one invoice line, in either API-version shape. */
+function invoiceLinePriceId(line: Json): string | null {
+  // Current: pricing.price_details.price, a bare id or an expanded price.
+  const detail = asObject(asObject(line.pricing)?.price_details);
+  const current = asString(detail?.price) ?? asId(detail?.price);
+  if (current) return current;
+  // Older endpoints put the price object (or id) directly on the line.
+  return asId(line.price);
+}
+
 /**
  * A paid invoice renews the subscription. The price and period live on its
  * lines; the subscription id and its metadata snapshot live under `parent`
- * (the top-level `invoice.subscription` field is gone from current versions).
+ * in current versions, and on `invoice.subscription` in older ones. Read
+ * both shapes, or an endpoint pinned to an older API version would have its
+ * renewals silently ignored.
+ *
+ * When an invoice carries more than one sold price (a mid-cycle plan
+ * switch with prorated lines), the plan is the one whose line ends latest:
+ * that is the subscription being paid into, not the one being left.
  */
 function fromPaidInvoice(event: Json, object: Json): SubscriptionState | null {
   const lines = asObject(object.lines)?.data;
@@ -136,18 +162,20 @@ function fromPaidInvoice(event: Json, object: Json): SubscriptionState | null {
   for (const raw of lines) {
     const line = asObject(raw);
     if (!line) continue;
-    const detail = asObject(asObject(line.pricing)?.price_details);
-    const priceId = asString(detail?.price) ?? asId(detail?.price);
-    const plan = planForPriceId(priceId);
-    if (plan && !planId) planId = plan;
+    const plan = planForPriceId(invoiceLinePriceId(line));
     const end = asNumber(asObject(line.period)?.end);
+    if (plan && (!planId || (end != null && (renewsAt == null || end > renewsAt)))) {
+      planId = plan;
+    }
     if (end != null && (renewsAt == null || end > renewsAt)) renewsAt = end;
   }
   if (!planId) return null;
 
   const parent = asObject(asObject(object.parent)?.subscription_details);
+  const legacySubscription = asObject(object.subscription);
   const userId =
     asString(asObject(parent?.metadata)?.user_id) ??
+    asString(asObject(legacySubscription?.metadata)?.user_id) ??
     asString(asObject(object.metadata)?.user_id);
   const customerId = asId(object.customer);
   if (!userId && !customerId) return null;

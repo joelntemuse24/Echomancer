@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { getPlanIdNoMigrate } from "@/lib/billing/store";
 import { isEmailLoginConfigured } from "@/lib/auth/email-login";
 import { getUserById, isGoogleOAuthConfigured } from "@/lib/auth/google";
 import {
@@ -16,6 +17,8 @@ export type ViewerIdentity =
       name: string | null;
       email: string | null;
       image: string | null;
+      /** The resolved plan id, when the reader could compute one. */
+      planId?: string | null;
     };
 
 export async function getViewerIdentity(): Promise<ViewerIdentity> {
@@ -34,6 +37,11 @@ export async function getViewerIdentity(): Promise<ViewerIdentity> {
       return { signedIn: false, googleEnabled, emailEnabled };
     }
     const user = await getUserById(session.userId);
+    // The plan rides along so a post-checkout landing can tell once the
+    // webhook has granted it. Read without migrating (this path must not
+    // wait on schema work), and a failure degrades to "unknown", never to
+    // signed-out.
+    const planId = await getPlanIdNoMigrate(session.userId).catch(() => null);
     return {
       signedIn: true,
       googleEnabled,
@@ -41,6 +49,7 @@ export async function getViewerIdentity(): Promise<ViewerIdentity> {
       name: user?.name ?? null,
       email: user?.email ?? null,
       image: user?.image ?? null,
+      planId,
     };
   } catch {
     return { signedIn: false, googleEnabled, emailEnabled };

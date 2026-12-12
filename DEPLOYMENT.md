@@ -115,6 +115,23 @@ subscribe it to `checkout.session.completed`,
 `customer.subscription.deleted`, and `invoice.paid`. Checkout and the Billing
 Portal need a signed-in account, because the plan is stored on the `users` row.
 
+Two dashboard settings complete the loop:
+
+- **Billing Portal → Subscriptions:** enable *Customers can update their
+  subscription* (and cancellation, if you want it offered). The pricing page's
+  "Change plan" and "Manage subscription" buttons open this portal; without
+  subscription updates enabled, the portal opens but cannot change plans.
+- **Endpoint API version:** webhook bodies are read in both the current shape
+  (`parent.subscription_details`, period end on the subscription item) and
+  the older one (period end on the subscription, price on the invoice line),
+  so the endpoint's version is not load-bearing — but pin it anyway, and
+  re-check this section when you upgrade it.
+
+A webhook event that matches no account (somebody paid, nothing was granted)
+answers 2xx and logs a `[billing] NO_MATCH …` line with the event, customer
+and user ids. Alert on that line: it is the only signal that a payment did
+not become a plan.
+
 ## Sessions
 
 Every job, upload and audio object belongs to a signed session so one visitor

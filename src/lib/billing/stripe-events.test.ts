@@ -260,4 +260,85 @@ describe("invoice.paid", () => {
       customerId: CUSTOMER,
     });
   });
+
+  it("reads the legacy invoice shape (price on the line, subscription object)", () => {
+    // An endpoint pinned to an older API version has no `parent` and no
+    // `pricing.price_details`; the price sits on the line and the
+    // subscription object carries the metadata.
+    const event = {
+      id: "evt_invoice_legacy",
+      type: "invoice.paid",
+      created: 1_700_000_300,
+      data: {
+        object: {
+          id: "in_old",
+          object: "invoice",
+          customer: CUSTOMER,
+          subscription: { id: "sub_1", metadata: { user_id: USER } },
+          lines: {
+            data: [
+              {
+                id: "il_old",
+                object: "line_item",
+                price: { id: PREMIUM_PRICE, object: "price" },
+                period: { start: 1_700_000_000, end: 1_700_200_000 },
+              },
+            ],
+          },
+        },
+      },
+    };
+    expect(subscriptionStateFromEvent(event)).toMatchObject({
+      kind: "set",
+      planId: "premium",
+      renewsAt: 1_700_200_000,
+      userId: USER,
+    });
+  });
+
+  it("takes the plan from the line that ends last on a plan switch", () => {
+    // A mid-cycle switch prorates: the old plan's line ends at the switch,
+    // the new plan's line ends at the period end. The later end is the
+    // subscription now being paid into.
+    const event = invoiceEvent();
+    const lines = (event.data.object as { lines: { data: unknown[] } }).lines.data;
+    lines[0] = {
+      id: "il_old",
+      object: "line_item",
+      pricing: { type: "price_details", price_details: { price: GO_PRICE } },
+      period: { start: 1_699_000_000, end: 1_700_010_000 },
+    };
+    lines.push({
+      id: "il_new",
+      object: "line_item",
+      pricing: { type: "price_details", price_details: { price: PREMIUM_PRICE } },
+      period: { start: 1_700_010_000, end: 1_700_086_400 },
+    });
+    expect(subscriptionStateFromEvent(event)).toMatchObject({
+      kind: "set",
+      planId: "premium",
+      renewsAt: 1_700_086_400,
+    });
+  });
+});
+
+describe("multi-item subscriptions", () => {
+  it("reads the sold price when a second item is present", () => {
+    // During a switch an event can briefly hold the old price and its
+    // replacement. The sold item decides the plan, not item order.
+    const event = subscriptionEvent("customer.subscription.updated", {
+      price: "price_other",
+    });
+    const items = (event.data.object as { items: { data: Record<string, unknown>[] } }).items;
+    items.data.push({
+      id: "si_2",
+      object: "subscription_item",
+      current_period_end: 1_700_300_000,
+      price: { id: PREMIUM_PRICE, object: "price" },
+    });
+    expect(subscriptionStateFromEvent(event)).toMatchObject({
+      kind: "set",
+      planId: "premium",
+    });
+  });
 });
