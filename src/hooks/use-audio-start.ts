@@ -87,7 +87,9 @@ export function useAudioStart({
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Read at recovery time, so a re-render cannot stale the live hooks. */
   const liveRef = useRef({ liveAttached, recoverLive });
-  liveRef.current = { liveAttached, recoverLive };
+  useEffect(() => {
+    liveRef.current = { liveAttached, recoverLive };
+  }, [liveAttached, recoverLive]);
 
   const clearWatchdog = useCallback(() => {
     if (watchdogRef.current != null) {

@@ -2,7 +2,6 @@
 
 import { useEffect, useState, useRef } from "react";
 import { Upload, Loader2 } from "lucide-react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { AuthControls } from "@/components/auth-controls";
