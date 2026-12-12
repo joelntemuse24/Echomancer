@@ -238,12 +238,14 @@ def _boot() -> None:
 
         STATE["model"] = model
         STATE["sampling_rate"] = int(model.sampling_rate)
+        # Seconds since this container process started. The caller subtracts
+        # it from its own "creating" mark to get container start to /ready.
         STATE["ready_s"] = round(time.monotonic() - _T_CONTAINER, 3)
         STATE["phase"] = "ready"
         STATE["ready"] = True
         print(
             "[salad-omnivoice] ready "
-            f"container_s={STATE['ready_s']} download_s={download_s} "
+            f"boot_s={STATE['ready_s']} download_s={download_s} "
             f"load_s={load_s} warmup_s={warm['warmup_s']} gpu={STATE['gpu']}",
             flush=True,
         )
@@ -480,7 +482,7 @@ def ready():
         **_boot_fields(),
         "gpu": STATE["gpu"],
         "vram_total_mb": STATE["vram_total_mb"],
-        "ready_s": STATE["ready_s"],
+        "boot_s": STATE["ready_s"],
         "torch": STATE["torch"],
         "cuda": STATE["cuda"],
         "kernel": STATE["kernel"],

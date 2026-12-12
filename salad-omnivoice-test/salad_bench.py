@@ -32,9 +32,14 @@ import urllib.request
 API = "https://api.salad.com/api/public"
 ORG = "echomancer"
 PROJECT = "default"
-GROUP = "omnivoice-slim-bench"
+# Names are unique per run. A deleted group's name stays reserved for a
+# while server-side (`name_conflict`, 400), so a fixed name blocks a rerun.
+GROUP = f"omnivoice-slim-bench-{int(time.time()) % 100000}"
 GPU_CLASS = "cb6c1931-89b6-4f76-976f-54047320ccc6"  # RTX 3060 Ti (8 GB)
-GPU_USD_PER_HOUR = 0.030
+# Batch ($0.030) is the target, but its pool can be empty while low/medium
+# have nodes. Both rates are reported so the cost line is honest either way.
+GPU_PRICES = {"batch": 0.030, "low": 0.050, "medium": 0.070, "high": 0.090}
+GPU_USD_PER_HOUR = GPU_PRICES["batch"]
 IMAGE = "ghcr.io/joelntemuse24/echomancer-omnivoice-salad:slim"
 GHCR_USER = "joelntemuse24"
 GATEWAY_TIMEOUT_S = 100
@@ -93,7 +98,6 @@ def api(method: str, path: str, body: dict | None = None, timeout: float = 60.0)
 
 def group_path(extra: str = "") -> str:
     return f"/organizations/{ORG}/projects/{PROJECT}/containers/{GROUP}{extra}"
-
 
 # ---------------------------------------------------------------------------
 # Bench helpers
@@ -239,7 +243,7 @@ def instances() -> list:
     return body.get("instances", []) or []
 
 
-def create_group(replicas: int, image: str) -> dict:
+def create_group(replicas: int, image: str, priority: str) -> dict:
     body = {
         "name": GROUP,
         "display_name": "OmniVoice slim bench",
@@ -249,7 +253,7 @@ def create_group(replicas: int, image: str) -> dict:
         "container": {
             "image": image,
             "image_caching": True,
-            "priority": "batch",
+            "priority": priority,
             "environment_variables": {
                 "USE_HUB_KERNELS": "0",
                 "NUM_STEP": "16",
@@ -388,6 +392,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--replicas", type=int, default=1)
     parser.add_argument("--image", default=IMAGE)
+    parser.add_argument(
+        "--priority",
+        default="batch",
+        choices=sorted(GPU_PRICES),
+        help="Salad priority tier. Batch is cheapest; low/medium/high have "
+        "nodes when batch's pool is empty.",
+    )
     parser.add_argument("--reference-wav", default="")
     parser.add_argument("--reference-transcript", default="")
     parser.add_argument("--ready-timeout", type=float, default=1500.0)
@@ -397,17 +408,26 @@ def main() -> int:
 
     status, existing = api("GET", f"/organizations/{ORG}/projects/{PROJECT}/containers")
     print(f"[pre] container groups: {status} {existing}", flush=True)
-    for group in (existing or {}).get("items", []) if isinstance(existing, dict) else []:
-        if group.get("name") == GROUP:
-            raise SystemExit(
-                f"container group {GROUP} already exists; delete it before measuring"
-            )
+    others = (existing or {}).get("items", []) if isinstance(existing, dict) else []
+    if others:
+        # A leftover from an interrupted run would bill while this one
+        # measures, and the empty-list check at the end would not be about
+        # this run alone. Refuse rather than guess.
+        raise SystemExit(
+            f"project already has container groups {[g.get('name') for g in others]}; "
+            "delete them before measuring"
+        )
 
-    results: dict = {"gpu_class": GPU_CLASS, "usd_per_hour": GPU_USD_PER_HOUR, "image": args.image}
+    results: dict = {
+        "gpu_class": GPU_CLASS,
+        "priority": args.priority,
+        "usd_per_hour": GPU_PRICES[args.priority],
+        "image": args.image,
+    }
     group_created = False
     try:
         if not args.skip_create:
-            created = create_group(args.replicas, args.image)
+            created = create_group(args.replicas, args.image, args.priority)
             group_created = True
             print(
                 f"[create] {created.get('name')} replicas={created.get('replicas')} "
@@ -524,7 +544,7 @@ def run_benchmarks(url: str, args, results: dict) -> None:
         results["sample"] = wav_info(wav)
         print(f"[bench] sample {path} {results['sample']}", flush=True)
 
-    results["cost"] = cost_model(table)
+    results["cost"] = cost_model(table, args.priority)
 
 
 def rows_of_sections(count: int) -> list:
@@ -575,26 +595,47 @@ def rows_of_sections(count: int) -> list:
     return rows
 
 
-def cost_model(table: list) -> dict:
-    """Implied GPU cost for a 10-hour audiobook, from the measured RTF."""
+def cost_model(table: list, priority: str = "batch") -> dict:
+    """Implied GPU cost for a 10-hour audiobook, from the measured RTF.
+
+    The GPU-hours are a property of the measurement. The dollars depend on
+    which priority tier the node came from, so every tier is priced.
+    """
     streamed = [row for row in table if row.get("rtf") and row["status"] == 200]
     if not streamed:
         return {}
     # The best and worst RTF measured, so the estimate has a range.
     best = min(row["rtf"] for row in streamed)
     worst = max(row["rtf"] for row in streamed)
-    per_hour = GPU_USD_PER_HOUR
+    gpu_hours_best = round(10 * best, 2)
+    gpu_hours_worst = round(10 * worst, 2)
+    per_tier = {
+        tier: {
+            "usd_per_gpu_hour": rate,
+            "usd_best": round(gpu_hours_best * rate, 2),
+            "usd_worst": round(gpu_hours_worst * rate, 2),
+        }
+        for tier, rate in GPU_PRICES.items()
+    }
+    # Modal: an L4 all-in is about $1.12/h (4 CPU, 16 GiB) per the recipe's
+    # own note. Its audiobook cost uses the same measured GPU-hours, which is
+    # what makes the comparison about the GPU and not about the rate card.
+    modal_rate = 1.12
     return {
         "audio_hours": 10,
+        "measured_priority": priority,
         "rtf_best": best,
         "rtf_worst": worst,
-        "gpu_hours_best": round(10 * best, 2),
-        "gpu_hours_worst": round(10 * worst, 2),
-        "usd_best": round(10 * best * per_hour, 2),
-        "usd_worst": round(10 * worst * per_hour, 2),
-        "usd_per_gpu_hour": per_hour,
+        "gpu_hours_best": gpu_hours_best,
+        "gpu_hours_worst": gpu_hours_worst,
+        "usd_per_gpu_hour": GPU_PRICES[priority],
+        "usd_best": round(gpu_hours_best * GPU_PRICES[priority], 2),
+        "usd_worst": round(gpu_hours_worst * GPU_PRICES[priority], 2),
+        "by_priority": per_tier,
         "modal_baseline": {
-            "l4_all_in_usd_per_hour": 1.12,
+            "l4_all_in_usd_per_hour": modal_rate,
+            "usd_best": round(gpu_hours_best * modal_rate, 2),
+            "usd_worst": round(gpu_hours_worst * modal_rate, 2),
             "note": "Modal L4 with 4 CPU / 16 GiB, from the live recipe's own cost note",
         },
     }
