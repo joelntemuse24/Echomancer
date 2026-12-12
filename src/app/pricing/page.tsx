@@ -60,6 +60,7 @@ async function planForViewer(): Promise<{ plan: Plan; signedIn: boolean }> {
 
 export default async function PricingPage() {
   const { plan, signedIn } = await planForViewer();
+  const paying = signedIn && plan.priceEur != null;
 
   return (
     <main className="mx-auto min-h-screen w-full max-w-4xl px-6 py-20 font-serif md:px-10 md:py-28">
@@ -138,6 +139,15 @@ export default async function PricingPage() {
                   <Link href={signedIn ? "/dashboard" : "/sign-in?next=/dashboard"} className={ctaClass}>
                     Start listening
                   </Link>
+                ) : signedIn && paying ? (
+                  // Changing a plan is the portal's job. A second checkout
+                  // would create a second subscription and bill twice.
+                  <BillingButton
+                    action="portal"
+                    label="Change plan"
+                    pendingLabel="Opening…"
+                    className={ctaClass}
+                  />
                 ) : signedIn ? (
                   <BillingButton
                     action="checkout"
@@ -157,7 +167,7 @@ export default async function PricingPage() {
         })}
       </section>
 
-      {signedIn && plan.priceEur != null ? (
+      {paying ? (
         <p className="mt-10 md:text-right">
           <BillingButton
             action="portal"

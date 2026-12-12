@@ -50,7 +50,13 @@ function asString(value: unknown): string | null {
 }
 
 function asNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  // A webhook body is untrusted; a numeric string is the same instant.
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 /** Stripe writes an id as a bare string, or as the expanded object. */
@@ -61,6 +67,16 @@ function asId(value: unknown): string | null {
 
 function eventTime(event: Json): number {
   return asNumber(event.created) ?? Math.floor(Date.now() / 1000);
+}
+
+/**
+ * A subscription that still entitles someone, or is still being charged for.
+ * Only the statuses that mean "nothing is owed and nothing is live" let a new
+ * checkout open: anything else would bill the same person twice.
+ */
+export function isLiveSubscriptionStatus(status: string | null | undefined): boolean {
+  if (!status) return false;
+  return status !== "canceled" && status !== "incomplete_expired" && status !== "ended";
 }
 
 /** The subscription's price, period end, and status, from its one item. */

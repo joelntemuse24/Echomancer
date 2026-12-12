@@ -6,7 +6,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { subscriptionStateFromEvent } from "@/lib/billing/stripe-events";
+import {
+  isLiveSubscriptionStatus,
+  subscriptionStateFromEvent,
+} from "@/lib/billing/stripe-events";
 
 const GO_PRICE = "price_go_test";
 const PREMIUM_PRICE = "price_premium_test";
@@ -120,6 +123,33 @@ describe("subscription events", () => {
     const event = subscriptionEvent("customer.subscription.updated");
     (event.data.object as Record<string, unknown>).items = {};
     expect(subscriptionStateFromEvent(event)).toBeNull();
+  });
+
+  it("reads a period end that arrives as a numeric string", () => {
+    // A webhook body is untrusted; the two forms are the same instant.
+    const event = subscriptionEvent("customer.subscription.updated");
+    const items = (event.data.object as { items: { data: Record<string, unknown>[] } }).items;
+    items.data[0]!.current_period_end = "1700086400";
+    expect(subscriptionStateFromEvent(event)).toMatchObject({ renewsAt: 1_700_086_400 });
+  });
+});
+
+describe("isLiveSubscriptionStatus", () => {
+  it("counts every status that still owes or entitles", () => {
+    for (const status of ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"]) {
+      expect(isLiveSubscriptionStatus(status)).toBe(true);
+    }
+  });
+
+  it("lets a subscription that is over be replaced", () => {
+    for (const status of ["canceled", "incomplete_expired", "ended"]) {
+      expect(isLiveSubscriptionStatus(status)).toBe(false);
+    }
+  });
+
+  it("treats a missing status as not live", () => {
+    expect(isLiveSubscriptionStatus(null)).toBe(false);
+    expect(isLiveSubscriptionStatus(undefined)).toBe(false);
   });
 });
 

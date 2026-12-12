@@ -4,6 +4,10 @@
  * A plan is written onto the `users` row by the webhook, so only a signed-in
  * durable account can buy: an anonymous session has no row to grant, and
  * taking money for nothing is the one outcome this route must not have.
+ *
+ * It also refuses to open a second subscription for someone who already has
+ * one. The portal is where a plan is changed; a fresh checkout there would
+ * bill the same person twice, and Stripe has no reason to stop us.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -13,10 +17,21 @@ import { requireSession } from "@/lib/auth/guard";
 import { isDurableUserId } from "@/lib/auth/session";
 import { getBillingAccount } from "@/lib/billing/store";
 import { PAID_PLAN_IDS, priceIdForPlan, stripeClient } from "@/lib/billing/stripe";
+import { isLiveSubscriptionStatus } from "@/lib/billing/stripe-events";
 
 export const runtime = "nodejs";
 
 const bodySchema = z.object({ plan: z.enum(PAID_PLAN_IDS) });
+
+/** The statuses Stripe bills for; a second one of these is double billing. */
+async function hasLiveSubscription(customerId: string): Promise<boolean> {
+  const { data } = await stripeClient().subscriptions.list({
+    customer: customerId,
+    status: "all",
+    limit: 10,
+  });
+  return data.some((subscription) => isLiveSubscriptionStatus(subscription.status));
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -33,6 +48,14 @@ export async function POST(request: NextRequest) {
     const account = await getBillingAccount(session.userId);
     if (!account) {
       throw new AppError("SIGN_IN_REQUIRED", "Sign in to choose a plan.", 401);
+    }
+
+    if (account.customerId && (await hasLiveSubscription(account.customerId))) {
+      throw new AppError(
+        "ALREADY_SUBSCRIBED",
+        "You already have a subscription. Manage it to change plans.",
+        409
+      );
     }
 
     const origin = request.nextUrl.origin;
