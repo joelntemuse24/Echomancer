@@ -92,7 +92,12 @@ function subscriptionFacts(object: Json): {
   const status = asString(object.status);
   return {
     priceId: asString(price?.id),
-    renewsAt: asNumber(item?.current_period_end),
+    // A webhook body is shaped by the endpoint's API version, not by this
+    // package's. `current_period_end` moved onto the item in 2025-03-31; an
+    // endpoint still on an older version sends it on the subscription. Read
+    // both, or a renewal date goes missing and the plan reads as lapsed.
+    renewsAt:
+      asNumber(item?.current_period_end) ?? asNumber(object.current_period_end),
     paid: status === "active" || status === "trialing",
   };
 }

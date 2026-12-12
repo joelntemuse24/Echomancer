@@ -125,6 +125,15 @@ describe("subscription events", () => {
     expect(subscriptionStateFromEvent(event)).toBeNull();
   });
 
+  it("reads a period end that arrives on the subscription itself", () => {
+    // An endpoint configured for an older API version sends it there.
+    const event = subscriptionEvent("customer.subscription.updated");
+    const obj = event.data.object as { items: { data: Record<string, unknown>[] } } & Record<string, unknown>;
+    obj.items.data[0]!.current_period_end = undefined;
+    obj.current_period_end = 1_700_090_000;
+    expect(subscriptionStateFromEvent(event)).toMatchObject({ renewsAt: 1_700_090_000 });
+  });
+
   it("reads a period end that arrives as a numeric string", () => {
     // A webhook body is untrusted; the two forms are the same instant.
     const event = subscriptionEvent("customer.subscription.updated");
