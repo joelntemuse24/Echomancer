@@ -65,6 +65,15 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ${{ env.IMAGE }}:local
+          # `org.opencontainers.image.source` is what links the GHCR package
+          # to this repository. Without it the package is unlinked, and
+          # GITHUB_TOKEN gets `denied: permission_denied: read_package` on
+          # push (the anonymous package is invisible to the workflow token).
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=Echomancer OmniVoice (Salad slim)
+            org.opencontainers.image.description=Inference-only OmniVoice container for SaladCloud
+            org.opencontainers.image.revision=${{ github.sha }}
           # Actions cache, not a registry cache tag. The package is private and
           # a buildcache tag cannot read it before the image exists, which is
           # the `permission_denied: read_package` failure of the first run.
