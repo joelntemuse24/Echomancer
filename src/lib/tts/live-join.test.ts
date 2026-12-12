@@ -730,7 +730,8 @@ describe("per-section live parts", () => {
     // Bytes are copied server-side, not downloaded and re-uploaded.
     expect(downloads).toEqual([]);
     // The two objects the aborted pass already wrote are not copied again.
-    expect(copies).toEqual([
+    // Copies run concurrently, so the set is what matters, not its order.
+    expect(copies.sort()).toEqual([
       "audiobooks/live-section-keep/live/0003.mp3",
       "audiobooks/live-section-keep/live/0004.mp3",
       "audiobooks/live-section-keep/live/0005.mp3",
@@ -770,8 +771,9 @@ describe("per-section live parts", () => {
       return originalCopy(from, to);
     });
     await syncLiveSectionPlaylist(jobId, segments, { complete: true });
-    // The two sections already listed are not copied again.
-    expect(rewritten).toEqual([
+    // The two sections already listed are not copied again. The copies run
+    // concurrently, so compare as a set: order is not part of the contract.
+    expect(rewritten.sort()).toEqual([
       "audiobooks/live-section-pass-two/live/0002.mp3",
       "audiobooks/live-section-pass-two/live/0003.mp3",
     ]);

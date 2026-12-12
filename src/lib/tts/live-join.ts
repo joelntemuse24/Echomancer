@@ -614,8 +614,24 @@ function enqueuePlaylist<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** Bytes per published `live/NNNN.mp3`, kept across passes for `#ECH-BYTES`. */
+/**
+ * Bytes per published `live/NNNN.mp3`, kept across passes for `#ECH-BYTES`.
+ * A worker is long-lived and handles many books, so this stays bounded: the
+ * oldest book's row is dropped past the cap, and a miss costs one HEAD per
+ * entry on the next pass.
+ */
 const sectionPartSizes = new Map<string, number[]>();
+const SECTION_PART_SIZES_MAX_JOBS = 32;
+
+function rememberSectionPartSizes(jobId: string, sizes: number[]): void {
+  sectionPartSizes.delete(jobId);
+  sectionPartSizes.set(jobId, sizes);
+  while (sectionPartSizes.size > SECTION_PART_SIZES_MAX_JOBS) {
+    const oldest = sectionPartSizes.keys().next();
+    if (oldest.done) break;
+    sectionPartSizes.delete(oldest.value);
+  }
+}
 
 /** Sections copied per incremental pass. One chunk is published as it lands. */
 export const SECTION_PLAYLIST_CHUNK = 4;
@@ -730,7 +746,7 @@ async function writeSectionPlaylist(
       sizes[index] = stat?.size ?? 0;
     });
   }
-  sectionPartSizes.set(jobId, sizes);
+  rememberSectionPartSizes(jobId, sizes);
 
   let written = existingText;
   const publish = async (complete: boolean) => {
@@ -760,7 +776,7 @@ async function writeSectionPlaylist(
       listed.push({ uri: published[offset]!.name, seconds: 0 });
       sizes.push(published[offset]!.size);
     }
-    sectionPartSizes.set(jobId, sizes);
+    rememberSectionPartSizes(jobId, sizes);
     for (let offset = 0; offset < chunk.length; offset++) {
       const at = index + offset;
       listed[at] = {
