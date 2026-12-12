@@ -65,8 +65,11 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ${{ env.IMAGE }}:local
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
-          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max
+          # Actions cache, not a registry cache tag. The package is private and
+          # a buildcache tag cannot read it before the image exists, which is
+          # the `permission_denied: read_package` failure of the first run.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       # Fails the job if trimming triton or the nvidia libraries ever breaks
       # an import the server needs. CPU-only: hosted runners have no GPU.
