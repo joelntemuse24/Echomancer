@@ -19,6 +19,7 @@ import { resetCpuTaskTableCache } from "@/lib/cpu/tasks";
 import { resetProviderSlotTableCache } from "@/lib/tts/provider-slots";
 import { resetModalGpuLeaseCache } from "@/lib/tts/providers/modal-gpu-lease";
 import { resetRateLimitTableCache } from "@/lib/rate-limit";
+import { resetBillingSchemaCache } from "@/lib/billing/store";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/session";
 import type {
   SynthesizeInput,
@@ -42,6 +43,7 @@ export async function resetDatabase(): Promise<void> {
   resetProviderSlotTableCache();
   resetModalGpuLeaseCache();
   resetCpuTaskTableCache();
+  resetBillingSchemaCache();
   await resetLocalStorageRoot();
   await ensureTtsJobColumns();
 }

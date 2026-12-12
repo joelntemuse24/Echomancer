@@ -1,0 +1,61 @@
+/**
+ * The Stripe client and the two price ids.
+ *
+ * Configuration is read at call time, not import time, so a test can set a
+ * key after the module is loaded and a missing key is a 503 at the route
+ * rather than a crash during a build.
+ */
+
+import Stripe from "stripe";
+import { AppError } from "@/lib/errors";
+
+export type PaidPlanId = "go" | "premium";
+
+export const PAID_PLAN_IDS: PaidPlanId[] = ["go", "premium"];
+
+const PRICE_ENV: Record<PaidPlanId, string> = {
+  go: "STRIPE_PRICE_GO",
+  premium: "STRIPE_PRICE_PREMIUM",
+};
+
+function required(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw new AppError(
+      "STRIPE_NOT_CONFIGURED",
+      "Billing isn't available right now.",
+      503
+    );
+  }
+  return value;
+}
+
+let client: Stripe | null = null;
+let clientKey: string | null = null;
+
+/** One client per secret key, so a test that swaps keys is not reused. */
+export function stripeClient(): Stripe {
+  const key = required("STRIPE_SECRET_KEY");
+  if (!client || clientKey !== key) {
+    client = new Stripe(key);
+    clientKey = key;
+  }
+  return client;
+}
+
+export function priceIdForPlan(plan: PaidPlanId): string {
+  return required(PRICE_ENV[plan]);
+}
+
+/**
+ * The plan a price id buys. `null` for a price this app did not create, so an
+ * unrelated product on the same account is ignored instead of guessed at.
+ */
+export function planForPriceId(priceId: string | null | undefined): PaidPlanId | null {
+  if (!priceId) return null;
+  for (const plan of PAID_PLAN_IDS) {
+    const configured = process.env[PRICE_ENV[plan]]?.trim();
+    if (configured && configured === priceId) return plan;
+  }
+  return null;
+}
