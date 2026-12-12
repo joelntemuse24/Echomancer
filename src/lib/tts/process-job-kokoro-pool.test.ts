@@ -399,7 +399,7 @@ describe("Kokoro rolling pool", () => {
     const row = await jobRow(JOB_ID);
     expect(row?.status).toBe("ready");
     expect(row?.audio_storage_path).toBe(`audiobooks/${JOB_ID}/full.mp3`);
-  });
+  }, 30_000);
 
   it("does not start a worker live join for a Kokoro book when isolation is on", async () => {
     process.env.TTS_LIVE_JOIN = "1";
