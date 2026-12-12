@@ -22,6 +22,7 @@ instead of quietly changing what the benchmark measures.
 | `recipe.py` | piece planning + equal-power join + request validation, stdlib only |
 | `test_recipe.py` | offline tests, including agreement with the live Modal contract |
 | `salad_bench.py` | creates the Salad group, benchmarks, and always tears it down |
+| `BENCHMARK.md` | measured results: image size, cold start, RTF, VRAM, cost |
 | `requirements.txt` | the inference-only pin list, for reference |
 
 ## Why each cut is safe
@@ -83,26 +84,36 @@ benchmark converts its MP3 reference to WAV before sending it.
 
 ## Build
 
-The laptop has no Docker, so the image is built on a hosted runner:
+The laptop has no Docker, so the image is built on a hosted runner. The
+workflow is dispatch-only: a push trigger would fire a build on every commit
+to this branch and fail at publish, because the default package name is
+currently an orphan that `GITHUB_TOKEN` cannot write (see
+`BENCHMARK.md` → "What is left").
 
 ```powershell
-git push origin salad-omnivoice-slim
+gh workflow run build-salad-omnivoice.yml --ref salad-omnivoice-slim `
+  -f image_name=omnivoice-salad-slim
 gh run watch
 ```
 
 `.github/workflows/build-salad-omnivoice.yml` runs the offline tests, builds
-`salad-omnivoice-test/Dockerfile` for `linux/amd64`, pushes
-`ghcr.io/joelntemuse24/echomancer-omnivoice-salad:slim`, and prints both the
-uncompressed `docker image inspect` size and the compressed manifest size in
-the job summary. The package is kept private.
+`salad-omnivoice-test/Dockerfile` for `linux/amd64`, and pushes
+`ghcr.io/joelntemuse24/omnivoice-salad-slim:slim`. Both the uncompressed
+`docker image inspect` size and the compressed manifest size are printed in
+the job summary. The package is intended to stay private.
 
 ## Deploy and benchmark
 
 ```powershell
 $env:SALAD_API_KEY = [Environment]::GetEnvironmentVariable('SALAD_API_KEY', 'User')
 $env:GHCR_READ_PAT = [Environment]::GetEnvironmentVariable('GHCR_READ_PAT', 'User')
-python salad-omnivoice-test/salad_bench.py
+python salad-omnivoice-test/salad_bench.py --image ghcr.io/joelntemuse24/omnivoice-salad-slim:slim
 ```
+
+`--priority batch` is the default and the cheapest tier. If its pool reports
+no nodes (SaladCloud showed `available_gpu_batch: 0` while low, medium and
+high had capacity), pass `--priority low`: the same GPU class, $0.050/hr. The
+cost report prices every tier either way.
 
 The script reads both keys from the Windows User environment, so no shell
 restart is needed, and never prints them. It creates one replica on RTX 3060

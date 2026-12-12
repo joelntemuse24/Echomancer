@@ -6,19 +6,22 @@ name: build-salad-omnivoice
 # packages. `salad-omnivoice-test/README.md` explains why.
 
 on:
+  # Manual only. A push trigger cannot publish to the default name until the
+  # orphan package there is deleted (it is not linked to this repo, so
+  # GITHUB_TOKEN is denied), and a failed build on every push is noise.
+  # Dispatch with `-f image_name=omnivoice-salad-slim` until the default name
+  # is free or linked; then add back:
+  #   push:
+  #     branches: [salad-omnivoice-slim]
+  #     paths: ["salad-omnivoice-test/**", ".github/workflows/build-salad-omnivoice.yml"]
   workflow_dispatch:
     inputs:
       image_name:
         description: >-
-          GHCR repository to publish. Override only to work around an
-          unlinked orphan package at the default name; see the README.
+          GHCR repository to publish. `omnivoice-salad-slim` is linked to this
+          repo; the default name is currently an orphan package.
         required: false
         default: echomancer-omnivoice-salad
-  push:
-    branches: [salad-omnivoice-slim]
-    paths:
-      - "salad-omnivoice-test/**"
-      - ".github/workflows/build-salad-omnivoice.yml"
 
 permissions:
   contents: read
@@ -84,8 +87,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.title=Echomancer OmniVoice (Salad slim)
             org.opencontainers.image.description=Inference-only OmniVoice container for SaladCloud
-            org.opencontainers.image.revision=${{ github.sha }}
-          # Actions cache, not a registry cache tag. The package is private and
+            org.opencontainers.image.revision=${{ github.sha }}          # Actions cache, not a registry cache tag. The package is private and
           # a buildcache tag cannot read it before the image exists, which is
           # the `permission_denied: read_package` failure of the first run.
           cache-from: type=gha
@@ -165,13 +167,23 @@ jobs:
         # failed on a 403 from a blob HEAD (`unknown: unexpected status from
         # HEAD request to .../blobs/sha256:... 403 Forbidden`), which is GHCR
         # answering "no read access" where docker needs "blob missing".
+        # `--provenance=false` keeps the push to the plain image manifest the
+        # coverage step inspects, without an untagged attestation manifest
+        # beside the tag.
         uses: docker/build-push-action@v6
         with:
           context: salad-omnivoice-test
           file: salad-omnivoice-test/Dockerfile
           platforms: linux/amd64
           push: true
+          provenance: false
+          sbom: false
           tags: ${{ env.IMAGE }}:${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.title=Echomancer OmniVoice (Salad slim)
+            org.opencontainers.image.description=Inference-only OmniVoice container for SaladCloud
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
