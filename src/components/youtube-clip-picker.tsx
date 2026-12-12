@@ -25,7 +25,6 @@ import {
   canonicalYoutubeUrl,
   defaultSpeechRange,
   formatClock,
-  MAX_CLIP_SEC,
   MIN_CLIP_SEC,
   parseYoutubeVideoId,
   parseYoutubeStartSec,
@@ -625,7 +624,7 @@ export function YoutubeClipPicker({
             maxLength={200}
             disabled={disabled || busy}
             aria-describedby={clipNotice ? "youtube-clip-notice" : undefined}
-            className="min-h-12 w-full border-0 border-b border-border/40 bg-transparent text-sm outline-none focus:border-border disabled:opacity-30"
+            className="min-h-12 w-full bg-transparent text-sm outline-none disabled:opacity-30"
           />
           <button
             type="submit"
@@ -698,8 +697,7 @@ export function YoutubeClipPicker({
           {duration && range ? (
             <div className="space-y-2">
               <p className="text-center text-xs text-muted-foreground">
-                {YOUTUBE_COPY.sampleWindow} · {formatClock(shownStart)}–
-                {formatClock(shownEnd)} ({MAX_CLIP_SEC}s max)
+                {formatClock(shownStart)}–{formatClock(shownEnd)}
               </p>
               <ClipRangeSlider
                 startSec={range.startSec}
@@ -720,7 +718,7 @@ export function YoutubeClipPicker({
                       defaultValue={formatClock(edge === "start" ? shownStart : shownEnd)}
                       disabled={disabled || busy}
                       inputMode="numeric"
-                      className="block min-h-12 w-28 border border-border/60 bg-transparent px-2 text-sm"
+                      className="block min-h-12 w-28 bg-secondary px-2 text-sm outline-none"
                       onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }}
                       onBlur={(event) => {
                         const value = parseClipTime(event.target.value);
@@ -779,7 +777,7 @@ export function YoutubeClipPicker({
                 onClick={() => void submitClip()}
                 disabled={disabled || busy || !consent || !rangeOk || !!timeError}
                 aria-live="polite"
-                className="inline-flex min-h-12 w-full items-center justify-center gap-2 border border-border/60 text-sm hover:bg-foreground/5 disabled:opacity-30"
+                className="inline-flex min-h-12 w-full items-center justify-center gap-2 bg-secondary text-sm hover:bg-accent disabled:opacity-30"
               >
                 {busy ? (
                   <>

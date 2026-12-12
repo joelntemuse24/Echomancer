@@ -29,7 +29,7 @@ import { omitRemovedJobs } from "@/lib/library/omit-removed-jobs";
 import { libraryResumeLabel } from "@/lib/player/playback-position";
 import { generationStatus } from "@/lib/player/generation-status";
 import { GenerationSubtitle } from "@/components/generation-subtitle";
-import { libraryStatus, UX } from "@/lib/ux-copy";
+import { libraryStatus, NAV, UX } from "@/lib/ux-copy";
 import { smoothedLabelFor, type EtaPrevMap } from "@/hooks/use-smoothed-eta";
 import {
   audiobookDownloadUrl,
@@ -456,16 +456,10 @@ export default function QueuePage() {
   const [folderId, setFolderId] = useState<string | null>(null);
   const folder = folders.folders.find((item) => item.id === folderId);
   const assignments = new Map(folders.assignments.map((item) => [item.id, item.folder_id]));
-  const counts = new Map<string, number>();
-  for (const item of folders.assignments) {
-    if (removedJobIdsRef.current.has(item.id)) continue;
-    counts.set(item.folder_id, (counts.get(item.folder_id) ?? 0) + 1);
-  }
   const currentIds = new Set(jobs.map((job) => job.id));
   const allJobs = [...jobs, ...new Map(olderJobs.filter((job) => !currentIds.has(job.id)).map((job) => [job.id, job])).values()];
   const visibleJobs = allJobs.filter((job) => (assignments.get(job.id) ?? null) === (folder?.id ?? null));
   const hasOlder = olderPage < (pagination?.totalPages ?? 1);
-  const total = folder ? counts.get(folder.id) ?? 0 : pagination?.total ?? allJobs.length;
   const loadOlder = async () => {
     const generation = libraryGeneration.current;
     setLoadingOlder(true);
@@ -495,8 +489,8 @@ export default function QueuePage() {
   const showPending = isLoading && jobs.length === 0 && !fetchError;
 
   return (
-    <div className="library-plain mx-auto w-full min-w-0 max-w-3xl space-y-6 pb-16 font-sans">
-      <LibraryFolderHeader model={folders} folder={folder} counts={counts} total={total} onOpen={openFolder} />
+    <div className="library-plain mx-auto w-full min-w-0 max-w-3xl space-y-6 pb-16">
+      <LibraryFolderHeader model={folders} folder={folder} onOpen={openFolder} />
 
       {showPending ? (
         <div className="flex items-center justify-center py-20" aria-busy="true">
@@ -534,8 +528,6 @@ export default function QueuePage() {
           const open = detailsJobId === job.id;
           const panelId = `book-details-${job.id}`;
           const active = job.status === "processing" || job.status === "queued" || job.status === "waiting";
-          const date = new Date(job.created_at);
-          const validDate = Number.isFinite(date.getTime());
           const etaLabel = open && active
             ? smoothedLabelFor(etaPrevRef.current, job, Date.now() / 1000)
             : null;
@@ -570,7 +562,6 @@ export default function QueuePage() {
                     </Link>
                   ) : job.book_title}
                 </h2>
-                {job.voice_name ? <p className="wrap-anywhere text-sm text-muted-foreground">{job.voice_name}</p> : null}
               </div>
               <div className="contents" ref={open ? detailsRef : null}>
                 <button
@@ -597,17 +588,10 @@ export default function QueuePage() {
                           {progress?.activity ? <GenerationSubtitle activity={progress.activity} /> : status}
                         </dd>
                       </div>
-                      {validDate ? (
-                        <div className="flex justify-between gap-3">
-                          <dt className="text-muted-foreground">Created</dt>
-                          <dd><time dateTime={date.toISOString()}>{date.toLocaleDateString(undefined, { dateStyle: "medium" })}</time></dd>
-                        </div>
-                      ) : null}
                       {active && (progress == null || (progress.percent != null && progress.meter > 0)) ? (
                         <div className="space-y-1">
                           <dt className="sr-only">Progress</dt>
-                          <dd className="space-y-1 text-xs text-muted-foreground">
-                            {progress?.phase !== "finishing" ? <p>{progress?.line ?? `${meter}%`}</p> : null}
+                          <dd>
                             <progress className="block h-1 w-full accent-foreground" aria-label="Generation progress" value={meter} max={100} />
                           </dd>
                         </div>
@@ -671,7 +655,7 @@ export default function QueuePage() {
 
         {visibleJobs.length === 0 && (folder || jobs.length > 0) ? (
           <p className="py-10 text-center text-sm text-muted-foreground">
-            {folder && total === 0 ? "This folder is empty." : hasOlder ? "No titles in this view yet." : "All titles are in folders."}
+            {folder && visibleJobs.length === 0 ? "This folder is empty." : hasOlder ? "No titles in this view yet." : "All titles are in folders."}
           </p>
         ) : null}
         {hasOlder ? (
@@ -691,7 +675,7 @@ export default function QueuePage() {
               onClick={() => prepareNewAudiobook()}
               className="inline-flex min-h-11 items-center rounded-full bg-foreground px-5 text-sm text-background transition-opacity hover:opacity-85"
             >
-              New audiobook
+              {NAV.newBook}
             </Link>
           </div>
         )}

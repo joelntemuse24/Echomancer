@@ -429,25 +429,24 @@ describe("Kokoro rolling pool", () => {
     await storage.uploadFile(
       `audiobooks/${jobId}`,
       "live.m3u8",
-      Buffer.from(
-        "#EXTM3U\n#ECH-PARTS:section\n#EXTINF:1.000,\nlive/0000.mp3\n#EXT-X-ENDLIST\n"
-      ),
+      Buffer.from("#EXTM3U\n#ECH-PARTS:section\n#EXT-X-PLAYLIST-TYPE:EVENT\n"),
       "application/vnd.apple.mpegurl"
     );
-    const originalDownload = storage.downloadFile;
-    let releaseHang: (audio: Buffer) => void = () => {};
-    const hang = new Promise<Buffer>((resolve) => {
-      releaseHang = resolve;
+    const originalCopy = storage.copyFile;
+    let releaseHang: () => void = () => {};
+    const hang = new Promise<void>((resolve) => {
+      releaseHang = () => resolve();
     });
     let hung = false;
-    vi.spyOn(storage, "downloadFile").mockImplementation(async (key: string) => {
-      if (key.includes("/sections/")) {
+    vi.spyOn(storage, "copyFile").mockImplementation(async (from: string, to: string) => {
+      if (from.includes("/sections/")) {
         hung = true;
-        return hang;
+        await hang;
       }
-      return originalDownload(key);
+      return originalCopy(from, to);
     });
     const live = await import("@/lib/tts/live-join");
+    let playlistSettled = false;
     void live
       .syncLiveSectionPlaylist(jobId, [
         {
@@ -457,9 +456,14 @@ describe("Kokoro rolling pool", () => {
           mastered: true,
         },
       ])
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        playlistSettled = true;
+      });
     await vi.waitFor(() => expect(hung).toBe(true));
-    expect(await live.awaitLiveJoin(jobId, 40)).toBe(false);
+    // The playlist writer is stuck on the section read, on its own queue.
+    expect(playlistSettled).toBe(false);
+    expect(await live.awaitLiveJoin(jobId, 40)).toBe(true);
     let statusAtJoin: string | null = null;
     const concat = await import("@/lib/tts/concat-audio");
     const materialize = vi
@@ -479,7 +483,7 @@ describe("Kokoro rolling pool", () => {
     try {
       await processTakehomeTick(jobId, { deadlineMs: Date.now() + 30_000 });
     } finally {
-      releaseHang(Buffer.alloc(0));
+      releaseHang();
     }
     expect(Date.now() - started).toBeLessThan(15_000);
     expect(materialize).toHaveBeenCalled();

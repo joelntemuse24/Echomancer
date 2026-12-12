@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, type RefObject } from "react";
 import {
   START_FAILED_NOTICE,
   START_WATCHDOG_MS,
+  liveStartRecovery,
   mediaSnapshot,
   planStart,
   startFailureNotice,
@@ -25,6 +26,18 @@ interface AudioStartOptions {
   onNotice: (message: string | null) => void;
   /** Browser-policy hook (no AudioContext any more, but callers may await). */
   resume?: () => Promise<void>;
+  /**
+   * True while the element holds a live session (a Media Source `blob:` or a
+   * native HLS playlist). `load()` destroys those, so recovery has to go
+   * through the player's live re-attach instead.
+   */
+  liveAttached?: (audio: HTMLAudioElement) => boolean;
+  /**
+   * Release the stalled live session and attach it again through
+   * `syncLivePlayback`. Returning true means this start is handled and the
+   * element must not be `load()`ed. Returning false falls back to a reload.
+   */
+  recoverLive?: (audio: HTMLAudioElement) => boolean;
 }
 
 /**
@@ -46,6 +59,13 @@ interface AudioStartOptions {
  * resource again. This hook gives the transport that same repair, once per
  * start request, and then says so instead of tapping at a dead element.
  *
+ * A live session is the exception. A generating book plays a Media Source
+ * (`src="blob:…"`) on Android Chrome and Firefox, or `live.m3u8` on Safari,
+ * and `load()` detaches that source rather than re-selecting it — the element
+ * lands in NO_SOURCE with an error, which is the mobile "Couldn't start this
+ * part. Try again." banner. Those starts are released and re-attached
+ * through the player's live session instead.
+ *
  * `lib/player/audio-start.ts` holds the decisions; this file only owns the
  * element, the watchdog timer, and how many repairs this start has spent.
  */
@@ -55,6 +75,8 @@ export function useAudioStart({
   pendingSeekRef,
   onNotice,
   resume,
+  liveAttached,
+  recoverLive,
 }: AudioStartOptions) {
   /** Recovery `load()`s spent on the current start request. */
   const recoveryRef = useRef(0);
@@ -63,6 +85,11 @@ export function useAudioStart({
   /** The element as it looked when the request began (playhead, readyState). */
   const baselineRef = useRef<MediaSnapshot | null>(null);
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Read at recovery time, so a re-render cannot stale the live hooks. */
+  const liveRef = useRef({ liveAttached, recoverLive });
+  useEffect(() => {
+    liveRef.current = { liveAttached, recoverLive };
+  }, [liveAttached, recoverLive]);
 
   const clearWatchdog = useCallback(() => {
     if (watchdogRef.current != null) {
@@ -81,6 +108,15 @@ export function useAudioStart({
   const reloadForPlayback = useCallback(
     (audio: HTMLAudioElement) => {
       recoveryRef.current += 1;
+      const attached = liveRef.current.liveAttached?.(audio) === true;
+      const live = liveStartRecovery({
+        attached,
+        src: audio.currentSrc || audio.getAttribute("src") || audio.src || "",
+      });
+      // A live source has to be released and re-attached, not loaded: `load()`
+      // destroys the Media Source (or the native HLS session) and leaves an
+      // error behind, which is reported as an unrecoverable start.
+      if (live && liveRef.current.recoverLive?.(audio) === true) return;
       // A reload resets the playhead. Keep a real position; a stuck start has none.
       if (audio.currentTime > 0.05) {
         pendingSeekRef.current = { seconds: audio.currentTime, fraction: 0 };

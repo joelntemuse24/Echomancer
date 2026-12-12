@@ -7,8 +7,7 @@ import { REFERENCE_QUALITY_COPY } from "@/lib/tts/reference-quality/config";
 /**
  * Shown when the worker reference gate thinks a clip may not clone well.
  * The sample is already uploaded, so "Continue anyway" does not upload again.
- * Same amber notice and copper underline as the rest of the voice page:
- * one issue line, then the two actions.
+ * Quiet borderless inline text: one issue line, then the two actions.
  */
 export function CloneQualityRiskNotice({
   risk,
@@ -23,11 +22,8 @@ export function CloneQualityRiskNotice({
 }) {
   const issue = risk.issues[0]?.detail;
   return (
-    <div
-      role="alert"
-      className="space-y-1 border border-amber-500/30 bg-amber-500/5 px-3 py-3"
-    >
-      <p className="text-sm text-amber-800 dark:text-amber-300">{risk.headline}</p>
+    <div role="alert" className="space-y-1">
+      <p className="text-sm text-foreground">{risk.headline}</p>
       <p className="text-xs leading-relaxed text-muted-foreground">{risk.body}</p>
       {issue ? (
         <p className="text-xs leading-relaxed text-muted-foreground">{issue}</p>
@@ -37,7 +33,7 @@ export function CloneQualityRiskNotice({
           type="button"
           onClick={onChooseAnother}
           disabled={busy}
-          className="inline-flex min-h-11 items-center border-b border-copper px-1 pb-0.5 text-sm text-foreground transition-opacity hover:opacity-70 disabled:cursor-not-allowed disabled:opacity-30"
+          className="inline-flex min-h-11 items-center px-1 text-sm text-foreground underline decoration-copper/60 underline-offset-4 transition-opacity hover:opacity-70 disabled:cursor-not-allowed disabled:opacity-30"
         >
           {REFERENCE_QUALITY_COPY.chooseAnother}
         </button>

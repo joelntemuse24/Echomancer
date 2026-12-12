@@ -420,6 +420,21 @@ function PlayerPageInner({ id }: { id: string }) {
 
   const { initialize, resume, setSpeed, speed } = useAudioProcessor();
 
+  /**
+   * Live re-attach for the start recovery. `load()` destroys a live source, so
+   * a stalled live start is released and attached again through
+   * `syncLivePlayback` instead. Assigned below, once the page has a job.
+   */
+  const liveRecoveryRef = useRef<(audio: HTMLAudioElement) => boolean>(() => false);
+  const liveAttachedCheck = useCallback(
+    (audio: HTMLAudioElement) => liveSessionAttached(audio),
+    []
+  );
+  const recoverLive = useCallback(
+    (audio: HTMLAudioElement) => liveRecoveryRef.current(audio),
+    []
+  );
+
   const { start: startAudio, stop: stopAudio, settle: settleAudioStart, reset: resetAudioStart } =
     useAudioStart({
       audioRef,
@@ -427,6 +442,8 @@ function PlayerPageInner({ id }: { id: string }) {
       pendingSeekRef: pendingChapterSeekRef,
       onNotice: setNotice,
       resume,
+      liveAttached: liveAttachedCheck,
+      recoverLive,
     });
 
   const openStreamUrl = useCallback((base: string) => {
@@ -2282,6 +2299,54 @@ function PlayerPageInner({ id }: { id: string }) {
       stopped = true;
     };
   }, [forceSegments, isStreamMode, job, audioRef, playbackResume]);
+
+  /**
+   * A stalled live start is released and attached again, never `load()`ed.
+   *
+   * `load()` drops the Media Source or the native HLS session, so the element
+   * lands in NO_SOURCE with an error and the start watchdog then shows
+   * "Couldn't start this part. Try again." on mobile. Releasing the session
+   * leaves the element on the section file; the next attach fetches the
+   * playlist again and appends the window at the book clock. When there is no
+   * job (or no playlist yet) this declines, and the caller reloads as before.
+   */
+  liveRecoveryRef.current = (audio) => {
+    const playlistUrl = job ? `/api/storage/audiobooks/${job.id}/live.m3u8` : null;
+    if (!job || !playlistUrl || isStreamMode || forceStream) return false;
+    const onSection = Boolean(
+      (audio.getAttribute("src") || audioUrlRef.current || "").includes("/sections/")
+    );
+    const elementSeconds = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    const saved = playbackResume.savedRef.current;
+    const bookAt = liveAttachResumeAt({
+      elementSeconds,
+      onSection,
+      sectionStart: onSection ? elementClockOffset(spansRef.current, segmentIndexRef.current) : 0,
+      saved,
+      savedSectionStart:
+        saved?.sectionIndex != null ? elementClockOffset(spansRef.current, saved.sectionIndex) : 0,
+    });
+    const wasPlaying = elementIsPlaying(audio);
+    // Release first: an abandoned attach token stops the old poll, and the
+    // departed book time keeps a later attach from landing at 0:00.
+    releaseLiveSession(audio, bookAt);
+    listenerPausedRef.current = !wasPlaying;
+    void syncLivePlayback({
+      audio,
+      playlistUrl,
+      jobId: job.id,
+      resumeAt: bookAt,
+      play: wasPlaying,
+      listenerPaused: !wasPlaying,
+    })
+      .then((result) => {
+        if (!result.attached || !result.url) return;
+        if (audioUrlRef.current !== result.url) setAudioUrl(result.url);
+      })
+      .catch(() => undefined);
+    return true;
+  };
+
   const chapterSource =
     job && job.status === "ready" && !isStreamMode ? (job.chapters ?? null) : null;
   const preparedChapters = useMemo(
@@ -2794,7 +2859,7 @@ function PlayerPageInner({ id }: { id: string }) {
           </button>
 
           {showSections && (
-            <div className="max-h-64 overflow-y-auto space-y-1 border border-border/50 rounded-lg p-2 mt-2">
+            <div className="max-h-64 overflow-y-auto space-y-1 mt-2">
               {Array.from({ length: job.total_sections || job.segments.length }, (_, index) => {
                 const seg = [...job.segments!]
                   .sort((a, b) => a.index - b.index)
@@ -2880,9 +2945,6 @@ function PlayerPageInner({ id }: { id: string }) {
                             : "text-muted-foreground/40 cursor-not-allowed"
                       }`}
                     >
-                      <span className="font-mono text-xs w-8">
-                        {String(index + 1).padStart(2, "0")}
-                      </span>
                       <span className="flex-1">
                         {partRowLabel(job.status, isReady)}
                       </span>

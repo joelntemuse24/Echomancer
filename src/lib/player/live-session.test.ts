@@ -921,6 +921,46 @@ describe("syncLivePlayback", () => {
     expect(audio.src).toBe(section);
   });
 
+  it("restores the section file when addSourceBuffer throws", async () => {
+    // Some Android Chrome builds answer `isTypeSupported("audio/mpeg")` and
+    // then refuse the buffer. The element must not be left on a dead blob:.
+    const audio = fakeAudio();
+    const section = "https://app.test/api/storage/audiobooks/job/sections/0000.mp3";
+    audio.src = section;
+    class MediaSource {
+      readyState = "open";
+      addSourceBuffer(): never {
+        throw new DOMException("not supported", "NotSupportedError");
+      }
+      endOfStream(): void {}
+      addEventListener(type: string, fn: () => void): void {
+        if (type === "sourceopen") fn();
+      }
+      static isTypeSupported(): boolean {
+        return true;
+      }
+    }
+    vi.stubGlobal("MediaSource", MediaSource);
+    vi.stubGlobal("ManagedMediaSource", undefined);
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: () => "blob:dead",
+    });
+    const playlist = hlsEventPlaylist([{ uri: "live/0000.mp3", seconds: 22 }], 100, false);
+    vi.stubGlobal("fetch", async () => new Response(playlist, { status: 200 }));
+    const result = await syncLivePlayback({
+      audio,
+      playlistUrl: "https://app.test/api/storage/audiobooks/job/live.m3u8",
+      jobId: "job-android",
+      resumeAt: 0,
+      play: true,
+    });
+    expect(result.attached).toBe(false);
+    expect(result.transport).toBeNull();
+    expect(audio.src).toBe(section);
+  });
+
   it("restores the section file when the live segment never arrives", async () => {
     const audio = fakeAudio();
     const section = "https://app.test/api/storage/audiobooks/job/sections/0033.mp3";

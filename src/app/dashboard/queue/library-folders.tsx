@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Folder, FolderPlus } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { onScreenCacheReset } from "@/lib/nav/screen-cache";
 
@@ -74,11 +74,9 @@ export function useLibraryFolders() {
   return { ...data, ready, busy, error, request };
 }
 
-export function LibraryFolderHeader({ model, folder, counts, total, onOpen }: {
+export function LibraryFolderHeader({ model, folder, onOpen }: {
   model: ReturnType<typeof useLibraryFolders>;
   folder: FolderItem | undefined;
-  counts: Map<string, number>;
-  total: number;
   onOpen: (id: string | null) => void;
 }) {
   const [editor, setEditor] = useState<"create" | "rename" | null>(null);
@@ -105,7 +103,6 @@ export function LibraryFolderHeader({ model, folder, counts, total, onOpen }: {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0">
           <h1 className="wrap-anywhere font-serif text-4xl font-light tracking-tight sm:text-5xl">{folder?.name ?? "Library"}</h1>
-          <p className="mt-2 text-sm text-muted-foreground">{total} {total === 1 ? "title" : "titles"}</p>
         </div>
         {model.ready ? <div className="flex flex-wrap gap-2">
           {folder ? <>
@@ -114,8 +111,8 @@ export function LibraryFolderHeader({ model, folder, counts, total, onOpen }: {
               if (!confirm("Delete this folder? Its titles will return to the Library.")) return;
               if (await model.request({ action: "remove", id: folder.id })) onOpen(null);
             }}>Delete folder</button>
-          </> : <button type="button" className={control} disabled={model.busy} onClick={() => start("create")}>
-            <FolderPlus aria-hidden="true" className="size-3.5 text-muted-foreground" /> New folder
+          </> : <button type="button" className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground disabled:opacity-50" disabled={model.busy} onClick={() => start("create")}>
+            New folder
           </button>}
         </div> : null}
       </div>
@@ -130,18 +127,13 @@ export function LibraryFolderHeader({ model, folder, counts, total, onOpen }: {
       ) : null}
       {model.error ? <div className="flex items-center gap-3 text-sm"><p role="status">{model.error}</p>{!model.ready ? <button type="button" className={control} onClick={() => void model.request()}>Retry folders</button> : null}</div> : null}
       {!folder && model.folders.length > 0 ? <ul aria-label="Folders" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {model.folders.map((item) => {
-          const count = counts.get(item.id) ?? 0;
-          return <li key={item.id} className="min-w-0">
-            <button type="button" onClick={() => { setEditor(null); onOpen(item.id); }} aria-label={`${item.name}, ${count} ${count === 1 ? "title" : "titles"}`} className="flex h-full w-full min-w-0 flex-col gap-3 p-4 text-start text-muted-foreground transition-colors hover:text-foreground">
-              <span className="flex min-w-0 items-start gap-2">
-                <Folder aria-hidden="true" className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
-                <span className="wrap-anywhere font-serif text-lg leading-tight">{item.name}</span>
-              </span>
-              <span className="text-xs text-muted-foreground">{count} {count === 1 ? "title" : "titles"}</span>
+        {model.folders.map((item) => (
+          <li key={item.id} className="min-w-0">
+            <button type="button" onClick={() => { setEditor(null); onOpen(item.id); }} aria-label={item.name} className="flex h-full w-full min-w-0 items-center p-4 text-start text-muted-foreground transition-colors hover:text-foreground">
+              <span className="wrap-anywhere font-serif text-lg leading-tight">{item.name}</span>
             </button>
-          </li>;
-        })}
+          </li>
+        ))}
       </ul> : null}
     </header>
   );
@@ -157,18 +149,26 @@ export function FolderMove({ model, currentFolderId, ids, onDone }: {
   const options = model.folders.filter((folder) => folder.id !== currentFolderId);
   if (!options.length && !currentFolderId) return null;
   return (
-    <form className="flex flex-wrap items-end gap-2" onSubmit={async (event) => {
+    <form onSubmit={async (event) => {
       event.preventDefault();
       if (target && await model.request({ action: "move", id: target === "library" ? null : target, jobs: ids })) onDone();
     }}>
-      <label className="min-w-0 flex-1 text-xs text-muted-foreground">Move to
-        <select value={target} onChange={(event) => setTarget(event.target.value)} className="mt-1 block min-h-11 w-full bg-transparent px-2 text-sm text-foreground">
-          <option value="" disabled>Choose destination</option>
-          {currentFolderId ? <option value="library">Library</option> : null}
-          {options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
-        </select>
-      </label>
-      <button className={control} disabled={!target || !ids.length || model.busy}>Move</button>
+      <label className="sr-only" htmlFor="folder-move-target">Move to</label>
+      <select
+        id="folder-move-target"
+        value={target}
+        disabled={!ids.length || model.busy}
+        onChange={async (event) => {
+          const value = event.target.value;
+          setTarget(value);
+          if (value && ids.length && await model.request({ action: "move", id: value === "library" ? null : value, jobs: ids })) onDone();
+        }}
+        className="block min-h-11 w-full bg-transparent px-2 text-sm text-foreground"
+      >
+        <option value="" disabled>Move to…</option>
+        {currentFolderId ? <option value="library">Library</option> : null}
+        {options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+      </select>
     </form>
   );
 }

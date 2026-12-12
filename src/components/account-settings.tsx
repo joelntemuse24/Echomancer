@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { AuthControls } from "@/components/auth-controls";
 import { CloneAccountList } from "@/components/clone-account-list";
 import { DarkModeToggle } from "@/components/dark-mode-toggle";
@@ -25,7 +24,7 @@ export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
   return (
     <div className="mx-auto max-w-lg space-y-16 pt-6">
       <h1 className="font-serif text-5xl tracking-tight text-foreground" style={{ fontWeight: 300 }}>
-        {NAV.settings}
+        {NAV.account}
       </h1>
 
       <dl className="space-y-8 text-sm">
@@ -43,10 +42,7 @@ export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
 
       <DarkModeToggle className="flex w-full items-center justify-between text-sm text-foreground" />
 
-      <div className="flex items-center justify-between gap-6 text-sm">
-        <Link href="/dashboard/queue" className="text-muted-foreground hover:text-foreground">
-          {NAV.library}
-        </Link>
+      <div className="text-sm">
         <form action="/api/auth/logout" method="POST">
           <button type="submit" className="text-muted-foreground hover:text-foreground">
             {NAV.signOut}

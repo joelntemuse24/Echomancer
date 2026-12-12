@@ -205,4 +205,88 @@ describe("POST /api/billing/webhook", () => {
     expect(response.status).toBe(200);
     expect((await planRow())?.plan_id).toBeNull();
   });
+
+  it("lets the first same-second event win, so a replay cannot undo a deletion", async () => {
+    // Stripe's `created` is second-granularity and one purchase produces
+    // several events in the same second, delivered in any order. A deleted
+    // event and a replayed active update sharing that second must not
+    // see-saw the plan.
+    const at = 1_700_005_000;
+    await deliver(subscriptionEvent("customer.subscription.created", { created: at }));
+    expect((await planRow())?.plan_id).toBe("go");
+    await deliver(subscriptionEvent("customer.subscription.deleted", { created: at }));
+    expect((await planRow())?.plan_id).toBe("go");
+    await deliver(subscriptionEvent("customer.subscription.updated", { created: at + 1 }));
+    expect((await planRow())?.plan_id).toBe("go");
+    await deliver(subscriptionEvent("customer.subscription.deleted", { created: at + 2 }));
+    expect((await planRow())?.plan_id).toBeNull();
+  });
+
+  it("grants the plan to the metadata account only when a customer is shared", async () => {
+    // Two rows bound to one customer id must not both receive the plan:
+    // metadata names the account, the customer is only a fallback.
+    const OTHER = "user_" + "c".repeat(32);
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, email_verified, billing_customer_id)
+       VALUES (?, ?, ?, ?, 1, ?)`,
+      [OTHER, `sub-${OTHER}`, "other@example.com", "Other", CUSTOMER]
+    );
+    await deliver(subscriptionEvent("customer.subscription.created", { created: 1_700_006_000 }));
+    expect((await planRow())?.plan_id).toBe("go");
+    const other = await queryOne<{ plan_id: string | null }>(
+      `SELECT plan_id FROM users WHERE id = ?`,
+      [OTHER]
+    );
+    expect(other?.plan_id).toBeNull();
+  });
+
+  it("binds the customer to the metadata account only", async () => {
+    const OTHER = "user_" + "d".repeat(32);
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, email_verified, billing_customer_id)
+       VALUES (?, ?, ?, ?, 1, ?)`,
+      [OTHER, `sub-${OTHER}`, "other2@example.com", "Other2", "cus_shared"]
+    );
+    const checkout = {
+      id: "evt_checkout_bind",
+      type: "checkout.session.completed",
+      created: 1_700_007_000,
+      data: {
+        object: {
+          id: "cs_9",
+          object: "checkout.session",
+          customer: "cus_shared",
+          client_reference_id: USER,
+          metadata: { user_id: USER },
+        },
+      },
+    };
+    await deliver(checkout);
+    expect((await planRow())?.billing_customer_id).toBe("cus_shared");
+    const other = await queryOne<{ billing_customer_id: string | null }>(
+      `SELECT billing_customer_id FROM users WHERE id = ?`,
+      [OTHER]
+    );
+    expect(other?.billing_customer_id).toBe("cus_shared");
+  });
+
+  it("keeps the stored renewal when a set event carries no period end", async () => {
+    await deliver(
+      subscriptionEvent("customer.subscription.created", {
+        created: 1_700_008_000,
+        periodEnd: 1_700_086_400,
+      })
+    );
+    const noPeriod = subscriptionEvent("customer.subscription.updated", {
+      created: 1_700_009_000,
+    });
+    const item = (noPeriod.data.object as { items: { data: Record<string, unknown>[] } })
+      .items.data[0]!;
+    delete item.current_period_end;
+    await deliver(noPeriod);
+    expect(await planRow()).toMatchObject({
+      plan_id: "go",
+      plan_renews_at: 1_700_086_400,
+    });
+  });
 });

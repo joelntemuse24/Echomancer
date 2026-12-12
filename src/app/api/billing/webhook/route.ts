@@ -51,12 +51,13 @@ export async function POST(request: NextRequest) {
 
     const changed = await applySubscriptionState(state);
     if (changed === 0) {
-      // No account owns this customer. Answered 2xx so Stripe does not retry
-      // forever, but recorded because it is a plan somebody paid for.
-      console.warn(`[billing] ${event.type} matched no account`, {
-        customer: state.customerId,
-        userId: state.userId,
-      });
+      // No account owns this customer — a paid plan with nowhere to land.
+      // Answered 2xx so Stripe does not retry forever, but kept loud:
+      // serverless logs are easy to lose, so the identifiers ride in the
+      // message itself, not only in the structured fields.
+      console.warn(
+        `[billing] NO_MATCH ${event.id} ${event.type} customer=${state.customerId ?? "?"} user=${state.userId ?? "?"}`
+      );
     }
     return NextResponse.json({ received: true });
   } catch (error) {

@@ -331,8 +331,13 @@ export function chooseLiveTransport(support: {
   /** `canPlayType("application/vnd.apple.mpegurl")` was non-empty. Safari. */
   nativeHls: boolean;
 }): LiveTransport | null {
-  if (support.managed && support.managedMpeg) return "mms";
+  // Plain MediaSource first. Chrome (including Android) reports
+  // `ManagedMediaSource` on recent builds and answers its `audio/mpeg` probe,
+  // but a Managed source throttles and defers appends on its own schedule;
+  // the plain source is the path the player was built and tested against.
+  // Safari's MediaSource is MP4-only, so it falls through to native HLS.
   if (support.mediaSource && support.mediaSourceMpeg) return "mse";
+  if (support.managed && support.managedMpeg) return "mms";
   // Safari plays an MPEG playlist in <audio>. Chrome and Firefox report an
   // empty canPlayType, and assigning live.m3u8 there replaces the section
   // file with a source that stays at 0:00.

@@ -111,6 +111,26 @@ export function planStart(
 }
 
 /**
+ * True when the element's source is a live session, which `load()` destroys.
+ *
+ * A generating book plays a Media Source (`src="blob:…"`) on Android Chrome
+ * and Firefox, or the rolling playlist (`…/live.m3u8`) on Safari. Calling
+ * `load()` on either one detaches the source instead of re-selecting it: the
+ * element lands in `NETWORK_NO_SOURCE` with an error, and the recovery path
+ * then reports {@link START_FAILED_NOTICE}. A stalled live start has to be
+ * released and re-attached through the player's live session instead.
+ */
+export function liveStartRecovery(input: {
+  attached: boolean;
+  src: string | null | undefined;
+}): boolean {
+  if (input.attached) return true;
+  const src = (input.src ?? "").split("?")[0] ?? "";
+  if (!src) return false;
+  return src.startsWith("blob:") || src.endsWith("/live.m3u8");
+}
+
+/**
  * True when a start request produced nothing audible in the watchdog window.
  *
  * `paused` cannot be the signal: the element reports `paused === false` from

@@ -220,6 +220,26 @@ describe("live playlist", () => {
         mediaSourceMpeg: true,
         nativeHls: true,
       })
+    ).toBe("mse");
+    // Android Chrome exposes the managed source too. Plain MediaSource is
+    // the path the player was built against, so it wins when both report.
+    expect(
+      chooseLiveTransport({
+        managed: true,
+        managedMpeg: true,
+        mediaSource: true,
+        mediaSourceMpeg: true,
+        nativeHls: false,
+      })
+    ).toBe("mse");
+    expect(
+      chooseLiveTransport({
+        managed: true,
+        managedMpeg: true,
+        mediaSource: false,
+        mediaSourceMpeg: false,
+        nativeHls: false,
+      })
     ).toBe("mms");
     expect(
       chooseLiveTransport({

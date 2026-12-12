@@ -29,7 +29,6 @@ import {
   type CloneQualityRisk,
   uploadIdFromStoragePath,
   type UploadedCloneVoice,
-  type UploadChapter,
 } from "@/lib/upload-client";
 import { startStockBook } from "@/lib/stock-job-create";
 import { useUploadExtractStatus } from "@/lib/use-upload-extract-status";
@@ -49,10 +48,7 @@ import {
 import { toast } from "sonner";
 import { PREVIEW_TEXT, sniffPreviewMime } from "@/lib/tts/preview-text";
 import { PreviewAudioController } from "@/lib/preview-audio";
-import {
-  withNarratorRecommendation,
-  type NarratorRecommendation,
-} from "@/lib/tts/narrator-suggestion";
+import type { NarratorRecommendation } from "@/lib/tts/narrator-suggestion";
 import {
   cancelBrowserSpeech,
   speakPreviewForStockVoice,
@@ -68,7 +64,7 @@ import {
   requestOmniVoicePrewarm,
   requestSelectedCloneReference,
 } from "@/lib/capacity/client";
-import { useViewerIdentity } from "@/components/viewer-identity";
+import { loadViewerIdentity, useViewerIdentity } from "@/components/viewer-identity";
 import { stockPreviewUrl } from "@/lib/tts/stock-preview";
 import {
   classifyClonePreviewRead,
@@ -94,7 +90,6 @@ import { rowIsPressed, voiceIdAfterRowAction } from "@/lib/voice-row-selection";
 import { cloneUploadLead } from "@/lib/youtube/clone-upload-copy";
 import {
   clearStockVoicePick,
-  listedCatalogVoiceId,
   readStockVoicePick,
   rememberedCloneOnRestore,
   writeStockVoicePick,
@@ -113,7 +108,6 @@ import {
 } from "@/lib/nav/screen-cache";
 import { CloneQualityRiskNotice } from "@/components/clone-quality-risk";
 import { YOUTUBE_COPY } from "@/lib/youtube/messages";
-import { duplicateCloneDateLabel } from "@/lib/clone-list-label";
 import { voiceIdAfterPathChange } from "@/lib/voice-path-selection";
 import {
   isPersistableStandardVoiceId,
@@ -218,43 +212,6 @@ function bookLinkLabel(name: string): string {
   return stripped;
 }
 
-/** Fish HTTP chunked preview — progressive MP3, no wait-for-full-clip. */
-function ChapterList({
-  chapters,
-  depth = 0,
-}: {
-  chapters: UploadChapter[];
-  depth?: number;
-}) {
-  return (
-    <ul
-      className={
-        depth === 0
-          ? "mx-auto max-h-64 max-w-sm space-y-2 overflow-y-auto"
-          : "mt-1 space-y-1"
-      }
-    >
-      {chapters.map((chapter) => (
-        <li
-          key={`${depth}-${chapter.index}-${chapter.charStart}`}
-          className="text-sm text-muted-foreground"
-          style={depth > 0 ? { paddingLeft: "0.75rem" } : undefined}
-        >
-          <span className="block truncate">{chapter.title}</span>
-          {chapter.subtitle ? (
-            <span className="block truncate text-xs text-muted-foreground/80">
-              {chapter.subtitle}
-            </span>
-          ) : null}
-          {chapter.children && chapter.children.length > 0 ? (
-            <ChapterList chapters={chapter.children} depth={depth + 1} />
-          ) : null}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function usesFishLivePreview(v: CatalogVoice, fishConfigured: boolean | null): boolean {
   if (!fishConfigured) return false;
   if (isCuratedFishStockVoice(v)) return true;
@@ -310,6 +267,44 @@ export default function VoiceSelectionPage() {
   const router = useRouter();
   const identity = useViewerIdentity();
   const searchParams = useClientSearchParams();
+  const cameFromCheckout = searchParams.get("upgraded") === "1";
+  // The plan is granted by the webhook, a few seconds after Stripe returns
+  // the reader here. Until the viewer snapshot shows a paid plan the
+  // landing says so, polls briefly, then confirms. The poll stops once the
+  // plan arrives or after ~90s; a reader who stays on Standard still has a
+  // working page, just without the confirmation.
+  const viewerPlanId =
+    identity?.signedIn && "planId" in identity ? identity.planId : null;
+  const [upgradeSettled, setUpgradeSettled] = useState(false);
+  useEffect(() => {
+    if (!cameFromCheckout || upgradeSettled) return;
+    if (viewerPlanId && viewerPlanId !== "standard") {
+      setUpgradeSettled(true);
+      return;
+    }
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const deadline = Date.now() + 90_000;
+    const poll = async () => {
+      await loadViewerIdentity({ force: true }).catch(() => null);
+      if (stopped || Date.now() >= deadline) {
+        if (!stopped) setUpgradeSettled(true);
+        return;
+      }
+      timer = setTimeout(poll, 4_000);
+    };
+    timer = setTimeout(poll, 1_500);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [cameFromCheckout, viewerPlanId, upgradeSettled]);
+  const upgradeName =
+    viewerPlanId === "premium"
+      ? "Premium"
+      : viewerPlanId === "go"
+        ? "Go"
+        : null;
   const pdfPath = searchParams.get("pdfPath") || "";
   const pdfName = searchParams.get("pdfName") || "";
   const charCount = Number(searchParams.get("charCount") || "0");
@@ -369,7 +364,6 @@ export default function VoiceSelectionPage() {
     status: extractStatus,
     chars: extractChars,
     error: extractError,
-    chapters,
   } = useUploadExtractStatus(uploadId || null, { charCount });
   const [narrator, setNarrator] = useState<NarratorRecommendation | null>(null);
   const [narratorSettled, setNarratorSettled] = useState(!uploadId);
@@ -1364,17 +1358,7 @@ export default function VoiceSelectionPage() {
     });
     const isPreparing = previewState === "preparing";
     const isPreviewFailed = previewState === "failed";
-    const listedSuggestion = narrator
-      ? listedCatalogVoiceId(
-          narrator.catalogVoiceId,
-          stockVoices.map((item) => item.id)
-        )
-      : null;
-    const label = withNarratorRecommendation(
-      voiceTitle(voice),
-      listedSuggestion === voice.id
-    );
-    const voiceNote = cloned ? duplicateCloneDateLabel(cloneVoices, voice) : null;
+    const label = voiceTitle(voice);
     const previewName = voiceTitle(voice);
     const previewLabel =
       previewState === "play"
@@ -1420,9 +1404,6 @@ export default function VoiceSelectionPage() {
               {previewGlyph(previewState)}
             </button>
           </div>
-          {voiceNote ? (
-            <p className="px-2 text-xs leading-snug text-muted-foreground">{voiceNote}</p>
-          ) : null}
         </div>
       </div>
     );
@@ -1470,17 +1451,24 @@ export default function VoiceSelectionPage() {
           </Link>
         </div>
       )}
+      {cameFromCheckout && !upgradeSettled ? (
+        <p
+          role="status"
+          className="mb-8 flex items-center justify-center gap-2 text-center text-sm text-muted-foreground"
+        >
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span>Your plan is being activated…</span>
+        </p>
+      ) : cameFromCheckout && upgradeName ? (
+        <p role="status" className="mb-8 text-center text-sm text-muted-foreground">
+          You&apos;re on {upgradeName}. Thank you.
+        </p>
+      ) : null}
       {extractStatus === "failed" && extractError ? (
         <p className="mb-8 text-center text-sm text-muted-foreground">
           {userFriendlyError(extractError)}
         </p>
       ) : null}
-      {chapters.length > 0 ? (
-        <nav aria-label="Chapters" className="mb-14">
-          <ChapterList chapters={chapters} />
-        </nav>
-      ) : null}
-
       {soloVoice ? (
         <div className="mx-auto max-w-sm">
           <button
@@ -1589,18 +1577,18 @@ export default function VoiceSelectionPage() {
                 maxLength={80}
                 aria-label="Voice name"
                 onChange={(event) => setCloneNameDraft(event.target.value)}
-                className="w-full border-b border-foreground/40 bg-transparent font-serif text-lg outline-none"
+                className="w-full bg-transparent font-serif text-lg outline-none"
               />
             </label>
           )}
           {cloneFile && (
             <p className="flex items-center gap-3 text-xs text-muted-foreground" data-testid="clone-pick-state">
               <span className="truncate">
-                {cloneFile.name} · {Math.round(cloneFile.size / 1024)} KB
+                {cloneFile.name}
                 {cloneUploadPct != null
                   ? cloneUploadPct === 0
                     ? " · Reading…"
-                    : ` · Uploading… ${cloneUploadPct}%`
+                    : " · Uploading…"
                   : ""}
               </span>
               <button
@@ -1629,8 +1617,8 @@ export default function VoiceSelectionPage() {
             </p>
           )}
           {cloneQuality?.verdict === "fail" && (
-            <div className="space-y-1 border border-red-500/30 bg-red-500/5 px-3 py-3">
-              <p className="text-sm text-red-700 dark:text-red-400">
+            <div className="space-y-1">
+              <p className="text-sm text-foreground">
                 {cloneQuality.headline}
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
@@ -1664,8 +1652,8 @@ export default function VoiceSelectionPage() {
             />
           )}
           {!cloneRisk && cloneQuality?.verdict === "warn" && (
-            <div className="space-y-1 border border-amber-500/30 bg-amber-500/5 px-3 py-3">
-              <p className="text-sm text-amber-800 dark:text-amber-300">
+            <div className="space-y-1">
+              <p className="text-sm text-foreground">
                 {cloneQuality.headline}
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
@@ -1693,9 +1681,6 @@ export default function VoiceSelectionPage() {
 
       {showContinue ? (
         <div className="flex flex-col items-center gap-2 pb-4 pt-10">
-          {continueDecision.type === "start-selected" && selectedVoice && !pendingSample ? (
-            <p className="text-sm text-muted-foreground">Narrated by {voiceTitle(selectedVoice)}</p>
-          ) : null}
           <button
             type="button"
             aria-label={continueLabel}

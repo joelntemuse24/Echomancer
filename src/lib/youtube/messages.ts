@@ -32,8 +32,7 @@ export const YOUTUBE_COPY = {
   clippingUnavailable:
     "YouTube clips aren't available. Upload a recording to create a voice.",
   searchEmpty: "Enter a YouTube link or a few words.",
-  sampleGuide:
-    "One person speaking, 10 seconds to 3 minutes. WAV, MP3, M4A, or a phone recording, up to 32 MB. A YouTube clip is 10 to 40 seconds.",
+  sampleGuide: "One person speaking. WAV, MP3, or M4A, up to 32 MB.",
   clipUnavailable: "This clip is no longer available for this account. Choose another sample.",
   music:
     "Mostly music. Move the clip to one person speaking.",

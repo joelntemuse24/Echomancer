@@ -1,10 +1,11 @@
 import { cn } from "@/lib/utils";
 
-type WordmarkSize = "hero" | "nav";
+type WordmarkSize = "hero" | "nav" | "mark";
 
 const SIZE_CLASS: Record<WordmarkSize, string> = {
   hero: "text-5xl sm:text-6xl",
   nav: "text-2xl",
+  mark: "text-2xl",
 };
 
 export function Wordmark({
@@ -16,10 +17,16 @@ export function Wordmark({
 }) {
   return (
     <span
-      className={cn("font-serif tracking-tight", SIZE_CLASS[size], className)}
+      aria-hidden={size === "mark" ? true : undefined}
+      className={cn(
+        "font-serif tracking-tight",
+        size === "mark" && "font-light",
+        SIZE_CLASS[size],
+        className
+      )}
       style={{ letterSpacing: "-0.03em", fontWeight: 300 }}
     >
-      Echomancer
+      {size === "mark" ? "E" : "Echomancer"}
     </span>
   );
 }
