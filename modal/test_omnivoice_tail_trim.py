@@ -20,15 +20,68 @@ RATE = 24_000
 CROSSFADE_S = 0.1
 
 
+def _ensure_modal_image():
+    """The worker builds its image and ``modal.App`` at import. A sibling
+    file may already have replaced ``sys.modules['modal']`` with a stub
+    that has one of those and not the other, which fails only inside
+    ``pytest modal``.
+    """
+    import types
+
+    modal = sys.modules.get("modal")
+    image = getattr(modal, "Image", None) if modal is not None else None
+    if (
+        modal is not None
+        and hasattr(modal, "App")
+        and image is not None
+        and hasattr(image, "debian_slim")
+        and hasattr(modal, "Secret")
+        and hasattr(modal, "concurrent")
+    ):
+        return None
+
+    class _Image:
+        def __getattr__(self, name: str):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return lambda *a, **k: self
+
+    class _Secret:
+        @classmethod
+        def from_name(cls, *a, **k):
+            return cls()
+
+    stub = types.ModuleType("modal")
+    stub.App = lambda *a, **k: types.SimpleNamespace(
+        cls=lambda **kw: (lambda obj: obj),
+        local_entrypoint=lambda *a, **k: (lambda fn: fn),
+    )
+    stub.Image = types.SimpleNamespace(
+        debian_slim=staticmethod(lambda *a, **k: _Image())
+    )
+    stub.Secret = _Secret
+    stub.enter = lambda *a, **k: (lambda fn: fn)
+    stub.method = lambda *a, **k: (lambda fn: fn)
+    stub.fastapi_endpoint = lambda *a, **k: (lambda fn: fn)
+    stub.concurrent = lambda *a, **k: (lambda fn: fn)
+    sys.modules["modal"] = stub
+    return modal
+
+
 def _worker_module():
     if str(MODAL_DIR) not in sys.path:
         sys.path.insert(0, str(MODAL_DIR))
+    prior = _ensure_modal_image()
     spec = importlib.util.spec_from_file_location(
         "omnivoice_worker_tail", MODAL_DIR / "omnivoice_worker.py"
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if prior is not None:
+            sys.modules["modal"] = prior
     return module
 
 
