@@ -754,13 +754,13 @@ busy-not-cold backstop.
   let a piece reach its comma splitter. The piece recipe is
    `omnivoiceCacheVariant`'s `-p15-25j0.1-t`, so a take from the stitched or
    single-pass recipes is not replayed. The `-t` is the trailing-tail trim:
-   before the join, every non-final piece is cut back to where speech ends
-   plus one crossfade window (`trim_trailing_tail` in the worker). A piece
-   otherwise hangs 0.3–0.45 s of breath 4–8 dB under speech behind a short
-   level dip, and a 0.1 s crossfade cannot cover it, so it was heard as breath
-   at roughly two joins in three. Speech level is the 90th-percentile frame
-   RMS, the tail is the median of the last 0.5 s, and a piece with no dip is
-   returned unchanged. The final piece is never trimmed.
+   before the join, every non-final piece loses the breath after its last
+   word (`trim_trailing_tail` in the worker). That breath is 0.3–0.45 s at
+   4–8 dB under speech. The gate is 4 dB, so a shallower ending stays. The
+   walk follows the breath's own level and stops at a frame quieter than
+   that breath, which is a final consonant, then keeps one 0.1 s crossfade
+   of the breath. Speech level is the 90th-percentile frame RMS and the
+   tail is the median of the last 0.5 s. The final piece is never trimmed.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed

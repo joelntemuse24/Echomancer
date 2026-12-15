@@ -132,10 +132,10 @@ async function alignWords(
 
 /**
  * A stored row is current only when it was cut by this picker's version.
- * Version v1 wrote `omnivoice-ref.mp3`; v2 writes `omnivoice-ref-v2.mp3`, so
- * a clone made before the phrase-ending window rebuilds from the same sample
- * on its next OmniVoice use (Bloom does not have to be re-made). The section
- * cache is untouched.
+ * The file is `omnivoice-ref-vN.mp3` for `OMNIVOICE_REFERENCE_VERSION`.
+ * A clone whose reference was cut by an older picker rebuilds from the same
+ * sample on its next OmniVoice use. The section-cache variant names that
+ * same version, so a take rendered from the old window is not replayed.
  */
 function isCurrent(row: StoredRef, samplePath: string, sourceTranscript: string): boolean {
   const sampleWpm = Number(row.omnivoice_sample_wpm);
