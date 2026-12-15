@@ -29,6 +29,12 @@ export const OMNIVOICE_NUM_STEP_DEFAULT = 16;
 export const OMNIVOICE_PIECE_TARGET_S = 15;
 export const OMNIVOICE_PIECE_MAX_S = 25;
 export const OMNIVOICE_JOIN_CROSSFADE_S = 0.1;
+/**
+ * The trailing-tail trim is part of the recipe: a take rendered before it
+ * carries a 0.3–0.45 s breath at every non-final join, which is not the audio
+ * this container produces. `omnivoicePieceRecipeId` appends `-t` for it.
+ */
+export const OMNIVOICE_TRIMS_PIECE_TAIL = true;
 export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
 export const OMNIVOICE_SECTION_CHARS_MIN = 800;
 export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
@@ -60,9 +66,9 @@ export function omnivoiceFallbackPin(
  * `-p…` names the container's piece recipe, because that is what decides the
  * audio: a sentence at 15 s and an equal-power join is not the take that
  * upstream's comma split and fade-to-zero produced, nor the single 172 s
- * pass that lost coherence. `p15-25j0.1` reads as "target 15 s, max 25 s,
- * 0.1 s equal-power join". Every number is mirrored from the contract by
- * `omnivoice-contract-mirror.test.ts`.
+ * pass that lost coherence. `p15-25j0.1-t` reads as "target 15 s, max 25 s,
+ * 0.1 s equal-power join, trailing tail trimmed". Every number is mirrored from
+ * the contract by `omnivoice-contract-mirror.test.ts`.
  *
  * The upstream `audio_chunk_threshold` is not in here: it is derived per call
  * and every value at or above the longest piece renders identical audio.
@@ -84,11 +90,13 @@ export function omnivoicePieceRecipeId(opts?: {
   targetS?: number;
   maxS?: number;
   joinS?: number;
+  tail?: boolean;
 }): string {
   const target = opts?.targetS ?? OMNIVOICE_PIECE_TARGET_S;
   const max = opts?.maxS ?? OMNIVOICE_PIECE_MAX_S;
   const join = opts?.joinS ?? OMNIVOICE_JOIN_CROSSFADE_S;
-  return `p${target}-${max}j${join}`;
+  const tail = opts?.tail ?? OMNIVOICE_TRIMS_PIECE_TAIL;
+  return `p${target}-${max}j${join}${tail ? "-t" : ""}`;
 }
 
 /** Two decimals inside 0.75–1.0. Omitted speed is 1.00. */

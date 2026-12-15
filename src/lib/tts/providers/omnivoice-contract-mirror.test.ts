@@ -63,8 +63,11 @@ describe("the OmniVoice mirror matches the container", () => {
     );
     // A take from the comma-split / fade-to-zero recipe, or from the single
     // 172 s pass, must never be served under this key.
-    expect(variant).toContain("p15-25j0.1");
-    expect(omnivoicePieceRecipeId()).toContain("p15-25j0.1");
+    expect(variant).toContain("p15-25j0.1-t");
+    expect(omnivoicePieceRecipeId()).toContain("p15-25j0.1-t");
+    // The tail trim is identity too: a take from before it carries a
+    // 0.3–0.45 s breath at every non-final join.
+    expect(omnivoicePieceRecipeId({ tail: false })).toBe("p15-25j0.1");
   });
 
   it("keeps the derived upstream gate out of the cache identity", () => {

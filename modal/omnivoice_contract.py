@@ -162,11 +162,14 @@ STARTUP_TIMEOUT_S = 90
 def piece_recipe_id() -> str:
     """The piece/join recipe, readable on purpose (mirror of the TS variant).
 
-    Only what changes the audio: the piece window and the join. The upstream
-    gate is derived per call and is not identity (see `FALLBACK_THRESHOLD_FRAMES`).
+    Only what changes the audio: the piece window, the join, and the trailing
+    tail trim. The upstream gate is derived per call and is not identity (see
+    `FALLBACK_THRESHOLD_FRAMES`).
     """
 
-    return f"p{PIECE_TARGET_S:g}-{PIECE_MAX_S:g}j{JOIN_CROSSFADE_S:g}"
+    # `-t` is the tail trim. A take rendered before it is not the take this
+    # container produces, so it must never be served under the new key.
+    return f"p{PIECE_TARGET_S:g}-{PIECE_MAX_S:g}j{JOIN_CROSSFADE_S:g}-t"
 
 
 def recipe_id(*, num_step: int, preprocess_prompt: bool) -> str:
@@ -195,6 +198,25 @@ def gpu_name(env: dict[str, str] | None = None) -> str:
 # outgoing tail and incoming head are summed, so the join never reaches zero
 # and never inserts silence. No new window length is invented.
 JOIN_CROSSFADE_S = 0.1
+
+# Trailing-tail trim before a join.
+#
+# A rendered piece does not end where the speaker stopped: it hangs 0.3-0.45 s
+# of breath 4-8 dB under the speech after the last word, behind a short level
+# dip. Sentence ends *inside* a piece decay to silence in under 0.1 s, so this
+# tail is the piece's, and a 0.1 s crossfade cannot cover it — a listener hears
+# it as breath at roughly two joins in three. `trim_trailing_tail` measures the
+# piece (speech level = 90th percentile frame RMS) and cuts back to speech end
+# plus one crossfade window.
+#
+# These are measurement windows, not new processing: the window and the dip
+# that must exist before a tail is recognised. The gate is the bottom of the
+# measured 4-8 dB tail. A shallower ending is the word, not this breath, and
+# is returned unchanged.
+TAIL_FRAME_S = 0.02
+TAIL_MAX_S = 0.5
+MIN_TAIL_DIP_DB = 4.0
+MIN_TAIL_DIP_S = 0.02
 
 # Upstream treats these as sentence ends. Commas are deliberately absent:
 # `chunk_text_punctuation` splits on them, which is what broke pieces

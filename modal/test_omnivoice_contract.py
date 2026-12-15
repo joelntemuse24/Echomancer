@@ -307,9 +307,9 @@ def test_no_split_threshold_is_derived_above_the_longest_piece():
 
 
 def test_piece_recipe_is_what_the_cache_key_names():
-    """Only the piece window and the join change the audio, so only they are identity."""
+    """Only the piece window, the join, and the tail trim change the audio."""
     recipe = piece_recipe_id()
-    assert recipe == "p15-25j0.1"
+    assert recipe == "p15-25j0.1-t"
     # The derived gate is not identity: any value above the longest piece
     # makes upstream's splitter a no-op, so those all render identical audio.
     assert "-c" not in recipe
