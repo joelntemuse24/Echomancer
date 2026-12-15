@@ -752,8 +752,15 @@ busy-not-cold backstop.
   (`audio_chunk_threshold`) is derived per call from the longest piece,
   because its estimate is relative to the reference and a fixed value could
   let a piece reach its comma splitter. The piece recipe is
-  `omnivoiceCacheVariant`'s `-p15-25j0.1`, so a take from the stitched or
-  single-pass recipes is not replayed.
+   `omnivoiceCacheVariant`'s `-p15-25j0.1-t`, so a take from the stitched or
+   single-pass recipes is not replayed. The `-t` is the trailing-tail trim:
+   before the join, every non-final piece loses the breath after its last
+   word (`trim_trailing_tail` in the worker). That breath is 0.3–0.45 s at
+   4–8 dB under speech. The gate is 4 dB, so a shallower ending stays. The
+   walk follows the breath's own level and stops at a frame quieter than
+   that breath, which is a final consonant, then keeps one 0.1 s crossfade
+   of the breath. Speech level is the 90th-percentile frame RMS and the
+   tail is the median of the last 0.5 s. The final piece is never trimmed.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
@@ -762,12 +769,16 @@ busy-not-cold backstop.
   the creak span, or the last word), with no internal pause longer than
   the pause the clip already keeps. The transcript is exactly the words
   inside the cut. The window chosen is the one whose phrase endings drop
-  least from that window's own median pitch. An ending with speech energy
+  least from that window's own median pitch, and a drop is floored at 0: a
+  rising ending is a cost of nothing, never a credit. Signed drops let a
+  short, emphatic, high-pitched fragment beat every longer flat window (a
+  57.7 s sample once picked 3.06 s), and the book copies that fragment's pace
+  and brightness. An ending with speech energy
   and no tracked pitch is creak and loses to a voiced ending. A sample
   under 3 s is kept whole. A sample of at least 3 s is picked, including
   one of 10 s. When pitch cannot be read, a sample longer than 10 s keeps
   the old first-10 s cut and a shorter one stays whole. The stored clip
-  is `omnivoice-ref-v2.mp3`, so an older reference rebuilds on the next
+  is `omnivoice-ref-v3.mp3`, so an older reference rebuilds on the next
   use. The pace uses the whole-sample
   wpm (Whisper words over the speech span), stored on the row, and the
   request speed is min(1, 160 / that wpm), clamped to 0.75–1.0. A row

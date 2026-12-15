@@ -185,14 +185,21 @@ export function pickOmniVoiceReferenceWindow(
       };
       const score = referenceWindowScore(window, pitches, unvoicedSec);
       if (score == null) continue;
-      window.score = score.drop;
+      // A drop is a cost, never a credit. With signed drops a window whose
+      // endings *rise* scores negative and beats every longer, flatter one —
+      // over 120-200 candidates that picks a 3-5 s emphatic, high-pitched
+      // fragment, and the model copies its pace and brightness (a 57.7 s
+      // sample produced a 3.06 s window, log score -8.57). Flooring at 0
+      // makes a flat ending the best available and leaves the tie to length.
+      window.score = Math.max(0, score.drop);
       candidates += 1;
       const longer = window.end - window.start > (best ? best.end - best.start : 0);
+      const drop = window.score;
       if (
         !best ||
         score.creaks < bestCreaks ||
-        (score.creaks === bestCreaks && score.drop < best.score) ||
-        (score.creaks === bestCreaks && score.drop === best.score && longer)
+        (score.creaks === bestCreaks && drop < best.score) ||
+        (score.creaks === bestCreaks && drop === best.score && longer)
       ) {
         best = window;
         bestCreaks = score.creaks;
