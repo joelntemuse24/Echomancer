@@ -162,23 +162,23 @@ export type OmniVoiceStageHooks = {
    * about to go out is the one the listener is waiting on, so it renders
    * the lowest missing index alone.
    *
-   * It cannot be inferred from the index. When section 0 was a Fish hybrid
-   * opening it is already cached by the next tick, so the first OmniVoice
-   * miss is section 1 (`job 252d55ad`). Keying the "render it alone" rule
-   * off `firstMiss === 0` batched sections 1–6 into one call, and a batch
-   * returns only when every row finishes, so playback stalled right after
-   * the ~7.8 s opening instead of walking a buffered section.
+   * It cannot be inferred from the index. When section 0 is already
+   * stored, the first OmniVoice miss is section 1 (`job 252d55ad`).
+   * Keying the "render it alone" rule off `firstMiss === 0` batched
+   * sections 1–6 into one call, and a batch returns only when every row
+   * finishes, so playback stalled right after the ~7.8 s opening instead
+   * of walking a buffered section.
    *
-   * It is also not "the first stage call", because the hybrid opening is a
-   * stage call that never touches the GPU: it stages section 0 and returns.
-   * The follow-up it triggers is still the first GPU batch of that tick, so
+   * It is also not "the first stage call": a stage call that only serves
+   * an already-stored section from cache never touches the GPU, and the
+   * follow-up it triggers is still the first GPU batch of that tick, so
    * it must be the head too.
    */
   headFirst: boolean;
   /**
    * The stage is about to post to the GPU. The chain counts these, not
-   * stage calls, so a hybrid opening that only stages section 0 does not
-   * spend the head slot.
+   * stage calls, so a cache-only stage that stages nothing on the GPU
+   * does not spend the head slot.
    */
   onGpuBatch: () => void;
 };
@@ -212,9 +212,9 @@ export async function chainOmniVoiceBatches<T>(opts: {
 }): Promise<T> {
   const seen = new Set<number>();
   let stop = false;
-  // GPU batches posted so far. The hybrid opening is a stage call that
-  // never reaches the GPU, so counting stage calls would spend the head
-  // slot on it and let the follow-up batch section 1.
+  // GPU batches posted so far. A cache-only stage call never reaches
+  // the GPU, so counting stage calls would spend the head slot on it
+  // and let the follow-up batch section 1.
   let gpuBatches = 0;
 
   const begin = (): OmniRun<T> => {

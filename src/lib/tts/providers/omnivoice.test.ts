@@ -53,8 +53,8 @@ describe("OmniVoice is the default clone engine", () => {
 
   it("sends six sections per later call and keeps the head section alone", () => {
     // The head dispatch is the section the listener is waiting on, whatever
-    // its index. A Fish hybrid opening stores section 0, so the next tick's
-    // head is section 1 (`job 252d55ad`).
+    // its index. When section 0 is already stored, the next tick's head is
+    // section 1 (`job 252d55ad`).
     expect(omnivoiceMissLimit(true)).toBe(1);
     // Every later dispatch renders the L4 page default in one generate, so
     // five sections are no longer five serial POSTs (job 252d55ad).

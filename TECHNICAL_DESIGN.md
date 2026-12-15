@@ -3585,7 +3585,7 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   Every OmniVoice call carries one page of sections. The head dispatch —
   the one that renders the lowest missing index, the section the listener
   is waiting on — goes alone, whatever that index is. It is not "section
-  0": a Fish hybrid opening stores section 0, so the next tick's head is
+  0": when section 0 is already stored, the next tick's head is
   section 1, and batching it with 2–6 stalled playback right after the
   ~7.8 s opening on `job 252d55ad` (a batch returns only when every row
   finishes). Every later dispatch sends `OMNIVOICE_BATCH_SIZE` rows
@@ -3594,8 +3594,8 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   per-section POST loop was paying for one at a time (85 s across five
   sections on that job). By then the head section is already rendering or
   stored, so a full section is buffered behind the playhead. The chain
-  counts GPU batches, not stage calls, because the hybrid opening is a
-  stage call that never touches the GPU. Its
+  counts GPU batches, not stage calls, because a cache-only stage call
+  never touches the GPU. Its
   file is playable as soon as it is stored; the Modal CPU master is not
   on that path. Later sections still master. The reference download and
   the GPU warm run together from the start of the tick. A restore that is

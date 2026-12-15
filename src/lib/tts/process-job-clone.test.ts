@@ -409,7 +409,7 @@ describe("clone provider pinning", () => {
     expect(`${first.text} ${next.text}`).toBe(`${prose}\n\n${paragraph}`);
   });
 
-  it("renders section 1 alone when the hybrid opening already stored section 0", async () => {
+  it("renders section 1 alone when section 0 is already stored", async () => {
     process.env.OMNIVOICE_TTS_URL =
       "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
     process.env.OMNIVOICE_TOKEN = "omni-token";
@@ -421,9 +421,9 @@ describe("clone provider pinning", () => {
     ).join(" ");
     const text = Array<string>(10).fill(paragraph).join("\n\n");
     await seedCloneJob(text);
-    // The hybrid opening already spoke section 0 on Fish, so this tick's
-    // pending list starts at 1. Its first OmniVoice dispatch is still the
-    // section the listener is waiting on.
+    // Section 0 is already stored, so this tick's pending list starts at
+    // 1. Its first OmniVoice dispatch is still the section the listener
+    // is waiting on.
     const outline = await buildAndPersistFrozenScript(JOB_ID, {
       rawText: text,
       maxChars: 800,
