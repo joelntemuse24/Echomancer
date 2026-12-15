@@ -51,7 +51,6 @@ describe("voice row selection", () => {
     const fresh = resolveStockSelection({
       availableIds: ids,
       explicitId: null,
-      suggestedId: null,
     });
     expect(fresh).toBe("drew");
     expect(rowIsPressed(fresh, "drew")).toBe(true);
@@ -67,7 +66,6 @@ describe("voice row selection", () => {
     const reloaded = resolveStockSelection({
       availableIds: ids,
       explicitId: afterSelection,
-      suggestedId: "drew",
     });
     expect(reloaded).toBe("sowell");
     expect(rowIsPressed(reloaded, "sowell")).toBe(true);

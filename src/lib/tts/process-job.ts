@@ -156,7 +156,6 @@ import {
   persistFrozenSections,
   repackFrozenTail,
 } from "@/lib/tts/frozen-script";
-import { loadStoredPerformanceMarks } from "@/lib/tts/listen-prep-cache";
 import {
   fishSpokenSection,
   narrationScriptForSynthesis,
@@ -167,8 +166,6 @@ import { enqueueOmniVoiceSectionQa } from "@/lib/tts/omnivoice-qa";
 import {
   fishPerformanceEnabled,
   fishSectionCacheText,
-  peekFishPerformanceMarks,
-  uploadIdFromContentPath,
   type PerformanceMark,
 } from "@/lib/tts/fish-performance";
 import {
@@ -2347,16 +2344,6 @@ async function runClaimedTick(
     }
   }
 
-  // Marks live on the listen-prep file that cleanup already wrote. Start
-  // the read here so it overlaps packing and the reference download. The
-  // render peeks memory and does not wait: a slow or missing file cannot
-  // hold first audio, and lexical tags still apply.
-  const performanceUploadId =
-    upload?.id ?? uploadIdFromContentPath(job.pdf_storage_path);
-  if (providerId === "fish" && performanceUploadId && fishPerformanceEnabled()) {
-    void loadStoredPerformanceMarks(performanceUploadId).catch(() => undefined);
-  }
-
   // After the file is readable. A book still waiting on extract must not
   // start a GPU, and N waiting books must not start N restores.
   const knownTotal = job.total_sections ?? 0;
@@ -2944,8 +2931,9 @@ async function runClaimedTick(
      * rather than fail the book on a section that has spent its retries.
      */
     let cloneProviderFaultSeen: string | null = null;
-    const performanceMarks: PerformanceMark[] =
-      providerId === "fish" ? peekFishPerformanceMarks(performanceUploadId) : [];
+    // Listen-prep was the only writer of stored marks, so nothing is left to
+    // peek; lexical cues still apply to a fish section.
+    const performanceMarks: PerformanceMark[] = [];
     const spokenFishSection = (index: number): string =>
       fishSpokenSection(sections[index] ?? "", {
         previousText: index > 0 ? (sections[index - 1] ?? "") : "",

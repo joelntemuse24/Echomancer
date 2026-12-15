@@ -173,8 +173,6 @@ describe("frozen script", () => {
   });
 
   it("freezes the cleaned speakable without cue tags and does not rebuild later ticks", async () => {
-    const previousRetry = process.env.LISTEN_PREP_RETRY_MS;
-    process.env.LISTEN_PREP_RETRY_MS = "0";
     const jobId = "ffffffff-0000-4000-8000-000000000002";
     const chapter1 =
       "Chapter 1\n\nShe whispered UNIQUEONE softly near the quay. " +
@@ -184,33 +182,27 @@ describe("frozen script", () => {
       "Night held its breath over the river until dawn. ".repeat(40);
     const rawText = `${chapter1}\n\n${chapter2}`;
 
-    try {
-      const first = await loadOrBuildFrozenScript(jobId, {
-        rawText,
-        maxChars: 800,
-      });
-      expect(first.rebuilt).toBe(true);
-      expect(first.speakable).not.toMatch(/\[[^\]]+\]/);
-      expect(first.sections.length).toBeGreaterThan(1);
-      expect(first.sections.every((s) => !/\[[^\]]+\]/.test(s.text))).toBe(true);
-      expect(first.sections.some((s) => s.text.includes("UNIQUEONE"))).toBe(
-        true
-      );
-      expect(first.sections.some((s) => s.text.includes("UNIQUETWO"))).toBe(
-        true
-      );
+    const first = await loadOrBuildFrozenScript(jobId, {
+      rawText,
+      maxChars: 800,
+    });
+    expect(first.rebuilt).toBe(true);
+    expect(first.speakable).not.toMatch(/\[[^\]]+\]/);
+    expect(first.sections.length).toBeGreaterThan(1);
+    expect(first.sections.every((s) => !/\[[^\]]+\]/.test(s.text))).toBe(true);
+    expect(first.sections.some((s) => s.text.includes("UNIQUEONE"))).toBe(
+      true
+    );
+    expect(first.sections.some((s) => s.text.includes("UNIQUETWO"))).toBe(
+      true
+    );
 
-      const second = await loadOrBuildFrozenScript(jobId, {
-        rawText: "A different book. ".repeat(40),
-        maxChars: 200,
-        listenPrepFetch: async () => new Response("no", { status: 500 }),
-      });
-      expect(second.rebuilt).toBe(false);
-      expect(second.speakable).toBe(first.speakable);
-    } finally {
-      if (previousRetry === undefined) delete process.env.LISTEN_PREP_RETRY_MS;
-      else process.env.LISTEN_PREP_RETRY_MS = previousRetry;
-    }
+    const second = await loadOrBuildFrozenScript(jobId, {
+      rawText: "A different book. ".repeat(40),
+      maxChars: 200,
+    });
+    expect(second.rebuilt).toBe(false);
+    expect(second.speakable).toBe(first.speakable);
   });
 
   it("caps section 0 when evenFanout is unset", () => {
@@ -297,14 +289,13 @@ describe("frozen script", () => {
     }
   });
 
-  it("freezes the deterministic clean without waiting on a running listen-prep pass", async () => {
-    const previousKey = process.env.OPENROUTER_API_KEY;
-    delete process.env.OPENROUTER_API_KEY;
+  it("freezes the deterministic clean even when a stale listen-prep record exists", async () => {
     const uploadId = "freeze-running-clean";
     const jobId = "ffffffff-0000-4000-8000-000000000004";
     const junk = "*** START OF THE PROJECT GUTENBERG EBOOK TEST ***";
     const prose = "She walked to the quay and closed the ledger before dawn.";
     const rawText = `${junk}\n${prose}\n`;
+    // A record an older deploy left behind is inert: nothing reads it.
     await uploadFile(
       `pdfs/${uploadId}`,
       "listen-prep.json",
@@ -320,24 +311,67 @@ describe("frozen script", () => {
       "application/json"
     );
     const started = Date.now();
-    try {
-      const packed = await buildAndPersistFrozenScript(jobId, {
-        rawText,
-        maxChars: 800,
-        pdfStoragePath: `pdfs/${uploadId}/content.txt`,
-      });
-      // No model round trip is on the freeze path, and a pass another
-      // process is still running does not hold the book either.
-      expect(Date.now() - started).toBeLessThan(1_500);
-      expect(packed.speakable).toContain(prose);
-      expect(packed.speakable).not.toContain("GUTENBERG");
-      expect(packed.sections.some((section) => section.text.includes("GUTENBERG"))).toBe(
-        false
-      );
-    } finally {
-      if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;
-      else process.env.OPENROUTER_API_KEY = previousKey;
-    }
+    const packed = await buildAndPersistFrozenScript(jobId, {
+      rawText,
+      maxChars: 800,
+      pdfStoragePath: `pdfs/${uploadId}/content.txt`,
+    });
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(packed.speakable).toContain(prose);
+    expect(packed.speakable).not.toContain("GUTENBERG");
+    expect(packed.sections.some((section) => section.text.includes("GUTENBERG"))).toBe(
+      false
+    );
+  });
+
+  it("freezes from the deterministic pre-pass when nothing is stored", async () => {
+    const uploadId = "freeze-no-clean";
+    const jobId = "ffffffff-0000-4000-8000-000000000007";
+    const junk = "*** START OF THE PROJECT GUTENBERG EBOOK TEST ***";
+    const prose = "She walked to the quay and closed the ledger before dawn.";
+    const started = Date.now();
+    const packed = await buildAndPersistFrozenScript(jobId, {
+      rawText: `${junk}\n${prose}\n`,
+      maxChars: 800,
+      pdfStoragePath: `pdfs/${uploadId}/content.txt`,
+    });
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(packed.speakable).toContain(prose);
+    expect(packed.speakable).not.toContain("GUTENBERG");
+  });
+
+  it("ignores a stored cleaned file and packs the source itself", async () => {
+    const uploadId = "freeze-stored-clean";
+    const jobId = "ffffffff-0000-4000-8000-000000000008";
+    const prose = "She walked to the quay and closed the ledger before dawn.";
+    const rawText = `She kept the letter in the drawer beside the window.\n${prose}\n`;
+    // A cleaned copy left by the removed cleanup pass used to be preferred
+    // over the source. The script now comes from the book's own text, so a
+    // line that copy dropped is still spoken.
+    await uploadFile(
+      `pdfs/${uploadId}`,
+      "listen-cleaned.txt",
+      Buffer.from(`${prose}\n`, "utf8"),
+      "text/plain"
+    );
+    const packed = await buildAndPersistFrozenScript(jobId, {
+      rawText,
+      maxChars: 800,
+      pdfStoragePath: `pdfs/${uploadId}/content.txt`,
+    });
+    expect(packed.speakable).toContain(prose);
+    expect(packed.speakable).toContain("She kept the letter in the drawer");
+  });
+
+  it("freezes an empty book without a model pass", async () => {
+    const uploadId = "freeze-empty";
+    const jobId = "ffffffff-0000-4000-8000-000000000006";
+    const packed = await buildAndPersistFrozenScript(jobId, {
+      rawText: "   \n",
+      maxChars: 800,
+      pdfStoragePath: `pdfs/${uploadId}/content.txt`,
+    });
+    expect(packed.speakable.trim()).toBe("");
   });
 
   it("freezes from the deterministic pre-pass when no cleaned file is stored", async () => {
@@ -356,38 +390,6 @@ describe("frozen script", () => {
     expect(packed.speakable).not.toContain("GUTENBERG");
   });
 
-  it("reuses a cleaned file already stored for this source", async () => {
-    const uploadId = "freeze-stored-clean";
-    const jobId = "ffffffff-0000-4000-8000-000000000008";
-    const prose = "She walked to the quay and closed the ledger before dawn.";
-    const rawText = `A line the model would drop.\n${prose}\n`;
-    const cleaned = `${prose}\n`;
-    await uploadFile(`pdfs/${uploadId}`, "listen-cleaned.txt", Buffer.from(cleaned, "utf8"), "text/plain");
-    await uploadFile(
-      `pdfs/${uploadId}`,
-      "listen-prep.json",
-      Buffer.from(
-        JSON.stringify({
-          status: "done",
-          sourceHash: createHash("sha256").update(rawText, "utf8").digest("hex"),
-          cleanedHash: createHash("sha256").update(rawText, "utf8").digest("hex"),
-          narratorSettled: true,
-          attempts: 1,
-          chunks: [{ ok: true, text: cleaned, note: null }],
-        }),
-        "utf8"
-      ),
-      "application/json"
-    );
-    const packed = await buildAndPersistFrozenScript(jobId, {
-      rawText,
-      maxChars: 800,
-      pdfStoragePath: `pdfs/${uploadId}/content.txt`,
-    });
-    expect(packed.speakable).toContain(prose);
-    expect(packed.speakable).not.toContain("A line the model would drop");
-  });
-
   it("freezes an empty book without a model pass", async () => {
     const uploadId = "freeze-empty";
     const jobId = "ffffffff-0000-4000-8000-000000000006";
@@ -399,12 +401,11 @@ describe("frozen script", () => {
     expect(packed.speakable.trim()).toBe("");
   });
 
-  it("never blocks the freeze on the listen-prep model, even with a key set", async () => {
+  it("never makes a network call while freezing, even with an OpenRouter key set", async () => {
     const previousKey = process.env.OPENROUTER_API_KEY;
     process.env.OPENROUTER_API_KEY = "sk-or-test";
-    // A request that never answers. If freeze awaited a model pass it would
-    // hang here, which is exactly the 24.8 s wait job 252d55ad paid before
-    // `sections.json` was written.
+    // The freeze path has no model and no listener-prep. Any fetch at all
+    // would be a regression, so the mock fails the test the moment it runs.
     const stuck = vi.fn<typeof fetch>(() => new Promise<Response>(() => {}));
     vi.stubGlobal("fetch", stuck);
     const uploadId = "freeze-key-no-wait";
@@ -418,11 +419,12 @@ describe("frozen script", () => {
           pdfStoragePath: `pdfs/${uploadId}/content.txt`,
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("freeze waited on listen-prep")), 1_500)
+          setTimeout(() => reject(new Error("freeze waited on a network call")), 1_500)
         ),
       ]);
       expect(packed.speakable).toContain(prose);
       expect(packed.sections.length).toBeGreaterThan(0);
+      expect(stuck).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
       if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;

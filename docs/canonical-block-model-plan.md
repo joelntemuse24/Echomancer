@@ -21,7 +21,7 @@ Every chapter operation today is a regex over a flat string:
 - `chaptersFromPrintedToc` searches body text for each contents label.
 - `alignTitles` / `pageCandidates` / `locatePageStarts` re-find positions that
   the parser already knew.
-- `anchorChapterTree` re-finds headings after listen-prep rewrites the text.
+- `anchorChapterTree` re-finds headings after the deterministic clean rewrites the text.
 - `forcedHeadingPlan` re-matches an outline against packed sections.
 
 The corpus run in this PR (`scripts/chapter-corpus.ts`) shows the cost. Every
@@ -124,7 +124,7 @@ enabling.
 
 Backfill `blocks.json` for existing uploads only where `source.<ext>` is still
 in R2 — that is, while the upload row lives. **Never rewrite `content.txt` for a
-finished job**: `stream_cursor`, read-along timing and listen-prep's
+finished job**: `stream_cursor`, read-along timing and the clean's
 `sourceHash` all depend on it.
 
 *Risk: medium.* Read-only backfill; the audio is never re-synthesized.

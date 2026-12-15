@@ -9,7 +9,6 @@ import type { ChaptersDocument } from "@/lib/book-chapters";
 import { bookTitleFromFileName } from "@/lib/book-title";
 import { AppError } from "@/lib/errors";
 import { downloadFile, uploadFile } from "@/lib/storage";
-import { scheduleListenPrep } from "@/lib/tts/listen-prep-cache";
 import type { ExtractHost } from "@/lib/uploads/extract-route";
 import {
   runUploadExtract,
@@ -125,11 +124,6 @@ export async function extractUploadedDocument(
   uploadId: string,
   options?: {
     host?: ExtractHost;
-    /**
-     * Replaces the fire-and-forget schedule. The Node extract child passes
-     * a handoff that waits until the parent has accepted listen-prep.
-     */
-    listenPrep?: (uploadId: string) => Promise<void> | void;
   }
 ): Promise<UploadPublicView> {
   try {
@@ -148,7 +142,6 @@ async function readUploadedDocument(
   uploadId: string,
   options?: {
     host?: ExtractHost;
-    listenPrep?: (uploadId: string) => Promise<void> | void;
   }
 ): Promise<UploadPublicView> {
   const host = options?.host ?? "inline";
@@ -189,11 +182,6 @@ async function readUploadedDocument(
     throw new AppError("UPLOAD_NOT_FOUND", "That upload is gone. Start again.", 404);
   }
   if (result.outcome === "ready") {
-    if (options?.listenPrep) {
-      await options.listenPrep(uploadId);
-    } else {
-      scheduleListenPrep(uploadId);
-    }
     return toUploadPublicView(ready, {
       paragraphCount: result.text.split(/\n\s*\n/).filter(Boolean).length,
       chapters: result.chapters,

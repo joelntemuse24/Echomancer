@@ -37,12 +37,7 @@ import {
   playbackChaptersFromSections,
   playbackTreeFromCharStarts,
 } from "@/lib/player/playback-chapters";
-import {
-  readListenPrepBest,
-  readListenPrepCache,
-  scheduleListenPrep,
-} from "@/lib/tts/listen-prep-cache";
-import { deterministicCleanText } from "@/lib/tts/listen-prep";
+import { deterministicCleanText } from "@/lib/tts/deterministic-clean";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
 import {
   GOOGLE_SSML_HARD_MAX_BYTES,
@@ -623,42 +618,18 @@ function uploadIdFromContentPath(path: string | null | undefined): string | null
 /**
  * The cleaned text freeze packs.
  *
- * A pass already stored for this exact source is used as-is: extract starts
- * one in the background, and a previous book over the same upload may have
- * finished one. Nothing here waits for a model. With no stored clean the
- * deterministic pre-pass is frozen, and a model pass is started for the next
- * book over this upload — it cannot change a script that is already stored
- * under this job's prefix.
+ * There is no model on this path and nothing to wait for, so it is the same
+ * deterministic clean every time: no stored file to read back, no background
+ * pass to improve a later book. A book's spoken script is fixed by its source
+ * text alone.
  */
-async function storedOrDeterministicClean(
+function frozenCleanText(
   jobId: string,
-  uploadId: string | null,
   input: BuildFrozenScriptInput,
   protectLines: string[] | undefined
-): Promise<string> {
-  const protect = protectLines != null;
-  let cleaned: string | null = null;
-  if (uploadId) {
-    const cached = await readListenPrepCache(uploadId, input.rawText, { protect });
-    if (cached) {
-      cleaned = cached.text;
-      console.log(`[Job ${jobId}] listen-prep cached`);
-    } else {
-      const best = await readListenPrepBest(uploadId, input.rawText, { protect });
-      if (best) {
-        cleaned = best.text;
-        console.log(`[Job ${jobId}] listen-prep ${best.settled ? "cached" : "partial"}`);
-        if (!best.settled) scheduleListenPrep(uploadId);
-      }
-    }
-  }
-  if (cleaned == null) {
-    cleaned = deterministicCleanText(input.rawText, protectLines);
-    // Improve the next book over this upload. Not awaited: the book in hand
-    // must not wait on a model to start speaking.
-    if (uploadId && input.rawText.trim()) scheduleListenPrep(uploadId);
-    console.log(`[Job ${jobId}] listen-prep deterministic`);
-  }
+): string {
+  const cleaned = deterministicCleanText(input.rawText, protectLines);
+  console.log(`[Job ${jobId}] clean deterministic`);
   return protectLines?.length
     ? restoreProtectedHeadingBreaks(cleaned, protectLines)
     : cleaned;
@@ -667,13 +638,10 @@ async function storedOrDeterministicClean(
 /**
  * First-claim path: clean the whole book, then pack and persist.
  *
- * **No model call is on this path.** `listen-prep` used to run here and block
- * for 24.8 s on `job 252d55ad` (MiMo, 5 sections, 3 chunks) before
- * `sections.json` was written, so no audio could start until it returned.
- * Freeze now takes the deterministic pre-pass for every book, and a model
- * pass is only a background job that improves the *next* book over the same
- * upload (`scheduleListenPrep`, below). A cleaned file that is already stored
- * for this source (the extract handoff, or a previous pass) is still used.
+ * **No model call is on this path.** The clean is deterministic, so it does
+ * no network I/O and no book waits for anything before `sections.json` is
+ * written. The removed cleanup pass used to run here and block for 24.8 s on
+ * `job 252d55ad` (5 sections, 3 chunks) before any audio could start.
  */
 export async function buildAndPersistFrozenScript(
   jobId: string,
@@ -704,7 +672,7 @@ export async function buildAndPersistFrozenScript(
       ? chapterMatchList(chaptersDoc)
       : undefined;
   const protectLines = chapterPairs?.map((chapter) => chapter.match);
-  const cleaned = await storedOrDeterministicClean(jobId, uploadId, input, protectLines);
+  const cleaned = frozenCleanText(jobId, input, protectLines);
   const speakable = toSpeakableText(cleaned, {
     normalizeTitles: input.normalizeTitles,
   });

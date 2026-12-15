@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useUploadExtractStatus } from "@/lib/use-upload-extract-status";
 import {
@@ -20,24 +20,10 @@ const CREATE_TIMEOUT_MS = Number(simParams.get("createTimeout") || JOB_CREATE_TI
 function VoiceFlowHarness() {
   // charCount 0 = the upload is still extracting when the page opens.
   const extract = useUploadExtractStatus(UPLOAD_ID, { charCount: 0 });
-  const [suggest, setSuggest] = useState("Suggestion pending…");
   const [creating, setCreating] = useState(false);
   const [nav, setNav] = useState("");
   const [duplicate, setDuplicate] = useState(false);
   const [startError, setStartError] = useState("");
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetch(`/api/pdf/upload/${UPLOAD_ID}/narrator`)
-      .then(async (res) => (res.ok ? await res.json() : null))
-      .then((data) => {
-        if (!cancelled && data) setSuggest(data.recommendation || "suggested");
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const make = async () => {
     if (creating) return;
@@ -73,7 +59,6 @@ function VoiceFlowHarness() {
     <div>
       <p data-testid="extract-status">{extract.status}</p>
       <p data-testid="extract-error">{extract.error || ""}</p>
-      <p data-testid="suggest">{suggest}</p>
       <p data-testid="nav">{nav}</p>
       <p data-testid="duplicate">{duplicate ? "duplicate" : "new"}</p>
       <p data-testid="start-error">{startError}</p>

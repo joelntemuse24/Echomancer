@@ -105,14 +105,12 @@ describe("stock voice pick", () => {
       resolveStockSelection({
         availableIds: ["drew", "ava", "libby", "george"],
         explicitId: "ava",
-        suggestedId: "heart",
       })
     ).toBe("ava");
     expect(
       resolveStockSelection({
         availableIds: ["drew", "heart", "george"],
         explicitId: "ava",
-        suggestedId: "drew",
       })
     ).toBe("heart");
     expect(
@@ -121,13 +119,13 @@ describe("stock voice pick", () => {
         explicitId: "libby",
       })
     ).toBe("heart");
+    // No explicit pick means the first listed row, never a suggestion.
     expect(
       resolveStockSelection({
         availableIds: ["drew", "ava", "libby", "george"],
         explicitId: null,
-        suggestedId: "heart",
       })
-    ).toBe("ava");
+    ).toBe("drew");
     expect(
       listedCatalogVoiceId("heart", ["drew", "ava", "libby", "george"])
     ).toBe("ava");
@@ -162,14 +160,12 @@ describe("stock voice pick", () => {
       resolveStockSelection({
         availableIds: ["drew", "ava", "libby", "george", "sowell"],
         explicitId: "sowell",
-        suggestedId: "drew",
       })
     ).toBe("sowell");
     expect(
       resolveStockSelection({
         availableIds: ["drew", "ava", "libby", "ryan"],
         explicitId: "sowell",
-        suggestedId: "drew",
       })
     ).toBeNull();
     // The same rule holds for a Drew pick when its endpoint is down.
@@ -177,32 +173,28 @@ describe("stock voice pick", () => {
       resolveStockSelection({
         availableIds: ["ava", "libby"],
         explicitId: "drew",
-        suggestedId: "ava",
       })
     ).toBeNull();
   });
 
-  it("keeps an explicit pick ahead of the narrator suggestion", () => {
+  it("keeps an explicit pick ahead of the first listed row", () => {
     const availableIds = ["drew", "ava", "clara", "randolph"];
     expect(
       resolveStockSelection({
         availableIds,
         explicitId: "randolph",
-        suggestedId: "drew",
       })
     ).toBe("randolph");
     expect(
       resolveStockSelection({
         availableIds,
         explicitId: "missing",
-        suggestedId: "ava",
       })
-    ).toBe("ava");
+    ).toBe("drew");
     expect(
       resolveStockSelection({
         availableIds,
         explicitId: null,
-        suggestedId: null,
       })
     ).toBe("drew");
   });

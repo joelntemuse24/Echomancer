@@ -6,7 +6,6 @@ import {
   clearFishPerformanceMarks,
   fishHostedSampling,
   fishSectionCacheText,
-  FISH_PERFORMANCE_MARKS_INSTRUCTION,
   normalizePerformanceMarks,
   performanceAnchor,
   rememberFishPerformanceMarks,
@@ -83,7 +82,7 @@ describe("fish performance flag", () => {
     expect(fishHostedSampling()).toBeNull();
   });
 
-  it("annotates the same passage from the words and a listen-prep mark", () => {
+  it("annotates the same passage from the words and an explicit mark", () => {
     process.env.FISH_S2_PERFORMANCE = "1";
     const spoken = fishPerformanceScript(PASSAGE, {
       marks: [SIGH_MARK, { anchor: "the harbor was quiet after the rain", cue: "audience laughing" }],
@@ -289,9 +288,5 @@ describe("fish performance flag", () => {
     const marks = [{ anchor: "he sighed and looked", cue: "sad" }];
     rememberFishPerformanceMarks("upload-1", marks);
     expect(takeFishPerformanceMarks("upload-1")).toEqual(marks);
-  });
-
-  it("keeps the marks instruction short", () => {
-    expect(FISH_PERFORMANCE_MARKS_INSTRUCTION.length).toBeLessThan(900);
   });
 });

@@ -124,15 +124,14 @@ export function listedCatalogVoiceId(
 
 /**
  * Stock row to highlight once the catalog is loaded.
- * An explicit pick wins over the narrator suggestion.
+ * An explicit pick wins, then a saved Drew/Walter/Esther/George pick, then
+ * the first listed row.
  */
 export function resolveStockSelection(input: {
   availableIds: readonly string[];
   explicitId?: string | null;
-  suggestedId?: string | null;
 }): string | null {
   const explicitId = listedCatalogVoiceId(input.explicitId, input.availableIds);
-  const suggestedId = listedCatalogVoiceId(input.suggestedId, input.availableIds);
   const available = new Set(input.availableIds);
   if (explicitId && available.has(explicitId)) return explicitId;
   // A saved Walter, Esther, George, or Drew pick stays theirs. When that
@@ -144,9 +143,6 @@ export function resolveStockSelection(input: {
     explicitId === DREW_CATALOG_VOICE_ID
   ) {
     return null;
-  }
-  if (suggestedId && available.has(suggestedId)) {
-    return suggestedId;
   }
   return input.availableIds[0] ?? null;
 }

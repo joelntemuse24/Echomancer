@@ -4,7 +4,6 @@
  * completion is kept. No paid provider and no Modal API.
  */
 
-import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -101,28 +100,6 @@ function listen(
       resolve({ server, url: `http://127.0.0.1:${port}/`, posts: () => posts });
     });
   });
-}
-
-async function prepListen(uploadId: string, text: string): Promise<void> {
-  const { uploadFile } = await import("@/lib/storage");
-  const hash = createHash("sha256").update(text, "utf8").digest("hex");
-  await uploadFile(`pdfs/${uploadId}`, "listen-cleaned.txt", Buffer.from(text), "text/plain");
-  await uploadFile(
-    `pdfs/${uploadId}`,
-    "listen-prep.json",
-    Buffer.from(
-      JSON.stringify({
-        status: "done",
-        sourceHash: hash,
-        narratorSettled: true,
-        protectedHeadings: true,
-        notes: [],
-        narrator: null,
-        model: "test",
-      })
-    ),
-    "application/json"
-  );
 }
 
 async function close(server: Server): Promise<void> {
@@ -843,8 +820,6 @@ describe("a remote cpu wait does not block another book", () => {
     const idB = "66666666-6666-4666-8666-666666666666";
     const pathA = await seedUpload({ id: idA, userId: USER_A, text });
     const pathB = await seedUpload({ id: idB, userId: USER_B, text });
-    await prepListen(idA, text);
-    await prepListen(idB, text);
     await seedJob({
       id: "job-wait-cpu",
       userId: USER_A,
@@ -918,7 +893,6 @@ describe("raw audio is not spoken again", () => {
       userId: USER_A,
       text,
     });
-    await prepListen(uploadId, text);
     await seedJob({
       id: "job-orphan",
       userId: USER_A,
@@ -1008,7 +982,6 @@ describe("cluster admission", () => {
     for (let i = 0; i < users.length; i++) {
       const uploadId = `9999999${i}-9999-4999-8999-999999999999`;
       paths.push(await seedUpload({ id: uploadId, userId: users[i]!, text }));
-      await prepListen(uploadId, text);
     }
     const userById = new Map<string, string>();
     for (let i = 0; i < 8; i++) {

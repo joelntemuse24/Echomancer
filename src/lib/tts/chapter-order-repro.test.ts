@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { chaptersFromHeadingLines } from "@/lib/book-chapters";
 import { playbackChaptersFromSections } from "@/lib/player/playback-chapters";
-import { deterministicPrepass } from "./listen-prep";
+import { deterministicPrepass } from "./deterministic-clean";
 import { packSpeakableSections } from "./split-text";
 import { toSpeakableText } from "./speakable-text";
 

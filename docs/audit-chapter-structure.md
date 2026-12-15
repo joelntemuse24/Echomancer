@@ -31,7 +31,7 @@ P&P is the case that matters: 65 correct chapters replaced by 1.
 
 **Honest limits of the evidence.** No live model key was available in this
 environment, so the replacement was demonstrated with a stub, not with
-`xiaomi/mimo-v2.6-flash`. What is proven:
+an LLM cleanup model, since removed. What is proven:
 
 - the code path always ran the model for heuristic books (measured: the fetch
   was called),
