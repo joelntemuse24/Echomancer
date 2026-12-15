@@ -838,9 +838,9 @@ describe("Whole book Fish quality settings", () => {
           model: opts.model,
         });
         await processTakehomeTick(opts.id, { sectionsPerTick: 5 });
-        expect(taggedBodies.length).toBeGreaterThanOrEqual(1);
-        expect(taggedBodies.some((b) => b.includes("UNIQUEONE"))).toBe(true);
-        expect(taggedBodies.some((b) => b.includes("UNIQUETWO"))).toBe(true);
+        // Listen-prep and the markup model are gone. A chat completion
+        // would land in taggedBodies; the spoken text is the book itself.
+        expect(taggedBodies).toEqual([]);
         expect(fake.calls.length).toBeGreaterThanOrEqual(1);
         expect(fake.calls.some((c) => c.text.includes("UNIQUEONE"))).toBe(true);
         if (opts.provider === "fish") {
