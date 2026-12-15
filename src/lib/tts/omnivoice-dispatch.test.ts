@@ -288,11 +288,12 @@ describe("OmniVoice batch dispatch", () => {
     expect(calls).toBe(2);
   });
 
-  it("keeps the head slot for the first GPU batch after a hybrid opening", async () => {
-    // The hybrid opening is a stage call that stages section 0 without
-    // touching the GPU. The follow-up it triggers is still the first GPU
-    // batch, so it must render the listener's next section alone
-    // (`job 252d55ad` stalled right after the ~7.8 s Fish opening).
+  it("keeps the head slot for the first GPU batch when section 0 is already stored", async () => {
+    // A stage call that stages an already-stored section 0 without
+    // touching the GPU does not spend the head slot. The follow-up it
+    // triggers is still the first GPU batch, so it must render the
+    // listener's next section alone (`job 252d55ad` stalled right after
+    // the ~7.8 s opening).
     const heads: boolean[] = [];
     let calls = 0;
     await chainOmniVoiceBatches({
@@ -300,7 +301,7 @@ describe("OmniVoice batch dispatch", () => {
         const id = calls;
         calls += 1;
         if (id === 0) {
-          // Hybrid opening: stores section 0, never posts to the GPU.
+          // Already-stored section 0: stages it, never posts to the GPU.
           hooks.onResponse(200, [0]);
           return { staged: [0] };
         }
@@ -320,7 +321,7 @@ describe("OmniVoice batch dispatch", () => {
   });
 
   it("counts a GPU batch as the head even when a later call starts the chain", async () => {
-    // Without a hybrid opening the first stage call is itself the head.
+    // When the first stage call itself posts to the GPU, it is the head.
     const heads: boolean[] = [];
     let calls = 0;
     await chainOmniVoiceBatches({

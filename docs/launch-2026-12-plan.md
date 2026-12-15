@@ -52,7 +52,6 @@ inherits the noise.
 
 ```
 P0  fix-main-red            (no deps)          ── blocks everything
-P1  hybrid-first-section     (no deps)          ── independent of P0, merge after
 P2  background-upload-clip   (no deps)
 P3  ui-language              (no deps)
 P4  ui-focus-and-status      (needs P3)
@@ -64,7 +63,7 @@ P6  pricing-foundation       (needs P0)
 P10 studio-multi-reader      (needs P6, P8)  ── largest, land last
 ```
 
-Independent and branchable from trunk: P1, P2, P3, P5.
+Independent and branchable from trunk: P2, P3, P5.
 
 ## Status, 2026-12-10
 
@@ -74,7 +73,6 @@ build `EXIT=0`, 521 tests green across every touched surface.
 | PR | State | Note |
 |---|---|---|
 | P0 | **done** | 15 CI failures fixed; the 7 remaining suite failures pre-exist (Windows `python` stub, `tsx` ENOENT). |
-| P1 | **done** | `TTS_HYBRID_OPENING`, off by default, proving the inline-reference path. |
 | P2 | **done** | Upload no longer blocks; the clip half landed in `84f66ef4` from another session. |
 | P3 | **done** | One word per stage, in `STAGE`. |
 | P4 | **partial** | Focus ring, tap highlight, and slider done. The staged rail (shimmer, spine, node) is **not** built. |
@@ -119,89 +117,6 @@ parallelism, and the CI `check` job green.
 - [ ] Unit: full `npm run test:run` has 0 failures (baseline measured: 71 failed).
 - [ ] CI: the `check` job is green on the PR and on `main` after merge.
 - [ ] Docs: `rg -n "quarter" AGENTS.md TECHNICAL_DESIGN.md` matches the code.
-
----
-
-## P1. Hybrid first section
-
-**Why.** The first audio a listener hears today waits on a cold OmniVoice L4
-restore. A 180-char opening still pays 57 s of restore before the first frame.
-Free Fish answers in about 1 s with the same clone.
-
-**Files.** `src/lib/tts/providers/fish.ts`,
-`src/lib/tts/providers/omnivoice-config.ts`, `src/lib/tts/process-job.ts`
-(the section-0 first-light branch), `src/lib/tts/omnivoice-dispatch.ts`,
-`src/lib/tts/frozen-script.ts`, a new
-`src/lib/tts/providers/opening-hybrid.ts`, `src/lib/cpu/section-publish.ts`,
-plus a schema column for the swap record.
-
-**The one change.** For section 0 only, when the flag is on and the voice is a
-clone, render through OpenRouter free Fish with an inline reference built from
-the clone's stored sample. Hand the bytes to the existing `playNow` path so
-playback starts without the CPU master. Section 1 onward keeps OmniVoice.
-
-**Configurable, all off by default.**
-
-| Var | Default | Meaning |
-|---|---|---|
-| `TTS_HYBRID_OPENING` | `0` | Master switch |
-| `TTS_HYBRID_OPENING_MODEL` | `fish-audio/s2.1-pro-free:free` | OpenRouter model id |
-| `TTS_HYBRID_OPENING_CHARS` | `600` | Opening target; `OMNIVOICE_OPENING_SECTION_CHARS` stays the OmniVoice value |
-| `TTS_HYBRID_OPENING_SWAP` | `0` | Regenerate section 0 with OmniVoice at finish and swap |
-
-**The optional swap.** When `TTS_HYBRID_OPENING_SWAP=1`, the finish step
-re-renders index 0 through OmniVoice after the last section, and replaces the
-stored object only if playback has not already passed it. Reuse the guard
-`OMNIVOICE_SECTION_QA` already uses: a replace is refused once the rolling or
-finished `full.mp3` contains that section (`AGENTS.md:791`).
-
-**Tradeoffs.** The opening is a different engine and a different mastering chain,
-so it will not be bit-identical to the rest of the book until the swap runs. The
-free tier is rate-limited and unowned; a failure must fall through to OmniVoice,
-never to a different voice (there is no substitute voice rule,
-`AGENTS.md:800`).
-
-**Two constraints found in the code, and they change the design.**
-
-1. **Section 0 is published unmastered on purpose.** `storeSection` passes
-   `playNow: index === 0 && clonePin === "omnivoice"`
-   (`src/lib/tts/process-job.ts:3240`), and that branch stores straight to
-   `sections/0000.mp3` with `mastered: false`
-   (`src/lib/cpu/section-publish.ts:138-152`). A segment with
-   `mastered: false` stops `masteredPrefix` (`src/lib/tts/live-join.ts:228-238`)
-   and `repairLivePlaylist` (`src/lib/tts/process-job.ts:1044-1053`), so the
-   rolling `full.mp3` does not start at index 0 while the book generates. That
-   is intended: it keeps a section that may still be swapped out of the rolling
-   file. It is mastered once, at finalize, by the `mixed` path in
-   `src/lib/tts/stream-finalize.ts:595-631`, which masters every non-premastered
-   section before the join. A hybrid opening inherits this exactly and needs no
-   new mechanism.
-
-2. **The swap cannot touch an opening someone has already heard.**
-   `omnivoiceSectionReplaceable` (`src/lib/tts/omnivoice-qa.ts:156-172`) returns
-   false for index 0 once a playback position exists, and
-   `omnivoiceRollingIncludes` (`process-job.ts:1005-1012`) refuses when
-   `full.mp3` already contains the index. So `TTS_HYBRID_OPENING_SWAP=1` can only
-   converge books nobody has pressed play on. State that in the setting's
-   description rather than shipping a flag that silently does nothing.
-
-**Cache identity.** A hybrid take changes what section 0 sounds like, so it must
-not be replayed from a key the pure-OmniVoice path wrote, and vice versa. Copy
-the `FISH_S2_PERFORMANCE` shape (`src/lib/tts/fish-performance.ts:87-90`):
-explicit opt-in (`1|true|on`), plus a variant suffix on
-`omnivoiceCacheVariant` (`src/lib/tts/providers/omnivoice-config.ts:48-55`).
-There is no existing OmniVoice first-light flag to reuse; the closest
-precedents are `MODAL_S2_FIRST_LIGHT` and `OMNIVOICE_SECTION_QA`.
-
-**Verification.**
-
-- [ ] Unit: flag off is byte-identical to today (snapshot the section-0 provider call).
-- [ ] Unit: flag on routes index 0 to Fish and index 1+ to OmniVoice; a Fish 429 falls through to OmniVoice with the same voice.
-- [ ] Unit: the section cache key differs between a hybrid take and a pure OmniVoice take.
-- [ ] Unit: the swap is refused once `omnivoiceSectionReplaceable` reports the opening was heard, and once `full.mp3` contains index 0.
-- [ ] Live: one synthetic clone book end to end; predicate `first_section_at - generation_started_at < 10 s`, measured against the same book on trunk first.
-- [ ] Live: `full.mp3` for a hybrid book has index 0 at the podcast loudnorm target, confirming the finalize `mixed` path mastered it.
-- [ ] Perf: `first_section_at - generation_started_at` p50 over 5 books. Base is cold OmniVoice, expected 60-80 s; pass is under 10 s.
 
 ---
 
@@ -445,7 +360,7 @@ Character-level needs a speaker source, and there are only two honest choices:
 
 - a naming convention in the source text (`NAME: line`), which is deterministic,
   free, and fails silently on books that do not use one;
-- a model pass over the book, which contradicts P0 and P1 by putting a slow call
+- a model pass over the book, which contradicts P0 by putting a slow call
   back in front of the first section.
 
 Ship the naming convention, and treat a book without one as chapter-level only.

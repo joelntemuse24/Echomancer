@@ -737,8 +737,8 @@ busy-not-cold backstop.
   `min_containers` stays 0.
   The head dispatch is one row: the call that renders the lowest missing
   index — the section the listener is waiting on right now — always goes
-  alone, whatever that index is. It is not "section 0": a Fish hybrid
-  opening stores section 0, so the next tick's head is section 1, and
+  alone, whatever that index is. It is not "section 0": when section 0 is
+  already stored, the next tick's head is section 1, and
   batching it with 2–6 stalled playback right after the ~7.8 s opening on
   `job 252d55ad` (a batch returns only when every row finishes). Every
   later dispatch sends `OMNIVOICE_BATCH_SIZE` sections (default 6, max 8,
@@ -747,8 +747,8 @@ busy-not-cold backstop.
   loop was paying for one at a time (85 s across five sections on that
   job). By then the head section is already rendering or stored, so a
   full section is buffered behind the playhead. The chain counts GPU
-  batches for this, not stage calls, because the hybrid opening is a
-  stage call that never touches the GPU. The next POST starts only after
+  batches for this, not stage calls, because a cache-only stage call
+  never touches the GPU. The next POST starts only after
   that body is read, so a second container is not opened and `max_inputs`
   stays 1. The opening MP3 is stored for playback without waiting on the
   Modal CPU master; later sections still master. The reference download

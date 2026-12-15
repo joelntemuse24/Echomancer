@@ -140,8 +140,8 @@ export function omnivoiceBatchRows(env: NodeJS.ProcessEnv = process.env): number
  * batch calls post, the head section is already rendering or stored, so a
  * ~150 s section is buffered behind the playhead.
  *
- * The head is not "index 0". A Fish hybrid opening stores section 0, so the
- * next tick's first OmniVoice miss is section 1 (`job 252d55ad`). Keying the
+ * The head is not "index 0". When section 0 is already stored, the next
+ * tick's first OmniVoice miss is section 1 (`job 252d55ad`). Keying the
  * rule off the index batched sections 1–6 together, and because a batch
  * returns only when every row finishes, playback stalled right after the
  * 7.8 s opening instead of walking a buffered section.
