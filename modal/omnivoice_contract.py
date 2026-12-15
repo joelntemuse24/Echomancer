@@ -210,11 +210,12 @@ JOIN_CROSSFADE_S = 0.1
 # plus one crossfade window.
 #
 # These are measurement windows, not new processing: the window and the dip
-# that must exist before a tail is recognised. A piece with no such tail is
-# returned unchanged.
+# that must exist before a tail is recognised. The gate is the bottom of the
+# measured 4-8 dB tail. A shallower ending is the word, not this breath, and
+# is returned unchanged.
 TAIL_FRAME_S = 0.02
 TAIL_MAX_S = 0.5
-MIN_TAIL_DIP_DB = 1.5
+MIN_TAIL_DIP_DB = 4.0
 MIN_TAIL_DIP_S = 0.02
 
 # Upstream treats these as sentence ends. Commas are deliberately absent:

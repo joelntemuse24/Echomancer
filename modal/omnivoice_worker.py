@@ -241,13 +241,16 @@ def trim_trailing_tail(samples: Any, sample_rate: int) -> Any:
     * frame RMS in dB, speech level = the 90th percentile frame
     * tail level = the median frame over the last `TAIL_MAX_S`
     * the gap to the tail is how far under speech that tail sits
-    * speech ends where the level falls under half that gap and stays there
+    * the tail is the run of frames within that gap of the tail level,
+      walking back from the end
+    * a frame quieter than the tail by the same band is the word (a final
+      "s"), not the breath, so the walk stops and that frame stays
 
-    The cut keeps `JOIN_CROSSFADE_S` past that point, so the crossfade still
-    has its full window and a soft final consonant ("s", "f") is not clipped.
-    Only a non-final piece is trimmed, and only when what is removed is a tail
-    (inside `TAIL_MAX_S` plus the dip) — a piece that simply ends on speech is
-    returned unchanged. numpy only, one pass, no new stage.
+    The cut keeps `JOIN_CROSSFADE_S` of the tail past that point, so the
+    crossfade still has its full window and starts in the breath. Only a
+    non-final piece is trimmed, and only when what is removed is a tail
+    (inside `TAIL_MAX_S` plus the dip) — a piece that simply ends on speech
+    is returned unchanged. numpy only, one pass, no new stage.
     """
 
     import numpy as np
@@ -275,25 +278,28 @@ def trim_trailing_tail(samples: Any, sample_rate: int) -> Any:
     if gap < MIN_TAIL_DIP_DB:
         return mono
 
-    # Speech ends where the level falls well under the speech level. Half the
-    # measured gap sits between a voiced tail and the breath behind it, so the
-    # walk does not stop inside the tail's own wobble.
-    threshold = speech - max(gap * 0.5, MIN_TAIL_DIP_DB)
+    # Half the measured gap, and never tighter than the 4 dB gate. That band
+    # sits between voiced speech and the breath, so a small wobble in the
+    # tail does not stop the walk, and a frame this far under the tail is a
+    # consonant rather than the breath.
+    band = max(gap * 0.5, MIN_TAIL_DIP_DB)
+    threshold = speech - band
+    floor = tail - band
 
-    # Walk back over the run of sub-threshold frames that separates the last
-    # word from the tail. That run is the dip; speech ends just before it.
+    # Walk back over the tail plateau only. Stop at speech, or at a frame
+    # quieter than the breath (the release of a final "s").
     index = levels.size - 1
-    while index >= 0 and levels[index] <= threshold:
+    while index >= 0 and floor <= levels[index] <= threshold:
         index -= 1
-    if index < 0:
-        return mono  # nothing above the threshold: leave it alone
-    dip_end = index + 1
+    if index < 0 or index >= levels.size - 1:
+        return mono
+    tail_start = index + 1
     # The tail is a run, not a wobble: require a real dip to exist.
-    run = levels.size - dip_end
+    run = levels.size - tail_start
     if run < max(1, int(MIN_TAIL_DIP_S / (hop / sample_rate))):
         return mono
 
-    speech_end = (dip_end + 1) * hop
+    speech_end = (tail_start + 1) * hop
     removed = mono.size - speech_end
     keep = speech_end + int(JOIN_CROSSFADE_S * sample_rate)
     # Only a tail is removable, and only one the crossfade cannot already

@@ -67,24 +67,54 @@ def test_a_breathy_tail_is_trimmed_to_speech_end_plus_one_crossfade(worker):
     trimmed = worker.trim_trailing_tail(piece, RATE)
 
     assert trimmed.size < piece.size, "the tail should be shortened"
-    # Speech ends at 1.2 s; the cut keeps the crossfade window past it.
-    expected = (1.2 + CROSSFADE_S) * RATE
+    # Speech ends at 1.2 s, then a 30 ms dip that is not the breath. The cut
+    # keeps that dip and one crossfade window of the tail.
+    expected = (1.2 + 0.03 + CROSSFADE_S) * RATE
     assert trimmed.size == pytest.approx(expected, abs=0.02 * RATE)
-    # The far end of the 0.35 s tail is gone. The kept window deliberately
-    # overlaps the dip so the crossfade has its full span, so this is most of
-    # the tail rather than all of it.
+    # The far end of the 0.35 s tail is gone. The kept window is the crossfade
+    # at the start of the breath, so most of the tail is removed.
     removed_s = (piece.size - trimmed.size) / RATE
-    assert removed_s >= 0.25
-    # And the kept edge is speech, not the tail's own level: the last 100 ms
-    # of the result is within the crossfade window at the start of the dip.
+    assert removed_s >= 0.22
+    # The kept edge is the start of the breath, still audible, not a clip of
+    # the voiced body.
     edge_rms = float(np.sqrt(np.mean(np.square(trimmed[-int(0.02 * RATE) :]))))
     speech_rms = float(np.sqrt(np.mean(np.square(trimmed[int(0.5 * RATE) : int(0.6 * RATE)]))))
     assert edge_rms > speech_rms * 0.1
+    assert edge_rms < speech_rms * 0.7
 
 
 def test_a_piece_without_a_tail_is_unchanged(worker):
     piece = _voiced(1.2)
     assert worker.trim_trailing_tail(piece, RATE) is not None
+    trimmed = worker.trim_trailing_tail(piece, RATE)
+    np.testing.assert_array_equal(trimmed, piece)
+
+
+def test_a_soft_consonant_in_front_of_the_breath_is_kept(worker):
+    """The breath is what gets trimmed. A final "s" before it stays whole.
+
+    The release is ~12 dB under speech and quieter than the 6 dB breath, so
+    a walk that treats every sub-speech frame as tail would eat it and leave
+    only the 0.1 s crossfade. The cut has to start in the breath.
+    """
+    body = _voiced(1.0)
+    t = np.arange(int(0.12 * RATE), dtype=np.float64) / RATE
+    release = (0.12 * np.exp(-t / 0.05) * np.sin(2 * math.pi * 4200 * t)).astype(np.float32)
+    breath = _quiet(0.35, 6.0)
+    piece = np.concatenate([body, release, breath])
+
+    trimmed = worker.trim_trailing_tail(piece, RATE)
+    kept = body.size + release.size
+    assert trimmed.size >= kept
+    np.testing.assert_array_equal(trimmed[:kept], piece[:kept])
+    assert trimmed.size < piece.size
+    # The crossfade window is breath, not a second cut into the release.
+    assert (trimmed.size - kept) / RATE == pytest.approx(CROSSFADE_S, abs=0.02)
+
+
+def test_a_shallow_ending_is_not_a_tail(worker):
+    """2 dB under speech is not the 4-8 dB breath. The piece stays whole."""
+    piece = np.concatenate([_voiced(1.2), _quiet(0.4, 2.0)])
     trimmed = worker.trim_trailing_tail(piece, RATE)
     np.testing.assert_array_equal(trimmed, piece)
 
