@@ -167,18 +167,14 @@ describe("stored OmniVoice reference", () => {
     expect(first.audio.equals(source)).toBe(false);
     const duration = await probeOmniVoiceAudioDuration(first.audio);
     expect(duration).not.toBeNull();
-    // A window from OmniVoice's 3–10 s range, not a fixed ~10 s cut.
-    expect(duration!).toBeGreaterThanOrEqual(3);
-    expect(duration!).toBeLessThanOrEqual(10.05);
+    // The sample is under the 20 s ceiling, so every word is kept; only the
+    // 0.2 s of silence before the first word and the tail after the last go.
+    const timed = timedWords();
+    const spokenSpan = timed[timed.length - 1]!.end - timed[0]!.start;
+    expect(duration!).toBeGreaterThan(spokenSpan - 0.2);
+    expect(duration!).toBeLessThan(spokenSpan + 0.2);
     // The transcript is exactly the words inside the cut, in cut order.
-    const spoken = timedWords()
-      .filter((word) => word.word.startsWith("spoken"))
-      .map((word) => word.word);
-    const picked = first.transcript.split(/\s+/);
-    expect(picked.length).toBeGreaterThan(0);
-    const from = spoken.indexOf(picked[0]!);
-    expect(from).toBeGreaterThanOrEqual(0);
-    expect(spoken.slice(from, from + picked.length)).toEqual(picked);
+    expect(first.transcript.split(/\s+/)).toEqual(timed.map((word) => word.word));
     expect(first.speed).toBe(1);
 
     const row = await queryOne<{
@@ -273,7 +269,7 @@ describe("stored OmniVoice reference", () => {
 
   it("retries a cold align once and then keeps the proportional trim", async () => {
     await resetDatabase();
-    const source = toneWav(12);
+    const source = toneWav(24);
     const stored = Array.from({ length: 40 }, (_, i) => `guess${i + 1}`).join(" ");
     await seed("miss-clone", "sample.wav", source, stored);
     setOmniVoiceWordTranscriberForTests(async () => null);

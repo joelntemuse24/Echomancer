@@ -62,7 +62,7 @@ export function omnivoiceFallbackPin(
 /**
  * Cache identity. The prefix matches `recipe_id` in
  * `modal/omnivoice_contract.py` (fp16, step count, container reference
- * trim). `-ref3` is the stored reference version. `-w160` is the whole-sample
+ * trim). `-ref4` is the stored reference version. `-w160` is the whole-sample
  * pace target, so a take paced from the 10s window is not replayed.
  *
  * `-p…` names the container's piece recipe, because that is what decides the
@@ -84,7 +84,7 @@ export function omnivoiceCacheVariant(
 ): string {
   const step = omnivoiceNumStep(env);
   const trim = omnivoicePreprocess(env) ? "trim" : "raw";
-  // `-ref3` is the stored reference version. Moving it retires takes made
+  // `-ref4` is the stored reference version. Moving it retires takes made
   // from a reference picked by the older rule, because the window decides
   // the pace and brightness the model copies.
   return `omnivoice-fp16-step${step}-${trim}-ref${OMNIVOICE_REFERENCE_VERSION}-w160-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}`;

@@ -2,11 +2,10 @@
  * One stored OmniVoice reference per clone.
  *
  * Built on the first OmniVoice use and again when the sample or the
- * stored transcript changes. The clip is a window from OmniVoice's 3–10 s
- * range chosen for clean phrase endings (`pickOmniVoiceReferenceWindow`),
- * and the transcript is exactly the words inside that cut. Any sample of
- * at least 3 s is picked, including one of 10 s. Under 3 s the sample is
- * kept whole. No readable pitch falls back to the previous cut.
+ * stored transcript changes. The clip runs from the sample's first word to
+ * the last word that ends within OmniVoice's 20 s ceiling, and the transcript
+ * is exactly the words inside that cut. A shorter sample is used whole, minus
+ * the silence at both ends.
  */
 
 import { downloadFile, uploadFile } from "@/lib/storage";
@@ -17,38 +16,31 @@ import { ModalCloneReferenceError } from "@/lib/tts/providers/modal-clone";
 import {
   measuredWpm,
   omnivoiceSpeechSpeed,
-  pickOmniVoiceReferenceWindow,
   referenceWindowForWords,
-  referenceWindowScore,
   wholeSampleWpm,
-  type ReferenceWordWindow,
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
 import {
   decodeToWav,
   encodeOmniVoiceReferenceSlice,
-  OMNIVOICE_REFERENCE_MIN_SEC,
   probeOmniVoiceAudioDuration,
   trimOmniVoiceReference,
-  wavPcmSamples,
 } from "@/lib/tts/omnivoice-silence";
-import { decodeMonoPcm } from "@/lib/tts/section-squeak-guard";
-import { trackPitchTrack } from "@/lib/tts/squeak-guard";
 import { transcribeWithLocalWhisper } from "@/lib/tts/stt/local-whisper";
 
 const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
 
 /**
- * Stored-reference version. Part of the stored object's name, not the
- * section cache: bumping it re-picks the window for a clone that is already
- * stored, without moving any narration section key. `v2` is the
- * phrase-ending picker; `v3` floors the ending drop at zero so a long, flat
- * window wins over a short, emphatic one. A row stored as
- * `omnivoice-ref.mp3` has no version and rebuilds on its next OmniVoice use.
+ * Stored-reference version. Part of the stored object's name, so bumping it
+ * rebuilds the reference of a clone that is already stored, and part of the
+ * section cache variant, so takes made from an older reference are not
+ * replayed. v2 was the phrase-ending picker, v3 floored its drop at zero, v4
+ * is the first word up to OmniVoice's 20 s ceiling. A row stored as
+ * omnivoice-ref.mp3 has no version and rebuilds on its next OmniVoice use.
  */
-export const OMNIVOICE_REFERENCE_VERSION = 3;
+export const OMNIVOICE_REFERENCE_VERSION = 4;
 
-/** `clones/<id>/omnivoice-ref-v3.mp3`. */
+/** `clones/<id>/omnivoice-ref-v4.mp3`. */
 function referenceFilename(): string {
   return `omnivoice-ref-v${OMNIVOICE_REFERENCE_VERSION}.mp3`;
 }
@@ -111,27 +103,20 @@ async function hearOnce(bytes: Buffer): Promise<WordTranscript | null> {
 /**
  * Word timestamps, with one retry after a cold sidecar misses. The last
  * attempt's text is kept even when it returned no word timings, so a caller
- * without a stored transcript still has something to store. `wav` is the
- * 16 kHz decode Whisper consumed, so the pitch track reuses it instead of
- * decoding the sample again.
+ * without a stored transcript still has something to store.
  */
-async function alignWords(
-  audio: Buffer
-): Promise<{ transcript: WordTranscript | null; wav: Buffer | null }> {
+async function alignWords(audio: Buffer): Promise<WordTranscript | null> {
   let last: WordTranscript | null = null;
-  let wav: Buffer | null = null;
   for (let attempt = 0; attempt < OMNIVOICE_ALIGN_ATTEMPTS; attempt++) {
-    const bytes = await bytesForWhisper(audio);
-    wav = bytes === audio ? null : bytes;
-    const heard = await hearOnce(bytes);
-    if (heard && heard.words.length > 0) return { transcript: heard, wav };
+    const heard = await hearOnce(await bytesForWhisper(audio));
+    if (heard && heard.words.length > 0) return heard;
     if (heard?.text.trim()) last = heard;
   }
-  return { transcript: last, wav };
+  return last;
 }
 
 /**
- * A stored row is current only when it was cut by this picker's version.
+ * A stored row is current only when it was cut under this reference version.
  * The file is `omnivoice-ref-vN.mp3` for `OMNIVOICE_REFERENCE_VERSION`.
  * A clone whose reference was cut by an older picker rebuilds from the same
  * sample on its next OmniVoice use. The section-cache variant names that
@@ -338,72 +323,19 @@ async function buildReference(
     });
     return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, null);
   }
-  // A sample with no word timings cannot be picked out of; today's cut is
-  // kept for it and the reason is logged below.
+  // A sample with no word timings cannot be cut on a word; the proportional
+  // trim below handles it and the reason is logged.
   const heard = await alignWords(sample);
-  const timed = heard.transcript && heard.transcript.words.length > 0 ? heard.transcript.words : [];
-  const transcript = storedTranscript || (heard.transcript?.text ?? "").trim();
+  const timed = heard && heard.words.length > 0 ? heard.words : [];
+  const transcript = storedTranscript || (heard?.text ?? "").trim();
   const sampleWpm = wholeSampleWpm(timed, duration) ?? measuredWpm(transcript, duration);
 
-  if (timed.length > 0) {
-    // Pitch comes from the YIN tracker the reference gate already uses, run
-    // on Whisper's own 16 kHz decode. In-process on the worker; no service.
-    // Under 3 s there is no legal window, so the sample stays whole.
-    const track =
-      duration >= OMNIVOICE_REFERENCE_MIN_SEC
-        ? trackPitchTrack(wavPcmSamples(heard.wav) ?? (await decodeMonoPcm(sample, 60_000, 16_000)), 16_000)
-        : { voiced: [], unvoicedSec: [] };
-    const pitches = track.voiced;
-    const picked =
-      duration >= OMNIVOICE_REFERENCE_MIN_SEC && pitches.length > 0
-        ? pickOmniVoiceReferenceWindow(timed, pitches, track.unvoicedSec)
-        : null;
-    // The old cut: the first ~10 s when the sample is longer than that,
-    // otherwise the whole file. Used only when the picker has no window.
-    const previous = referenceWindowForWords(timed, duration);
-    const chosen = picked?.window ?? previous;
-    const span = (window: ReferenceWordWindow | null) =>
-      window ? `${window.start.toFixed(2)}-${window.end.toFixed(2)}` : `whole (${duration.toFixed(2)})`;
-    const scoreOf = (window: ReferenceWordWindow | null) => {
-      const scored = window ? referenceWindowScore(window, pitches, track.unvoicedSec) : null;
-      if (!scored) return "n/a";
-      return scored.creaks > 0 ? `${scored.drop.toFixed(2)} creak=${scored.creaks}` : scored.drop.toFixed(2);
-    };
-    const fallback =
-      picked?.window
-        ? ""
-        : duration < OMNIVOICE_REFERENCE_MIN_SEC
-          ? " fallback=under 3s"
-          : pitches.length === 0
-            ? " fallback=no pitch"
-            : " fallback=no readable ending";
-    // One line per build: how many windows were scored, what was cut, and how
-    // it compares with the sample-length cut this replaced.
+  const chosen = timed.length > 0 ? referenceWindowForWords(timed) : null;
+  if (chosen) {
     console.log(
-      `[omnivoice-ref] ${opts.catalogVoiceId} candidates=${picked?.candidates ?? 0} ` +
-        `chosen=${span(chosen)} score=${scoreOf(chosen)} ` +
-        `previous=${span(previous)} score=${scoreOf(previous)}` +
-        fallback
+      `[omnivoice-ref] ${opts.catalogVoiceId} chosen=${chosen.start.toFixed(2)}-${chosen.end.toFixed(2)} ` +
+        `of ${duration.toFixed(2)}s`
     );
-
-    if (!chosen) {
-      // Nothing needed cutting and no window qualified: the sample is kept.
-      if (!transcript) {
-        throw new ModalCloneReferenceError("Clone reference could not be transcribed");
-      }
-      const wpm = measuredWpm(transcript, duration);
-      await persistRef({
-        cloneId,
-        voiceId: opts.voiceId,
-        samplePath,
-        refPath: samplePath,
-        refTranscript: transcript,
-        wpm,
-        sourceTranscript: transcript,
-        fillTranscript: storedTranscript ? null : transcript,
-      });
-      return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, wpm);
-    }
     const audio = await encodeOmniVoiceReferenceSlice(sample, chosen.start, chosen.end);
     if (audio) {
       const uploaded = await uploadFile(
