@@ -3,9 +3,13 @@
  *
  * Built on the first OmniVoice use and again when the sample or the
  * stored transcript changes. The clip runs from the sample's first word to
- * the last word that ends within OmniVoice's 20 s ceiling, and the transcript
- * is exactly the words inside that cut. A shorter sample is used whole, minus
- * the silence at both ends.
+ * the last sentence end within OmniVoice's 20 s ceiling, plus the speaker's
+ * pause after it, and the transcript is exactly the words inside that cut. A
+ * sample with no sentence end in range ends on its last word that fits. A
+ * sample that fits whole is used whole, minus the silence at the start.
+ *
+ * The clip's pace against the whole sample is measured once, here, and stored
+ * with the clone, so a book does no extra work (`omnivoice-pace.ts`).
  */
 
 import { downloadFile, uploadFile } from "@/lib/storage";
@@ -14,12 +18,11 @@ import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { ModalCloneReferenceError } from "@/lib/tts/providers/modal-clone";
 import {
-  measuredWpm,
   omnivoiceSpeechSpeed,
   referenceWindowForWords,
-  wholeSampleWpm,
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
+import type { PaceAudio } from "@/lib/tts/omnivoice-pace";
 import {
   decodeToWav,
   encodeOmniVoiceReferenceSlice,
@@ -35,12 +38,14 @@ const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
  * rebuilds the reference of a clone that is already stored, and part of the
  * section cache variant, so takes made from an older reference are not
  * replayed. v2 was the phrase-ending picker, v3 floored its drop at zero, v4
- * is the first word up to OmniVoice's 20 s ceiling. A row stored as
- * omnivoice-ref.mp3 has no version and rebuilds on its next OmniVoice use.
+ * was the first word up to OmniVoice's 20 s ceiling, v5 ends the clip on a
+ * sentence end with the speaker's pause and carries a measured pace. A row
+ * stored as omnivoice-ref.mp3 has no version and rebuilds on its next
+ * OmniVoice use.
  */
-export const OMNIVOICE_REFERENCE_VERSION = 4;
+export const OMNIVOICE_REFERENCE_VERSION = 5;
 
-/** `clones/<id>/omnivoice-ref-v4.mp3`. */
+/** `clones/<id>/omnivoice-ref-v5.mp3`. */
 function referenceFilename(): string {
   return `omnivoice-ref-v${OMNIVOICE_REFERENCE_VERSION}.mp3`;
 }
@@ -50,8 +55,12 @@ export type OmniVoicePrepared = {
   transcript: string;
   userId: string;
   catalogVoiceId: string;
-  wpm: number | null;
-  /** `min(1, 160 / whole-sample wpm)`, clamped to 0.75–1.0. A chosen speed is applied by the caller. */
+  /**
+   * The clip's pace against its whole sample, from the model's own estimator.
+   * Null when it could not be measured; the clip's own pace is used then.
+   */
+  pace: number | null;
+  /** The pace as sent, inside 0.75–1.0. A chosen speed is applied by the caller. */
   speed: number;
 };
 
@@ -61,8 +70,7 @@ type StoredRef = {
   user_id: string | null;
   omnivoice_ref_path: string | null;
   omnivoice_ref_transcript: string | null;
-  omnivoice_ref_wpm: number | null;
-  omnivoice_sample_wpm: number | null;
+  omnivoice_pace: number | null;
   omnivoice_ref_sample_path: string | null;
   omnivoice_ref_source_transcript: string | null;
 };
@@ -72,6 +80,21 @@ type WordTranscript = { text: string; words: TimedWord[] };
 type WordTranscriber = (audio: Buffer) => Promise<WordTranscript | null>;
 
 let wordTranscriberForTests: WordTranscriber | null = null;
+
+type PaceMeasurer = (clip: PaceAudio, sample: PaceAudio) => Promise<number | null>;
+
+let paceMeasurerForTests: PaceMeasurer | null = null;
+
+/** Tests supply a pace. Production asks the OmniVoice container. */
+export function setOmniVoicePaceMeasurerForTests(fn: PaceMeasurer | null): void {
+  paceMeasurerForTests = fn;
+}
+
+async function measurePace(clip: PaceAudio, sample: PaceAudio): Promise<number | null> {
+  if (paceMeasurerForTests) return paceMeasurerForTests(clip, sample);
+  const { measureOmniVoicePace } = await import("@/lib/tts/omnivoice-pace");
+  return measureOmniVoicePace(clip, sample);
+}
 
 /** Tests supply timestamps. Production uses the worker's faster-whisper. */
 export function setOmniVoiceWordTranscriberForTests(fn: WordTranscriber | null): void {
@@ -123,15 +146,15 @@ async function alignWords(audio: Buffer): Promise<WordTranscript | null> {
  * same version, so a take rendered from the old window is not replayed.
  */
 function isCurrent(row: StoredRef, samplePath: string, sourceTranscript: string): boolean {
-  const sampleWpm = Number(row.omnivoice_sample_wpm);
+  const pace = Number(row.omnivoice_pace);
   return (
     (row.omnivoice_ref_path ?? "").endsWith(`/${referenceFilename()}`) &&
     row.omnivoice_ref_sample_path === samplePath &&
     (row.omnivoice_ref_source_transcript ?? "") === sourceTranscript &&
     Boolean(row.omnivoice_ref_path) &&
     Boolean((row.omnivoice_ref_transcript ?? "").trim()) &&
-    Number.isFinite(sampleWpm) &&
-    sampleWpm > 0
+    Number.isFinite(pace) &&
+    pace > 0
   );
 }
 
@@ -140,15 +163,15 @@ function preparedFrom(
   userId: string,
   audio: Buffer,
   transcript: string,
-  wpm: number | null
+  pace: number | null
 ): OmniVoicePrepared {
   return {
     audio,
     transcript,
     userId,
     catalogVoiceId,
-    wpm,
-    speed: omnivoiceSpeechSpeed({ referenceWpm: wpm }),
+    pace,
+    speed: omnivoiceSpeechSpeed({ referencePace: pace }),
   };
 }
 
@@ -158,8 +181,8 @@ async function persistRef(opts: {
   samplePath: string;
   refPath: string;
   refTranscript: string;
-  /** Whole-sample words per minute. This is the pace input. */
-  wpm: number | null;
+  /** The clip's pace against its whole sample. 1 when the clip is the whole sample. */
+  pace: number;
   sourceTranscript: string;
   fillTranscript: string | null;
 }): Promise<void> {
@@ -167,8 +190,7 @@ async function persistRef(opts: {
     `UPDATE cloned_voices
        SET omnivoice_ref_path = ?,
            omnivoice_ref_transcript = ?,
-           omnivoice_ref_wpm = ?,
-           omnivoice_sample_wpm = ?,
+           omnivoice_pace = ?,
            omnivoice_ref_sample_path = ?,
            omnivoice_ref_source_transcript = ?,
            reference_transcript = CASE
@@ -180,9 +202,7 @@ async function persistRef(opts: {
     [
       opts.refPath,
       opts.refTranscript,
-      // Both wpm columns are the whole-sample rate; see `schema-migrate.ts`.
-      opts.wpm,
-      opts.wpm,
+      opts.pace,
       opts.samplePath,
       opts.sourceTranscript,
       opts.fillTranscript,
@@ -235,8 +255,7 @@ async function loadReference(
   await ensureTtsJobColumns().catch(() => undefined);
   const row = await queryOne<StoredRef>(
     `SELECT sample_storage_path, reference_transcript, user_id,
-            omnivoice_ref_path, omnivoice_ref_transcript, omnivoice_ref_wpm,
-            omnivoice_sample_wpm,
+            omnivoice_ref_path, omnivoice_ref_transcript, omnivoice_pace,
             omnivoice_ref_sample_path, omnivoice_ref_source_transcript
        FROM cloned_voices
       WHERE id = ? AND fish_voice_id = ? AND deleted_at IS NULL
@@ -260,13 +279,13 @@ async function loadReference(
     try {
       const audio = await downloadFile(row.omnivoice_ref_path);
       if (audio.length > 0 && audio.length <= MAX_REFERENCE_BYTES) {
-        const wpm = Number(row.omnivoice_sample_wpm);
+        const pace = Number(row.omnivoice_pace);
         return preparedFrom(
           opts.catalogVoiceId,
           userId,
           audio,
           row.omnivoice_ref_transcript.trim(),
-          Number.isFinite(wpm) ? wpm : null
+          Number.isFinite(pace) ? pace : null
         );
       }
     } catch {
@@ -317,44 +336,56 @@ async function buildReference(
       samplePath,
       refPath: samplePath,
       refTranscript: transcript,
-      wpm: null,
+      pace: 1,
       sourceTranscript: transcript,
       fillTranscript: storedTranscript ? null : transcript,
     });
-    return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, null);
+    return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, 1);
   }
   // A sample with no word timings cannot be cut on a word; the proportional
   // trim below handles it and the reason is logged.
   const heard = await alignWords(sample);
   const timed = heard && heard.words.length > 0 ? heard.words : [];
   const transcript = storedTranscript || (heard?.text ?? "").trim();
-  const sampleWpm = wholeSampleWpm(timed, duration) ?? measuredWpm(transcript, duration);
 
-  const chosen = timed.length > 0 ? referenceWindowForWords(timed) : null;
+  const chosen =
+    timed.length > 0 ? referenceWindowForWords(timed, { sampleEndSec: duration }) : null;
   if (chosen) {
     console.log(
       `[omnivoice-ref] ${opts.catalogVoiceId} chosen=${chosen.start.toFixed(2)}-${chosen.end.toFixed(2)} ` +
-        `of ${duration.toFixed(2)}s`
+        `of ${duration.toFixed(2)}s ends_on=${chosen.endsOn} whole_sample=${chosen.wholeSample}`
     );
     const audio = await encodeOmniVoiceReferenceSlice(sample, chosen.start, chosen.end);
     if (audio) {
+      // A clip that is the whole sample has no other pace to be compared with.
+      // Otherwise the container compares the two once, here.
+      const pace = chosen.wholeSample
+        ? 1
+        : await measurePace(
+            { audio, transcript: chosen.transcript },
+            { audio: sample, transcript: timed.map((word) => word.word.trim()).filter(Boolean).join(" ") }
+          );
       const uploaded = await uploadFile(
         "clones",
         `${cloneId}/${referenceFilename()}`,
         audio,
         "audio/mpeg"
       );
-      await persistRef({
-        cloneId,
-        voiceId: opts.voiceId,
-        samplePath,
-        refPath: uploaded.path,
-        refTranscript: chosen.transcript,
-        wpm: sampleWpm,
-        sourceTranscript: transcript || chosen.transcript,
-        fillTranscript: storedTranscript ? null : transcript || chosen.transcript,
-      });
-      return preparedFrom(opts.catalogVoiceId, userId, audio, chosen.transcript, sampleWpm);
+      // No pace means the container could not be reached. The book renders at
+      // the clip's own pace, and the reference is built again on the next use.
+      if (pace != null) {
+        await persistRef({
+          cloneId,
+          voiceId: opts.voiceId,
+          samplePath,
+          refPath: uploaded.path,
+          refTranscript: chosen.transcript,
+          pace,
+          sourceTranscript: transcript || chosen.transcript,
+          fillTranscript: storedTranscript ? null : transcript || chosen.transcript,
+        });
+      }
+      return preparedFrom(opts.catalogVoiceId, userId, audio, chosen.transcript, pace);
     }
   }
 
@@ -371,14 +402,13 @@ async function buildReference(
     trimmed.audio,
     "audio/mpeg"
   );
-  const wpm = measuredWpm(source || trimmed.transcript, duration);
   await persistRef({
     cloneId,
     voiceId: opts.voiceId,
     samplePath,
     refPath: uploaded.path,
     refTranscript: trimmed.transcript || source,
-    wpm,
+    pace: 1,
     sourceTranscript: source || trimmed.transcript,
     fillTranscript: storedTranscript ? null : source || trimmed.transcript || null,
   });
@@ -387,6 +417,6 @@ async function buildReference(
     userId,
     trimmed.audio,
     trimmed.transcript || source,
-    wpm,
+    1
   );
 }

@@ -689,10 +689,10 @@ export function takehomeSectionCacheKey(opts: {
  */
 export function omnivoiceTakehomeSpeed(
   narrationSpeed?: number | null,
-  referenceWpm?: number | null
+  referencePace?: number | null
 ): number {
   return omnivoiceSpeechSpeed({
-    referenceWpm,
+    referencePace,
     chosenSpeed: narrationSpeed,
   });
 }
@@ -708,7 +708,7 @@ export function omnivoiceTakehomeSectionCacheKey(opts: {
   index: number;
   attempt?: number;
   narrationSpeed?: number | null;
-  referenceWpm?: number | null;
+  referencePace?: number | null;
   catalogVoiceId?: string | null;
   pauseStyle?: string | null;
 }): string {
@@ -718,7 +718,7 @@ export function omnivoiceTakehomeSectionCacheKey(opts: {
     model: opts.model,
     index: opts.index,
     attempt: opts.attempt,
-    speed: omnivoiceTakehomeSpeed(opts.narrationSpeed, opts.referenceWpm),
+    speed: omnivoiceTakehomeSpeed(opts.narrationSpeed, opts.referencePace),
     providerId: "fish",
     catalogVoiceId: opts.catalogVoiceId,
     clonePin: "omnivoice",
@@ -1369,8 +1369,8 @@ async function stageOmniVoiceWave(opts: {
   prepared: Promise<OmniVoicePrepared | Error> | null;
   /** Set on the tick that writes the pin, so the first POST can report the gap. */
   pinnedAt?: number | null;
-  /** The pace the cache key and the request both use, and the wpm behind it. */
-  onPace?: (speed: number, referenceWpm: number | null) => void;
+  /** The pace the cache key and the request both use, and the measured pace behind it. */
+  onPace?: (speed: number, referencePace: number | null) => void;
   waitStartedAt?: number | string | null;
   pauseStyle?: string | null;
   userId?: string | null;
@@ -1436,10 +1436,10 @@ async function stageOmniVoiceWave(opts: {
       () => ""
     );
   }
-  const pace = omnivoiceTakehomeSpeed(opts.narrationSpeed, prepared.wpm);
-  opts.onPace?.(pace, prepared.wpm);
+  const pace = omnivoiceTakehomeSpeed(opts.narrationSpeed, prepared.pace);
+  opts.onPace?.(pace, prepared.pace);
   console.log(
-    `[Job ${opts.jobId}] omnivoice reference ready ms=${Date.now() - refAt} warm_ms=${Date.now() - warmAt} wpm=${prepared.wpm ?? "na"} speed=${pace.toFixed(2)}`
+    `[Job ${opts.jobId}] omnivoice reference ready ms=${Date.now() - refAt} warm_ms=${Date.now() - warmAt} pace=${prepared.pace ?? "na"} speed=${pace.toFixed(2)}`
   );
   const cacheOn =
     process.env.TTS_SECTION_CACHE !== "0" &&
@@ -1451,7 +1451,7 @@ async function stageOmniVoiceWave(opts: {
       model: opts.model,
       index,
       narrationSpeed: opts.narrationSpeed,
-      referenceWpm: prepared.wpm,
+      referencePace: prepared.pace,
       catalogVoiceId: opts.catalogVoiceId,
       pauseStyle: opts.pauseStyle,
     });
@@ -2941,18 +2941,18 @@ async function runClaimedTick(
       });
     const omnivoiceSendText = (index: number): string =>
       omnivoiceSpokenSection(sections[index] ?? "");
-    let omnivoiceReferenceWpm: number | null = null;
-    let omnivoiceWpmKnown = false;
+    let omnivoiceReferencePace: number | null = null;
+    let omnivoicePaceKnown = false;
     let omnivoicePace = omnivoiceTakehomeSpeed(ttsOptions.narrationSpeed, null);
     const rememberOmniVoicePace = async (): Promise<void> => {
-      if (!omnivoiceWpmKnown && omnivoicePrepared) {
+      if (!omnivoicePaceKnown && omnivoicePrepared) {
         const loaded = await omnivoicePrepared;
-        omnivoiceReferenceWpm = loaded instanceof Error ? null : loaded.wpm;
-        omnivoiceWpmKnown = true;
+        omnivoiceReferencePace = loaded instanceof Error ? null : loaded.pace;
+        omnivoicePaceKnown = true;
       }
       omnivoicePace = omnivoiceTakehomeSpeed(
         ttsOptions.narrationSpeed,
-        omnivoiceReferenceWpm
+        omnivoiceReferencePace
       );
     };
     const omnivoiceSectionCached = async (index: number): Promise<boolean> => {
@@ -2969,7 +2969,7 @@ async function runClaimedTick(
         model: modelSlug || catalog?.model || "",
         index,
         narrationSpeed: ttsOptions.narrationSpeed,
-        referenceWpm: omnivoiceReferenceWpm,
+        referencePace: omnivoiceReferencePace,
         catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
         pauseStyle: ttsOptions.pauseStyle,
       });
@@ -3112,8 +3112,8 @@ async function runClaimedTick(
             ttsOptions,
             openingAudio,
             clonePin,
-            omnivoiceReferenceWpm:
-              clonePin === "omnivoice" ? omnivoiceReferenceWpm : undefined,
+            omnivoiceReferencePace:
+              clonePin === "omnivoice" ? omnivoiceReferencePace : undefined,
             squeakGuard,
             callWallMs: omnivoiceFallback ? FALLBACK_CALL_WALL_MS : undefined,
           },
@@ -3184,7 +3184,7 @@ async function runClaimedTick(
           return { result: synthesized, store: async () => {} };
         }
         if (
-          // OmniVoice pace is min(1, 160 / whole-sample wpm). Recalibrating
+          // OmniVoice pace is the clone's measured pace. Recalibrating
           // from a measured take would change that speed and miss the cache.
           // Modal still does not receive narrationSpeed.
           !narrationSpeedStaysPut(clonePin, provider.id) &&
@@ -3334,7 +3334,7 @@ async function runClaimedTick(
                 model: modelSlug || catalog?.model || "",
                 index,
                 narrationSpeed: ttsOptions.narrationSpeed,
-                referenceWpm: omnivoiceReferenceWpm,
+                referencePace: omnivoiceReferencePace,
                 catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
                 pauseStyle: ttsOptions.pauseStyle,
               })
@@ -3520,10 +3520,10 @@ async function runClaimedTick(
           spoken: omnivoiceSendText,
           prepared: omnivoicePrepared,
           pinnedAt,
-          onPace: (speed, wpm) => {
+          onPace: (speed, pace) => {
             omnivoicePace = speed;
-            omnivoiceReferenceWpm = wpm;
-            omnivoiceWpmKnown = true;
+            omnivoiceReferencePace = pace;
+            omnivoicePaceKnown = true;
           },
           waitStartedAt: job.clone_wait_started_at,
           pauseStyle: ttsOptions.pauseStyle,
@@ -5253,8 +5253,8 @@ async function synthesizeChecked(
     squeakGuard?: SqueakGuardContext | null;
     /** Hard cap for one OmniVoice fallback call. */
     callWallMs?: number;
-    /** Whole-sample wpm the OmniVoice wave used for this book's pace. */
-    omnivoiceReferenceWpm?: number | null;
+    /** Measured pace the OmniVoice wave used for this book's pace. */
+    omnivoiceReferencePace?: number | null;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5479,8 +5479,8 @@ async function synthesizeSection(args: {
   deadlineMs?: number;
   /** Hard cap for one OmniVoice fallback call. */
   callWallMs?: number;
-  /** Whole-sample wpm the OmniVoice wave used for this book's pace. */
-  omnivoiceReferenceWpm?: number | null;
+  /** Measured pace the OmniVoice wave used for this book's pace. */
+  omnivoiceReferencePace?: number | null;
 }): Promise<SynthesisFailure | SynthesisSuccess> {
   const { resolveStylePrompt } = await import("@/lib/tts/resolve-style-prompt");
   const {
@@ -5540,7 +5540,7 @@ async function synthesizeSection(args: {
     // and keeps it out of the unset-Fish-prosody path.
     const speed =
       args.clonePin === "omnivoice"
-        ? omnivoiceTakehomeSpeed(ttsOptions.narrationSpeed, args.omnivoiceReferenceWpm)
+        ? omnivoiceTakehomeSpeed(ttsOptions.narrationSpeed, args.omnivoiceReferencePace)
         : args.provider.id === "paradee"
           ? undefined
           : args.provider.id === "drew"
@@ -5561,7 +5561,7 @@ async function synthesizeSection(args: {
             index: args.index,
             attempt,
             narrationSpeed: ttsOptions.narrationSpeed,
-            referenceWpm: args.omnivoiceReferenceWpm,
+            referencePace: args.omnivoiceReferencePace,
             catalogVoiceId: args.catalog?.id,
             pauseStyle: ttsOptions.pauseStyle,
           })

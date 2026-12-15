@@ -764,31 +764,32 @@ busy-not-cold backstop.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
-  as a normal one. Each clone stores one OmniVoice reference: a 3–10 s window, mono, cut
-  on Whisper word boundaries and ending on a phrase end (a gap of at least
-  the creak span, or the last word), with no internal pause longer than
-  the pause the clip already keeps. The transcript is exactly the words
-  inside the cut. The window chosen is the one whose phrase endings drop
-  least from that window's own median pitch, and a drop is floored at 0: a
-  rising ending is a cost of nothing, never a credit. Signed drops let a
-  short, emphatic, high-pitched fragment beat every longer flat window (a
-  57.7 s sample once picked 3.06 s), and the book copies that fragment's pace
-  and brightness. An ending with speech energy
-  and no tracked pitch is creak and loses to a voiced ending. A sample
-  under 3 s is kept whole. A sample of at least 3 s is picked, including
-  one of 10 s. When pitch cannot be read, a sample longer than 10 s keeps
-  the old first-10 s cut and a shorter one stays whole. The stored clip
-  is `omnivoice-ref-v3.mp3`, so an older reference rebuilds on the next
-  use. The pace uses the whole-sample
-  wpm (Whisper words over the speech span), stored on the row, and the
-  request speed is min(1, 160 / that wpm), clamped to 0.75–1.0. A row
-  that has no whole-sample wpm is rebuilt, including by the backfill.
+  as a normal one. Each clone stores one OmniVoice reference. It runs from the first
+  Whisper word to the last sentence end (. ? or !, with any closing quote)
+  that finishes within 20 s, plus the speaker's own pause up to the next
+  word, so the model never hears a sentence cut off. A sample with no
+  sentence end in that window ends on its last word that fits and that
+  word's pause, and the log says which (ends_on=sentence|word). A sample
+  that ends inside the cap is used up to its last sentence end; if all of
+  it is used, the clip is the whole file. The transcript is exactly the
+  words inside the cut. Nothing in the rule depends on the sample being 20 s
+  long. The model preprocesses the prompt (preprocess_prompt=True, the
+  upstream default). The pace is measured once per clone, at reference
+  build, by one worker call (measure_pace): the model's own duration
+  estimator on the clip against the same estimator on the whole sample,
+  both preprocessed the same way, with the whole transcript and the real
+  token counts. The ratio does not depend on the book's text. It is stored
+  on the row (omnivoice_pace) and is the request speed, clamped to 0.75-1.0
+  by the existing request range. A cut that is the whole sample has pace 1
+  and calls nothing. If the call cannot be made, the book renders at 1.0
+  and the next use measures again. A row without a pace rebuilds, including
+  by the backfill (OMNIVOICE_REFERENCE_VERSION 5). The book does no pace work.
   Alignment waits 120s and retries once. If it still has no words, the
   book uses the proportional silence trim and logs a warning. The sample
   is decoded to WAV before Whisper, so an m4a file is seekable. The stored 0.85
   clone default is not applied. A different stored speed is a choice
-  and can only slow that pace. The pace target and the speed are part of
-  the section cache variant (`-w160-spd`). The wave and the per-section
+  and can only slow that pace. The speed is part of
+  the section cache variant (`-trim-ref5-pe-...-spd`). The wave and the per-section
   publish read build that key with one function, so a stored 0.85 or 1.0
   does not miss the take the wave just wrote, and an explicit speed is
   the same number on both sides. The text sent to OmniVoice is

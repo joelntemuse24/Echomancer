@@ -126,7 +126,7 @@ describe("OmniVoice is the default clone engine", () => {
       Buffer.from("reference-bytes").toString("base64")
     );
     expect(body.items).toEqual([{ key: "0", text: "A short sentence." }]);
-    expect(body.preprocess_prompt).toBe(false);
+    expect(body).not.toHaveProperty("preprocess_prompt");
     expect(body.num_step).toBe(16);
     expect(body.speed).toBe(1);
     expect(

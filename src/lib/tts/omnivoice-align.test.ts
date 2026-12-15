@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import { OMNIVOICE_REFERENCE_MAX_SEC } from "@/lib/tts/omnivoice-silence";
 import {
   explicitOmniVoiceSpeed,
-  measuredWpm,
   omnivoiceSpeechSpeed,
   referenceWindowForWords,
-  wholeSampleWpm,
   type TimedWord,
 } from "@/lib/tts/omnivoice-align";
 import {
@@ -14,97 +12,214 @@ import {
 } from "@/lib/tts/providers/omnivoice-config";
 import { takehomeSectionCacheKey } from "@/lib/tts/process-job";
 
-function wordsThrough(count: number, from: number, step: number): TimedWord[] {
-  return Array.from({ length: count }, (_, i) => ({
-    word: `w${i + 1}`,
-    start: from + i * step,
-    end: from + i * step + step * 0.8,
-  }));
+const WORD_SEC = 0.35;
+const WORD_GAP_SEC = 0.05;
+const PAUSE_SEC = 0.8;
+
+/**
+ * Speech in sentences of the given word counts. A sentence closes on its mark
+ * (none when the mark is empty) and is followed by a pause. sampleEnd is the
+ * end of the file: the last pause, or the last word when it has no pause.
+ */
+function speech(
+  sentences: { words: number; mark?: string }[],
+  opts: { startAt?: number; trailingPause?: boolean } = {}
+): { words: TimedWord[]; sampleEnd: number } {
+  const words: TimedWord[] = [];
+  let at = opts.startAt ?? 0.4;
+  let n = 0;
+  for (const sentence of sentences) {
+    for (let i = 0; i < sentence.words; i++) {
+      n += 1;
+      const last = i === sentence.words - 1;
+      words.push({
+        word: "w" + n + (last ? (sentence.mark ?? ".") : ""),
+        start: at,
+        end: at + WORD_SEC,
+      });
+      at += WORD_SEC + (last ? PAUSE_SEC : WORD_GAP_SEC);
+    }
+  }
+  const lastEnd = words[words.length - 1]!.end;
+  const sampleEnd = opts.trailingPause === false ? lastEnd : at;
+  return { words, sampleEnd };
 }
+
+const sentence = (words: number, mark?: string) => ({ words, mark });
+const span = (window: { start: number; end: number }) => window.end - window.start;
 
 describe("OmniVoice reference window", () => {
   it("keeps exactly the words inside the cut, not a fraction of a longer transcript", () => {
-    const spoken = wordsThrough(26, 0.4, 0.3);
-    const later = wordsThrough(8, 30, 0.2).map((word, i) => ({ ...word, word: `late${i + 1}` }));
-    const window = referenceWindowForWords([...spoken, ...later]);
+    const { words } = speech([sentence(8), sentence(8), sentence(40)]);
+    const window = referenceWindowForWords(words);
     expect(window).not.toBeNull();
-    expect(window!.transcript.split(/\s+/)).toEqual(spoken.map((word) => word.word));
-    expect(window!.start).toBe(0.4);
+    expect(window!.transcript.split(/\s+/)).toEqual(window!.words.map((word) => word.word));
+    expect(window!.words[0]).toEqual(words[0]);
+    expect(window!.start).toBe(words[0]!.start);
   });
 
-  it("runs from the first word to the last word that ends within 20 s", () => {
-    const timed = wordsThrough(80, 1.5, 0.5);
-    const window = referenceWindowForWords(timed);
-    expect(window).not.toBeNull();
-    expect(window!.start).toBe(1.5);
-    expect(window!.end - window!.start).toBeLessThanOrEqual(OMNIVOICE_REFERENCE_MAX_SEC + 0.05);
-    // The next word would end past the ceiling; the cut is on a word boundary.
-    const last = window!.words[window!.words.length - 1]!;
-    expect(window!.end).toBe(last.end);
-    const next = timed[window!.words.length]!;
-    expect(next.end - window!.start).toBeGreaterThan(OMNIVOICE_REFERENCE_MAX_SEC + 0.05);
+  describe("by sample length", () => {
+    it("5 s, one sentence: the whole sample, its pause included", () => {
+      const { words, sampleEnd } = speech([sentence(9)]);
+      expect(sampleEnd).toBeLessThan(5);
+      const window = referenceWindowForWords(words, { sampleEndSec: sampleEnd })!;
+      expect(window.endsOn).toBe("sentence");
+      expect(window.wholeSample).toBe(true);
+      expect(window.transcript.split(/\s+/)).toHaveLength(9);
+      expect(window.start).toBe(words[0]!.start);
+      expect(window.end).toBe(sampleEnd);
+    });
+
+    it("5 s with no punctuation at all: the last word, and the tail of the file", () => {
+      const { words, sampleEnd } = speech([sentence(9, "")]);
+      const window = referenceWindowForWords(words, { sampleEndSec: sampleEnd })!;
+      expect(window.endsOn).toBe("word");
+      expect(window.wholeSample).toBe(true);
+      expect(window.transcript.split(/\s+/)).toHaveLength(9);
+      expect(window.end).toBe(sampleEnd);
+      // Without a file end it stops on the last word.
+      expect(referenceWindowForWords(words)!.end).toBe(words[8]!.end);
+    });
+
+    it("10 s ending mid-sentence: stops at the last sentence end and leaves the tail out", () => {
+      const { words, sampleEnd } = speech([sentence(7), sentence(8), sentence(6, "")], {
+        trailingPause: false,
+      });
+      expect(sampleEnd).toBeLessThan(OMNIVOICE_REFERENCE_MAX_SEC);
+      const window = referenceWindowForWords(words, { sampleEndSec: sampleEnd })!;
+      expect(window.endsOn).toBe("sentence");
+      expect(window.wholeSample).toBe(false);
+      expect(window.words).toHaveLength(15);
+      expect(window.words[14]!.word.endsWith(".")).toBe(true);
+      // The speaker's pause after the sentence, and not a hair of the next word.
+      expect(window.end).toBeGreaterThan(words[14]!.end + PAUSE_SEC - 0.1);
+      expect(window.end).toBeLessThanOrEqual(words[15]!.start);
+    });
+
+    it("10 s of three full sentences, the last one closing the file: all of it", () => {
+      const { words, sampleEnd } = speech([sentence(6), sentence(6), sentence(6)]);
+      const window = referenceWindowForWords(words, { sampleEndSec: sampleEnd })!;
+      expect(window.wholeSample).toBe(true);
+      expect(window.words).toHaveLength(18);
+      expect(window.end).toBe(sampleEnd);
+    });
+
+    it("20 s: the last sentence end inside the ceiling, not the last word that fits", () => {
+      const { words } = speech(Array.from({ length: 5 }, () => sentence(10)));
+      const window = referenceWindowForWords(words)!;
+      expect(window.endsOn).toBe("sentence");
+      expect(window.words[window.words.length - 1]!.word.endsWith(".")).toBe(true);
+      const lastFit = words.filter((word) => word.end - words[0]!.start <= OMNIVOICE_REFERENCE_MAX_SEC);
+      expect(lastFit.length).toBeGreaterThan(window.words.length - 1);
+      expect(window.words[window.words.length - 1]!.end - window.start).toBeLessThanOrEqual(
+        OMNIVOICE_REFERENCE_MAX_SEC + 0.05
+      );
+      expect(window.wholeSample).toBe(false);
+    });
+
+    it("70 s: from the first word to a sentence end inside the ceiling, with its pause", () => {
+      const { words, sampleEnd } = speech(Array.from({ length: 14 }, () => sentence(12)));
+      expect(sampleEnd).toBeGreaterThan(60);
+      const window = referenceWindowForWords(words, { sampleEndSec: sampleEnd })!;
+      expect(window.start).toBe(words[0]!.start);
+      expect(window.endsOn).toBe("sentence");
+      expect(window.wholeSample).toBe(false);
+      const last = window.words[window.words.length - 1]!;
+      expect(last.word.endsWith(".")).toBe(true);
+      expect(last.end - window.start).toBeLessThanOrEqual(OMNIVOICE_REFERENCE_MAX_SEC + 0.05);
+      // The next sentence would not have ended inside the ceiling.
+      const nextEnd = words[window.words.length + 11]!.end;
+      expect(nextEnd - window.start).toBeGreaterThan(OMNIVOICE_REFERENCE_MAX_SEC + 0.05);
+      expect(window.end).toBeGreaterThan(last.end + PAUSE_SEC - 0.1);
+      expect(window.end).toBeLessThanOrEqual(words[window.words.length]!.start);
+      expect(span(window)).toBeLessThan(OMNIVOICE_REFERENCE_MAX_SEC + PAUSE_SEC + 0.05);
+    });
   });
 
-  it("keeps all of a sample under the ceiling, minus the silence at both ends", () => {
-    const few = wordsThrough(8, 0.3, 1.2);
-    const window = referenceWindowForWords(few);
-    expect(window!.transcript.split(/\s+/)).toHaveLength(8);
-    expect(window!.start).toBe(0.3);
-    expect(window!.end).toBe(few[few.length - 1]!.end);
-  });
+  describe("sentence shapes", () => {
+    it("one sentence longer than the ceiling: the last word that fits, and its pause", () => {
+      const { words } = speech([sentence(80)]);
+      const window = referenceWindowForWords(words)!;
+      expect(window.endsOn).toBe("word");
+      expect(window.wholeSample).toBe(false);
+      const last = window.words[window.words.length - 1]!;
+      expect(last.end - window.start).toBeLessThanOrEqual(OMNIVOICE_REFERENCE_MAX_SEC + 0.05);
+      const next = words[window.words.length]!;
+      expect(next.end - window.start).toBeGreaterThan(OMNIVOICE_REFERENCE_MAX_SEC + 0.05);
+      // In running speech the pause after the word is the gap before the next.
+      expect(window.end).toBeGreaterThanOrEqual(last.end);
+      expect(window.end).toBeLessThanOrEqual(next.start);
+    });
 
-  it("cuts to the ceiling, with no widening past it", () => {
-    const sparse = wordsThrough(4, 0.2, 2);
-    const more = wordsThrough(12, 20.2, 0.35).map((word, i) => ({ ...word, word: `more${i + 1}` }));
-    const window = referenceWindowForWords([...sparse, ...more]);
-    expect(window).not.toBeNull();
-    expect(window!.transcript.split(/\s+/)).toHaveLength(4);
+    it("no punctuation in a long sample: the last word that fits", () => {
+      const { words } = speech([sentence(30, ""), sentence(30, "")]);
+      const window = referenceWindowForWords(words)!;
+      expect(window.endsOn).toBe("word");
+      expect(window.transcript).not.toMatch(/[.?!]/);
+      expect(window.words.length).toBeLessThan(words.length);
+    });
+
+    it("a question mark, an exclamation and a closing quote each end a sentence", () => {
+      for (const mark of ["?", "!", ".\u201d", "?)", ".\""]) {
+        const { words } = speech([sentence(8, mark), sentence(50, "")]);
+        const window = referenceWindowForWords(words)!;
+        expect(window.endsOn).toBe("sentence");
+        expect(window.words).toHaveLength(8);
+      }
+    });
+
+    it("a comma is not a sentence end", () => {
+      const { words } = speech([sentence(8, ","), sentence(50, "")]);
+      expect(referenceWindowForWords(words)!.endsOn).toBe("word");
+    });
+
+    it("a copy of the speech shifted in time cuts the same words", () => {
+      const early = speech(Array.from({ length: 10 }, () => sentence(9)), { startAt: 0.3 });
+      const late = speech(Array.from({ length: 10 }, () => sentence(9)), { startAt: 12.3 });
+      const a = referenceWindowForWords(early.words)!;
+      const b = referenceWindowForWords(late.words)!;
+      expect(b.words.map((word) => word.word)).toEqual(a.words.map((word) => word.word));
+      expect(span(b)).toBeCloseTo(span(a), 6);
+    });
   });
 
   it("has no window when there are no usable words", () => {
     expect(referenceWindowForWords([])).toBeNull();
+    expect(referenceWindowForWords([{ word: "  ", start: 0, end: 1 }])).toBeNull();
   });
 });
 
 describe("OmniVoice speech speed", () => {
-  it("uses the reference pace and ignores the 0.85 clone default", () => {
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 87 })).toBe(1);
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 136 })).toBe(1);
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referenceWpm: 189 })).toBe(0.85);
-    expect(omnivoiceSpeechSpeed({ referenceWpm: 209 })).toBe(0.77);
-    expect(omnivoiceSpeechSpeed({ referenceWpm: 230 })).toBe(0.75);
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 1, referenceWpm: 140 })).toBe(1);
-    expect(omnivoiceSpeechSpeed({ referenceWpm: 165 })).toBe(0.97);
-    expect(omnivoiceSpeechSpeed({ referenceWpm: 160 })).toBe(1);
-    expect(omnivoiceSpeechSpeed({ referenceWpm: 140 })).toBe(1);
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 189 })).toBe(0.85);
+  it("uses the clone's measured pace and ignores the 0.85 clone default", () => {
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referencePace: 1 })).toBe(1);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.85, referencePace: 0.92 })).toBe(0.92);
+    expect(omnivoiceSpeechSpeed({ referencePace: 0.918 })).toBe(0.92);
+    expect(omnivoiceSpeechSpeed({ referencePace: 0.5 })).toBe(0.75);
+    // A clip slower than its sample is not sped up. The request range ends at 1.
+    expect(omnivoiceSpeechSpeed({ referencePace: 1.08 })).toBe(1);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referencePace: 1 })).toBe(0.9);
+    // The measured pace and a chosen speed: the slower one.
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referencePace: 0.85 })).toBe(0.85);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.8, referencePace: 0.92 })).toBe(0.8);
+    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.5, referencePace: 0.92 })).toBe(0.75);
     expect(omnivoiceSpeechSpeed({})).toBe(1);
+    expect(omnivoiceSpeechSpeed({ referencePace: null })).toBe(1);
     expect(explicitOmniVoiceSpeed(0.85)).toBeNull();
     expect(explicitOmniVoiceSpeed(1)).toBeNull();
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 87 })).toBe(0.9);
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.9, referenceWpm: 209 })).toBe(0.77);
-    expect(omnivoiceSpeechSpeed({ chosenSpeed: 0.5, referenceWpm: 189 })).toBe(0.75);
-  });
-
-  it("measures words per minute from the clip that is sent", () => {
-    expect(measuredWpm("one two three four", 2)).toBe(120);
-    expect(measuredWpm("", 10)).toBeNull();
-    const words = wordsThrough(20, 1, 0.5);
-    expect(wholeSampleWpm(words, 70)).toBe(measuredWpm(words.map((word) => word.word).join(" "), words[19]!.end - words[0]!.start));
   });
 });
 
 describe("OmniVoice cache key", () => {
-  const base = `omnivoice-fp16-step16-raw-ref4-w160-${omnivoicePieceRecipeId()}`;
+  const base = "omnivoice-fp16-step16-trim-ref5-pe-" + omnivoicePieceRecipeId();
   it("changes when the speed changes", () => {
-    expect(omnivoiceCacheVariant(process.env)).toBe(`${base}-spd1.00`);
-    expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 136 }))).toBe(
-      `${base}-spd1.00`
+    expect(omnivoiceCacheVariant(process.env)).toBe(base + "-spd1.00");
+    expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referencePace: 1 }))).toBe(
+      base + "-spd1.00"
     );
-    expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 189 }))).toBe(
-      `${base}-spd0.85`
+    expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referencePace: 0.918 }))).toBe(
+      base + "-spd0.92"
     );
-    expect(omnivoiceCacheVariant(process.env, 0.77)).toBe(`${base}-spd0.77`);
+    expect(omnivoiceCacheVariant(process.env, 0.77)).toBe(base + "-spd0.77");
     const key = {
       text: "A sentence.",
       voiceId: "clone-ref",
@@ -119,17 +234,18 @@ describe("OmniVoice cache key", () => {
     );
   });
 
-  it("never replays a take from the broken recipes", () => {
+  it("never replays a take from the earlier recipes", () => {
     const variant = omnivoiceCacheVariant(process.env);
     // A take from the comma-split / fade-to-zero join, or from the single
     // 172 s pass that lost coherence (Whisper match 0.013), is different
-    // audio and must never answer this key.
+    // audio and must never answer this key. Nor may one paced from a wpm
+    // target (-w160) or cut from the older reference windows (-ref4).
     expect(variant).toMatch(
-      /^omnivoice-fp16-step16-raw-ref4-w160-p15-25j0\.1-t-spd1\.00$/
+      /^omnivoice-fp16-step16-trim-ref5-pe-p15-25j0\.1-t-spd1\.00$/
     );
     expect(variant).not.toContain("c1000");
-    // The previous shape had the gate where the piece recipe now sits.
-    expect(variant).not.toMatch(/w160-c\d+-spd/);
+    expect(variant).not.toContain("w160");
+    expect(variant).not.toContain("-raw-");
     expect(variant).toContain(omnivoicePieceRecipeId());
   });
 });

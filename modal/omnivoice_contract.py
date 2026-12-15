@@ -144,8 +144,8 @@ FALLBACK_THRESHOLD_FRAMES = 75 * 60
 CONTAINER_TIMEOUT_S = 600
 
 # Optional per-call pace. Absent leaves the model default. A number only
-# ever slows: 0.75 through 1.0. The app sends the saved narration speed
-# and may lower it when the reference itself is faster than about 165 wpm.
+# ever slows: 0.75 through 1.0. The app sends the clone's measured pace
+# (see pace_from_estimate) or a slower narration speed the user chose.
 SPEED_MIN = 0.75
 SPEED_MAX = 1.0
 
@@ -156,9 +156,9 @@ SPEED_MAX = 1.0
 # that did not finish starting.
 STARTUP_TIMEOUT_S = 90
 
-# Cache identity. fp16, the decode step count, and whether the single
-# upstream reference trim is on. Nothing else: a git SHA would throw away
-# paid audio on a comment-only deploy. `raw` means preprocess_prompt is off.
+# Cache identity. fp16, the decode step count, and the upstream reference trim
+# (always on, so the id names it "trim"). Nothing else: a git SHA would throw
+# away paid audio on a comment-only deploy.
 def piece_recipe_id() -> str:
     """The piece/join recipe, readable on purpose (mirror of the TS variant).
 
@@ -172,10 +172,9 @@ def piece_recipe_id() -> str:
     return f"p{PIECE_TARGET_S:g}-{PIECE_MAX_S:g}j{JOIN_CROSSFADE_S:g}-t"
 
 
-def recipe_id(*, num_step: int, preprocess_prompt: bool) -> str:
+def recipe_id(*, num_step: int) -> str:
     step = _clamp_int(num_step, NUM_STEP_DEFAULT, NUM_STEP_MIN, NUM_STEP_MAX)
-    trim = "trim" if preprocess_prompt else "raw"
-    return f"omnivoice-fp16-step{step}-{trim}-{piece_recipe_id()}"
+    return f"omnivoice-fp16-step{step}-trim-{piece_recipe_id()}"
 
 
 class OmniVoiceRequestError(ValueError):
@@ -422,20 +421,6 @@ def num_step(env: dict[str, str] | None = None) -> int:
     )
 
 
-def preprocess_prompt(env: dict[str, str] | None = None) -> bool:
-    """The one optional reference trim (upstream silence removal).
-
-    Off unless `OMNIVOICE_PREPROCESS=1`. There is no second correction stacked
-    on top of it, and output fade/pad stays off so the app's mastering pass
-    is the only loudness chain.
-    """
-
-    import os
-
-    source = env if env is not None else os.environ
-    return str(source.get("OMNIVOICE_PREPROCESS", "")).strip() == "1"
-
-
 def section_chars(env: dict[str, str] | None = None) -> int:
     import os
 
@@ -462,6 +447,67 @@ def is_warm_request(body: Any) -> bool:
     return True
 
 
+def _audio_field(body: dict[str, Any], field: str, label: str) -> bytes:
+    raw = body.get(field)
+    if not isinstance(raw, str) or not raw.strip():
+        raise OmniVoiceRequestError(f"{field} is required")
+    try:
+        audio = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError) as err:
+        raise OmniVoiceRequestError(f"{field} is not valid base64") from err
+    if not audio:
+        raise OmniVoiceRequestError(f"{label} audio is empty")
+    if len(audio) > REFERENCE_MAX_BYTES:
+        raise OmniVoiceRequestError(f"{label} audio is over 15 MiB")
+    return audio
+
+
+def is_pace_request(body: Any) -> bool:
+    """The once-per-clone pace measurement. It carries no items to speak."""
+
+    return isinstance(body, dict) and body.get("pace") is True and not body.get("items")
+
+
+def parse_pace_request(body: Any) -> dict[str, Any]:
+    """The reference clip and the whole sample it was cut from, each with its words."""
+
+    if not isinstance(body, dict):
+        raise OmniVoiceRequestError("body must be a JSON object")
+    clip = _audio_field(body, "reference_audio_base64", "reference")
+    sample = _audio_field(body, "sample_audio_base64", "sample")
+    texts: dict[str, str] = {}
+    for field in ("reference_transcript", "sample_transcript"):
+        text = body.get(field)
+        if not isinstance(text, str) or not text.strip():
+            raise OmniVoiceRequestError(f"{field} is required")
+        texts[field] = text.strip()
+    if len(texts["reference_transcript"]) > TRANSCRIPT_MAX_CHARS:
+        raise OmniVoiceRequestError("reference_transcript is too long")
+    return {
+        "reference_audio": clip,
+        "reference_transcript": texts["reference_transcript"],
+        "sample_audio": sample,
+        "sample_transcript": texts["sample_transcript"],
+    }
+
+
+def pace_from_estimate(clip_tokens: int, clip_words_at_sample_pace: float) -> float:
+    """How the clone's own pace compares with the pace of its whole sample.
+
+    `clip_words_at_sample_pace` is the model's duration estimate (in tokens)
+    for the clip's own words using the whole sample as the reference. The clip
+    is `clip_tokens` long. A clip with fewer pauses per word than its sample
+    reads as a faster speaker, so the ratio is below 1 and slows the output to
+    the sample's pace. It is a ratio of two of the model's own estimates, with
+    no rate typed here, and it does not depend on the text being spoken. The
+    request range 0.75–1.0 is the only bound, as for any other speed.
+    """
+
+    if not (clip_tokens > 0) or not (clip_words_at_sample_pace > 0):
+        return SPEED_MAX
+    return _parse_speed(clip_tokens / clip_words_at_sample_pace)
+
+
 def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, Any]:
     """Validate a synthesize body. Returns the fields the GPU call needs.
 
@@ -470,17 +516,7 @@ def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, A
 
     if not isinstance(body, dict):
         raise OmniVoiceRequestError("body must be a JSON object")
-    audio_b64 = body.get("reference_audio_base64")
-    if not isinstance(audio_b64, str) or not audio_b64.strip():
-        raise OmniVoiceRequestError("reference_audio_base64 is required")
-    try:
-        audio = base64.b64decode(audio_b64, validate=True)
-    except (binascii.Error, ValueError) as err:
-        raise OmniVoiceRequestError("reference_audio_base64 is not valid base64") from err
-    if not audio:
-        raise OmniVoiceRequestError("reference audio is empty")
-    if len(audio) > REFERENCE_MAX_BYTES:
-        raise OmniVoiceRequestError("reference audio is over 15 MiB")
+    audio = _audio_field(body, "reference_audio_base64", "reference")
 
     transcript = body.get("reference_transcript")
     if not isinstance(transcript, str) or not transcript.strip():
@@ -523,12 +559,6 @@ def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, A
         NUM_STEP_MIN,
         NUM_STEP_MAX,
     )
-    # The request wins over the container env so the worker's cache key and
-    # the audio that was rendered stay the same recipe.
-    if "preprocess_prompt" in body:
-        preprocess = body.get("preprocess_prompt") is True
-    else:
-        preprocess = False
     seed = body.get("seed")
     seed_int = int(seed) if isinstance(seed, int) and not isinstance(seed, bool) else 0
     speed = _parse_speed(body.get("speed")) if "speed" in body else None
@@ -538,10 +568,9 @@ def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, A
         "reference_transcript": transcript,
         "items": parsed_items,
         "num_step": step,
-        "preprocess_prompt": preprocess,
         "seed": seed_int & 0x7FFFFFFF,
         "speed": speed,
-        "recipe": recipe_id(num_step=step, preprocess_prompt=preprocess),
+        "recipe": recipe_id(num_step=step),
     }
 
 

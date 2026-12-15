@@ -1,17 +1,17 @@
 /**
- * OmniVoice reference window and speech speed.
+ * OmniVoice reference window and speech pace.
  *
- * The model sets its pace from how many words the reference transcript
- * has against how long the reference audio is. A guessed fraction of a
- * longer transcript makes the book faster than the sample. The window
- * here is the words whose timestamps sit inside the cut, and nothing else.
+ * The model sets its pace from how many words the reference transcript has
+ * against how long the reference audio is. The window here is the words whose
+ * timestamps sit inside the cut, and nothing else. It starts at the first
+ * word and ends where a sentence ends, with the speaker's own pause after it,
+ * so the model hears that a sentence finishes and what the stop sounds like.
+ * Nothing in it depends on how long the sample is.
  */
 
 import { DEFAULT_NARRATION_SPEED, INITIAL_SLOW_SPEED } from "@/lib/tts/narration-pace";
 import { OMNIVOICE_REFERENCE_MAX_SEC } from "@/lib/tts/omnivoice-silence";
 
-/** Output at speed 1 runs faster than the sample, so the target sits under the sample's own rate. */
-export const OMNIVOICE_PACE_TARGET_WPM = 160;
 export const OMNIVOICE_SPEED_MIN = 0.75;
 export const OMNIVOICE_SPEED_MAX = 1;
 export type TimedWord = { word: string; start: number; end: number };
@@ -21,6 +21,13 @@ export type ReferenceWordWindow = {
   end: number;
   transcript: string;
   words: TimedWord[];
+  /** How the cut ends: on a sentence end, or on the last word that fit. */
+  endsOn: "sentence" | "word";
+  /**
+   * The window holds every word of the sample, so the clip is the whole
+   * sample's own pace and there is nothing to compare it with.
+   */
+  wholeSample: boolean;
 };
 
 function cleanWords(words: TimedWord[]): TimedWord[] {
@@ -38,6 +45,9 @@ function cleanWords(words: TimedWord[]): TimedWord[] {
 /** A word that ends this close to the cut still belongs in it. */
 const WORD_END_SLACK_SEC = 0.02;
 
+/** A word that closes a sentence: . ? or !, with any closing quote or bracket after it. */
+const SENTENCE_END = /[.?!]["'\u201d\u2019)\]]*$/;
+
 function wordsInside(words: TimedWord[], start: number, seconds: number): TimedWord[] {
   const limit = start + seconds;
   const max = seconds + 0.05;
@@ -49,51 +59,54 @@ function wordsInside(words: TimedWord[], start: number, seconds: number): TimedW
 }
 
 /**
- * The reference window: from the first word, so a leading silence is not
- * part of the clip, to the last word that ends within the ceiling
- * ({@link OMNIVOICE_REFERENCE_MAX_SEC}) of that start. The cut is always on
- * a Whisper word boundary, and a sample shorter than the ceiling keeps all
- * its words, minus the silence before the first and after the last. Null
- * when no word ends inside the window.
+ * The reference window: from the first word, so a leading silence is not part
+ * of the clip, to the last sentence end (. ? !) among the words that end within
+ * the ceiling ({@link OMNIVOICE_REFERENCE_MAX_SEC}) of that start, plus the
+ * speaker's pause up to the next word. When no sentence ends inside the
+ * ceiling the cut is the last word that fits, with the pause after it. The
+ * pause stops a hair before the next word so its first sound is not in the
+ * clip. A sample with no word after the cut keeps its tail up to `sampleEndSec`.
+ *
+ * A sample shorter than the ceiling is cut the same way, at its last sentence
+ * end; it is the whole sample when nothing follows that end. Null when no word
+ * ends inside the window.
  */
 export function referenceWindowForWords(
   words: TimedWord[],
-  targetSec: number = OMNIVOICE_REFERENCE_MAX_SEC
+  opts: { sampleEndSec?: number | null; ceilingSec?: number } = {}
 ): ReferenceWordWindow | null {
   const clean = cleanWords(words);
   if (clean.length === 0) return null;
   const start = clean[0]!.start;
-  const kept = wordsInside(clean, start, targetSec);
-  if (kept.length === 0) return null;
-  const end = kept[kept.length - 1]!.end;
+  const inside = wordsInside(clean, start, opts.ceilingSec ?? OMNIVOICE_REFERENCE_MAX_SEC);
+  if (inside.length === 0) return null;
+  let last = inside.length - 1;
+  let endsOn: ReferenceWordWindow["endsOn"] = "word";
+  for (let i = inside.length - 1; i >= 0; i--) {
+    if (SENTENCE_END.test(inside[i]!.word)) {
+      last = i;
+      endsOn = "sentence";
+      break;
+    }
+  }
+  const kept = inside.slice(0, last + 1);
+  const lastWord = kept[kept.length - 1]!;
+  const next = clean[kept.length];
+  let end = lastWord.end;
+  if (next) {
+    end = Math.max(end, next.start - WORD_END_SLACK_SEC);
+  } else if (typeof opts.sampleEndSec === "number" && opts.sampleEndSec > end) {
+    end = opts.sampleEndSec;
+  }
   if (!(end > start + 0.2)) return null;
   return {
     start,
     end,
     transcript: kept.map((word) => word.word).join(" "),
     words: kept,
+    endsOn,
+    wholeSample: next === undefined,
   };
-}
-
-/**
- * Words per minute of the whole sample. The clock is the span from the
- * first Whisper word to the last, so a leading or trailing silence is
- * not part of the rate.
- */
-export function wholeSampleWpm(words: TimedWord[], durationSec?: number | null): number | null {
-  const clean = cleanWords(words);
-  if (clean.length === 0) return null;
-  const span = clean[clean.length - 1]!.end - clean[0]!.start;
-  const duration = span > 0.2 ? span : durationSec;
-  if (typeof duration !== "number") return null;
-  return measuredWpm(clean.map((word) => word.word).join(" "), duration);
-}
-
-/** Words per minute of a clip. Null when there is nothing to measure. */
-export function measuredWpm(transcript: string, durationSec: number): number | null {
-  const words = transcript.trim().split(/\s+/).filter(Boolean).length;
-  if (words === 0 || !(durationSec > 0.2)) return null;
-  return Math.round((words / durationSec) * 60 * 10) / 10;
 }
 
 /**
@@ -110,21 +123,20 @@ export function explicitOmniVoiceSpeed(speed: number | null | undefined): number
 }
 
 /**
- * Speed sent to OmniVoice. Pace is `min(1, 160 / whole-sample wpm)`,
- * clamped to 0.75–1.0. The 10s window under-counts a fast speaker
- * (a 165 wpm cut still spoke at 177–205), and the whole sample is the
- * rate the model is copying. A slow sample stays at 1. A chosen speed,
- * when there is one, can slow that further. The 0.85 clone default is
- * not a chosen speed.
+ * Speed sent to OmniVoice. The clone's pace is the model's own ratio of the
+ * reference clip to its whole sample (`omnivoice-pace.ts`), measured once
+ * when the reference is built. A chosen speed, when there is one, can slow it
+ * further. The 0.85 clone default is not a chosen speed. The request range
+ * 0.75–1.0 bounds the result, and only ever slows, as it does for any speed.
  */
 export function omnivoiceSpeechSpeed(opts: {
-  referenceWpm?: number | null;
+  referencePace?: number | null;
   chosenSpeed?: number | null;
 }): number {
   let speed = OMNIVOICE_SPEED_MAX;
-  const wpm = opts.referenceWpm;
-  if (typeof wpm === "number" && Number.isFinite(wpm) && wpm > 0) {
-    speed = Math.min(speed, OMNIVOICE_PACE_TARGET_WPM / wpm);
+  const pace = opts.referencePace;
+  if (typeof pace === "number" && Number.isFinite(pace) && pace > 0) {
+    speed = Math.min(speed, pace);
   }
   const chosen = explicitOmniVoiceSpeed(opts.chosenSpeed);
   if (chosen != null) speed = Math.min(speed, chosen);

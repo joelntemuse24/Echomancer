@@ -30,11 +30,13 @@ from omnivoice_contract import (
     gpu_name,
     max_containers,
     num_step,
+    is_pace_request,
     is_warm_request,
+    pace_from_estimate,
     parse_batch_request,
+    parse_pace_request,
     piece_recipe_id,
     plan_pieces,
-    preprocess_prompt,
     recipe_id,
     scaledown_seconds,
     sentence_units,
@@ -88,16 +90,19 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert "kernels-community/activation" in worker
     assert "echomancer-omnivoice-jit" not in worker
     assert 'volumes={"/jit"' not in worker
-    # Reference trim is off unless asked for. There is no second correction.
-    assert preprocess_prompt({}) is False
-    assert preprocess_prompt({"OMNIVOICE_PREPROCESS": "1"}) is True
+    # The reference trim is always on, and there is no switch for it.
+    assert "OMNIVOICE_PREPROCESS" not in worker
+    # The pace call measures a sample of any length. It must not encode the
+    # whole sample (about 20 GB for 70 s on a 24 GB card), only count its tokens.
+    pace = worker[worker.index("    def _pace(") : worker.index("    @modal.method()\n    def render_batch")]
+    assert pace.count("create_voice_clone_prompt") == 1
+    assert "_preprocessed_prompt_size(" in pace
 
 
-def test_recipe_moves_when_the_step_count_or_trim_changes():
-    plain = recipe_id(num_step=16, preprocess_prompt=False)
-    assert plain == f"omnivoice-fp16-step16-raw-{piece_recipe_id()}"
-    assert recipe_id(num_step=32, preprocess_prompt=False) != plain
-    assert recipe_id(num_step=16, preprocess_prompt=True) != plain
+def test_recipe_moves_when_the_step_count_changes():
+    plain = recipe_id(num_step=16)
+    assert plain == f"omnivoice-fp16-step16-trim-{piece_recipe_id()}"
+    assert recipe_id(num_step=32) != plain
 
 
 def test_recipe_names_the_piece_and_join_recipe():
@@ -107,7 +112,7 @@ def test_recipe_names_the_piece_and_join_recipe():
     lost coherence (Whisper match 0.013 on `job 252d55ad`), are different
     audio from a sentence-split, equal-power join.
     """
-    recipe = recipe_id(num_step=16, preprocess_prompt=False)
+    recipe = recipe_id(num_step=16)
     assert recipe.endswith(f"-{piece_recipe_id()}")
     # Neither the previous gate (1000 s) nor the old no-gate shape.
     assert "c1000" not in recipe
@@ -118,8 +123,8 @@ def test_batch_requires_one_reference_and_a_transcript():
     parsed = parse_batch_request(_body())
     assert parsed["reference_transcript"] == "hello there"
     assert parsed["items"][0]["key"] == "s0"
-    assert parsed["preprocess_prompt"] is False
-    assert parsed["recipe"] == f"omnivoice-fp16-step16-raw-{piece_recipe_id()}"
+    assert "preprocess_prompt" not in parsed
+    assert parsed["recipe"] == f"omnivoice-fp16-step16-trim-{piece_recipe_id()}"
 
     with pytest.raises(OmniVoiceRequestError):
         parse_batch_request(_body(reference_transcript="  "))
@@ -144,11 +149,52 @@ def test_speed_is_optional_and_only_slows():
     assert "self.model.generate(**gen_kwargs)" in src
 
 
-def test_request_preprocess_flag_is_what_the_recipe_names():
-    parsed = parse_batch_request(_body(preprocess_prompt=True, num_step=32))
-    assert parsed["preprocess_prompt"] is True
+def test_the_reference_trim_is_not_a_request_option():
+    parsed = parse_batch_request(_body(preprocess_prompt=False, num_step=32))
+    assert "preprocess_prompt" not in parsed
     assert parsed["num_step"] == 32
     assert parsed["recipe"] == f"omnivoice-fp16-step32-trim-{piece_recipe_id()}"
+    src = (Path(__file__).parent / "omnivoice_worker.py").read_text()
+    assert 'preprocess_prompt=True' in src
+    assert 'parsed["preprocess_prompt"]' not in src
+
+
+def _pace_body(**overrides):
+    raw = {
+        "pace": True,
+        "reference_audio_base64": base64.b64encode(b"RIFFclip").decode("ascii"),
+        "reference_transcript": "first sentence.",
+        "sample_audio_base64": base64.b64encode(b"RIFFsample").decode("ascii"),
+        "sample_transcript": "first sentence. and the rest of the sample.",
+    }
+    raw.update(overrides)
+    return raw
+
+
+def test_pace_request_carries_the_clip_and_the_whole_sample_and_no_items():
+    assert is_pace_request(_pace_body())
+    assert not is_pace_request(_pace_body(items=[{"key": "s0", "text": "Hi."}]))
+    assert not is_pace_request(_body())
+    parsed = parse_pace_request(_pace_body())
+    assert parsed["reference_audio"] == b"RIFFclip"
+    assert parsed["sample_audio"] == b"RIFFsample"
+    assert parsed["sample_transcript"].startswith("first sentence.")
+    for field in ("sample_audio_base64", "reference_transcript", "sample_transcript"):
+        with pytest.raises(OmniVoiceRequestError):
+            parse_pace_request(_pace_body(**{field: " "}))
+
+
+def test_pace_is_the_clip_length_over_its_words_at_the_sample_pace():
+    # The sample paces the clip's words at 100 tokens; the clip is 92 long.
+    assert pace_from_estimate(92, 100.0) == pytest.approx(0.92)
+    # The clip is the whole sample, so the two estimates agree.
+    assert pace_from_estimate(300, 300.0) == 1.0
+    # A clip slower than its sample is not sped up; the request range ends at 1.
+    assert pace_from_estimate(110, 100.0) == 1.0
+    assert pace_from_estimate(10, 100.0) == 0.75
+    # Nothing to compare: the clip's own pace.
+    assert pace_from_estimate(0, 100.0) == 1.0
+    assert pace_from_estimate(100, 0.0) == 1.0
 
 
 def test_endpoint_annotates_request_so_fastapi_reads_headers_not_a_query_param():

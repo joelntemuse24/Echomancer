@@ -23,7 +23,6 @@ import {
   OMNIVOICE_USAGE_ACTION,
   omnivoiceCacheVariant,
   omnivoiceNumStep,
-  omnivoicePreprocess,
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
 
@@ -180,7 +179,8 @@ export async function synthesizeOmniVoiceBatch(opts: {
   signal?: AbortSignal;
   reference?: CloneReference;
   /**
-   * Pace for this call: min(1, 160 / whole-sample wpm), clamped to 0.75–1.0.
+   * Pace for this call: the clone's measured pace, or a slower chosen speed,
+   * inside 0.75–1.0.
    * Omitted when this call builds the reference and uses that pace.
    */
   speed?: number;
@@ -223,7 +223,6 @@ export async function synthesizeOmniVoiceBatch(opts: {
     items: opts.items.map((item) => ({ key: item.key, text: item.text })),
     seed: opts.seed,
     num_step: omnivoiceNumStep(),
-    preprocess_prompt: omnivoicePreprocess(),
   };
   if (typeof speed === "number" && Number.isFinite(speed)) requestBody.speed = speed;
   const body = JSON.stringify(requestBody);

@@ -61,9 +61,10 @@ export function omnivoiceFallbackPin(
 
 /**
  * Cache identity. The prefix matches `recipe_id` in
- * `modal/omnivoice_contract.py` (fp16, step count, container reference
- * trim). `-ref4` is the stored reference version. `-w160` is the whole-sample
- * pace target, so a take paced from the 10s window is not replayed.
+ * `modal/omnivoice_contract.py` (fp16, step count, and the reference trim,
+ * which is always on). `-ref5` is the stored reference version. `-pe` says the
+ * pace comes from the model's own estimator, so a take paced from a wpm target
+ * is not replayed.
  *
  * `-p…` names the container's piece recipe, because that is what decides the
  * audio: a sentence at 15 s and an equal-power join is not the take that
@@ -75,7 +76,8 @@ export function omnivoiceFallbackPin(
  * The upstream `audio_chunk_threshold` is not in here: it is derived per call
  * and every value at or above the longest piece renders identical audio.
  *
- * `-spd` is the pace sent on the request.
+ * `-spd` is the pace sent on the request: the clone's measured pace, or a
+ * slower speed the person chose.
  * Sparse and normal keeps differ in the hashed section text, not here.
  */
 export function omnivoiceCacheVariant(
@@ -83,11 +85,10 @@ export function omnivoiceCacheVariant(
   speed?: number | null
 ): string {
   const step = omnivoiceNumStep(env);
-  const trim = omnivoicePreprocess(env) ? "trim" : "raw";
-  // `-ref4` is the stored reference version. Moving it retires takes made
+  // `-ref5` is the stored reference version. Moving it retires takes made
   // from a reference picked by the older rule, because the window decides
   // the pace and brightness the model copies.
-  return `omnivoice-fp16-step${step}-${trim}-ref${OMNIVOICE_REFERENCE_VERSION}-w160-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}`;
+  return `omnivoice-fp16-step${step}-trim-ref${OMNIVOICE_REFERENCE_VERSION}-pe-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}`;
 }
 
 /** The piece/join recipe, readable on purpose (see {@link omnivoiceCacheVariant}). */
@@ -113,11 +114,6 @@ export function omnivoiceSpeedLabel(speed?: number | null): string {
 
 export function omnivoiceNumStep(env: NodeJS.ProcessEnv = process.env): number {
   return clampInt(env.OMNIVOICE_NUM_STEP, OMNIVOICE_NUM_STEP_DEFAULT, 8, 64);
-}
-
-/** One upstream silence trim. Off unless `OMNIVOICE_PREPROCESS=1`. */
-export function omnivoicePreprocess(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (env.OMNIVOICE_PREPROCESS ?? "").trim() === "1";
 }
 
 /**
