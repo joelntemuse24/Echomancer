@@ -4,7 +4,6 @@
  * completion is kept. No paid provider and no Modal API.
  */
 
-import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {

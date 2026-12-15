@@ -3,7 +3,6 @@
  * it is already on PATH. A 200-job burst uses the fake speech provider.
  */
 
-import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";

@@ -70,7 +70,7 @@ function flowSuite(kind: "mouse" | "touch") {
       ? page.getByTestId("make").tap()
       : page.getByTestId("make").click();
 
-  test("lands on the player within ~1s while extract and suggestion are still pending", async ({
+  test("lands on the player within ~1s while extract is still pending", async ({
     page,
   }) => {
     const uploadId = randomUUID();
@@ -78,7 +78,6 @@ function flowSuite(kind: "mouse" | "touch") {
     await page.goto(`/voice-flow?upload=${uploadId}`);
 
     await expect(page.getByTestId("extract-status")).toHaveText("preparing");
-    await expect(page.getByTestId("suggest")).toHaveText("Suggestion pending…");
     const historyBefore = await page.evaluate(() => history.length);
 
     const start = Date.now();

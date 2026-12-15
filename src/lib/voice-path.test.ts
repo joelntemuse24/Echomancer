@@ -171,7 +171,6 @@ describe("selectionOnStandardPath", () => {
         stockIds,
         cloneIds,
         explicitStockId: "drew",
-        suggestedId: "ava",
         narratorTouched: false,
       })
     ).toBe("clone:abc");
@@ -183,20 +182,18 @@ describe("selectionOnStandardPath", () => {
         selectedId: null,
         stockIds,
         cloneIds,
-        suggestedId: null,
         narratorTouched: false,
       })
     ).toBe("drew");
   });
 
-  it("still prefers a touched stock voice over the suggestion", () => {
+  it("keeps a touched stock voice", () => {
     expect(
       selectionOnStandardPath({
         selectedId: "libby",
         stockIds,
         cloneIds,
         explicitStockId: "libby",
-        suggestedId: "ava",
         narratorTouched: true,
       })
     ).toBe("libby");

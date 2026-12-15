@@ -166,7 +166,6 @@ import { enqueueOmniVoiceSectionQa } from "@/lib/tts/omnivoice-qa";
 import {
   fishPerformanceEnabled,
   fishSectionCacheText,
-  uploadIdFromContentPath,
   type PerformanceMark,
 } from "@/lib/tts/fish-performance";
 import {

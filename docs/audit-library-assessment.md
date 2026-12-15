@@ -16,13 +16,13 @@ well-maintained library could replace each one.
 | Whole-book cleanup | `deterministic-clean.ts` | none (no model) | pure function of the text |
 | Chapter detection | `chapter-ai.ts` | same family, `CHAPTER_AI_MODEL` override | 150k-char windows, 5k overlap, strict JSON schema |
 | Chapter choice (low-confidence) | `chapter-choice.ts` | cleanup model | numbered candidates → indexes |
-| Narrator suggestion | *derived*, `narrator-suggestion.ts` | **no model call** — majority vote over chunk notes | — |
+| Narrator suggestion | removed with listen-prep | was a majority vote over chunk notes; the route and the picker poll are gone | — |
 | Printed-TOC topic placement | `topic-embed.ts` | `qwen/qwen3-embedding-8b` ($0.01/1M) | ~1 embedding per topic + per candidate paragraph |
 | Section transcript QA | `transcript-qa.ts` | **self-hosted Whisper** (default); `deepgram/nova-3` opt-in | one STT per section, budget scales with audio |
 
-Correction worth recording: the narrator suggestion looks like an LLM call in
-the docs, but `narratorFromChunkNotes` is a deterministic majority vote over
-notes the cleanup pass already produced. There is no second call to remove.
+The narrator suggestion was a majority vote over notes the cleanup pass
+produced. Both the vote and that pass are gone; nothing on the upload path
+calls a model.
 
 ## Assessment per use case
 

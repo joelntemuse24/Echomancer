@@ -176,7 +176,6 @@ const defaultVoiceFlowConfig = () => ({
   readyAfter: 2, // polls before ready when mode = "ready-after"
   deadPolls: 0, // first K status polls die at the network level
   jobHang: false, // POST /api/jobs never answers
-  narratorHang: true, // legacy flag kept for old fixtures
 });
 const voiceFlowConfigs = new Map();
 const voiceFlowPolls = new Map();
@@ -279,20 +278,6 @@ async function handleApi(req, res, url) {
       charCount: 0,
       storagePath: `pdfs/${uploadId}/content.txt`,
     });
-  }
-  if (req.method === "GET" && url.pathname.endsWith("/narrator")) {
-    const uploadId = url.pathname.split("/")[4] || "unknown";
-    const config = {
-      ...defaultVoiceFlowConfig(),
-      ...(voiceFlowConfigs.get(uploadId) || {}),
-    };
-    requests.push({
-      method: "GET",
-      url: "/api/pdf/upload/:id/narrator",
-      uploadId,
-    });
-    if (config.narratorHang) return; // legacy flag: no answer yet
-    return json(res, 200, { recommendation: "Andrew (recommended)" });
   }
   if (req.method === "POST" && url.pathname === "/api/jobs") {
     const body = JSON.parse((await readBody(req)).toString("utf-8") || "{}");

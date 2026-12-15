@@ -1679,7 +1679,6 @@ docker-compose.yml # Optional Docker path (pm2 is primary)
 WORKER.md # VPS + pm2 + Caddy (`worker.echomancer.xyz`) runbook
 src/app/api/pdf/upload/          # JSON presign
 src/app/api/pdf/upload/[id]/     # complete + poll
-src/app/api/pdf/upload/[id]/narrator/ # DeepSeek stock suggestion on the cleaned book
 src/app/api/pdf/upload/[id]/object/ # local PUT (dev/tests only)
 src/app/api/text/upload/ # Paste text or a public URL (same content.txt ownership shape)
 src/app/api/auth/[...nextauth]/ # Auth.js Google OAuth + CSRF

@@ -51,7 +51,6 @@ const SLIM_ROUTES = [
   "/api/jobs/[id]/stream",
   "/api/jobs/[id]/markup",
   "/api/jobs/[id]/transcript",
-  "/api/pdf/upload/[id]/narrator",
   "/api/pdf/upload/[id]/object",
   "/dashboard/**",
   "/sign-in/**",
