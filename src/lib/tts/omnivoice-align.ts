@@ -45,8 +45,13 @@ function cleanWords(words: TimedWord[]): TimedWord[] {
 /** A word that ends this close to the cut still belongs in it. */
 const WORD_END_SLACK_SEC = 0.02;
 
-/** A word that closes a sentence: . ? or !, with any closing quote or bracket after it. */
-const SENTENCE_END = /[.?!]["'\u201d\u2019)\]]*$/;
+/**
+ * A word that closes a sentence: . ? or !, with any closing quote or bracket
+ * after it. An ellipsis does not. Whisper writes "word..." for speech that is
+ * cut off or trails away, so a sample that stops mid-word would otherwise end
+ * on a clipped syllable and be taken for a finished sentence.
+ */
+const SENTENCE_END = /(?<![.\u2026])[.?!]["'\u201d\u2019)\]]*$/;
 
 function wordsInside(words: TimedWord[], start: number, seconds: number): TimedWord[] {
   const limit = start + seconds;

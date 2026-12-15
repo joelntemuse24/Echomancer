@@ -168,6 +168,19 @@ describe("OmniVoice reference window", () => {
       }
     });
 
+    it("an ellipsis is not a sentence end: a sample cut off mid-word stops at the last real one", () => {
+      for (const mark of ["...", "\u2026"]) {
+        const { words, sampleEnd } = speech([sentence(8), sentence(3, mark)], { trailingPause: false });
+        const window = referenceWindowForWords(words, { sampleEndSec: sampleEnd })!;
+        expect(window.endsOn).toBe("sentence");
+        expect(window.wholeSample).toBe(false);
+        expect(window.words).toHaveLength(8);
+        expect(window.end).toBeLessThanOrEqual(words[8]!.start);
+      }
+      const { words } = speech([sentence(3, "...")]);
+      expect(referenceWindowForWords(words)!.endsOn).toBe("word");
+    });
+
     it("a comma is not a sentence end", () => {
       const { words } = speech([sentence(8, ","), sentence(50, "")]);
       expect(referenceWindowForWords(words)!.endsOn).toBe("word");
