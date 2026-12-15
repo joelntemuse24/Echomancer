@@ -18,7 +18,6 @@ import {
 } from "@/lib/book-chapters";
 import { relocatePageStarts } from "@/lib/page-offsets";
 import { locateBlockStarts } from "@/lib/block-projection";
-import { scheduleListenPrep } from "@/lib/tts/listen-prep-cache";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
 import { normalizeSourceText } from "@/lib/source-text";
 import { uploadFile } from "@/lib/storage";
@@ -248,8 +247,6 @@ export async function POST(request: NextRequest) {
       byteSize: bytes.length,
       charCount: text.length,
     });
-
-    scheduleListenPrep(fileId);
 
     const response = NextResponse.json({
       uploadId: fileId,

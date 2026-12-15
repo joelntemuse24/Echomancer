@@ -28,14 +28,12 @@ import {
 } from "@/lib/tts/omnivoice-prewarm";
 import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
-import { prepareUploadForListening } from "@/lib/tts/listen-prep-cache";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
 import { releaseJobFlights } from "@/lib/remote/layer";
 import {
   extractInflightCount,
   prewarmNodeExtract,
   setExtractFinishedHandler,
-  setExtractListenPrepHandler,
   stopNodeExtracts,
 } from "@/worker/node-extract";
 import { acceptDocumentExtract, finishDocumentExtract } from "@/lib/cpu/extract-dispatch";
@@ -132,14 +130,6 @@ async function main(): Promise<void> {
   if (typeof remoteTimer === "object" && remoteTimer && "unref" in remoteTimer) {
     remoteTimer.unref();
   }
-  setExtractListenPrepHandler((uploadId) => {
-    void prepareUploadForListening(uploadId).catch((err) => {
-      console.warn(
-        `[takehome-worker] listen-prep failed for ${uploadId}`,
-        err instanceof Error ? err.message : err
-      );
-    });
-  });
   prewarmNodeExtract();
 
   const startedAt = Date.now();
@@ -398,14 +388,6 @@ async function handle(
           startCpuWarmKeepalive(() => postWarm("cpu", process.env, fetch));
         }
         return results;
-      },
-      startListenPrep: (uploadId) => {
-        void prepareUploadForListening(uploadId).catch((err) => {
-          console.warn(
-            `[takehome-worker] listen-prep failed for ${uploadId}`,
-            err instanceof Error ? err.message : err
-          );
-        });
       },
     });
     const payload = JSON.stringify(result.body);

@@ -578,54 +578,29 @@ and Libby until then. Synthesis for a stored Clara
 job uses `fishTtsProvider` **with** `reference_id`. Do not send OpenRouter
 catalog UUIDs.
 
-**Stock suggestion:** when extract is ready, the voice page calls
-`GET /api/pdf/upload/[id]/narrator` before it shows the Standard list. That
-call is separate from Whole-book cue markup. Markup runs later, after a
-voice is chosen. Cleanup starts when extract finishes and runs once
-per upload. Each chunk returns a short note (kind, tone, point of view,
-dialogue). The suggestion is the aggregate of those notes. It does not
-send the book again. The matching
-line is labeled in brackets: `Andrew (recommended)`. Articles, biography, and general
-nonfiction preselect Andrew (a new book stores Drew). History preselects
-George. Romance, cozy, and contemporary novels preselect Esther. While Ava
-is still listed, that suggestion highlights Ava. Any other
-novel may be a listed stock voice. Clones are never suggested. The person
-can always choose; a tap keeps their pick. The list waits at most a couple
-of seconds for the reply, then shows anyway. A missing key or a bad reply
-leaves the picker as it was. The list shows immediately. A short waiting
-line fills the suggestion in when the notes are ready. The cleaned text and
-a hash of the source are stored as `pdfs/<uploadId>/listen-cleaned.txt` and
-`listen-prep.json`, including when nothing was dropped. A chunk that failed
-or used the fallback model is retried on the next claim, up to three
-attempts, and only those chunks are sent again. A take-home script is
-never frozen behind a model pass: `buildAndPersistFrozenScript` uses a
-cleaned file already stored for this source, and otherwise freezes
-`deterministicPrepass(rawText)` and schedules the model pass in the
-background for the next book over that upload. The 24.8 s wait that
-preceded `sections.json` on `job 252d55ad` is gone; there is no
-`LISTEN_PREP_PASS_WAIT_MS` and nothing requeues a book for a skipped clean.
-It does not persist raw text. The cleanup model may drop a paragraph or replace it with spoken wording (links, glued words, lists, symbols, mangled entities). A replacement that deletes more than a tenth of the paragraph's letters is discarded and the original is read, unless the paragraph is clutter. The listen-prep pre-pass drops
-sequential page numbers, Gutenberg boilerplate, and an exact running
-header that sits above or below a page number at least five times.
-Digits are not stripped. A digit-stripped OCR match also drops
-refrains and diary heads, so it is not used; Souls-style `POLK`/`FOLK`
-heads stay for the model. PDF running heads
-and page numbers are removed at extract time from pdf.js positions
-(`pdf-furniture.ts`). A repeated edge line drops when it sits outside the
-body block. Blank pages do not set that block, and tops that jitter by a
-few points still count as one edge. A line inside the block stays, including
-the extra last line of a longer page. Page numbers that share an offset drop
-even when they sit one line below the text. Font size keeps a line
-only when it is an outlier in its group. A bare or numbered chapter,
-lecture, or letter heading stays unless that exact line repeats. Page
-numbers follow the page offset even when the box is taller than the body
-on that page. Roman folios use the same offset check.
-Edge lines only are kept for the pass. EPUB guide hrefs are full paths
-compared exactly. An empty fragment is ignored, and cover/nav files are
-not put back when the filter matches nothing. Nested `toc`/`loi` sections
-are removed, including `imprint`. Dedication and epigraph stay. A model drop that is
-mostly contents rows (page-number or roman tail, dot leaders, or
-Chapter/Part N) is kept through the body-sentence cap.
+**Cleanup:** there is no model call anywhere on the book path. `deterministic-clean.ts`
+is the only clean: it drops sequential page numbers, Gutenberg boilerplate, and
+an exact running header that sits above or below a page number at least five
+times, then normalizes numbers and abbreviations, leaving chapter headings as
+written. A take-home script is frozen from that clean alone —
+`buildAndPersistFrozenScript` calls `deterministicCleanText(rawText)` and keeps
+going. A `listen-cleaned.txt` or `listen-prep.json` an older deploy stored is
+no longer read, and nothing writes either name. The 24.8 s model wait that
+preceded `sections.json` on `job 252d55ad` cannot come back: no pass is
+scheduled, no chunk is retried, and no book is requeued for a skipped clean.
+PDF running heads and page numbers are removed at extract time from pdf.js
+positions (`pdf-furniture.ts`). A repeated edge line drops when it sits outside
+the body block. Blank pages do not set that block, and tops that jitter by a few
+points still count as one edge. A line inside the block stays, including the
+extra last line of a longer page. Page numbers that share an offset drop even
+when they sit one line below the text. Font size keeps a line only when it is an
+outlier in its group. A bare or numbered chapter, lecture, or letter heading
+stays unless that exact line repeats. Page numbers follow the page offset even
+when the box is taller than the body on that page. Roman folios use the same
+offset check. Edge lines only are kept for the pass. EPUB guide hrefs are full
+paths compared exactly. An empty fragment is ignored, and cover/nav files are
+not put back when the filter matches nothing. Nested `toc`/`loi` sections are
+removed, including `imprint`. Dedication and epigraph stay.
 
 **Randolph:** removed from the picker and from synthesis. A saved pick or a
 new request that names Randolph or Google Cloud TTS uses Andrew. A book
@@ -806,8 +781,8 @@ busy-not-cold backstop.
   publish read build that key with one function, so a stored 0.85 or 1.0
   does not miss the take the wave just wrote, and an explicit speed is
   the same number on both sides. The text sent to OmniVoice is
-  the frozen section after `normalizeNumbersAndAbbreviations`, including
-  when listen-prep already ran. Fish performance tags are not sent, and
+  the frozen section after `normalizeNumbersAndAbbreviations`. Fish
+  performance tags are not sent, and
   the section cache key is that same string. Starting at section index 2,
   transcript QA runs after the section is stored, on a worker queue of at most two local Whisper jobs
   (`OMNIVOICE_QA_CONCURRENCY`, otherwise one or two sized to the CPU).
@@ -1588,9 +1563,8 @@ reads storage and writes nothing. A real run copies those files to a
 timestamped sibling first. On a local disk the ID3 CHAP frames are rewritten
 in place when the new tag fits the existing padding. Object storage is left
 unchanged, because patching the header would re-upload the book. If the printed-toc path throws, resolution falls
-back to exact-key alignment. The LLM cleanup never drops a chapter heading line
-(`protectedHeadings` in the listen-prep record; an unprotected clean is
-re-run). At freeze the outline's `match` lines are the chapter markers when
+back to exact-key alignment. The deterministic clean never drops a chapter
+heading line. At freeze the outline's `match` lines are the chapter markers when
 at least half align, and the stored display titles replace the source lines.
 `sections.json` is stored before the first synthesis call. The anchored
 playback tree is built after that, one chapter per event-loop turn, and
@@ -1676,7 +1650,7 @@ src/lib/source-text.ts # The one paragraph pass for paste, URL, and upload text
 src/lib/upload-client.ts # Book + clone-sample presign → PUT storage
 src/lib/preview-audio.ts # One preview <audio>; a self-caused pause is not an error
 src/lib/tts/
- types.ts, pricing.ts, premium.ts, split-text.ts, speakable-text.ts, normalize-speakable.ts, delivery-settings.ts, narration-script.ts, fish-s2-cues.ts, narrator-suggestion.ts, narrator-recommendation.ts, ssml-pauses.ts, narration-pace.ts, eta.ts, section-size.ts
+ types.ts, pricing.ts, premium.ts, split-text.ts, speakable-text.ts, normalize-speakable.ts, delivery-settings.ts, narration-script.ts, fish-s2-cues.ts, deterministic-clean.ts, ssml-pauses.ts, narration-pace.ts, eta.ts, section-size.ts
  audio-guard.ts, accent-prompt.ts, preview-text.ts, voice-persona.ts, pcm-wav.ts, crossfade-audio.ts
  standard-voice.ts, curated-fish-stock.ts, browser-speech.ts, edge-tts.ts
  clone-sample-audio.ts, clone-sample-quality.ts, clone-sample-quality-metrics.ts, clone-sample-quality-analyze.ts, fish-clone.ts, reference-quality/{config,dsp,score,models,check,client,remaster}.ts, catalog/{allowlist,openrouter-catalog,voices.json,index}.ts
@@ -1732,19 +1706,13 @@ RESEND_API_KEY=... # Optional: email sign-in links. Needs AUTH_EMAIL_FROM too.
 AUTH_EMAIL_FROM=... # e.g. Echomancer <login@echomancer.xyz> (domain verified in Resend)
 
 # ── TTS Providers ──────────────────────────────────────
-OPENROUTER_API_KEY=... # Leftover catalog, listen-prep fallback, and section transcript QA (same key on the VM)
+OPENROUTER_API_KEY=... # Leftover catalog and section transcript QA (same key on the VM)
 FISH_API_KEY=... # Required for Fish voice cloning + cloned-voice synthesis
 # FISH_API_BASE_URL=https://api.fish.audio # optional override
 # YOUTUBE_API_KEY=... # Data API v3 search on the Clone screen (Vercel). Signed-in users only. search.list is 100 quota units; videos.list is durations only. Not used to download audio.
 # YT_SERVER_CLIPS_EMAILS=you@gmail.com # Allowlist for server-side YouTube sections. APIFY_TOKEN stays on the worker only.
-# LISTEN_PREP_MODEL=xiaomi/mimo-v2.6-flash # Whole-book cleanup. Reasoning off for xiaomi/* (MiMo ignores minimal and spends the output budget). Strict json_schema. Provider order DeepInfra, Xiaomi, GMICloud; fallbacks off so Novita is not used.
-# FISH_S2_PERFORMANCE=1 # Off unless set. Fish sections get validated S2 tags (lexical cues plus listen-prep marks on the existing cleanup request). No second model call, and the marks read is not awaited. Hosted sampling stays at the API default.
+# FISH_S2_PERFORMANCE=1 # Off unless set. Fish sections get validated S2 tags from lexical cues in the text. No model call, and nothing to read first. Hosted sampling stays at the API default.
 # FISH_S2_HOSTED_SAMPLING=1 # Separate from the tags. Sends MODAL_S2_SAMPLING (default 0.9,0.9) on the hosted Fish body. Off, because 0.9 adds clone variance on untagged sentences and was not measured as safer than the API 0.7/0.7. The self-hosted container already uses 0.9.
-# LISTEN_PREP_REASONING=off # off | minimal. Default off for xiaomi/*, minimal for other primary models. The DeepSeek fallback stays off.
-# LISTEN_PREP_FALLBACK_MODEL=deepseek/deepseek-v4.1-flash # Together then DeepInfra. Prose check stays on. Then the pre-pass result.
-# LISTEN_PREP_CONCURRENCY=8 # parallel chunks per book, 1–32
-# LISTEN_PREP_GLOBAL_CONCURRENCY=20 # requests in flight across books on the worker
-# LISTEN_PREP_CHUNK_TIMEOUT_MS=20000 # per attempt, 1s–120s. One retry after ~2.5s on 429 or 5xx.
 # CHAPTER_CLASSIFIER=1 # optional local zero-shot model for borderline plain-text heading lines. CPU, ~13 ms/line. Vetoes only.
 # CHAPTER_CLASSIFIER_VETO_BELOW=0.22 # heading score below which an accepted marker is dropped
 # CHAPTER_CLASSIFIER_PROMOTE_ABOVE=0.72 # score above which a rejected line is added (needs CHAPTER_CLASSIFIER_PROMOTE=1)

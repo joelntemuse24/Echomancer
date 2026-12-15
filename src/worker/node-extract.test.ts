@@ -1,12 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { requestListenPrepHandoff } from "@/worker/extract-ipc";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   extractChildExecArgv,
   extractInflightCount,
   installExtractChildSpawner,
   resetNodeExtractForTests,
   setExtractFinishedHandler,
-  setExtractListenPrepHandler,
   startNodeExtract,
 } from "@/worker/node-extract";
 
@@ -111,11 +109,11 @@ describe("warm extract child", () => {
     });
   }
 
-  it("reuses one warm child and hands listen-prep to the parent before the next book", () => {
+  it("reuses one warm child and wakes the parent before the next book", () => {
     install();
-    const prep: string[] = [];
-    setExtractListenPrepHandler((uploadId) => {
-      prep.push(uploadId);
+    const finished: string[] = [];
+    setExtractFinishedHandler((uploadId) => {
+      finished.push(uploadId);
     });
 
     expect(startNodeExtract("upload-1")).toEqual({
@@ -131,23 +129,13 @@ describe("warm extract child", () => {
     });
 
     children[0]!.emit("message", {
-      type: "listen-prep",
-      uploadId: "upload-1",
-      requestId: 1,
-    });
-    expect(prep).toEqual(["upload-1"]);
-    expect(children[0]!.sent).toContainEqual({
-      type: "listen-prep-ack",
-      requestId: 1,
-    });
-
-    children[0]!.emit("message", {
       type: "done",
       requestId: 1,
       status: "ready",
       charCount: 20,
       heapMb: 40,
     });
+    expect(finished).toEqual(["upload-1"]);
     expect(startNodeExtract("upload-2").started).toBe(true);
     expect(children).toHaveLength(1);
     expect(children[0]!.sent).toContainEqual({
@@ -204,45 +192,5 @@ describe("warm extract child", () => {
     replacement.emit("message", { type: "ready" });
     expect(startNodeExtract("upload-next").started).toBe(true);
     expect(extractInflightCount()).toBe(1);
-  });
-});
-
-describe("requestListenPrepHandoff", () => {
-  it("resolves on the parent ack without running the fallback", async () => {
-    const sent: unknown[] = [];
-    const fallback = vi.fn(async () => {});
-    let settle: (() => void) | null = null;
-    const done = requestListenPrepHandoff({
-      uploadId: "u",
-      requestId: 7,
-      send: (message) => {
-        sent.push(message);
-        return true;
-      },
-      onAck: (_id, fn) => {
-        settle = fn;
-      },
-      fallback,
-      timeoutMs: 50,
-    });
-    settle!();
-    await done;
-    expect(sent).toEqual([
-      { type: "listen-prep", uploadId: "u", requestId: 7 },
-    ]);
-    expect(fallback).not.toHaveBeenCalled();
-  });
-
-  it("runs the fallback when the parent never acks", async () => {
-    const fallback = vi.fn(async () => {});
-    await requestListenPrepHandoff({
-      uploadId: "u",
-      requestId: 3,
-      send: () => true,
-      onAck: () => {},
-      fallback,
-      timeoutMs: 5,
-    });
-    expect(fallback).toHaveBeenCalledWith("u");
   });
 });

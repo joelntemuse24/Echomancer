@@ -10,7 +10,7 @@ Whole book runs on this process. Vercel only enqueues `POST /jobs`.
 does not pay process startup again. It does not take a Whole-book
 concurrency slot. Parsing stays in the child; the parent's heap flags
 (and `EXTRACT_CHILD_MEMORY_MB`, when set) still cap it. After a successful
-read the child waits until this process has accepted listen-prep. Cloudflare
+read the child reports done and the parent wakes the drain. Cloudflare
 `workers/extract` is the next host when this process is unreachable or
 returns 503. Vercel is the last resort. No extra apt package: the parse is
 the same unpdf / mammoth / JSZip pipeline, not Poppler.
@@ -257,15 +257,9 @@ See `env.worker.example`. Same Turso + R2 + TTS keys as Vercel, plus:
 | `TTS_QA_WHISPER_MODEL` | `base` | Whisper size for the local path. `base` int8 is ~5% WER on neural TTS at RTF ~0.02; `small` is ~6% at RTF ~0.05. Both keep well ahead of Edge synthesis (~3.8 audio-sec per wall-sec). |
 | `TTS_QA_WHISPER_PYTHON` / `TTS_QA_WHISPER_SCRIPT` | `python3` / `scripts/whisper-qa.py` | Interpreter and sidecar path. Needs `pip install faster-whisper` and ffmpeg on PATH. |
 | `TTS_QA_WHISPER_BUDGET_MS` | scales with audio | Override the per-transcription wall cap. Default is `audioSeconds x 0.4`, floored at 10s and capped at 180s — a flat 5s was too short for a 227s section. |
-| `OPENROUTER_API_KEY` | same as Vercel | Listen-prep fallback, and section transcript QA **when `TTS_QA_PROVIDER=deepgram`**. The request runs on a worker thread and is aborted at `TTS_QA_BUDGET_MS` (max 5s). `TTS_SECTION_QA_ENABLED=0` skips QA entirely. |
+| `OPENROUTER_API_KEY` | same as Vercel | Section transcript QA **when `TTS_QA_PROVIDER=deepgram`**. The request runs on a worker thread and is aborted at `TTS_QA_BUDGET_MS` (max 5s). `TTS_SECTION_QA_ENABLED=0` skips QA entirely. |
 | `TTS_SECTION_QA_ENABLED` | unset (on) | `0` / `false` / `off` / `no` skips QA and logs `qa skipped: disabled`. |
 | `TTS_SQUEAK_CHECK` | unset (off) | Post-Fish squeak detection and notch. Leave unset. A labelled set of 20 excerpts, 10 of them spectral-detector hits, had 0 true squeaks (0/10 true positives), so the notch was cutting normal speech. `1` turns the check back on. `TTS_SQUEAK_REGENERATE=1` also re-speaks the whole section. |
-| `LISTEN_PREP_MODEL` | `xiaomi/mimo-v2.6-flash` | Cleanup model. Temperature 0, reasoning off, strict JSON schema, provider order DeepInfra, Xiaomi, GMICloud (`allow_fallbacks` false). 4000 output tokens, 20s per attempt, one retry on 429 or 5xx. |
-| `LISTEN_PREP_REASONING` | `off` for `xiaomi/*`, else `minimal` | `off` or `minimal`. MiMo ignores `minimal` and spends the output budget on reasoning. The DeepSeek fallback stays off. |
-| `LISTEN_PREP_FALLBACK_MODEL` | `deepseek/deepseek-v4.1-flash` | Used after the primary attempt fails. Provider order Together then DeepInfra, reasoning off. The prose check stays on. Then the chunk keeps the pre-pass text. |
-| `LISTEN_PREP_CONCURRENCY` | `8` | Chunks in flight for one book. |
-| `LISTEN_PREP_GLOBAL_CONCURRENCY` | `20` | Requests in flight across books on this worker. |
-| `LISTEN_PREP_CHUNK_TIMEOUT_MS` | `20000` | Per attempt. |
 | `ECHOMANCER_SCRATCH_DIR` | `os.tmpdir()/echomancer` | Per-job finalize scratch. Removed after upload. |
 | `ECHOMANCER_SCRATCH_MAX_AGE_HOURS` | 24 | Startup and periodic sweep of dirs older than this. |
 | `ECHOMANCER_SCRATCH_SWEEP_MS` | 900000 | Sweep interval. Values under 60s are ignored. |

@@ -1059,14 +1059,14 @@ describe("nudgeStaleTakehomeJobIfNeeded", () => {
 });
 
 describe("freeze does not wait on a model pass", () => {
-  it("starts speech in the same tick instead of waiting for listen-prep", async () => {
+  it("starts speech in the same tick because the clean makes no model call", async () => {
     await seedTakehomeJob("Hello world. ".repeat(40));
     const fake = await useProvider();
     const { runTakehomeWave } = await import("@/lib/tts/process-job");
 
-    // No listen-prep key and no cleaned file for this upload: the old path
-    // ran a model pass here (24.8 s on job 252d55ad) and could requeue the
-    // whole book when it did not fit. Freeze is deterministic now.
+    // No cleaned file and no model key for this upload. The old path ran a
+    // model pass here (24.8 s on job 252d55ad) and could requeue the whole
+    // book when it did not fit. Freeze is deterministic now.
     await runTakehomeWave(JOB_ID, 8_000);
 
     expect(fake.calls.length).toBeGreaterThan(0);

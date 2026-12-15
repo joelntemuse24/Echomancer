@@ -1,7 +1,7 @@
 /**
  * Bounded-concurrency async map.
  *
- * Five modules had their own copy of this loop (`listen-prep`, `chapter-ai`,
+ * Several modules had their own copy of this loop (`deterministic-clean`, `chapter-ai`,
  * `concat-audio`, `section-master`, `stream-finalize`). They differ only in
  * whether the callback is handed the index, so this one always passes it.
  *

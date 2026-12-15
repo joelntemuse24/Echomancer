@@ -170,13 +170,13 @@ const clientLogs = [];
 
 // Voice-flow mocks, keyed by upload id so parallel spec files cannot disturb
 // each other's scenario. Defaults mirror the owner report: extraction is
-// in flight and never finishes, and the narrator suggestion is slow.
+// in flight and never finishes.
 const defaultVoiceFlowConfig = () => ({
   mode: "extracting", // "extracting" | "ready-after"
   readyAfter: 2, // polls before ready when mode = "ready-after"
   deadPolls: 0, // first K status polls die at the network level
   jobHang: false, // POST /api/jobs never answers
-  narratorHang: true, // narrator suggestion never answers
+  narratorHang: true, // legacy flag kept for old fixtures
 });
 const voiceFlowConfigs = new Map();
 const voiceFlowPolls = new Map();
@@ -291,7 +291,7 @@ async function handleApi(req, res, url) {
       url: "/api/pdf/upload/:id/narrator",
       uploadId,
     });
-    if (config.narratorHang) return; // slow listen-prep: no answer yet
+    if (config.narratorHang) return; // legacy flag: no answer yet
     return json(res, 200, { recommendation: "Andrew (recommended)" });
   }
   if (req.method === "POST" && url.pathname === "/api/jobs") {

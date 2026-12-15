@@ -434,32 +434,9 @@ describe("200-job burst", () => {
     const text = "The harbor was quiet after the rain.";
     const paths: string[] = [];
     const { uploadFile } = await import("@/lib/storage");
-    const hash = createHash("sha256").update(text, "utf8").digest("hex");
     for (let i = 0; i < users.length; i++) {
       const uploadId = `4444444${i}-4444-4444-8444-444444444444`;
       paths.push(await seedUpload({ id: uploadId, userId: users[i]!, text }));
-      await uploadFile(
-        `pdfs/${uploadId}`,
-        "listen-cleaned.txt",
-        Buffer.from(text),
-        "text/plain"
-      );
-      await uploadFile(
-        `pdfs/${uploadId}`,
-        "listen-prep.json",
-        Buffer.from(
-          JSON.stringify({
-            status: "done",
-            sourceHash: hash,
-            narratorSettled: true,
-            protectedHeadings: true,
-            notes: [],
-            narrator: null,
-            model: "test",
-          })
-        ),
-        "application/json"
-      );
     }
     const userById = new Map<string, string>();
     for (let i = 0; i < 200; i++) {

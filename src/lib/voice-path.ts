@@ -128,16 +128,14 @@ export function voicesForMainList<T extends PathVoice>(voices: T[]): T[] {
 }
 
 /**
- * Standard-path highlight. A chosen clone stays chosen. Stock auto-pick
- * still runs only over stock ids, so a suggestion cannot land on a clone
- * and a clone cannot become the default.
+ * Standard-path highlight. A chosen clone stays chosen. The stock auto-pick
+ * runs only over stock ids, so a clone cannot become the default.
  */
 export function selectionOnStandardPath(input: {
   selectedId: string | null;
   stockIds: readonly string[];
   cloneIds: readonly string[];
   explicitStockId?: string | null;
-  suggestedId?: string | null;
   narratorTouched: boolean;
 }): string | null {
   if (input.selectedId && input.cloneIds.includes(input.selectedId)) {
@@ -151,7 +149,6 @@ export function selectionOnStandardPath(input: {
   return resolveStockSelection({
     availableIds: input.stockIds,
     explicitId,
-    suggestedId: input.suggestedId,
   });
 }
 

@@ -23,7 +23,7 @@ return "openrouter";
 ```
 
 So the enabling variable was simply **`OPENROUTER_API_KEY`**, which the worker
-already sets for listen-prep. Any worker with that key ran Nova-3 on every
+already sets for the leftover catalog. Any worker with that key ran Nova-3 on every
 section. There was no `TTS_QA_PROVIDER`, no model switch, and no separate
 Nova-3 credential — it billed through the OpenRouter account behind that key.
 

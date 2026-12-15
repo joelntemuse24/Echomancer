@@ -48,7 +48,6 @@ import {
 import { toast } from "sonner";
 import { PREVIEW_TEXT, sniffPreviewMime } from "@/lib/tts/preview-text";
 import { PreviewAudioController } from "@/lib/preview-audio";
-import type { NarratorRecommendation } from "@/lib/tts/narrator-suggestion";
 import {
   cancelBrowserSpeech,
   speakPreviewForStockVoice,
@@ -152,10 +151,6 @@ type VoicesPayload = {
 
 type AccentId = "american" | "british" | "australian" | "irish" | "other";
 type VibeId = "calm" | "warm" | "upbeat" | "smooth" | "dramatic" | "clear";
-
-/** Narrator suggestions are a nicety: a slow poll that gives up after two minutes. */
-const NARRATOR_POLL_MS = 10_000;
-const NARRATOR_POLL_GIVE_UP_MS = 2 * 60_000;
 
 interface CatalogVoice {
   id: string;
@@ -365,9 +360,6 @@ export default function VoiceSelectionPage() {
     chars: extractChars,
     error: extractError,
   } = useUploadExtractStatus(uploadId || null, { charCount });
-  const [narrator, setNarrator] = useState<NarratorRecommendation | null>(null);
-  const [narratorSettled, setNarratorSettled] = useState(!uploadId);
-  const [narratorPending, setNarratorPending] = useState(false);
   const previewAudioRef = useRef<PreviewAudioController | null>(null);
   const browserSpeechActiveRef = useRef(false);
   const previewCacheRef = useRef<Map<string, { url: string; mime: string }>>(
@@ -410,85 +402,6 @@ export default function VoiceSelectionPage() {
     if (!pick?.catalogVoiceId.startsWith("clone:")) return;
     requestOmniVoicePageWarm(pick.catalogVoiceId, true);
   }, [identity?.signedIn]);
-
-  useEffect(() => {
-    if (!uploadId || extractStatus === "failed") {
-      setNarratorSettled(true);
-      return;
-    }
-    // The query string is empty on the server render. Once the upload id
-    // arrives, this pass is still open so the waiting line can show.
-    if (extractStatus !== "ready") {
-      setNarratorSettled(false);
-      return;
-    }
-    let cancelled = false;
-    let timer = 0;
-    let stopTimer = 0;
-    let inFlight = false;
-    // A suggestion is a nicety here: poll on a slow timer, give up after two
-    // minutes, skip ticks in a hidden tab, and pick the wait back up when the
-    // listener returns.
-    const stop = () => {
-      window.clearTimeout(timer);
-      window.clearTimeout(stopTimer);
-    };
-    const finish = () => {
-      stop();
-      if (!cancelled) {
-        setNarratorPending(false);
-        setNarratorSettled(true);
-      }
-    };
-    const pull = () => {
-      if (cancelled || inFlight) return;
-      if (document.visibilityState === "hidden") {
-        timer = window.setTimeout(pull, NARRATOR_POLL_MS);
-        return;
-      }
-      inFlight = true;
-      void fetch(`/api/pdf/upload/${uploadId}/narrator`)
-        .then(async (res) => {
-          if (cancelled) return;
-          if (!res.ok) {
-            stop();
-            setNarratorSettled(true);
-            return;
-          }
-          const data = (await res.json()) as {
-            narrator?: NarratorRecommendation | null;
-            pending?: boolean;
-          };
-          if (data.narrator?.catalogVoiceId) setNarrator(data.narrator);
-          const pending = data.pending === true && !data.narrator?.catalogVoiceId;
-          setNarratorPending(pending);
-          if (!pending) {
-            finish();
-            return;
-          }
-          timer = window.setTimeout(pull, NARRATOR_POLL_MS);
-        })
-        .catch(() => {
-          if (!cancelled) setNarratorSettled(true);
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    const onVisible = () => {
-      if (cancelled || document.visibilityState === "hidden") return;
-      window.clearTimeout(timer);
-      pull();
-    };
-    pull();
-    stopTimer = window.setTimeout(finish, NARRATOR_POLL_GIVE_UP_MS);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      cancelled = true;
-      stop();
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [uploadId, extractStatus]);
 
   useEffect(() => {
     if (previewCooldownUntil <= Date.now()) return;
@@ -682,7 +595,6 @@ export default function VoiceSelectionPage() {
       stockIds: stockVoices.map((voice) => voice.id),
       cloneIds,
       explicitStockId: stockPickRef.current?.catalogVoiceId,
-      suggestedId: narrator?.catalogVoiceId,
       narratorTouched: narratorTouchedRef.current,
     });
     if (next !== selectedVoiceId) setSelectedVoiceId(next);
@@ -695,7 +607,6 @@ export default function VoiceSelectionPage() {
     loading,
     voicesLoadError,
     activePath,
-    narrator,
   ]);
 
   const setVoicePath = (path: VoicePath | null) => {
@@ -1409,8 +1320,6 @@ export default function VoiceSelectionPage() {
     );
   };
 
-  const showNarratorWait =
-    Boolean(uploadId) && narratorPending && !narratorSettled;
   const stockUnavailable = !loading && !voicesLoadError && mainVoices.length === 0;
   const continueDecision = resolveVoiceContinue(voiceContinueInput());
   const continueLabel =
@@ -1512,14 +1421,6 @@ export default function VoiceSelectionPage() {
         </p>
       ) : !soloVoice ? (
         <>
-          {uploadId ? (
-            <div
-              className="flex h-10 items-center justify-center"
-              aria-live="polite"
-            >
-              {showNarratorWait ? <WaitMark phrases={WAIT.ingest} /> : null}
-            </div>
-          ) : null}
           <div className="mx-auto max-w-sm">
             {mainVoices.map((voice) => renderVoiceCard(voice))}
           </div>

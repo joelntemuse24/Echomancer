@@ -13,7 +13,7 @@ well-maintained library could replace each one.
 
 | Use case | Where | Model | Shape of one call |
 |---|---|---|---|
-| Listen-prep cleanup + per-chunk notes | `listen-prep.ts` | `xiaomi/mimo-v2.6-flash`, fallback `deepseek/deepseek-v4.1-flash` | ~8k in / ≤10k out per ~32k-char chunk (`LISTEN_PREP_TARGET_CHARS`) |
+| Whole-book cleanup | `deterministic-clean.ts` | none (no model) | pure function of the text |
 | Chapter detection | `chapter-ai.ts` | same family, `CHAPTER_AI_MODEL` override | 150k-char windows, 5k overlap, strict JSON schema |
 | Chapter choice (low-confidence) | `chapter-choice.ts` | cleanup model | numbered candidates → indexes |
 | Narrator suggestion | *derived*, `narrator-suggestion.ts` | **no model call** — majority vote over chunk notes | — |
@@ -56,7 +56,7 @@ more than a tenth of a paragraph's letters is discarded, and chapter headings
 are protected.
 
 The real win is not a library — it is not doing the pass at all when it is not
-needed. `listen-prep-cache.ts` already caches by source hash; the remaining
+needed. The removed cleanup record cached by source hash; the remaining
 question is whether the *narrator* route and the *freeze* path can ever both
 trigger a fresh pass for one upload. They share `ensureListenPrep` and an
 in-flight map, so they should not. Worth a metric rather than a rewrite.
@@ -118,7 +118,7 @@ default. Fine as-is.
 | `compromise`, `wink-nlp`, `natural` | Cannot distinguish headings from prose in unmarked text. No. |
 | `sbd`, `franc` | Adjacent value (sentence splits, language), not a replacement for any current call. |
 | `epub-gen` | Would be needed only for an EPUB canonical format; see the other doc for why that is the wrong shape. |
-| `tiktoken` | Would make `LISTEN_PREP_CHARS_PER_TOKEN = 4` exact instead of approximate. Small, real, low-risk win if chunk sizes ever need tightening. |
+| `tiktoken` | Would make the old cleanup's 4-characters-per-token chunk estimate exact instead of approximate. Moot now that the clean is deterministic. |
 | `pandoc` (CLI) | Would replace DOCX/RTF/EPUB parsing wholesale, but adds a binary to the VM image and the Cloudflare extract fallback cannot run it. Not now. |
 
 ## Bottom line

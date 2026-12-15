@@ -27,8 +27,6 @@ export interface RouteTakehomeWorkerInput {
   acceptJob?: (
     jobId: string
   ) => Promise<"ok" | "missing" | "wrong-kind">;
-  startListenPrep?: (uploadId: string) => void;
-  /** Fork a document extract. Must not take a Whole-book concurrency slot. */
   startExtract?: (
     uploadId: string
   ) =>
@@ -195,24 +193,6 @@ export async function routeTakehomeWorkerRequest(
       started: accepted.started,
       queued: accepted.queued,
     });
-  }
-
-  if (method === "POST" && path === "/listen-prep") {
-    if (
-      !authorizeWorkerRequest({
-        authorization: input.authorization,
-        workerSecret: input.workerSecret,
-        internalSecret: input.internalSecret,
-      })
-    ) {
-      return json(401, { ok: false, error: "Unauthorized" });
-    }
-    const uploadId = parseUploadId(input.bodyText);
-    if (!uploadId) {
-      return json(400, { ok: false, error: "uploadId is required" });
-    }
-    input.startListenPrep?.(uploadId);
-    return json(202, { ok: true, accepted: true, uploadId });
   }
 
   if (method === "POST" && path === "/clone-reference-prep") {

@@ -270,7 +270,7 @@ export function fishSpokenSection(
 
 /**
  * The frozen section OmniVoice speaks. Numbers and titles are expanded
- * even when listen-prep already ran. Fish performance tags are not added.
+ * Fish performance tags are not added.
  */
 export function omnivoiceSpokenSection(text: string): string {
   return normalizeNumbersAndAbbreviations(text ?? "");

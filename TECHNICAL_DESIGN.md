@@ -199,8 +199,8 @@ not a ceiling the code enforces.
    R2; `POST /api/pdf/upload/[id]` dispatches extract. Paste and URLs go
    through `POST /api/text/upload` and are `ready` at once (§9).
 2. **Extract and clean.** `runUploadExtract` writes `pdfs/<uploadId>/content.txt`
-   and `chapters.json`; listen-prep writes `listen-cleaned.txt` and
-   `narrator.json` in the background (§9, §15 `listen-prep.ts`).
+   and `chapters.json`. There is no background model pass: the only clean is
+   the deterministic one (§9, §15 `deterministic-clean.ts`).
 3. **Create.** `POST /api/jobs` only inserts (`queued`, or `waiting` while the
    file is still being read), reserves `takehome_create_keys`, and wakes the
    VM with `POST $WORKER_URL/jobs` (§16, §19).
@@ -322,7 +322,6 @@ src/
       pdf/upload/              # JSON presign. Browser PUTs to R2.
       pdf/upload/[id]/         # complete + poll extraction
       pdf/upload/[id]/object/  # local PUT when R2 is unset
-      pdf/upload/[id]/narrator/# cached narrator suggestion
       text/upload/             # Paste or public URL
       jobs/                    # Create / list
       jobs/[id]/               # Detail / rename / retry / delete
@@ -920,7 +919,7 @@ with ending punctuation, scene-break lines dropped, no square-bracket cues.
 A book's own `[brackets]` become parentheses. Allowlisted S2 tags are removed.
 
 `FISH_S2_PERFORMANCE` (default off) is the exception. While it is on, the
-same listen-prep request also returns a sparse `marks` list, and Fish
+lexical cues in the text become a sparse tag list, and Fish
 synthesis — the hosted API and the self-hosted lane — speaks
 `fishPerformanceScript`: plain words, then a validated S2 tag
 (`[whispering]`, `[sighing]`, and the rest of the published cue list).
@@ -1050,10 +1049,8 @@ Voice selection is unblocked while extract runs in the background.
 4. **Node child** `src/worker/extract-child.ts` is forked once per slot and
    reused. It loads the parsers before it reports ready. The parent
    heartbeats `extract_started_at` every 20s. On a successful read the child
-   sends listen-prep over IPC and waits for the parent's ack (the parent
-   runs `prepareUploadForListening`) before it reports done, so the child
-   going idle cannot drop that request. A one-shot child with no IPC awaits
-   the kick itself before exit. The child's `execArgv` keeps the parent's
+   reports done over IPC and the parent wakes the drain. There is no
+   follow-on handoff to wait for. The child's `execArgv` keeps the parent's
    heap flags; `EXTRACT_CHILD_MEMORY_MB` adds an old-space cap. A child
    whose heap exceeds `EXTRACT_CHILD_RECYCLE_MB` (default 1024) is replaced.
    A child that has not finished one extract within `EXTRACT_CHILD_TIMEOUT_MS`
@@ -1173,8 +1170,8 @@ Same ownership/storage contract without file extraction:
    downloaded, then 8_000_000 characters (a pasted JSON body stays at 500_000).
    That stored `content.txt` is already `ready`, so the extract Worker is not
    in this path. Document uploads stay at the 512 MB ceiling, and R2 accepts
-   the text object (single PUT under 8 MB, multipart above that). Listen-prep
-   chunks the book, so a long novel is not one model call.
+   the text object (single PUT under 8 MB, multipart above that). Nothing
+   sends the book anywhere: there is no model call on this path.
 3. Every source runs **one** cleanup chain: `normalizeSourceText` (the shared
    paragraph pass described above), then `toSpeakableText`. There is no
    paste-only or URL-only unwrap; a document link keeps its extracted outline
@@ -1187,7 +1184,7 @@ Landing page offers **Upload** | **Paste**. Paste is **Text** or **URL**.
 Both continue to
 `/dashboard/voice`. The Voice tab opens on the Standard pile with no book
 required. An explicit tap is stored in `localStorage` (`ec_stock_voice_pick`)
-and kept when a book is uploaded or pasted, ahead of the narrator suggestion.
+and kept when a book is uploaded or pasted.
 Clone stays one tap away.
 
 ---
@@ -1823,8 +1820,8 @@ short isolated tone and `section-squeak-guard.ts` notches those milliseconds.
 | `ssml-pauses.ts` → `fishPausesToEdgeProsodyText` | Map Fish pause tags to Edge-safe `…` / paragraph breaths (no `<break>`; Edge 1007) |
 | `narration-script.ts` → `decideLongSentenceCommaBreak` | At most one mid-comma breath on sentences longer than 220 chars |
 | `split-text.ts` → `packSpeakableSections` | Chapter-aware paragraph packer; optional `measure` (Google = SSML UTF-8 bytes); page-number lines are layout, not speech boundaries. When the upload's `chapters.json` matches at least half its entries against the paragraphs (searching ahead past missing ones), those paragraphs — and only those — are the chapter markers and the stored display title replaces the source line; below half, heading detection runs as before. A heading closes the open section only once it holds about 1,500 characters (`MIN_SECTION_CHARS`); a shorter chapter stays inside the section as `chapterMarks`, timed from its character offset and then from the measured section duration at finalize. The first section targets about 1,500 characters (`FIRST_SECTION_CHARS`) for every provider except Kokoro and stops at a sentence end; it does not cut a word. Live Stream packs with `skipFrontMatter: false` so `stream_cursor` stays an offset into the unstripped text. Title-page scraps, ISBN, edition, copyright, Library of Congress, and publisher lines, and one- or two-word or mid-phrase fragments, are dropped before that list. A leading copyright page is left out of the narration unless `TTS_SKIP_FRONT_MATTER=0`. Headings are main's outline. A line is removed only as a contents run (three or more short headings, reset at Book or Part, and only when a later same number has a real body), a dense Contents block (five or more bare labels with no text between entries, dropped whole with its book lines; the table's last row goes too when it continues the numbering into the first body paragraph), a short Notes copy of the same number and title, a numbered intro sentence that also has a later real chapter of that number, a short bare label inside an Index (the Index state ends at long prose or a real chapter), or a running head whose repeat is within about a page and has almost no body. A restart with a real body is kept. A same-line "Chapter 3 shows…" stays prose. A single index letter is not a roman chapter. |
-| `listen-prep.ts` | Whole-book cleanup once per upload. The model returns per-paragraph edits (`drop` or `replace`); omitted paragraphs stay. A replacement that removes more than 10% of the paragraph's letters is refused and the original is kept, unless the paragraph is clutter. URLs and email addresses are not counted in that loss. Spaced-email stripping does not cross a newline. A deterministic pre-pass drops sequential page numbers, Gutenberg boilerplate, and an exact running header of at most 60 characters that sits directly above or below a page number on at least five pages. Digits are not stripped. PDF page numbers and running heads are also removed at extract time from pdf.js positions (`pdf-furniture.ts`). A repeated edge line is furniture when its y is outside the document-typical body block, measured from the modal line spacing rather than a median that includes stanza breaks. Blank pages do not set that edge, and tops that jitter by a few points still cluster. A line inside that block stays, including one extra line on a longer page. A page number that shares the page-index offset is dropped even when it sits on the last body line. An every-other-page head is not treated as a spaced chapter title. An OCR variant in a frequent head group is dropped with it. Font size keeps a line only when it is an outlier beside the other copies. Bare and numbered chapter, lecture, and letter headings stay unless that exact line repeats. A page number whose offset agrees across pages is dropped even when its box is taller than that page's body. The pass keeps only the top and bottom lines of each page. EPUB landmark hrefs resolve to a full path and match exactly; `#fragment` alone is ignored; cover and nav are never restored as a fallback. Nested typed sections, including `imprint`, are removed. A self-closing tag does not open a nest, and an unclosed drop keeps the rest of the file. A scanned PDF with no text layer is not parsed a second time. A model drop that is mostly contents rows is kept through the body-sentence cap. Chunks of about 8k tokens then go to `LISTEN_PREP_MODEL` (default `xiaomi/mimo-v2.6-flash`, reasoning off, strict JSON schema, DeepInfra then Xiaomi then GMICloud, 20s, one retry on 429/5xx). A bad JSON or schema reply uses `LISTEN_PREP_FALLBACK_MODEL` (DeepSeek via Together then DeepInfra). Long prose lines are removed from the drop before it is applied. A drop that takes most body sentences is cut back to the other lines, then shed until it is at most 40% of the chunk. A chunk is never emptied. A failed or fallback chunk is stored as partial and retried on a later pass, up to three attempts. Freeze never runs a model pass: `buildAndPersistFrozenScript` uses a cleaned file already stored for this source, and otherwise freezes `deterministicPrepass(rawText)` and schedules the pass in the background for the next book over that upload. The 24.8 s wait that preceded `sections.json` on `job 252d55ad` is gone; there is no `LISTEN_PREP_PASS_WAIT_MS`, and no tick requeues a book for a skipped clean. It does not persist raw text. A running record does not reuse a cleaned file from an older source hash. Eight chunks per book, about 20 requests in flight on the worker. |
-| `frozen-script.ts` | First take-home claim writes `speakable.txt` and `sections.json`, then returns. `playback-chapters.json` is anchored afterwards, one chapter per event-loop turn, and the speakable fold yields first. A later tick or finalize runs that walk again when the file is missing and this process has none in flight. Finalize waits for it. The upload's `chapters.json` is the chapter source of truth: its `match` lines are protected from the cleanup model (a protected heading is never dropped or replaced, and a cleaned file written without protection is re-run), and the outline supplies the chapter markers at pack time. A heading closes a section only after about 1,500 characters, and section 0 stays near 1,500 characters for every provider except Kokoro, including even-pack. It reuses `pdfs/<uploadId>/listen-cleaned.txt` when that record is settled. A partial clean for this source is used immediately and a retry is scheduled without blocking the freeze. With no cleaned file, freeze waits for the running pass, then cleans the book itself. If the tick cannot fit a full chunk timeout the job is requeued and nothing is frozen. Then pack for Fish / Edge / Google. Fish synthesis text has no square-bracket cues. Fish / clone even-packs to fan-out; Google packs against SSML bytes (`packProvider: "google"`); later ticks never re-split or re-clean |
+| `deterministic-clean.ts` | The only whole-book clean, and it makes no model call. It drops sequential page numbers, Gutenberg boilerplate, and an exact running header of at most 60 characters that sits directly above or below a page number on at least five pages, then normalizes numbers and abbreviations, leaving chapter headings as written. Digits are not stripped. PDF page numbers and running heads are also removed at extract time from pdf.js positions (`pdf-furniture.ts`). A repeated edge line is furniture when its y is outside the document-typical body block, measured from the modal line spacing rather than a median that includes stanza breaks. Blank pages do not set that edge, and tops that jitter by a few points still cluster. A line inside that block stays, including one extra line on a longer page. A page number that shares the page-index offset is dropped even when it sits on the last body line. An every-other-page head is not treated as a spaced chapter title. An OCR variant in a frequent head group is dropped with it. Font size keeps a line only when it is an outlier beside the other copies. Bare and numbered chapter, lecture, and letter headings stay unless that exact line repeats. A page number whose offset agrees across pages is dropped even when its box is taller than that page's body. The pass keeps only the top and bottom lines of each page. EPUB landmark hrefs resolve to a full path and match exactly; `#fragment` alone is ignored; cover and nav are never restored as a fallback. Nested typed sections, including `imprint`, are removed. A self-closing tag does not open a nest, and an unclosed drop keeps the rest of the file. A scanned PDF with no text layer is not parsed a second time. There is no chunking, no retry, and no fallback model: the clean is a pure function of the text. Freeze calls `deterministicCleanText(rawText)` directly. The 24.8 s wait that preceded `sections.json` on `job 252d55ad` cannot come back; there is no cleanup record and no pass any tick can requeue. A `listen-cleaned.txt` or `listen-prep.json` an older deploy stored is inert. |
+| `frozen-script.ts` | First take-home claim writes `speakable.txt` and `sections.json`, then returns. `playback-chapters.json` is anchored afterwards, one chapter per event-loop turn, and the speakable fold yields first. A later tick or finalize runs that walk again when the file is missing and this process has none in flight. Finalize waits for it. The upload's `chapters.json` is the chapter source of truth: its `match` lines are protected from the cleanup model (a protected heading is never dropped or replaced, and a cleaned file written without protection is re-run), and the outline supplies the chapter markers at pack time. A heading closes a section only after about 1,500 characters, and section 0 stays near 1,500 characters for every provider except Kokoro, including even-pack. The clean is deterministic, so freeze waits for nothing and no cleaned file is read. Then pack for Fish / Edge / Google. Fish synthesis text has no square-bracket cues. Fish / clone even-packs to fan-out; Google packs against SSML bytes (`packProvider: "google"`); later ticks never re-split or re-clean |
 | `section-size.ts` | Hosted Fish target **8000** / hard max **9200**; Google hard max **4900 UTF-8 bytes** of final SSML (Cloud TTS input ceiling is 5000 bytes — not 4500 speakable chars); Edge uses its catalog character ceiling (4,000 for Standard). Other engine defaults are OpenAI 4,000, Gemini 2,800 (3,000 for a matching model slug), MiniMax / ElevenLabs / Edge fallback / unknown 2,000, Zonos 350, Kokoro 800, and Grok 8,000; a catalog limit takes precedence. Non-Fish / non-Google engines no longer receive overflow slack past their resolved limit. Take-home passes that hard ceiling into frozen packing; Live Listen also passes the engine ceiling and Google SSML byte measure into its actual window pack calls. Oversized prose splits at hard punctuation first, then soft punctuation, then a space, then a Unicode-safe hard cut. Abbreviations and numeric punctuation are protected; tiny pieces merge with a neighbor only when the result fits the hard ceiling. `STREAM_WINDOW_CHARS = 480` for Live Listen; Whole-book Fish even-packs later sections to fan-out (`evenTakehomeTargetChars`). Section 0 is capped near 800 characters for every provider. A heading does not close a section before about 1,500 characters |
 
 ---
@@ -2014,7 +2011,7 @@ client. Maps domain errors to 404 / 402 (`STREAM_BUDGET`) / 409 / 500 with
 | Vercel | `WORKER_URL=https://worker.echomancer.xyz` + `WORKER_SECRET` (HTTPS only) |
 | Concurrency | `effectiveOrchestratorConcurrency` (`src/worker/concurrency.ts`): local CPU (default) runs one book unless `WORKER_LOCAL_MULTIBOOK=1`; with `CPU_RUNNER=modal` it is `ORCH_CONCURRENCY` (default 8, max 64) unless `WORKER_CONCURRENCY` is set |
 | TTS | Orchestrates Kokoro (`echomancer-sowell`), the S2 clone pool, Fish, and legacy Edge/Paradee rows; CPU tasks run locally or on `echomancer-cpu` (`CPU_RUNNER`). Does **not** run a GPU and does **not** call Google Cloud TTS. |
-| Routes | `src/worker/takehome-http.ts`: open `GET /health` (and `/`), `GET /ready`; secret-gated (`authorizeWorkerRequest`: `WORKER_SECRET`, Bearer or `x-worker-secret`) `POST /jobs`, `/extract`, `/listen-prep`, `/clone-prewarm`, `/drain`, `/clone-preview`, `/capacity-warm`, `/reference-quality`. `src/worker/takehome-server.ts` also proxies `POST /paradee/synthesize` for stored Echomancer Andrew books. |
+| Routes | `src/worker/takehome-http.ts`: open `GET /health` (and `/`), `GET /ready`; secret-gated (`authorizeWorkerRequest`: `WORKER_SECRET`, Bearer or `x-worker-secret`) `POST /jobs`, `/extract`, `/clone-prewarm`, `/drain`, `/clone-preview`, `/capacity-warm`, `/reference-quality`. `src/worker/takehome-server.ts` also proxies `POST /paradee/synthesize` for stored Echomancer Andrew books. |
 
 The Next.js app on Vercel only enqueues. Live Listen / Live Stream stay on
 Vercel. Document extract runs here in a child process (`POST /extract`);
@@ -2779,8 +2776,8 @@ an unknown address, and it does not invent terms.
 
 `/privacy` (`src/app/privacy/page.tsx`) is the consumer privacy statement
 (uploads, clones, anonymous cookie, Google profile, R2 / Turso, deletion,
-no sale, and that book text is sent to third-party AI for cleanup, tagging,
-and narrator suggestions). Copy is `PRIVACY` in `ux-copy.ts`. The link sits in the right
+no sale, and that book text is sent to third-party AI for narration and
+tagging). Copy is `PRIVACY` in `ux-copy.ts`. The link sits in the right
 corner of the landing and dashboard footers, at low opacity.
 
 ### Voice — `src/app/dashboard/voice/page.tsx`
@@ -2790,8 +2787,7 @@ corner of the landing and dashboard footers, at low opacity.
   A tap, or **Make audiobook** with no book, writes `ec_stock_voice_pick`,
   including a `clone:` id. After upload or paste that id stays selected when
   it is still in this person's clone list; a deleted clone is cleared and
-  the stock default is used. The narrator suggestion does not
-  replace a saved pick. `POST /api/jobs` rejects an unknown or unowned
+  the stock default is used. `POST /api/jobs` rejects an unknown or unowned
   `clone:` id with `CLONE_NOT_FOUND` instead of inserting the default voice. **Clone a voice** is a row under the stock list
   (`?path=clone`, `src/lib/voice-path.ts`). It opens the clone form on the
   same screen. Saved clones (`clone:<uuid>`) are also rows in that main list,
@@ -2799,10 +2795,12 @@ corner of the landing and dashboard footers, at low opacity.
   (`voicesForMainList`). They stay selectable when the clone panel is closed.
   The panel's **Your voices** list is the same set. Opening the panel does not
   change the selected voice (`voiceIdAfterPathChange`). A chosen clone is not
-  replaced by the stock suggestion (`selectionOnStandardPath`). YouTube clipping for an anonymous
+  replaced by the first stock row (`selectionOnStandardPath`). YouTube clipping for an anonymous
   session says to sign in (`GET /api/clips` `reason: "sign-in"`). The upload
   control is the one on this page.
-- When extract finishes, listen prep starts in the background (the take-home worker when `WORKER_URL` is set). `GET /api/pdf/upload/[id]/narrator` reads the cached chunk notes and returns their aggregate. It does not send the book. The Standard list shows immediately. A waiting line stays up until the suggestion arrives. It is not the Whole-book cue pass, which still runs later on the full cleaned speakable after a voice is chosen. The reply is short JSON. The matching line is marked in brackets (`Andrew (recommended)`). Articles, biography, and general nonfiction are Andrew. History is Ryan. A novel names its kind. Romance, cozy, and contemporary use Esther. While Ava is still listed, that suggestion highlights Ava. Any other novel may be Drew, Esther, or George. Clones are never suggested. The Standard list is already on screen. The suggestion fills in when the reply arrives. The suggestion pre-selects until the person taps a line. A missing key or a bad reply leaves the picker as it was. A successful reply is stored as `pdfs/<uploadId>/narrator.json`. Changed text is also stored as `pdfs/<uploadId>/listen-cleaned.txt`.
+- When extract finishes the Standard list shows immediately. There is no
+  suggestion call, no waiting line, and no `narrator.json`: the person picks a
+  voice, and the list stays whatever they last chose.
 - Standard: slim stock only. Until Esther is configured the list is Drew, Ava, and Libby, plus George and Walter when those endpoints are set. After that it is Drew, Esther, and George, plus Walter. Drew is catalog id `drew`. Esther is Kokoro `af_heart` (catalog id `heart`, customer name `HEART_DISPLAY_NAME`). George is Kokoro `bm_george`. Walter's id is still `sowell`. Echomancer Andrew (`echomancer-andrew`, Paradee), Andrew (`standard`), Ryan, Clara, Randolph, and Michelle are not listed. A stored Ava or Libby book still resolves on Edge; a new request or saved pick that names either uses Esther only once that endpoint is set. A stored Echomancer Andrew book still resolves; a new request or saved pick that names that id uses Drew. Each listed name is one tappable preview. Narration delivery prefs are not shown here.
 - Clone: name, accent (American / British / Australian / Irish; default
   American), and sample. Quality-gate *errors* stay (fail blocks
@@ -3370,7 +3368,7 @@ EXTRACT_NODE_CONCURRENCY=1 # Warm VM extract children. Not a TTS slot. Default 1
 # S2C_SCALEDOWN=300         # code default. The live scaledown window is not verified by this audit.
 # min_containers is 0 in modal/s2_contract.py (container_limits); there is no env to raise it.
 # TTS_QA_PROVIDER=local     # default. deepgram is opt-in. off skips QA.
-OPENROUTER_API_KEY         # leftover catalog, listen-prep fallback, and section transcript QA (same key on the VM)
+OPENROUTER_API_KEY         # leftover catalog and section transcript QA (same key on the VM)
 ECHO_OPERATOR_TOOLS=1      # production master switch for Fish markup
 ECHO_OPERATOR_USER_IDS=    # preferred. user_* ids. Operator can read any job's markup.
 ECHO_OPERATOR_EMAILS=      # only if users.email_verified = 1. Empty allowlist denies.

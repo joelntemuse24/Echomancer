@@ -69,18 +69,8 @@ const LEXICAL: ReadonlyArray<{ pattern: RegExp; cue: string }> = [
   { pattern: /\b(?:murmur(?:ed|ing|s)?|softly|in a soft voice)\b/i, cue: "soft tone" },
 ];
 
-/** At most this many model marks are kept from one listen-prep chunk. */
+/** At most this many cues are kept from one section. */
 export const FISH_PERFORMANCE_MARKS_PER_CHUNK = 8;
-
-/**
- * Appended to the listen-prep system prompt only while the flag is on.
- * Kept short so it stays inside the existing output budget.
- */
-export const FISH_PERFORMANCE_MARKS_INSTRUCTION =
-  'Also include "marks": a list of {"id":"<line id>","cue":"<one cue>"} for a line whose meaning clearly changes how it is spoken. ' +
-  "cue is one of: whispering, soft tone, emphasis, in a hurry tone, shouting, screaming, sighing, gasping, panting, chuckling, laughing, sobbing, " +
-  "happy, sad, angry, excited, calm, nervous, confident, surprised, scared, worried, hopeful, sarcastic, determined, resigned, moved, grateful. " +
-  "At most 8 marks. One cue per line. Ordinary narration is []. Do not put the cue in replacement text.";
 
 const marksByUpload = new Map<string, PerformanceMark[]>();
 
@@ -223,7 +213,7 @@ function continuesDelivery(sentence: string): boolean {
  *
  * A tag Fish does not treat as a cue is spoken as a word. That includes
  * an unknown tag, a bracket that never closed, and a tag cut in half at
- * a listen-prep chunk or a section boundary (`[whis` / `pering]`).
+ * a section boundary (`[whis` / `pering]`).
  * A cut opener at the end of a line takes the short tail with it. A cut
  * closer drops the token stuck to `]`. A bracket with sentence
  * punctuation after it drops only that one token, so the rest of the

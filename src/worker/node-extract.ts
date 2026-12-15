@@ -43,7 +43,6 @@ const queue: string[] = [];
 let nextRequestId = 1;
 let timer: ReturnType<typeof setInterval> | null = null;
 let stopped = false;
-let listenPrepHandler: ((uploadId: string) => void) | null = null;
 let finishedHandler: ((uploadId: string) => void) | null = null;
 let spawner: () => ExtractChildHandle = defaultSpawn;
 
@@ -103,13 +102,6 @@ function defaultSpawn(): ChildProcess {
   return fork(childPath, [], childForkOptions());
 }
 
-/** Parent starts listen-prep when the child finishes a read. */
-export function setExtractListenPrepHandler(
-  handler: ((uploadId: string) => void) | null
-): void {
-  listenPrepHandler = handler;
-}
-
 /** Parent wakes the take-home drain when a read finishes or dies. */
 export function setExtractFinishedHandler(
   handler: ((uploadId: string) => void) | null
@@ -127,7 +119,6 @@ export function installExtractChildSpawner(
 export function resetNodeExtractForTests(): void {
   stopped = false;
   queue.length = 0;
-  listenPrepHandler = null;
   finishedHandler = null;
   spawner = defaultSpawn;
   if (timer) clearInterval(timer);
@@ -223,17 +214,6 @@ function onChildMessage(slot: WarmSlot, message: unknown): void {
   if (msg.type === "ready") {
     slot.ready = true;
     pump();
-    return;
-  }
-  if (msg.type === "listen-prep" && msg.uploadId && msg.requestId != null) {
-    try {
-      listenPrepHandler?.(msg.uploadId);
-    } catch (err) {
-      console.error(`[extract] listen-prep handoff failed for ${msg.uploadId}`, err);
-    }
-    if (listenPrepHandler) {
-      slot.child.send({ type: "listen-prep-ack", requestId: msg.requestId });
-    }
     return;
   }
   if (msg.type === "done" || msg.type === "error") {

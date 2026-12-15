@@ -22,11 +22,7 @@ import {
   loadFrozenScript,
 } from "@/lib/tts/frozen-script";
 import { narrationScriptForSynthesis } from "@/lib/tts/narration-script";
-import {
-  uploadIdFromContentPath,
-  type PerformanceMark,
-} from "@/lib/tts/fish-performance";
-import { loadStoredPerformanceMarks } from "@/lib/tts/listen-prep-cache";
+import { type PerformanceMark } from "@/lib/tts/fish-performance";
 import type { FrozenSection } from "@/lib/tts/types";
 
 export type FishMarkupSection = {
@@ -169,8 +165,7 @@ export async function loadStoredFishMarkup(
 ): Promise<FishMarkup | null> {
   const frozen = await loadFrozenScript(job.id);
   if (!frozen) return null;
-  const uploadId = uploadIdFromContentPath(job.pdf_storage_path);
-  const marks = uploadId ? await loadStoredPerformanceMarks(uploadId) : [];
+  const marks: readonly PerformanceMark[] = [];
 
   const provider = job.tts_provider || "";
   const delivery = resolveDeliverySettings(
