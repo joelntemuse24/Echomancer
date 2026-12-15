@@ -42,12 +42,13 @@ const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
  * Stored-reference version. Part of the stored object's name, not the
  * section cache: bumping it re-picks the window for a clone that is already
  * stored, without moving any narration section key. `v2` is the
- * phrase-ending picker; a row stored as `omnivoice-ref.mp3` has no version
- * and rebuilds on its next OmniVoice use.
+ * phrase-ending picker; `v3` floors the ending drop at zero so a long, flat
+ * window wins over a short, emphatic one. A row stored as
+ * `omnivoice-ref.mp3` has no version and rebuilds on its next OmniVoice use.
  */
-export const OMNIVOICE_REFERENCE_VERSION = 2;
+export const OMNIVOICE_REFERENCE_VERSION = 3;
 
-/** `clones/<id>/omnivoice-ref-v2.mp3`. */
+/** `clones/<id>/omnivoice-ref-v3.mp3`. */
 function referenceFilename(): string {
   return `omnivoice-ref-v${OMNIVOICE_REFERENCE_VERSION}.mp3`;
 }

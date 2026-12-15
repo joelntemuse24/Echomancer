@@ -8,6 +8,8 @@
  * on S2 for the rest of its sections.
  */
 
+import { OMNIVOICE_REFERENCE_VERSION } from "@/lib/tts/omnivoice-reference";
+
 /** Shown when a book leaves OmniVoice for S2 (or Fish, if S2 is unset). */
 export const OMNIVOICE_FALLBACK_WARNING =
   "OmniVoice did not finish this book, so the rest was made on the backup clone engine.";
@@ -60,7 +62,7 @@ export function omnivoiceFallbackPin(
 /**
  * Cache identity. The prefix matches `recipe_id` in
  * `modal/omnivoice_contract.py` (fp16, step count, container reference
- * trim). `-ref10` is the stored reference. `-w160` is the whole-sample
+ * trim). `-ref3` is the stored reference version. `-w160` is the whole-sample
  * pace target, so a take paced from the 10s window is not replayed.
  *
  * `-p…` names the container's piece recipe, because that is what decides the
@@ -82,7 +84,10 @@ export function omnivoiceCacheVariant(
 ): string {
   const step = omnivoiceNumStep(env);
   const trim = omnivoicePreprocess(env) ? "trim" : "raw";
-  return `omnivoice-fp16-step${step}-${trim}-ref10-w160-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}`;
+  // `-ref3` is the stored reference version. Moving it retires takes made
+  // from a reference picked by the older rule, because the window decides
+  // the pace and brightness the model copies.
+  return `omnivoice-fp16-step${step}-${trim}-ref${OMNIVOICE_REFERENCE_VERSION}-w160-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}`;
 }
 
 /** The piece/join recipe, readable on purpose (see {@link omnivoiceCacheVariant}). */

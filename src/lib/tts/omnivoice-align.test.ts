@@ -79,6 +79,25 @@ describe("OmniVoice reference window", () => {
     expect(picked?.window?.words[0]?.word).toBe("low1");
   });
 
+  it("prefers a long flat window over a short one whose ending rises", () => {
+    // The regression this floors the score for. A rising ending used to score
+    // negative and beat a longer, flatter window, so with 120-200 candidates a
+    // 57.7 s sample yielded a 3.06 s emphatic fragment (log score -8.57) and
+    // the book copied that fragment's pace and brightness.
+    const rising = phrase(0.2, 8, 0.4, "rise"); // ~3.04 s
+    const flat = phrase(rising[rising.length - 1]!.end + 0.8, 20, 0.45, "flat"); // ~8.55 s
+    expect(rising[rising.length - 1]!.end - rising[0]!.start).toBeLessThan(3.6);
+    expect(flat[flat.length - 1]!.end - flat[0]!.start).toBeGreaterThan(8.5);
+
+    const picked = pickOmniVoiceReferenceWindow(
+      [...rising, ...flat],
+      [...fill(rising, 110, 200), ...fill(flat, 110, 110)]
+    );
+    expect(picked?.window?.words[0]?.word).toBe("flat1");
+    // A rise is a cost of zero, never a credit.
+    expect(picked!.window!.score).toBe(0);
+  });
+
   it("rejects a window whose phrase ending is energetic and unpitched", () => {
     const clean = phrase(0.2, 10, 0.4, "clean");
     const creak = phrase(clean[clean.length - 1]!.end + 0.8, 12, 0.4, "creak");
@@ -160,7 +179,7 @@ describe("OmniVoice speech speed", () => {
 });
 
 describe("OmniVoice cache key", () => {
-  const base = `omnivoice-fp16-step16-raw-ref10-w160-${omnivoicePieceRecipeId()}`;
+  const base = `omnivoice-fp16-step16-raw-ref3-w160-${omnivoicePieceRecipeId()}`;
   it("changes when the speed changes", () => {
     expect(omnivoiceCacheVariant(process.env)).toBe(`${base}-spd1.00`);
     expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referenceWpm: 136 }))).toBe(
@@ -190,7 +209,7 @@ describe("OmniVoice cache key", () => {
     // 172 s pass that lost coherence (Whisper match 0.013), is different
     // audio and must never answer this key.
     expect(variant).toMatch(
-      /^omnivoice-fp16-step16-raw-ref10-w160-p15-25j0\.1-t-spd1\.00$/
+      /^omnivoice-fp16-step16-raw-ref3-w160-p15-25j0\.1-t-spd1\.00$/
     );
     expect(variant).not.toContain("c1000");
     // The previous shape had the gate where the piece recipe now sits.
