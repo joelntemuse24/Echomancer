@@ -190,7 +190,7 @@ describe("OmniVoice cache key", () => {
     // 172 s pass that lost coherence (Whisper match 0.013), is different
     // audio and must never answer this key.
     expect(variant).toMatch(
-      /^omnivoice-fp16-step16-raw-ref10-w160-p15-25j0\.1-spd1\.00$/
+      /^omnivoice-fp16-step16-raw-ref10-w160-p15-25j0\.1-t-spd1\.00$/
     );
     expect(variant).not.toContain("c1000");
     // The previous shape had the gate where the piece recipe now sits.

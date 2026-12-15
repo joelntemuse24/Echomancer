@@ -1,0 +1,117 @@
+"""The trailing-tail trim in the OmniVoice worker's piece join.
+
+`trim_trailing_tail` is imported straight from the worker, so these run the
+real numpy code — the worker's Modal image is not needed, and `conftest.py`
+already keeps the suite off Modal.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+MODAL_DIR = Path(__file__).parent
+RATE = 24_000
+CROSSFADE_S = 0.1
+
+
+def _worker_module():
+    if str(MODAL_DIR) not in sys.path:
+        sys.path.insert(0, str(MODAL_DIR))
+    spec = importlib.util.spec_from_file_location(
+        "omnivoice_worker_tail", MODAL_DIR / "omnivoice_worker.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def worker(modal_stub):
+    return _worker_module()
+
+
+def _voiced(seconds: float, amplitude: float = 0.5, hz: float = 180.0) -> np.ndarray:
+    """A steady voiced tone. Its RMS tracks `amplitude` on any 20 ms window."""
+    t = np.arange(int(seconds * RATE), dtype=np.float64) / RATE
+    # A little vibrato so the frames are not a single flat number.
+    return (amplitude * np.sin(2 * math.pi * hz * t) * (1 + 0.05 * np.sin(2 * math.pi * 4 * t))).astype(
+        np.float32
+    )
+
+
+def _quiet(seconds: float, db_under: float, amplitude: float = 0.5) -> np.ndarray:
+    """The same tone, `db_under` below it, plus a slow breath envelope."""
+    level = amplitude * (10 ** (-db_under / 20))
+    t = np.arange(int(seconds * RATE), dtype=np.float64) / RATE
+    breath = 0.9 + 0.1 * np.sin(2 * math.pi * 3 * t)
+    return (level * breath * np.sin(2 * math.pi * 180 * t)).astype(np.float32)
+
+
+def _tail_piece(speech_s: float, tail_s: float, db_under: float = 6.0) -> np.ndarray:
+    """Voiced speech, a short level dip, then the breathy tail."""
+    speech = _voiced(speech_s)
+    dip = np.zeros(int(0.03 * RATE), dtype=np.float32)
+    tail = _quiet(tail_s, db_under)
+    return np.concatenate([speech, dip, tail])
+
+
+def test_a_breathy_tail_is_trimmed_to_speech_end_plus_one_crossfade(worker):
+    piece = _tail_piece(speech_s=1.2, tail_s=0.35)
+    trimmed = worker.trim_trailing_tail(piece, RATE)
+
+    assert trimmed.size < piece.size, "the tail should be shortened"
+    # Speech ends at 1.2 s; the cut keeps the crossfade window past it.
+    expected = (1.2 + CROSSFADE_S) * RATE
+    assert trimmed.size == pytest.approx(expected, abs=0.02 * RATE)
+    # The far end of the 0.35 s tail is gone. The kept window deliberately
+    # overlaps the dip so the crossfade has its full span, so this is most of
+    # the tail rather than all of it.
+    removed_s = (piece.size - trimmed.size) / RATE
+    assert removed_s >= 0.25
+    # And the kept edge is speech, not the tail's own level: the last 100 ms
+    # of the result is within the crossfade window at the start of the dip.
+    edge_rms = float(np.sqrt(np.mean(np.square(trimmed[-int(0.02 * RATE) :]))))
+    speech_rms = float(np.sqrt(np.mean(np.square(trimmed[int(0.5 * RATE) : int(0.6 * RATE)]))))
+    assert edge_rms > speech_rms * 0.1
+
+
+def test_a_piece_without_a_tail_is_unchanged(worker):
+    piece = _voiced(1.2)
+    assert worker.trim_trailing_tail(piece, RATE) is not None
+    trimmed = worker.trim_trailing_tail(piece, RATE)
+    np.testing.assert_array_equal(trimmed, piece)
+
+
+def test_a_word_ending_in_a_soft_consonant_is_not_clipped(worker):
+    # A soft "s" fades out over its own ~120 ms — quieter than speech, but it
+    # is the word's release, so the crossfade window must cover it whole.
+    body = _voiced(1.0)
+    t = np.arange(int(0.12 * RATE), dtype=np.float64) / RATE
+    release = (0.12 * np.exp(-t / 0.05) * np.sin(2 * math.pi * 4200 * t)).astype(np.float32)
+    piece = np.concatenate([body, release])
+
+    trimmed = worker.trim_trailing_tail(piece, RATE)
+    # Nothing after the release is removed: the whole release survives.
+    assert trimmed.size >= body.size
+    assert trimmed.size == pytest.approx(piece.size, abs=0.02 * RATE)
+
+
+def test_the_final_piece_is_untouched(worker):
+    first = _tail_piece(speech_s=1.0, tail_s=0.35)
+    last = _tail_piece(speech_s=1.0, tail_s=0.35)
+    joined = worker.join_pieces([first, last], RATE)
+
+    # Trim only the first piece, join against an untrimmed last piece.
+    trimmed_first = worker.trim_trailing_tail(first, RATE)
+    expected = worker.join_pieces([trimmed_first, last], RATE, trim_tails=False)
+    np.testing.assert_array_equal(joined, expected)
+    # The last piece's tail is still there, at the very end of the row.
+    tail_rms = float(np.sqrt(np.mean(np.square(joined[-int(0.05 * RATE) :]))))
+    assert tail_rms > 0.0

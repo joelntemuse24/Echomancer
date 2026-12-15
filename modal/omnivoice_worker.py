@@ -71,8 +71,13 @@ from omnivoice_contract import (
     FALLBACK_THRESHOLD_FRAMES,
     STARTUP_TIMEOUT_S,
     OPENING_SECTION_CHARS,
+    JOIN_CROSSFADE_S,
     PIECE_MAX_S,
     SAMPLE_RATE,
+    TAIL_FRAME_S,
+    TAIL_MAX_S,
+    MIN_TAIL_DIP_DB,
+    MIN_TAIL_DIP_S,
     UPSTREAM_COMMIT,
     OmniVoiceRequestError,
     crossfade_gains,
@@ -221,7 +226,91 @@ def _load_reference(raw: bytes) -> tuple[Any, int]:
         return torch.from_numpy(mono), SAMPLE_RATE
 
 
-def join_pieces(audios: list[Any], sample_rate: int) -> Any:
+def trim_trailing_tail(samples: Any, sample_rate: int) -> Any:
+    """Drop a breathy tail that a rendered piece hangs after its last word.
+
+    A piece does not end where the speaker stopped. The model puts a short
+    level dip after the final word, then 0.3–0.45 s of tail 4–8 dB under the
+    speech. A sentence that ends inside the piece decays to silence in under
+    0.1 s, so this tail belongs to the *piece*, not to the sentence — and at a
+    join it is heard as breath before the next sentence (about two in three
+    full stops).
+
+    The rule is one measurement and one cut:
+
+    * frame RMS in dB, speech level = the 90th percentile frame
+    * tail level = the median frame over the last `TAIL_MAX_S`
+    * the gap to the tail is how far under speech that tail sits
+    * speech ends where the level falls under half that gap and stays there
+
+    The cut keeps `JOIN_CROSSFADE_S` past that point, so the crossfade still
+    has its full window and a soft final consonant ("s", "f") is not clipped.
+    Only a non-final piece is trimmed, and only when what is removed is a tail
+    (inside `TAIL_MAX_S` plus the dip) — a piece that simply ends on speech is
+    returned unchanged. numpy only, one pass, no new stage.
+    """
+
+    import numpy as np
+
+    mono = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if mono.size == 0:
+        return mono
+
+    frame = max(1, int(TAIL_FRAME_S * sample_rate))
+    hop = max(1, frame // 2)
+    if mono.size < frame * 8:
+        return mono
+
+    # Frame energies, in dB. A floor keeps log10 of digital silence finite.
+    starts = np.arange(0, mono.size - frame + 1, hop)
+    frames = mono[starts[:, None] + np.arange(frame)[None, :]]
+    rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1))
+    levels = 20.0 * np.log10(np.maximum(rms, 1e-6))
+
+    speech = float(np.percentile(levels, 90))
+    tail_frames = levels[-max(1, int(TAIL_MAX_S / (hop / sample_rate))) :]
+    tail = float(np.median(tail_frames))
+    gap = speech - tail
+    # A tail that is not measurably quieter than speech is not this tail.
+    if gap < MIN_TAIL_DIP_DB:
+        return mono
+
+    # Speech ends where the level falls well under the speech level. Half the
+    # measured gap sits between a voiced tail and the breath behind it, so the
+    # walk does not stop inside the tail's own wobble.
+    threshold = speech - max(gap * 0.5, MIN_TAIL_DIP_DB)
+
+    # Walk back over the run of sub-threshold frames that separates the last
+    # word from the tail. That run is the dip; speech ends just before it.
+    index = levels.size - 1
+    while index >= 0 and levels[index] <= threshold:
+        index -= 1
+    if index < 0:
+        return mono  # nothing above the threshold: leave it alone
+    dip_end = index + 1
+    # The tail is a run, not a wobble: require a real dip to exist.
+    run = levels.size - dip_end
+    if run < max(1, int(MIN_TAIL_DIP_S / (hop / sample_rate))):
+        return mono
+
+    speech_end = (dip_end + 1) * hop
+    removed = mono.size - speech_end
+    keep = speech_end + int(JOIN_CROSSFADE_S * sample_rate)
+    # Only a tail is removable, and only one the crossfade cannot already
+    # cover. A cut inside the crossfade window buys nothing and would clip a
+    # soft final consonant's release, which is exactly what that window is for.
+    if keep >= mono.size:
+        return mono
+    if removed <= int(JOIN_CROSSFADE_S * sample_rate):
+        return mono
+    if removed > int((TAIL_MAX_S + MIN_TAIL_DIP_S) * sample_rate) + int(
+        JOIN_CROSSFADE_S * sample_rate
+    ):
+        return mono
+    return mono[:keep]
+
+
+def join_pieces(audios: list[Any], sample_rate: int, trim_tails: bool = True) -> Any:
     """Join rendered pieces with an equal-power crossfade.
 
     Upstream's `cross_fade_chunks` ramps each piece's tail to **zero**,
@@ -235,16 +324,23 @@ def join_pieces(audios: list[Any], sample_rate: int) -> Any:
     ramped to zero cannot be crossfaded — the two ramps would multiply and
     re-create the dip. A short linear fade is applied once to the whole row's
     outer edges instead, so a section does not begin or end on a hard cut.
+
+    Every non-final piece has its trailing breath trimmed first
+    (`trim_trailing_tail`), so a 0.3–0.45 s tail is not summed into the join
+    as breath. The last piece is passed through untouched: its tail is the
+    row's own ending, outside the crossfade, and the outer fade covers it.
     """
 
     import numpy as np
 
     if not audios:
         raise RuntimeError("no audio to join")
-    out = np.asarray(audios[0], dtype=np.float32).reshape(-1)
+    pieces = [np.asarray(audio, dtype=np.float32).reshape(-1) for audio in audios]
+    if trim_tails and len(pieces) > 1:
+        pieces[:-1] = [trim_trailing_tail(piece, sample_rate) for piece in pieces[:-1]]
+    out = pieces[0]
     overlap = crossfade_samples(sample_rate)
-    for nxt in audios[1:]:
-        piece = np.asarray(nxt, dtype=np.float32).reshape(-1)
+    for piece in pieces[1:]:
         k = min(overlap, out.size, piece.size)
         if k <= 0:
             out = np.concatenate([out, piece])
