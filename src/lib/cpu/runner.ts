@@ -513,6 +513,19 @@ async function postCpuPlacement(
     });
     return "unavailable";
   }
+  // A 5xx (for example a container preempted mid-request) did not refuse
+  // the task. Requeue it like a dropped connection; the drain posts it again.
+  if (response.status >= 500) {
+    await requeueCpuTask(taskId, owner);
+    logCpu({
+      event: "cpu_dispatch",
+      id: taskId,
+      kind,
+      result: "deferred",
+      http: response.status,
+    });
+    return "deferred";
+  }
   if (!response.ok) {
     await rejectCpuPlacement(taskId, owner, `cpu placement rejected: HTTP ${response.status}`);
     logCpu({

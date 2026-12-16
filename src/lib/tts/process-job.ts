@@ -4710,6 +4710,12 @@ async function runClaimedTick(
            total_sections = ?, warning = ?, error_message = ?,
            ${complete && playable ? "download_ready_at = COALESCE(download_ready_at, unixepoch())," : ""}
            ${
+             // Sections-only: the stored length is the rolling prefix joined
+             // while the book was generating, not the book. The final concat
+             // writes the measured length.
+             keepLease ? "duration_seconds = NULL," : ""
+           }
+           ${
              keepLease
                ? ""
                : `processing_lease_token = NULL,
