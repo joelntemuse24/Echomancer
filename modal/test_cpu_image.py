@@ -34,9 +34,10 @@ def test_cpu_worker_image_keeps_apt_python_and_installs_fastapi_for_modal():
     assert "FROM node:22-bookworm-slim" in dockerfile
     assert "ffmpeg" in dockerfile
     assert (
-        "releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz" in dockerfile
+        "releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz" in dockerfile
     )
-    assert "autobuild-" not in dockerfile
+    # Pinned to the month-end autobuild, which FFmpeg-Builds keeps for two years.
+    assert "releases/download/autobuild-" in dockerfile
     assert ">= (6, 1)" in dockerfile
     assert "python3" in dockerfile
     assert "python-is-python3" in dockerfile
