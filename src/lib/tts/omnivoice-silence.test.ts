@@ -3,6 +3,8 @@ import {
   capOmniVoicePauses,
   omnivoiceSectionCacheText,
   omnivoiceSilenceFilter,
+  OMNIVOICE_REFERENCE_MAX_SEC,
+  referenceKeepWindow,
 } from "@/lib/tts/omnivoice-silence";
 
 function toneWav(parts: Array<{ sec: number; hz: number }>, rate = 16000): Buffer {
@@ -78,5 +80,25 @@ describe("OmniVoice section cache text", () => {
     expect(omnivoiceSectionCacheText("hello", "normal")).not.toBe(
       omnivoiceSectionCacheText("hello", "sparse")
     );
+  });
+});
+
+describe("OmniVoice reference keep window (no word timings)", () => {
+  it("sends a sample at or under the 20 s ceiling whole", () => {
+    expect(OMNIVOICE_REFERENCE_MAX_SEC).toBe(20);
+    expect(referenceKeepWindow(20, [])).toBeNull();
+  });
+
+  it("cuts a longer sample on the last silence before the ceiling", () => {
+    const window = referenceKeepWindow(40, [
+      { start: 8, end: 8.5 },
+      { start: 17.5, end: 18 },
+      { start: 24, end: 24.5 },
+    ]);
+    expect(window).toEqual({ start: 0, end: 17.5 });
+  });
+
+  it("cuts at the ceiling when there is no silence to cut on", () => {
+    expect(referenceKeepWindow(40, [])).toEqual({ start: 0, end: 20 });
   });
 });

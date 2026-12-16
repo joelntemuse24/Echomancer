@@ -20,13 +20,12 @@ import { audioDurationSeconds } from "@/lib/tts/mp3-duration";
 export const OMNIVOICE_PAUSE_KEEP_SEC = 0.65;
 export const OMNIVOICE_PAUSE_KEEP_SPARSE_SEC = 0.5;
 /**
- * The reference clip OmniVoice is given: "Use a 3–10 seconds reference audio
- * clip" — OmniVoice README (k2-fsa/OmniVoice), so 3 s is the floor and 10 s
- * the ceiling. A window inside that range is chosen by phrase-ending pitch
- * (`pickOmniVoiceReferenceWindow`); nothing requires the maximum.
+ * The longest reference OmniVoice takes untouched. Upstream k2-fsa/OmniVoice
+ * 0.2.1 (omnivoice/models/omnivoice.py, reference-audio preparation) trims a
+ * reference only above trim_threshold=20.0 s via trim_long_audio, and warns
+ * when it does. The README's "3–10 seconds" is a recommendation, not a limit.
  */
-export const OMNIVOICE_REFERENCE_MIN_SEC = 3;
-export const OMNIVOICE_REFERENCE_MAX_SEC = 10;
+export const OMNIVOICE_REFERENCE_MAX_SEC = 20;
 const SILENCE_DB = "-40dB";
 
 export function omnivoicePauseKeepSec(pauseStyle?: string | null): number {
@@ -261,22 +260,20 @@ export function referenceKeepWindow(
   return { start, end };
 }
 
+/** The last silence that starts at or before the ceiling, else the ceiling itself. */
 function silenceCutSec(
   spans: SilenceSpan[],
   start: number,
   target: number,
   durationSec: number
 ): number {
-  const pick = (lo: number, hi: number): number | null => {
-    let best: number | null = null;
-    for (const span of spans) {
-      const at = span.start;
-      if (at < lo || at > hi || at >= durationSec - 0.05 || at <= start + 0.2) continue;
-      if (best == null || Math.abs(at - target) < Math.abs(best - target)) best = at;
-    }
-    return best;
-  };
-  return pick(start + 7, start + 13) ?? pick(start + 5, start + 15) ?? Math.min(target, durationSec);
+  let best: number | null = null;
+  for (const span of spans) {
+    const at = span.start;
+    if (at > target || at >= durationSec - 0.05 || at <= start + 0.2) continue;
+    if (best == null || at > best) best = at;
+  }
+  return best ?? Math.min(target, durationSec);
 }
 
 /** Speech inside [from, to], so a pause does not count as words. */
@@ -334,34 +331,6 @@ export function silenceSpansFromDetectLog(log: string, durationSec?: number): Si
     spans.push({ start: open, end: durationSec });
   }
   return spans;
-}
-
-/**
- * 16-bit mono PCM samples from a WAV, so the pitch track can reuse Whisper's
- * 16 kHz decode instead of spawning a second ffmpeg pass. Null when the
- * buffer is not a plain mono PCM WAV.
- */
-export function wavPcmSamples(wav: Buffer | null | undefined): Float32Array | null {
-  if (!wav || wav.length < 44 || wav.subarray(0, 4).toString("ascii") !== "RIFF") return null;
-  // Walk the chunks to `data`; ffmpeg may put a LIST chunk before it.
-  let at = 12;
-  while (at + 8 <= wav.length) {
-    const id = wav.subarray(at, at + 4).toString("ascii");
-    const size = wav.readUInt32LE(at + 4);
-    if (id === "data") {
-      const end = Math.min(wav.length, at + 8 + size);
-      // Header is before this point, so channels/rate live in the `fmt ` chunk.
-      const fmt = 12;
-      if (wav.subarray(fmt, fmt + 4).toString("ascii") !== "fmt ") return null;
-      if (wav.readUInt16LE(fmt + 10) !== 1 || wav.readUInt16LE(fmt + 22) !== 16) return null;
-      const count = Math.floor((end - at - 8) / 2);
-      const samples = new Float32Array(count);
-      for (let i = 0; i < count; i++) samples[i] = wav.readInt16LE(at + 8 + i * 2) / 32768;
-      return samples;
-    }
-    at += 8 + size + (size % 2);
-  }
-  return null;
 }
 
 /**

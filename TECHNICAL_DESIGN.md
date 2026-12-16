@@ -3540,20 +3540,25 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   then joins it. It does not post a second while that one is open.
   `scaledown_window` stays at most 10s and `min_containers` stays 0.
   S2 is not that call. A clone book does not gain an S2 warm from create.
-  Each clone stores one aligned OmniVoice reference (at most 10s, cut on
-  a Whisper word boundary, transcript equal to those words). Fewer than
-  15 words widens the cut on word boundaries up to 15s. Pace is the
-  whole-sample wpm on `cloned_voices.omnivoice_sample_wpm`. The aligned path
-  (`wholeSampleWpm`) uses Whisper words over the speech span, from the first
-  word to the last. A short sample and a failed-window fallback still divide
-  the transcript by the file's total duration. The request `speed` is min(1, 160 / that wpm),
-  clamped to 0.75–1.0. A missing sample wpm rebuilds the row. Alignment
+  Each clone stores one aligned OmniVoice reference. It runs from the first
+  Whisper word to the last sentence end (. ? !) within 20 s, plus the speaker's
+  own pause up to the next word. With no sentence end in that window it ends
+  on the last word that fits and its pause; a sample that ends inside the cap
+  is used whole up to its last sentence end. The transcript is exactly the
+  words in the cut, and no rule depends on the sample being 20 s. The worker
+  keeps upstream's prompt preprocessing on. Pace is one number per clone,
+  `cloned_voices.omnivoice_pace`: the worker's duration estimator on the clip
+  against the estimator on the whole sample, preprocessed alike, measured once
+  at reference build by the worker's pace call. A whole-sample cut is pace 1
+  with no call. The request `speed` is that pace, clamped to 0.75-1.0. A
+  missing pace rebuilds the row, and a failed measurement is not stored. A
+  book does no pace work. Alignment
   allows 120s and one retry; a miss uses the proportional silence trim
   and logs a warning instead of failing the book. Audio is decoded to
-  WAV before Whisper. A sample of 10.5s or less is kept whole. The
+  WAV before Whisper. The
   stored 0.85 clone default is not applied. A different stored
   speed is a choice and can only slow that pace. The value is named
-  in `omnivoiceCacheVariant` (`-w160-spd`). `omnivoiceTakehomeSectionCacheKey`
+  in `omnivoiceCacheVariant` (`-trim-ref5-pe-...-spd`). `omnivoiceTakehomeSectionCacheKey`
   is the key the wave writes and the per-section publish reads, so a stored
   0.85 or 1.0 cannot miss that take. The body is the frozen section
   passed through `normalizeNumbersAndAbbreviations`

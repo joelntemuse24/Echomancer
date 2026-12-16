@@ -198,8 +198,7 @@ CREATE TABLE IF NOT EXISTS cloned_voices (
   preview_probed_at INTEGER,
   omnivoice_ref_path TEXT,
   omnivoice_ref_transcript TEXT,
-  omnivoice_ref_wpm REAL,
-  omnivoice_sample_wpm REAL,
+  omnivoice_pace REAL,
   omnivoice_ref_sample_path TEXT,
   omnivoice_ref_source_transcript TEXT,
   created_at INTEGER DEFAULT (unixepoch()),
@@ -234,15 +233,14 @@ const CLONED_VOICE_COLUMNS: { name: string; def: string }[] = [
   { name: "preview_storage_path", def: "TEXT" },
   { name: "preview_probed_at", def: "INTEGER" },
   // Stored OmniVoice reference. Rebuilt when the sample path or the
-  // source transcript no longer matches, or when the whole-sample wpm
-  // has not been stored yet. The transcript is the words inside the cut.
-  // Both wpm columns are the whole-sample rate (Whisper words over the
-  // speech span). omnivoice_sample_wpm is what makes an older window-wpm
-  // row rebuild.
+  // source transcript no longer matches, or when its pace has not been
+  // stored yet. The transcript is the words inside the cut. The pace is the
+  // clip against its whole sample, from the model's own duration estimator;
+  // 1 when the clip is the whole sample. A clone stored before it, with the
+  // old wpm columns, has no pace and rebuilds on its next use.
   { name: "omnivoice_ref_path", def: "TEXT" },
   { name: "omnivoice_ref_transcript", def: "TEXT" },
-  { name: "omnivoice_ref_wpm", def: "REAL" },
-  { name: "omnivoice_sample_wpm", def: "REAL" },
+  { name: "omnivoice_pace", def: "REAL" },
   { name: "omnivoice_ref_sample_path", def: "TEXT" },
   { name: "omnivoice_ref_source_transcript", def: "TEXT" },
 ];

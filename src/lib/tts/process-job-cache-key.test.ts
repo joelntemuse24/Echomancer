@@ -133,14 +133,14 @@ describe("takehomeSectionCacheKey", () => {
       index: 0,
       catalogVoiceId: "clone:b4d8c66c",
       narrationSpeed: 0.85,
-      referenceWpm: 140,
+      referencePace: 1,
     };
     const wave = omnivoiceTakehomeSectionCacheKey(fields);
     const publish = omnivoiceTakehomeSectionCacheKey(fields);
     const audio = Buffer.from("wave-take-stored-default-speed");
     await writeSectionCache(wave, "mp3", audio, "audio/mpeg");
     expect((await readSectionCache(publish, "mp3"))?.equals(audio)).toBe(true);
-    expect(omnivoiceTakehomeSpeed(0.85, 140)).toBe(1);
+    expect(omnivoiceTakehomeSpeed(0.85, 1)).toBe(1);
     const asFishDefault = takehomeSectionCacheKey({
       text: omnivoiceSectionCacheText(spoken),
       voiceId: fields.voiceId,
@@ -164,14 +164,14 @@ describe("takehomeSectionCacheKey", () => {
       index: 1,
       catalogVoiceId: "clone:b4d8c66c",
       narrationSpeed: 0.8,
-      referenceWpm: 140,
+      referencePace: 1,
     };
     const wave = omnivoiceTakehomeSectionCacheKey(chosen);
     const publish = omnivoiceTakehomeSectionCacheKey(chosen);
     const audio = Buffer.from("wave-take-explicit-speed");
     await writeSectionCache(wave, "mp3", audio, "audio/mpeg");
     expect((await readSectionCache(publish, "mp3"))?.equals(audio)).toBe(true);
-    expect(omnivoiceTakehomeSpeed(0.8, 140)).toBe(0.8);
+    expect(omnivoiceTakehomeSpeed(0.8, 1)).toBe(0.8);
     expect(wave).not.toBe(
       omnivoiceTakehomeSectionCacheKey({ ...chosen, narrationSpeed: 0.85 })
     );
@@ -180,7 +180,7 @@ describe("takehomeSectionCacheKey", () => {
       ...chosen,
       index: 2,
       narrationSpeed: 0.9,
-      referenceWpm: 189,
+      referencePace: 0.85,
     };
     const pacedWave = omnivoiceTakehomeSectionCacheKey(paced);
     const pacedAudio = Buffer.from("wave-take-paced-under-choice");
@@ -188,7 +188,7 @@ describe("takehomeSectionCacheKey", () => {
     expect(
       (await readSectionCache(omnivoiceTakehomeSectionCacheKey(paced), "mp3"))?.equals(pacedAudio)
     ).toBe(true);
-    expect(omnivoiceTakehomeSpeed(0.9, 189)).toBe(0.85);
+    expect(omnivoiceTakehomeSpeed(0.9, 0.85)).toBe(0.85);
     const asChosenFish = takehomeSectionCacheKey({
       text: omnivoiceSectionCacheText(spoken),
       voiceId: paced.voiceId,

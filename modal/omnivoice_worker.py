@@ -23,9 +23,8 @@ container does not download weights. The class memory-snapshots the load.
 `OMNIVOICE_GPU_SNAPSHOT=0` keeps the CPU snapshot and moves the model to the
 GPU after restore; the default also snapshots GPU memory, including the
 FlashInfer graphs. A missing FlashInfer package logs and stays on PyTorch.
-Reference silence-trim is off
-unless the request sets `preprocess_prompt` (the worker only does that when
-`OMNIVOICE_PREPROCESS=1`). `postprocess_output=False` turns off upstream's
+The reference always goes through upstream's silence trim
+(`preprocess_prompt=True`). `postprocess_output=False` turns off upstream's
 silence *removal* only. Upstream's `fade_and_pad_audio` would still ramp each
 row's edges to zero, so the worker passes `fade_duration=0, pad_duration=0`
 and applies one fade to the joined row's outer edges itself.
@@ -87,7 +86,9 @@ from omnivoice_contract import (
     num_step,
     parse_batch_request,
     plan_pieces,
-    preprocess_prompt,
+    is_pace_request,
+    pace_from_estimate,
+    parse_pace_request,
     is_warm_request,
     scaledown_seconds,
 )
@@ -693,7 +694,7 @@ class OmniVoiceWorker:
             prompt = self.model.create_voice_clone_prompt(
                 ref_audio=(waveform, sr),
                 ref_text=parsed["reference_transcript"],
-                preprocess_prompt=parsed["preprocess_prompt"],
+                preprocess_prompt=True,
             )
             speed = parsed["speed"]
             # One row per piece, so a long section is several short passes
@@ -717,7 +718,7 @@ class OmniVoiceWorker:
                     "language": ["English"] * len(group),
                     "voice_clone_prompt": prompt,
                     "num_step": parsed["num_step"],
-                    "preprocess_prompt": parsed["preprocess_prompt"],
+                    "preprocess_prompt": True,
                     "postprocess_output": False,
                     # A piece must reach us at full level: upstream's default
                     # fade/pad ramps each row to zero, and joining two ramped
@@ -784,9 +785,100 @@ class OmniVoiceWorker:
             "items": rows,
         }
 
+    def _preprocessed_prompt_size(
+        self, waveform: Any, sr: int, transcript: str
+    ) -> tuple[str, int]:
+        """The text and token count that create_voice_clone_prompt with
+        preprocess_prompt=True would give this audio, without encoding it.
+
+        The estimator needs only the number of tokens, and that is the
+        preprocessed length in samples over the tokenizer's hop. The whole
+        sample can be minutes long, and upstream encodes it in one pass, which
+        takes about 20 GB for 70 s and runs a 24 GB card out of memory. The
+        steps are upstream's, in its order.
+        """
+
+        import numpy as np
+        import torch
+        import torchaudio
+        from omnivoice.utils.audio import remove_silence
+        from omnivoice.utils.text import add_punctuation
+
+        wave = waveform.cpu().numpy() if isinstance(waveform, torch.Tensor) else waveform
+        if wave.ndim == 1:
+            wave = wave[np.newaxis, :]
+        if wave.shape[0] > 1:
+            wave = np.mean(wave, axis=0, keepdims=True)
+        rate = int(self.model.sampling_rate)
+        if sr != rate:
+            wave = torchaudio.functional.resample(
+                torch.from_numpy(wave), orig_freq=sr, new_freq=rate
+            ).numpy()
+        rms = float(np.sqrt(np.mean(wave**2)))
+        if 0 < rms < 0.1:
+            wave = wave * 0.1 / rms
+        wave = remove_silence(wave, rate, mid_sil=200, lead_sil=100, trail_sil=200)
+        hop = self.model.audio_tokenizer.config.hop_length
+        return add_punctuation(transcript), int(wave.shape[-1]) // hop
+
+    def _pace(self, body: dict[str, Any]) -> dict[str, Any]:
+        """How fast the clone's reference clip is next to its whole sample.
+
+        Once per clone, when its reference is built. The clip is a cut from the
+        start of the sample, so its words come with fewer or more pauses than the
+        sample as a whole, and the model sizes every take from that ratio. This
+        asks the model's own duration estimator how long it would budget for the
+        clip's words at the whole sample's pace (both preprocessed the way a
+        render preprocesses its reference) and divides the clip's length by it.
+        """
+
+        parsed = parse_pace_request(body)
+        clip_wave, clip_sr = _load_reference(parsed["reference_audio"])
+        sample_wave, sample_sr = _load_reference(parsed["sample_audio"])
+        started = time.perf_counter()
+
+        def _measure() -> tuple[int, int, float]:
+            clip = self.model.create_voice_clone_prompt(
+                ref_audio=(clip_wave, clip_sr),
+                ref_text=parsed["reference_transcript"],
+                preprocess_prompt=True,
+            )
+            clip_tokens = int(clip.ref_audio_tokens.size(-1))
+            sample_text, sample_tokens = self._preprocessed_prompt_size(
+                sample_wave, sample_sr, parsed["sample_transcript"]
+            )
+            at_sample_pace = self.model.duration_estimator.estimate_duration(
+                clip.ref_text,
+                sample_text,
+                sample_tokens,
+                low_threshold=None,
+            )
+            return clip_tokens, sample_tokens, float(at_sample_pace)
+
+        clip_tokens, sample_tokens, at_sample_pace = self._lane.submit(
+            _measure, timeout=CONTAINER_TIMEOUT_S
+        )
+        pace = pace_from_estimate(clip_tokens, at_sample_pace)
+        print(
+            f"[omnivoice] pace={pace:.4f} clip_tokens={clip_tokens} "
+            f"sample_tokens={sample_tokens} s={time.perf_counter() - started:.2f}",
+            flush=True,
+        )
+        return {
+            "ok": True,
+            "pace": round(pace, 4),
+            "clip_tokens": clip_tokens,
+            "sample_tokens": sample_tokens,
+            "infer_s": round(time.perf_counter() - started, 3),
+        }
+
     @modal.method()
     def render_batch(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._render(body)
+
+    @modal.method()
+    def measure_pace(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._pace(body)
 
     @modal.fastapi_endpoint(method="POST", docs=False)
     def synthesize_batch(self, body: dict, request: Request):
@@ -799,6 +891,8 @@ class OmniVoiceWorker:
         if is_warm_request(body):
             return {"ok": True, "warm": True, "boot": self.boot, "kernel": self.kernel}
         try:
+            if is_pace_request(body):
+                return self._pace(body)
             return self._render(body)
         except OmniVoiceRequestError as err:
             return JSONResponse({"ok": False, "error": str(err)}, status_code=422)
@@ -844,7 +938,6 @@ class OmniVoiceWorker:
             "reference_audio_base64": base64.b64encode(raw).decode("ascii"),
             "reference_transcript": _BENCH_REFERENCE,
             "num_step": num_step(),
-            "preprocess_prompt": preprocess_prompt(),
             "seed": 7,
         }
         single = self._render({**body, "items": [{"key": "gettysburg", "text": _BENCH_TEXT}]})
