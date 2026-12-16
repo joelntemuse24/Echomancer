@@ -334,7 +334,7 @@ describe("modal placement", () => {
     }
   });
 
-  it("rejects a completed HTTP 500 instead of treating it as accepted", async () => {
+  it("requeues a completed HTTP 500 like a dropped connection so the drain posts it again", async () => {
     process.env.CPU_RUNNER = "modal";
     process.env.CPU_DISPATCH_ACCEPT_MS = "2000";
     const live = await listen(async () => ({ status: 500, json: { ok: false } }));
@@ -347,16 +347,14 @@ describe("modal placement", () => {
         outputPath: "audiobooks/job-500/full.mp3",
       });
       const result = await runCpuTask("concat:job-500");
-      expect(result).toBe("failed");
+      expect(result).toBe("deferred");
       const row = await getCpuTask("concat:job-500");
-      expect(row?.status).toBe("failed");
+      expect(row?.status).toBe("queued");
       expect(row?.owner_token).toBeNull();
       expect(row?.lease_expires_at).toBeNull();
-      expect(Number(row?.attempts)).toBe(0);
-      expect(String(row?.error_message)).toMatch(/HTTP 500/);
       const again = await runCpuTask("concat:job-500");
-      expect(again).toBe("failed");
-      expect(live.posts()).toBe(1);
+      expect(again).toBe("deferred");
+      expect(live.posts()).toBe(2);
     } finally {
       await close(live.server);
     }
