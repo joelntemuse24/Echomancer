@@ -765,7 +765,7 @@ busy-not-cold backstop.
   when the pause style is sparse) and trims the ends. That keep length
   is part of the section cache text, so a sparse take is not replayed
   as a normal one. Each clone stores one OmniVoice reference. It runs from the first
-  Whisper word to the last sentence end (. ? or !, with any closing quote)
+  transcribed word to the last sentence end (. ? or !, with any closing quote)
   that finishes within 20 s, plus the speaker's own pause up to the next
   word, so the model never hears a sentence cut off. A sample with no
   sentence end in that window ends on its last word that fits and that
@@ -783,13 +783,16 @@ busy-not-cold backstop.
   by the existing request range. A cut that is the whole sample has pace 1
   and calls nothing. If the call cannot be made, the book renders at 1.0
   and the next use measures again. A row without a pace rebuilds, including
-  by the backfill (OMNIVOICE_REFERENCE_VERSION 5). The book does no pace work.
+  by the backfill (OMNIVOICE_REFERENCE_VERSION 6). The book does no pace work.
   Alignment waits 120s and retries once. If it still has no words, the
   book uses the proportional silence trim and logs a warning. The sample
-  is decoded to WAV before Whisper, so an m4a file is seekable. The stored 0.85
+  is decoded to WAV before transcription, so an m4a file is seekable. The
+  reference is transcribed by Cohere Transcribe 2 Nano (verbatim, word
+  timestamps) in `scripts/cohere-nano/cohere-reference.py`; section QA stays
+  on Whisper base. The stored 0.85
   clone default is not applied. A different stored speed is a choice
   and can only slow that pace. The speed is part of
-  the section cache variant (`-trim-ref5-pe-...-spd`). The wave and the per-section
+  the section cache variant (`-trim-ref6-pe-...-spd`). The wave and the per-section
   publish read build that key with one function, so a stored 0.85 or 1.0
   does not miss the take the wave just wrote, and an explicit speed is
   the same number on both sides. The text sent to OmniVoice is

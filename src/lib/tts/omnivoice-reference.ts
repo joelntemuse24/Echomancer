@@ -29,7 +29,7 @@ import {
   probeOmniVoiceAudioDuration,
   trimOmniVoiceReference,
 } from "@/lib/tts/omnivoice-silence";
-import { transcribeWithLocalWhisper } from "@/lib/tts/stt/local-whisper";
+import { transcribeReferenceWithCohereNano } from "@/lib/tts/stt/cohere-nano";
 
 const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
 
@@ -39,13 +39,15 @@ const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
  * section cache variant, so takes made from an older reference are not
  * replayed. v2 was the phrase-ending picker, v3 floored its drop at zero, v4
  * was the first word up to OmniVoice's 20 s ceiling, v5 ends the clip on a
- * sentence end with the speaker's pause and carries a measured pace. A row
+ * sentence end with the speaker's pause and carries a measured pace, v6
+ * transcribes the sample with Cohere Transcribe 2 Nano instead of Whisper
+ * base. A row
  * stored as omnivoice-ref.mp3 has no version and rebuilds on its next
  * OmniVoice use.
  */
-export const OMNIVOICE_REFERENCE_VERSION = 5;
+export const OMNIVOICE_REFERENCE_VERSION = 6;
 
-/** `clones/<id>/omnivoice-ref-v5.mp3`. */
+/** `clones/<id>/omnivoice-ref-v6.mp3`. */
 function referenceFilename(): string {
   return `omnivoice-ref-v${OMNIVOICE_REFERENCE_VERSION}.mp3`;
 }
@@ -96,7 +98,7 @@ async function measurePace(clip: PaceAudio, sample: PaceAudio): Promise<number |
   return measureOmniVoicePace(clip, sample);
 }
 
-/** Tests supply timestamps. Production uses the worker's faster-whisper. */
+/** Tests supply timestamps. Production uses the worker's Cohere Transcribe 2 Nano. */
 export function setOmniVoiceWordTranscriberForTests(fn: WordTranscriber | null): void {
   wordTranscriberForTests = fn;
 }
@@ -116,9 +118,7 @@ async function bytesForWhisper(audio: Buffer): Promise<Buffer> {
 
 async function hearOnce(bytes: Buffer): Promise<WordTranscript | null> {
   if (wordTranscriberForTests) return wordTranscriberForTests(bytes);
-  const result = await transcribeWithLocalWhisper(bytes, process.env, OMNIVOICE_ALIGN_ATTEMPT_MS, {
-    words: true,
-  });
+  const result = await transcribeReferenceWithCohereNano(bytes, process.env, OMNIVOICE_ALIGN_ATTEMPT_MS);
   if (!result.ok) return null;
   return { text: result.text, words: result.words ?? [] };
 }
