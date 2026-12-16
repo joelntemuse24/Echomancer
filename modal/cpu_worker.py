@@ -1,4 +1,6 @@
-"""CPU workers on Modal: extract, section master, local Whisper, final concat.
+"""CPU workers on Modal: extract, section master, local Whisper, final concat,
+and the OmniVoice clone reference cut (Cohere Transcribe 2 Nano, baked into
+the image).
 
 This is a separate app from `echomancer-s2-clone`. Deploying it does not
 reset the GPU autoscaler. There is no GPU on this app.

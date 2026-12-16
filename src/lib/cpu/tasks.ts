@@ -13,7 +13,7 @@ import { execute, query, queryOne } from "@/lib/turso";
 export const CPU_TASK_MAX_ATTEMPTS = 3;
 export const CPU_TASK_LEASE_SECONDS = 90;
 
-export type CpuTaskKind = "master" | "whisper" | "concat" | "extract";
+export type CpuTaskKind = "master" | "whisper" | "concat" | "extract" | "reference";
 export type CpuTaskStatus = "queued" | "claimed" | "done" | "failed" | "cancelled";
 
 export interface CpuTaskRow {
@@ -451,8 +451,12 @@ export async function cancelCpuTask(id: string, ownerToken: string): Promise<voi
   );
 }
 
-/** Retire obsolete section QA without taking the lease from an active worker. */
-export async function cancelUnclaimedWhisperTask(id: string): Promise<void> {
+/**
+ * Retire a task nobody is running (obsolete section QA, or a reference cut
+ * the worker stopped waiting for) without taking the lease from an active
+ * worker.
+ */
+export async function cancelUnclaimedCpuTask(id: string, kind: CpuTaskKind): Promise<void> {
   await ensureCpuTaskTable();
   await execute(
     `UPDATE cpu_tasks SET
@@ -461,10 +465,10 @@ export async function cancelUnclaimedWhisperTask(id: string): Promise<void> {
        lease_expires_at = NULL,
        finished_at = unixepoch(),
        updated_at = unixepoch()
-     WHERE id = ? AND kind = 'whisper' AND (
+     WHERE id = ? AND kind = ? AND (
        status = 'queued' OR (status = 'claimed' AND lease_expires_at <= unixepoch())
      )`,
-    [id]
+    [id, kind]
   );
 }
 

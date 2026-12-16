@@ -21,7 +21,7 @@ import {
   CPU_TASK_LEASE_SECONDS,
   CPU_TASK_MAX_ATTEMPTS,
   cancelCpuTask,
-  cancelUnclaimedWhisperTask,
+  cancelUnclaimedCpuTask,
   claimCpuTask,
   completeCpuTask,
   cpuTaskLeaseLive,
@@ -63,12 +63,16 @@ export type CpuRunResult =
   | "lost"
   | "cancelled";
 
+/** How often a caller waiting on a Modal CPU task reads its row. */
+export const CPU_ROW_POLL_MS = 250;
+
 export function cpuRunner(): "local" | "modal" {
   return process.env.CPU_RUNNER === "modal" ? "modal" : "local";
 }
 
 function slotKind(kind: CpuTaskKind): LocalCpuKind {
-  if (kind === "whisper") return "whisper";
+  // The clone reference cut is Cohere speech-to-text, like section QA.
+  if (kind === "whisper" || kind === "reference") return "whisper";
   if (kind === "extract") return "extract";
   return "ffmpeg";
 }
@@ -104,6 +108,10 @@ async function executeTask(row: CpuTaskRow): Promise<void> {
   if (row.kind === "master") await executeMaster(row);
   else if (row.kind === "whisper") await executeWhisper(row);
   else if (row.kind === "extract") await executeExtract(row);
+  else if (row.kind === "reference") {
+    const { executeReferenceTask } = await import("@/lib/cpu/reference-dispatch");
+    await executeReferenceTask(row);
+  }
   else throw new Error(`unknown cpu task ${row.kind}`);
 }
 
@@ -712,7 +720,7 @@ export async function runCpuTask(
   if (existing.status === "failed") return "failed";
   if (existing.kind === "whisper" && skipsOpeningWhisperQa(existing.section_index)) {
     if (opts?.adoptOwner) await cancelCpuTask(taskId, opts.adoptOwner);
-    else await cancelUnclaimedWhisperTask(taskId);
+    else await cancelUnclaimedCpuTask(taskId, "whisper");
     return "cancelled";
   }
   if (
@@ -797,7 +805,7 @@ export async function holdBookConcat(jobId: string): Promise<
         }
         if (settled?.status === "failed") return { kind: "failed" };
         if (settled?.status !== "claimed" || Date.now() >= deadline) break;
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await new Promise((resolve) => setTimeout(resolve, CPU_ROW_POLL_MS));
       }
     }
     return { kind: "deferred" };

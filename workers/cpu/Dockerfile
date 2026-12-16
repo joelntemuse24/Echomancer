@@ -75,6 +75,19 @@ RUN curl -fsSL -o /tmp/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz "$FFMPEG_STATIC
   && rm -rf /tmp/ffmpeg-static /tmp/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz /tmp/ffmpeg-checksums.sha256 /tmp/ffmpeg-one.sha256 \
   && python3 -c "import re,subprocess; line=subprocess.check_output(['ffmpeg','-version'],text=True).splitlines()[0]; m=re.search(r'(\d+)\.(\d+)', line); assert m and (int(m.group(1)), int(m.group(2))) >= (6, 1), line"
 
+# Cohere Transcribe 2 Nano for the OmniVoice clone reference cut (the
+# `reference` task, src/lib/cpu/reference-dispatch.ts). The worker's own
+# install script fetches the same pinned, hash-checked bundle and its
+# Python packages into this apt interpreter. The sidecar finds the model
+# through TTS_COHERE_NANO_DIR and runs on TTS_QA_WHISPER_PYTHON.
+COPY scripts/install-cohere-nano.sh /tmp/install-cohere-nano.sh
+RUN TTS_COHERE_NANO_DIR=/opt/cohere-transcribe-2-nano TTS_QA_WHISPER_PYTHON=/usr/bin/python3 \
+    bash /tmp/install-cohere-nano.sh \
+  && rm /tmp/install-cohere-nano.sh \
+  && test -f /opt/cohere-transcribe-2-nano/encoder/model_with_timestamps.onnx \
+  && python3 -c "import numpy, onnxruntime, tokenizers; from faster_whisper import WhisperModel"
+ENV TTS_COHERE_NANO_DIR=/opt/cohere-transcribe-2-nano
+
 WORKDIR /opt/echomancer
 
 COPY package.json package-lock.json ./

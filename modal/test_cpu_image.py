@@ -61,6 +61,10 @@ def test_cpu_worker_image_keeps_apt_python_and_installs_fastapi_for_modal():
     )
     assert "python -VV" in dockerfile
     assert "TTS_QA_WHISPER_PYTHON=/usr/bin/python3" in dockerfile
+    # The clone reference cut runs here: the worker's own pinned Cohere install.
+    assert "COPY scripts/install-cohere-nano.sh" in dockerfile
+    assert "ENV TTS_COHERE_NANO_DIR=/opt/cohere-transcribe-2-nano" in dockerfile
+    assert dockerfile.index("install-cohere-nano.sh") < dockerfile.index("COPY . .")
     assert "fastapi==" not in dockerfile
 
     built = _Image()
