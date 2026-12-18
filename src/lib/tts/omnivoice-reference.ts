@@ -310,6 +310,121 @@ async function loadReference(
   return result;
 }
 
+/**
+ * The CPU half of a reference build: decode, transcribe with Cohere, and cut.
+ * It writes nothing and calls no GPU, so it runs the same on this process
+ * or in a Modal CPU container (\`reference\` task in \`cpu/runner.ts\`).
+ *
+ * - \`whole\`: the sample has no duration; it is sent as-is at pace 1.
+ * - \`window\`: cut on a word window. The pace is measured by the publisher.
+ * - \`trim\`: no word window; the proportional trim.
+ * - \`none\`: a speculative build found no window and stores nothing.
+ */
+export type OmniVoiceReferenceCut =
+  | { kind: "whole"; transcript: string }
+  | {
+      kind: "window";
+      audio: Buffer;
+      /** The words inside the cut. */
+      clipTranscript: string;
+      /** Every timed word of the sample, for the pace comparison. */
+      sampleTranscript: string;
+      wholeSample: boolean;
+      /** Stored transcript, else what Cohere heard. May be empty. */
+      transcript: string;
+    }
+  | { kind: "trim"; audio: Buffer; clipTranscript: string; transcript: string }
+  | { kind: "none" };
+
+export async function cutOmniVoiceReference(
+  sample: Buffer,
+  storedTranscript: string,
+  speculative: boolean,
+  label: string
+): Promise<OmniVoiceReferenceCut> {
+  const duration = await probeOmniVoiceAudioDuration(sample);
+  // Without a duration there is nothing to cut against; send the sample as-is.
+  if (duration == null) {
+    const heard = await hearOnce(await bytesForWhisper(sample));
+    const transcript = storedTranscript || (heard?.text ?? "").trim();
+    if (!transcript) {
+      throw new ModalCloneReferenceError("Clone reference could not be transcribed");
+    }
+    return { kind: "whole", transcript };
+  }
+  // A sample with no word timings cannot be cut on a word; the proportional
+  // trim below handles it and the reason is logged.
+  const heard = await alignWords(sample);
+  const timed = heard && heard.words.length > 0 ? heard.words : [];
+  const transcript = storedTranscript || (heard?.text ?? "").trim();
+
+  const chosen =
+    timed.length > 0 ? referenceWindowForWords(timed, { sampleEndSec: duration }) : null;
+  if (chosen) {
+    console.log(
+      `[omnivoice-ref] ${label} chosen=${chosen.start.toFixed(2)}-${chosen.end.toFixed(2)} ` +
+        `of ${duration.toFixed(2)}s ends_on=${chosen.endsOn} whole_sample=${chosen.wholeSample}`
+    );
+    const audio = await encodeOmniVoiceReferenceSlice(sample, chosen.start, chosen.end);
+    if (audio) {
+      return {
+        kind: "window",
+        audio,
+        clipTranscript: chosen.transcript,
+        sampleTranscript: timed.map((word) => word.word.trim()).filter(Boolean).join(" "),
+        wholeSample: chosen.wholeSample,
+        transcript,
+      };
+    }
+  }
+
+  if (speculative) return { kind: "none" };
+  const reason = timed.length === 0 ? "no word timestamps" : "the window could not be cut";
+  console.warn(`[omnivoice-ref] ${reason} for ${label}; using the proportional trim`);
+  const trimmed = await trimOmniVoiceReference(sample, transcript);
+  return { kind: "trim", audio: trimmed.audio, clipTranscript: trimmed.transcript, transcript };
+}
+
+/**
+ * The cut, from a Modal CPU container when this worker dispatches CPU work
+ * there, else in this process. A container that cannot be reached or fails
+ * falls back to this process for a book, so the book still gets the same
+ * cut (or the trim) it got before. A speculative build just stops.
+ */
+async function cutReference(
+  opts: ReferenceId,
+  cloneId: string,
+  samplePath: string,
+  sample: Buffer,
+  storedTranscript: string,
+  speculative: boolean
+): Promise<OmniVoiceReferenceCut> {
+  const { cpuRunner } = await import("@/lib/cpu/runner");
+  if (cpuRunner() === "modal") {
+    const { cutReferenceOnCpuFleet } = await import("@/lib/cpu/reference-dispatch");
+    try {
+      return await cutReferenceOnCpuFleet({
+        cloneId,
+        samplePath,
+        storedTranscript,
+        speculative,
+        label: opts.catalogVoiceId,
+      });
+    } catch (err) {
+      if (err instanceof ModalCloneReferenceError) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      if (speculative) {
+        console.warn(`[omnivoice-ref] CPU fleet cut failed for ${opts.catalogVoiceId}: ${message}`);
+        return { kind: "none" };
+      }
+      console.warn(
+        `[omnivoice-ref] CPU fleet cut failed for ${opts.catalogVoiceId}: ${message}; cutting here`
+      );
+    }
+  }
+  return cutOmniVoiceReference(sample, storedTranscript, speculative, opts.catalogVoiceId);
+}
+
 async function buildReference(
   opts: ReferenceId,
   cloneId: string,
@@ -322,84 +437,58 @@ async function buildReference(
   if (!sample.length || sample.length > MAX_REFERENCE_BYTES) {
     throw new ModalCloneReferenceError("Clone reference must be between 1 byte and 15 MiB");
   }
-  const duration = await probeOmniVoiceAudioDuration(sample);
-  // Without a duration there is nothing to cut against; send the sample as-is.
-  if (duration == null) {
-    const heard = await hearOnce(await bytesForWhisper(sample));
-    const transcript = storedTranscript || (heard?.text ?? "").trim();
-    if (!transcript) {
-      throw new ModalCloneReferenceError("Clone reference could not be transcribed");
-    }
+  const cut = await cutReference(opts, cloneId, samplePath, sample, storedTranscript, speculative);
+  if (cut.kind === "none") return;
+  if (cut.kind === "whole") {
     await persistRef({
       cloneId,
       voiceId: opts.voiceId,
       samplePath,
       refPath: samplePath,
-      refTranscript: transcript,
+      refTranscript: cut.transcript,
       pace: 1,
-      sourceTranscript: transcript,
-      fillTranscript: storedTranscript ? null : transcript,
+      sourceTranscript: cut.transcript,
+      fillTranscript: storedTranscript ? null : cut.transcript,
     });
-    return preparedFrom(opts.catalogVoiceId, userId, sample, transcript, 1);
+    return preparedFrom(opts.catalogVoiceId, userId, sample, cut.transcript, 1);
   }
-  // A sample with no word timings cannot be cut on a word; the proportional
-  // trim below handles it and the reason is logged.
-  const heard = await alignWords(sample);
-  const timed = heard && heard.words.length > 0 ? heard.words : [];
-  const transcript = storedTranscript || (heard?.text ?? "").trim();
-
-  const chosen =
-    timed.length > 0 ? referenceWindowForWords(timed, { sampleEndSec: duration }) : null;
-  if (chosen) {
-    console.log(
-      `[omnivoice-ref] ${opts.catalogVoiceId} chosen=${chosen.start.toFixed(2)}-${chosen.end.toFixed(2)} ` +
-        `of ${duration.toFixed(2)}s ends_on=${chosen.endsOn} whole_sample=${chosen.wholeSample}`
+  if (cut.kind === "window") {
+    // A clip that is the whole sample has no other pace to be compared with.
+    // Otherwise the container compares the two once, here.
+    const pace = cut.wholeSample
+      ? 1
+      : await measurePace(
+          { audio: cut.audio, transcript: cut.clipTranscript },
+          { audio: sample, transcript: cut.sampleTranscript }
+        );
+    const uploaded = await uploadFile(
+      "clones",
+      `${cloneId}/${referenceFilename()}`,
+      cut.audio,
+      "audio/mpeg"
     );
-    const audio = await encodeOmniVoiceReferenceSlice(sample, chosen.start, chosen.end);
-    if (audio) {
-      // A clip that is the whole sample has no other pace to be compared with.
-      // Otherwise the container compares the two once, here.
-      const pace = chosen.wholeSample
-        ? 1
-        : await measurePace(
-            { audio, transcript: chosen.transcript },
-            { audio: sample, transcript: timed.map((word) => word.word.trim()).filter(Boolean).join(" ") }
-          );
-      const uploaded = await uploadFile(
-        "clones",
-        `${cloneId}/${referenceFilename()}`,
-        audio,
-        "audio/mpeg"
-      );
-      // No pace means the container could not be reached. The book renders at
-      // the clip's own pace, and the reference is built again on the next use.
-      if (pace != null) {
-        await persistRef({
-          cloneId,
-          voiceId: opts.voiceId,
-          samplePath,
-          refPath: uploaded.path,
-          refTranscript: chosen.transcript,
-          pace,
-          sourceTranscript: transcript || chosen.transcript,
-          fillTranscript: storedTranscript ? null : transcript || chosen.transcript,
-        });
-      }
-      return preparedFrom(opts.catalogVoiceId, userId, audio, chosen.transcript, pace);
+    // No pace means the container could not be reached. The book renders at
+    // the clip's own pace, and the reference is built again on the next use.
+    if (pace != null) {
+      await persistRef({
+        cloneId,
+        voiceId: opts.voiceId,
+        samplePath,
+        refPath: uploaded.path,
+        refTranscript: cut.clipTranscript,
+        pace,
+        sourceTranscript: cut.transcript || cut.clipTranscript,
+        fillTranscript: storedTranscript ? null : cut.transcript || cut.clipTranscript,
+      });
     }
+    return preparedFrom(opts.catalogVoiceId, userId, cut.audio, cut.clipTranscript, pace);
   }
 
-  if (speculative) return;
-  const reason = timed.length === 0 ? "no word timestamps" : "the window could not be cut";
-  console.warn(
-    `[omnivoice-ref] ${reason} for ${opts.catalogVoiceId}; using the proportional trim`
-  );
-  const source = transcript;
-  const trimmed = await trimOmniVoiceReference(sample, source);
+  const source = cut.transcript;
   const uploaded = await uploadFile(
     "clones",
     `${cloneId}/${referenceFilename()}`,
-    trimmed.audio,
+    cut.audio,
     "audio/mpeg"
   );
   await persistRef({
@@ -407,16 +496,16 @@ async function buildReference(
     voiceId: opts.voiceId,
     samplePath,
     refPath: uploaded.path,
-    refTranscript: trimmed.transcript || source,
+    refTranscript: cut.clipTranscript || source,
     pace: 1,
-    sourceTranscript: source || trimmed.transcript,
-    fillTranscript: storedTranscript ? null : source || trimmed.transcript || null,
+    sourceTranscript: source || cut.clipTranscript,
+    fillTranscript: storedTranscript ? null : source || cut.clipTranscript || null,
   });
   return preparedFrom(
     opts.catalogVoiceId,
     userId,
-    trimmed.audio,
-    trimmed.transcript || source,
+    cut.audio,
+    cut.clipTranscript || source,
     1
   );
 }

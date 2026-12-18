@@ -2398,7 +2398,11 @@ books or doubling provider calls:
   429 itself. There is no poller. When the row expires, the configured cap
   returns.
 - **CPU tasks.** `cpu_tasks` (`src/lib/cpu/tasks.ts`) is the queue for
-  `master`, `whisper`, `concat`, and `extract`. The id is
+  `master`, `whisper`, `concat`, `extract`, and `reference`. `reference`
+  is the OmniVoice clone reference cut (`src/lib/cpu/reference-dispatch.ts`):
+  the container writes scratch next to the clone, and the worker publishes
+  the reference. Giving up on that wait cancels the row even while its
+  lease is live, so the drain does not post it again. The id is
   `kind:subject[:index]`. Claim steals only an expired lease. Complete and
   fail require the owner token. A full host does not burn an attempt.
   Three failed attempts mark the task `failed`. Input and output are

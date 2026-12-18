@@ -1,7 +1,7 @@
 # Modal CPU workers
 
-Extract, section mastering, local Whisper QA, and the final concat are
-rows in `cpu_tasks`. The take-home VM orchestrates. A CPU container does
+Extract, section mastering, local Whisper QA, the final concat, and the
+clone reference cut are rows in `cpu_tasks`. The take-home VM orchestrates. A CPU container does
 the ffmpeg and Whisper work. The S2 GPU app is a different Modal app and
 is not changed by this deploy.
 
@@ -23,6 +23,26 @@ provider take at `audiobooks/<jobId>/raw/NNNN.<ext>` and leaves the
 section `mastering`. It does not write `sections/NNNN.mp3` and it does
 not mark the section ready. The next tick claims the same task. No
 resynthesis. A raw object with no segment row is recovered the same way.
+
+## Clone reference cut
+
+With `CPU_RUNNER=modal`, the OmniVoice clone reference's CPU half
+(decode, Cohere Transcribe 2 Nano word timestamps, the cut) is a
+`reference` row (`src/lib/cpu/reference-dispatch.ts`). The container
+writes `clones/<cloneId>/reference-task-<token>.json` and, for a cut
+clip, the same name in `.mp3`. The worker waits on the row, reads
+them, deletes them, and does the rest as before: the pace call to the
+OmniVoice GPU, the `omnivoice-ref-v6.mp3` upload, and the
+`cloned_voices` update. A refusal, a busy fleet, a failure, or no
+finish within `CPU_PLACEMENT_LEASE_S` plus the section budget cancels
+the row, and a book cuts on the worker instead. A speculative
+`/clone-reference-prep` build just stops.
+
+The image runs `scripts/install-cohere-nano.sh` (the same pinned,
+hash-checked bundle the worker installs) into `/opt/cohere-transcribe-2-nano`.
+Deploy order: this image first, then a worker that dispatches
+`reference` rows. An older image fails the row (`unknown cpu task
+reference`) and the book falls back to cutting on the worker.
 
 ## Dispatch
 
