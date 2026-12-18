@@ -59,16 +59,20 @@ RUN apt-get update \
 # GPL static build (libmp3lame included). The floating `latest` asset
 # and the BtbN/FFmpeg-Builds repository stopped resolving (404,
 # 2026-12-16), so this is the dated n8.1 build of the November 2026
-# month-end autobuild, which FFmpeg-Builds keeps for two years. Its
-# checksum is the one published next to that asset. Apt ffmpeg stays
-# installed; only these two programs are replaced. PyAV keeps the apt
-# libraries.
+# month-end autobuild, which FFmpeg-Builds keeps for two years.
+# FFMPEG_SHA256 is that asset's published digest. The build takes the
+# matching line from the same release's checksums.sha256 and refuses
+# the layer unless that line is this digest, then checks the tarball
+# against it. Replacing the asset and the checksum file together does
+# not satisfy the pin. Apt ffmpeg stays installed; only these two
+# programs are replaced. PyAV keeps the apt libraries.
+ARG FFMPEG_SHA256=3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da
 ARG FFMPEG_STATIC_URL=https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz
 ARG FFMPEG_STATIC_SUMS=https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/checksums.sha256
 RUN curl -fsSL -o /tmp/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz "$FFMPEG_STATIC_URL" \
   && curl -fsSL -o /tmp/ffmpeg-checksums.sha256 "$FFMPEG_STATIC_SUMS" \
   && grep ' ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz$' /tmp/ffmpeg-checksums.sha256 > /tmp/ffmpeg-one.sha256 \
-  && test -s /tmp/ffmpeg-one.sha256 \
+  && grep -qx "${FFMPEG_SHA256}  ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz" /tmp/ffmpeg-one.sha256 \
   && (cd /tmp && sha256sum -c ffmpeg-one.sha256) \
   && mkdir -p /tmp/ffmpeg-static \
   && tar -xJf /tmp/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz -C /tmp/ffmpeg-static \
