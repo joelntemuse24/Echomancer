@@ -2609,3 +2609,113 @@ describe("a control 5xx fails the book instead of the starting line", () => {
     }
   });
 });
+
+describe("a master that lands during the OmniVoice page", () => {
+  it("persists that section with the lease write's own arguments and lists it before the book is finished", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.TTS_SECTION_QA_ENABLED = "0";
+    process.env.OMNIVOICE_SECTION_QA = "0";
+    const audio = fakeMp3(4096, 3);
+    vi.spyOn(omniSilence, "capOmniVoicePauses").mockResolvedValue({
+      audio,
+      durationSec: 4,
+    });
+    const omniRef = await import("@/lib/tts/omnivoice-reference");
+    vi.spyOn(omniRef, "ensureOmniVoiceReference").mockResolvedValue({
+      audio,
+      transcript: "the sample words",
+      userId: USER_A,
+      catalogVoiceId: CLONE_ID,
+      pace: 1,
+      speed: 1,
+    });
+    const runner = await import("@/lib/cpu/runner");
+    vi.spyOn(runner, "runCpuTask").mockImplementation(async (id) => {
+      if (id.endsWith(":1")) {
+        await uploadTestFile(
+          `audiobooks/${JOB_ID}/sections`,
+          "0001.mp3",
+          fakeMp3(4096, 4),
+          "audio/mpeg"
+        );
+        await execute(
+          "UPDATE cpu_tasks SET status = 'done', started_at = ? WHERE id = ?",
+          [Math.floor(Date.now() / 1000), id]
+        );
+      }
+      return "accepted";
+    });
+    const { getTursoClient } = await import("@/lib/turso");
+    const client = getTursoClient();
+    const writes: { sql: string; args: unknown[] }[] = [];
+    const original = client.execute.bind(client);
+    vi.spyOn(client, "execute").mockImplementation(async (statement) => {
+      const sql = typeof statement === "string" ? statement : statement.sql;
+      const raw = typeof statement === "string" ? [] : (statement.args ?? []);
+      writes.push({ sql, args: Array.isArray(raw) ? [...raw] : Object.values(raw) });
+      return original(statement);
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          warm?: boolean;
+          items?: { key: string }[];
+        };
+        if (body.warm === true) return Response.json({ ok: true, warm: true });
+        return Response.json({
+          items: (body.items ?? []).map(({ key }) => ({
+            key,
+            audio_b64: audio.toString("base64"),
+            duration_s: 4,
+          })),
+        });
+      })
+    );
+    await seedCloneJob("The sentence is long enough to pack. ".repeat(40));
+    await fakeAdapter();
+
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 4 });
+    expect(result.done).not.toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).not.toBe("ready");
+    const segments = JSON.parse(String(row?.segments_json)) as Array<{
+      index: number;
+      status: string;
+      path?: string;
+    }>;
+    expect(segments.find((segment) => segment.index === 1)).toMatchObject({
+      status: "ready",
+      path: `audiobooks/${JOB_ID}/sections/0001.mp3`,
+    });
+    const landed = writes.filter(({ sql, args }) => {
+      const body = args.find(
+        (value): value is string =>
+          typeof value === "string" && value.includes('"index":1')
+      );
+      return (
+        sql.includes("segments_json = ?") &&
+        sql.includes("current_section = ?") &&
+        !sql.includes("next_section_index") &&
+        body?.includes('"status":"ready"') === true
+      );
+    });
+    expect(landed.length).toBeGreaterThan(0);
+    // writeWithLease appends the job id and the lease. Three SET values
+    // plus those two is the whole call. Five caller values was the mismatch.
+    for (const { args } of landed) {
+      expect(args).toHaveLength(5);
+    }
+    const { downloadFile } = await import("@/lib/storage");
+    const { readHlsPlaylist } = await import("@/lib/player/live-playlist");
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.complete).toBe(false);
+    expect(playlist.segments.map((segment) => segment.uri)).toContain("live/0001.mp3");
+  });
+});

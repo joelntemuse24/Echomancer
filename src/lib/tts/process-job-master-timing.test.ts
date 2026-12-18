@@ -109,3 +109,42 @@ it("counts a master that lands during the current tick and preserves earlier fir
   expect(Number(row?.last_section_at)).toBeGreaterThan(100);
   expect(fake.calls).toHaveLength(1);
 });
+
+it("adds the next section to live.m3u8 when its master is promoted before the book is finished", async () => {
+  vi.stubEnv("TTS_LIVE_JOIN", "1");
+  await uploadFile(`${bookDir}/sections`, "0000.mp3", fakeMp3(), "audio/mpeg");
+  await uploadFile(`${bookDir}/sections`, "0001.mp3", fakeMp3(2048, 2), "audio/mpeg");
+  await seedBook([
+    { index: 0, status: "ready", path: firstPath, mastered: true, durationSeconds: 2 },
+    { index: 1, status: "mastering", path: "" },
+    { index: 2, status: "mastering", path: "" },
+  ]);
+  const id = cpuTaskId("master", JOB_ID, 1);
+  await enqueueCpuTask({
+    id,
+    kind: "master",
+    jobId: JOB_ID,
+    sectionIndex: 1,
+    outputPath: secondPath,
+  });
+  await execute("UPDATE cpu_tasks SET status = 'done' WHERE id = ?", [id]);
+
+  expect(await processTakehomeTick(JOB_ID)).toMatchObject({ deferred: true });
+  const row = await jobRow(JOB_ID);
+  expect(row?.status).not.toBe("ready");
+  expect(JSON.parse(String(row?.segments_json))[1]).toMatchObject({
+    status: "ready",
+    path: secondPath,
+  });
+  expect(JSON.parse(String(row?.segments_json))[2].status).not.toBe("ready");
+  const { downloadFile } = await import("@/lib/storage");
+  const { readHlsPlaylist } = await import("@/lib/player/live-playlist");
+  const playlist = readHlsPlaylist(
+    (await downloadFile(`${bookDir}/live.m3u8`)).toString("utf8")
+  );
+  expect(playlist.complete).toBe(false);
+  expect(playlist.segments.map((segment) => segment.uri)).toEqual([
+    "live/0000.mp3",
+    "live/0001.mp3",
+  ]);
+});

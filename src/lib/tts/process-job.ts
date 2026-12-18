@@ -2734,6 +2734,19 @@ async function runClaimedTick(
   }
 
   let segments = parseSegments(job.segments_json);
+  const liveJoinOn =
+    (!process.env.VITEST || process.env.TTS_LIVE_JOIN === "1") &&
+    !(kokoroBook && kokoroSkipsWorkerLiveJoin());
+  // Declared here so a master that lands before the pin block still knows
+  // whether section 0 was stored ahead of its CPU master. The block below
+  // is what writes the pin; it starts from this same value.
+  let clonePin: CloneProviderChoice | null = pinForPack;
+  /**
+   * Persist a segment list that has newly playable sections, then extend
+   * the rolling playlist. Start-of-pass promotion, a master that lands
+   * during the page, and the tick-end adopt all come through here, so the
+   * playlist grows with the row instead of waiting for the book to finish.
+   */
   const publishMasterResults = async (next: JobSegment[]) => {
     const wasReady = readyIndexSet(segments);
     const nowReady = readyIndexSet(next);
@@ -2752,6 +2765,17 @@ async function runClaimedTick(
       [JSON.stringify(next), nowReady.size, narrationProgressPercent(nowReady.size, total)]
     );
     segments = next;
+    if (!newlyReady) return;
+    await repairLivePlaylist({
+      jobId,
+      lease,
+      segments,
+      joinKinds: packed.map((section) => section.joinKind),
+      crossfadeMs:
+        typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
+      liveJoinOn,
+      openingUnmastered: clonePin === "omnivoice",
+    });
   };
   const recovered = await recoverOrphanRawSections({
     jobId,
@@ -2782,9 +2806,6 @@ async function runClaimedTick(
     };
   }
   let cpuBacklog = promoted.waiting;
-  const liveJoinOn =
-    (!process.env.VITEST || process.env.TTS_LIVE_JOIN === "1") &&
-    !(kokoroBook && kokoroSkipsWorkerLiveJoin());
   if (liveJoinOn) resumeLiveJoin(jobId);
 
   const provider = resolveStockAdapter({
@@ -2854,7 +2875,6 @@ async function runClaimedTick(
   // 3 cannot hand section 4 to a different engine. `provider_pin` wins over the
   // current env, which means changing `CLONE_TTS_PROVIDER` mid-book does not
   // change a book that is already running.
-  let clonePin: CloneProviderChoice | null = pinForPack;
   let pinnedAt: number | null = null;
   // A book stored before Drama 3 was removed is re-pinned to an engine that
   // actually speaks this clone. Its already-stored sections stay untouched;
@@ -3487,36 +3507,9 @@ async function runClaimedTick(
        */
       const writeLandedMaster = async (segment: JobSegment) => {
         await writeLock(async () => {
-          const next = upsertSegment(segments, segment);
-          const done = readyCount(next);
-          await writeWithLease(
-            jobId,
-            lease,
-            `UPDATE jobs SET segments_json = ?, current_section = ?, progress = ?,
-               first_section_at = COALESCE(first_section_at, unixepoch()),
-               last_section_at = unixepoch(), updated_at = unixepoch()
-             WHERE id = ? AND processing_lease_token = ?`,
-            [
-              JSON.stringify(next),
-              done,
-              narrationProgressPercent(done, total),
-              jobId,
-              lease,
-            ]
-          );
-          segments = next;
-        });
-        await repairLivePlaylist({
-          jobId,
-          lease,
-          segments,
-          joinKinds: packed.map((section) => section.joinKind),
-          crossfadeMs:
-            typeof ttsOptions.crossfadeMs === "number"
-              ? ttsOptions.crossfadeMs
-              : undefined,
-          liveJoinOn,
-          openingUnmastered: clonePin === "omnivoice",
+          // `writeWithLease` appends the job id and the lease token.
+          // The values here are only the three SET placeholders.
+          await publishMasterResults(upsertSegment(segments, segment));
         });
       };
 
@@ -4659,16 +4652,6 @@ async function runClaimedTick(
     const adopted = await adoptLandedMasters(jobId, segments);
     if (adopted.changed) {
       await publishMasterResults(adopted.segments);
-      await repairLivePlaylist({
-        jobId,
-        lease,
-        segments,
-        joinKinds: packed.map((section) => section.joinKind),
-        crossfadeMs:
-          typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
-        liveJoinOn,
-        openingUnmastered: clonePin === "omnivoice",
-      });
     }
   }
   if (cpuBacklog || segments.some((segment) => segment.status === "mastering")) {
