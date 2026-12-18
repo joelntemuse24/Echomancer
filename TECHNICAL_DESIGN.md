@@ -3249,7 +3249,8 @@ Plans and billing (`/pricing`), and Dark mode
 fill or border. Landing has no top-left
 wordmark and no standalone Library / Sign out links — only the centered
 formal serif logo and the account control. Other pages use that same
-Cormorant wordmark in the top left. Player / Voice primary controls are
+Cormorant wordmark in the top left: the letter E on a phone, and the
+full name from the `md` breakpoint up. Player / Voice primary controls are
 ghost text, not filled discs. There is no How it works page. No broken
 `/player` nav item. Customer UI does not name Live Stream / Live Listen.
 `ux-copy.ts` maps internal terms to customer language everywhere.

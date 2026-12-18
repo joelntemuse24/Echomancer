@@ -26,7 +26,14 @@ export function Wordmark({
       )}
       style={{ letterSpacing: "-0.03em", fontWeight: 300 }}
     >
-      {size === "mark" ? "E" : "Echomancer"}
+      {size === "mark" ? (
+        <>
+          <span className="md:hidden">E</span>
+          <span className="hidden whitespace-nowrap md:inline">Echomancer</span>
+        </>
+      ) : (
+        "Echomancer"
+      )}
     </span>
   );
 }
