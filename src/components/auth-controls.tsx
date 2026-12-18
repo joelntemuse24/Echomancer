@@ -10,7 +10,7 @@ import { LANDING, NAV } from "@/lib/ux-copy";
 import { DarkModeToggle } from "@/components/dark-mode-toggle";
 
 const MENU_ITEM_CLASS =
-  "block w-full px-3 py-1.5 text-left text-sm text-foreground/90 hover:text-foreground";
+  "block w-full px-3 py-1.5 text-left text-sm text-foreground/90 hover:text-foreground focus-visible:text-foreground";
 
 function subscribeAuthHint(): () => void {
   return () => {};
@@ -175,7 +175,7 @@ function AccountMenu({
 }) {
   const label = identity.name || identity.email || NAV.account;
   return (
-    <HeaderMenu label={label}>
+    <HeaderMenu label={label} plain>
       {(close) => (
         <>
           <MenuLink href="/dashboard/account" onClick={close}>
@@ -187,9 +187,12 @@ function AccountMenu({
           <MenuLink href="/dashboard/queue" onClick={close}>
             {NAV.library}
           </MenuLink>
+          <MenuLink href="/pricing" onClick={close}>
+            {NAV.plansAndBilling}
+          </MenuLink>
           <DarkModeToggle
             role="menuitem"
-            className="flex w-full items-center justify-between px-3 py-1.5 text-left text-sm text-foreground/90 hover:text-foreground"
+            className="flex w-full items-center justify-between px-3 py-1.5 text-left text-sm text-foreground/90 hover:text-foreground focus-visible:text-foreground"
           />
           <form
             action="/api/auth/logout"
@@ -199,7 +202,7 @@ function AccountMenu({
             <button
               type="submit"
               role="menuitem"
-              className="w-full px-3 py-1.5 text-left text-sm text-muted-foreground hover:text-foreground"
+              className="w-full px-3 py-1.5 text-left text-sm text-muted-foreground hover:text-foreground focus-visible:text-foreground"
             >
               {NAV.signOut}
             </button>
@@ -212,9 +215,12 @@ function AccountMenu({
 
 function HeaderMenu({
   label,
+  plain = false,
   children,
 }: {
   label: string;
+  /** Account menu: words only, with no panel fill or border. */
+  plain?: boolean;
   children: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -252,7 +258,11 @@ function HeaderMenu({
       {open ? (
         <div
           role="menu"
-          className="absolute right-0 top-full z-40 mt-3 min-w-[11rem] bg-secondary py-2"
+          className={
+            plain
+              ? "absolute right-0 top-full z-40 mt-3 min-w-[11rem] border-0 bg-transparent py-2 shadow-none ring-0 outline-none"
+              : "absolute right-0 top-full z-40 mt-3 min-w-[11rem] bg-secondary py-2"
+          }
         >
           {children(() => setOpen(false))}
         </div>

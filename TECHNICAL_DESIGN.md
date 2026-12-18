@@ -451,7 +451,7 @@ would make every serverless isolate a different “you” and empty the library.
 | `completeGoogleSignIn()` | Upsert by `google_sub`, merge this browser's `anon_*` rows, mint `user_*` cookie |
 | `mergeAnonymousOwnership()` | Only for an `anon_*` → `user_*` pair: `UPDATE` jobs, uploads, cloned_voices, clone_uploads, bookmarks; copy `playback_positions` keeping the later `updated_at` per book, then delete the anon rows |
 | `POST /api/auth/logout` | Fresh `anon_*` cookie; previous library is no longer visible |
-| Chrome | Header “Sign in” (no provider name). Signed-in name opens a menu (Settings / Library / Dark mode / Sign out). Sign out is not a standalone top-right control. |
+| Chrome | Header “Sign in” (no provider name). Signed-in name opens a plain word list (Settings / Voices / Library / Plans and billing → `/pricing` / Dark mode / Sign out), with no panel fill or border. Sign out is not a standalone top-right control. |
 
 ### Email sign-in (`src/lib/auth/email-login.ts`)
 
@@ -3240,8 +3240,10 @@ landing page. Signed-out chrome shows **Sign in**
 (`/dashboard/voice`, browsable without a book), and Library. The account
 settings page keeps a plain Sign in link. Signed-in chrome shows the
 visitor’s name; **Sign out is not a top-right control** — it lives inside
-that name menu with Settings (`/dashboard/account`), Voices, Library, and
-Dark mode (`src/components/auth-controls.tsx`). Landing has no top-left
+that name menu with Settings (`/dashboard/account`), Voices, Library,
+Plans and billing (`/pricing`), and Dark mode
+(`src/components/auth-controls.tsx`). The signed-in list has no panel
+fill or border. Landing has no top-left
 wordmark and no standalone Library / Sign out links — only the centered
 formal serif logo and the account control. Other pages use that same
 Cormorant wordmark in the top left. Player / Voice primary controls are

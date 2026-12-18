@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, FolderPlus } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { onScreenCacheReset } from "@/lib/nav/screen-cache";
 
@@ -111,9 +111,19 @@ export function LibraryFolderHeader({ model, folder, onOpen }: {
               if (!confirm("Delete this folder? Its titles will return to the Library.")) return;
               if (await model.request({ action: "remove", id: folder.id })) onOpen(null);
             }}>Delete folder</button>
-          </> : <button type="button" className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground disabled:opacity-50" disabled={model.busy} onClick={() => start("create")}>
-            New folder
-          </button>}
+          </> : (
+            <button
+              type="button"
+              className="inline-flex size-11 items-center justify-center text-muted-foreground hover:text-foreground focus-visible:text-foreground disabled:opacity-50"
+              disabled={model.busy}
+              aria-label="New folder"
+              title="New folder"
+              aria-expanded={editor === "create"}
+              onClick={() => start("create")}
+            >
+              <FolderPlus aria-hidden="true" className="size-4" strokeWidth={1.5} />
+            </button>
+          )}
         </div> : null}
       </div>
       {editor ? (
@@ -126,15 +136,6 @@ export function LibraryFolderHeader({ model, folder, onOpen }: {
         </form>
       ) : null}
       {model.error ? <div className="flex items-center gap-3 text-sm"><p role="status">{model.error}</p>{!model.ready ? <button type="button" className={control} onClick={() => void model.request()}>Retry folders</button> : null}</div> : null}
-      {!folder && model.folders.length > 0 ? <ul aria-label="Folders" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {model.folders.map((item) => (
-          <li key={item.id} className="min-w-0">
-            <button type="button" onClick={() => { setEditor(null); onOpen(item.id); }} aria-label={item.name} className="flex h-full w-full min-w-0 items-center p-4 text-start text-muted-foreground transition-colors hover:text-foreground">
-              <span className="wrap-anywhere font-serif text-lg leading-tight">{item.name}</span>
-            </button>
-          </li>
-        ))}
-      </ul> : null}
     </header>
   );
 }

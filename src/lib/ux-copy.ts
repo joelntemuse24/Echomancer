@@ -144,6 +144,7 @@ export const NAV = {
   settings: "Settings",
   voices: "Voices",
   library: "Library",
+  plansAndBilling: "Plans and billing",
   darkMode: "Dark mode",
   signOut: "Sign out",
   /** Header plus. Accessible name, tooltip, and visible label. */

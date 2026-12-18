@@ -2,6 +2,7 @@
 
 import {
   Download,
+  Folder,
   Loader2,
   Ellipsis,
   ArrowRight,
@@ -490,7 +491,7 @@ export default function QueuePage() {
 
   return (
     <div className="library-plain mx-auto w-full min-w-0 max-w-3xl space-y-6 pb-16">
-      <LibraryFolderHeader model={folders} folder={folder} onOpen={openFolder} />
+      <LibraryFolderHeader key={folder?.id ?? "library"} model={folders} folder={folder} onOpen={openFolder} />
 
       {showPending ? (
         <div className="flex items-center justify-center py-20" aria-busy="true">
@@ -523,7 +524,22 @@ export default function QueuePage() {
 
       {!showPending && !showBlockingError ? (
       <section aria-label={folder ? "Folder titles" : "Library titles"}>
-        <div className={visibleJobs.length ? "min-w-0 px-3 sm:px-4" : undefined}>
+        <div className={visibleJobs.length || (!folder && folders.folders.length) ? "min-w-0 px-3 sm:px-4" : undefined}>
+        {!folder
+          ? folders.folders.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => openFolder(item.id)}
+                className="group flex w-full min-w-0 items-center gap-3 py-3 text-left"
+              >
+                <Folder aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+                <span className={`${bookTitleClass} group-hover:underline group-hover:underline-offset-4`}>
+                  {item.name}
+                </span>
+              </button>
+            ))
+          : null}
         {visibleJobs.map((job) => {
           const open = detailsJobId === job.id;
           const panelId = `book-details-${job.id}`;
