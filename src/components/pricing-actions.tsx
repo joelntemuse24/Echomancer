@@ -55,7 +55,7 @@ export function BillingButton({
   }
 
   return (
-    <span className="flex flex-col items-end gap-2">
+    <span className="flex flex-col items-start gap-2">
       <button
         type="button"
         onClick={go}

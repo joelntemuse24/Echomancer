@@ -1,14 +1,12 @@
 /**
  * Pricing.
  *
- * Three tiers on one page. It is deliberately not a three-column SaaS table:
- * names and numbers sit on the page's own serif type, tiers are separated by
- * whitespace alone, and the only colour is the copper accent already in the
- * token set.
- *
- * The copy comes from `PLANS`, so this page cannot advertise a limit the
- * enforcement does not use. The signed-in reader's own plan comes from
- * `resolvePlan`, so "Current plan" cannot disagree with the quota either.
+ * Three open columns, the way a quiet pricing page is set: the plan name,
+ * the price, a short list, and one action. No cards. The recommended tier
+ * is the one with a filled button. Copy comes from `PLANS`, so the page
+ * cannot advertise a limit the enforcement does not use. The signed-in
+ * reader's own plan comes from `resolvePlan`, so "Current plan" cannot
+ * disagree with the quota either.
  */
 
 import Link from "next/link";
@@ -82,58 +80,44 @@ export default async function PricingPage() {
   const canManage = signedIn && hasCustomer;
 
   return (
-    <main className="mx-auto min-h-screen w-full max-w-4xl px-6 py-20 font-serif md:px-10 md:py-28">
-      <p className="mb-16">
+    <main className="mx-auto min-h-screen w-full max-w-5xl px-6 py-16 md:px-10 md:py-24">
+      <p className="mb-20">
         <Link href="/" aria-label="Echomancer" className="text-foreground hover:opacity-70">
           <Wordmark size="mark" />
         </Link>
       </p>
-      <header className="max-w-xl">
-        <h1
-          className="text-[2.75rem] leading-[1.1] tracking-tight text-foreground md:text-[3.5rem]"
-          style={{ fontWeight: 300 }}
-        >
-          Listen to more books.
-        </h1>
-      </header>
+      <h1 className="font-serif text-2xl tracking-[0.22em] text-foreground [font-variant-caps:small-caps]">
+        listen more
+      </h1>
 
-      <section className="mt-16">
-        {ORDER.map((id) => {
+      <section className="mt-12 grid md:grid-cols-3">
+        {ORDER.map((id, index) => {
           const tier = PLANS[id];
           const recommended = id === "premium";
-          const ctaClass = `font-sans text-sm transition-colors ${
-            recommended
-              ? "text-foreground underline decoration-copper/60 underline-offset-4 hover:decoration-copper"
-              : "text-muted-foreground hover:text-foreground"
-          }`;
+          const ctaClass = recommended
+            ? "inline-flex min-h-9 items-center rounded-md bg-foreground px-4 font-sans text-sm text-background transition-opacity hover:opacity-80"
+            : "inline-flex min-h-9 items-center font-sans text-sm text-muted-foreground transition-colors hover:text-foreground";
           return (
-            <div
+            <article
               key={id}
-              className="grid gap-6 py-10 md:grid-cols-[1fr_auto] md:items-start md:gap-12"
+              className={`flex flex-col gap-8 py-8 ${
+                index > 0 ? "border-t border-border md:border-t-0 md:border-l md:pl-8" : ""
+              } ${index < ORDER.length - 1 ? "md:pr-8" : ""}`}
             >
               <div>
-                <h2
-                  className="text-2xl tracking-tight text-foreground"
-                  style={{ fontWeight: 400 }}
-                >
-                  {tier.name}
-                </h2>
-                <ul className="mt-4 space-y-2">
-                  {features(tier).map((line) => (
-                    <li
-                      key={line}
-                      className="font-sans text-sm leading-relaxed text-muted-foreground"
-                    >
-                      {line}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="flex flex-col gap-4 md:items-end md:text-right">
-                <span className="text-3xl tracking-tight text-foreground">
+                <h2 className="font-sans text-sm text-foreground">{tier.name}</h2>
+                <p className="mt-3 font-serif text-5xl font-light tracking-tight text-foreground">
                   {price(tier)}
-                </span>
+                </p>
+              </div>
+              <ul className="space-y-2">
+                {features(tier).map((line) => (
+                  <li key={line} className="font-sans text-sm leading-relaxed text-muted-foreground">
+                    {line}
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-auto">
                 {signedIn && tier.id === plan.id ? (
                   <span className="font-sans text-sm text-muted-foreground">
                     Current plan
@@ -165,13 +149,13 @@ export default async function PricingPage() {
                   </Link>
                 )}
               </div>
-            </div>
+            </article>
           );
         })}
       </section>
 
       {canManage ? (
-        <p className="mt-10 md:text-right">
+        <p className="mt-10">
           <BillingButton
             action="portal"
             label="Manage subscription"

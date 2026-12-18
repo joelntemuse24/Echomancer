@@ -53,6 +53,8 @@ afterEach(() => {
 describe("pricing page CTAs", () => {
   it("signed out: paid tiers link to sign-in, no billing buttons", async () => {
     const html = await renderAs(null);
+    expect(html).toContain("listen more");
+    expect(html).not.toContain("Listen to more books");
     expect(html).toContain("Choose Go");
     expect(html).toContain("/sign-in?next=/pricing");
     expect(html).not.toContain("Current plan");
