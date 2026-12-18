@@ -13,6 +13,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { START_FAILED_NOTICE, START_WATCHDOG_MS, liveStartRecovery } from "@/lib/player/audio-start";
 import { useAudioStart } from "@/hooks/use-audio-start";
+import { setLivePlayIntent } from "@/lib/player/live-session";
 
 const rows = new WeakMap<EventTarget, { loaded: number }>();
 
@@ -172,5 +173,67 @@ describe("useAudioStart on a live session", () => {
     });
     expect(recoverLive).toHaveBeenCalledTimes(1);
     expect(rows.get(audio)!.loaded).toBe(1);
+  });
+
+  it("stays silent when play() aborts after the listener paused", async () => {
+    const audio = liveElement("/api/storage/audiobooks/j/sections/0000.mp3");
+    setLivePlayIntent(audio, true);
+    setLivePlayIntent(audio, false);
+    audio.play = () =>
+      Promise.reject(new DOMException("The play() request was interrupted by a call to pause().", "AbortError"));
+    const onNotice = vi.fn();
+    const { result } = renderHook(() =>
+      useAudioStart({
+        audioRef: { current: audio },
+        playAfterLoadRef: { current: false },
+        pendingSeekRef: { current: null },
+        onNotice,
+      })
+    );
+    await act(async () => {
+      result.current.start(audio);
+      await Promise.resolve();
+    });
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  it("plays the source the attach just installed when that abort still wants audio", async () => {
+    const audio = liveElement("/api/storage/audiobooks/j/sections/0000.mp3");
+    setLivePlayIntent(audio, true);
+    let calls = 0;
+    audio.play = () => {
+      calls += 1;
+      if (calls === 1) {
+        audio.src = "blob:live";
+        audio.currentSrc = "blob:live";
+        audio.paused = true;
+        return Promise.reject(
+          new DOMException(
+            "The play() request was interrupted by a new load request.",
+            "AbortError"
+          )
+        );
+      }
+      audio.paused = false;
+      return Promise.resolve();
+    };
+    const onNotice = vi.fn();
+    const { result } = renderHook(() =>
+      useAudioStart({
+        audioRef: { current: audio },
+        playAfterLoadRef: { current: false },
+        pendingSeekRef: { current: null },
+        onNotice,
+      })
+    );
+    await act(async () => {
+      result.current.start(audio);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(calls).toBe(2);
+    expect(audio.src).toBe("blob:live");
+    expect(audio.paused).toBe(false);
+    expect(onNotice).not.toHaveBeenCalledWith(START_FAILED_NOTICE);
   });
 });

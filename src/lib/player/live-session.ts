@@ -82,6 +82,12 @@ type Session = {
 };
 
 const sessions = new WeakMap<HTMLAudioElement, Session>();
+/**
+ * Play or pause the listener asked for, including before a session exists.
+ * The attach that replaces the section file reads this, because `paused`
+ * flips back when that load aborts the pending `play()`.
+ */
+const playIntent = new WeakMap<HTMLAudioElement, boolean>();
 const turns = new WeakMap<HTMLAudioElement, Promise<unknown>>();
 /** Bumped by every release, including one that finds no session yet. */
 const attachTokens = new WeakMap<HTMLAudioElement, number>();
@@ -130,13 +136,34 @@ export function retargetLiveResume(
   }
 }
 
-/** A pause or play that happens before the handoff seek lands. */
+/** A pause or play, including one that happens before any live session exists. */
 export function setLivePlayIntent(audio: HTMLAudioElement | null, play: boolean): void {
   if (!audio) return;
+  if (play) playIntent.set(audio, true);
+  else playIntent.delete(audio);
   const session = sessions.get(audio);
   if (!session) return;
   session.play = play;
   session.hold = !play;
+}
+
+/** The listener asked to play and has not paused, changed section, or changed book. */
+export function listenerWantsPlayback(audio: HTMLAudioElement | null): boolean {
+  return Boolean(audio && playIntent.get(audio) === true);
+}
+
+function clearPlayIntent(audio: HTMLAudioElement): void {
+  playIntent.delete(audio);
+}
+
+/** `opts.play` or a click that landed before this session existed. */
+function wantedPlay(
+  audio: HTMLAudioElement,
+  requested: boolean | undefined,
+  listenerPaused: boolean
+): boolean {
+  if (listenerPaused) return false;
+  return requested === true || playIntent.get(audio) === true;
 }
 
 function mayRestart(session: Session, listenerPaused: boolean, requested: boolean | undefined): boolean {
@@ -152,6 +179,7 @@ function mayRestart(session: Session, listenerPaused: boolean, requested: boolea
 export function releaseLiveSession(audio: HTMLAudioElement | null, leftAt?: number): void {
   if (!audio) return;
   bumpAttachToken(audio);
+  clearPlayIntent(audio);
   const session = sessions.get(audio);
   const jobId = session?.jobId ?? activeJob.get(audio);
   if (typeof leftAt === "number" && Number.isFinite(leftAt) && jobId) {
@@ -171,6 +199,7 @@ function adoptJob(audio: HTMLAudioElement, jobId: string): void {
   if (previous === jobId) return;
   if (previous != null) {
     bumpAttachToken(audio);
+    clearPlayIntent(audio);
     const left = departedAt.get(audio);
     if (!left || left.jobId !== jobId) departedAt.delete(audio);
     const session = sessions.get(audio);
@@ -686,6 +715,7 @@ async function syncOnce(
   const response = await fetch(opts.playlistUrl, { credentials: "same-origin", cache: "no-store" });
   if (staleAttach(opts.audio, token)) return missed();
   const listenerPaused = opts.listenerPaused === true;
+  if (listenerPaused) clearPlayIntent(opts.audio);
   const current = sessions.get(opts.audio);
   if (!response.ok) {
     return {
@@ -743,7 +773,6 @@ async function syncOnce(
       return { attached: false, url: null, complete: playlist.complete, transport: null };
     }
     if (staleAttach(opts.audio, token)) return missed();
-    const play = opts.play === true;
     const available = constructors();
     const nativeHls =
       typeof opts.audio.canPlayType === "function" &&
@@ -765,6 +794,7 @@ async function syncOnce(
         opts.audio.src = previousSrc;
         return missed();
       }
+      const play = wantedPlay(opts.audio, opts.play, listenerPaused);
       session = {
         jobId: opts.jobId,
         url: opts.playlistUrl,
@@ -805,7 +835,6 @@ async function syncOnce(
     const Ctor = (transport === "mms" ? available.managed : available.media) as SourceCtor;
     const previousSrc = opts.audio.src;
     const previousTime = Number.isFinite(opts.audio.currentTime) ? opts.audio.currentTime : 0;
-    const keepPlaying = !opts.audio.paused && !opts.audio.ended;
     // Attach defensively. `isTypeSupported("audio/mpeg")` is the only probe the
     // platform offers, and some Android Chrome builds answer it and then throw
     // from `addSourceBuffer`, or never fire `sourceopen`. An exception here
@@ -840,6 +869,10 @@ async function syncOnce(
       if (previousSrc) opts.audio.src = previousSrc;
       return missed();
     }
+    // Read after `src` is replaced. That load aborts the click's play(),
+    // and the click may have landed during the fetch or sourceopen.
+    const play = wantedPlay(opts.audio, opts.play, listenerPaused);
+    const keepPlaying = play || (!opts.audio.paused && !opts.audio.ended);
     session = {
       jobId: opts.jobId,
       url,
@@ -880,7 +913,9 @@ async function syncOnce(
     session.fetchedAt = Date.now();
     if (!session.resumed) {
       session.resumeAt = Number.isFinite(opts.resumeAt) ? Math.max(0, opts.resumeAt) : 0;
-      session.play = opts.play === true;
+      session.play = wantedPlay(opts.audio, opts.play, listenerPaused);
+      if (listenerPaused) session.hold = true;
+      else if (session.play) session.hold = false;
     }
   }
   watchAhead(opts.audio, session);

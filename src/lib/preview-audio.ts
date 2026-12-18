@@ -51,12 +51,22 @@ export type PreviewOutcome = "played" | "interrupted" | "failed";
  */
 const PLAY_INTERRUPTED_RE = /play\(\) request (?:was interrupted|failed because)/i;
 
-/** True when a rejected `play()` only means the preview was stopped or replaced. */
-export function isPlayInterruption(error: unknown): boolean {
+/**
+ * True when a rejected `play()` only means playback was stopped or replaced.
+ *
+ * An `AbortError` is that stop when the listener no longer wants audio
+ * (a pause, a section change, a replaced preview). The same rejection is
+ * how a live attach drops the click's pending `play()`; that one still
+ * wants the new source, so it is not an interruption.
+ */
+export function isPlayInterruption(error: unknown, wantsPlayback = false): boolean {
   if (!error || typeof error !== "object") return false;
   const { name, message } = error as { name?: unknown; message?: unknown };
-  if (name === "AbortError") return true;
-  return typeof message === "string" && PLAY_INTERRUPTED_RE.test(message);
+  const aborted =
+    name === "AbortError" ||
+    (typeof message === "string" && PLAY_INTERRUPTED_RE.test(message));
+  if (!aborted) return false;
+  return !wantsPlayback;
 }
 
 export class PreviewAudioController {
