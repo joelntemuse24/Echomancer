@@ -1,0 +1,357 @@
+"""Kokoro on an L4, for the sections after a book's opener.
+
+Why this is its own app rather than a second class on `echomancer-sowell`:
+that app is CPU-only by construction. Its image asserts there are no CUDA
+wheels, its Dockerfile installs CPU torch, and `modal/test_sowell_image.py`
+fails if the app source mentions a GPU at all. That invariant is worth keeping
+— a CPU fleet that cannot accidentally start a GPU is what makes its cost
+predictable. So the L4 lives here, on the **same image** and the **same
+contract**, and only the device and the Modal app name differ.
+
+What it is for. A warm Kokoro section is ~1.8 s on an L4 against ~18-21 s on
+CPU, but a cold start is a median 27 s and was 84-112 s on 4 of 10 measured
+starts. So the worker never puts this on the first-audio path: section 0 and
+section 1 always render on the CPU fleet, and later sections move here only
+when the worker's own measurements say the saving clears the remaining startup
+(`src/lib/tts/kokoro-handoff.ts`). A book whose GPU is not ready finishes on
+CPU and this app never runs.
+
+fp32 only. fp16 on this model produced non-finite audio in the L4 probe, so
+the dtype is fixed here and the engine refuses to build a half graph.
+
+The audio is **not bitwise identical** to the CPU fleet's: this image runs
+torch 2.14.1+cu126 on CUDA, the CPU fleet runs torch 2.15.0+cpu, and the same
+fp32 model on a different backend does not produce the same samples. What is
+identical is everything that decides the narration — the Kokoro-82M weights,
+the voice pack, the G2P and pronunciation lexicon, the style row, the speed
+mapping, and the app-side mastering chain — so the take is the same narrator
+and the same processing, and a section is interchangeable between the fleets.
+Quality was confirmed identical by ear by the owner.
+
+Deploy:
+
+    modal deploy modal/kokoro_gpu_worker.py
+
+It stays `min_containers=0` with a short `scaledown_window`, so a book that
+does not end up using it leaves nothing running. One render at a time per
+container; a probe may share the container, which is what `max_inputs=2` is
+for. `KOKORO_GPU_MAX_CONTAINERS` caps the fleet (default 8, clamped 1..16).
+
+The image is the CPU fleet's Dockerfile built with `--build-arg
+TORCH_INDEX=cu126 --build-arg TORCH_CUDA=1 --build-arg TORCH_VERSION=2.14.1`,
+so `torch.cuda.is_available()` is true and the Dockerfile asserts the CUDA
+wheel is present. The class refuses to boot without CUDA rather than falling
+back to the CPU graph.
+
+**The GPU image runs torch 2.14.1, not the CPU fleet's 2.15.0.** No CUDA
+build of 2.15.0 exists on any PyTorch index (2.14.1 is the newest CUDA
+wheel); the CPU build has it. The torch version is not part of any audio
+cache key, so a take is interchangeable between the two fleets, and the
+measured 0.525 s section was rendered on this exact stack.
+
+The worker reaches it at `KOKORO_GPU_URL` with `KOKORO_GPU_TOKEN` (falling
+back to `SOWELL_TOKEN`, since it is the same endpoint contract and the same
+bearer check).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import modal
+from fastapi import Request
+
+APP_NAME = os.environ.get("KOKORO_GPU_APP_NAME", "echomancer-kokoro-gpu")
+_ROOT = Path(__file__).resolve().parents[1]
+#: The CPU fleet's image with a CUDA torch build. Same Kokoro, same packs,
+#: same mastering; `TORCH_INDEX`/`TORCH_CUDA` are the one build difference,
+#: and the Dockerfile asserts the CUDA wheel is present when they are set.
+#: Building from the CPU image instead would give an L4 that silently runs
+#: the CPU graph — the class refuses to boot in that case below.
+CUDA_TORCH_INDEX = os.environ.get("KOKORO_GPU_TORCH_INDEX", "cu126")
+#: No CUDA build exists for the CPU fleet's 2.15.0; 2.14.1 is the newest CUDA
+#: wheel on any index. The torch version is not part of an audio cache key, so
+#: the two fleets' takes are interchangeable.
+CUDA_TORCH_VERSION = os.environ.get("KOKORO_GPU_TORCH_VERSION", "2.14.1")
+image = modal.Image.from_dockerfile(
+    _ROOT / "workers" / "sowell" / "Dockerfile",
+    context_dir=_ROOT,
+    build_args={
+        "TORCH_INDEX": CUDA_TORCH_INDEX,
+        "TORCH_CUDA": "1",
+        "TORCH_VERSION": CUDA_TORCH_VERSION,
+    },
+).pip_install("fastapi[standard]==0.115.6")
+
+DREW_VOLUME_NAME = os.environ.get("DREW_VOLUME_NAME", "andrew-distill")
+DREW_VOLUME_MOUNT = os.environ.get("DREW_VOLUME_MOUNT", "/andrew-distill")
+
+SOWELL_SECRET_NAME = os.environ.get("SOWELL_SECRET_NAME", "echomancer-sowell")
+
+PACK = os.environ.get("SOWELL_PACK", "/opt/sowell/voices/am_sowell_avg.pt")
+MANIFEST = os.environ.get("SOWELL_MANIFEST", "/opt/sowell/voices/manifest.json")
+MAX_CHARS = 2000
+
+#: Same string as `KOKORO_BUNDLE_CONTENT_TYPE` in src/lib/tts/kokoro-master.ts.
+KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle"
+
+#: One probe and one render may share a container. A second render may not:
+#: the model is not reentrant, and the gate below serialises it.
+GPU_MAX_INPUTS = 2
+
+#: Modal's ceiling for the class. The worker sends at most this many calls,
+#: and a book never holds more than its own fair share of it.
+#:
+#: Eight, not four, because the CPU fleet is sixteen lanes wide. A GPU that
+#: only ran four sections at once would barely beat a book that already
+#: renders sixteen in parallel (measured: 1.1x at four lanes, 1.2x at eight
+#: for a 15.7k book), and the handoff would almost never clear its own
+#: restore. Eight is the point where the parallel advantage is real without
+#: asking Modal for a large always-cold roster.
+MAX_CONTAINERS_DEFAULT = 8
+MAX_CONTAINERS_CEILING = 16
+
+#: Modal's allowed `scaledown_window` range, in seconds.
+SCALEDOWN_MIN = 2
+SCALEDOWN_MAX = 1200
+#: 5 s of idle. An unused GPU is the cost this feature must not create.
+SCALEDOWN_DEFAULT = 5
+
+
+def max_containers(env: dict | None = None) -> int:
+    """Deploy-time `max_containers`. Default 8, clamped 1..16.
+
+    The floor of one is a real deployment: a single L4 still helps a long
+    book, it just wins less. The ceiling is the CPU fleet's own lane count,
+    because a GPU fleet wider than the CPU one it replaces is paying for
+    parallelism no book can use.
+    """
+    raw = str((env or os.environ).get("KOKORO_GPU_MAX_CONTAINERS", "")).strip()
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        n = MAX_CONTAINERS_DEFAULT
+    return max(1, min(MAX_CONTAINERS_CEILING, n))
+
+
+def scaledown_seconds(env: dict | None = None) -> int:
+    """Idle before the L4 scales away. Default 5 s, clamped to Modal's 2..1200."""
+    raw = str((env or os.environ).get("KOKORO_GPU_SCALEDOWN_SECONDS", "")).strip()
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        n = SCALEDOWN_DEFAULT
+    return max(SCALEDOWN_MIN, min(SCALEDOWN_MAX, n))
+
+
+#: Baked into every container. fp16 is not an option: it produced non-finite
+#: audio on this model, and the engine rejects non-finite output rather than
+#: returning it, so a half graph would fail every section instead of sounding
+#: wrong — still a fleet-wide outage, which is why the dtype is pinned.
+_BAKED_ENV = {
+    "KOKORO_GPU_DTYPE": "float32",
+    "KOKORO_RUNTIME": "torch",
+}
+image = image.env(_BAKED_ENV)
+
+app = modal.App(APP_NAME)
+
+drew_volume = modal.Volume.from_name(DREW_VOLUME_NAME, create_if_missing=True)
+
+
+def _authorized(request: Request) -> bool:
+    """The same bearer check the CPU fleet uses. Same token, same secret."""
+    presented = request.headers.get("authorization", "")
+    for name in ("SOWELL_TOKEN", "DREW_TOKEN", "KOKORO_GPU_TOKEN"):
+        expected = os.environ.get(name, "")
+        if expected and presented == f"Bearer {expected}":
+            return True
+    return False
+
+
+@app.cls(
+    image=image,
+    gpu="L4",
+    cpu=2,
+    memory=8192,
+    timeout=180,
+    min_containers=0,
+    max_containers=max_containers(),
+    scaledown_window=scaledown_seconds(),
+    # The model load is the cold start, and it is the number the worker's
+    # handoff decision is planned against. A snapshot restores it instead of
+    # reading the checkpoint again.
+    enable_memory_snapshot=True,
+    secrets=[modal.Secret.from_name(SOWELL_SECRET_NAME)],
+    volumes={DREW_VOLUME_MOUNT: drew_volume},
+)
+@modal.concurrent(max_inputs=GPU_MAX_INPUTS)
+class GpuSpeaker:
+    """The CPU fleet's contract, on an L4. fp32, one render at a time."""
+
+    @modal.enter(snap=True)
+    def load(self) -> None:
+        sys.path.insert(0, "/opt/sowell/scripts")
+        import torch
+
+        from engine import SowellEngine
+
+        # fp16 is refused at the source: it produced non-finite audio on this
+        # model in the L4 probe, so the dtype is fixed rather than a knob.
+        if os.environ.get("KOKORO_GPU_DTYPE", "float32").strip() != "float32":
+            raise RuntimeError("Kokoro on the L4 runs fp32 only")
+        # No silent CPU fallback. An L4 billed for a GPU must run on it, and a
+        # CPU graph here would be slower than the fleet this feature exists to
+        # beat — while looking like it worked. Failing the boot is the honest
+        # answer, and the worker's probe then keeps books on CPU.
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "Kokoro on the L4 needs a CUDA torch build; this image has none"
+            )
+        self.device = "cuda"
+        self._snap_mono = time.monotonic()
+        self.engine = SowellEngine()
+        self.engine.load(Path(PACK), Path(MANIFEST), device=self.device)
+        if not self.engine.load_drew():
+            print(
+                "[drew] weights unavailable at boot; the next Drew request loads them",
+                flush=True,
+            )
+
+    @modal.enter()
+    def open_gate(self) -> None:
+        # One render at a time. A probe may share the container, which is what
+        # `max_inputs=2` is for, but it must not start a second model pass.
+        snap = getattr(self, "_snap_mono", None)
+        now = time.monotonic()
+        self.boot = "restored" if isinstance(snap, float) and now + 0.5 < snap else "unknown"
+        self.gate = threading.BoundedSemaphore(1)
+        print(f"[kokoro-gpu] boot={self.boot} device={self.device}", flush=True)
+
+    @modal.fastapi_endpoint(method="POST", docs=False)
+    def speak(self, item: dict, request: Request):
+        """One section. Synchronous and not interruptible.
+
+        There is no cancellation point inside `engine.speak`: it is a
+        synchronous loop under the gate, and Modal's sync endpoint does not
+        surface a client disconnect to it. So a worker that stops waiting does
+        not stop this render — the section finishes, its result is discarded,
+        and the container idles out. Interrupting a model pass mid-flight is
+        not supported, and a discarded take costs one section of GPU time
+        rather than risking a corrupted one. See `providers/kokoro-gpu.ts`.
+        """
+        from fastapi.responses import JSONResponse, Response
+
+        if not _authorized(request):
+            return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
+        # A warm probe starts the container and answers without audio, so the
+        # worker can tell "serving" from "still restoring".
+        if item.get("warm") is True:
+            return {"ok": True, "state": "warm", "device": self.device}
+        text = str(item.get("text") or "")
+        if not text.strip() or len(text) > MAX_CHARS:
+            return JSONResponse({"ok": False, "error": "text cap"}, status_code=400)
+        sys.path.insert(0, "/opt/sowell/scripts")
+        from pack import PackError, canonical_kokoro_voice
+
+        try:
+            voice = canonical_kokoro_voice(str(item.get("voice") or "am_sowell"))
+        except PackError:
+            return JSONResponse({"ok": False, "error": "voice is not allowed"}, status_code=400)
+        from drew import DREW_VOICE_ID
+
+        if voice == DREW_VOICE_ID and not self.engine.load_drew():
+            return JSONResponse(
+                {"ok": False, "error": "Drew weights are not mounted", "code": "DREW_UNAVAILABLE"},
+                status_code=503,
+            )
+        raw_prosody = item.get("prosody", None)
+        if raw_prosody is None or raw_prosody == "":
+            prosody = ""
+        elif raw_prosody == "G":
+            prosody = "G"
+        else:
+            return JSONResponse(
+                {"ok": False, "error": "prosody is not supported"},
+                status_code=400,
+            )
+        recipe = item.get("master")
+        if recipe is not None and not isinstance(recipe, dict):
+            return JSONResponse({"ok": False, "error": "master is not an object"}, status_code=400)
+        if not self.gate.acquire(blocking=False):
+            # Busy is not cold. The worker falls back to CPU for this section
+            # rather than waiting, and the next claim tries again.
+            return JSONResponse({"ok": False, "deferred": True}, status_code=429)
+        holding = True
+        try:
+            wav, report = self.engine.speak(
+                text,
+                Path(PACK),
+                Path(MANIFEST),
+                voice=voice,
+                speed=item.get("speed", 1.0),
+                prosody=prosody,
+            )
+            if len(wav) < 1000:
+                return JSONResponse({"ok": False, "error": "empty audio"}, status_code=500)
+            from timing import timing_headers
+
+            from pronounce import PRONUNCIATION_ID
+
+            headers = timing_headers(report)
+            headers["x-kokoro-voice"] = str(report.get("voice") or voice)
+            headers["x-kokoro-speed"] = str(report.get("speed") or 1.0)
+            # The cache key ends in this id. A take without it is not stored,
+            # on either fleet, so this header is part of the contract.
+            headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID
+            if report.get("prosody"):
+                headers["x-kokoro-prosody"] = str(report["prosody"])
+            headers["x-kokoro-runtime"] = "gpu"
+            headers["x-kokoro-engine"] = "gpu"
+            job_id = str(item.get("jobId") or "")[:80]
+            section = item.get("sectionIndex")
+            print(
+                "[kokoro-gpu] "
+                + str(
+                    {
+                        "jobId": job_id,
+                        "section": section if isinstance(section, int) else None,
+                        **headers,
+                        "bytes": len(wav),
+                    }
+                ),
+                flush=True,
+            )
+            if recipe is not None:
+                from master import MasterError, master_wav
+
+                # The permit is the speech lane. Mastering is another process,
+                # so release before it and let the probe in.
+                self.gate.release()
+                holding = False
+                started = time.perf_counter()
+                try:
+                    mp3, info = master_wav(wav, float(report.get("seconds") or 0), recipe)
+                except (MasterError, OSError, subprocess.SubprocessError) as err:
+                    headers["x-kokoro-master-error"] = str(err)[:200].replace("\n", " ")
+                else:
+                    headers["x-kokoro-master"] = str(info.get("plan"))
+                    headers["x-kokoro-master-seconds"] = f"{time.perf_counter() - started:.3f}"
+                    headers["x-kokoro-mp3-bytes"] = str(len(mp3))
+                    headers["x-kokoro-wav-bytes"] = str(len(wav))
+                    return Response(
+                        content=mp3 + wav,
+                        media_type=KOKORO_BUNDLE_CONTENT_TYPE,
+                        headers=headers,
+                    )
+            return Response(content=wav, media_type="audio/wav", headers=headers)
+        except Exception as err:
+            return JSONResponse({"ok": False, "error": str(err)[:300]}, status_code=500)
+        finally:
+            if holding:
+                self.gate.release()
