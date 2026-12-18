@@ -657,6 +657,11 @@ export function syncLivePlayback(opts: {
   playlistUrl: string;
   jobId: string;
   resumeAt: number;
+  /**
+   * Book time where the section file starts. On a swap the playhead is
+   * this plus the element's time, read when the playlist returns.
+   */
+  sectionStart?: number;
   /** The listener was playing. The seek starts playback; a cold element stays paused. */
   play?: boolean;
   /** Set when the listener paused. An underrun leaves this false. */
@@ -670,6 +675,24 @@ export function syncLivePlayback(opts: {
   adoptJob(opts.audio, opts.jobId);
   const token = liveAttachToken(opts.audio);
   return serial(opts.audio, () => syncOnce(opts, token));
+}
+
+/**
+ * The captured book time is from before the playlist fetch. On a swap off
+ * a section file, the element kept playing, so the position at swap time
+ * is the section start plus the time on that file.
+ */
+function resumeAtForSwap(
+  audio: HTMLAudioElement,
+  captured: number,
+  sectionStart: number | undefined
+): number {
+  const resumeAt = Number.isFinite(captured) ? Math.max(0, captured) : 0;
+  const src = audio.src || "";
+  if (!src.includes("/sections/")) return resumeAt;
+  const previousTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  const atSwap = Math.max(0, sectionStart ?? 0) + previousTime;
+  return atSwap > resumeAt ? atSwap : resumeAt;
 }
 
 function leftBehind(
@@ -696,6 +719,7 @@ async function syncOnce(
     playlistUrl: string;
     jobId: string;
     resumeAt: number;
+    sectionStart?: number;
     play?: boolean;
     listenerPaused?: boolean;
   },
@@ -767,7 +791,7 @@ async function syncOnce(
     session = undefined;
   }
   if (!session) {
-    const resumeAt = Number.isFinite(opts.resumeAt) ? Math.max(0, opts.resumeAt) : 0;
+    const resumeAt = resumeAtForSwap(opts.audio, opts.resumeAt, opts.sectionStart);
     const covered = playlistDurationSeconds(playlist.segments);
     if (leftBehind(opts.audio, opts.jobId, resumeAt, covered)) {
       return { attached: false, url: null, complete: playlist.complete, transport: null };
@@ -912,10 +936,20 @@ async function syncOnce(
     session.playlistUrl = opts.playlistUrl;
     session.fetchedAt = Date.now();
     if (!session.resumed) {
-      session.resumeAt = Number.isFinite(opts.resumeAt) ? Math.max(0, opts.resumeAt) : 0;
+      const next = Number.isFinite(opts.resumeAt) ? Math.max(0, opts.resumeAt) : 0;
+      const at = Number.isFinite(opts.audio.currentTime) ? opts.audio.currentTime : 0;
+      const playing = !listenerPaused && !opts.audio.paused && !opts.audio.ended;
       session.play = wantedPlay(opts.audio, opts.play, listenerPaused);
       if (listenerPaused) session.hold = true;
       else if (session.play) session.hold = false;
+      // Playback already started from the attach. A later poll still has
+      // the position it captured before that, and seeking there rewinds.
+      if (playing && at > next) {
+        session.resumed = true;
+        session.resumeAt = at;
+      } else {
+        session.resumeAt = next;
+      }
     }
   }
   watchAhead(opts.audio, session);
