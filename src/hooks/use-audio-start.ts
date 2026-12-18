@@ -131,46 +131,49 @@ export function useAudioStart({
 
   const playElement = useCallback(
     (audio: HTMLAudioElement) => {
-      const startedSrc = audio.currentSrc || audio.getAttribute("src") || audio.src || "";
-      let pending: Promise<void>;
-      try {
-        pending = audio.play();
-      } catch (error) {
-        clearWatchdog();
-        const notice = startFailureNotice(error, listenerWantsPlayback(audio));
-        if (notice) onNotice(notice);
-        return;
-      }
-      pending.then(
-        () => {
-          settle();
-          onNotice(null);
-        },
-        (error: unknown) => {
-          const wants = listenerWantsPlayback(audio);
-          // A pause or a section change. The listener stopped; stay quiet.
-          if (isPlayInterruption(error, wants)) {
-            clearWatchdog();
-            return;
-          }
-          const nowSrc = audio.currentSrc || audio.getAttribute("src") || audio.src || "";
-          // The live attach replaced the source and aborted this play().
-          // Start the source that is on the element now. A real rejection
-          // of that start still surfaces the usual notice.
-          const replaced = isPlayInterruption(error, false) && wants;
-          if (replaced && nowSrc !== startedSrc && audio.paused && !audio.ended) {
-            playElement(audio);
-            return;
-          }
-          if (replaced) return;
+      function attempt(element: HTMLAudioElement) {
+        const startedSrc = element.currentSrc || element.getAttribute("src") || element.src || "";
+        let pending: Promise<void>;
+        try {
+          pending = element.play();
+        } catch (error) {
           clearWatchdog();
-          const notice = startFailureNotice(error);
-          if (notice) {
-            recoveryRef.current = 0;
-            onNotice(notice);
-          }
+          const notice = startFailureNotice(error, listenerWantsPlayback(element));
+          if (notice) onNotice(notice);
+          return;
         }
-      );
+        pending.then(
+          () => {
+            settle();
+            onNotice(null);
+          },
+          (error: unknown) => {
+            const wants = listenerWantsPlayback(element);
+            // A pause or a section change. The listener stopped; stay quiet.
+            if (isPlayInterruption(error, wants)) {
+              clearWatchdog();
+              return;
+            }
+            const nowSrc = element.currentSrc || element.getAttribute("src") || element.src || "";
+            // The live attach replaced the source and aborted this play().
+            // Start the source that is on the element now. A real rejection
+            // of that start still surfaces the usual notice.
+            const replaced = isPlayInterruption(error, false) && wants;
+            if (replaced && nowSrc !== startedSrc && element.paused && !element.ended) {
+              attempt(element);
+              return;
+            }
+            if (replaced) return;
+            clearWatchdog();
+            const notice = startFailureNotice(error);
+            if (notice) {
+              recoveryRef.current = 0;
+              onNotice(notice);
+            }
+          }
+        );
+      }
+      attempt(audio);
     },
     [clearWatchdog, onNotice, settle]
   );
