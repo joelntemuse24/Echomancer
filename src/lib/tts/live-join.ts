@@ -12,6 +12,7 @@ import {
 } from "@/lib/storage";
 import { mapPool } from "@/lib/async-pool";
 import { jobScratchDir } from "@/lib/tts/job-scratch";
+import { omnivoicePlaysBeforeMaster } from "@/lib/tts/providers/omnivoice-config";
 import { muxChaptersIntoMp3, type Id3Chapter } from "@/lib/tts/id3-chapters";
 import {
   loadFrozenSectionOutline,
@@ -233,9 +234,11 @@ function masteredPrefix(segments: JobSegment[], openingUnmastered = false): JobS
   for (let index = 0; ; index++) {
     const segment = byIndex.get(index);
     if (!segment || segment.status !== "ready" || !segment.path.endsWith(".mp3")) break;
-    // OmniVoice stores section 0 for playback before the CPU master.
-    // Later sections stay out until they are mastered.
-    if (segment.mastered !== true && !(openingUnmastered && index === 0)) break;
+    // OmniVoice stores the solo opening sections for playback before the
+    // CPU master. A section after that stays out until it is mastered.
+    if (segment.mastered !== true && !(openingUnmastered && omnivoicePlaysBeforeMaster(index))) {
+      break;
+    }
     prefix.push(segment);
   }
   return prefix;

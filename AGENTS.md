@@ -726,9 +726,10 @@ busy-not-cold backstop.
   a counter of posts called the second call a head while nothing was
   playable yet. The next POST starts only after
   that body is read, so a second container is not opened and `max_inputs`
-  stays 1. The opening MP3 is stored for playback without waiting on the
-  Modal CPU master; later sections still master, and each mastered section
-  is adopted the moment its own file lands rather than at the end of the
+  stays 1. Each of the first `OMNIVOICE_OPENING_SOLO_SECTIONS` MP3s is stored
+  for playback without waiting on the Modal CPU master; later sections
+  still master, and each mastered section is adopted the moment its own
+  file lands rather than at the end of the
   page, so playback is never held behind the slowest row of a batch.
   The reference download
   starts beside the GPU warm, and a warm whose tab hid is still joined if
