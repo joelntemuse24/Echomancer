@@ -494,8 +494,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 90_000 });
 
-    // A second warm was sent and the book did reach the L4.
-    expect(warmCount).toBeGreaterThan(1);
+    // Exactly one shared retry: the initial warm answered 503, and the
+    // claims that woke on it must not each post their own. A fan-out here
+    // places extra L4 containers.
+    expect(warmCount).toBe(2);
     expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
   }, 120_000);
 

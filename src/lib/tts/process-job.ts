@@ -3102,8 +3102,12 @@ async function runClaimedTick(
           text,
           jobId,
           sectionIndex: index,
-          // A stopped book must not leave the L4 rendering into its 180s
-          // class timeout. Cancel and drain abort this call with the rest.
+          // Cancel and drain abort this worker's wait with the rest: the
+          // fetch is dropped and the section is not stored. It does not stop
+          // the container's render — `speak` is a synchronous loop with no
+          // cancellation points, so the single in-flight section finishes on
+          // the L4, its result is discarded, and the container idles out.
+          // See `providers/kokoro-gpu.ts` and `GpuSpeaker.speak`.
           signal: opts?.signal,
         });
       } catch (err) {
@@ -4486,6 +4490,8 @@ async function runClaimedTick(
        * instead of the book finishing on CPU beside a warm, idle L4.
        */
       let gpuWarm: Promise<boolean> | null = null;
+      /** The one shared retry has been spent, so no further probe is posted. */
+      let gpuRetried = false;
       /** Seconds the decision accepted waiting for the restore, once known. */
       let gpuWarmBudgetSeconds: number | null = null;
       let gpuColdWarned = false;
@@ -4518,22 +4524,32 @@ async function runClaimedTick(
       const awaitGpuWarm = async (): Promise<boolean> => {
         if (!kokoroGpuEnabled()) return false;
         if (gpuReady) return true;
-        if (!gpuWarm) return false;
-        const budgetMs = Math.max(1_000, (gpuWarmBudgetSeconds ?? 0) * 1000);
-        const ready = await gpuWarm.catch(() => false);
-        if (ready) {
+        // Capture the promise actually awaited. Concurrent claims all wait on
+        // the same one, so a loser must compare against this, not against
+        // whatever `gpuWarm` holds by the time it wakes up.
+        const pending = gpuWarm;
+        if (!pending) return false;
+        if (await pending.catch(() => false)) {
           gpuReady = true;
           return true;
         }
-        // The wait lapsed without the container answering. Ask again on this
-        // claim rather than writing the whole tick off: a restore that
-        // outlived one section is often serving by the next, and the
-        // placement is already paid for either way.
-        const retry = probeKokoroGpu({
-          timeoutMs: budgetMs,
-          signal: opts?.signal,
-        }).then((probe) => probe.ready);
-        gpuWarm = retry;
+        // The wait lapsed without the container answering. Exactly one
+        // waiter starts a retry; the rest await that retry rather than each
+        // posting their own. Without this, every claim that woke on the same
+        // failed attempt launched a probe, which placed extra containers.
+        if (gpuWarm === pending) {
+          // One retry per book. A retry that also fails ends the GPU attempt
+          // for this tick instead of posting again on every claim.
+          if (gpuRetried) return false;
+          gpuRetried = true;
+          gpuWarm = probeKokoroGpu({
+            timeoutMs: Math.max(1_000, (gpuWarmBudgetSeconds ?? 0) * 1000),
+            signal: opts?.signal,
+          }).then((probe) => probe.ready);
+        }
+        const retry = gpuWarm;
+        // Another waiter may already have given up on this book.
+        if (!retry || retry === pending) return false;
         const nowReady = await retry.catch(() => false);
         if (nowReady) gpuReady = true;
         return nowReady;
