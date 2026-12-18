@@ -9,8 +9,10 @@ import { acceptDocumentExtract } from "@/lib/cpu/extract-dispatch";
 import { completeCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { queueWaitingAfterExtract } from "@/lib/jobs/release-waiting-takehomes";
 import { installPdfTextReader, type PdfTextLayer } from "@/lib/pdf-pdftotext";
+import * as storage from "@/lib/storage";
 import { uploadFile } from "@/lib/storage";
 import { execute } from "@/lib/turso";
+import * as uploads from "@/lib/turso/uploads";
 import { jobRow, resetDatabase, seedJob, USER_A } from "@/test/harness";
 import {
   installExtractChildSpawner,
@@ -318,4 +320,142 @@ describe("modal extract wake", () => {
       }
     }
   });
+
+  it("keeps a text-layer PDF on the warm child when the download fails once", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const sent: string[] = [];
+    setExtractFinishedHandler(() => {});
+    installExtractChildSpawner(() => childThatFinishes(sent));
+    const key = "pdfs/up-retry/source.pdf";
+    installPdfTextReader(async () => ({
+      kind: "text",
+      pages: ["Berenice had a text layer."],
+    }));
+    await uploadFile("pdfs/up-retry", "source.pdf", Buffer.from(key));
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES ('up-retry', ?, ?, ?, 'book.pdf', 'pdf', 'uploaded', 'application/pdf')`,
+      [USER_A, key, key]
+    );
+    const original = storage.downloadFile;
+    let calls = 0;
+    const download = vi.spyOn(storage, "downloadFile").mockImplementation(async (path) => {
+      calls += 1;
+      if (calls === 1) throw new Error("storage not ready");
+      return original(path);
+    });
+    try {
+      await acceptDocumentExtract("up-retry", () => {});
+      await vi.waitFor(() => {
+        expect(sent).toEqual(["up-retry"]);
+      });
+      expect(calls).toBe(2);
+      expect(live.posts()).toBe(0);
+    } finally {
+      download.mockRestore();
+    }
+  });
+
+  it("retries a missing upload row once before sending a PDF to Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const sent: string[] = [];
+    setExtractFinishedHandler(() => {});
+    installExtractChildSpawner(() => childThatFinishes(sent));
+    const key = "pdfs/up-late/source.pdf";
+    installPdfTextReader(async () => ({
+      kind: "text",
+      pages: ["The row landed on the second read."],
+    }));
+    await uploadFile("pdfs/up-late", "source.pdf", Buffer.from(key));
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES ('up-late', ?, ?, ?, 'book.pdf', 'pdf', 'uploaded', 'application/pdf')`,
+      [USER_A, key, key]
+    );
+    const original = uploads.getUploadById;
+    let calls = 0;
+    const lookup = vi.spyOn(uploads, "getUploadById").mockImplementation(async (id) => {
+      calls += 1;
+      if (calls === 1) return null;
+      return original(id);
+    });
+    try {
+      await acceptDocumentExtract("up-late", () => {});
+      await vi.waitFor(() => {
+        expect(sent).toEqual(["up-late"]);
+      });
+      expect(calls).toBe(2);
+      expect(live.posts()).toBe(0);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it("logs the reason when a PDF still cannot be read and goes to Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const key = "pdfs/up-gone/source.pdf";
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES ('up-gone', ?, ?, ?, 'book.pdf', 'pdf', 'uploaded', 'application/pdf')`,
+      [USER_A, key, key]
+    );
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await acceptDocumentExtract("up-gone", () => {});
+      await vi.waitFor(() => {
+        expect(live.posts()).toBe(1);
+      });
+      const line = info.mock.calls.map((call) => String(call[0])).find((message) =>
+        message.includes("up-gone sent to modal")
+      );
+      expect(line).toMatch(/download failed:/);
+    } finally {
+      info.mockRestore();
+      const row = await getCpuTask("extract:up-gone");
+      if (row?.status === "claimed" && row.owner_token) {
+        await completeCpuTask(row.id, row.owner_token);
+      }
+    }
+  });
 });
+
+function childThatFinishes(sent: string[]) {
+  const listeners: ((message: unknown) => void)[] = [];
+  return {
+    send(message: unknown) {
+      const body = message as { uploadId?: string };
+      if (body.uploadId) sent.push(body.uploadId);
+      queueMicrotask(() => {
+        for (const listener of listeners) {
+          listener({ type: "done", requestId: 1, status: "ready", heapMb: 1 });
+        }
+      });
+      return true;
+    },
+    on(event: string, listener: (message: unknown) => void) {
+      if (event === "message") {
+        listeners.push(listener);
+        queueMicrotask(() => listener({ type: "ready" }));
+      }
+      return this;
+    },
+    once() {
+      return this;
+    },
+    removeAllListeners() {
+      return this;
+    },
+    kill() {
+      return true;
+    },
+  };
+}

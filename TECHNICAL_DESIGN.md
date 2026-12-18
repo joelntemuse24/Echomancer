@@ -2433,7 +2433,10 @@ books or doubling provider calls:
   parser, outline included. Poppler's own words are not the narration:
   they keep running heads and page numbers. A PDF with no more words
   than pages (a scan), or a missing or failed `pdftotext`, stays on the
-  container, and so does EPUB. The worker host needs `poppler-utils`
+  container, and so does EPUB. A thrown upload lookup, a missing row,
+  a missing path, or a thrown download is tried once more before that
+  fallback, and the reason is logged (`[extract] <id> sent to modal: …`).
+  The worker host needs `poppler-utils`
   for that check. The child's finish handler is the same wake.
   Inside the container, an extract does not spawn `node --import tsx`
   per task. One `cpu-once.ts --serve` process stays up, and

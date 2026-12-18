@@ -64,17 +64,58 @@ function isPdfUpload(row: Pick<UploadRow, "file_name" | "content_type" | "format
  * own words keep running heads and do not read the outline, so they are
  * not the narration. A missing or failed `pdftotext`, or a layer with no
  * more words than pages (a scan), stays on Modal, and so does EPUB.
+ *
+ * A thrown lookup or download, a missing row, or a row that has no path
+ * yet is tried once more. Those are the races where Create asks for the
+ * extract before the upload row or the object is visible. A second miss
+ * is the reason logged when the PDF goes to Modal.
  */
-async function pdfTextOnWorker(row: UploadRow): Promise<boolean> {
-  if (!isPdfUpload(row)) return false;
+async function readOnWorker(uploadId: string): Promise<{
+  onWorker: boolean;
+  modalReason: string | null;
+  retry: boolean;
+}> {
+  let row: UploadRow | null;
+  try {
+    row = await getUploadById(uploadId);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      onWorker: false,
+      modalReason: `upload lookup failed: ${message}`,
+      retry: true,
+    };
+  }
+  if (!row) {
+    return { onWorker: false, modalReason: "upload row missing", retry: true };
+  }
+  if (plainTextExtract(row)) {
+    return { onWorker: true, modalReason: null, retry: false };
+  }
+  if (!isPdfUpload(row)) {
+    return { onWorker: false, modalReason: null, retry: false };
+  }
   const key = row.source_path || row.storage_path;
-  if (!key) return false;
+  if (!key) {
+    return { onWorker: false, modalReason: "no storage path", retry: true };
+  }
   try {
     const bytes = await downloadFile(key);
     const layer = await readPdfTextLayer(bytes);
-    return layer.kind === "text";
-  } catch {
-    return false;
+    if (layer.kind === "text") {
+      return { onWorker: true, modalReason: null, retry: false };
+    }
+    if (layer.kind === "empty") {
+      return { onWorker: false, modalReason: "no text layer", retry: false };
+    }
+    return { onWorker: false, modalReason: "pdftotext unavailable", retry: false };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      onWorker: false,
+      modalReason: `download failed: ${message}`,
+      retry: true,
+    };
   }
 }
 
@@ -142,12 +183,15 @@ export async function acceptDocumentExtract(
     );
   }
 
-  const upload = await getUploadById(uploadId).catch(() => null);
-  const onWorker =
-    upload != null &&
-    (plainTextExtract(upload) || (await pdfTextOnWorker(upload)));
-  // EPUB stays on Modal. A PDF whose text layer could not be read does too.
+  let place = await readOnWorker(uploadId);
+  if (!place.onWorker && place.retry) place = await readOnWorker(uploadId);
+  const onWorker = place.onWorker;
+  // EPUB stays on Modal. A PDF whose text layer could not be read does too,
+  // and the reason is logged so a text-layer PDF is not sent there silently.
   if (cpuRunner() === "modal" && !onWorker) {
+    if (place.modalReason) {
+      console.info(`[extract] ${uploadId} sent to modal: ${place.modalReason}`);
+    }
     void runCpuTask(id)
       .then(async (result) => {
         const finished =
