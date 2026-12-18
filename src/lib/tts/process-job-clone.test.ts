@@ -2635,10 +2635,12 @@ describe("a master that lands during the OmniVoice page", () => {
     });
     const runner = await import("@/lib/cpu/runner");
     vi.spyOn(runner, "runCpuTask").mockImplementation(async (id) => {
-      if (id.endsWith(":1")) {
+      // Section 2 is past the solo opening, so its master still lands
+      // through the CPU task. The opening sections do not wait on this.
+      if (id.endsWith(":2")) {
         await uploadTestFile(
           `audiobooks/${JOB_ID}/sections`,
-          "0001.mp3",
+          "0002.mp3",
           fakeMp3(4096, 4),
           "audio/mpeg"
         );
@@ -2676,7 +2678,8 @@ describe("a master that lands during the OmniVoice page", () => {
         });
       })
     );
-    await seedCloneJob("The sentence is long enough to pack. ".repeat(40));
+    // Three sections: the two solo openings, then one that still masters.
+    await seedCloneJob("The sentence is long enough to pack. ".repeat(90));
     await fakeAdapter();
 
     const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 4 });
@@ -2687,15 +2690,22 @@ describe("a master that lands during the OmniVoice page", () => {
       index: number;
       status: string;
       path?: string;
+      mastered?: boolean;
     }>;
+    // The solo opening sections are playable before the CPU master.
+    expect(segments.find((segment) => segment.index === 0)).toMatchObject({
+      status: "ready",
+      mastered: false,
+    });
     expect(segments.find((segment) => segment.index === 1)).toMatchObject({
       status: "ready",
       path: `audiobooks/${JOB_ID}/sections/0001.mp3`,
+      mastered: false,
     });
     const landed = writes.filter(({ sql, args }) => {
       const body = args.find(
         (value): value is string =>
-          typeof value === "string" && value.includes('"index":1')
+          typeof value === "string" && value.includes('"index":2')
       );
       return (
         sql.includes("segments_json = ?") &&
@@ -2717,5 +2727,10 @@ describe("a master that lands during the OmniVoice page", () => {
     );
     expect(playlist.complete).toBe(false);
     expect(playlist.segments.map((segment) => segment.uri)).toContain("live/0001.mp3");
+    // The player hears the section stored for playback, not a later master.
+    const played = await downloadFile(`audiobooks/${JOB_ID}/live/0001.mp3`);
+    const stored = await downloadFile(`audiobooks/${JOB_ID}/sections/0001.mp3`);
+    expect(played.equals(stored)).toBe(true);
+    expect(played.equals(fakeMp3(4096, 4))).toBe(false);
   });
 });

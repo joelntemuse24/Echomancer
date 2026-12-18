@@ -30,6 +30,7 @@ import {
 } from "@/lib/tts/live-join";
 import * as id3 from "@/lib/tts/id3-chapters";
 import { jobScratchDir, removeJobScratch } from "@/lib/tts/job-scratch";
+import { OMNIVOICE_OPENING_SOLO_SECTIONS } from "@/lib/tts/providers/omnivoice-config";
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import * as storage from "@/lib/storage";
 import { spawnFfmpeg } from "@/lib/tts/stream-finalize";
@@ -595,6 +596,52 @@ describe("per-section live parts", () => {
       "live/0000.mp3",
       "live/0001.mp3",
     ]);
+  });
+
+  it("lists every unmastered solo opening section and keeps that live copy", async () => {
+    const jobId = "live-opening-solo";
+    const raw = Buffer.from("raw-opening-section");
+    const mastered = Buffer.from("mastered-opening-section-longer");
+    const solo = OMNIVOICE_OPENING_SOLO_SECTIONS;
+    const segments: JobSegment[] = [];
+    for (let index = 0; index < solo + 1; index++) {
+      await uploadFile(
+        `audiobooks/${jobId}`,
+        `sections/${String(index).padStart(4, "0")}.mp3`,
+        raw,
+        "audio/mpeg"
+      );
+      segments.push({
+        index,
+        path: `audiobooks/${jobId}/sections/${String(index).padStart(4, "0")}.mp3`,
+        status: "ready",
+        mastered: false,
+        durationSeconds: 2,
+      });
+    }
+    await syncLiveSectionPlaylist(jobId, segments, { openingUnmastered: true });
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual(
+      Array.from({ length: solo }, (_, index) => `live/${String(index).padStart(4, "0")}.mp3`)
+    );
+    const liveKey = `audiobooks/${jobId}/live/${String(solo - 1).padStart(4, "0")}.mp3`;
+    const sectionKey = `audiobooks/${jobId}/sections/${String(solo - 1).padStart(4, "0")}.mp3`;
+    expect((await downloadFile(liveKey)).equals(raw)).toBe(true);
+
+    // The CPU master replaces the section object the final file reads.
+    // The live object the player already has stays the first copy.
+    await uploadFile(
+      `audiobooks/${jobId}`,
+      `sections/${String(solo - 1).padStart(4, "0")}.mp3`,
+      mastered,
+      "audio/mpeg"
+    );
+    segments[solo - 1] = { ...segments[solo - 1]!, mastered: true };
+    await syncLiveSectionPlaylist(jobId, segments, { openingUnmastered: true });
+    expect((await downloadFile(liveKey)).equals(raw)).toBe(true);
+    expect((await downloadFile(sectionKey)).equals(mastered)).toBe(true);
   });
 
   it("keeps the later prefix when two playlist writes overlap", async () => {

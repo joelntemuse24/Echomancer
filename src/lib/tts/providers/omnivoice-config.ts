@@ -67,6 +67,16 @@ export const OMNIVOICE_OPENING_SECTION_CHARS = 600;
  */
 export const OMNIVOICE_OPENING_SOLO_SECTIONS = 2;
 
+/**
+ * The opening sections stored for playback before the CPU master.
+ * The count is {@link OMNIVOICE_OPENING_SOLO_SECTIONS}: those calls go
+ * alone, and the listener runs out of the previous one while the next
+ * is still being mastered.
+ */
+export function omnivoicePlaysBeforeMaster(index: number): boolean {
+  return index >= 0 && index < OMNIVOICE_OPENING_SOLO_SECTIONS;
+}
+
 export function omnivoiceConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.OMNIVOICE_TTS_URL?.trim() && env.OMNIVOICE_TOKEN?.trim());
 }

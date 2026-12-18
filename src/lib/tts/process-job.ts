@@ -91,6 +91,7 @@ import {
 import {
   OMNIVOICE_FALLBACK_WARNING,
   OMNIVOICE_OPENING_SECTION_CHARS,
+  omnivoicePlaysBeforeMaster,
   omnivoiceMissLimit,
   omnivoiceConfigured,
   omnivoiceFallbackPin,
@@ -1031,9 +1032,9 @@ async function heartbeatLease(
  * The rolling playlist is a prefix from section 0. A later section that
  * finished first does not create it, and a yield can drop the write.
  * Once section 0 is playable, write the playlist if it is missing, and
- * flush it again when the book is complete. OmniVoice stores that opening
- * before the CPU master (`openingUnmastered`); every later section still
- * has to be mastered.
+ * flush it again when the book is complete. OmniVoice stores the solo
+ * opening sections before the CPU master (`openingUnmastered`); every
+ * later section still has to be mastered.
  */
 async function repairLivePlaylist(opts: {
   jobId: string;
@@ -3261,7 +3262,7 @@ async function runClaimedTick(
           qaDeferred: synthesized.qaDeferred === true,
           sourceText: sections[index],
           premastered: synthesized.mastered,
-          playNow: index === 0 && clonePin === "omnivoice",
+          playNow: clonePin === "omnivoice" && omnivoicePlaysBeforeMaster(index),
         });
         if (!stored.ready) {
           const durationSeconds = sectionDurationForStore({
@@ -3388,7 +3389,7 @@ async function runClaimedTick(
         if (
           liveJoinOn &&
           stored.path.endsWith(".mp3") &&
-          (stored.mastered || (openingUnmastered && index === 0))
+          (stored.mastered || (openingUnmastered && omnivoicePlaysBeforeMaster(index)))
         ) {
           // The section is ready once its file is stored. The rolling
           // playback file catches up on its own queue, in batches, and

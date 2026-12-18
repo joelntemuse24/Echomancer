@@ -122,8 +122,9 @@ export async function commitSectionAudio(input: {
   premastered?: Buffer;
   /**
    * Store these bytes on the section key and return ready without a CPU
-   * master. Section 0 of an OmniVoice book uses this so first audio is
-   * not waiting on a Modal CPU placement.
+   * master. OmniVoice's solo opening sections use this so playback is
+   * not waiting on a Modal CPU placement. The final file still masters
+   * an unmastered section when the book is joined.
    */
   playNow?: boolean;
 }): Promise<SectionCommit> {

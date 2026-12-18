@@ -3609,9 +3609,12 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   sections on that job). By then the head section is already rendering or
   stored, so a full section is buffered behind the playhead. The chain
   counts GPU batches, not stage calls, because a cache-only stage call
-  never touches the GPU. Its
-  file is playable as soon as it is stored; the Modal CPU master is not
-  on that path. Later sections still master. The reference download and
+  never touches the GPU. Each of the first `OMNIVOICE_OPENING_SOLO_SECTIONS`
+  files is playable as soon as it is stored. The Modal CPU master is not
+  on that path, and the live playlist lists those unmastered sections.
+  A live part already published is kept, so the later master the final
+  file uses does not replace what is playing. Later sections still master.
+  The reference download and
   the GPU warm run together from the start of the tick. A restore that is
   already in flight is waited on, including after the tab hid. A hold that
   has ended posts one `{warm:true}` then, and the head section uses that
