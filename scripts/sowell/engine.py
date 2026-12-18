@@ -168,11 +168,27 @@ class SowellEngine:
         self._drew_pipes: dict | None = None
         self._drew_pack: torch.Tensor | None = None
         self._drew_error: str | None = None
+        # "cpu" for the CPU fleet. The L4 class loads on "cuda".
+        self._device = "cpu"
 
-    def load(self, pack_path: Path, manifest_file: Path | None = None) -> None:
+    def load(
+        self,
+        pack_path: Path,
+        manifest_file: Path | None = None,
+        device: str | None = None,
+    ) -> None:
+        """Load the model and packs, on ``device`` when one is given.
+
+        ``device=None`` is the CPU fleet's behaviour and is unchanged. The L4
+        class passes ``"cuda"``; the model and every pack are moved there once,
+        at load, so a render does not pay a copy per call. fp32 only — fp16
+        produced non-finite audio on this model, and ``_render_locked`` rejects
+        non-finite output rather than returning it.
+        """
         with self._lock:
             if self._pipelines:
                 return
+            self._device = device or "cpu"
             self._load_locked(pack_path, manifest_file)
 
     def load_drew(self) -> bool:
@@ -201,7 +217,9 @@ class SowellEngine:
             }
             # One row, copied across the pack at load. Infer still indexes
             # with the phoneme count and still receives drew_speed(speed).
-            self._drew_pack = pin_style(pack, fixed_style_index(DREW_VOICE_ID))
+            self._drew_pack = pin_style(pack, fixed_style_index(DREW_VOICE_ID)).to(
+                self._device
+            )
             self.init_count += 1
             return True
         except (DrewPackError, PackError) as err:
@@ -279,6 +297,9 @@ class SowellEngine:
             revision=PINNED_REVISION,
         )
         model = KModel(repo_id=PINNED_REPO, config=config, model=weights).eval()
+        if self._device != "cpu":
+            # fp32 only. fp16 on this model produced non-finite audio.
+            model = model.to(device=self._device, dtype=torch.float32)
         self._threads = apply_thread_budget()
         # One model. American phonemes for Walter and Heart, British for George.
         self._pipelines = {
@@ -288,13 +309,15 @@ class SowellEngine:
         for pipeline in self._pipelines.values():
             install_pronunciations(pipeline.g2p)
         self._packs = {
-            SOWELL_VOICE_ID: pin_style(pack, fixed_style_index(SOWELL_VOICE_ID)),
+            SOWELL_VOICE_ID: pin_style(pack, fixed_style_index(SOWELL_VOICE_ID)).to(
+                self._device
+            ),
             GEORGE_VOICE_ID: pin_style(
                 self._load_george_voice(), fixed_style_index(GEORGE_VOICE_ID)
-            ),
+            ).to(self._device),
             HEART_VOICE_ID: pin_style(
                 self._load_heart_voice(), fixed_style_index(HEART_VOICE_ID)
-            ),
+            ).to(self._device),
         }
         self.init_count += 1
 

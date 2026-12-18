@@ -1,0 +1,259 @@
+/**
+ * The Kokoro L4 endpoint.
+ *
+ * Same contract as the CPU fleet (`providers/sowell.ts`): one POST with
+ * `{text, voice, speed, master}` and a WAV — or the mastered bundle — back,
+ * with the same headers. Only the URL, the token, and the engine class in the
+ * timing record differ, so the audio and the mastering path are identical.
+ *
+ * This module is deliberately *not* a `TtsProviderAdapter`. The L4 is never
+ * the narrator of a book: it renders some of the sections between the opener
+ * and the end, and the pool decides per section. A section it cannot serve
+ * (busy, 5xx, cold, timeout) throws `KokoroGpuUnavailableError`, and the
+ * caller renders that same section on the CPU fleet instead.
+ */
+
+import {
+  type KokoroTake,
+  kokoroContainerMasterEnabled,
+  kokoroMasterRecipe,
+  parseKokoroBody,
+} from "@/lib/tts/kokoro-master";
+import { recordKokoroTiming } from "@/lib/tts/kokoro-timing";
+import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
+import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
+import {
+  readSowellTimingHeaders,
+  type SowellRequestTiming,
+} from "@/lib/tts/sowell-timing";
+
+/**
+ * The L4 could not render this section. The caller falls back to CPU for it.
+ *
+ * `cold` means the pool is not serving yet, which is the ordinary case for a
+ * book that starts before the GPU is up. It is not an error the book sees.
+ */
+export class KokoroGpuUnavailableError extends Error {
+  readonly cold: boolean;
+  constructor(message: string, options?: { cold?: boolean }) {
+    super(message);
+    this.name = "KokoroGpuUnavailableError";
+    this.cold = options?.cold === true;
+  }
+}
+
+/** L4 endpoint. Unset means the feature is off, which is the default. */
+export function kokoroGpuUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env.KOKORO_GPU_URL?.trim() || "";
+  return raw || null;
+}
+
+export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env.KOKORO_GPU_TOKEN?.trim() || env.SOWELL_TOKEN?.trim() || "";
+  return raw || null;
+}
+
+/**
+ * True when this deployment can hand sections to the L4 at all.
+ *
+ * `KOKORO_GPU=0` is the rollback: the pool then behaves exactly as it did
+ * before this feature existed.
+ */
+export function kokoroGpuEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.KOKORO_GPU === "0") return false;
+  return Boolean(kokoroGpuUrl(env) && kokoroGpuToken(env));
+}
+
+export type KokoroGpuProbe = {
+  /** The container answered, so it is serving now. */
+  ready: boolean;
+  /** It answered a warm ping without rendering, i.e. the model is loaded. */
+  warm: boolean;
+};
+
+/**
+ * Ask the L4 whether it is serving. One light POST, no audio.
+ *
+ * This is the same `{warm:true}` the class answers without touching the
+ * model, so it starts a restore rather than waiting for one. A pool that is
+ * still restoring answers slowly or not at all; that is reported as not
+ * ready, and the book keeps rendering on CPU.
+ */
+export async function probeKokoroGpu(opts?: {
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<KokoroGpuProbe> {
+  const env = opts?.env ?? process.env;
+  const url = kokoroGpuUrl(env);
+  const token = kokoroGpuToken(env);
+  if (!url || !token) return { ready: false, warm: false };
+  const fetchImpl = opts?.fetchImpl ?? fetch;
+  const timeoutMs = Math.max(1_000, opts?.timeoutMs ?? 4_000);
+  try {
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ warm: true }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return { ready: false, warm: false };
+    const payload = (await response.json().catch(() => null)) as
+      | { ok?: unknown; state?: unknown }
+      | null;
+    const warm = payload?.ok === true && payload?.state === "warm";
+    return { ready: warm, warm };
+  } catch {
+    return { ready: false, warm: false };
+  }
+}
+
+/**
+ * Render one section on the L4.
+ *
+ * The caller has already decided this section belongs there. A failure of any
+ * kind becomes `KokoroGpuUnavailableError` so the section is rendered on CPU
+ * instead of failing the book; that is the whole fallback contract.
+ *
+ * A section longer than one container call is split and joined exactly like
+ * the CPU adapter, so the audio is the same bytes either way.
+ */
+export async function synthesizeKokoroGpu(input: {
+  text: string;
+  jobId?: string;
+  sectionIndex?: number;
+  signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+}): Promise<KokoroTake> {
+  const env = input.env ?? process.env;
+  const url = kokoroGpuUrl(env);
+  const token = kokoroGpuToken(env);
+  if (!url || !token) {
+    throw new KokoroGpuUnavailableError("Kokoro L4 is not configured", { cold: true });
+  }
+  const pieces = splitSowellText(input.text);
+  if (pieces.length === 0) {
+    throw new KokoroGpuUnavailableError("Kokoro L4 received empty text");
+  }
+  // A split section is joined by the caller, so only a one-call section can
+  // come back mastered — the same rule the CPU adapter uses.
+  const master = pieces.length === 1 && kokoroContainerMasterEnabled(env);
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const takes: KokoroTake[] = [];
+  for (const piece of pieces) {
+    takes.push(
+      await oneGpuPiece({
+        piece,
+        url,
+        token,
+        master,
+        jobId: input.jobId,
+        sectionIndex: input.sectionIndex,
+        signal: input.signal,
+        fetchImpl,
+      })
+    );
+  }
+  // The same join the CPU adapter uses, so a split section is byte-identical
+  // whichever fleet rendered it.
+  return takes[0] && takes.length === 1
+    ? takes[0]!
+    : { wav: concatWav(takes.map((take) => take.wav)) };
+}
+
+async function oneGpuPiece(opts: {
+  piece: string;
+  url: string;
+  token: string;
+  master: boolean;
+  jobId?: string;
+  sectionIndex?: number;
+  signal?: AbortSignal;
+  fetchImpl: typeof fetch;
+}): Promise<KokoroTake> {
+  const sentAt = Date.now();
+  let response: Response;
+  try {
+    const { remoteFetch, remoteSectionKey } = await import("@/lib/remote/http");
+    response = await remoteFetch({
+      provider: "kokoro-gpu",
+      jobId: opts.jobId,
+      section: remoteSectionKey(opts.sectionIndex, opts.piece),
+      url: opts.url,
+      init: {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "audio/wav",
+          authorization: `Bearer ${opts.token}`,
+        },
+        body: JSON.stringify({
+          text: opts.piece,
+          speed: 1,
+          ...(opts.master ? { master: kokoroMasterRecipe() } : {}),
+          ...(opts.jobId ? { jobId: opts.jobId } : {}),
+          ...(opts.sectionIndex != null ? { sectionIndex: opts.sectionIndex } : {}),
+        }),
+        signal: opts.signal,
+      },
+    });
+  } catch (err) {
+    throw new KokoroGpuUnavailableError(
+      `Kokoro L4 request failed: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  const headerMs = Date.now() - sentAt;
+  if (response.status === 429) {
+    // Busy is not cold and not a failure: the caller renders this section on
+    // CPU and tries the L4 again on the next claim.
+    throw new KokoroGpuUnavailableError("Kokoro L4 is busy");
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new KokoroGpuUnavailableError(
+      `Kokoro L4 HTTP ${response.status}: ${detail.slice(0, 200)}`,
+      { cold: response.status === 502 || response.status === 503 || response.status === 504 }
+    );
+  }
+  const pronunciation = kokoroPronunciationMismatch(response.headers);
+  if (pronunciation) throw new KokoroGpuUnavailableError(pronunciation);
+  const timing = readSowellTimingHeaders(response.headers);
+  const take = parseKokoroBody(Buffer.from(await response.arrayBuffer()), response.headers);
+  const bodyMs = Date.now() - sentAt - headerMs;
+  recordGpuTiming({ chars: opts.piece.length, headerMs, bodyMs, timing });
+  if (take.wav.length < 44) {
+    throw new KokoroGpuUnavailableError("Kokoro L4 returned empty audio");
+  }
+  return take;
+}
+
+/**
+ * Record what this call measured, so the handoff estimate has a GPU rate and
+ * a cold-start figure. The container's own `x-sowell-infer-ms` is preferred;
+ * `headerMs` minus the reported load is the fallback for an image that does
+ * not send the header.
+ */
+function recordGpuTiming(input: {
+  chars: number;
+  headerMs: number;
+  bodyMs: number;
+  timing: Pick<SowellRequestTiming, "inferMs" | "loadMs" | "audioMs" | "init">;
+}): void {
+  const loadSeconds = (input.timing.loadMs ?? 0) / 1000;
+  const inferSeconds =
+    input.timing.inferMs != null && input.timing.inferMs > 0
+      ? input.timing.inferMs / 1000
+      : Math.max(0, input.headerMs - (input.timing.loadMs ?? 0)) / 1000;
+  recordKokoroTiming({
+    engine: "gpu",
+    chars: input.chars,
+    inferSeconds,
+    loadSeconds,
+    headerSeconds: input.headerMs / 1000,
+    coldStart: input.timing.init === 1,
+  });
+}

@@ -283,6 +283,16 @@ import {
   withFishSlot,
 } from "@/lib/tts/fish-slots";
 import {
+  decideKokoroHandoff,
+  estimateGpuStartupSeconds,
+  kokoroSectionStaysOnCpu,
+} from "@/lib/tts/kokoro-handoff";
+import {
+  kokoroGpuEnabled,
+  probeKokoroGpu,
+  synthesizeKokoroGpu,
+} from "@/lib/tts/providers/kokoro-gpu";
+import {
   bindEdgeGoogleGate,
   createInFlightGate,
   edgeGoogleInFlightLimit,
@@ -319,6 +329,7 @@ import {
   audioDurationSeconds,
   charsPerSec,
   durationDrift,
+  noteSpeechRate,
   qaRegenerationBudgetMs,
   settleSectionTake,
   settleTakeWithoutTranscript,
@@ -3064,6 +3075,64 @@ async function runClaimedTick(
       return wrote;
     };
     /**
+     * Render one section on the Kokoro L4, or report that it did not.
+     *
+     * Null means "render this section on the CPU fleet instead": the pool is
+     * cold, busy, or answered with an error. That is a fallback, not a
+     * failure — the section is spoken once, by the CPU, and the book keeps
+     * its order and its narrator.
+     *
+     * The take goes through the same `synthesizeChecked` checks as a CPU
+     * section (silence, duration, and the clone squeak guard), so nothing
+     * about the audio path changes. The container may master it exactly like
+     * the CPU fleet's, which is what keeps the mastering identical.
+     */
+    const renderKokoroGpuSection = async (
+      index: number
+    ): Promise<SynthesisSuccess | null> => {
+      if (!kokoroGpuEnabled()) return null;
+      const text = sections[index]!;
+      let take: Awaited<ReturnType<typeof synthesizeKokoroGpu>>;
+      try {
+        take = await synthesizeKokoroGpu({
+          text,
+          jobId,
+          sectionIndex: index,
+        });
+      } catch (err) {
+        if (err instanceof LeaseLostError) throw err;
+        if (await takehomeLeaseStopped(jobId, lease)) {
+          throw new LeaseLostError(jobId);
+        }
+        console.warn(
+          `[Job ${jobId}] section ${index} fell back to CPU from the Kokoro L4: ` +
+            (err instanceof Error ? err.message : String(err))
+        );
+        return null;
+      }
+      if (isEmptyOrSilentAudio(take.wav)) {
+        console.warn(
+          `[Job ${jobId}] section ${index} Kokoro L4 returned silent audio; rendering on CPU`
+        );
+        return null;
+      }
+      // The container reports no duration, exactly like the CPU fleet, so the
+      // take is measured here and the mastering path downstream is unchanged.
+      const durationHintSeconds = usableSectionDuration(audioDurationSeconds(take.wav));
+      if (durationHintSeconds != null) {
+        noteSpeechRate(speechRate, spokenCharCount(text), durationHintSeconds);
+      }
+      return {
+        ok: true,
+        audio: take.wav,
+        contentType: "audio/wav",
+        extension: "wav",
+        ...(durationHintSeconds != null ? { durationHintSeconds } : {}),
+        ...(take.mastered ? { mastered: take.mastered } : {}),
+      };
+    };
+
+    /**
      * Speech for one section, up to the moment the provider returns audio.
      *
      * The lane is free as soon as this resolves: the container permit is
@@ -3075,11 +3144,20 @@ async function runClaimedTick(
     const renderSection = async (
       index: number,
       nextWriteIndex: () => number,
-      openingAudio?: Buffer
+      openingAudio?: Buffer,
+      /**
+       * Set when the pool decided this section belongs on the L4. The take is
+       * rendered there and, if that fails for any reason, the same section is
+       * rendered on the CPU fleet instead — never a different voice, and
+       * never a second take of audio that was already returned.
+       */
+      kokoroGpu?: boolean
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
       store: () => Promise<void>;
+      /** True when the take came from the L4 rather than the CPU fleet. */
+      usedGpu?: boolean;
     }> => {
       if (await takehomeLeaseStopped(jobId, lease)) {
         throw new LeaseLostError(jobId);
@@ -3117,6 +3195,23 @@ async function runClaimedTick(
       let handedOff = false;
       try {
         if (clonePin === "omnivoice") await rememberOmniVoicePace();
+        // The L4 renders this section when the pool chose it. A failure here
+        // is not the book's failure: the same section is rendered on the CPU
+        // fleet below, so the listener sees audio and the section order is
+        // unchanged. A cold or busy pool is the ordinary case.
+        if (kokoroGpu) {
+          const onGpu = await renderKokoroGpuSection(index);
+          if (onGpu) {
+            await releaseSlot();
+            life.mastering();
+            handedOff = true;
+            return {
+              result: onGpu,
+              store: () => storeSection(index, onGpu, nextWriteIndex, life.end),
+              usedGpu: true,
+            };
+          }
+        }
         const synthesized = await synthesizeChecked(
           {
             jobId,
@@ -4350,6 +4445,91 @@ async function runClaimedTick(
       // ffmpeg pass and segment write. Every finished section still writes the
       // same `segments_json` row, so a restarted worker resumes from the DB.
       const claimedSet = new Set<number>();
+      /**
+       * Kokoro L4 handoff state for this tick.
+       *
+       * The opener always renders on CPU, and the GPU is only asked for a
+       * section when `decideKokoroHandoff` says the work left is worth more
+       * than its startup. `gpuReady` is set by a probe, never assumed: a book
+       * whose GPU is still restoring finishes on CPU exactly as it does
+       * today. `gpuProbe` is shared so one tick sends at most one probe.
+       */
+      let gpuReady = false;
+      let gpuProbe: Promise<boolean> | null = null;
+      let gpuColdWarned = false;
+      // Sections the L4 could not render. A retry re-renders on CPU, and a
+      // section is never sent to the GPU twice.
+      const gpuUnavailable = new Set<number>();
+      const probeGpu = async (): Promise<boolean> => {
+        if (!kokoroGpuEnabled()) return false;
+        if (gpuReady) return true;
+        if (!gpuProbe) {
+          gpuProbe = probeKokoroGpu().then((probe) => {
+            gpuReady = probe.ready;
+            return gpuReady;
+          });
+        }
+        return gpuProbe;
+      };
+      /**
+       * Ask the L4 to start, beside the CPU wave, and do not wait for it.
+       *
+       * First audio is section 0 on CPU, so this must never block a claim.
+       * The POST is the class's `{warm:true}` input: it starts a restore and
+       * answers when the container is serving. The pool's probe below decides
+       * whether the GPU is actually usable; a warm that never lands simply
+       * leaves this book on CPU.
+       */
+      if (kokoroGpuEnabled()) {
+        void probeKokoroGpu({ timeoutMs: 2_000 }).catch(() => undefined);
+      }
+      /**
+       * Whether this section should render on the L4, decided per claim.
+       *
+       * Uses the measured CPU and GPU rates and the characters still to
+       * render. Anything unmeasured, unready, or not worth it stays on CPU.
+       */
+      const wantsGpu = async (index: number): Promise<boolean> => {
+        if (!kokoroGpuEnabled() || gpuUnavailable.has(index)) return false;
+        if (kokoroSectionStaysOnCpu(index)) return false;
+        if (!(await probeGpu())) {
+          if (!gpuColdWarned) {
+            gpuColdWarned = true;
+            console.log(
+              `[Job ${jobId}] Kokoro L4 is not serving; this book stays on CPU`
+            );
+          }
+          return false;
+        }
+        const pending = claimableIndexes(segments, total).filter(
+          (i) => !kokoroSectionStaysOnCpu(i) && !gpuUnavailable.has(i)
+        );
+        if (pending.length === 0) return false;
+        const remainingChars = pending.reduce(
+          (sum, i) => sum + (sections[i]?.length ?? 0),
+          0
+        );
+        const decision = decideKokoroHandoff({
+          remainingSections: pending.length,
+          remainingChars,
+          index,
+          gpuReady,
+          // Wall clocks. The CPU fleet renders `fanout` sections at once for
+          // this book; the L4 holds the GPU lanes the pool opened.
+          cpuLanes: Math.max(1, fanout),
+          gpuLanes: Math.max(1, maxClaim),
+          gpuStartupSeconds: estimateGpuStartupSeconds(gpuReady) ?? 0,
+        });
+        if (!decision.move) {
+          if (decision.reason === "not-enough-work") {
+            console.log(
+              `[Job ${jobId}] Kokoro L4 not worth it (${Math.round(decision.savedSeconds ?? 0)}s); finishing on CPU`
+            );
+          }
+          return false;
+        }
+        return true;
+      };
       // Lane width is the per-book ceiling. A caller-supplied
       // `sectionsPerTick` (a short wave, or a test) only limits how many
       // sections this tick starts. `TTS_SECTIONS_PER_TICK` is not consulted.
@@ -4392,10 +4572,18 @@ async function runClaimedTick(
           return index;
         },
         render: async (index) => {
+          const onGpu = await wantsGpu(index);
           try {
-            return await renderSection(index, () =>
-              lowestUnclaimedAfter(segments, total, [...claimedSet])
+            const rendered = await renderSection(
+              index,
+              () => lowestUnclaimedAfter(segments, total, [...claimedSet]),
+              undefined,
+              onGpu
             );
+            // The L4 was chosen but the take came from CPU: do not send this
+            // section there again, so a flapping pool cannot bounce it.
+            if (onGpu && !rendered.usedGpu) gpuUnavailable.add(index);
+            return rendered;
           } catch (err) {
             if (!(err instanceof ProviderSlotBusyError)) throw err;
             // Another process holds the last Kokoro container. Sections that
