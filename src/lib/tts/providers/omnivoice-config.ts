@@ -10,10 +10,6 @@
 
 import { OMNIVOICE_REFERENCE_VERSION } from "@/lib/tts/omnivoice-reference";
 
-/** Shown when a book leaves OmniVoice for direct Fish. */
-export const OMNIVOICE_FALLBACK_WARNING =
-  "OmniVoice did not finish this book, so the rest was made on Fish.";
-
 export const OMNIVOICE_USAGE_ACTION = "omnivoice_clone";
 
 export const OMNIVOICE_NUM_STEP_DEFAULT = 16;
@@ -79,17 +75,6 @@ export function omnivoicePlaysBeforeMaster(index: number): boolean {
 
 export function omnivoiceConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.OMNIVOICE_TTS_URL?.trim() && env.OMNIVOICE_TOKEN?.trim());
-}
-
-/**
- * Where a failed OmniVoice book continues. Direct Fish when a key is set.
- * Null means there is nothing else to call, and the book fails.
- */
-export function omnivoiceFallbackPin(
-  env: NodeJS.ProcessEnv = process.env
-): "fish" | null {
-  if ((env.FISH_API_KEY || env.FISH_AUDIO_API_KEY || "").trim()) return "fish";
-  return null;
 }
 
 /**

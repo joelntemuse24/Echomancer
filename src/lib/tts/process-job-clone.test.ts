@@ -293,7 +293,7 @@ describe("clone provider pinning", () => {
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("ready"))).toBe(false);
   });
 
-  it("moves an OmniVoice book to Fish after the retry, not to S2", async () => {
+  it("fails an OmniVoice book after the retry even when Fish is configured", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
     );
@@ -334,9 +334,11 @@ describe("clone provider pinning", () => {
     await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
     const row = await jobRow(JOB_ID);
-    expect(row?.provider_pin).toBe("fish");
+    expect(row?.status).toBe("failed");
+    expect(row?.provider_pin).toBe("omnivoice");
+    expect(row?.error_message).toBe(CLONE_ENGINE_FAILED);
     expect(warn.mock.calls.map((call) => call.join(" ")).join("\n")).toMatch(
-      /OmniVoice move to fish/
+      /stopping the book/
     );
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("ready"))).toBe(false);
     delete process.env.FISH_API_KEY;
@@ -917,7 +919,7 @@ describe("cold GPU pool parks the book", () => {
     expect(Number((await jobRow(JOB_ID))?.clone_wait_started_at)).toBe(first);
   });
 
-  it("continues the same tick on direct Fish once the budget is spent", async () => {
+  it("fails the book once the defer budget is spent, even with a Fish key", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
     );
@@ -939,17 +941,14 @@ describe("cold GPU pool parks the book", () => {
     await processTakehomeTick(JOB_ID, { sectionsPerTick: 2 });
 
     const row = await jobRow(JOB_ID);
-    // Same voice, different engine: Fish trained this reference.
-    expect(row?.provider_pin).toBe("fish");
-    const afterSwitch = fake.calls.filter(
-      (call) => call.cloneProviderPin === "fish"
-    );
-    expect(afterSwitch.length).toBe(fake.calls.length);
-    expect(fake.calls.every((call) => call.allowFallback === false)).toBe(true);
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.status).toBe("failed");
+    expect(row?.error_message).toBe(CLONE_ENGINE_FAILED);
+    expect(fake.calls).toEqual([]);
     delete process.env.FISH_API_KEY;
   });
 
-  it("switches the book and warns once the defer budget is spent", async () => {
+  it("fails once the defer budget is spent and does not warn about Fish", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
     );
@@ -972,10 +971,11 @@ describe("cold GPU pool parks the book", () => {
     await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
     const row = await jobRow(JOB_ID);
-    expect(row?.provider_pin).toBe("fish");
-    expect(String(row?.warning)).toMatch(/same voice/);
-    // The rest of the book really does continue on Fish.
-    expect(fake.calls.length).toBeGreaterThan(0);
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.status).toBe("failed");
+    expect(row?.error_message).toBe(CLONE_ENGINE_FAILED);
+    expect(String(row?.warning ?? "")).not.toMatch(/same voice/);
+    expect(fake.calls).toEqual([]);
     delete process.env.FISH_API_KEY;
   });
 
@@ -1023,8 +1023,11 @@ describe("cold GPU pool parks the book", () => {
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
-    // Rollback path: the old fail-fast behaviour, one tick and out.
-    expect(fake.calls.length).toBeGreaterThan(0);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("failed");
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.error_message).toBe(CLONE_ENGINE_FAILED);
+    expect(fake.calls).toEqual([]);
   });
 });
 
@@ -1094,7 +1097,7 @@ describe("Modal hard provider faults", () => {
     expect(logged).not.toMatch(/already retried/);
   });
 
-  it("falls back to the same voice after the defer budget, never to Drama 3", async () => {
+  it("fails after the defer budget and does not move to Fish or Drama", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
     );
@@ -1113,10 +1116,9 @@ describe("Modal hard provider faults", () => {
     await processTakehomeTick(JOB_ID, { sectionsPerTick: 2 });
 
     const row = await jobRow(JOB_ID);
-    // Out of patience: the book moves to direct Fish — the same voice — and
-    // says so, rather than failing with a retry-ledger status or changing voice.
-    expect(row?.provider_pin).toBe("fish");
-    expect(String(row?.warning)).toMatch(/same voice/);
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.status).toBe("failed");
+    expect(row?.error_message).toBe(CLONE_ENGINE_FAILED);
     expect(String(row?.error_message ?? "")).not.toMatch(/already retried/);
     delete process.env.FISH_API_KEY;
   });
@@ -1303,7 +1305,7 @@ describe("lane staging", () => {
       expect(warmSpawn).toEqual([]);
     });
 
-    it("switches to Fish once repeated timeouts spend the defer budget", async () => {
+    it("fails once repeated timeouts spend the defer budget", async () => {
       const { resetModalCloneRuntimeForTests } = await import(
         "@/lib/tts/providers/modal-clone"
       );
@@ -1334,21 +1336,22 @@ describe("lane staging", () => {
       const { processTakehomeTick } = await import("@/lib/tts/process-job");
       for (let tick = 0; tick < 6; tick += 1) {
         const row = await jobRow(JOB_ID);
-        if (row?.provider_pin === "fish" || row?.status === "ready") break;
+        if (row?.status === "failed" || row?.status === "ready") break;
         await processTakehomeTick(JOB_ID, { sectionsPerTick: 4 });
         // The park is real SQLite time. Clearing it stands in for that
         // hold expiring, while Date.now moves the Fish clock.
         await execute(
           `UPDATE jobs SET sched_not_before = NULL, status = 'queued',
              processing_lease_token = NULL, lease_expires_at = NULL
-           WHERE id = ? AND status != 'ready'`,
+           WHERE id = ? AND status NOT IN ('ready', 'failed')`,
           [JOB_ID]
         );
         now += 50_000;
       }
       const row = await jobRow(JOB_ID);
-      expect(row?.provider_pin).toBe("fish");
-      expect(row?.status).toBe("ready");
+      expect(row?.provider_pin).toBe("modal");
+      expect(row?.status).toBe("failed");
+      expect(row?.error_message).toBe(CLONE_ENGINE_FAILED);
       expect(batchCalls.length).toBeGreaterThan(0);
       expect(batchCalls.length).toBeLessThanOrEqual(4);
       delete process.env.FISH_API_KEY;
@@ -1356,7 +1359,7 @@ describe("lane staging", () => {
       delete process.env.MODAL_S2_READY;
     });
 
-    it("switches to Fish on one timeout when the clock is already spent", async () => {
+    it("fails on one timeout when the clock is already spent", async () => {
       const { resetModalCloneRuntimeForTests } = await import(
         "@/lib/tts/providers/modal-clone"
       );
@@ -1387,10 +1390,11 @@ describe("lane staging", () => {
       const { processTakehomeTick } = await import("@/lib/tts/process-job");
       await processTakehomeTick(JOB_ID, { sectionsPerTick: 4 });
       const row = await jobRow(JOB_ID);
-      expect(row?.provider_pin).toBe("fish");
+      expect(row?.provider_pin).toBe("modal");
       expect(batchCalls.length).toBe(1);
-      expect(fake.calls.length).toBeGreaterThan(0);
-      expect(row?.status).toBe("ready");
+      expect(fake.calls).toEqual([]);
+      expect(row?.status).toBe("failed");
+      expect(row?.error_message).toBe(CLONE_ENGINE_FAILED);
       delete process.env.FISH_API_KEY;
       delete process.env.MODAL_S2_READY;
     });

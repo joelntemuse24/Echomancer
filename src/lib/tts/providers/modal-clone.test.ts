@@ -331,25 +331,25 @@ describe("fish adapter fallback order", () => {
     ).toBe(false);
   });
 
-  it("falls back to direct Fish, never Drama 3, for an unpinned live listen", async () => {
+  it("does not continue an unpinned live listen on Fish when S2 fails", async () => {
     const fetchMock = setup();
+    vi.stubEnv("FISH_API_KEY", "test-fish");
     fetchMock.mockImplementation(async (url) => {
       const href = String(url);
       if (endpointOf(href) === "ready") return readyResponse();
       if (endpointOf(href) === "single") throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
       return mp3Response();
     });
-    const res = await openFishTtsStream(input, "balanced");
+    await expect(openFishTtsStream(input, "balanced")).rejects.toThrow();
     expect(synthesizeCalls(fetchMock)).toHaveLength(1);
-    // Same clone voice: Fish is the account that trained the reference.
-    expect(String(fetchMock.mock.calls.at(-1)![0])).toContain("api.fish.audio");
+    expect(
+      fetchMock.mock.calls.some((call) => String(call[0]).includes("api.fish.audio"))
+    ).toBe(false);
     expect(
       fetchMock.mock.calls.some((call) =>
         String(call[0]).includes("openrouter.ai")
       )
     ).toBe(false);
-    // The Fish response is passed through as-is, so the bytes are the proof.
-    expect(await res.arrayBuffer()).toEqual(mp3.buffer);
   });
 
   it("never substitutes a voice when an unpinned preview cannot reach any engine", async () => {
@@ -369,8 +369,9 @@ describe("fish adapter fallback order", () => {
     ).toBe(false);
   });
 
-  it("falls back to direct Fish after one truncated take", async () => {
+  it("does not continue on Fish after a truncated S2 take", async () => {
     const fetchMock = setup();
+    vi.stubEnv("FISH_API_KEY", "test-fish");
     fetchMock.mockImplementation(async (url) => {
       const href = String(url);
       if (endpointOf(href) === "ready") return readyResponse();
@@ -379,10 +380,12 @@ describe("fish adapter fallback order", () => {
       }
       return mp3Response();
     });
-    const res = await openFishTtsStream({ ...input, text: longText }, "balanced");
-    expect(synthesizeCalls(fetchMock)).toHaveLength(2);
-    expect(String(fetchMock.mock.calls.at(-1)![0])).toContain("api.fish.audio");
-    expect(await res.arrayBuffer()).toEqual(mp3.buffer);
+    await expect(
+      openFishTtsStream({ ...input, text: longText }, "balanced")
+    ).rejects.toThrow();
+    expect(
+      fetchMock.mock.calls.some((call) => String(call[0]).includes("api.fish.audio"))
+    ).toBe(false);
   });
 
   it("does not call Modal when MODAL_S2_TTS_URL is unset", async () => {
