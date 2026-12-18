@@ -21,8 +21,12 @@ import {
   seedUpload,
 } from "@/test/harness";
 import { execute, query, queryOne } from "@/lib/turso";
-import { fileExists } from "@/lib/storage";
-import { commitSectionAudio, promoteFinishedSections } from "@/lib/cpu/section-publish";
+import { fileExists, uploadFile } from "@/lib/storage";
+import {
+  adoptPageMastersAsTheyLand,
+  commitSectionAudio,
+  promoteFinishedSections,
+} from "@/lib/cpu/section-publish";
 import {
   claimCpuTask,
   enqueueCpuTask,
@@ -326,7 +330,6 @@ describe("modal dispatch", () => {
         [id]
       );
       if (row?.output_path) {
-        const { uploadFile } = await import("@/lib/storage");
         const slash = row.output_path.lastIndexOf("/");
         await uploadFile(
           row.output_path.slice(0, slash),
@@ -369,6 +372,70 @@ describe("modal dispatch", () => {
     } finally {
       await new Promise<void>((resolve) => live.server.close(() => resolve()));
     }
+  });
+});
+
+describe("a placed master is adopted as soon as its own file lands", () => {
+  it("reports each section on its own, not when the whole page is done", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    process.env.CPU_LATE_OBJECT_MS = "5000";
+    const jobId = "job-page";
+    const startedAt = Math.floor(Date.now() / 1000) - 5;
+    const { enqueueCpuTask } = await import("@/lib/cpu/tasks");
+    const outputFor = (index: number) =>
+      `audiobooks/${jobId}/sections/${String(index).padStart(4, "0")}.mp3`;
+    const land = async (index: number) => {
+      const path = outputFor(index);
+      const slash = path.lastIndexOf("/");
+      await uploadFile(path.slice(0, slash), path.slice(slash + 1), toneWav(), "audio/mpeg");
+      await execute(
+        `UPDATE cpu_tasks SET status = 'done', started_at = ?, owner_token = NULL,
+           lease_expires_at = NULL WHERE id = ?`,
+        [startedAt, `master:${jobId}:${index}`]
+      );
+    };
+    for (const index of [0, 1]) {
+      await enqueueCpuTask({
+        id: `master:${jobId}:${index}`,
+        kind: "master",
+        jobId,
+        sectionIndex: index,
+        inputPath: `audiobooks/${jobId}/raw/000${index}.wav`,
+        outputPath: outputFor(index),
+        payload: { chain: "podcast", extension: "wav" },
+      });
+      await execute(
+        `UPDATE cpu_tasks SET status = 'claimed', started_at = ? WHERE id = ?`,
+        [startedAt, `master:${jobId}:${index}`]
+      );
+    }
+    const rows = [0, 1].map((index) => ({
+      index,
+      path: "",
+      status: "mastering" as const,
+      rawPath: `audiobooks/${jobId}/raw/000${index}.wav`,
+    }));
+    const adopted: Array<{ index: number; at: number }> = [];
+    const began = Date.now();
+    const adoption = adoptPageMastersAsTheyLand(jobId, rows, [0, 1], (segment) => {
+      adopted.push({ index: segment.index, at: Date.now() - began });
+    });
+    // Row 1 keeps mastering while row 0's file is already stored. The watch
+    // polls every 250ms, so this waits past one poll for row 0 only.
+    await land(0);
+    await vi.waitFor(() => expect(adopted.map((entry) => entry.index)).toEqual([0]), {
+      timeout: 3_000,
+      interval: 25,
+    });
+    // Row 0 was adopted while row 1 was still in ffmpeg.
+    expect(adopted.map((entry) => entry.index)).toEqual([0]);
+    await land(1);
+    const landed = await adoption;
+    expect(landed).toEqual([0, 1]);
+    expect(adopted.map((entry) => entry.index)).toEqual([0, 1]);
+    // The first section did not wait for the second one's file.
+    expect(adopted[0]!.at).toBeLessThan(adopted[1]!.at);
   });
 });
 
@@ -432,7 +499,6 @@ describe("200-job burst", () => {
     const users = [USER_A, USER_B, USER_C, USER_D];
     const text = "The harbor was quiet after the rain.";
     const paths: string[] = [];
-    const { uploadFile } = await import("@/lib/storage");
     for (let i = 0; i < users.length; i++) {
       const uploadId = `4444444${i}-4444-4444-8444-444444444444`;
       paths.push(await seedUpload({ id: uploadId, userId: users[i]!, text }));

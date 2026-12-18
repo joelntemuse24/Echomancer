@@ -159,6 +159,35 @@ export async function requestWorkerCloneReference(userId: string, catalogVoiceId
   }
 }
 
+/**
+ * Wake the worker's drain after a file finishes reading.
+ *
+ * A take-home parked `waiting` becomes `queued` as soon as its extract
+ * finishes. The worker's own child already wakes its drain, but an extract
+ * that ran on Vercel or on the Cloudflare Worker leaves the book for the
+ * 15s poll. This POST is that wake, and it is best-effort: a missing worker
+ * or a failed call only leaves the book to the poll it would have waited for.
+ */
+export async function requestWorkerDrain(): Promise<boolean> {
+  const url = takehomeWorkerUrl();
+  const secret = takehomeWorkerSecret();
+  if (!url || !secret) return false;
+  try {
+    const response = await fetch(`${url}/drain`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+    return response.status >= 200 && response.status < 300;
+  } catch {
+    return false;
+  }
+}
+
 /** Ask the worker to drain one book's remote calls. A missing worker is not a failure. */
 export async function requestBookDrain(jobId: string): Promise<boolean> {
   const url = takehomeWorkerUrl();

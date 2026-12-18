@@ -253,9 +253,14 @@ export async function routeTakehomeWorkerRequest(
       return json(401, { ok: false, error: "Unauthorized" });
     }
     const jobId = parseJobId(input.bodyText);
-    if (!jobId) return json(400, { ok: false, error: "jobId is required" });
-    await input.drainBook?.(jobId);
-    return json(202, { ok: true, jobId });
+    if (jobId) {
+      await input.drainBook?.(jobId);
+      return json(202, { ok: true, jobId });
+    }
+    // No job: a read just finished on another host and the book it unblocked
+    // is `queued`. Start the drain now instead of waiting for the poll tick.
+    const result = await input.loop.drain();
+    return json(202, { ok: true, started: result.started.length, released: result.released });
   }
 
   if (method === "POST" && path === "/clone-preview") {

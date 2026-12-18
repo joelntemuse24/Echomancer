@@ -15,6 +15,7 @@
 import { downloadFile, uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
+import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { ModalCloneReferenceError } from "@/lib/tts/providers/modal-clone";
 import {
@@ -231,6 +232,40 @@ export async function prepareOwnedOmniVoiceReference(userId: string, catalogVoic
   } finally {
     preparingSelection = false;
   }
+}
+
+/**
+ * Build this clone's OmniVoice reference ahead of the first book.
+ *
+ * `inline` runs the build in this process, which is what the worker does
+ * (it owns the sample and the sidecar). A serverless caller cannot hold the
+ * request for a minute, so it hands the work to the worker instead, without
+ * waiting on that handoff: the clone is already saved and the response must
+ * not sit behind a background build. Both paths are best-effort — the first
+ * use builds the reference again if this did not land.
+ *
+ * Only an OmniVoice book needs it. A deployment that still defaults to S2
+ * or Fish skips the work entirely.
+ */
+export async function prepareCloneReferenceForUse(opts: {
+  userId: string;
+  catalogVoiceId: string;
+  inline: boolean;
+}): Promise<boolean> {
+  if (!opts.catalogVoiceId.startsWith("clone:")) return false;
+  // A stored pin wins over the env, but a clone created now has no book yet.
+  // The env is therefore the whole decision: an explicit Fish or S2 choice,
+  // or no OmniVoice endpoint, means this reference is never used.
+  const explicit = (process.env.CLONE_TTS_PROVIDER || "").trim().toLowerCase();
+  if (explicit === "fish" || explicit === "openrouter" || explicit === "modal") return false;
+  if (!omnivoiceConfigured()) return false;
+  if (opts.inline) {
+    await prepareOwnedOmniVoiceReference(opts.userId, opts.catalogVoiceId);
+    return true;
+  }
+  const { requestWorkerCloneReference } = await import("@/lib/jobs/takehome-worker-client");
+  void requestWorkerCloneReference(opts.userId, opts.catalogVoiceId).catch(() => false);
+  return true;
 }
 
 /**

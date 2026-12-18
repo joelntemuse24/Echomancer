@@ -8,6 +8,7 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "crypto";
+import { mapPool } from "@/lib/async-pool";
 import { isBookHalted } from "@/lib/remote/layer";
 import { persistRemoteEvent, settleRemoteEvent } from "@/lib/remote/store";
 import type { RemoteOutcome } from "@/lib/remote/types";
@@ -20,6 +21,7 @@ import { ensureOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { capOmniVoicePauses } from "@/lib/tts/omnivoice-silence";
 import { logUsage } from "@/lib/turso/jobs";
 import {
+  OMNIVOICE_PAUSE_CAP_CONCURRENCY,
   OMNIVOICE_USAGE_ACTION,
   omnivoiceCacheVariant,
   omnivoiceNumStep,
@@ -293,8 +295,13 @@ export async function synthesizeOmniVoiceBatch(opts: {
     .map((row) => Number(row.key))
     .filter((index) => Number.isInteger(index));
   opts.onResponse?.(response.status, indexes);
-  const items: { key: string; audio: Buffer; durationSeconds: number }[] = [];
-  for (const row of decoded) {
+  // One pause-cap pass per row. They are independent ffmpeg runs gated by
+  // the host's own permit table, so running them together lets a page of
+  // sections land at the speed of its slowest row instead of the sum. The
+  // serial loop this replaces added ~24s to a six-row page before anything
+  // in it could be mastered, which is exactly the stall a listener hears
+  // right after the opening.
+  const items = await mapPool(decoded, OMNIVOICE_PAUSE_CAP_CONCURRENCY, async (row) => {
     const capped = await capOmniVoicePauses(row.raw, opts.pauseStyle);
     const reported = Number(row.duration_s);
     const duration =
@@ -303,12 +310,12 @@ export async function synthesizeOmniVoiceBatch(opts: {
         : Number.isFinite(reported) && reported > 0
           ? reported
           : 0;
-    items.push({
+    return {
       key: row.key,
       audio: capped.audio,
       durationSeconds: duration,
-    });
-  }
+    };
+  });
   // Bill the rows that came back. The request length would charge again
   // when a missing row is rendered on the next tick.
   const returned = new Set(items.map((item) => item.key));

@@ -22,6 +22,7 @@ import {
   FISH_NATIVE_FREE_MODEL,
 } from "@/lib/tts/providers/fish";
 import { transcribeCloneReference } from "@/lib/tts/transcript-qa";
+import { prepareCloneReferenceForUse } from "@/lib/tts/omnivoice-reference";
 import { markCloneUploadCompleted, markCloneUploadFailed, type CloneUploadRow } from "@/lib/turso/clone-uploads";
 import { insertClonedVoice } from "@/lib/turso/cloned-voices";
 
@@ -172,6 +173,25 @@ export async function completeStoredClone(opts: {
     } catch (err) {
       console.warn(
         "[clone-preview] create enqueue failed:",
+        err instanceof Error ? err.message : err
+      );
+    }
+    // Build the OmniVoice reference now, not on the first book.
+    //
+    // The reference is a cut, a transcript and a measured pace — about a
+    // minute of CPU work on a cold sample. Doing it here means the person
+    // pays that while they are still on the Clone screen, instead of paying
+    // it at Make time in front of section 0. Best-effort: a failure leaves
+    // the clone saved and the first use builds it again.
+    try {
+      await prepareCloneReferenceForUse({
+        userId: opts.userId,
+        catalogVoiceId: catalogIdForClone(row.id),
+        inline: opts.checkReference != null,
+      });
+    } catch (err) {
+      console.warn(
+        "[clone-reference] create prepare failed:",
         err instanceof Error ? err.message : err
       );
     }

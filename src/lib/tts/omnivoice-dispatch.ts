@@ -1,4 +1,5 @@
 import { mapPool } from "@/lib/async-pool";
+import { OMNIVOICE_OPENING_SOLO_SECTIONS } from "@/lib/tts/providers/omnivoice-config";
 
 /**
  * Cached sections ahead of the first miss, and the misses to send.
@@ -158,9 +159,10 @@ export type OmniVoiceStageHooks = {
    */
   onResponse: (status: number, indexes: number[]) => void;
   /**
-   * True when no GPU batch has been posted by this chain yet: the call
-   * about to go out is the one the listener is waiting on, so it renders
-   * the lowest missing index alone.
+   * True while this chain has delivered fewer than
+   * {@link OMNIVOICE_OPENING_SOLO_SECTIONS} sections: the call about to go
+   * out renders the section the listener is waiting on, so it sends that one
+   * row alone.
    *
    * It cannot be inferred from the index. When section 0 is already
    * stored, the first OmniVoice miss is section 1 (`job 252d55ad`).
@@ -169,18 +171,12 @@ export type OmniVoiceStageHooks = {
    * finishes, so playback stalled right after the ~7.8 s opening instead
    * of walking a buffered section.
    *
-   * It is also not "the first stage call": a stage call that only serves
-   * an already-stored section from cache never touches the GPU, and the
-   * follow-up it triggers is still the first GPU batch of that tick, so
-   * it must be the head too.
+   * It is also not "the first GPU batch": the follow-up call is posted as
+   * soon as the previous body is read, which is before that body has been
+   * paused, cached and mastered. Counting posts therefore let the second
+   * call batch six rows behind an opener that was not playable yet.
    */
-  headFirst: boolean;
-  /**
-   * The stage is about to post to the GPU. The chain counts these, not
-   * stage calls, so a cache-only stage that stages nothing on the GPU
-   * does not spend the head slot.
-   */
-  onGpuBatch: () => void;
+  opening: boolean;
 };
 
 type OmniRun<T> = {
@@ -212,25 +208,25 @@ export async function chainOmniVoiceBatches<T>(opts: {
 }): Promise<T> {
   const seen = new Set<number>();
   let stop = false;
-  // GPU batches posted so far. A cache-only stage call never reaches
-  // the GPU, so counting stage calls would spend the head slot on it
-  // and let the follow-up batch section 1.
-  let gpuBatches = 0;
+  // Sections this chain has delivered: the rows a GPU call returned, plus the
+  // already-cached ones a stage handed back. This is what decides `opening`,
+  // and it is counted the moment a body is in, before that body is paused,
+  // cached and mastered — the follow-up call is posted from there, so a
+  // published-section count would still read zero and call it a head too.
+  const delivered = new Set<number>();
+  const openingNow = () => delivered.size < OMNIVOICE_OPENING_SOLO_SECTIONS;
 
   const begin = (): OmniRun<T> => {
     let early: OmniRun<T> | null = null;
     let reserved: number[] = [];
-    // Read before the stage runs; `onGpuBatch` bumps it inside the stage.
-    const headFirst = gpuBatches === 0;
+    const opening = openingNow();
     const result = opts.stage({
-      headFirst,
-      onGpuBatch: () => {
-        gpuBatches += 1;
-      },
+      opening,
       onResponse: (status, indexes) => {
         if (stop || early) return;
         if (status < 200 || status >= 300 || indexes.length === 0) return;
         if (indexes.every((index) => seen.has(index))) return;
+        for (const index of indexes) delivered.add(index);
         opts.reserve?.(indexes);
         reserved = indexes.slice();
         early = begin();
@@ -281,7 +277,10 @@ export async function chainOmniVoiceBatches<T>(opts: {
       await finishEarly(run);
       return latest;
     }
-    for (const index of indexes) seen.add(index);
+    for (const index of indexes) {
+      seen.add(index);
+      delivered.add(index);
+    }
 
     let follow = run.early();
     let reserved = run.reserved();

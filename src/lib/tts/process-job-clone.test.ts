@@ -29,13 +29,17 @@ import {
 } from "@/lib/tts/providers/modal-endpoints.fixture";
 import { CLONE_ENGINE_FAILED, voiceEngineStarting } from "@/lib/ux-copy";
 import * as omniPrewarm from "@/lib/tts/omnivoice-prewarm";
+import * as omniQa from "@/lib/tts/omnivoice-qa";
 import * as sectionCache from "@/lib/tts/section-cache";
 import * as sectionPublish from "@/lib/cpu/section-publish";
 import { processTakehomeTick } from "@/lib/tts/process-job";
 import * as omniSilence from "@/lib/tts/omnivoice-silence";
 import { uploadFile as uploadTestFile } from "@/lib/storage";
 import { buildAndPersistFrozenScript, loadFrozenScript } from "@/lib/tts/frozen-script";
-import { OMNIVOICE_BATCH_DEFAULT } from "@/lib/tts/providers/omnivoice-config";
+import {
+  OMNIVOICE_BATCH_DEFAULT,
+  OMNIVOICE_OPENING_SECTION_CHARS,
+} from "@/lib/tts/providers/omnivoice-config";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
 const CLONE_ID = "clone:96a74157-aaaa-4bbb-8ccc-ddddeeeeffff";
@@ -135,6 +139,12 @@ function warmPool(sections: number) {
 beforeEach(async () => {
   vi.restoreAllMocks();
   omniPrewarm.resetOmniVoicePrewarmForTests();
+  // The OmniVoice transcript QA queue is process-wide and detached: a
+  // re-render it starts in one test posts on the next test's fetch. Let the
+  // previous test's queue drain, then reset, so a run is not decided by
+  // whatever the previous book left running.
+  await omniQa.omnivoiceQaIdle();
+  omniQa.resetOmniVoiceQaForTests();
   await resetDatabase();
   process.env.TTS_SECTIONS_PER_TICK = "2";
   delete process.env.TTS_TAKEHOME_FANOUT;
@@ -404,8 +414,13 @@ describe("clone provider pinning", () => {
       .filter((body) => Array.isArray(body.items));
     const first = renderBodies[0].items[0];
     const next = renderBodies[1].items[0];
-    // The opening closes on its first sentence, so it is short on purpose.
-    expect(first.text.split(/\s+/).length).toBeLessThan(80);
+    // The opening is a short *passage*, not a one-line title: it closes on a
+    // sentence boundary at the opening target, so it is real listening time
+    // while the rest of the book renders.
+    expect(first.text).toMatch(/[.?!]$/);
+    expect(first.text.length).toBeGreaterThan(400);
+    expect(first.text.length).toBeLessThanOrEqual(OMNIVOICE_OPENING_SECTION_CHARS);
+    // Every word of the book is still spoken exactly once, in order.
     expect(`${first.text} ${next.text}`).toBe(`${prose}\n\n${paragraph}`);
   });
 
@@ -450,14 +465,17 @@ describe("clone provider pinning", () => {
       ]
     );
     const audio = fakeMp3(2048, 13);
-    vi.spyOn(omniSilence, "capOmniVoicePauses").mockResolvedValue({ audio, durationSec: 4 });
+    vi.spyOn(omniSilence, "capOmniVoicePauses").mockImplementation(async (buf) => ({ audio: buf, durationSec: null }));
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
       return Response.json({
-        items: body.items.map(({ key }: { key: string }) => ({
+        // A duration proportional to the text, like a real take. A constant
+        // 4 s clip would trip the duration-drift retake on every long
+        // section and add a render that is not a dispatch.
+        items: body.items.map(({ key, text }: { key: string; text: string }) => ({
           key,
           audio_b64: audio.toString("base64"),
-          duration_s: 4,
+          duration_s: Math.max(1, text.length / 15),
         })),
       });
     });
@@ -490,6 +508,10 @@ describe("clone provider pinning", () => {
     vi.stubEnv("TTS_SECTION_CACHE", "1");
     // The page default, so a host override cannot shrink this to 1.
     vi.stubEnv("OMNIVOICE_BATCH_SIZE", "6");
+    // This test is about dispatch width. The fixture answers every row with
+    // the same 4 s clip, so the detached transcript QA would re-render a
+    // long section and add a POST that is not a dispatch.
+    vi.stubEnv("OMNIVOICE_SECTION_QA", "0");
     // Five steady sections behind the short opening. One POST per section
     // is what made job 252d55ad spend 85 s across five sections.
     const paragraph = Array<string>(9).fill(
@@ -497,14 +519,17 @@ describe("clone provider pinning", () => {
     ).join(" ");
     await seedCloneJob(Array<string>(10).fill(paragraph).join("\n\n"));
     const audio = fakeMp3(2048, 13);
-    vi.spyOn(omniSilence, "capOmniVoicePauses").mockResolvedValue({ audio, durationSec: 4 });
+    vi.spyOn(omniSilence, "capOmniVoicePauses").mockImplementation(async (buf) => ({ audio: buf, durationSec: null }));
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
       return Response.json({
-        items: body.items.map(({ key }: { key: string }) => ({
+        // A duration proportional to the text, like a real take. A constant
+        // 4 s clip would trip the duration-drift retake on every long
+        // section and add a render that is not a dispatch.
+        items: body.items.map(({ key, text }: { key: string; text: string }) => ({
           key,
           audio_b64: audio.toString("base64"),
-          duration_s: 4,
+          duration_s: Math.max(1, text.length / 15),
         })),
       });
     });
@@ -524,7 +549,19 @@ describe("clone provider pinning", () => {
     expect(renders.slice(1).some((body) => body.items.length > 1)).toBe(true);
     // No call is wider than the contract page the app is allowed to send.
     expect(Math.max(...renders.map((body) => body.items.length))).toBe(OMNIVOICE_BATCH_DEFAULT);
-    expect(new Set(batched).size).toBe(batched.length);
+    // Every section is dispatched exactly once by the chain. A repeat of an
+    // index is the one duration-drift retake `settleTakeWithoutTranscript`
+    // is allowed to make, so count dispatches, not POSTs: a retake is a
+    // single row and never widens a page.
+    const retakes = batched.length - new Set(batched).size;
+    expect(retakes).toBeLessThanOrEqual(1);
+    if (retakes === 1) {
+      const repeated = batched.find((key, at) => batched.indexOf(key) !== at)!;
+      const retakeCalls = renders.filter(
+        (body) => body.items.length === 1 && body.items[0].key === repeated
+      );
+      expect(retakeCalls.length).toBeGreaterThan(1);
+    }
   });
 
   it("publishes the next OmniVoice section while the opening cache upload is blocked", async () => {

@@ -206,6 +206,30 @@ describe("splitTextForTts", () => {
     expect(packed[1]!.text.length).toBeGreaterThan(packed[0]!.text.length);
   });
 
+  it("gives an OmniVoice book a whole opening passage, not one sentence", () => {
+    // A short opener is what makes first audio early, but a one-sentence
+    // opener is ~2s of listening and the section behind it then has to
+    // arrive before that runs out. The opening is a full passage at the
+    // opening target, closed on a sentence, so the listener has real audio
+    // while the rest of the book renders.
+    const openingTarget = 600;
+    const paragraph =
+      "Mara stopped at the bridge and listened to the water as it passed through the reeds. ";
+    const text = paragraph.repeat(60);
+    const sections = packSpeakableSections(text, 2_500, {
+      hardMaxChars: 2_500,
+      firstSectionMaxChars: openingTarget,
+    });
+    expect(sections.length).toBeGreaterThan(2);
+    expect(sections[0]!.text.trimEnd().endsWith(".")).toBe(true);
+    // Well past one sentence, and inside the opening target's slack.
+    expect(sections[0]!.text.length).toBeGreaterThan(openingTarget - 120);
+    expect(sections[0]!.text.length).toBeLessThanOrEqual(openingTarget + 80);
+    // The section behind it is a steady section, not another scrap.
+    expect(sections[1]!.text.length).toBeGreaterThan(sections[0]!.text.length);
+    expect(sections.slice(1).every((section) => section.text.length <= 2_500)).toBe(true);
+  });
+
   it("uses a ~8k Fish target and keeps Edge near 4k", () => {
     expect(maxCharsForModel({ provider: "fish" })).toBe(FISH_TARGET_CHARS);
     expect(hardMaxCharsForModel({ provider: "fish" })).toBe(FISH_HARD_MAX_CHARS);

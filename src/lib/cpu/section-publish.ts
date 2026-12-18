@@ -389,30 +389,94 @@ export async function adoptLandedMasters(
       next.push(segment);
       continue;
     }
-    const master = await getCpuTask(cpuTaskId("master", jobId, segment.index));
-    const output =
-      master?.output_path || `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`;
-    const landed =
-      master != null &&
-      master.status !== "failed" &&
-      master.status !== "cancelled" &&
-      (master.status === "done"
-        ? await fileExists(output)
-        : await masterFileFromThisAttempt(output, master.started_at));
+    const landed = await landedMasterFor(jobId, segment);
     if (!landed) {
       next.push(segment);
       continue;
     }
     changed = true;
-    noteCpuMasterWarm();
-    const durationSeconds = sectionDurationForStore({
-      hinted: segment.durationSeconds,
-      measured: await durationOfStoredAudio(output),
-      ready: true,
-    });
-    next.push(readyFromMasterFile(segment, output, durationSeconds));
+    next.push(landed);
   }
   return { segments: next, changed };
+}
+
+/**
+ * The ready row for one `mastering` segment whose output object is stored,
+ * or null while the master is still running.
+ *
+ * A master placement is accepted before the container writes the object, so
+ * the segment row it leaves behind is `mastering`. This reads the task row
+ * and its object; it never posts anything.
+ */
+async function landedMasterFor(
+  jobId: string,
+  segment: JobSegment
+): Promise<JobSegment | null> {
+  const master = await getCpuTask(cpuTaskId("master", jobId, segment.index));
+  const output =
+    master?.output_path || `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`;
+  const landed =
+    master != null &&
+    master.status !== "failed" &&
+    master.status !== "cancelled" &&
+    (master.status === "done"
+      ? await fileExists(output)
+      : await masterFileFromThisAttempt(output, master.started_at));
+  if (!landed) return null;
+  noteCpuMasterWarm();
+  const durationSeconds = sectionDurationForStore({
+    hinted: segment.durationSeconds,
+    measured: await durationOfStoredAudio(output),
+    ready: true,
+  });
+  return readyFromMasterFile(segment, output, durationSeconds);
+}
+
+/**
+ * Report each of this page's masters the moment its own file lands.
+ *
+ * `runWithMasterSlots` returns once every master of the page has been
+ * **placed**, and a placement is accepted before the container writes its
+ * object. Leaving the page at that point kept every playable path in the
+ * batch until the end of the tick, which is the ~35s stall a listener heard
+ * right after the opening.
+ *
+ * `onLanded` runs per section, as that section's own ffmpeg pass finishes —
+ * not once for the page — so the first section to land is playable while its
+ * neighbour is still mastering. Order is therefore completion order, and the
+ * caller writes each row where it lands.
+ *
+ * The watch is bounded by the existing late-object budget, the same one the
+ * tick-end promotion uses, so a container that never writes its file cannot
+ * hold the page. A master that has not landed is left `mastering` for that
+ * later pass. Resolves with the indexes that landed.
+ */
+export async function adoptPageMastersAsTheyLand(
+  jobId: string,
+  segments: JobSegment[],
+  indexes: readonly number[],
+  onLanded: (segment: JobSegment) => Promise<void> | void
+): Promise<number[]> {
+  const wanted = new Set(indexes);
+  const pending = segments.filter(
+    (segment) => segment.status === "mastering" && wanted.has(segment.index)
+  );
+  if (pending.length === 0) return [];
+  const landed: number[] = [];
+  await Promise.all(
+    pending.map(async (segment) => {
+      const stored = await waitForLateCpuOutput({
+        taskId: cpuTaskId("master", jobId, segment.index),
+        outputPath: `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`,
+      });
+      if (!stored) return;
+      const ready = await landedMasterFor(jobId, segment);
+      if (!ready) return;
+      await onLanded(ready);
+      landed.push(ready.index);
+    })
+  );
+  return landed.sort((a, b) => a - b);
 }
 
 export async function promoteFinishedSections(
