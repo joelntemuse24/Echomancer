@@ -59,10 +59,11 @@ function isPdfUpload(row: Pick<UploadRow, "file_name" | "content_type" | "format
 }
 
 /**
- * A PDF with a real text layer is read on the warm child. `pdftotext`
- * missing, a failed run, or a layer with no more words than pages (a
- * scan) stays on Modal, and so does EPUB. The child uses the same
- * extractor, so the cleaned text is the one the chapter pass already sees.
+ * A PDF with a real text layer is read on the warm child by the existing
+ * PDF parser. `pdftotext` only answers whether that layer exists: poppler's
+ * own words keep running heads and do not read the outline, so they are
+ * not the narration. A missing or failed `pdftotext`, or a layer with no
+ * more words than pages (a scan), stays on Modal, and so does EPUB.
  */
 async function pdfTextOnWorker(row: UploadRow): Promise<boolean> {
   if (!isPdfUpload(row)) return false;

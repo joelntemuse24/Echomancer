@@ -1,12 +1,16 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   installPdfTextReader,
   pdfTextLayerFromOutput,
-  PDFTOTEXT_ARGS,
   readPdfTextLayer,
 } from "@/lib/pdf-pdftotext";
-import { extractTextFromDocument } from "@/lib/text-extraction";
+import { extractDocument } from "@/lib/text-extraction";
+
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/pdf");
 
 function popplerInstalled(): boolean {
   try {
@@ -73,26 +77,6 @@ function buildLinedPdf(pages: string[][]): Buffer {
   return assemblePdf(ordered);
 }
 
-function twoColumn(left: string[], right: string[]): Buffer {
-  const column = (x: number, lines: string[]) => {
-    const cmds = [`BT /F1 11 Tf ${x} 720 Td`];
-    lines.forEach((line, i) => {
-      const safe = line.replace(/[()\\]/g, "\\$&");
-      cmds.push(i === 0 ? `(${safe}) Tj` : `0 -14 Td (${safe}) Tj`);
-    });
-    cmds.push("ET");
-    return cmds;
-  };
-  const stream = [...column(72, left), ...column(320, right)].join("\n");
-  return assemblePdf([
-    "1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj",
-    "2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj",
-    "3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj",
-    `4 0 obj<< /Length ${Buffer.byteLength(stream, "latin1")} >>stream\n${stream}\nendstream\nendobj`,
-    "5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj",
-  ]);
-}
-
 describe("pdf text layer", () => {
   afterEach(() => {
     installPdfTextReader(null);
@@ -109,42 +93,29 @@ describe("pdf text layer", () => {
     }
   });
 
-  it("matches the pdf.js extract with pdftotext -raw", async () => {
+  it("matches the current parser on a running-head book and a bookmarked RFC", async () => {
     if (!popplerInstalled()) return;
-    const samples = [
-      buildLinedPdf([
-        [
-          "Chapter One. The lamps were lit along the quay and the tide was turning. Chapter Two. Night settled over the harbour and the boats were still.",
-        ],
-      ]),
-      buildLinedPdf([
-        ["Chapter One", "The lamps were lit along the quay and the tide was"],
-        [
-          "turning slowly.",
-          "Chapter Two",
-          "Night settled over the harbour and the boats were still.",
-        ],
-      ]),
-      buildLinedPdf(
-        Array.from({ length: 6 }, (_, page) => [
-          page === 0 ? "Chapter One" : page === 3 ? "Chapter Two" : "The sentence continues across the line and",
-          "the next line finishes the thought for the reader.",
-          "Another paragraph starts here and stays on this page.",
-        ])
-      ),
-      twoColumn(
-        ["Left column opens the page.", "It keeps reading downward."],
-        ["Right column is the second.", "It should follow the left."]
-      ),
-    ];
-    for (const pdf of samples) {
-      installPdfTextReader(async () => ({ kind: "unavailable" }));
-      const viaJs = await extractTextFromDocument(pdf, "book.pdf", "application/pdf");
+    const files = ["constitution.pdf", "rfc9110.pdf"] as const;
+    const currentByName = new Map<string, Awaited<ReturnType<typeof extractDocument>>>();
+    for (const name of files) {
+      const bytes = readFileSync(path.join(FIXTURES, name));
       installPdfTextReader(null);
-      const viaPoppler = await extractTextFromDocument(pdf, "book.pdf", "application/pdf");
-      expect(PDFTOTEXT_ARGS[0]).toBe("-raw");
-      expect(viaPoppler).toBe(viaJs);
+      const local = await extractDocument(bytes, name, "application/pdf");
+      installPdfTextReader(async () => ({ kind: "unavailable" }));
+      const current = await extractDocument(bytes, name, "application/pdf");
+      currentByName.set(name, current);
+      expect(local.text).toBe(current.text);
+      expect(local.hint).toEqual(current.hint);
+      expect(local.outline).toEqual(current.outline);
     }
+    const heads = currentByName.get("constitution.pdf")!;
+    const marks = currentByName.get("rfc9110.pdf")!;
+    // The running head is on almost every page. The parser keeps the five
+    // times it is part of the prose.
+    expect(heads.text.match(/CONSTITUTION OF THE UNITED STATES/g)?.length).toBe(5);
+    expect(marks.hint.source).toBe("pdf-outline");
+    expect(marks.outline?.length).toBe(311);
+    expect(marks.text.match(/HTTP Semantics/g)?.length).toBe(1);
   });
 
   it("reports a PDF with no text operators as empty", async () => {

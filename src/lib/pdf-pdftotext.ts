@@ -6,7 +6,10 @@
 
 import { spawn } from "node:child_process";
 
-/** `-raw` follows the content stream. That is the order unpdf unwraps. */
+/**
+ * `-raw` is only the text-layer probe. Its words are not the narration:
+ * they keep running heads, and the outline is read by the PDF parser.
+ */
 export const PDFTOTEXT_ARGS = ["-raw", "-", "-"] as const;
 
 export type PdfTextLayer =
