@@ -121,14 +121,34 @@ async function readOnWorker(uploadId: string): Promise<{
 
 const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);
 
-/** True once the extract row has finished. A past deadline stops the watch. */
-async function modalExtractSettled(taskId: string): Promise<boolean> {
+/**
+ * True once this extract can release a waiting book.
+ *
+ * The cpu task row and the upload row are written by the container as
+ * two statements. A poll that sees the task `done` while the upload is
+ * still `extracting` used to wake once, `releaseWaitingTakehomesForUpload`
+ * skipped, and the book sat until the drain interval. A `ready` or
+ * `failed` upload is the signal the book can start, including while the
+ * task row is still claimed. A missing upload keeps the old signal: the
+ * task row itself. A past deadline with the task still open stops the
+ * watch and is logged.
+ */
+async function modalExtractSettled(taskId: string, uploadId: string): Promise<boolean> {
   for (;;) {
+    const upload = await getUploadById(uploadId).catch(() => null);
+    if (upload && (upload.status === "ready" || upload.status === "failed")) return true;
     const row = await getCpuTask(taskId);
-    if (!row) return false;
-    if (TERMINAL.has(row.status)) return true;
+    if (!row) {
+      console.info(`[extract] modal watch stopped for ${uploadId}: task missing`);
+      return false;
+    }
+    if (TERMINAL.has(row.status) && !upload) return true;
     const deadline = row.deadline_at ?? null;
-    if (deadline != null && deadline <= Math.floor(Date.now() / 1000)) return false;
+    if (deadline != null && deadline <= Math.floor(Date.now() / 1000)) {
+      if (TERMINAL.has(row.status)) return true;
+      console.info(`[extract] modal watch stopped for ${uploadId}: deadline`);
+      return false;
+    }
     await new Promise((resolve) => setTimeout(resolve, CPU_ROW_POLL_MS));
   }
 }
@@ -174,14 +194,20 @@ export async function acceptDocumentExtract(
     }
     void runCpuTask(id)
       .then(async (result) => {
-        if (result === "done" || result === "failed" || result === "cancelled") {
-          wake();
-          return;
-        }
+        const finished =
+          result === "done" || result === "failed" || result === "cancelled";
         // `accepted` is the 202. The container is still reading. The
         // same row poll the concat wait uses is the completion signal,
         // and the wake is the one the local extract child already calls.
-        if (result === "accepted" && (await modalExtractSettled(id))) wake();
+        const settled = finished || (result === "accepted" && (await modalExtractSettled(id, uploadId)));
+        if (settled) {
+          console.info(`[extract] modal extract finished ${uploadId}; waking drain`);
+          wake();
+          return;
+        }
+        if (result !== "accepted") {
+          console.info(`[extract] modal watch stopped for ${uploadId}: result ${result}`);
+        }
       })
       .catch((err) => {
         console.warn(

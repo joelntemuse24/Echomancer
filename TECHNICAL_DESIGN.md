@@ -2422,9 +2422,11 @@ books or doubling provider calls:
   `accepted`, so a late owner can still finish and a second caller does
   not POST. An extract that comes back `accepted` keeps reading that
   row at `CPU_ROW_POLL_MS` until it is `done`, `failed`, or `cancelled`,
-  then runs the same extract-finished wake the local child uses
-  (`queueWaitingAfterExtract`). A past `deadline_at` stops that watch
-  and leaves the book to the drain. A txt or markdown upload is claimed
+  or until the upload itself is `ready` or `failed`, then runs the same
+  extract-finished wake the local child uses
+  (`queueWaitingAfterExtract`) and logs it. A past `deadline_at` with
+  the task still open stops that watch, logs the reason, and leaves
+  the book to the drain. A txt or markdown upload is claimed
   on the worker and read by the warm extract child instead, including
   when the runner is Modal. A PDF whose `pdftotext` output has more
   words than pages is read on that same child by the existing PDF

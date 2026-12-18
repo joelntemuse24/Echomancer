@@ -7,12 +7,13 @@ import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptDocumentExtract } from "@/lib/cpu/extract-dispatch";
 import { completeCpuTask, getCpuTask } from "@/lib/cpu/tasks";
+import { queueWaitingAfterExtract } from "@/lib/jobs/release-waiting-takehomes";
 import { installPdfTextReader, type PdfTextLayer } from "@/lib/pdf-pdftotext";
 import * as storage from "@/lib/storage";
 import { uploadFile } from "@/lib/storage";
 import { execute } from "@/lib/turso";
 import * as uploads from "@/lib/turso/uploads";
-import { resetDatabase, USER_A } from "@/test/harness";
+import { jobRow, resetDatabase, seedJob, USER_A } from "@/test/harness";
 import {
   installExtractChildSpawner,
   resetNodeExtractForTests,
@@ -83,6 +84,64 @@ describe("modal extract wake", () => {
       expect(wakes).toEqual(["upload-modal"]);
     });
     expect(live.posts()).toBe(1);
+  });
+
+  it("starts a waiting book when the Modal extract's upload is ready", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const uploadId = "up-wait";
+    const jobId = "dddddddd-0000-4000-8000-000000000507";
+    const path = `pdfs/${uploadId}/source.pdf`;
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES (?, ?, ?, ?, 'book.pdf', 'pdf', 'extracting', 'application/pdf')`,
+      [uploadId, USER_A, path, path]
+    );
+    await seedJob({
+      id: jobId,
+      userId: USER_A,
+      pdfStoragePath: path,
+      status: "waiting",
+      jobKind: "takehome",
+    });
+    const drains: string[] = [];
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const started = Date.now();
+    try {
+      await acceptDocumentExtract(uploadId, () => {
+        void queueWaitingAfterExtract(uploadId, async () => {
+          drains.push(jobId);
+          return { started: [jobId], released: 0 };
+        });
+      });
+      await vi.waitFor(async () => {
+        const row = await getCpuTask(`extract:${uploadId}`);
+        expect(row?.status).toBe("claimed");
+      });
+      expect((await jobRow(jobId))?.status).toBe("waiting");
+      await execute(`UPDATE uploads SET status = 'ready' WHERE id = ?`, [uploadId]);
+      await vi.waitFor(async () => {
+        expect((await jobRow(jobId))?.status).toBe("queued");
+        expect(drains).toEqual([jobId]);
+      });
+      expect(Date.now() - started).toBeLessThan(15_000);
+      expect(
+        info.mock.calls.some((call) =>
+          String(call[0]).includes(`modal extract finished ${uploadId}; waking drain`)
+        )
+      ).toBe(true);
+      const task = await getCpuTask(`extract:${uploadId}`);
+      expect(task?.status).toBe("claimed");
+    } finally {
+      info.mockRestore();
+      await execute(`UPDATE uploads SET status = 'failed' WHERE id = ?`, [uploadId]);
+      const row = await getCpuTask(`extract:${uploadId}`);
+      if (row?.status === "claimed" && row.owner_token) {
+        await completeCpuTask(row.id, row.owner_token);
+      }
+    }
   });
 
   it("reads txt and markdown on the warm worker and still posts a PDF to Modal", async () => {

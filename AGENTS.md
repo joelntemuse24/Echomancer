@@ -210,7 +210,9 @@ redispatches a queued `cpu_tasks` row whose attempts are under
 `CPU_TASK_MAX_ATTEMPTS`. A Modal extract that returns `accepted` is
 watched on that row (`CPU_ROW_POLL_MS`) until it finishes, then the
 same extract-finished wake runs, so a book parked `waiting` does not
-sit until the next drain tick. A plain-text upload (txt or markdown)
+sit until the next drain tick. The watch also wakes when the upload
+is already `ready` or `failed`, so a finished read is not held until
+the cpu task row is terminal, and that wake is logged. A plain-text upload (txt or markdown)
 is read on the warm worker child even when `CPU_RUNNER=modal`. That
 child wakes the drain when it finishes. A PDF is read there too, by the
 same parser, when `pdftotext` returns more words than pages. Poppler's
