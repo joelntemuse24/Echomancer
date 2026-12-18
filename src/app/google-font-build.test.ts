@@ -51,5 +51,7 @@ describe("google font build", () => {
     expect(layout).toContain("Cormorant_Garamond");
     expect(layout).toContain("Inter");
     expect(layout).not.toContain("next/font/local");
+    const pricing = readFileSync(path.join(root, "src/app/pricing/page.tsx"), "utf8");
+    expect(pricing).toContain("Cormorant_SC");
   });
 });

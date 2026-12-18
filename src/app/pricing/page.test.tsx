@@ -10,6 +10,15 @@
 
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// next/font/google is empty outside the Next compiler. The page calls
+// Cormorant_SC at import, which is the real small-caps face.
+vi.mock("next/font/google", () => ({
+  Cormorant_SC: () => ({
+    className: "font-cormorant-sc",
+    style: { fontFamily: "Cormorant SC", fontWeight: 400 },
+  }),
+}));
 import { execute } from "@/lib/turso";
 import { ensureBillingSchema } from "@/lib/billing/store";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/session";
@@ -54,7 +63,9 @@ describe("pricing page CTAs", () => {
   it("signed out: paid tiers link to sign-in, no billing buttons", async () => {
     const html = await renderAs(null);
     expect(html).toContain("listen more");
+    expect(html).toContain("font-cormorant-sc");
     expect(html).not.toContain("Listen to more books");
+    expect(html).not.toContain("font-variant-caps");
     expect(html).toContain("Choose Go");
     expect(html).toContain("/sign-in?next=/pricing");
     expect(html).not.toContain("Current plan");
