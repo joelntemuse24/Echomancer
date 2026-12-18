@@ -719,8 +719,9 @@ busy-not-cold backstop.
   (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). Opening the create
   page or the voice page with a saved clone posts one `{warm:true}` only
   when that person is signed in. That page-open hold is 60s after the
-  container is ready, and the pings stop at once when the tab is hidden
-  or closed. Selecting a clone, uploading, or Make lengthens it to the
+  container is ready. A release stops the hold only when no visible tab
+  remains. A tab that is visible again, or an action warm, clears the stop.
+  Selecting a clone, uploading, or Make lengthens it to the
   2.5 minute hold, and that hold stops the same way. A stock or Kokoro
   pick does not post. A reload, a re-selection, or another tab joins that
   warm instead of starting another container. A status probe that does

@@ -24,6 +24,7 @@ import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   beginOmniVoicePrewarm,
   omnivoicePrewarmTracked,
+  showOmniVoiceTab,
   stopOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
 import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
@@ -359,16 +360,19 @@ async function handle(
           console.warn("[takehome-worker] OmniVoice reference preparation failed");
         });
       },
-      warmOmniVoice: (userId, holdMs) => {
-        void beginOmniVoicePrewarm(userId, process.env, fetch, holdMs).catch((err) => {
+      warmOmniVoice: (userId, holdMs, tabId) => {
+        void beginOmniVoicePrewarm(userId, process.env, fetch, holdMs, tabId).catch((err) => {
           console.warn(
             "[takehome-worker] omnivoice warm failed",
             err instanceof Error ? err.message : err
           );
         });
       },
-      stopOmniVoice: (userId) => {
-        stopOmniVoicePrewarm(userId);
+      showOmniVoiceTab: (userId, tabId) => {
+        showOmniVoiceTab(userId, tabId);
+      },
+      stopOmniVoice: (userId, tabId) => {
+        stopOmniVoicePrewarm(userId, tabId);
       },
       omnivoicePrewarmTracked,
       warmCapacity: async (pools) => {
