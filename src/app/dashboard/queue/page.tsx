@@ -434,7 +434,9 @@ export default function QueuePage() {
   useEffect(() => {
     if (!detailsJobId) return;
     const dismissOutside = (event: Event) => {
-      if (event.target instanceof Node && !detailsRef.current?.contains(event.target)) {
+      // composedPath keeps the clicked element's ancestors even if the click
+      // swapped it out (Rename replaces its button with the title input).
+      if (detailsRef.current && !event.composedPath().includes(detailsRef.current)) {
         setDetailsJobId(null);
       }
     };
