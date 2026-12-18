@@ -107,7 +107,6 @@ import {
   finishOmniVoicePrewarm,
   joinOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
-import { FALLBACK_CALL_WALL_MS } from "@/lib/tts/providers/modal-clone-call";
 import {
   OmniVoiceBusyError,
   OmniVoiceCancelledError,
@@ -1249,7 +1248,8 @@ export const UNJOINED_BOOK_WARNING =
  *
  * A stored pin is not this function. `effectiveClonePin` keeps an in-flight
  * S2 book on S2 after the default moves to OmniVoice. An OmniVoice failure
- * rewrites the pin once, to S2 when that URL is set.
+ * rewrites the pin once, to Fish when that key is set, and fails the book
+ * when it is not.
  *
  * There is **no allowance** in this decision. Until 2026-11-07 a per-account
  * daily character budget could pin a book to Fish before it rendered a section;
@@ -1326,7 +1326,6 @@ export function narrationSpeedStaysPut(
 type OmniVoiceWaveResult =
   | "stopped"
   | "park"
-  | "modal"
   | "fish"
   | null
   | { holdSec: number; queued?: boolean }
@@ -1630,11 +1629,10 @@ async function renderOmniVoiceMisses(
     const spent = !retryable || budget <= 0 || waitedMs >= budget;
     if (spent) {
       console.warn(`[Job ${opts.jobId}] OmniVoice failed — ${message}`);
-      const next = await moveOmniVoiceBook(opts.jobId, opts.lease, {
+      return moveOmniVoiceBook(opts.jobId, opts.lease, {
         reason: timedOut ? "timeout" : "cold",
         lastError: message,
       });
-      return next ?? "park";
     }
     return {
       holdSec: timedOut ? omnivoiceTimeoutHoldSec() : OMNIVOICE_COLD_HOLD_SEC,
@@ -1645,14 +1643,20 @@ async function renderOmniVoiceMisses(
   }
 }
 
-/** Rewrite an OmniVoice book onto S2, or Fish when S2 is not configured. */
+/** Rewrite an OmniVoice book onto Fish, or fail it when Fish is not configured. */
 async function moveOmniVoiceBook(
   jobId: string,
   lease: string,
   detail?: { reason: string; lastError?: string }
-): Promise<"modal" | "fish" | null> {
+): Promise<"fish" | "stopped"> {
   const next = omnivoiceFallbackPin();
-  if (!next) return null;
+  if (!next) {
+    console.warn(
+      `[Job ${jobId}] OmniVoice failed and Fish is not configured — stopping the book`
+    );
+    await stopBook(jobId, lease, CLONE_ENGINE_FAILED, null);
+    return "stopped";
+  }
   const reason = detail?.reason ?? "failed";
   const lastError = detail?.lastError?.slice(0, 300) ?? "";
   console.warn(
@@ -2001,22 +2005,12 @@ async function deferForColdClonePool(opts: {
   // sample through a hosted model, and its takes were audibly a neighbour of
   // the customer's voice — which is exactly the substitution that put a Drama
   // render under an S2 preview key on 2026-11-06.
-  const fallback: CloneProviderChoice = fishFallbackAvailable()
-    ? "fish"
-    : "modal";
-  if (fallback === "modal") {
-    // Nothing to switch to. Say so instead of quietly changing voices, and
-    // leave the book queued on its cold clock rather than failing it outright:
-    // the drain retries while the pool comes back.
+  if (!fishFallbackAvailable()) {
     console.warn(
       `[Job ${jobId}] ${label} for ${Math.round(waitedMs / 1000)}s and no Fish ` +
-        `fallback is configured — parking without substituting a voice`
+        `fallback is configured — stopping the book`
     );
-    await releaseLease(jobId, lease, {
-      status: "queued",
-      notBeforeSec: holdSec,
-      sealLease: opts.releaseQueued ? false : holdSec > 0,
-    }).catch(() => {});
+    await stopBook(jobId, lease, CLONE_ENGINE_FAILED, null);
     return { park: true };
   }
   console.warn(
@@ -2037,8 +2031,8 @@ async function deferForColdClonePool(opts: {
  * Whether direct Fish can serve as the clone engine.
  *
  * It is the one honest fallback: Fish trained the reference, so it speaks the
- * same voice. Without a key there is no second engine, and the book keeps
- * waiting on the pool rather than being handed a different narrator.
+ * same voice. Without a key there is no second engine, and the book fails
+ * rather than being handed a different narrator.
  */
 export function fishFallbackAvailable(
   env: NodeJS.ProcessEnv = process.env
@@ -2932,7 +2926,9 @@ async function runClaimedTick(
     let cloneHoldSec = 30;
     let kokoroDeployHold = false;
     let kokoroHoldError: string | null = null;
-    let omnivoiceFallback = String(job.warning ?? "").includes("backup clone engine");
+    let omnivoiceFallback = String(job.warning ?? "").includes(
+      "OmniVoice did not finish this book"
+    );
     // Set when this tick already rendered and published the clone batch.
     // The generic claim below would otherwise speak the same sections again,
     // one row per call, including takes that are already in the section cache.
@@ -3135,7 +3131,6 @@ async function runClaimedTick(
             omnivoiceReferencePace:
               clonePin === "omnivoice" ? omnivoiceReferencePace : undefined,
             squeakGuard,
-            callWallMs: omnivoiceFallback ? FALLBACK_CALL_WALL_MS : undefined,
           },
           speechRate
         );
@@ -3637,7 +3632,7 @@ async function runClaimedTick(
       } else if (switched === "park") {
         cloneColdSeen = true;
         modalPrefetchHandled = true;
-      } else if (switched === "modal" || switched === "fish") {
+      } else if (switched === "fish") {
         clonePin = switched;
         omnivoiceFallback = true;
       } else {
@@ -3865,7 +3860,6 @@ async function runClaimedTick(
                     firstLight: needsFirstLight && gpuIndexes[0] === 0,
                     bookWave: true,
                     jobId,
-                    fallbackCall: omnivoiceFallback,
                     // A short book sharing a container that is already up
                     // must not arm the restore budget. An idle spare
                     // container is detected inside the dispatch probe.
@@ -3892,7 +3886,6 @@ async function runClaimedTick(
                         raceForFirstAudio: renderOpts?.raceForFirstAudio === true,
                         workMs: renderOpts?.workMs,
                         warmBatch: renderOpts?.warmBatch === true,
-                        fallback: omnivoiceFallback || renderOpts?.fallback === true,
                       }),
                     stage: stageSection,
                     log: (message) => console.log(`[Job ${jobId}] ${message}`),
@@ -4514,11 +4507,16 @@ async function runClaimedTick(
           reason: "cold",
           lastError: "omnivoice cold",
         });
-        if (moved) {
-          clonePin = moved;
-          omnivoiceFallback = true;
-          cloneColdSeen = false;
+        if (moved === "stopped") {
+          return {
+            done: true,
+            nextIndex: job.next_section_index ?? 0,
+            total: job.total_sections ?? total,
+          };
         }
+        clonePin = moved;
+        omnivoiceFallback = true;
+        cloneColdSeen = false;
       } else {
         cloneHeld = true;
         cloneHoldQueued = true;
@@ -4535,11 +4533,16 @@ async function runClaimedTick(
           reason: "provider",
           lastError: cloneProviderFaultSeen,
         });
-        if (moved) {
-          clonePin = moved;
-          omnivoiceFallback = true;
-          cloneProviderFaultSeen = null;
+        if (moved === "stopped") {
+          return {
+            done: true,
+            nextIndex: job.next_section_index ?? 0,
+            total: job.total_sections ?? total,
+          };
         }
+        clonePin = moved;
+        omnivoiceFallback = true;
+        cloneProviderFaultSeen = null;
       } else {
         console.warn(
           `[Job ${jobId}] OmniVoice provider fault — holding ${OMNIVOICE_COLD_HOLD_SEC}s (${cloneProviderFaultSeen})`
@@ -5308,8 +5311,6 @@ async function synthesizeChecked(
     openingAudio?: Buffer;
     clonePin?: CloneProviderChoice | null;
     squeakGuard?: SqueakGuardContext | null;
-    /** Hard cap for one OmniVoice fallback call. */
-    callWallMs?: number;
     /** Measured pace the OmniVoice wave used for this book's pace. */
     omnivoiceReferencePace?: number | null;
   },
@@ -5534,8 +5535,6 @@ async function synthesizeSection(args: {
   useCache?: boolean;
   maxAttempts?: number;
   deadlineMs?: number;
-  /** Hard cap for one OmniVoice fallback call. */
-  callWallMs?: number;
   /** Measured pace the OmniVoice wave used for this book's pace. */
   omnivoiceReferencePace?: number | null;
 }): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5672,8 +5671,7 @@ async function synthesizeSection(args: {
         const synthesize = () => {
           const remainingMs = args.deadlineMs == null ? budgetMs : Math.min(budgetMs, args.deadlineMs - Date.now());
           if (remainingMs <= 0) throw new Error("qa regeneration budget");
-          const cappedMs = args.callWallMs ? Math.min(remainingMs, args.callWallMs) : remainingMs;
-          const signal = AbortSignal.timeout(cappedMs);
+          const signal = AbortSignal.timeout(remainingMs);
           cover.until(Date.now() + remainingMs);
           return args.provider.synthesize({
             text: useDirection
@@ -5768,7 +5766,6 @@ async function synthesizeSection(args: {
             ok: false,
             error: err.message,
             cold: true,
-            queued: err.wallExceeded,
           };
         }
         if (err instanceof ModalWorkspaceDisabledError) {

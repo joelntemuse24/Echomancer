@@ -50,7 +50,6 @@ import {
 } from "@/lib/tts/providers/modal-clone";
 import { ModalWorkspaceDisabledError } from "@/lib/modal/workspace-disabled";
 import {
-  FALLBACK_CALL_WALL_MS,
   S2ControlRejected,
   S2ControlUnavailable,
   S2NotFoundSettled,
@@ -98,11 +97,8 @@ export interface LaneDispatchOptions {
       raceForFirstAudio?: boolean;
       workMs?: number;
       warmBatch?: boolean;
-      fallback?: boolean;
     }
   ) => Promise<CloneBatchOutcome>;
-  /** This book already left OmniVoice. One call is capped at the fallback wall. */
-  fallbackCall?: boolean;
   /** Persist a rendered section (section cache + any bookkeeping). */
   stage: (index: number, audio: Buffer, durationSeconds: number) => Promise<void>;
   /**
@@ -944,9 +940,7 @@ async function runWave(
             shape: warm ? "warm" : "cold",
             restore: !warm,
           });
-          const wallMs = opts.fallbackCall
-            ? Math.min(plannedWallMs, FALLBACK_CALL_WALL_MS)
-            : plannedWallMs;
+          const wallMs = plannedWallMs;
           if (!warm) {
             const abortMs = modalCloneArmedWaitMs(false, races, wallMs, false).ms;
             if (!(wallMs < abortMs)) {
@@ -967,7 +961,6 @@ async function runWave(
               // 100/50 character clocks.
               workMs: wallMs,
               warmBatch: warm,
-              fallback: opts.fallbackCall === true,
             }
           );
           laneParsed = true;

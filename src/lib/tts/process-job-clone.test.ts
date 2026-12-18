@@ -240,7 +240,7 @@ describe("clone provider pinning", () => {
     expect(fake.calls.every((call) => call.cloneProviderPin !== "drama3")).toBe(true);
   });
 
-  it("retries an OmniVoice 5xx before it moves the book to S2", async () => {
+  it("retries an OmniVoice 5xx, then fails when Fish is not configured", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
     );
@@ -275,7 +275,7 @@ describe("clone provider pinning", () => {
     expect(first.deferred).toBe(true);
     const held = await jobRow(JOB_ID);
     expect(held?.provider_pin).toBe("omnivoice");
-    expect(String(held?.warning ?? "")).not.toContain("backup clone engine");
+    expect(String(held?.warning ?? "")).not.toContain("OmniVoice did not finish");
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("ready"))).toBe(false);
 
     await execute(
@@ -285,10 +285,61 @@ describe("clone provider pinning", () => {
       [JOB_ID]
     );
     const second = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
-    expect(second.deferred).toBe(true);
+    expect(second.done).toBe(true);
     const moved = await jobRow(JOB_ID);
-    expect(moved?.provider_pin).toBe("modal");
-    expect(String(moved?.warning ?? "")).toContain("OmniVoice");
+    expect(moved?.status).toBe("failed");
+    expect(moved?.provider_pin).toBe("omnivoice");
+    expect(moved?.error_message).toBe(CLONE_ENGINE_FAILED);
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("ready"))).toBe(false);
+  });
+
+  it("moves an OmniVoice book to Fish after the retry, not to S2", async () => {
+    const { resetModalCloneRuntimeForTests } = await import(
+      "@/lib/tts/providers/modal-clone"
+    );
+    resetModalCloneRuntimeForTests();
+    configureModal();
+    process.env.FISH_API_KEY = "test-fish";
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      const href = String(url);
+      if (href.includes("omnivoice")) {
+        return new Response(JSON.stringify({ error: "boom" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (endpointOf(href) === "ready") {
+        return new Response(
+          JSON.stringify({ ready: false, warm_containers: 0, build: "abc123" }),
+          { status: 503, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`unexpected ${href}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await seedCloneJob("A sentence. ".repeat(40));
+    await fakeAdapter();
+    await execute(
+      `UPDATE jobs SET provider_pin = 'omnivoice',
+         clone_wait_started_at = unixepoch() - 120
+       WHERE id = ?`,
+      [JOB_ID]
+    );
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    const row = await jobRow(JOB_ID);
+    expect(row?.provider_pin).toBe("fish");
+    expect(warn.mock.calls.map((call) => call.join(" ")).join("\n")).toMatch(
+      /OmniVoice move to fish/
+    );
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("ready"))).toBe(false);
+    delete process.env.FISH_API_KEY;
   });
 
   it("posts a cold OmniVoice render directly and keeps the pin on timeout", async () => {
@@ -928,7 +979,7 @@ describe("cold GPU pool parks the book", () => {
     delete process.env.FISH_API_KEY;
   });
 
-  it("parks without substituting a voice when Fish is not configured", async () => {
+  it("fails the book when Fish is not configured", async () => {
     const { resetModalCloneRuntimeForTests } = await import(
       "@/lib/tts/providers/modal-clone"
     );
@@ -949,10 +1000,11 @@ describe("cold GPU pool parks the book", () => {
     const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
     const row = await jobRow(JOB_ID);
-    // No second engine and no substitute voice: the book waits, it is not
-    // handed to Drama 3 and it is not failed.
+    // No second engine and no substitute voice: the book fails. It is not
+    // handed to Drama 3 and it is not left queued for another pass.
     expect(row?.provider_pin).toBe("modal");
-    expect(row?.status).toBe("queued");
+    expect(row?.status).toBe("failed");
+    expect(row?.error_message).toBe(CLONE_ENGINE_FAILED);
     expect(result.deferred).toBe(true);
     expect(fake.calls).toEqual([]);
   });

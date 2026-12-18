@@ -753,8 +753,8 @@ Once the budget is gone, and `FISH_API_KEY` is set, the book is pinned to
 direct **Fish** for the rest of the book — the same reference, not a different
 narrator — and `CLONE_COLD_TIMEOUT_WARNING` is written so the person sees why
 the engine changed. A hard provider fault uses `CLONE_PROVIDER_FAULT_WARNING`
-instead. Drama 3 is not called. With no Fish key the book parks again rather
-than substituting a voice.
+instead. Drama 3 is not called. With no Fish key the book fails rather
+than substituting a voice or parking again.
 
 ---
 
@@ -1186,7 +1186,7 @@ modal run modal/s2_clone_warm.py --verify --containers 3
 | Clone audio is wrong / silent | `CLONE_TTS_PROVIDER=fish` on the worker. A leftover `openrouter` value is read as `fish` (`resolveCloneProviderPin`). It does not select Drama 3. No deploy needed. |
 | Clone path errors | remove `MODAL_S2_TTS_URL` → a book that is not already pinned uses direct Fish. An existing `modal` pin is kept. |
 | Cost or container runaway | live: `update_autoscaler(max_containers=1)` on `echomancer-s2-clone.S2CloneWorker` (see "Rolling the lane count back") — no redeploy, snapshots survive. The dashboard's autoscaler panel does the same thing. |
-| Books stuck parked | `MODAL_S2_DEFER_MS=0` skips the park and continues the tick. It does not rewrite `provider_pin` on that branch and it does not call Drama 3. After the normal defer budget, with `FISH_API_KEY` set, the rest of the book is pinned to direct Fish (the same voice). With no Fish key the book stays parked. |
+| Books stuck parked | `MODAL_S2_DEFER_MS=0` skips the park and continues the tick. It does not rewrite `provider_pin` on that branch and it does not call Drama 3. After the normal defer budget, with `FISH_API_KEY` set, the rest of the book is pinned to direct Fish (the same voice). With no Fish key the book fails. |
 | Bad deploy | redeploy the previous commit; **the snapshot is rebuilt**, so re-run steps 3–4 (`bash scripts/s2/post-deploy-cover.sh`), then re-apply 8c so `max_containers` stays 1 (raising it needs explicit owner approval). |
 | Compile cache hit is wrong (boot fails, or audio changes after a hit) | Redeploy with `S2C_COMPILE_CACHE=0`. The volume is not read and not committed; Inductor uses `/opt/torchinductor` again. Then run `bash scripts/s2/post-deploy-cover.sh`. Deleting the volume key is the other rollback; the next boot compiles from scratch and writes a new key. |
 

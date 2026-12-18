@@ -65,9 +65,6 @@ const TERMINAL_S2_STATUS = new Set([
   "app stopped",
 ]);
 
-/** One fallback S2 or Fish call. A stopped app must not poll to the proxy ceiling. */
-export const FALLBACK_CALL_WALL_MS = 180_000;
-
 let statusBudgetForTests: number | null = null;
 let acceptDeadlineForTests: number | null = null;
 let notFoundMarginForTests: number | null = null;
@@ -547,8 +544,6 @@ export async function submitThenPoll(opts: {
   headers: Record<string, string>;
   signal: AbortSignal;
   waitMs: number;
-  /** Hard cap for one fallback call. Past this the FunctionCall is cancelled. */
-  maxWallMs?: number;
   onCallId: (callId: string) => void;
 }): Promise<Response> {
   const acceptUntil = Date.now() + (acceptDeadlineForTests ?? S2_CONTROL_DEADLINE_MS);
@@ -653,10 +648,7 @@ export async function submitThenPoll(opts: {
   }
 
   const budget = statusBudgetForTests ?? opts.waitMs;
-  const wallAt =
-    opts.maxWallMs && opts.maxWallMs > 0 ? Date.now() + opts.maxWallMs : 0;
   let deadline = Date.now() + budget;
-  if (wallAt) deadline = Math.min(deadline, wallAt);
   let notFoundResubmits = 0;
   let sawNotPublished = false;
   let extended = false;
@@ -763,14 +755,7 @@ export async function submitThenPoll(opts: {
   if (sawNotPublished && notFoundResubmits >= NOT_FOUND_RESUBMITS) {
     throw new S2NotFoundSettled(callId);
   }
-  const wallHit = wallAt > 0 && Date.now() >= wallAt;
-  if (wallHit && callId) {
-    await cancelS2Call(callId).catch(() => undefined);
-  }
-  throw Object.assign(new Error("timed out"), {
-    name: "TimeoutError",
-    wallExceeded: wallHit,
-  });
+  throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
 }
 
 /**
