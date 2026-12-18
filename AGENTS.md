@@ -216,7 +216,10 @@ child wakes the drain when it finishes. A PDF is read there too, by the
 same parser, when `pdftotext` returns more words than pages. Poppler's
 own text is not used: it keeps running heads and page numbers and does
 not read the outline. A PDF with no more words than pages, or a missing
-or failed `pdftotext`, stays on Modal, and so does EPUB. The worker host
+or failed `pdftotext`, stays on Modal, and so does EPUB. A thrown upload
+lookup, a missing row, a missing path, or a thrown download is tried
+once more before that fallback, and the reason is logged
+(`[extract] <id> sent to modal: …`). The worker host
 needs `poppler-utils` for that check.
 Extract moved to Modal so a full host would not parse those files
 beside ffmpeg; a text file does not. On the CPU container, extract
