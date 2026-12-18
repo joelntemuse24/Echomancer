@@ -105,8 +105,14 @@ def test_the_l4_image_is_built_with_a_cuda_torch() -> None:
     text = worker()
     # The CPU image asserts no CUDA wheels, so building from it unchanged
     # would give an L4 that runs the CPU graph.
-    assert 'build_args={"TORCH_INDEX": CUDA_TORCH_INDEX, "TORCH_CUDA": "1"}' in text
-    assert 'CUDA_TORCH_INDEX = os.environ.get("KOKORO_GPU_TORCH_INDEX", "cu124")' in text
+    assert '"TORCH_INDEX": CUDA_TORCH_INDEX' in text
+    assert '"TORCH_CUDA": "1"' in text
+    assert '"TORCH_VERSION": CUDA_TORCH_VERSION' in text
+    assert 'CUDA_TORCH_INDEX = os.environ.get("KOKORO_GPU_TORCH_INDEX", "cu126")' in text
+    # No CUDA wheel exists for the CPU fleet's 2.15.0, so the GPU image pins
+    # 2.14.1. The torch version is not in an audio cache key, so a take is
+    # interchangeable between the fleets.
+    assert 'CUDA_TORCH_VERSION = os.environ.get("KOKORO_GPU_TORCH_VERSION", "2.14.1")' in text
 
 
 def test_the_dockerfile_installs_cuda_torch_only_when_asked() -> None:

@@ -518,9 +518,14 @@ Torch threads are `SOWELL_TORCH_THREADS` (default **4**), applied in
 `@modal.enter` before the first load. 4 is about 1.5x faster than 2 at the same container cost. `modal/sowell_bench.py` re-measures it on the
 same CPU-only image.
 
-**Kokoro on an L4 (`modal/kokoro_gpu_worker.py`).** A warm section is ~1.8 s
-on an L4 against ~18-21 s on CPU, but a cold start is a median 27 s and was
-84-112 s on 4 of 10 measured starts. So the L4 is **never on the first-audio
+**Kokoro on an L4 (`modal/kokoro_gpu_worker.py`).** A warm 700-character
+section measured **0.525 s** on an L4 (RTF 76, af_heart, fp32, torch
+2.14.1+cu126) against ~18-21 s on CPU, but a cold start is a median 27 s and
+was 84-112 s on 4 of 10 measured starts. The image is the CPU fleet's
+Dockerfile built with `TORCH_INDEX=cu126 TORCH_CUDA=1`; **no CUDA wheel exists
+for the CPU fleet's torch 2.15.0**, so the GPU image pins 2.14.1, and the
+class refuses to boot when `torch.cuda.is_available()` is false rather than
+falling back to the CPU graph. So the L4 is **never on the first-audio
 path**: section 0 and section 1 always render on the CPU fleet, and later
 sections move only when the worker's own measurements say the saving clears
 the remaining startup. A book whose GPU is not ready finishes on CPU and the

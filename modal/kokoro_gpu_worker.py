@@ -31,9 +31,16 @@ container; a probe may share the container, which is what `max_inputs=2` is
 for. `KOKORO_GPU_MAX_CONTAINERS` caps the fleet (default 8, clamped 1..16).
 
 The image is the CPU fleet's Dockerfile built with `--build-arg
-TORCH_INDEX=cu124 --build-arg TORCH_CUDA=1`, so `torch.cuda.is_available()`
-is true and the Dockerfile asserts the CUDA wheel is present. The class
-refuses to boot without CUDA rather than falling back to the CPU graph.
+TORCH_INDEX=cu126 --build-arg TORCH_CUDA=1 --build-arg TORCH_VERSION=2.14.1`,
+so `torch.cuda.is_available()` is true and the Dockerfile asserts the CUDA
+wheel is present. The class refuses to boot without CUDA rather than falling
+back to the CPU graph.
+
+**The GPU image runs torch 2.14.1, not the CPU fleet's 2.15.0.** No CUDA
+build of 2.15.0 exists on any PyTorch index (2.14.1 is the newest CUDA
+wheel); the CPU build has it. The torch version is not part of any audio
+cache key, so a take is interchangeable between the two fleets, and the
+measured 0.525 s section was rendered on this exact stack.
 
 The worker reaches it at `KOKORO_GPU_URL` with `KOKORO_GPU_TOKEN` (falling
 back to `SOWELL_TOKEN`, since it is the same endpoint contract and the same
@@ -59,11 +66,19 @@ _ROOT = Path(__file__).resolve().parents[1]
 #: and the Dockerfile asserts the CUDA wheel is present when they are set.
 #: Building from the CPU image instead would give an L4 that silently runs
 #: the CPU graph — the class refuses to boot in that case below.
-CUDA_TORCH_INDEX = os.environ.get("KOKORO_GPU_TORCH_INDEX", "cu124")
+CUDA_TORCH_INDEX = os.environ.get("KOKORO_GPU_TORCH_INDEX", "cu126")
+#: No CUDA build exists for the CPU fleet's 2.15.0; 2.14.1 is the newest CUDA
+#: wheel on any index. The torch version is not part of an audio cache key, so
+#: the two fleets' takes are interchangeable.
+CUDA_TORCH_VERSION = os.environ.get("KOKORO_GPU_TORCH_VERSION", "2.14.1")
 image = modal.Image.from_dockerfile(
     _ROOT / "workers" / "sowell" / "Dockerfile",
     context_dir=_ROOT,
-    build_args={"TORCH_INDEX": CUDA_TORCH_INDEX, "TORCH_CUDA": "1"},
+    build_args={
+        "TORCH_INDEX": CUDA_TORCH_INDEX,
+        "TORCH_CUDA": "1",
+        "TORCH_VERSION": CUDA_TORCH_VERSION,
+    },
 ).pip_install("fastapi[standard]==0.115.6")
 
 DREW_VOLUME_NAME = os.environ.get("DREW_VOLUME_NAME", "andrew-distill")
