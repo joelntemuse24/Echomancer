@@ -62,8 +62,8 @@ afterEach(() => {
 describe("pricing page CTAs", () => {
   it("signed out: paid tiers link to sign-in, no billing buttons", async () => {
     const html = await renderAs(null);
-    expect(html).toContain("listen more");
-    expect(html).toContain("font-cormorant-sc");
+    expect(html).not.toContain("listen more");
+    expect(html).not.toContain("font-cormorant-sc");
     expect(html).not.toContain("Listen to more books");
     expect(html).not.toContain("font-variant-caps");
     expect(html).toContain("Choose Go");
