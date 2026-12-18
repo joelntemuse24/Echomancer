@@ -4,7 +4,10 @@
  * Same contract as the CPU fleet (`providers/sowell.ts`): one POST with
  * `{text, voice, speed, master}` and a WAV — or the mastered bundle — back,
  * with the same headers. Only the URL, the token, and the engine class in the
- * timing record differ, so the audio and the mastering path are identical.
+ * timing record differ, so the narration and the mastering path are identical.
+ * The samples are not bitwise identical to the CPU fleet's — this runs
+ * torch 2.14.1 on CUDA against 2.15.0 on CPU — but every input that decides
+ * the voice does match, so a take is interchangeable between the fleets.
  *
  * This module is deliberately *not* a `TtsProviderAdapter`. The L4 is never
  * the narrator of a book: it renders some of the sections between the opener
@@ -134,27 +137,39 @@ export type KokoroGpuProbe = {
  * Ask the L4 whether it is serving. One light POST, no audio.
  *
  * This is the same `{warm:true}` the class answers without touching the
- * model, so it starts a restore rather than waiting for one. A pool that is
- * still restoring answers slowly or not at all; that is reported as not
- * ready, and the book keeps rendering on CPU.
+ * model, so it starts a restore rather than waiting for one.
+ *
+ * **The wait must cover the cold start the handoff decision accepted.** An
+ * earlier version reused `TAKEHOME_WORKER_TIMEOUT_MS` (4 s, the budget for
+ * enqueuing work on the worker). That aborted while the container was still
+ * restoring, and aborting the client does **not** cancel the Modal placement:
+ * the L4 finished booting, idled out after its scale-down, and the book
+ * rendered that tick on CPU. The caller now passes the accepted cold start as
+ * `timeoutMs`, so the POST stays open for as long as the decision agreed to
+ * wait. `signal` is the job's own cancel, so a stopped book aborts at once.
  */
-export async function probeKokoroGpu(opts?: {
+export async function probeKokoroGpu(opts: {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
-  timeoutMs?: number;
+  /**
+   * How long to hold the POST open, in milliseconds. The caller derives it
+   * from the cold start the decision accepted; there is no default, because
+   * any default would be a number nobody measured.
+   */
+  timeoutMs: number;
+  /** The job's cancel signal. A stopped book stops waiting immediately. */
+  signal?: AbortSignal;
 }): Promise<KokoroGpuProbe> {
-  const env = opts?.env ?? process.env;
+  const env = opts.env ?? process.env;
   const url = kokoroGpuUrl(env);
   const token = kokoroGpuToken(env);
   if (!url || !token) return { ready: false, warm: false };
-  const fetchImpl = opts?.fetchImpl ?? fetch;
-  // The same probe budget the worker already uses for its own HTTP calls
-  // (`TAKEHOME_WORKER_TIMEOUT_MS`), not a new number.
-  const configured = Number(env.TAKEHOME_WORKER_TIMEOUT_MS);
-  const timeoutMs = Math.max(
-    1_000,
-    opts?.timeoutMs ?? (Number.isFinite(configured) && configured > 0 ? configured : 4_000)
-  );
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const timeoutMs = Math.max(1_000, opts.timeoutMs);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = opts.signal
+    ? AbortSignal.any([timeout, opts.signal])
+    : timeout;
   try {
     const response = await fetchImpl(url, {
       method: "POST",
@@ -163,7 +178,7 @@ export async function probeKokoroGpu(opts?: {
         authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ warm: true }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
     if (!response.ok) return { ready: false, warm: false };
     const payload = (await response.json().catch(() => null)) as
@@ -183,8 +198,18 @@ export async function probeKokoroGpu(opts?: {
  * kind becomes `KokoroGpuUnavailableError` so the section is rendered on CPU
  * instead of failing the book; that is the whole fallback contract.
  *
+ * **Cancel.** `signal` aborts this worker's wait immediately: the fetch is
+ * cancelled and the section is not stored. It does **not** stop the
+ * container's own render. `GpuSpeaker.speak` is a synchronous loop under the
+ * gate with no cancellation points, so the single in-flight section runs to
+ * completion on the L4 and its result is discarded. The container then idles
+ * out on its scale-down window. That is deliberate: interrupting a model pass
+ * mid-flight is not something the class supports, and a discarded take costs
+ * one section of GPU time rather than a corrupted one. See the PR body.
+ *
  * A section longer than one container call is split and joined exactly like
- * the CPU adapter, so the audio is the same bytes either way.
+ * the CPU adapter, so a split section is joined the same way either fleet
+ * rendered its pieces.
  */
 export async function synthesizeKokoroGpu(input: {
   text: string;
@@ -223,8 +248,8 @@ export async function synthesizeKokoroGpu(input: {
       })
     );
   }
-  // The same join the CPU adapter uses, so a split section is byte-identical
-  // whichever fleet rendered it.
+  // The same join the CPU adapter uses, so a split section is assembled
+  // identically whichever fleet rendered its pieces.
   return takes[0] && takes.length === 1
     ? takes[0]!
     : { wav: concatWav(takes.map((take) => take.wav)) };

@@ -4468,14 +4468,26 @@ async function runClaimedTick(
        * section when `decideKokoroHandoff` says the work left is worth more
        * than its startup. `gpuReady` is set by a probe, never assumed: a book
        * whose GPU is still restoring finishes on CPU exactly as it does
-       * today. `gpuProbe` is shared so one tick sends at most one probe.
+       * today. One warm POST per book is shared by every claim that wants
+       * the L4, and a wait that lapses is retried rather than cached as a
+       * failure for the rest of the tick.
        */
       // The deploy-time L4 calibration, so a freshly restarted worker can
       // decide without first paying a cold start to learn the GPU's rate.
       seedKokoroGpuCalibration();
       let gpuReady = false;
-      let gpuProbe: Promise<boolean> | null = null;
-      let gpuWarmSent = false;
+      /**
+       * The one warm POST this book sent, if the decision asked for it.
+       *
+       * It is started once and awaited by every claim that wants the L4, so
+       * the wait is shared and the container that was placed is actually
+       * used. A failed wait is **not** cached: the next claim asks again, so
+       * a slow restore that outlived one section is picked up by the next
+       * instead of the book finishing on CPU beside a warm, idle L4.
+       */
+      let gpuWarm: Promise<boolean> | null = null;
+      /** Seconds the decision accepted waiting for the restore, once known. */
+      let gpuWarmBudgetSeconds: number | null = null;
       let gpuColdWarned = false;
       // Sections the L4 could not render. A retry re-renders on CPU, and a
       // section is never sent to the GPU twice.
@@ -4495,16 +4507,36 @@ async function runClaimedTick(
           chars: pending.reduce((sum, i) => sum + (sections[i]?.length ?? 0), 0),
         };
       };
-      const probeGpu = async (): Promise<boolean> => {
+      /**
+       * Await the warm this book already sent, or ask again if it lapsed.
+       *
+       * The wait is the cold start the decision accepted, not the 4s budget
+       * for enqueuing work on the worker: aborting early does not cancel the
+       * Modal placement, so the container would boot and idle unused. The
+       * job's cancel signal stops the wait immediately.
+       */
+      const awaitGpuWarm = async (): Promise<boolean> => {
         if (!kokoroGpuEnabled()) return false;
         if (gpuReady) return true;
-        if (!gpuProbe) {
-          gpuProbe = probeKokoroGpu().then((probe) => {
-            gpuReady = probe.ready;
-            return gpuReady;
-          });
+        if (!gpuWarm) return false;
+        const budgetMs = Math.max(1_000, (gpuWarmBudgetSeconds ?? 0) * 1000);
+        const ready = await gpuWarm.catch(() => false);
+        if (ready) {
+          gpuReady = true;
+          return true;
         }
-        return gpuProbe;
+        // The wait lapsed without the container answering. Ask again on this
+        // claim rather than writing the whole tick off: a restore that
+        // outlived one section is often serving by the next, and the
+        // placement is already paid for either way.
+        const retry = probeKokoroGpu({
+          timeoutMs: budgetMs,
+          signal: opts?.signal,
+        }).then((probe) => probe.ready);
+        gpuWarm = retry;
+        const nowReady = await retry.catch(() => false);
+        if (nowReady) gpuReady = true;
+        return nowReady;
       };
       /**
        * Should this book use the L4, given where it is now?
@@ -4537,21 +4569,26 @@ async function runClaimedTick(
        * keeps an unused L4 from being billed.
        */
       const warmGpuIfWorthIt = (): void => {
-        if (gpuWarmSent || !kokoroGpuEnabled()) return;
+        if (gpuWarm || gpuWarmBudgetSeconds != null || !kokoroGpuEnabled()) return;
         const startup = estimateGpuStartupSeconds(false, kokoroGpuColdStartSeconds());
         if (startup == null) return;
         // Section 1 is the first one that could ever move, so it is the one
         // to ask about: if the book is not worth it by then, it never will be.
         const decision = decideFor(KOKORO_GPU_OPENER_SECTIONS, startup);
         if (!decision.move) return;
-        gpuWarmSent = true;
+        // The budget is the cold start the decision just accepted, so the
+        // wait cannot abort before the restore it paid for can finish.
+        gpuWarmBudgetSeconds = startup;
         console.log(
           `[Job ${jobId}] warming the Kokoro L4: cpu ${Math.round(decision.cpuSeconds)}s ` +
-            `vs gpu ${Math.round(decision.gpuSeconds)}s (startup ${Math.round(startup)}s)`
+            `vs gpu ${Math.round(decision.gpuSeconds)}s (waiting up to ${Math.round(startup)}s)`
         );
-        // Not awaited: first audio is section 0 on CPU. This only starts the
-        // restore; `probeGpu` decides whether it actually became usable.
-        void probeKokoroGpu().catch(() => undefined);
+        // Not awaited here: first audio is section 0 on CPU. The promise is
+        // shared, so the claim that wants the L4 waits on this same POST.
+        gpuWarm = probeKokoroGpu({
+          timeoutMs: Math.max(1_000, startup * 1000),
+          signal: opts?.signal,
+        }).then((probe) => probe.ready);
       };
       /**
        * Whether this section should render on the L4, decided per claim.
@@ -4563,8 +4600,8 @@ async function runClaimedTick(
         if (!kokoroGpuEnabled() || gpuUnavailable.has(index)) return false;
         if (kokoroSectionStaysOnCpu(index)) return false;
         // No warm was sent, so nothing was placed and nothing is billed.
-        if (!gpuWarmSent) return false;
-        if (!(await probeGpu())) {
+        if (!gpuWarm) return false;
+        if (!(await awaitGpuWarm())) {
           if (!gpuColdWarned) {
             gpuColdWarned = true;
             console.log(

@@ -51,11 +51,14 @@ ENV HF_HUB_DISABLE_TELEMETRY=1
 # requirement is already met and pip never pulls the CUDA wheel. The CUDA
 # wheel was ~2.9 GB of RSS per process after `import torch` alone.
 #
-# The L4 image builds with `--build-arg TORCH_INDEX=cu124`. Same base image,
-# same Kokoro, same packs, same mastering; only the torch build differs, and
-# that build is what makes `torch.cuda.is_available()` true. A GPU class on a
-# CPU-only image silently runs the CPU graph, which is why the choice is a
-# build arg rather than an afterthought.
+# The L4 image builds with `--build-arg TORCH_INDEX=cu126` and
+# `--build-arg TORCH_VERSION=2.14.1` (no CUDA build of the CPU fleet's 2.15.0
+# exists on any PyTorch index). Same base image, same Kokoro, same packs,
+# same mastering; only the torch build differs, and that build is what makes
+# `torch.cuda.is_available()` true. A GPU class on a CPU-only image silently
+# runs the CPU graph, which is why the choice is a build arg rather than an
+# afterthought. The two builds do not produce bitwise-identical samples; every
+# input that decides the voice does match, so a take is interchangeable.
 #
 # `TORCH_CUDA` is the same decision as a string, so the assertions below can
 # hold each image to what it was built for instead of asserting "no CUDA"

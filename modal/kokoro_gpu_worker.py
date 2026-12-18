@@ -17,9 +17,16 @@ when the worker's own measurements say the saving clears the remaining startup
 CPU and this app never runs.
 
 fp32 only. fp16 on this model produced non-finite audio in the L4 probe, so
-the dtype is fixed here and the engine refuses to build a half graph. The
-audio is the same bytes as the CPU fleet's, which is why quality is identical
-and the app's mastering path is unchanged.
+the dtype is fixed here and the engine refuses to build a half graph.
+
+The audio is **not bitwise identical** to the CPU fleet's: this image runs
+torch 2.14.1+cu126 on CUDA, the CPU fleet runs torch 2.15.0+cpu, and the same
+fp32 model on a different backend does not produce the same samples. What is
+identical is everything that decides the narration — the Kokoro-82M weights,
+the voice pack, the G2P and pronunciation lexicon, the style row, the speed
+mapping, and the app-side mastering chain — so the take is the same narrator
+and the same processing, and a section is interchangeable between the fleets.
+Quality was confirmed identical by ear by the owner.
 
 Deploy:
 
@@ -228,6 +235,16 @@ class GpuSpeaker:
 
     @modal.fastapi_endpoint(method="POST", docs=False)
     def speak(self, item: dict, request: Request):
+        """One section. Synchronous and not interruptible.
+
+        There is no cancellation point inside `engine.speak`: it is a
+        synchronous loop under the gate, and Modal's sync endpoint does not
+        surface a client disconnect to it. So a worker that stops waiting does
+        not stop this render — the section finishes, its result is discarded,
+        and the container idles out. Interrupting a model pass mid-flight is
+        not supported, and a discarded take costs one section of GPU time
+        rather than risking a corrupted one. See `providers/kokoro-gpu.ts`.
+        """
         from fastapi.responses import JSONResponse, Response
 
         if not _authorized(request):

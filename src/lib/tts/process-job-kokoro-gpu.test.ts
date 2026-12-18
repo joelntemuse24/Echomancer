@@ -161,6 +161,8 @@ afterEach(() => {
 /** A faked L4 endpoint: `probe` answers the warm ping, `render` the section. */
 function gpuFetch(opts: {
   warm?: boolean;
+  /** Simulates a restore: the warm POST answers only after this long. */
+  warmDelayMs?: number;
   render?: (body: { text?: string; sectionIndex?: number }) => Response | Promise<Response>;
 }) {
   const gpuCalls: Array<{ warm: boolean; sectionIndex?: number; text?: string }> = [];
@@ -173,6 +175,28 @@ function gpuFetch(opts: {
     };
     if (body.warm === true) {
       gpuCalls.push({ warm: true });
+      if (opts.warmDelayMs) {
+        // A cold restore: the container answers only once it is up. An
+        // aborted client does not cancel the placement, so a caller that
+        // gives up here throws the boot away. The delay honours the caller's
+        // abort signal, or a 4s timeout would look like a success.
+        const signal = (init as RequestInit | undefined)?.signal;
+        await new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) {
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            return;
+          }
+          const timer = setTimeout(resolve, opts.warmDelayMs);
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            },
+            { once: true }
+          );
+        });
+      }
       if (opts.warm === false) {
         return new Response(JSON.stringify({ ok: false, error: "restoring" }), {
           status: 503,
@@ -377,6 +401,103 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(gpuCalls.some((call) => call.warm)).toBe(true);
     expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
   });
+
+  it("waits out a cold start longer than the 4s worker-enqueue budget", async () => {
+    // The blocking bug: the warm POST aborted at TAKEHOME_WORKER_TIMEOUT_MS
+    // (4s), which does not cancel the Modal placement. The L4 finished
+    // booting and idled out unused while the book rendered on CPU. The wait
+    // must cover the cold start the decision accepted.
+    recordKokoroTiming({
+      engine: "cpu",
+      chars: 700,
+      inferSeconds: 700 * CPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 20,
+      coldStart: false,
+    });
+    process.env.KOKORO_GPU_SECONDS_PER_CHAR = String(GPU_SECONDS_PER_CHAR);
+    // A restore far longer than the old 4s abort, still inside the accepted
+    // worst case.
+    process.env.KOKORO_GPU_COLD_START_SECONDS = "9";
+    process.env.KOKORO_GPU_MAX_CONTAINERS = "8";
+    process.env.TAKEHOME_WORKER_TIMEOUT_MS = "4000";
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    // 6s: longer than the 4s enqueue budget, shorter than the 9s accepted.
+    const { gpuCalls } = gpuFetch({ warm: true, warmDelayMs: 6_000 });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 90_000 });
+
+    // The book used the container it paid for, rather than timing out and
+    // finishing on CPU beside a warm, idle L4. Assert on the CPU adapter too,
+    // so this cannot pass by rendering everything on CPU.
+    const gpuRenders = gpuCalls.filter((call) => !call.warm).length;
+    // One warm POST is enough because it stayed open for the accepted cold
+    // start. If the wait aborted at 4s, a second warm would be needed to
+    // reach the L4 — which is the boot the old code threw away.
+    expect(gpuCalls.filter((call) => call.warm)).toHaveLength(1);
+    expect(gpuRenders).toBeGreaterThan(0);
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+  }, 120_000);
+
+  it("picks the L4 up on a later section when the restore outlives one", async () => {
+    // A wait that lapses must not be cached as a failure for the whole tick:
+    // the placement is already paid for, so the next claim asks again.
+    recordKokoroTiming({
+      engine: "cpu",
+      chars: 700,
+      inferSeconds: 700 * CPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 20,
+      coldStart: false,
+    });
+    process.env.KOKORO_GPU_SECONDS_PER_CHAR = String(GPU_SECONDS_PER_CHAR);
+    process.env.KOKORO_GPU_COLD_START_SECONDS = "3";
+    process.env.KOKORO_GPU_MAX_CONTAINERS = "8";
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    // The first warm answers 503 (still restoring), the next one is serving.
+    let warmCount = 0;
+    const gpuCalls: Array<{ warm: boolean; sectionIndex?: number }> = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      if (String(url) !== GPU_URL) throw new Error(`unexpected ${String(url)}`);
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        warm?: boolean;
+        sectionIndex?: number;
+      };
+      if (body.warm === true) {
+        gpuCalls.push({ warm: true });
+        warmCount += 1;
+        if (warmCount === 1) {
+          return new Response(JSON.stringify({ ok: false, error: "restoring" }), {
+            status: 503,
+          });
+        }
+        return Response.json({ ok: true, state: "warm", device: "cuda" });
+      }
+      gpuCalls.push({ warm: false, sectionIndex: body.sectionIndex });
+      return new Response(new Uint8Array(toneWav()), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-sowell-infer-ms": "1800",
+          "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+        },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 90_000 });
+
+    // A second warm was sent and the book did reach the L4.
+    expect(warmCount).toBeGreaterThan(1);
+    expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
+  }, 120_000);
 
   it("never places an L4 for a book that will finish on CPU", async () => {
     // The whole cost case: a `{warm:true}` POST is what places the container,
