@@ -26,7 +26,8 @@ export function capacityWarmForVoiceSelect(
  * One browser warm. A page open is `visit` (60s, signed-in only). Selecting
  * a clone, uploading, or Make is `action` and lengthens that to the full
  * hold. A second visit or a second action does not POST. Hiding or closing
- * the tab stops the pings. A stock id, including Drew, does not leave the
+ * this tab releases only this tab, and the armed flags reset so a tab that
+ * comes back can warm again. A stock id, including Drew, does not leave the
  * browser.
  */
 export type OmniVoiceWarmHold = "visit" | "action";
@@ -35,6 +36,10 @@ let visitArmed = false;
 let actionArmed = false;
 let warmTail: Promise<void> = Promise.resolve();
 let tabWatch: (() => void) | null = null;
+let tabId = "";
+let tabSeq = 0;
+let lastVoiceId: string | null = null;
+let lastHold: OmniVoiceWarmHold = "visit";
 
 export function resetOmniVoicePrewarmClientForTests(): void {
   visitArmed = false;
@@ -42,6 +47,29 @@ export function resetOmniVoicePrewarmClientForTests(): void {
   warmTail = Promise.resolve();
   tabWatch?.();
   tabWatch = null;
+  tabId = "";
+  lastVoiceId = null;
+  lastHold = "visit";
+}
+
+/** One id for this document. A reload is a new tab. */
+function warmTabId(): string {
+  if (tabId) return tabId;
+  const randomUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
+  tabSeq += 1;
+  tabId = randomUUID ? randomUUID() : `tab-${tabSeq}`;
+  return tabId;
+}
+
+function releaseWarmTab(): void {
+  visitArmed = false;
+  actionArmed = false;
+  void fetch("/api/capacity/omnivoice-warm", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ release: true, tabId: warmTabId() }),
+    keepalive: true,
+  }).catch(() => {});
 }
 
 function postWarm(body: Record<string, unknown>): void {
@@ -49,7 +77,7 @@ function postWarm(body: Record<string, unknown>): void {
     fetch("/api/capacity/omnivoice-warm", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, tabId: warmTabId() }),
       keepalive: true,
     })
   );
@@ -63,19 +91,17 @@ function watchOmniVoiceWarmTab(): void {
   if (tabWatch || typeof document === "undefined") return;
   const stop = (event: Event) => {
     if (
-      !omnivoiceWarmShouldStop({
+      omnivoiceWarmShouldStop({
         type: event.type,
         visibilityState: document.visibilityState,
       })
     ) {
+      releaseWarmTab();
       return;
     }
-    void fetch("/api/capacity/omnivoice-warm", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ release: true }),
-      keepalive: true,
-    }).catch(() => {});
+    if (event.type === "visibilitychange" && document.visibilityState === "visible" && lastVoiceId) {
+      requestOmniVoicePrewarm(lastVoiceId, lastHold);
+    }
   };
   document.addEventListener("visibilitychange", stop);
   window.addEventListener("pagehide", stop);
@@ -96,6 +122,8 @@ export function requestOmniVoicePrewarm(
   hold: OmniVoiceWarmHold = "action"
 ): void {
   if (!voiceId.startsWith("clone:")) return;
+  lastVoiceId = voiceId;
+  lastHold = hold;
   if (hold === "visit") {
     if (visitArmed || actionArmed) return;
     visitArmed = true;

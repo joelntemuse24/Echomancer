@@ -12,6 +12,7 @@ import {
   claimOmniVoicePrewarm,
   dispatchOmniVoicePrewarm,
   dispatchOmniVoicePrewarmStop,
+  dispatchOmniVoiceTabVisible,
   dropOmniVoicePrewarmClaim,
   noteOmniVoicePrewarmHold,
   omnivoicePrewarmClaimAgeMs,
@@ -52,10 +53,12 @@ export async function POST(request: NextRequest) {
       hold?: unknown;
       release?: unknown;
       prepareReference?: unknown;
+      tabId?: unknown;
     };
+    const tabId = typeof body.tabId === "string" ? body.tabId.trim() : "";
     if (body.release === true) {
-      await dispatchOmniVoicePrewarmStop(session.userId);
-      logWarm({ userId: session.userId, posted: false, released: true });
+      await dispatchOmniVoicePrewarmStop(session.userId, process.env, fetch, tabId || null);
+      logWarm({ userId: session.userId, posted: false, released: true, tabId: tabId || null });
       return NextResponse.json({ ok: true, posted: false, released: true });
     }
     const voiceId = typeof body.voiceId === "string" ? body.voiceId.trim() : "";
@@ -81,6 +84,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, posted: false, accepted });
     }
 
+    const noteTab = async () => {
+      if (!tabId) return;
+      await dispatchOmniVoiceTabVisible(session.userId, tabId, process.env, fetch);
+    };
     const worker = omnivoiceWorkerTarget();
     if (!worker.origin || !worker.hasWorkerSecret) {
       logWarm({
@@ -107,7 +114,8 @@ export async function POST(request: NextRequest) {
           session.userId,
           process.env,
           fetch,
-          holdMs
+          holdMs,
+          tabId || null
         );
         logWarm({
           userId: session.userId,
@@ -119,6 +127,7 @@ export async function POST(request: NextRequest) {
       }
       // This process is still handing the first warm to the worker.
       if (omnivoicePrewarmDispatching(session.userId)) {
+        await noteTab();
         logWarm({ userId: session.userId, claimed: false, posted: false, reason: "inflight" });
         return NextResponse.json({ ok: true, posted: false });
       }
@@ -126,6 +135,7 @@ export async function POST(request: NextRequest) {
       // Live, or a probe that did not answer. Unknown is not "no slot":
       // dropping the claim would POST again inside the 180s window.
       if (probe === true || probe === null) {
+        await noteTab();
         logWarm({ userId: session.userId, claimed: false, probe, posted: false });
         return NextResponse.json({ ok: true, posted: false });
       }
@@ -133,6 +143,7 @@ export async function POST(request: NextRequest) {
       // POST, still on the way. An older one is a warm that did not stick.
       const age = await omnivoicePrewarmClaimAgeMs(session.userId);
       if (age != null && age < OMNIVOICE_PREWARM_DISPATCH_MS) {
+        await noteTab();
         logWarm({
           userId: session.userId,
           claimed: false,
@@ -145,6 +156,7 @@ export async function POST(request: NextRequest) {
       await dropOmniVoicePrewarmClaim(session.userId);
       claim = await claimOmniVoicePrewarm(session.userId);
       if (!claim.claimed) {
+        await noteTab();
         logWarm({ userId: session.userId, claimed: false, probe, posted: false });
         return NextResponse.json({ ok: true, posted: false });
       }
@@ -162,11 +174,12 @@ export async function POST(request: NextRequest) {
       session.userId,
       process.env,
       fetch,
-      holdMs
+      holdMs,
+      tabId || null
     );
     const extra = takeOmniVoicePrewarmHold(session.userId);
     if (dispatched === "started" && extra > holdMs) {
-      await dispatchOmniVoicePrewarm(session.userId, process.env, fetch, extra);
+      await dispatchOmniVoicePrewarm(session.userId, process.env, fetch, extra, tabId || null);
     }
     if (dispatched !== "started") {
       await releaseOmniVoicePrewarm(session.userId, claim.startedAt).catch(() => undefined);
