@@ -80,7 +80,7 @@ else
   DEEP_FILTER_SHA256="$DEEP_FILTER_SHA256_AMD64"
 fi
 
-echo "==> Installing apt packages (git, curl, ffmpeg, ca-certificates)"
+echo "==> Installing apt packages (git, curl, ffmpeg, poppler-utils, ca-certificates)"
 export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update -y
 $SUDO apt-get install -y --no-install-recommends \
@@ -90,6 +90,7 @@ $SUDO apt-get install -y --no-install-recommends \
   git \
   gnupg \
   libatomic1 \
+  poppler-utils \
   xz-utils
 
 need_node=0

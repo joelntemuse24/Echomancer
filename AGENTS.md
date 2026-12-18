@@ -212,7 +212,12 @@ watched on that row (`CPU_ROW_POLL_MS`) until it finishes, then the
 same extract-finished wake runs, so a book parked `waiting` does not
 sit until the next drain tick. A plain-text upload (txt or markdown)
 is read on the warm worker child even when `CPU_RUNNER=modal`. That
-child wakes the drain when it finishes. PDF and EPUB stay on Modal.
+child wakes the drain when it finishes. A PDF is read there too, by the
+same parser, when `pdftotext` returns more words than pages. Poppler's
+own text is not used: it keeps running heads and page numbers and does
+not read the outline. A PDF with no more words than pages, or a missing
+or failed `pdftotext`, stays on Modal, and so does EPUB. The worker host
+needs `poppler-utils` for that check.
 Extract moved to Modal so a full host would not parse those files
 beside ffmpeg; a text file does not. On the CPU container, extract
 reuses one `cpu-once.ts --serve` process so a later extract does not

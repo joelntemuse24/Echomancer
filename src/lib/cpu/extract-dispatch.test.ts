@@ -7,6 +7,8 @@ import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptDocumentExtract } from "@/lib/cpu/extract-dispatch";
 import { completeCpuTask, getCpuTask } from "@/lib/cpu/tasks";
+import { installPdfTextReader, type PdfTextLayer } from "@/lib/pdf-pdftotext";
+import { uploadFile } from "@/lib/storage";
 import { execute } from "@/lib/turso";
 import { resetDatabase, USER_A } from "@/test/harness";
 import {
@@ -49,6 +51,7 @@ describe("modal extract wake", () => {
   });
 
   afterEach(async () => {
+    installPdfTextReader(null);
     resetNodeExtractForTests();
     if (server) await close(server);
     server = null;
@@ -167,5 +170,93 @@ describe("modal extract wake", () => {
     }
     const child = sent.find((message) => message.uploadId === "up-txt");
     expect(child?.type).toBe("extract");
+  });
+
+  it("reads a text-layer PDF on the warm worker and leaves a scan on Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const sent: string[] = [];
+    const finished: string[] = [];
+    setExtractFinishedHandler((uploadId) => finished.push(uploadId));
+    installExtractChildSpawner(() => {
+      const listeners: ((message: unknown) => void)[] = [];
+      return {
+        send(message: unknown) {
+          const body = message as { uploadId?: string };
+          if (body.uploadId) sent.push(body.uploadId);
+          queueMicrotask(() => {
+            for (const listener of listeners) {
+              listener({ type: "done", requestId: 1, status: "ready", heapMb: 1 });
+            }
+          });
+          return true;
+        },
+        on(event: string, listener: (message: unknown) => void) {
+          if (event === "message") {
+            listeners.push(listener);
+            queueMicrotask(() => listener({ type: "ready" }));
+          }
+          return this;
+        },
+        once() {
+          return this;
+        },
+        removeAllListeners() {
+          return this;
+        },
+        kill() {
+          return true;
+        },
+      };
+    });
+    const layers = new Map<string, PdfTextLayer>([
+      ["pdfs/up-text/source.pdf", { kind: "text", pages: ["The lamps were lit along the quay."] }],
+      ["pdfs/up-scan/source.pdf", { kind: "empty" }],
+    ]);
+    installPdfTextReader(async (bytes) => {
+      const key = new TextDecoder().decode(bytes);
+      return layers.get(key) ?? { kind: "unavailable" };
+    });
+    await uploadFile("pdfs/up-text", "source.pdf", Buffer.from("pdfs/up-text/source.pdf"));
+    await uploadFile("pdfs/up-scan", "source.pdf", Buffer.from("pdfs/up-scan/source.pdf"));
+    await uploadFile("pdfs/up-miss", "source.pdf", Buffer.from("pdfs/up-miss/source.pdf"));
+    for (const [id, name] of [
+      ["up-text", "pdfs/up-text/source.pdf"],
+      ["up-scan", "pdfs/up-scan/source.pdf"],
+      ["up-miss", "pdfs/up-miss/source.pdf"],
+      ["up-epub", "pdfs/up-epub/source.epub"],
+    ] as const) {
+      await execute(
+        `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+         VALUES (?, ?, ?, ?, ?, ?, 'uploaded', ?)`,
+        [
+          id,
+          USER_A,
+          name,
+          name,
+          name.endsWith(".epub") ? "book.epub" : "book.pdf",
+          name.endsWith(".epub") ? "epub" : "pdf",
+          name.endsWith(".epub") ? "application/epub+zip" : "application/pdf",
+        ]
+      );
+    }
+
+    await acceptDocumentExtract("up-text", () => {});
+    await acceptDocumentExtract("up-scan", () => {});
+    await acceptDocumentExtract("up-miss", () => {});
+    await acceptDocumentExtract("up-epub", () => {});
+    await vi.waitFor(() => {
+      expect(sent).toEqual(["up-text"]);
+      expect(finished).toEqual(["up-text"]);
+      expect(live.posts()).toBe(3);
+    });
+    for (const id of ["extract:up-scan", "extract:up-miss", "extract:up-epub"]) {
+      const row = await getCpuTask(id);
+      if (row?.status === "claimed" && row.owner_token) {
+        await completeCpuTask(row.id, row.owner_token);
+      }
+    }
   });
 });

@@ -9,6 +9,8 @@
 
 import { detectFormat, type DocumentFormat } from "@/lib/document-formats";
 import { CPU_ROW_POLL_MS, cpuRunner, runCpuTask } from "@/lib/cpu/runner";
+import { readPdfTextLayer } from "@/lib/pdf-pdftotext";
+import { downloadFile } from "@/lib/storage";
 import {
   CPU_TASK_LEASE_SECONDS,
   claimCpuTask,
@@ -49,6 +51,31 @@ export function plainTextExtract(row: Pick<UploadRow, "file_name" | "content_typ
   if (ext === "md" || ext === "markdown") return true;
   const mime = (row.content_type || "").split(";")[0]?.trim().toLowerCase() || "";
   return mime === "text/markdown" || mime === "text/x-markdown";
+}
+
+function isPdfUpload(row: Pick<UploadRow, "file_name" | "content_type" | "format">): boolean {
+  if (row.format === "pdf") return true;
+  return detectFormat(row.file_name || "", row.content_type || undefined) === "pdf";
+}
+
+/**
+ * A PDF with a real text layer is read on the warm child by the existing
+ * PDF parser. `pdftotext` only answers whether that layer exists: poppler's
+ * own words keep running heads and do not read the outline, so they are
+ * not the narration. A missing or failed `pdftotext`, or a layer with no
+ * more words than pages (a scan), stays on Modal, and so does EPUB.
+ */
+async function pdfTextOnWorker(row: UploadRow): Promise<boolean> {
+  if (!isPdfUpload(row)) return false;
+  const key = row.source_path || row.storage_path;
+  if (!key) return false;
+  try {
+    const bytes = await downloadFile(key);
+    const layer = await readPdfTextLayer(bytes);
+    return layer.kind === "text";
+  } catch {
+    return false;
+  }
 }
 
 const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);
@@ -96,8 +123,11 @@ export async function acceptDocumentExtract(
   }
 
   const upload = await getUploadById(uploadId).catch(() => null);
-  // PDF and EPUB stay on Modal. Plain text uses the warm child below.
-  if (cpuRunner() === "modal" && !(upload && plainTextExtract(upload))) {
+  const onWorker =
+    upload != null &&
+    (plainTextExtract(upload) || (await pdfTextOnWorker(upload)));
+  // EPUB stays on Modal. A PDF whose text layer could not be read does too.
+  if (cpuRunner() === "modal" && !onWorker) {
     void runCpuTask(id)
       .then(async (result) => {
         if (result === "done" || result === "failed" || result === "cancelled") {
