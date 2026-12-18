@@ -34,6 +34,7 @@ import {
 import { SOWELL_CATALOG_VOICE_ID, sowellReady } from "@/lib/tts/sowell-voice";
 import { drewReady } from "@/lib/tts/drew-voice";
 import { isFishCloneCatalogId } from "@/lib/tts/fish-clone";
+import { prepareCloneReferenceForUse } from "@/lib/tts/omnivoice-reference";
 import { estimatePriceEur, streamMaxChars } from "@/lib/tts/pricing";
 import { nudgeStaleTakehomeJobs, pollSweepDue } from "@/lib/tts/process-job";
 import { isHdVoice } from "@/lib/tts/premium";
@@ -511,6 +512,26 @@ export async function POST(request: NextRequest) {
     // Generation is *enqueued*, never run here. The VM worker picks take-homes up.
     if (jobKind === "takehome") {
       await enqueueTakehomeAdvance(jobId);
+      // The reference cut is about half a minute of CPU. Start it when the
+      // book is created so it overlaps extract and the queue, instead of
+      // sitting in front of section 0 when the script is split. The worker
+      // returns 202 and builds in the background; `after` keeps that POST
+      // alive after this response.
+      if (catalogVoiceId && isFishCloneCatalogId(catalogVoiceId)) {
+        const userId = session.userId;
+        const voiceId = catalogVoiceId;
+        const prepare = () =>
+          prepareCloneReferenceForUse({
+            userId,
+            catalogVoiceId: voiceId,
+            inline: false,
+          }).catch(() => false);
+        try {
+          after(prepare);
+        } catch {
+          void prepare();
+        }
+      }
     }
 
     return NextResponse.json({

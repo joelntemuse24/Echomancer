@@ -9,6 +9,7 @@ import { resetDatabase } from "@/test/harness";
 import { probeOmniVoiceAudioDuration } from "@/lib/tts/omnivoice-silence";
 import {
   ensureOmniVoiceReference,
+  prepareCloneReferenceForUse,
   prepareOwnedOmniVoiceReference,
   setOmniVoicePaceMeasurerForTests,
   setOmniVoiceWordTranscriberForTests,
@@ -444,6 +445,40 @@ describe("stored OmniVoice reference", () => {
         expect(prepared.transcript.split(/\s+/)).toHaveLength(5 * sentences);
       }
     });
+  });
+
+  it("waits for the worker to accept a reference even when this process has no OmniVoice URL", async () => {
+    delete process.env.OMNIVOICE_TTS_URL;
+    delete process.env.OMNIVOICE_TOKEN;
+    delete process.env.CLONE_TTS_PROVIDER;
+    process.env.WORKER_URL = "https://worker.test";
+    process.env.WORKER_SECRET = "worker-secret";
+    let release: (response: Response) => void = () => undefined;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => gate);
+    vi.stubGlobal("fetch", fetchMock);
+    let settled = false;
+    const pending = prepareCloneReferenceForUse({
+      userId: "user_" + "a".repeat(32),
+      catalogVoiceId: "clone:prep-1",
+      inline: false,
+    }).then((accepted) => {
+      settled = true;
+      return accepted;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://worker.test/clone-reference-prep"
+    );
+    release(new Response(null, { status: 202 }));
+    await expect(pending).resolves.toBe(true);
+    delete process.env.WORKER_URL;
+    delete process.env.WORKER_SECRET;
+    vi.unstubAllGlobals();
   });
 
   it("decodes m4a to wav before alignment", async () => {

@@ -12,6 +12,7 @@
  * with the clone, so a book does no extra work (`omnivoice-pace.ts`).
  */
 
+import { requestWorkerCloneReference } from "@/lib/jobs/takehome-worker-client";
 import { downloadFile, uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
@@ -239,13 +240,16 @@ export async function prepareOwnedOmniVoiceReference(userId: string, catalogVoic
  *
  * `inline` runs the build in this process, which is what the worker does
  * (it owns the sample and the sidecar). A serverless caller cannot hold the
- * request for a minute, so it hands the work to the worker instead, without
- * waiting on that handoff: the clone is already saved and the response must
- * not sit behind a background build. Both paths are best-effort — the first
- * use builds the reference again if this did not land.
+ * request for the cut itself, so it waits only until the worker accepts
+ * `POST /clone-reference-prep` (the worker returns 202 and builds in the
+ * background). The caller does not need `OMNIVOICE_TTS_URL`: that endpoint
+ * lives on the worker, and a floating fetch is dropped when the isolate
+ * freezes, which left the cut on the first book's path to section 0.
+ * Both paths are best-effort — the first use builds the reference again
+ * if this did not land.
  *
- * Only an OmniVoice book needs it. A deployment that still defaults to S2
- * or Fish skips the work entirely.
+ * An explicit Fish or S2 choice skips the work. The worker also skips it
+ * when OmniVoice is not the engine there.
  */
 export async function prepareCloneReferenceForUse(opts: {
   userId: string;
@@ -253,19 +257,14 @@ export async function prepareCloneReferenceForUse(opts: {
   inline: boolean;
 }): Promise<boolean> {
   if (!opts.catalogVoiceId.startsWith("clone:")) return false;
-  // A stored pin wins over the env, but a clone created now has no book yet.
-  // The env is therefore the whole decision: an explicit Fish or S2 choice,
-  // or no OmniVoice endpoint, means this reference is never used.
   const explicit = (process.env.CLONE_TTS_PROVIDER || "").trim().toLowerCase();
   if (explicit === "fish" || explicit === "openrouter" || explicit === "modal") return false;
-  if (!omnivoiceConfigured()) return false;
   if (opts.inline) {
+    if (!omnivoiceConfigured()) return false;
     await prepareOwnedOmniVoiceReference(opts.userId, opts.catalogVoiceId);
     return true;
   }
-  const { requestWorkerCloneReference } = await import("@/lib/jobs/takehome-worker-client");
-  void requestWorkerCloneReference(opts.userId, opts.catalogVoiceId).catch(() => false);
-  return true;
+  return requestWorkerCloneReference(opts.userId, opts.catalogVoiceId);
 }
 
 /**

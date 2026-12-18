@@ -104,6 +104,7 @@ afterEach(() => {
   delete process.env.WORKER;
   delete process.env.TTS_SECTION_QA_ENABLED;
   delete process.env.TAKEHOME_MAX_INFLIGHT_PER_USER;
+  delete process.env.CPU_LATE_OBJECT_MS;
 });
 
 describe("modal cpu contract", () => {
@@ -436,6 +437,64 @@ describe("a placed master is adopted as soon as its own file lands", () => {
     expect(adopted.map((entry) => entry.index)).toEqual([0, 1]);
     // The first section did not wait for the second one's file.
     expect(adopted[0]!.at).toBeLessThan(adopted[1]!.at);
+  });
+
+  it("keeps watching until the master task's own deadline, not the 12s late-output window", async () => {
+    process.env.CPU_LATE_OBJECT_MS = "0";
+    const jobId = "job-deadline";
+    const output = `audiobooks/${jobId}/sections/0000.mp3`;
+    const { enqueueCpuTask } = await import("@/lib/cpu/tasks");
+    await enqueueCpuTask({
+      id: `master:${jobId}:0`,
+      kind: "master",
+      jobId,
+      sectionIndex: 0,
+      inputPath: `audiobooks/${jobId}/raw/0000.wav`,
+      outputPath: output,
+      payload: { chain: "podcast", extension: "wav" },
+    });
+    const expired = Math.floor(Date.now() / 1000) - 30;
+    await execute(
+      `UPDATE cpu_tasks SET status = 'claimed', started_at = ?, deadline_at = ? WHERE id = ?`,
+      [expired, expired, `master:${jobId}:0`]
+    );
+    const row = {
+      index: 0,
+      path: "",
+      status: "mastering" as const,
+      rawPath: `audiobooks/${jobId}/raw/0000.wav`,
+    };
+    const began = Date.now();
+    const missed = await adoptPageMastersAsTheyLand(jobId, [row], [0], () => {
+      throw new Error("a master past its deadline is not adopted");
+    });
+    expect(missed).toEqual([]);
+    expect(Date.now() - began).toBeLessThan(1_000);
+
+    const deadline = Math.floor(Date.now() / 1000) + 3;
+    await execute(`UPDATE cpu_tasks SET deadline_at = ? WHERE id = ?`, [
+      deadline,
+      `master:${jobId}:0`,
+    ]);
+    let adopted = false;
+    const adoption = adoptPageMastersAsTheyLand(jobId, [row], [0], () => {
+      adopted = true;
+    });
+    let settled = false;
+    const done = adoption.then((indexes) => {
+      settled = true;
+      return indexes;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(settled).toBe(false);
+    const slash = output.lastIndexOf("/");
+    await uploadFile(output.slice(0, slash), output.slice(slash + 1), toneWav(), "audio/mpeg");
+    await execute(
+      `UPDATE cpu_tasks SET status = 'done', owner_token = NULL, lease_expires_at = NULL WHERE id = ?`,
+      [`master:${jobId}:0`]
+    );
+    expect(await done).toEqual([0]);
+    expect(adopted).toBe(true);
   });
 });
 

@@ -564,6 +564,39 @@ describe("per-section live parts", () => {
     );
   });
 
+  it("lists an unmastered opening section that is already playable", async () => {
+    const jobId = "live-opening-unmastered";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0001.mp3", audio, "audio/mpeg");
+    const opening: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: false,
+        durationSeconds: 2,
+      },
+      {
+        index: 1,
+        path: `audiobooks/${jobId}/sections/0001.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    await syncLiveSectionPlaylist(jobId, opening);
+    await expect(downloadFile(`audiobooks/${jobId}/live.m3u8`)).rejects.toThrow();
+    await syncLiveSectionPlaylist(jobId, opening, { openingUnmastered: true });
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual([
+      "live/0000.mp3",
+      "live/0001.mp3",
+    ]);
+  });
+
   it("keeps the later prefix when two playlist writes overlap", async () => {
     const jobId = "live-section-race";
     const audio = Buffer.from("section-bytes");

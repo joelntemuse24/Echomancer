@@ -78,6 +78,27 @@ export function cpuSectionBudgetSeconds(
   return clamp(env.CPU_FUNCTION_TIMEOUT_S, 900, 30, 3_600);
 }
 
+/**
+ * How long a placed master may still be watched.
+ *
+ * `deadline_at` is the clock claim writes from {@link cpuSectionBudgetSeconds}.
+ * A row that has not been given one yet uses that same budget. This is not
+ * the 12s late-object window: that window is for a POST that already timed
+ * out, and a master that queues then runs (15–22s on the live CPU pool)
+ * outlives it.
+ */
+export function cpuTaskDeadlineRemainingMs(
+  deadlineAt: number | null | undefined,
+  nowMs = Date.now(),
+  env: Record<string, string | undefined> = process.env
+): number {
+  const deadline = Number(deadlineAt);
+  if (Number.isFinite(deadline) && deadline > 0) {
+    return Math.max(0, Math.floor(deadline * 1000 - nowMs));
+  }
+  return cpuSectionBudgetSeconds(env) * 1000;
+}
+
 /** Final concat. Independent of the section budget. */
 export function cpuConcatBudgetSeconds(
   env: Record<string, string | undefined> = process.env
