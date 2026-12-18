@@ -65,15 +65,20 @@ describe("OmniVoice is the default clone engine", () => {
     expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "3" } as NodeJS.ProcessEnv)).toBe(3);
   });
 
-  it("falls back to S2, then Fish, then nothing", () => {
+  it("falls back to Fish, otherwise nothing", () => {
     expect(
       omnivoiceFallbackPin({
         MODAL_S2_TTS_URL: "https://acme--s2.modal.run",
         FISH_API_KEY: "k",
       } as NodeJS.ProcessEnv)
-    ).toBe("modal");
+    ).toBe("fish");
     expect(
-      omnivoiceFallbackPin({ FISH_API_KEY: "k" } as NodeJS.ProcessEnv)
+      omnivoiceFallbackPin({
+        MODAL_S2_TTS_URL: "https://acme--s2.modal.run",
+      } as NodeJS.ProcessEnv)
+    ).toBeNull();
+    expect(
+      omnivoiceFallbackPin({ FISH_AUDIO_API_KEY: "k" } as NodeJS.ProcessEnv)
     ).toBe("fish");
     expect(omnivoiceFallbackPin({} as NodeJS.ProcessEnv)).toBeNull();
   });

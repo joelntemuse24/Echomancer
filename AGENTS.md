@@ -707,7 +707,7 @@ busy-not-cold backstop.
   (400s), so the next POST does not overlap a handler that is still
   rendering. That wait also starts `clone_wait_started_at` (an existing
   value is kept). Once `MODAL_S2_DEFER_MS` is spent the book switches to
-  direct Fish. A published section clears the stored clock and the
+  direct Fish, or fails when Fish is unset. A published section clears the stored clock and the
   in-memory copy, so a later timeout in the same tick does not switch a
   book that already published. The process-wide backoff is only when the
   probe sees zero warm containers and no other call in flight (or the
@@ -848,27 +848,28 @@ busy-not-cold backstop.
   long after that is kept. A take that is far too short, silent, or
   truncated is spoken again. `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
-  pinned `modal` stays on S2. An OmniVoice failure rewrites the pin to S2
-  when that URL is set, else direct Fish, and writes a warning. A client
+  pinned `modal` stays on S2. An OmniVoice failure rewrites the pin to
+  direct Fish when that key is set, and writes a warning. With no Fish key
+  the book fails. It does not move to S2. A client
   timeout does not: the container keeps rendering until its 600s cap, and
   the book stays on OmniVoice until that cap has passed (a second POST
   would be a second GPU). After `MODAL_S2_DEFER_MS` of those timeouts the
-  pin moves. A pinned
+  pin moves to Fish, or the book fails when Fish is unset. A pinned
   book passes `allowFallback: false`, so a section call does not quietly
   change voice; the tick does the rewrite. `drama3` is still *read* so a
   book stored under it keeps working, but it is resolved to `modal` or
   `fish` and never synthesized. Explicit `CLONE_TTS_PROVIDER=modal` forces
   new books onto S2.
 - **There is no substitute voice.** S2-Pro and direct Fish speak the clone, because Fish
-  trained the reference. With neither available the job fails or parks; it is
-  never handed to a different voice. `src/lib/tts/providers/openrouter-clone.ts`
+  trained the reference. With Fish unset the book fails once the existing
+  defer is spent; it is never handed to a different voice. `src/lib/tts/providers/openrouter-clone.ts`
   is deleted, and `takehomeCacheVariant` has no `drama-3` branch.
 - **Cold is not failure.** `/ready` reads container heartbeats of the current
   `S2C_BUILD` and reports "a container finished restoring", not "a runner
   exists". A cold pool throws `ModalCloneColdError`; the tick releases the
   lease, sets `clone_wait_started_at`, and parks the book. Sections keep their
   attempts. Only after `MODAL_S2_DEFER_MS` (default 25 min) does it switch
-  engine and write a `warning`. `MODAL_S2_DEFER_MS=0` is the rollback.
+  to Fish and write a `warning`, or fail when Fish is unset. `MODAL_S2_DEFER_MS=0` is the rollback.
 - **Cold is not a 500.** A bare HTTP 5xx is `ModalCloneProviderError`, not a
   cold placement: it gets one extra take and then the container's own message
   is surfaced. It parks on the same defer clock and takes the same documented
@@ -894,7 +895,7 @@ busy-not-cold backstop.
   `clone_wait_started_at` when it is unset. A published section clears that
   clock, including the copy this tick is holding. Repeated timeouts still
   follow the defer → direct Fish path once `MODAL_S2_DEFER_MS` is spent
-  (the same voice). A real cold probe does too. A positive hold leaves the
+  (the same voice), or fail when Fish is unset. A real cold probe does too. A positive hold leaves the
   row `processing` with a lease token nobody holds and `lease_expires_at`
   at the same instant as `sched_not_before`. The VM claim waits for an
   unexpired lease. A claim that selects `queued` rows and `processing`

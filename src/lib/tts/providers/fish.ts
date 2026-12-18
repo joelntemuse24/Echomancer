@@ -318,11 +318,12 @@ export async function openFishTtsStream(
   latency: FishLatency,
   opts?: { skipModal?: boolean }
 ): Promise<Response> {
-  // Cloned voices: self-hosted S2-Pro, then direct Fish. Both speak the same
+  // Cloned voices: the pinned engine, then direct Fish. Both speak the same
   // clone — Fish is the account that trained it — so this is not a narrator
   // change. There is no Drama 3 rung: a take from it is a different voice, and
   // substituting one is how a Drama render once ended up stored and served as
-  // "the S2 preview".
+  // "the S2 preview". A failed OmniVoice call continues on Fish. It does not
+  // call S2.
   const pin = pinnedCloneProvider(input);
   const mayFallback = input.allowFallback !== false;
   // A legacy `drama3` row is resolved to a real engine rather than failing.
@@ -332,8 +333,7 @@ export async function openFishTtsStream(
           modalConfigured: s2EndpointConfigured(),
         })
       : pin;
-  let omniFailed = false;
-  // skipModal means the caller already tried OmniVoice and S2. A second
+  // skipModal means the caller already tried the GPU. A second
   // OmniVoice POST here is another GPU for the same text.
   if (!opts?.skipModal && wantsOmniVoice(engine, input.catalogVoiceId)) {
     try {
@@ -344,21 +344,18 @@ export async function openFishTtsStream(
     } catch (err) {
       input.signal?.throwIfAborted();
       if (!mayFallback) throw err;
-      omniFailed = true;
       console.warn(
-        "[clone-tts] OmniVoice failed; falling back to S2:",
+        "[clone-tts] OmniVoice failed; falling back to direct Fish:",
         err instanceof Error ? err.message : err
       );
     }
   }
-  // An unpinned call (Live Listen) uses the product engine when it is there.
-  // A failed OmniVoice call continues on S2 when that URL is set, even though
-  // the env default is no longer S2.
+  // An unpinned call (Live Listen) uses S2 when that is the configured engine
+  // and OmniVoice is not. A failed OmniVoice call does not enter this branch.
   const useModal =
     !opts?.skipModal &&
     (engine === "modal" ||
-      (engine == null && usesModalClone(input.catalogVoiceId)) ||
-      (omniFailed && mayFallback && s2EndpointConfigured()));
+      (engine == null && usesModalClone(input.catalogVoiceId)));
   if (useModal) {
     try {
       const { audio, contentType } = await synthesizeModalClone(input);
@@ -505,12 +502,9 @@ export async function startFishHttpStream(
       input.signal?.throwIfAborted();
       if (input.allowFallback === false) throw err;
       console.warn(
-        "[clone-tts] OmniVoice failed; falling back to S2:",
+        "[clone-tts] OmniVoice failed; falling back to direct Fish:",
         err instanceof Error ? err.message : err
       );
-      if (s2EndpointConfigured() && liveEngine !== "modal") {
-        input = { ...input, cloneProviderPin: "modal", allowFallback: input.allowFallback };
-      }
     }
   }
   // Modal first, and only a Modal permit. A full lane throws. It does not
