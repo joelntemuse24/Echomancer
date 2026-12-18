@@ -40,8 +40,32 @@ export const OMNIVOICE_TRIMS_PIECE_TAIL = true;
 export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
 export const OMNIVOICE_SECTION_CHARS_MIN = 800;
 export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
-/** Sentence-aligned target for the first render of a newly packed book. */
+/**
+ * Sentence-aligned target for the first render of a newly packed book.
+ *
+ * A short opening is what makes first audio early, but it is still a whole
+ * passage: at the model's own pace this is roughly half a minute of speech,
+ * so the listener has audio to play while the rest of the book renders.
+ */
 export const OMNIVOICE_OPENING_SECTION_CHARS = 600;
+
+/**
+ * Sections the opening calls of a tick render alone.
+ *
+ * A `generate` returns every row of a page together, so batching the section
+ * the listener is waiting on with the ones behind it withholds that audio
+ * until the whole page finishes. The head section covers the listener only
+ * for its own length, so the section behind it has to arrive before the head
+ * runs out. After those two, a page is buffered behind the playhead and the
+ * wider call is the throughput win.
+ *
+ * Counted in **published** sections, not posted GPU calls: the follow-up
+ * call is posted as soon as the previous body is read, which is before that
+ * body is paused, cached and mastered. A counter of GPU calls therefore
+ * declared the second call "not the head" while nothing was playable yet,
+ * which is how a 2-second opener came to be followed by a six-row page.
+ */
+export const OMNIVOICE_OPENING_SOLO_SECTIONS = 2;
 
 export function omnivoiceConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.OMNIVOICE_TTS_URL?.trim() && env.OMNIVOICE_TOKEN?.trim());
@@ -127,6 +151,17 @@ export function omnivoiceNumStep(env: NodeJS.ProcessEnv = process.env): number {
 export const OMNIVOICE_BATCH_DEFAULT = 6;
 export const OMNIVOICE_BATCH_MAX = 8;
 
+/**
+ * Pause-cap passes one call may run at once.
+ *
+ * Each row is an independent `silenceremove` ffmpeg run, and the host's own
+ * ffmpeg permit table (`withFfmpegSlot` → `CPU_HOST_CONCURRENCY`) is the real
+ * ceiling on how many run. Capping here only stops one page from queueing
+ * every row at once; it is the page width, because a page never carries more
+ * rows than that.
+ */
+export const OMNIVOICE_PAUSE_CAP_CONCURRENCY = OMNIVOICE_BATCH_MAX;
+
 export function omnivoiceBatchRows(env: NodeJS.ProcessEnv = process.env): number {
   return clampInt(
     env.OMNIVOICE_BATCH_SIZE,
@@ -139,17 +174,16 @@ export function omnivoiceBatchRows(env: NodeJS.ProcessEnv = process.env): number
 /**
  * How many sections one dispatch sends.
  *
- * The **head** dispatch — the very first GPU call of a tick, the one that
- * renders the lowest missing index — sends one row. That is the section the
- * listener is waiting on right now, so it must land as fast as possible.
- * Every later dispatch sends {@link omnivoiceBatchRows} sections in one
- * `generate`, which upstream decodes as one batch across rows — the parallel
- * path a per-section POST loop was paying for one at a time (`job 252d55ad`
- * spent 85 s on five sections, one cold restore included). By the time those
- * batch calls post, the head section is already rendering or stored, so a
+ * The **opening** dispatches — the calls that render the sections the
+ * listener is waiting on right now — send one row each. Every later
+ * dispatch sends {@link omnivoiceBatchRows} sections in one `generate`,
+ * which upstream decodes as one batch across rows — the parallel path a
+ * per-section POST loop was paying for one at a time (`job 252d55ad` spent
+ * 85 s on five sections, one cold restore included). By the time those batch
+ * calls post, the opening sections are already rendering or stored, so a
  * ~150 s section is buffered behind the playhead.
  *
- * The head is not "index 0". When section 0 is already stored, the next
+ * The opening is not "index 0". When section 0 is already stored, the next
  * tick's first OmniVoice miss is section 1 (`job 252d55ad`). Keying the
  * rule off the index batched sections 1–6 together, and because a batch
  * returns only when every row finishes, playback stalled right after the
@@ -160,8 +194,8 @@ export function omnivoiceBatchRows(env: NodeJS.ProcessEnv = process.env): number
  * opening a second container; the next call is posted only once the previous
  * body has been read.
  */
-export function omnivoiceMissLimit(headFirst: boolean): number {
-  return headFirst ? 1 : omnivoiceBatchRows();
+export function omnivoiceMissLimit(opening: boolean): number {
+  return opening ? 1 : omnivoiceBatchRows();
 }
 
 export function omnivoiceSectionChars(env: NodeJS.ProcessEnv = process.env): number {

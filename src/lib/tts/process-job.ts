@@ -233,6 +233,7 @@ import { masterSlotCap, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import {
   commitSectionAudio,
   adoptLandedMasters,
+  adoptPageMastersAsTheyLand,
   promoteFinishedSections,
   recoverOrphanRawSections,
   repairReadySectionDurations,
@@ -1384,13 +1385,11 @@ async function stageOmniVoiceWave(opts: {
   /** The miss call's body is in and its rows are audio. */
   onResponse?: (status: number, indexes: number[]) => void;
   /**
-   * True on this chain's first dispatch (see `OmniVoiceStageHooks`). That
-   * call renders the lowest missing index alone, because it is the section
-   * the listener is waiting on.
+   * True while this chain is still delivering the sections the listener is
+   * waiting on (see `OmniVoiceStageHooks`). That call renders the lowest
+   * missing index alone.
    */
-  headFirst?: boolean;
-  /** This dispatch is about to post to the GPU. The chain counts these. */
-  onGpuBatch?: () => void;
+  opening?: boolean;
   /** Indexes already proven absent this tick. Not read again. */
   knownMiss?: Set<number>;
   /** Indexes already proven cached this tick. Not read again. */
@@ -1466,7 +1465,7 @@ async function stageOmniVoiceWave(opts: {
         // The head dispatch budgets one row, so the scan reads just enough
         // to locate the lowest miss and that miss renders alone. Later
         // dispatches budget a page.
-        limitFor: () => omnivoiceMissLimit(opts.headFirst === true),
+        limitFor: () => omnivoiceMissLimit(opts.opening === true),
         knownMiss,
         knownHit,
         retry: retrying,
@@ -1477,7 +1476,7 @@ async function stageOmniVoiceWave(opts: {
       })
     : {
         leading: [] as number[],
-        misses: opts.pending.slice(0, omnivoiceMissLimit(opts.headFirst === true)),
+        misses: opts.pending.slice(0, omnivoiceMissLimit(opts.opening === true)),
         reads: 0,
       };
   const { leading, misses } = scanned;
@@ -1521,10 +1520,8 @@ async function renderOmniVoiceMisses(
     pauseStyle?: string | null;
     userId?: string | null;
     onResponse?: (status: number, indexes: number[]) => void;
-    /** First GPU batch of this chain: the listener's next section. */
-    headFirst?: boolean;
-    /** Announce the GPU POST to the chain before it goes out. */
-    onGpuBatch?: () => void;
+    /** Opening call of this chain: the listener's next section. */
+    opening?: boolean;
     knownMiss?: Set<number>;
     knownHit?: Set<number>;
   },
@@ -1560,9 +1557,6 @@ async function renderOmniVoiceMisses(
     console.log(
       `[Job ${opts.jobId}] omnivoice dispatch since_pin_ms=${sincePin} prewarm_ms=${Date.now() - warmAt} sections=${misses.join(",")} speed=${(opts.pace ?? 1).toFixed(2)}`
     );
-    // This is the GPU call the chain counts. Announce it before the POST so
-    // a follow-up opened by `onResponse` is not treated as the head.
-    opts.onGpuBatch?.();
     const batch = await synthesizeOmniVoiceBatch({
       jobId: opts.jobId,
       catalogVoiceId: opts.catalogVoiceId,
@@ -2635,11 +2629,16 @@ async function runClaimedTick(
           }
         : omnivoiceBook
           ? {
+              // A short opening is what makes first audio early, and it is
+              // still a whole passage: the packer closes it on a sentence
+              // boundary, so it is ~30 s of speech rather than a one-line
+              // title. Section 1 then uses the steady target, and the
+              // opening dispatches render one section at a time so the
+              // listener never waits on a page.
               firstSectionMaxChars: Math.min(
                 OMNIVOICE_OPENING_SECTION_CHARS,
                 packChars
               ),
-              closeOpeningOnFirstSentence: true,
             }
           : {}),
       // Even packing is for parallel Fish workers, where sections only need to
@@ -3472,6 +3471,49 @@ async function runClaimedTick(
       // call still publishes it instead of rendering it twice.
       const knownMiss = new Set<number>();
       const knownHit = new Set<number>();
+      /**
+       * Write one landed master and republish the playlist.
+       *
+       * Runs per section, as that section's own master finishes, so a
+       * listener walking the book is never waiting on the slowest row of a
+       * page. Every write is lease-conditioned, so a page whose lease moved
+       * cannot clobber its successor.
+       */
+      const writeLandedMaster = async (segment: JobSegment) => {
+        await writeLock(async () => {
+          segments = upsertSegment(segments, segment);
+          const done = readyCount(segments);
+          await writeWithLease(
+            jobId,
+            lease,
+            `UPDATE jobs SET segments_json = ?, current_section = ?, progress = ?,
+               first_section_at = COALESCE(first_section_at, unixepoch()),
+               last_section_at = unixepoch(), updated_at = unixepoch()
+             WHERE id = ? AND processing_lease_token = ?`,
+            [
+              JSON.stringify(segments),
+              done,
+              narrationProgressPercent(done, total),
+              jobId,
+              lease,
+            ]
+          ).catch((err) => {
+            if (!(err instanceof LeaseLostError)) throw err;
+          });
+        });
+        await repairLivePlaylist({
+          jobId,
+          lease,
+          segments,
+          joinKinds: packed.map((section) => section.joinKind),
+          crossfadeMs:
+            typeof ttsOptions.crossfadeMs === "number"
+              ? ttsOptions.crossfadeMs
+              : undefined,
+          liveJoinOn,
+        });
+      };
+
       const publishOmniVoiceIndexes = async (
         indexes: number[],
         result?: OmniVoiceWaveResult
@@ -3498,6 +3540,16 @@ async function runClaimedTick(
             indexes,
             (index) => workSection(index, () => nextUnclaimed, staged?.openingAudio),
             masterSlotCap()
+          );
+          // A placement is accepted before the container writes its object.
+          // Adopt this page's masters as each one lands instead of leaving
+          // them for the tick-end pass, so playback is never held behind the
+          // slowest row of a page.
+          await adoptPageMastersAsTheyLand(
+            jobId,
+            segments,
+            indexes,
+            writeLandedMaster
           );
         } finally {
           cover.end();
@@ -3531,8 +3583,7 @@ async function runClaimedTick(
           warm: omnivoiceWarm,
           publishCached: publishOmniVoiceIndexes,
           onResponse: hooks.onResponse,
-          headFirst: hooks.headFirst,
-          onGpuBatch: hooks.onGpuBatch,
+          opening: hooks.opening,
           knownMiss,
           knownHit,
         });
@@ -3588,6 +3639,13 @@ async function runClaimedTick(
       } else if (switched === "modal" || switched === "fish") {
         clonePin = switched;
         omnivoiceFallback = true;
+      } else {
+        // The chain ran and did not hand the book to another engine. The
+        // sections it staged are this tick's work: the per-section claim
+        // below would speak them again, because a section is only a cache
+        // hit once its take has been written and mastered. That second
+        // render is a second GPU call for audio this tick already paid for.
+        modalPrefetchHandled = true;
       }
     }
     if (omnivoiceFallback) await noteCloneGpuWait(jobId, lease, job);

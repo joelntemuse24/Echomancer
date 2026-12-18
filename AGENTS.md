@@ -710,23 +710,27 @@ busy-not-cold backstop.
   not answer keeps the 3-minute claim. The new-book click still warms
   CPU. The container still scales down 10s after the last ping, and
   `min_containers` stays 0.
-  The head dispatch is one row: the call that renders the lowest missing
-  index — the section the listener is waiting on right now — always goes
-  alone, whatever that index is. It is not "section 0": when section 0 is
-  already stored, the next tick's head is section 1, and
-  batching it with 2–6 stalled playback right after the ~7.8 s opening on
-  `job 252d55ad` (a batch returns only when every row finishes). Every
-  later dispatch sends `OMNIVOICE_BATCH_SIZE` sections (default 6, max 8,
-  the container's `BATCH_MAX`) in one `generate`, which upstream decodes
-  as one batch across rows — the parallel path that a per-section POST
-  loop was paying for one at a time (85 s across five sections on that
-  job). By then the head section is already rendering or stored, so a
-  full section is buffered behind the playhead. The chain counts GPU
-  batches for this, not stage calls, because a cache-only stage call
-  never touches the GPU. The next POST starts only after
+  The opening dispatches are one row each: a call that renders one of the
+  first `OMNIVOICE_OPENING_SOLO_SECTIONS` (2) sections the listener is
+  waiting on always goes alone, whatever its index. It is not "section 0":
+  when section 0 is already stored, the next tick's opening call is
+  section 1, and batching it with 2–6 stalled playback right after the
+  ~7.8 s opening on `job 252d55ad` (a batch returns only when every row
+  finishes). Every later dispatch sends `OMNIVOICE_BATCH_SIZE` sections
+  (default 6, max 8, the container's `BATCH_MAX`) in one `generate`, which
+  upstream decodes as one batch across rows — the parallel path that a
+  per-section POST loop was paying for one at a time (85 s across five
+  sections on that job). The count is of sections **delivered**, not GPU
+  calls posted: the follow-up is posted as soon as the previous body is
+  read, which is before that body has been paused, cached and mastered, so
+  a counter of posts called the second call a head while nothing was
+  playable yet. The next POST starts only after
   that body is read, so a second container is not opened and `max_inputs`
   stays 1. The opening MP3 is stored for playback without waiting on the
-  Modal CPU master; later sections still master. The reference download
+  Modal CPU master; later sections still master, and each mastered section
+  is adopted the moment its own file lands rather than at the end of the
+  page, so playback is never held behind the slowest row of a batch.
+  The reference download
   starts beside the GPU warm, and a warm whose tab hid is still joined if
   that restore is in flight. A hold that already ended starts one
   `{warm:true}` at the beginning of the book, overlapping the reference,
@@ -1051,6 +1055,16 @@ busy-not-cold backstop.
   warm GPU does not wait on the sample. A book already pinned to Fish does not
   download it. (A legacy `drama3` row is re-pinned before this point, so it
   follows whichever real engine that resolves to.)
+- **The OmniVoice reference is built when the clone is created.**
+  `completeStoredClone` calls `prepareCloneReferenceForUse` after the row is
+  saved: the worker builds it inline (`prepareOwnedOmniVoiceReference`, the
+  same one-shot build a selection uses), and a serverless caller hands it to
+  the worker over `POST /clone-reference-prep` without waiting. The cut, the
+  Cohere transcript and the measured pace are about a minute of CPU work on a
+  cold sample, so paying it on the Clone screen keeps it out of the first
+  book's path to section 0. Best-effort: a failure leaves the clone saved and
+  the first use builds the reference again, and `isCurrent` rebuilds it after
+  an `OMNIVOICE_REFERENCE_VERSION` bump with no book-side work.
 - **The book's render is one container.** With `MODAL_S2_CONTROL_URL` set,
   every render (batch, single section, preview) is `s2_control` →
   `render_batch.spawn`. The worker does not POST `synthesize` or
@@ -1383,7 +1397,7 @@ A model whose name contains `minimax`, `speech-01`, or `speech-02`, or a voice t
 
 ## Job flow (take-home)
 
-1. `POST /api/jobs` `{ mode: "stock", jobKind: "takehome", catalogVoiceId, pdfStoragePath }` → `queued` when the text is ready, or `waiting` while the upload is still `uploaded` or `extracting`. The path is owner-checked with `getOwnedUploadByPath` (`pending` and streams stay `TEXT_NOT_READY`). A second tap for the same book and voice returns that live job, including one parked `waiting`. The reservation is `takehome_create_keys` (one statement). Historical duplicate rows are kept. The oldest live row is the one returned. A failed or cancelled book can be created again. Make audiobook opens the player, which shows "Reading your book" and calls `advanceStuckExtract` while it waits. The worker claims `waiting`, returns `deferred` on the first tick (the TTS slot is released, the drain cadence picks it up again), and adopts the upload's failure message if the read failed. `waiting` is not `queued` or `processing`, so a claim that only matches those two statuses does not pick it up. When a read finishes — the VM extract hook, Vercel `extractUploadedDocument`, a stall fail, and the Cloudflare Worker — that upload's `waiting` take-homes become `queued`, or `failed` with the upload's message, and the VM hook wakes the drain. A `waiting` job whose file is already `ready` or `failed` also counts as runnable, so a book created while its file was still being read gets a turn at the next wave even if that handoff was missed. The drain already claims `waiting`.
+1. `POST /api/jobs` `{ mode: "stock", jobKind: "takehome", catalogVoiceId, pdfStoragePath }` → `queued` when the text is ready, or `waiting` while the upload is still `uploaded` or `extracting`. The path is owner-checked with `getOwnedUploadByPath` (`pending` and streams stay `TEXT_NOT_READY`). A second tap for the same book and voice returns that live job, including one parked `waiting`. The reservation is `takehome_create_keys` (one statement). Historical duplicate rows are kept. The oldest live row is the one returned. A failed or cancelled book can be created again. Make audiobook opens the player, which shows "Reading your book" and calls `advanceStuckExtract` while it waits. The worker claims `waiting`, returns `deferred` on the first tick (the TTS slot is released, the drain cadence picks it up again), and adopts the upload's failure message if the read failed. `waiting` is not `queued` or `processing`, so a claim that only matches those two statuses does not pick it up. When a read finishes — the VM extract hook, Vercel `extractUploadedDocument`, a stall fail, and the Cloudflare Worker — that upload's `waiting` take-homes become `queued`, or `failed` with the upload's message, and the drain is woken. On the worker the extract child wakes it directly; on Vercel and Cloudflare the same hook now POSTs the worker's `POST /drain` (a body with no `jobId` drains, rather than targeting one book) after it queues the book, so a book does not wait out the 15s poll with its text already stored. The wake is best-effort: a missing or failed worker call leaves the book to the poll. A `waiting` job whose file is already `ready` or `failed` also counts as runnable, so a book created while its file was still being read gets a turn at the next wave even if that handoff was missed. The drain already claims `waiting`.
 2. Worker claims the lease and synthesizes a batch per tick, many ticks per invocation. Edge and Google pack toward `ceil(chars / 8)` per section (floor 1,500, cap the voice max — 4,000 for Standard), breaking on a paragraph or sentence. The first section is about 1,500 characters for every provider except Kokoro, including Fish, and it ends on a sentence. Kokoro keeps its shorter opening because a Kokoro section is already under that. A longer opening was past the clone first-light wall. A heading does not close a section until it holds about 1,500 characters; a shorter chapter stays a marker inside the section, and finalize times it from that text offset. Edge and Google run a rolling pool: the tick claims the next claimable index whenever a lane frees instead of waiting on the slowest claim in one batch (`TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`, default 8, up to 16; with a tick deadline the pool keeps claiming until that deadline, and with no deadline a no-deadline tick keeps the fan-out-sized claim budget). Claims are in-memory and every finished section writes `segments_json`, so a restarted worker re-claims only unfinished sections. Fish and clones stay on the account cap (4, or 5 when nothing live is in flight) even when the tick is 8. A Fish book whose pack leaves a short tail after a multiple of 5 folds that tail into the previous section when it is the same chapter and still under the hard max. A 429 or 503 from Edge or Google halves how many of those sections stay in flight; the section still retries with `TTS_RETRY_BACKOFF_MS`. Each finished section is checked while the rest of the wave continues. Transcription is **self-hosted Whisper by default** (`TTS_QA_PROVIDER=local`, `scripts/whisper-qa.py`, `faster-whisper` `base` int8 on CPU): no API key, no per-minute bill, about 5% WER at RTF ~0.02. Kokoro CPU books and S2 clone books do not transcribe: no Whisper process, no whisper CPU task, and no transcript retry. They still retry one take on silence, on a duration more than 25% short of the calibrated characters-per-second rate (a long take is kept), and (clones) on a truncated take. Whisper keeps up with full-book generation and checks whole-book sections from index 2 onward. Indexes 0 and 1 still get duration and silence checks. Hosted Nova-3 QA still covers the opening sections when enabled. `TTS_QA_PROVIDER=deepgram` selects the older hosted `deepgram/nova-3` path through `OPENROUTER_API_KEY` (5s wall cap, worker thread), and `TTS_QA_PROVIDER=off` or `TTS_SECTION_QA_ENABLED=0` skips the check. An unrecognised provider value falls back to `local`, never to the paid endpoint. Local transcription is capped at `audioSeconds x 0.4` wall (10s floor, 180s ceiling) via `TTS_QA_WHISPER_BUDGET_MS`. Duration is read from the MP3 or WAV bytes in process. A repeated or missing run of 6+ words, word error over 15%, or duration more than 25% off the calibrated characters-per-second rate regenerates that section once, then splits at the nearest sentence and keeps the lower-error take. A transcript error, or a wait past the cap, keeps the audio and does not stop the book. When no transcriber can run, the worker logs the reason once (`qa skipped: whisper sidecar missing` or `qa skipped: deepgram needs OPENROUTER_API_KEY`) and finishes the book. One log line per checked section.
 3. Progress lands in `segments_json` / `next_section_index`; the job returns to `queued` between waves
 4. Each section is mastered as soon as it is synthesized. Ready sections of one book master together, up to that book's fair share of the CPU fleet (default 4, the same fair-slot rule as provider slots). A section is published when its master finishes, and playback stays in index order. Stock, Kokoro (Drew, Heart, Walter, George), Fish, and Paradee use the podcast chain: high-pass, low-mid cut, presence, light de-ess, loudnorm −16 LUFS / −1.5 dBTP, 44.1 kHz mono 128 kbps. A Modal clone section uses the S2 spectral chain (already applied in the container) and loudnorm −19 LUFS / −3 dBTP (`MODAL_S2_MASTERING`). Both graphs insert the shared voice curve (`src/lib/tts/voice-eq.ts`, `TTS_VOICE_EQ=0` turns it off) immediately before loudnorm, in that same ffmpeg pass. Loudnorm is measured, then applied. ffmpeg and ffprobe for that pass are asynchronous, and ffmpeg in flight is capped at the CPU count, so one section's master does not freeze the other sections' QA. True peak at −1.5 keeps a short, peaky take a little under −16; it is not run through loudnorm again. Finish downloads the mastered sections together and packet-copies them. The splice search stops once a frame is comfortably quiet. The mix slice starts on a frame run the indexer accepted: a two-header coincidence inside the first frame is not a cut, and ffmpeg 8 rejects that file (exit 183, invalid data). A candidate that still fails to decode is skipped. When the rolling `full.mp3` already covers every section, finish does not place the Modal concat (and does not wait out `CPU_DISPATCH_ACCEPT_MS`). Those short ffmpeg calls are not held behind the section-master CPU cap. The crossfade is a short re-encode of the join window (under about two seconds), not a second pass over the book. The splice is kept when its sample step matches the audio beside it. A consonant in the window is not a click. A bad frame is skipped. A section that skipped the pass, or a mix with older unmastered sections, still uses the full-book encode. If every section was already mastered and the join still fails, finish crossfades and encodes without running loudnorm again. Frame positions come from the MP3 headers, so a long book does not start one ffprobe per section. A section under four seconds is re-encoded with the same crossfade into its neighbor (the rest of that neighbor stays a packet copy), so one heading does not send the book through the full encode. The fallback encode is limited to the decoded audio, and an upload that already landed is not marked failed when the lease has moved on. DeepFilter opt-in stays on the full encode (`TTS_SECTION_MASTER=0` forces it).

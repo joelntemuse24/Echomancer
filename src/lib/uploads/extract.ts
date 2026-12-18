@@ -129,12 +129,34 @@ export async function extractUploadedDocument(
   try {
     return await readUploadedDocument(uploadId, options);
   } finally {
-    await releaseWaitingTakehomesForUpload(uploadId).catch((err) => {
-      console.error(
-        `[extract] waiting take-homes stayed parked for ${uploadId}`,
-        err instanceof Error ? err.message : err
-      );
-    });
+    await releaseWaitingTakehomesForUpload(uploadId)
+      .then(async (released) => {
+        // A read that finished here unblocked a parked book. The worker's own
+        // extract child wakes its drain; this host has to do the same or the
+        // book waits out the 15s poll with its text already stored.
+        if (released.queued > 0) await wakeTakehomeDrain();
+      })
+      .catch((err) => {
+        console.error(
+          `[extract] waiting take-homes stayed parked for ${uploadId}`,
+          err instanceof Error ? err.message : err
+        );
+      });
+  }
+}
+
+/** Best-effort drain wake for a book this host just unblocked. */
+async function wakeTakehomeDrain(): Promise<void> {
+  try {
+    const { requestWorkerDrain, takehomeWorkerUrl } = await import(
+      "@/lib/jobs/takehome-worker-client"
+    );
+    // On the worker itself the child already wakes the local drain; POSTing
+    // back to this process would be a loopback request for nothing.
+    if (!takehomeWorkerUrl()) return;
+    await requestWorkerDrain();
+  } catch {
+    /* the poll cadence is the fallback */
   }
 }
 

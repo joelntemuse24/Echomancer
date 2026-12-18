@@ -288,13 +288,12 @@ describe("OmniVoice batch dispatch", () => {
     expect(calls).toBe(2);
   });
 
-  it("keeps the head slot for the first GPU batch when section 0 is already stored", async () => {
-    // A stage call that stages an already-stored section 0 without
-    // touching the GPU does not spend the head slot. The follow-up it
-    // triggers is still the first GPU batch, so it must render the
-    // listener's next section alone (`job 252d55ad` stalled right after
-    // the ~7.8 s opening).
-    const heads: boolean[] = [];
+  it("keeps the opening slot for an already-stored section 0", async () => {
+    // A stage call that stages an already-stored section 0 without touching
+    // the GPU still counts as delivered, so the follow-up it triggers
+    // renders the listener's next section alone (`job 252d55ad` stalled
+    // right after the ~7.8 s opening).
+    const opening: boolean[] = [];
     let calls = 0;
     await chainOmniVoiceBatches({
       stage: async (hooks) => {
@@ -306,8 +305,7 @@ describe("OmniVoice batch dispatch", () => {
           return { staged: [0] };
         }
         if (id >= 3) return null;
-        heads.push(hooks.headFirst);
-        hooks.onGpuBatch();
+        opening.push(hooks.opening);
         hooks.onResponse(200, [id]);
         return { staged: [id] };
       },
@@ -315,29 +313,49 @@ describe("OmniVoice batch dispatch", () => {
         value && typeof value === "object" && "staged" in value ? value.staged : null,
       publish: async () => undefined,
     });
-    // First real GPU batch is the head; everything after it may batch.
-    expect(heads[0]).toBe(true);
-    expect(heads.slice(1).every((head) => head === false)).toBe(true);
+    expect(opening).toEqual([true, false]);
   });
 
-  it("counts a GPU batch as the head even when a later call starts the chain", async () => {
-    // When the first stage call itself posts to the GPU, it is the head.
-    const heads: boolean[] = [];
+  it("posts the second opening section alone before any page batches", async () => {
+    // The follow-up call is posted as soon as the previous body is read,
+    // which is before that body has been paused, cached and mastered. The
+    // section behind a short opener must therefore still render alone: a
+    // six-row page here is the stall a listener hears right after the
+    // opening.
+    const opening: boolean[] = [];
+    let calls = 0;
+    await chainOmniVoiceBatches({
+      stage: async (hooks) => {
+        const id = calls;
+        calls += 1;
+        if (id >= 4) return null;
+        opening.push(hooks.opening);
+        hooks.onResponse(200, [id]);
+        return { staged: [id] };
+      },
+      staged: (value) =>
+        value && typeof value === "object" && "staged" in value ? value.staged : null,
+      publish: async () => undefined,
+    });
+    expect(opening).toEqual([true, true, false, false]);
+  });
+
+  it("counts a whole opening page as delivered", async () => {
+    const opening: boolean[] = [];
     let calls = 0;
     await chainOmniVoiceBatches({
       stage: async (hooks) => {
         const id = calls;
         calls += 1;
         if (id >= 2) return null;
-        heads.push(hooks.headFirst);
-        hooks.onGpuBatch();
-        hooks.onResponse(200, [id]);
-        return { staged: [id] };
+        opening.push(hooks.opening);
+        hooks.onResponse(200, [0, 1]);
+        return { staged: [0, 1] };
       },
       staged: (value) =>
         value && typeof value === "object" && "staged" in value ? value.staged : null,
       publish: async () => undefined,
     });
-    expect(heads).toEqual([true, false]);
+    expect(opening).toEqual([true, false]);
   });
 });
