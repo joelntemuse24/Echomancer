@@ -2426,8 +2426,12 @@ books or doubling provider calls:
   (`queueWaitingAfterExtract`). A past `deadline_at` stops that watch
   and leaves the book to the drain. A txt or markdown upload is claimed
   on the worker and read by the warm extract child instead, including
-  when the runner is Modal. PDF and EPUB stay on the container. The
-  child is the same parser, and its finish handler is the same wake.
+  when the runner is Modal. A PDF whose `pdftotext -raw` output has more
+  words than pages is read on that same child. The pages are unwrapped
+  and cleaned by the existing PDF passes, and the child's finish handler
+  is the same wake. A PDF with no more words than pages (a scan), or a
+  missing or failed `pdftotext`, stays on the container, and so does
+  EPUB. The worker host needs `poppler-utils`.
   Inside the container, an extract does not spawn `node --import tsx`
   per task. One `cpu-once.ts --serve` process stays up, and
   `{"warm": true}` starts it. Master, concat, whisper, and the reference

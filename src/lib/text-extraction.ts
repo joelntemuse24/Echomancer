@@ -188,6 +188,8 @@ export async function pdfOutlineTitles(
 }
 
 async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
+  const fromPoppler = await extractPdfWithPdftotext(bytes);
+  if (fromPoppler) return fromPoppler;
   const { extractText, getDocumentProxy } = await import("unpdf");
   let unwrapped = "";
   let outline: { title: string; level: number; pageIndex?: number }[] = [];
@@ -267,6 +269,33 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
     }
   }
   return { text, hint };
+}
+
+/**
+ * `pdftotext` lives in a Node-only module. The Cloudflare extract worker
+ * bundles this file and has no poppler binary, so the import stays here
+ * and a failure falls through to unpdf.
+ */
+async function extractPdfWithPdftotext(bytes: Uint8Array): Promise<ExtractedDocument | null> {
+  try {
+    const { readPdfTextLayer } = await import("@/lib/pdf-pdftotext");
+    const layer = await readPdfTextLayer(bytes);
+    if (layer.kind !== "text") return null;
+    const unwrappedPages = unwrapPdfPagesDetailed(layer.pages);
+    const text = normalizeExtractedText(unwrappedPages.text);
+    if (!text.trim()) return null;
+    const hint = headingLinesHint();
+    const pageProbes = layer.pages.map((page) => page.replace(/\s+/g, " ").trim());
+    if (unwrappedPages.pageStarts.length > 0) {
+      hint.pageProbes = pageProbes;
+      hint.pageStarts = relocatePageStarts(text, pageProbes, unwrappedPages.pageStarts);
+    }
+    const tocLines = contentsLinesFromPages(layer.pages);
+    if (tocLines.length > 0) hint.tocLines = tocLines;
+    return { text, hint };
+  } catch {
+    return null;
+  }
 }
 
 function pdfPageStrings(text: unknown): string[] {
