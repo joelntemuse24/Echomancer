@@ -3,14 +3,16 @@
  *
  * Three open columns, the way a quiet pricing page is set: the plan name,
  * the price, a short list, and one action. No cards. The recommended tier
- * is the one with a filled button. Copy comes from `PLANS`, so the page
- * cannot advertise a limit the enforcement does not use. The signed-in
- * reader's own plan comes from `resolvePlan`, so "Current plan" cannot
- * disagree with the quota either.
+ * is the one with a filled button. The heading is set in Cormorant SC,
+ * so "listen more" is drawn with the small-cap letters. Copy comes from
+ * `PLANS`, so the page cannot advertise a limit the enforcement does not
+ * use. The signed-in reader's own plan comes from `resolvePlan`, so
+ * "Current plan" cannot disagree with the quota either.
  */
 
 import Link from "next/link";
 import type { Metadata } from "next";
+import { Cormorant_SC } from "next/font/google";
 import { cookies } from "next/headers";
 import { BillingButton } from "@/components/pricing-actions";
 import { Wordmark } from "@/components/wordmark";
@@ -28,6 +30,12 @@ export const metadata: Metadata = {
 };
 
 const ORDER: PlanId[] = ["standard", "go", "premium"];
+
+/** Real small caps. Lowercase "listen more" is the small-cap alphabet. */
+const smallCaps = Cormorant_SC({
+  subsets: ["latin"],
+  weight: "400",
+});
 
 /** What a tier includes, in the listener's words. */
 function features(plan: Plan): string[] {
@@ -86,7 +94,7 @@ export default async function PricingPage() {
           <Wordmark size="mark" />
         </Link>
       </p>
-      <h1 className="font-serif text-2xl tracking-[0.22em] text-foreground [font-variant-caps:small-caps]">
+      <h1 className={`${smallCaps.className} text-2xl font-normal tracking-[0.14em] text-foreground`}>
         listen more
       </h1>
 
