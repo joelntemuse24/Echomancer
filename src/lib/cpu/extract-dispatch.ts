@@ -7,6 +7,7 @@
  * child uses.
  */
 
+import { detectFormat, type DocumentFormat } from "@/lib/document-formats";
 import { CPU_ROW_POLL_MS, cpuRunner, runCpuTask } from "@/lib/cpu/runner";
 import {
   CPU_TASK_LEASE_SECONDS,
@@ -19,7 +20,36 @@ import {
   heartbeatCpuTask,
   type CpuTaskStatus,
 } from "@/lib/cpu/tasks";
+import { getUploadById, type UploadRow } from "@/lib/turso/uploads";
 import { startNodeExtract } from "@/worker/node-extract";
+
+const STRUCTURED: ReadonlySet<DocumentFormat> = new Set([
+  "pdf",
+  "epub",
+  "docx",
+  "rtf",
+  "mobi",
+]);
+
+/**
+ * Plain text stays on the warm worker. Extract moved to Modal so a full
+ * host would not spend its CPU on ffmpeg and on parsing a large PDF or
+ * EPUB (`b03dcc4d`). A txt or markdown file does neither, and the warm
+ * child already wakes the drain when it finishes. The bytes are read by
+ * the same extractor, so the cleaned text does not change.
+ */
+export function plainTextExtract(row: Pick<UploadRow, "file_name" | "content_type" | "format">): boolean {
+  const name = row.file_name || "";
+  const declared = detectFormat(name, row.content_type || undefined);
+  if (STRUCTURED.has(declared)) return false;
+  if (row.format && STRUCTURED.has(row.format as DocumentFormat)) return false;
+  if (row.format === "txt" || declared === "txt") return true;
+  const base = name.split(/[/\\]/).pop() || name;
+  const ext = base.includes(".") ? base.split(".").pop()?.toLowerCase() || "" : "";
+  if (ext === "md" || ext === "markdown") return true;
+  const mime = (row.content_type || "").split(";")[0]?.trim().toLowerCase() || "";
+  return mime === "text/markdown" || mime === "text/x-markdown";
+}
 
 const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);
 
@@ -65,7 +95,9 @@ export async function acceptDocumentExtract(
     );
   }
 
-  if (cpuRunner() === "modal") {
+  const upload = await getUploadById(uploadId).catch(() => null);
+  // PDF and EPUB stay on Modal. Plain text uses the warm child below.
+  if (cpuRunner() === "modal" && !(upload && plainTextExtract(upload))) {
     void runCpuTask(id)
       .then(async (result) => {
         if (result === "done" || result === "failed" || result === "cancelled") {
