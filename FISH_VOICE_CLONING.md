@@ -115,7 +115,7 @@ The preview bake does not wait on the S2 pool. Books still may.
 
 The bake passes `cloneProviderPin: "fish"` and `allowFallback: false`. A Fish
 failure is an error, not a take from another engine, and it is not a cold-GPU
-error. The book path may still fall from S2 to direct Fish (the same voice).
+error. An S2 or OmniVoice failure does not continue on Fish.
 Drama 3 was a different voice and is gone.
 
 We intentionally **do not** proxy Fish's WebSocket `/v1/tts/live` on Vercel:

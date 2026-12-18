@@ -71,9 +71,9 @@ export const MODAL_CLONE_USAGE_ACTION = "modal_s2_clone";
  *
  *   - `modal` — the self-hosted S2-Pro pool. This is the clone engine.
  *   - `fish`  — the direct Fish API, which is the engine that trained the
- *               reference and can therefore speak it with the real private
- *               model. It is the only *other* engine that is genuinely the
- *               same voice, so a rollback to it is not a narrator change.
+ *               reference. It is a primary engine (`CLONE_TTS_PROVIDER=fish`
+ *               or a stored `provider_pin=fish`), not a fallback from
+ *               OmniVoice or S2.
  *
  * Drama 3 is gone. It re-cloned the raw sample through a different hosted
  * model, so a take it produced was a neighbour of the customer's voice, not
@@ -136,8 +136,8 @@ export const CLONE_PROVIDER_SWITCH_WARNING =
 /**
  * Shown when the deferred wait for a warm container ran out.
  *
- * This warning is now only ever attached to a book that finished on **Fish**,
- * the same voice, after the S2 pool could not start. Nothing is substituted.
+ * No longer written. A book that already carries it finished on Fish before
+ * that fallback was removed. A new failure stops the book instead.
  */
 export const CLONE_COLD_TIMEOUT_WARNING =
   "Your cloned voice took too long to start on the fast engine, so the rest of this book was made with the same voice on the backup engine.";

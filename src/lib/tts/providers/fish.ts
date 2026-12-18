@@ -24,7 +24,6 @@ import {
   insideFishSlot,
   runInsideFishSlot,
 } from "@/lib/tts/fish-slots";
-import { ProviderSlotBusyError } from "@/lib/tts/provider-slots";
 import { FISH_SEEDED_VOICES } from "@/lib/tts/catalog/allowlist";
 import { isCuratedFishStockVoice } from "@/lib/tts/curated-fish-stock";
 import { fishHostedSampling } from "@/lib/tts/fish-performance";
@@ -285,9 +284,9 @@ function buildTtsBody(
  * Which clone engine this call may use.
  *
  * A take-home book is pinned once (`jobs.provider_pin`) so it cannot change
- * narrator halfway through. Live Listen has no pin and uses the product
- * engine, with direct Fish as the only stand-in — the same voice, because Fish
- * trained the reference. Drama 3 is never chosen, here or anywhere.
+ * narrator halfway through. Live Listen uses that same engine. An OmniVoice
+ * or S2 failure is that engine's error. Fish runs only when it is the
+ * engine already selected. Drama 3 is never chosen, here or anywhere.
  *
  * `SynthesizeInput.allowFallback === false` means the caller has decided this
  * book may not switch engines, so a failure is rethrown instead of being
@@ -318,14 +317,10 @@ export async function openFishTtsStream(
   latency: FishLatency,
   opts?: { skipModal?: boolean }
 ): Promise<Response> {
-  // Cloned voices: the pinned engine, then direct Fish. Both speak the same
-  // clone — Fish is the account that trained it — so this is not a narrator
-  // change. There is no Drama 3 rung: a take from it is a different voice, and
-  // substituting one is how a Drama render once ended up stored and served as
-  // "the S2 preview". A failed OmniVoice call continues on Fish. It does not
-  // call S2.
+  // Cloned voices speak on the engine already selected. A failed OmniVoice
+  // or S2 call throws. It does not continue on Fish, and a failed OmniVoice
+  // call does not call S2. Fish below is the selected engine, not a fallback.
   const pin = pinnedCloneProvider(input);
-  const mayFallback = input.allowFallback !== false;
   // A legacy `drama3` row is resolved to a real engine rather than failing.
   const engine: CloneProviderChoice | null =
     pin === "drama3"
@@ -343,11 +338,7 @@ export async function openFishTtsStream(
       });
     } catch (err) {
       input.signal?.throwIfAborted();
-      if (!mayFallback) throw err;
-      console.warn(
-        "[clone-tts] OmniVoice failed; falling back to direct Fish:",
-        err instanceof Error ? err.message : err
-      );
+      throw err;
     }
   }
   // An unpinned call (Live Listen) uses S2 when that is the configured engine
@@ -364,35 +355,17 @@ export async function openFishTtsStream(
       });
     } catch (err) {
       input.signal?.throwIfAborted();
-      // A full GPU cap is not an engine failure. Falling through would
-      // speak on Fish and leave the Modal permit unused as a limit.
-      if (err instanceof ProviderSlotBusyError) throw err;
-      if (!mayFallback) {
-        // A pinned book parks (cold) or fails visibly instead of switching
-        // engine. Cold is not an error: the worker comes back later.
-        throw err;
-      }
-      console.warn(
-        "[clone-tts] Modal S2 failed; falling back to direct Fish (same voice):",
-        err instanceof Error ? err.message : err
-      );
+      // A full GPU cap throws here too. It is not spoken on Fish.
+      throw err;
     }
   }
-  if (engine && engine !== "modal" && engine !== "fish" && engine !== "omnivoice") {
-    throw new Error(`Unknown clone provider pin: ${engine}`);
+  if (engine && engine !== "fish") {
+    throw new Error(
+      `Clone provider ${engine} failed and this book may not switch engines`
+    );
   }
-  // `engine`, not `pin`: a legacy `drama3` row has already been resolved to a
-  // real engine above, and forcing it to fail would strand that book.
-  if (engine && engine !== "fish" && engine !== "omnivoice" && !mayFallback) {
-    throw new Error(`Clone provider ${engine} failed and this book may not switch engines`);
-  }
-  if (engine === "omnivoice" && !mayFallback) {
-    throw new Error("Clone provider omnivoice failed and this book may not switch engines");
-  }
-  // Fish is the last rung, and it is only reached when this voice is a Fish
-  // clone that Fish can synthesize from its private reference. A clone with no
-  // reference id has nowhere left to go; failing loudly is the whole point of
-  // removing the Drama rung.
+  // Fish runs only when it is the selected engine. A clone with no
+  // reference id has nowhere left to go.
   if (isFishCloneCatalogId(input.catalogVoiceId) && !shouldAttachFishReferenceId({
     voiceId: input.voiceId,
     catalogVoiceId: input.catalogVoiceId,
@@ -500,11 +473,7 @@ export async function startFishHttpStream(
       };
     } catch (err) {
       input.signal?.throwIfAborted();
-      if (input.allowFallback === false) throw err;
-      console.warn(
-        "[clone-tts] OmniVoice failed; falling back to direct Fish:",
-        err instanceof Error ? err.message : err
-      );
+      throw err;
     }
   }
   // Modal first, and only a Modal permit. A full lane throws. It does not
@@ -520,13 +489,7 @@ export async function startFishHttpStream(
       };
     } catch (err) {
       input.signal?.throwIfAborted();
-      if (err instanceof ProviderSlotBusyError || input.allowFallback === false) {
-        throw err;
-      }
-      console.warn(
-        "[clone-tts] Modal S2 failed; falling back to direct Fish (same voice):",
-        err instanceof Error ? err.message : err
-      );
+      throw err;
     }
   }
   const endLive = await beginLiveFish();

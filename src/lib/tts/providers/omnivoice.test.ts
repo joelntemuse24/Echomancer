@@ -7,11 +7,11 @@ import { usesModalClone } from "./modal-clone";
 import {
   omnivoiceBatchRows,
   omnivoiceMissLimit,
-  omnivoiceFallbackPin,
   omnivoiceTimeoutHoldSec,
   omnivoiceTimeoutMs,
 } from "./omnivoice-config";
 import {
+  OmniVoiceProviderError,
   setOmniVoiceCallCancellerForTests,
   synthesizeOmniVoice,
   synthesizeOmniVoiceBatch,
@@ -63,24 +63,6 @@ describe("OmniVoice is the default clone engine", () => {
     expect(omnivoiceBatchRows({} as NodeJS.ProcessEnv)).toBe(6);
     expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "99" } as NodeJS.ProcessEnv)).toBe(8);
     expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "3" } as NodeJS.ProcessEnv)).toBe(3);
-  });
-
-  it("falls back to Fish, otherwise nothing", () => {
-    expect(
-      omnivoiceFallbackPin({
-        MODAL_S2_TTS_URL: "https://acme--s2.modal.run",
-        FISH_API_KEY: "k",
-      } as NodeJS.ProcessEnv)
-    ).toBe("fish");
-    expect(
-      omnivoiceFallbackPin({
-        MODAL_S2_TTS_URL: "https://acme--s2.modal.run",
-      } as NodeJS.ProcessEnv)
-    ).toBeNull();
-    expect(
-      omnivoiceFallbackPin({ FISH_AUDIO_API_KEY: "k" } as NodeJS.ProcessEnv)
-    ).toBe("fish");
-    expect(omnivoiceFallbackPin({} as NodeJS.ProcessEnv)).toBeNull();
   });
 
   it("posts the reference, the transcript, and the section text", async () => {
@@ -350,9 +332,10 @@ describe("OmniVoice is the default clone engine", () => {
     expect(updates[1]?.[1]?.[0]).toBeGreaterThan(inserts[1]?.[1]?.[10] as number);
   });
 
-  it("posts OmniVoice once when live listen falls through", async () => {
+  it("posts OmniVoice once and does not continue on Fish", async () => {
     vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
     vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    vi.stubEnv("FISH_API_KEY", "test-fish");
     vi.stubEnv("MODAL_S2_TTS_URL", "");
     vi.mocked(queryOne).mockResolvedValue({
       sample_storage_path: "clones/saved/sample.wav",
@@ -374,7 +357,7 @@ describe("OmniVoice is the default clone engine", () => {
         voiceId: "private-fish-id",
         catalogVoiceId: "clone:saved-id",
       })
-    ).rejects.toThrow(/FISH_API_KEY/);
+    ).rejects.toThrow(OmniVoiceProviderError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(omnivoiceTimeoutMs({ OMNIVOICE_TIMEOUT_MS: "420000" } as NodeJS.ProcessEnv)).toBe(
       600_000
