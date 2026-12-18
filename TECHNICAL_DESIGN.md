@@ -2420,7 +2420,20 @@ books or doubling provider calls:
   (default 20s), not the container budget. A timeout, a reset, or a
   response that never completed leaves the lease live and returns
   `accepted`, so a late owner can still finish and a second caller does
-  not POST. `429`, `400`, and `401` release that placement. A connection
+  not POST. An extract that comes back `accepted` keeps reading that
+  row at `CPU_ROW_POLL_MS` until it is `done`, `failed`, or `cancelled`,
+  then runs the same extract-finished wake the local child uses
+  (`queueWaitingAfterExtract`). A past `deadline_at` stops that watch
+  and leaves the book to the drain. A txt or markdown upload is claimed
+  on the worker and read by the warm extract child instead, including
+  when the runner is Modal. PDF and EPUB stay on the container. The
+  child is the same parser, and its finish handler is the same wake.
+  Inside the container, an extract does not spawn `node --import tsx`
+  per task. One `cpu-once.ts --serve` process stays up, and
+  `{"warm": true}` starts it. Master, concat, whisper, and the reference
+  cut still spawn `cpu-once.ts <taskId>`. The container has to be
+  redeployed before that process is the one production runs. A worker
+  restart does not load it. `429`, `400`, and `401` release that placement. A connection
   that never opened (`ECONNREFUSED`, `ENOTFOUND`) releases it too. A
   `RemoteCallRefused` of `budget` or `cancelled` is the same release: the
   log is `result: deferred` with that code, and the row is not left

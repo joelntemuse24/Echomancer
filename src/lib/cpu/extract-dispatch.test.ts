@@ -1,0 +1,171 @@
+/**
+ * Modal extract returns as soon as the container accepts. The drain still
+ * has to move when that read finishes, on the same wake the local child uses.
+ */
+
+import { createServer, type Server } from "node:http";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { acceptDocumentExtract } from "@/lib/cpu/extract-dispatch";
+import { completeCpuTask, getCpuTask } from "@/lib/cpu/tasks";
+import { execute } from "@/lib/turso";
+import { resetDatabase, USER_A } from "@/test/harness";
+import {
+  installExtractChildSpawner,
+  resetNodeExtractForTests,
+  setExtractFinishedHandler,
+} from "@/worker/node-extract";
+
+function listen(): Promise<{ server: Server; url: string; posts: () => number }> {
+  let posts = 0;
+  const server = createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      posts += 1;
+      res.writeHead(202, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, accepted: true }));
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      resolve({ server, url: `http://127.0.0.1:${port}/`, posts: () => posts });
+    });
+  });
+}
+
+async function close(server: Server): Promise<void> {
+  server.closeAllConnections?.();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+describe("modal extract wake", () => {
+  let server: Server | null = null;
+
+  beforeEach(async () => {
+    await resetDatabase();
+    delete process.env.CPU_RUNNER;
+    delete process.env.MODAL_CPU_URL;
+  });
+
+  afterEach(async () => {
+    resetNodeExtractForTests();
+    if (server) await close(server);
+    server = null;
+    delete process.env.CPU_RUNNER;
+    delete process.env.MODAL_CPU_URL;
+  });
+
+  it("wakes once the accepted Modal extract row finishes", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const wakes: string[] = [];
+    const accepted = await acceptDocumentExtract("upload-modal", () => {
+      wakes.push("upload-modal");
+    });
+    expect(accepted).toEqual({ started: true, queued: true });
+    expect(wakes).toEqual([]);
+    await vi.waitFor(async () => {
+      const row = await getCpuTask("extract:upload-modal");
+      expect(row?.status).toBe("claimed");
+      expect(row?.owner_token).toBeTruthy();
+    });
+    const row = await getCpuTask("extract:upload-modal");
+    expect(await completeCpuTask(row!.id, row!.owner_token!)).toBe(true);
+    await vi.waitFor(() => {
+      expect(wakes).toEqual(["upload-modal"]);
+    });
+    expect(live.posts()).toBe(1);
+  });
+
+  it("reads txt and markdown on the warm worker and still posts a PDF to Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const sent: { type?: string; uploadId?: string }[] = [];
+    const finished: string[] = [];
+    setExtractFinishedHandler((uploadId) => finished.push(uploadId));
+    installExtractChildSpawner(() => {
+      const listeners: ((message: unknown) => void)[] = [];
+      return {
+        send(message: unknown) {
+          const body = message as { type?: string; uploadId?: string };
+          sent.push(body);
+          queueMicrotask(() => {
+            for (const listener of listeners) {
+              listener({ type: "done", requestId: 1, status: "ready", heapMb: 1 });
+            }
+          });
+          return true;
+        },
+        on(event: string, listener: (message: unknown) => void) {
+          if (event === "message") {
+            listeners.push(listener);
+            queueMicrotask(() => listener({ type: "ready" }));
+          }
+          return this;
+        },
+        once() {
+          return this;
+        },
+        removeAllListeners() {
+          return this;
+        },
+        kill() {
+          return true;
+        },
+      };
+    });
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES (?, ?, ?, ?, ?, ?, 'uploaded', ?)`,
+      ["up-txt", USER_A, "pdfs/up-txt/source.txt", "pdfs/up-txt/source.txt", "notes.txt", "txt", "text/plain"]
+    );
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES (?, ?, ?, ?, ?, NULL, 'uploaded', ?)`,
+      ["up-md", USER_A, "pdfs/up-md/source.md", "pdfs/up-md/source.md", "notes.md", "text/markdown"]
+    );
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES (?, ?, ?, ?, ?, ?, 'uploaded', ?)`,
+      ["up-pdf", USER_A, "pdfs/up-pdf/source.pdf", "pdfs/up-pdf/source.pdf", "book.pdf", "pdf", "application/pdf"]
+    );
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES (?, ?, ?, ?, ?, ?, 'uploaded', ?)`,
+      ["up-epub", USER_A, "pdfs/up-epub/source.epub", "pdfs/up-epub/source.epub", "book.epub", "epub", "application/epub+zip"]
+    );
+
+    const txt = await acceptDocumentExtract("up-txt", () => {});
+    const md = await acceptDocumentExtract("up-md", () => {});
+    const pdf = await acceptDocumentExtract("up-pdf", () => {});
+    const epub = await acceptDocumentExtract("up-epub", () => {});
+    await vi.waitFor(() => {
+      expect(sent.some((message) => message.uploadId === "up-txt")).toBe(true);
+      expect(sent.some((message) => message.uploadId === "up-md")).toBe(true);
+      expect(finished).toEqual(["up-txt", "up-md"]);
+    });
+    expect(sent.some((message) => message.uploadId === "up-pdf")).toBe(false);
+    expect(txt.queued || txt.started).toBe(true);
+    expect(md.queued || md.started).toBe(true);
+    expect(pdf).toEqual({ started: true, queued: true });
+    expect(epub).toEqual({ started: true, queued: true });
+    expect(sent.some((message) => message.uploadId === "up-pdf")).toBe(false);
+    expect(sent.some((message) => message.uploadId === "up-epub")).toBe(false);
+    await vi.waitFor(() => {
+      expect(live.posts()).toBe(2);
+    });
+    for (const id of ["extract:up-pdf", "extract:up-epub"]) {
+      const row = await getCpuTask(id);
+      if (row?.status === "claimed" && row.owner_token) {
+        await completeCpuTask(row.id, row.owner_token);
+      }
+    }
+    const child = sent.find((message) => message.uploadId === "up-txt");
+    expect(child?.type).toBe("extract");
+  });
+});
