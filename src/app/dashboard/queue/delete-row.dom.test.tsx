@@ -96,6 +96,14 @@ describe("library delete", () => {
 
   it("moves a title into a folder from its menu and opens it from the Library", async () => {
     render(<QueuePage />);
+    const titles = await screen.findByRole("region", { name: "Library titles" });
+    const folderRow = await screen.findByRole("button", { name: "Coastal reading" });
+    expect(titles.contains(folderRow)).toBe(true);
+    expect(screen.queryByRole("list", { name: "Folders" })).toBeNull();
+    const create = screen.getByRole("button", { name: "New folder" });
+    expect(create.getAttribute("title")).toBe("New folder");
+    expect(create.querySelector("svg")).toBeTruthy();
+    expect(create.textContent).toBe("");
     fireEvent.click(await screen.findByRole("button", { name: "Details for Harbor Lights" }));
     fireEvent.change(await screen.findByRole("combobox", { name: "Move to" }), { target: { value: FOLDER_ID } });
     await waitFor(() => expect(screen.queryByRole("link", { name: "Harbor Lights" })).toBeNull());
