@@ -11,7 +11,7 @@
 import { cpuWorkBudgetSeconds, cpuPlacementLeaseSeconds } from "@/lib/cpu/deadlines";
 import { CPU_ROW_POLL_MS, runCpuTask } from "@/lib/cpu/runner";
 import {
-  cancelUnclaimedCpuTask,
+  cancelReferenceTask,
   cpuTaskId,
   enqueueCpuTask,
   getCpuTask,
@@ -69,11 +69,28 @@ function payloadOf(row: CpuTaskRow): ReferencePayload {
   };
 }
 
+/**
+ * The worker cancels the row, live lease included, when it stops waiting.
+ * A cut after that would rewrite scratch the worker already deleted.
+ */
+async function assertReferenceClaim(row: CpuTaskRow): Promise<void> {
+  const current = await getCpuTask(row.id);
+  if (
+    !current ||
+    current.status !== "claimed" ||
+    !row.owner_token ||
+    current.owner_token !== row.owner_token
+  ) {
+    throw new Error("reference task cancelled");
+  }
+}
+
 /** Container side: cut the sample named by the row and write the scratch objects. */
 export async function executeReferenceTask(row: CpuTaskRow): Promise<void> {
   if (!row.input_path || !row.output_path?.endsWith(".json")) {
     throw new Error("reference task is missing a path");
   }
+  await assertReferenceClaim(row);
   const payload = payloadOf(row);
   const { cutOmniVoiceReference } = await import("@/lib/tts/omnivoice-reference");
   const sample = await downloadFile(row.input_path);
@@ -88,6 +105,7 @@ export async function executeReferenceTask(row: CpuTaskRow): Promise<void> {
     if (cut.kind === "window" || cut.kind === "trim") {
       const audioPath = audioPathFor(row.output_path);
       const key = splitKey(audioPath);
+      await assertReferenceClaim(row);
       await uploadFile(key.directory, key.filename, cut.audio, "audio/mpeg");
       stored =
         cut.kind === "window"
@@ -109,6 +127,7 @@ export async function executeReferenceTask(row: CpuTaskRow): Promise<void> {
     if (!(err instanceof ModalCloneReferenceError)) throw err;
     stored = { kind: "error", message: err.message };
   }
+  await assertReferenceClaim(row);
   const key = splitKey(row.output_path);
   await uploadFile(key.directory, key.filename, Buffer.from(JSON.stringify(stored)), "application/json");
 }
@@ -127,7 +146,8 @@ async function readCut(outputPath: string): Promise<OmniVoiceReferenceCut> {
  * Worker side: place the cut on the Modal CPU fleet and wait for it. The wait
  * is the placement lease (cold start) plus the task's own work budget.
  * Throws when the fleet refuses, fails, or does not finish in that time; the
- * row is then cancelled so the queue drain does not run it later.
+ * row is then cancelled, including while a container still holds the lease,
+ * so the queue drain does not run it later.
  */
 export async function cutReferenceOnCpuFleet(input: {
   cloneId: string;
@@ -170,7 +190,7 @@ export async function cutReferenceOnCpuFleet(input: {
     );
     return cut;
   } catch (err) {
-    await cancelUnclaimedCpuTask(id, "reference").catch(() => undefined);
+    await cancelReferenceTask(id).catch(() => undefined);
     throw err;
   } finally {
     await Promise.all(

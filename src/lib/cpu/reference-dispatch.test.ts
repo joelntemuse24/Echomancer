@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execute, query } from "@/lib/turso";
 import { fileExists, uploadFile } from "@/lib/storage";
 import { resetDatabase } from "@/test/harness";
+import { executeReferenceTask } from "@/lib/cpu/reference-dispatch";
 import { runCpuTask } from "@/lib/cpu/runner";
+import { claimCpuTask, cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import {
   ensureOmniVoiceReference,
   setOmniVoicePaceMeasurerForTests,
@@ -67,20 +69,26 @@ async function seed(id: string, audio: Buffer) {
 }
 
 /** Stands in for the CPU endpoint: 202, then run the task as the container would. */
-function fakeFleet(status = 202): Promise<{ server: Server; url: string; posts: () => number }> {
+function fakeFleet(
+  status = 202,
+  opts?: { run?: boolean; onRequest?: () => void }
+): Promise<{ server: Server; url: string; posts: () => number }> {
   let posts = 0;
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(chunk as Buffer));
     req.on("end", () => {
       posts += 1;
+      opts?.onRequest?.();
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
         taskId: string;
         ownerToken: string;
       };
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: status === 202 }));
-      if (status === 202) void runCpuTask(body.taskId, { adoptOwner: body.ownerToken });
+      if (status === 202 && opts?.run !== false) {
+        void runCpuTask(body.taskId, { adoptOwner: body.ownerToken });
+      }
     });
   });
   return new Promise((resolve) => {
@@ -108,6 +116,8 @@ afterEach(() => {
   setOmniVoicePaceMeasurerForTests(null);
   delete process.env.CPU_RUNNER;
   delete process.env.MODAL_CPU_URL;
+  delete process.env.CPU_PLACEMENT_LEASE_S;
+  delete process.env.CPU_FUNCTION_TIMEOUT_S;
   vi.restoreAllMocks();
 });
 
@@ -164,5 +174,63 @@ describe("clone reference cut on the CPU fleet", () => {
     } finally {
       await close(fleet.server);
     }
+  });
+
+  it("cancels a live reference claim when the fleet does not finish", async () => {
+    await seed("stalled-clone", toneWav(30));
+    const base = 1_700_000_000_000;
+    let now = base;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const fleet = await fakeFleet(202, {
+      run: false,
+      onRequest: () => {
+        now = base + 120_000;
+      },
+    });
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = fleet.url;
+    // Floor of both budgets. The request handler jumps the clock past their sum.
+    process.env.CPU_PLACEMENT_LEASE_S = "30";
+    process.env.CPU_FUNCTION_TIMEOUT_S = "30";
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const prepared = await ensureOmniVoiceReference({
+        catalogVoiceId: "clone:stalled-clone",
+        voiceId: VOICE,
+      });
+      expect(fleet.posts()).toBe(1);
+      expect(prepared.transcript).toContain("s1w1");
+      const [task] = await query<{ status: string; lease_expires_at: number | null }>(
+        `SELECT status, lease_expires_at FROM cpu_tasks`
+      );
+      expect(task.status).toBe("cancelled");
+      expect(task.lease_expires_at).toBeNull();
+    } finally {
+      await close(fleet.server);
+    }
+  });
+
+  it("does not write scratch after the reference claim is gone", async () => {
+    await seed("dropped-clone", toneWav(30));
+    const id = cpuTaskId("reference", "dropped-clone:attempt");
+    const outputPath = "clones/dropped-clone/reference-task-attempt.json";
+    await enqueueCpuTask({
+      id,
+      kind: "reference",
+      inputPath: "clones/dropped-clone/sample.wav",
+      outputPath,
+      payload: { storedTranscript: "", speculative: false, label: "clone:dropped-clone" },
+    });
+    const owner = "a".repeat(32);
+    expect(await claimCpuTask(id, owner, 90, 900)).toBe(true);
+    await execute(
+      `UPDATE cpu_tasks SET status = 'cancelled', owner_token = NULL, lease_expires_at = NULL WHERE id = ?`,
+      [id]
+    );
+    const row = await getCpuTask(id);
+    expect(row).not.toBeNull();
+    await expect(executeReferenceTask({ ...row!, owner_token: owner })).rejects.toThrow(/cancelled/);
+    expect(await fileExists(outputPath)).toBe(false);
+    expect(await fileExists(outputPath.replace(/\.json$/, ".mp3"))).toBe(false);
   });
 });

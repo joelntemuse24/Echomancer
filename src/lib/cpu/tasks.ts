@@ -452,10 +452,26 @@ export async function cancelCpuTask(id: string, ownerToken: string): Promise<voi
 }
 
 /**
- * Retire a task nobody is running (obsolete section QA, or a reference cut
- * the worker stopped waiting for) without taking the lease from an active
- * worker.
+ * Stop a reference cut this process is no longer waiting for.
+ * A container may still hold a live lease. Complete only updates a claimed
+ * row, and the drain only posts a queued row, so a cancelled row is neither
+ * published nor posted again.
  */
+export async function cancelReferenceTask(id: string): Promise<void> {
+  await ensureCpuTaskTable();
+  await execute(
+    `UPDATE cpu_tasks SET
+       status = 'cancelled',
+       owner_token = NULL,
+       lease_expires_at = NULL,
+       finished_at = unixepoch(),
+       updated_at = unixepoch()
+     WHERE id = ? AND kind = 'reference' AND status IN ('queued', 'claimed')`,
+    [id]
+  );
+}
+
+/** Retire a task nobody is running, without taking the lease from an active worker. */
 export async function cancelUnclaimedCpuTask(id: string, kind: CpuTaskKind): Promise<void> {
   await ensureCpuTaskTable();
   await execute(
