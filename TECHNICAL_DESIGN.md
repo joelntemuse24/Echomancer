@@ -2427,7 +2427,13 @@ books or doubling provider calls:
   and leaves the book to the drain. A txt or markdown upload is claimed
   on the worker and read by the warm extract child instead, including
   when the runner is Modal. PDF and EPUB stay on the container. The
-  child is the same parser, and its finish handler is the same wake. `429`, `400`, and `401` release that placement. A connection
+  child is the same parser, and its finish handler is the same wake.
+  Inside the container, an extract does not spawn `node --import tsx`
+  per task. One `cpu-once.ts --serve` process stays up, and
+  `{"warm": true}` starts it. Master, concat, whisper, and the reference
+  cut still spawn `cpu-once.ts <taskId>`. The container has to be
+  redeployed before that process is the one production runs. A worker
+  restart does not load it. `429`, `400`, and `401` release that placement. A connection
   that never opened (`ECONNREFUSED`, `ENOTFOUND`) releases it too. A
   `RemoteCallRefused` of `budget` or `cancelled` is the same release: the
   log is `result: deferred` with that code, and the row is not left

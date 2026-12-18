@@ -139,6 +139,107 @@ def test_cpu_worker_image_keeps_apt_python_and_installs_fastapi_for_modal():
     assert "ffmpeg" in dockerfile
 
 
+def _load_cpu_worker():
+    if "cpu_worker" in sys.modules and hasattr(sys.modules["cpu_worker"], "_NodeServe"):
+        return sys.modules["cpu_worker"]
+    modal = types.ModuleType("modal")
+
+    class Image:
+        @staticmethod
+        def from_dockerfile(*_args, **_kwargs):
+            image = types.SimpleNamespace()
+
+            def pip_install(*_a, **_k):
+                return image
+
+            image.pip_install = pip_install
+            return image
+
+    class App:
+        def __init__(self, name):
+            self.name = name
+
+        def function(self, **kwargs):
+            def decorate(fn):
+                fn.image = kwargs.get("image")
+                return fn
+
+            return decorate
+
+    modal.Image = Image
+    modal.App = App
+    modal.Secret = types.SimpleNamespace(from_name=lambda name: name)
+    modal.fastapi_endpoint = lambda *a, **k: (lambda fn: fn)
+    sys.modules["modal"] = modal
+    fastapi = types.ModuleType("fastapi")
+    fastapi.Request = type("Request", (), {})
+    sys.modules["fastapi"] = fastapi
+    responses = types.ModuleType("fastapi.responses")
+    responses.JSONResponse = lambda *a, **k: None
+    sys.modules["fastapi.responses"] = responses
+    sys.path.insert(0, str(ROOT / "modal"))
+    sys.modules.pop("cpu_worker", None)
+    try:
+        return importlib.import_module("cpu_worker")
+    finally:
+        sys.path.remove(str(ROOT / "modal"))
+
+
+def test_extract_reuses_one_node_process_and_master_still_spawns(tmp_path):
+    """Extract talks to one resident process. Master still exits its own."""
+    worker = _load_cpu_worker()
+    peer = tmp_path / "peer.py"
+    peer.write_text(
+        "import os, sys\n"
+        "fd = int(os.environ['CPU_SERVE_FD'])\n"
+        "sys.stdout.write('node boot log\\n')\n"
+        "sys.stdout.flush()\n"
+        "os.write(fd, b'CPU_SERVE ready\\n')\n"
+        "while True:\n"
+        "    line = sys.stdin.buffer.readline()\n"
+        "    if not line:\n"
+        "        break\n"
+        "    sys.stdout.write('ran ' + line.decode())\n"
+        "    sys.stdout.flush()\n"
+        "    os.write(fd, b'CPU_SERVE done\\n')\n"
+    )
+    serve = worker._NodeServe(argv=[sys.executable, str(peer)], cwd=str(tmp_path))
+    try:
+        first = serve.run("extract:one", "ab" * 16, timeout=5)
+        second = serve.run("extract:two", "cd" * 16, timeout=5)
+        assert first == {"ok": True, "taskId": "extract:one"}
+        assert second == {"ok": True, "taskId": "extract:two"}
+        assert serve.starts == 1
+    finally:
+        serve.stop()
+
+    recorded: list[list[str]] = []
+
+    def popen(cmd, **_kwargs):
+        recorded.append(list(cmd))
+
+        class Done:
+            pid = 1
+
+            def wait(self, timeout=None):
+                return 0
+
+            def poll(self):
+                return 0
+
+        return Done()
+
+    master = worker._execute("master:job:0", "ab" * 16, popen=popen)
+    concat = worker._execute("concat:job", "cd" * 16, popen=popen)
+    assert master["ok"] is True
+    assert concat["ok"] is True
+    assert recorded[0][-1] == "master:job:0"
+    assert recorded[1][-1] == "concat:job"
+    assert all("--serve" not in cmd for cmd in recorded)
+    assert worker._serve_argv()[-1] == "--serve"
+    assert "extract:" not in " ".join(worker._oneshot_argv("master:job:0"))
+
+
 def test_web_handler_spawns_the_child_and_returns_202():
     source = (ROOT / "modal" / "cpu_worker.py").read_text()
     assert "disconnect" not in source
