@@ -329,9 +329,16 @@ async function handle(
       extractInflight: extractInflightCount(),
       startExtract: async (uploadId) => {
         const accepted = await acceptDocumentExtract(uploadId, () => {
+          console.info(`[takehome-worker] extract finished ${uploadId}; waking drain`);
           watchLoop(
             "extract wake",
-            queueWaitingAfterExtract(uploadId, () => loop.drain())
+            queueWaitingAfterExtract(uploadId, () => loop.drain()).then((result) => {
+              if (result.started.length > 0 || result.released > 0) {
+                console.info(
+                  `[takehome-worker] extract wake started=${result.started.length} released=${result.released}`
+                );
+              }
+            })
           );
         });
         return accepted;
