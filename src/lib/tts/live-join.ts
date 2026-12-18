@@ -227,13 +227,15 @@ export async function awaitLiveJoin(
   return settledOrTimedOut === true;
 }
 
-function masteredPrefix(segments: JobSegment[]): JobSegment[] {
+function masteredPrefix(segments: JobSegment[], openingUnmastered = false): JobSegment[] {
   const byIndex = new Map(segments.map((segment) => [segment.index, segment]));
   const prefix: JobSegment[] = [];
   for (let index = 0; ; index++) {
     const segment = byIndex.get(index);
-    if (!segment || segment.status !== "ready" || segment.mastered !== true) break;
-    if (!segment.path.endsWith(".mp3")) break;
+    if (!segment || segment.status !== "ready" || !segment.path.endsWith(".mp3")) break;
+    // OmniVoice stores section 0 for playback before the CPU master.
+    // Later sections stay out until they are mastered.
+    if (segment.mastered !== true && !(openingUnmastered && index === 0)) break;
     prefix.push(segment);
   }
   return prefix;
@@ -586,7 +588,7 @@ export async function playlistUsesSectionParts(jobId: string): Promise<boolean> 
 
 const sectionPlaylistLatest = new Map<
   string,
-  { segments: JobSegment[]; complete: boolean }
+  { segments: JobSegment[]; complete: boolean; openingUnmastered: boolean }
 >();
 
 /**
@@ -652,17 +654,23 @@ export const SECTION_PLAYLIST_COPY_WIDTH = 4;
 export function syncLiveSectionPlaylist(
   jobId: string,
   segments: JobSegment[],
-  opts?: { complete?: boolean }
+  opts?: { complete?: boolean; openingUnmastered?: boolean }
 ): Promise<void> {
   const prev = sectionPlaylistLatest.get(jobId);
   sectionPlaylistLatest.set(jobId, {
     segments,
     complete: opts?.complete === true || prev?.complete === true,
+    openingUnmastered: opts?.openingUnmastered === true || prev?.openingUnmastered === true,
   });
   return enqueuePlaylist(jobId, () => {
     const latest = sectionPlaylistLatest.get(jobId);
     if (!latest) return Promise.resolve();
-    return writeSectionPlaylist(jobId, latest.segments, latest.complete);
+    return writeSectionPlaylist(
+      jobId,
+      latest.segments,
+      latest.complete,
+      latest.openingUnmastered
+    );
   });
 }
 
@@ -716,9 +724,10 @@ async function publishSectionPart(
 async function writeSectionPlaylist(
   jobId: string,
   segments: JobSegment[],
-  completeRequested: boolean
+  completeRequested: boolean,
+  openingUnmastered = false
 ): Promise<void> {
-  const prefix = masteredPrefix(segments);
+  const prefix = masteredPrefix(segments, openingUnmastered);
   if (prefix.length === 0) return;
   const existingText = await playlistText(jobId);
   const sectionParts = existingText != null && existingText.includes(SECTION_PARTS_MARK);

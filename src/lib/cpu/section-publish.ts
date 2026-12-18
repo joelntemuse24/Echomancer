@@ -26,7 +26,7 @@ import { skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 import type { JobSegment } from "@/lib/tts/types";
 import { noteCpuMasterWarm, runWithMasterSlots } from "@/lib/cpu/master-slots";
 import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
-import { lateCpuObjectWaitMs } from "@/lib/cpu/deadlines";
+import { cpuTaskDeadlineRemainingMs, lateCpuObjectWaitMs } from "@/lib/cpu/deadlines";
 import { waitForLateCpuOutput } from "@/lib/cpu/late-output";
 import { readWhisperVerdict, runCpuTask } from "@/lib/cpu/runner";
 
@@ -446,10 +446,13 @@ async function landedMasterFor(
  * neighbour is still mastering. Order is therefore completion order, and the
  * caller writes each row where it lands.
  *
- * The watch is bounded by the existing late-object budget, the same one the
- * tick-end promotion uses, so a container that never writes its file cannot
- * hold the page. A master that has not landed is left `mastering` for that
- * later pass. Resolves with the indexes that landed.
+ * The watch runs until that master task's own `deadline_at` (the section
+ * budget claim already wrote). The 12s late-object window is only for a
+ * POST that already timed out; a master that sits in the CPU queue and
+ * then runs outlives it, and the section would stay unplayable until the
+ * tick-end pass. A task that fails or is cancelled ends the watch at once.
+ * A master that has not landed by its deadline is left `mastering` for
+ * that later pass. Resolves with the indexes that landed.
  */
 export async function adoptPageMastersAsTheyLand(
   jobId: string,
@@ -465,9 +468,12 @@ export async function adoptPageMastersAsTheyLand(
   const landed: number[] = [];
   await Promise.all(
     pending.map(async (segment) => {
+      const taskId = cpuTaskId("master", jobId, segment.index);
+      const task = await getCpuTask(taskId);
       const stored = await waitForLateCpuOutput({
-        taskId: cpuTaskId("master", jobId, segment.index),
+        taskId,
         outputPath: `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`,
+        waitMs: cpuTaskDeadlineRemainingMs(task?.deadline_at),
       });
       if (!stored) return;
       const ready = await landedMasterFor(jobId, segment);

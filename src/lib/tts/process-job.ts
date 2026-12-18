@@ -1030,8 +1030,10 @@ async function heartbeatLease(
 /**
  * The rolling playlist is a prefix from section 0. A later section that
  * finished first does not create it, and a yield can drop the write.
- * Once section 0 is mastered, write the playlist if it is missing, and
- * flush it again when the book is complete.
+ * Once section 0 is playable, write the playlist if it is missing, and
+ * flush it again when the book is complete. OmniVoice stores that opening
+ * before the CPU master (`openingUnmastered`); every later section still
+ * has to be mastered.
  */
 async function repairLivePlaylist(opts: {
   jobId: string;
@@ -1041,19 +1043,17 @@ async function repairLivePlaylist(opts: {
   crossfadeMs?: number;
   liveJoinOn: boolean;
   flush?: boolean;
+  openingUnmastered?: boolean;
 }): Promise<void> {
   if (!opts.liveJoinOn) return;
   const first = opts.segments.find((segment) => segment.index === 0);
-  if (
-    !first ||
-    first.status !== "ready" ||
-    first.mastered !== true ||
-    !first.path.endsWith(".mp3")
-  ) {
+  if (!first || first.status !== "ready" || !first.path.endsWith(".mp3")) {
     return;
   }
+  if (first.mastered !== true && opts.openingUnmastered !== true) return;
   await syncLiveSectionPlaylist(opts.jobId, opts.segments, {
     complete: opts.flush === true,
+    openingUnmastered: opts.openingUnmastered === true,
   }).catch((err) => {
     console.warn(
       `[Job ${opts.jobId}] live section parts:`,
@@ -3364,7 +3364,12 @@ async function runClaimedTick(
               replaceOmniVoiceSection(index, stored.path, audio, contentType, durationSec),
           });
         }
-        if (liveJoinOn && stored.mastered && stored.path.endsWith(".mp3")) {
+        const openingUnmastered = clonePin === "omnivoice";
+        if (
+          liveJoinOn &&
+          stored.path.endsWith(".mp3") &&
+          (stored.mastered || (openingUnmastered && index === 0))
+        ) {
           // The section is ready once its file is stored. The rolling
           // playback file catches up on its own queue, in batches, and
           // must not hold the next Kokoro call. A PUT that has started is
@@ -3374,7 +3379,7 @@ async function runClaimedTick(
           const snapshot = segments;
           const crossfadeMs =
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
-          void syncLiveSectionPlaylist(jobId, snapshot).catch((err) => {
+          void syncLiveSectionPlaylist(jobId, snapshot, { openingUnmastered }).catch((err) => {
             console.warn(
               `[Job ${jobId}] live section parts:`,
               err instanceof Error ? err.message : err
@@ -3476,13 +3481,14 @@ async function runClaimedTick(
        *
        * Runs per section, as that section's own master finishes, so a
        * listener walking the book is never waiting on the slowest row of a
-       * page. Every write is lease-conditioned, so a page whose lease moved
-       * cannot clobber its successor.
+       * page. The segment list changes only after the lease write matches.
+       * A lost lease throws, so this tick stops instead of publishing a
+       * playlist for a row another worker now owns.
        */
       const writeLandedMaster = async (segment: JobSegment) => {
         await writeLock(async () => {
-          segments = upsertSegment(segments, segment);
-          const done = readyCount(segments);
+          const next = upsertSegment(segments, segment);
+          const done = readyCount(next);
           await writeWithLease(
             jobId,
             lease,
@@ -3491,15 +3497,14 @@ async function runClaimedTick(
                last_section_at = unixepoch(), updated_at = unixepoch()
              WHERE id = ? AND processing_lease_token = ?`,
             [
-              JSON.stringify(segments),
+              JSON.stringify(next),
               done,
               narrationProgressPercent(done, total),
               jobId,
               lease,
             ]
-          ).catch((err) => {
-            if (!(err instanceof LeaseLostError)) throw err;
-          });
+          );
+          segments = next;
         });
         await repairLivePlaylist({
           jobId,
@@ -3511,6 +3516,7 @@ async function runClaimedTick(
               ? ttsOptions.crossfadeMs
               : undefined,
           liveJoinOn,
+          openingUnmastered: clonePin === "omnivoice",
         });
       };
 
@@ -3615,6 +3621,7 @@ async function runClaimedTick(
           crossfadeMs:
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
           liveJoinOn,
+          openingUnmastered: clonePin === "omnivoice",
         });
       } finally {
         // The render joined the warm. Keep the slot so a restart probe
@@ -4660,6 +4667,7 @@ async function runClaimedTick(
         crossfadeMs:
           typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
         liveJoinOn,
+        openingUnmastered: clonePin === "omnivoice",
       });
     }
   }
@@ -4842,9 +4850,10 @@ async function runClaimedTick(
       if (parts && !covered) {
         // The playlist is one file per section. There is no rolling
         // `live.mp3` to finish. Do not wait for a join that is not running.
-        void syncLiveSectionPlaylist(jobId, segments, { complete: true }).catch(
-          () => undefined
-        );
+        void syncLiveSectionPlaylist(jobId, segments, {
+          complete: true,
+          openingUnmastered: clonePin === "omnivoice",
+        }).catch(() => undefined);
       } else if (!covered) {
         supersedeLiveJoin(jobId);
       } else {

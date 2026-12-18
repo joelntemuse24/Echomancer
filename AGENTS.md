@@ -1055,16 +1055,18 @@ busy-not-cold backstop.
   warm GPU does not wait on the sample. A book already pinned to Fish does not
   download it. (A legacy `drama3` row is re-pinned before this point, so it
   follows whichever real engine that resolves to.)
-- **The OmniVoice reference is built when the clone is created.**
-  `completeStoredClone` calls `prepareCloneReferenceForUse` after the row is
-  saved: the worker builds it inline (`prepareOwnedOmniVoiceReference`, the
-  same one-shot build a selection uses), and a serverless caller hands it to
-  the worker over `POST /clone-reference-prep` without waiting. The cut, the
-  Cohere transcript and the measured pace are about a minute of CPU work on a
-  cold sample, so paying it on the Clone screen keeps it out of the first
-  book's path to section 0. Best-effort: a failure leaves the clone saved and
-  the first use builds the reference again, and `isCurrent` rebuilds it after
-  an `OMNIVOICE_REFERENCE_VERSION` bump with no book-side work.
+- **The OmniVoice reference is built when the clone is saved and again when a take-home book is created.**
+  `completeStoredClone` and `POST /api/jobs` call `prepareCloneReferenceForUse`.
+  The worker builds it inline (`prepareOwnedOmniVoiceReference`). A serverless
+  caller waits until `POST /clone-reference-prep` is accepted (202); the worker
+  then cuts in the background. The caller does not need `OMNIVOICE_TTS_URL` —
+  that lives on the worker — and it does not fire the POST without waiting,
+  because a frozen isolate drops the handoff and the cut then runs at text
+  split, in front of section 0. The cut, the Cohere transcript and the measured
+  pace are about a minute of CPU work on a cold sample. Best-effort: a failure
+  leaves the clone saved and the first use builds the reference again, and
+  `isCurrent` rebuilds it after an `OMNIVOICE_REFERENCE_VERSION` bump with no
+  book-side work.
 - **The book's render is one container.** With `MODAL_S2_CONTROL_URL` set,
   every render (batch, single section, preview) is `s2_control` →
   `render_batch.spawn`. The worker does not POST `synthesize` or
