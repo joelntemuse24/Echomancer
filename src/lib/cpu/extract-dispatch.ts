@@ -1,10 +1,13 @@
 /**
  * Document extract as a CPU task. Local mode still uses the warm child
  * and holds the task so a second host does not parse the same upload.
- * Modal mode POSTs the task and does not fork a child here.
+ * Modal mode POSTs the task and does not fork a child here. The POST
+ * returns when the container accepts, so this process keeps reading that
+ * row until the read finishes and then uses the same wake the local
+ * child uses.
  */
 
-import { cpuRunner, runCpuTask } from "@/lib/cpu/runner";
+import { CPU_ROW_POLL_MS, cpuRunner, runCpuTask } from "@/lib/cpu/runner";
 import {
   CPU_TASK_LEASE_SECONDS,
   claimCpuTask,
@@ -12,9 +15,25 @@ import {
   cpuTaskId,
   enqueueCpuTask,
   failCpuTask,
+  getCpuTask,
   heartbeatCpuTask,
+  type CpuTaskStatus,
 } from "@/lib/cpu/tasks";
 import { startNodeExtract } from "@/worker/node-extract";
+
+const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);
+
+/** True once the extract row has finished. A past deadline stops the watch. */
+async function modalExtractSettled(taskId: string): Promise<boolean> {
+  for (;;) {
+    const row = await getCpuTask(taskId);
+    if (!row) return false;
+    if (TERMINAL.has(row.status)) return true;
+    const deadline = row.deadline_at ?? null;
+    if (deadline != null && deadline <= Math.floor(Date.now() / 1000)) return false;
+    await new Promise((resolve) => setTimeout(resolve, CPU_ROW_POLL_MS));
+  }
+}
 
 const owners = new Map<string, string>();
 const beats = new Map<string, ReturnType<typeof setInterval>>();
@@ -48,8 +67,15 @@ export async function acceptDocumentExtract(
 
   if (cpuRunner() === "modal") {
     void runCpuTask(id)
-      .then((result) => {
-        if (result === "done") wake();
+      .then(async (result) => {
+        if (result === "done" || result === "failed" || result === "cancelled") {
+          wake();
+          return;
+        }
+        // `accepted` is the 202. The container is still reading. The
+        // same row poll the concat wait uses is the completion signal,
+        // and the wake is the one the local extract child already calls.
+        if (result === "accepted" && (await modalExtractSettled(id))) wake();
       })
       .catch((err) => {
         console.warn(

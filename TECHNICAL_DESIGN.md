@@ -2420,7 +2420,11 @@ books or doubling provider calls:
   (default 20s), not the container budget. A timeout, a reset, or a
   response that never completed leaves the lease live and returns
   `accepted`, so a late owner can still finish and a second caller does
-  not POST. `429`, `400`, and `401` release that placement. A connection
+  not POST. An extract that comes back `accepted` keeps reading that
+  row at `CPU_ROW_POLL_MS` until it is `done`, `failed`, or `cancelled`,
+  then runs the same extract-finished wake the local child uses
+  (`queueWaitingAfterExtract`). A past `deadline_at` stops that watch
+  and leaves the book to the drain. `429`, `400`, and `401` release that placement. A connection
   that never opened (`ECONNREFUSED`, `ENOTFOUND`) releases it too. A
   `RemoteCallRefused` of `budget` or `cancelled` is the same release: the
   log is `result: deferred` with that code, and the row is not left
