@@ -463,6 +463,81 @@ describe("syncLivePlayback", () => {
     expect(audio.paused).toBe(false);
   });
 
+  it("keeps the playhead that moved during the playlist fetch", async () => {
+    const audio = fakeAudio();
+    audio.paused = false;
+    audio.src = "https://app.test/api/storage/audiobooks/job/sections/0002.mp3";
+    audio.state.currentTime = 25;
+    const buffer = new FakeBuffer(audio);
+    installSource(buffer);
+    const playlist = hlsEventPlaylist(
+      [
+        { uri: "live/0000.mp3", seconds: 12 },
+        { uri: "live/0001.mp3", seconds: 78 },
+      ],
+      100,
+      false
+    );
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).includes("live.m3u8")) {
+        await gate;
+        audio.state.currentTime = 25.26;
+        return new Response(playlist, { status: 200 });
+      }
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    });
+    const pending = syncLivePlayback({
+      audio,
+      playlistUrl: "https://app.test/api/storage/audiobooks/job/live.m3u8",
+      jobId: "job-swap",
+      resumeAt: 65,
+      sectionStart: 40,
+      play: true,
+    });
+    release();
+    const result = await pending;
+    expect(result.attached).toBe(true);
+    expect(audio.state.currentTime).toBeCloseTo(65.26);
+    expect(audio.state.sets).not.toContain(65);
+  });
+
+  it("does not seek behind a playhead that started after a paused attach", async () => {
+    const audio = fakeAudio();
+    audio.paused = true;
+    const buffer = new FakeBuffer(audio);
+    installSource(buffer);
+    const playlist = hlsEventPlaylist([{ uri: "live/0000.mp3", seconds: 20 }], 100, false);
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).includes("live.m3u8")) return new Response(playlist, { status: 200 });
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    });
+    const url = "https://app.test/api/storage/audiobooks/job/live.m3u8";
+    await syncLivePlayback({
+      audio,
+      playlistUrl: url,
+      jobId: "job-started",
+      resumeAt: 0,
+      play: false,
+      listenerPaused: true,
+    });
+    audio.paused = false;
+    audio.state.currentTime = 1.4;
+    const setsBefore = audio.state.sets.length;
+    await syncLivePlayback({
+      audio,
+      playlistUrl: url,
+      jobId: "job-started",
+      resumeAt: 0.7,
+      play: true,
+    });
+    expect(audio.state.currentTime).toBe(1.4);
+    expect(audio.state.sets.slice(setsBefore)).not.toContain(0.7);
+  });
+
   it("keeps the section when the playlist has not reached that book position", async () => {
     const audio = fakeAudio();
     audio.paused = false;
