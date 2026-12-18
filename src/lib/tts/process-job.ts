@@ -285,11 +285,15 @@ import {
 import {
   decideKokoroHandoff,
   estimateGpuStartupSeconds,
+  KOKORO_GPU_OPENER_SECTIONS,
   kokoroSectionStaysOnCpu,
 } from "@/lib/tts/kokoro-handoff";
 import {
+  kokoroGpuColdStartSeconds,
   kokoroGpuEnabled,
+  kokoroGpuFleetLanes,
   probeKokoroGpu,
+  seedKokoroGpuCalibration,
   synthesizeKokoroGpu,
 } from "@/lib/tts/providers/kokoro-gpu";
 import {
@@ -3098,9 +3102,21 @@ async function runClaimedTick(
           text,
           jobId,
           sectionIndex: index,
+          // A stopped book must not leave the L4 rendering into its 180s
+          // class timeout. Cancel and drain abort this call with the rest.
+          signal: opts?.signal,
         });
       } catch (err) {
         if (err instanceof LeaseLostError) throw err;
+        // A stopped book is not a fallback: the lease check below throws, and
+        // the abort is this call's own signal, so the section is not spoken
+        // again on CPU for a book nobody is waiting on.
+        if (opts?.signal?.aborted) {
+          if (await takehomeLeaseStopped(jobId, lease)) {
+            throw new LeaseLostError(jobId);
+          }
+          throw err;
+        }
         if (await takehomeLeaseStopped(jobId, lease)) {
           throw new LeaseLostError(jobId);
         }
@@ -4454,12 +4470,31 @@ async function runClaimedTick(
        * whose GPU is still restoring finishes on CPU exactly as it does
        * today. `gpuProbe` is shared so one tick sends at most one probe.
        */
+      // The deploy-time L4 calibration, so a freshly restarted worker can
+      // decide without first paying a cold start to learn the GPU's rate.
+      seedKokoroGpuCalibration();
       let gpuReady = false;
       let gpuProbe: Promise<boolean> | null = null;
+      let gpuWarmSent = false;
       let gpuColdWarned = false;
       // Sections the L4 could not render. A retry re-renders on CPU, and a
       // section is never sent to the GPU twice.
       const gpuUnavailable = new Set<number>();
+      /**
+       * The characters and sections still to render after the opener.
+       *
+       * This is what both questions are asked about: whether the GPU is worth
+       * warming at all, and whether this particular section belongs on it.
+       */
+      const remainingAfterOpener = (): { sections: number[]; chars: number } => {
+        const pending = claimableIndexes(segments, total).filter(
+          (i) => !kokoroSectionStaysOnCpu(i) && !gpuUnavailable.has(i)
+        );
+        return {
+          sections: pending,
+          chars: pending.reduce((sum, i) => sum + (sections[i]?.length ?? 0), 0),
+        };
+      };
       const probeGpu = async (): Promise<boolean> => {
         if (!kokoroGpuEnabled()) return false;
         if (gpuReady) return true;
@@ -4472,17 +4507,52 @@ async function runClaimedTick(
         return gpuProbe;
       };
       /**
-       * Ask the L4 to start, beside the CPU wave, and do not wait for it.
+       * Should this book use the L4, given where it is now?
        *
-       * First audio is section 0 on CPU, so this must never block a claim.
-       * The POST is the class's `{warm:true}` input: it starts a restore and
-       * answers when the container is serving. The pool's probe below decides
-       * whether the GPU is actually usable; a warm that never lands simply
-       * leaves this book on CPU.
+       * `startupSeconds` is the worst cold start measured, or zero once the
+       * pool is serving. Nothing here is posted; this is the decision only.
        */
-      if (kokoroGpuEnabled()) {
-        void probeKokoroGpu({ timeoutMs: 2_000 }).catch(() => undefined);
-      }
+      const decideFor = (index: number, startupSeconds: number) => {
+        const remaining = remainingAfterOpener();
+        return decideKokoroHandoff({
+          remainingSections: remaining.sections.length,
+          remainingChars: remaining.chars,
+          index,
+          // Wall clocks. The CPU fleet renders `fanout` sections at once for
+          // this book; the L4 renders its own fleet's worth, which is the
+          // deployed L4 cap rather than this book's CPU lane cap.
+          cpuLanes: Math.max(1, fanout),
+          gpuLanes: Math.max(1, kokoroGpuFleetLanes()),
+          startupSeconds,
+        });
+      };
+      /**
+       * Start the L4 only when the measured work ahead pays for its cold start.
+       *
+       * A `{warm:true}` POST is what places the container, and aborting the
+       * request does not un-place a placement Modal already accepted. So a
+       * book that will finish on CPU must not send one: a short book, a book
+       * with no measured rates, and a book whose remaining work does not
+       * clear the worst measured startup all skip this entirely. That is what
+       * keeps an unused L4 from being billed.
+       */
+      const warmGpuIfWorthIt = (): void => {
+        if (gpuWarmSent || !kokoroGpuEnabled()) return;
+        const startup = estimateGpuStartupSeconds(false, kokoroGpuColdStartSeconds());
+        if (startup == null) return;
+        // Section 1 is the first one that could ever move, so it is the one
+        // to ask about: if the book is not worth it by then, it never will be.
+        const decision = decideFor(KOKORO_GPU_OPENER_SECTIONS, startup);
+        if (!decision.move) return;
+        gpuWarmSent = true;
+        console.log(
+          `[Job ${jobId}] warming the Kokoro L4: cpu ${Math.round(decision.cpuSeconds)}s ` +
+            `vs gpu ${Math.round(decision.gpuSeconds)}s (startup ${Math.round(startup)}s)`
+        );
+        // Not awaited: first audio is section 0 on CPU. This only starts the
+        // restore; `probeGpu` decides whether it actually became usable.
+        void probeKokoroGpu().catch(() => undefined);
+      };
       /**
        * Whether this section should render on the L4, decided per claim.
        *
@@ -4492,6 +4562,8 @@ async function runClaimedTick(
       const wantsGpu = async (index: number): Promise<boolean> => {
         if (!kokoroGpuEnabled() || gpuUnavailable.has(index)) return false;
         if (kokoroSectionStaysOnCpu(index)) return false;
+        // No warm was sent, so nothing was placed and nothing is billed.
+        if (!gpuWarmSent) return false;
         if (!(await probeGpu())) {
           if (!gpuColdWarned) {
             gpuColdWarned = true;
@@ -4501,29 +4573,15 @@ async function runClaimedTick(
           }
           return false;
         }
-        const pending = claimableIndexes(segments, total).filter(
-          (i) => !kokoroSectionStaysOnCpu(i) && !gpuUnavailable.has(i)
-        );
-        if (pending.length === 0) return false;
-        const remainingChars = pending.reduce(
-          (sum, i) => sum + (sections[i]?.length ?? 0),
-          0
-        );
-        const decision = decideKokoroHandoff({
-          remainingSections: pending.length,
-          remainingChars,
-          index,
-          gpuReady,
-          // Wall clocks. The CPU fleet renders `fanout` sections at once for
-          // this book; the L4 holds the GPU lanes the pool opened.
-          cpuLanes: Math.max(1, fanout),
-          gpuLanes: Math.max(1, maxClaim),
-          gpuStartupSeconds: estimateGpuStartupSeconds(gpuReady) ?? 0,
-        });
+        const startup = estimateGpuStartupSeconds(true, kokoroGpuColdStartSeconds());
+        if (startup == null) return false;
+        const decision = decideFor(index, startup);
         if (!decision.move) {
           if (decision.reason === "not-enough-work") {
             console.log(
-              `[Job ${jobId}] Kokoro L4 not worth it (${Math.round(decision.savedSeconds ?? 0)}s); finishing on CPU`
+              `[Job ${jobId}] Kokoro L4 not worth it (cpu ${Math.round(
+                decision.cpuSeconds ?? 0
+              )}s vs gpu ${Math.round(decision.gpuSeconds ?? 0)}s); finishing on CPU`
             );
           }
           return false;
@@ -4572,6 +4630,11 @@ async function runClaimedTick(
           return index;
         },
         render: async (index) => {
+          // The opener renders first and sets the remaining work; from the
+          // first section that could move, ask whether the L4 is worth it.
+          // `warmGpuIfWorthIt` is a no-op after the first decision and never
+          // posts for a book that will finish on CPU.
+          if (index >= KOKORO_GPU_OPENER_SECTIONS) warmGpuIfWorthIt();
           const onGpu = await wantsGpu(index);
           try {
             const rendered = await renderSection(

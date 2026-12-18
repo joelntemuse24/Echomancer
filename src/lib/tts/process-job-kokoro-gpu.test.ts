@@ -152,6 +152,9 @@ afterEach(() => {
   delete process.env.KOKORO_GPU_URL;
   delete process.env.KOKORO_GPU_TOKEN;
   delete process.env.KOKORO_GPU;
+  delete process.env.KOKORO_GPU_COLD_START_SECONDS;
+  delete process.env.KOKORO_GPU_SECONDS_PER_CHAR;
+  delete process.env.KOKORO_GPU_MAX_CONTAINERS;
   resetKokoroTimingForTests();
 });
 
@@ -317,6 +320,95 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const total = Number(row?.total_sections ?? 0);
     expect(cpu.calls).toHaveLength(total);
     // Not even a warm ping: the rollback is total.
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]) === GPU_URL)).toHaveLength(0);
+  });
+
+  it("keeps an ONNX worker on CPU, because the L4 serves the torch graph", async () => {
+    // A handoff from an ONNX book would change engine mid-book: a different
+    // graph, a different cache key, a different take.
+    recordKokoroTiming({
+      engine: "cpu",
+      chars: 700,
+      inferSeconds: 700 * CPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 20,
+      coldStart: false,
+    });
+    process.env.KOKORO_GPU_SECONDS_PER_CHAR = String(GPU_SECONDS_PER_CHAR);
+    process.env.KOKORO_GPU_COLD_START_SECONDS = "27";
+    process.env.KOKORO_RUNTIME = "onnx";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(cpu.calls).toHaveLength(Number(row?.total_sections ?? 0));
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]) === GPU_URL)).toHaveLength(0);
+  });
+
+  it("uses the deploy-time L4 calibration to decide on a fresh worker", async () => {
+    // A restarted worker has no GPU sample. The calibration is what lets it
+    // decide without first paying a cold start to learn the GPU's rate.
+    recordKokoroTiming({
+      engine: "cpu",
+      chars: 700,
+      inferSeconds: 700 * CPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 20,
+      coldStart: false,
+    });
+    process.env.KOKORO_GPU_SECONDS_PER_CHAR = String(GPU_SECONDS_PER_CHAR);
+    process.env.KOKORO_GPU_COLD_START_SECONDS = "27";
+    process.env.KOKORO_GPU_MAX_CONTAINERS = "8";
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({ warm: true });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    // The book was long enough, so the L4 was warmed and used.
+    expect(gpuCalls.some((call) => call.warm)).toBe(true);
+    expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
+  });
+
+  it("never places an L4 for a book that will finish on CPU", async () => {
+    // The whole cost case: a `{warm:true}` POST is what places the container,
+    // and aborting it does not un-place a placement Modal already accepted.
+    // A book with no measured GPU rate cannot show the L4 pays for itself, so
+    // it must not send one — not even a probe.
+    recordKokoroTiming({
+      engine: "cpu",
+      chars: 700,
+      inferSeconds: 700 * CPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 20,
+      coldStart: false,
+    });
+    // The real "startup known, speed unknown" case: a deploy-time cold start
+    // with no deploy-time rate. The tail is known, but nothing shows the L4
+    // renders faster than CPU, so there is no case for placing one.
+    process.env.KOKORO_GPU_COLD_START_SECONDS = "27";
+    delete process.env.KOKORO_GPU_SECONDS_PER_CHAR;
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    // Every section rendered on CPU and the L4 was never contacted.
+    const row = await jobRow(JOB_ID);
+    const total = Number(row?.total_sections ?? 0);
+    expect(cpu.calls).toHaveLength(total);
     expect(fetchMock.mock.calls.filter((c) => String(c[0]) === GPU_URL)).toHaveLength(0);
   });
 

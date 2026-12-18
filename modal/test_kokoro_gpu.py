@@ -89,6 +89,38 @@ def test_one_render_at_a_time_on_the_gpu() -> None:
     assert '"deferred": True' in block
 
 
+def test_the_l4_refuses_to_boot_without_cuda() -> None:
+    block = gpu_class_block()
+    # No silent CPU fallback. An L4 billed for a GPU must run on it: a CPU
+    # graph here would be slower than the fleet this feature exists to beat
+    # while looking like it worked.
+    assert "if not torch.cuda.is_available():" in block
+    assert "needs a CUDA torch build" in block
+    assert 'self.device = "cuda"' in block
+    # And it must not quietly degrade to "cpu".
+    assert 'self.device = "cuda" if torch.cuda.is_available() else "cpu"' not in block
+
+
+def test_the_l4_image_is_built_with_a_cuda_torch() -> None:
+    text = worker()
+    # The CPU image asserts no CUDA wheels, so building from it unchanged
+    # would give an L4 that runs the CPU graph.
+    assert 'build_args={"TORCH_INDEX": CUDA_TORCH_INDEX, "TORCH_CUDA": "1"}' in text
+    assert 'CUDA_TORCH_INDEX = os.environ.get("KOKORO_GPU_TORCH_INDEX", "cu124")' in text
+
+
+def test_the_dockerfile_installs_cuda_torch_only_when_asked() -> None:
+    dockerfile = (ROOT / "workers" / "sowell" / "Dockerfile").read_text()
+    # Default stays the CPU build the fleet already ships.
+    assert "ARG TORCH_INDEX=cpu" in dockerfile
+    assert "ARG TORCH_CUDA=0" in dockerfile
+    # The CUDA branch pulls from the CUDA index and asserts the wheel landed.
+    assert "whl/${TORCH_INDEX}" in dockerfile
+    assert "torch.version.cuda" in dockerfile
+    # And the CPU branch keeps its own invariant.
+    assert "assert not torch.cuda.is_available()" in dockerfile
+
+
 def test_the_engine_moves_the_model_and_packs_to_the_device() -> None:
     engine = (ROOT / "scripts" / "sowell" / "engine.py").read_text()
     # The CPU fleet is unchanged: no device means CPU.

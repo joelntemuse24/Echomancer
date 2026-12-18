@@ -28,7 +28,12 @@ Deploy:
 It stays `min_containers=0` with a short `scaledown_window`, so a book that
 does not end up using it leaves nothing running. One render at a time per
 container; a probe may share the container, which is what `max_inputs=2` is
-for. `KOKORO_GPU_MAX_CONTAINERS` caps the fleet (default 4, clamped 1..8).
+for. `KOKORO_GPU_MAX_CONTAINERS` caps the fleet (default 8, clamped 1..16).
+
+The image is the CPU fleet's Dockerfile built with `--build-arg
+TORCH_INDEX=cu124 --build-arg TORCH_CUDA=1`, so `torch.cuda.is_available()`
+is true and the Dockerfile asserts the CUDA wheel is present. The class
+refuses to boot without CUDA rather than falling back to the CPU graph.
 
 The worker reaches it at `KOKORO_GPU_URL` with `KOKORO_GPU_TOKEN` (falling
 back to `SOWELL_TOKEN`, since it is the same endpoint contract and the same
@@ -49,11 +54,16 @@ from fastapi import Request
 
 APP_NAME = os.environ.get("KOKORO_GPU_APP_NAME", "echomancer-kokoro-gpu")
 _ROOT = Path(__file__).resolve().parents[1]
-#: The CPU fleet's image, unchanged. Same Kokoro, same packs, same mastering.
-#: Only the torch wheel is different, and that is added below.
+#: The CPU fleet's image with a CUDA torch build. Same Kokoro, same packs,
+#: same mastering; `TORCH_INDEX`/`TORCH_CUDA` are the one build difference,
+#: and the Dockerfile asserts the CUDA wheel is present when they are set.
+#: Building from the CPU image instead would give an L4 that silently runs
+#: the CPU graph — the class refuses to boot in that case below.
+CUDA_TORCH_INDEX = os.environ.get("KOKORO_GPU_TORCH_INDEX", "cu124")
 image = modal.Image.from_dockerfile(
     _ROOT / "workers" / "sowell" / "Dockerfile",
     context_dir=_ROOT,
+    build_args={"TORCH_INDEX": CUDA_TORCH_INDEX, "TORCH_CUDA": "1"},
 ).pip_install("fastapi[standard]==0.115.6")
 
 DREW_VOLUME_NAME = os.environ.get("DREW_VOLUME_NAME", "andrew-distill")
@@ -173,7 +183,15 @@ class GpuSpeaker:
         # model in the L4 probe, so the dtype is fixed rather than a knob.
         if os.environ.get("KOKORO_GPU_DTYPE", "float32").strip() != "float32":
             raise RuntimeError("Kokoro on the L4 runs fp32 only")
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        # No silent CPU fallback. An L4 billed for a GPU must run on it, and a
+        # CPU graph here would be slower than the fleet this feature exists to
+        # beat — while looking like it worked. Failing the boot is the honest
+        # answer, and the worker's probe then keeps books on CPU.
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "Kokoro on the L4 needs a CUDA torch build; this image has none"
+            )
+        self.device = "cuda"
         self._snap_mono = time.monotonic()
         self.engine = SowellEngine()
         self.engine.load(Path(PACK), Path(MANIFEST), device=self.device)

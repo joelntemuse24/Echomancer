@@ -57,6 +57,7 @@ export function resetKokoroTimingForTests(): void {
   samples.gpu.length = 0;
   coldStarts.cpu.length = 0;
   coldStarts.gpu.length = 0;
+  configuredSecondsPerChar = {};
 }
 
 export function recordKokoroTiming(sample: KokoroTimingSample): void {
@@ -86,17 +87,44 @@ function median(values: readonly number[]): number | null {
 }
 
 /**
- * Seconds of inference per character, from this process's own samples.
+ * A rate measured outside this process, from the deploy-time calibration.
  *
- * The median of the per-sample rates, not the rate of the summed totals: one
- * very long section must not outweigh several ordinary ones. Null until there
- * is at least one sample, so a caller cannot mistake "no data" for "fast".
+ * The L4's rate has to exist before the first handoff, and a restarted worker
+ * has no GPU sample of its own. `KOKORO_GPU_SECONDS_PER_CHAR` is that measured
+ * number (one warm L4 section over its character count), so the decision can
+ * be made on a measurement instead of waiting for a probe that would itself
+ * cost a cold start. This process's own samples always win once they exist.
+ */
+let configuredSecondsPerChar: Partial<Record<KokoroEngineClass, number>> = {};
+
+export function setConfiguredSecondsPerChar(
+  engine: KokoroEngineClass,
+  secondsPerChar: number | null
+): void {
+  if (secondsPerChar != null && Number.isFinite(secondsPerChar) && secondsPerChar > 0) {
+    configuredSecondsPerChar[engine] = secondsPerChar;
+  } else {
+    delete configuredSecondsPerChar[engine];
+  }
+}
+
+/**
+ * Seconds of inference per character.
+ *
+ * This process's own median wins; the deploy-time calibration is the fallback
+ * for a fleet that has not rendered here yet. Null when neither exists, so a
+ * caller cannot mistake "no data" for "fast".
+ *
+ * The median is of the per-sample rates, not the rate of the summed totals:
+ * one very long section must not outweigh several ordinary ones.
  */
 export function measuredSecondsPerChar(engine: KokoroEngineClass): number | null {
   const rates = samples[engine]
     .filter((sample) => sample.chars > 0 && sample.inferSeconds > 0)
     .map((sample) => sample.inferSeconds / sample.chars);
-  return median(rates);
+  const own = median(rates);
+  if (own != null) return own;
+  return configuredSecondsPerChar[engine] ?? null;
 }
 
 /**

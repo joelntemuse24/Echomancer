@@ -9,8 +9,10 @@ import {
   kokoroTimingSampleCount,
   measuredColdStartSeconds,
   measuredSecondsPerChar,
+  measuredWorstColdStartSeconds,
   recordKokoroTiming,
   resetKokoroTimingForTests,
+  setConfiguredSecondsPerChar,
 } from "@/lib/tts/kokoro-timing";
 
 /**
@@ -90,14 +92,36 @@ describe("Kokoro timing record", () => {
     expect(measuredColdStartSeconds("gpu")).toBeNull();
   });
 
+  it("uses the deploy-time calibration until this process measures its own", () => {
+    setConfiguredSecondsPerChar("gpu", GPU_SECONDS_PER_CHAR);
+    expect(measuredSecondsPerChar("gpu")).toBeCloseTo(GPU_SECONDS_PER_CHAR, 9);
+    // A real sample always wins over the calibration.
+    recordKokoroTiming({
+      engine: "gpu",
+      chars: 700,
+      inferSeconds: 700 * GPU_SECONDS_PER_CHAR * 2,
+      loadSeconds: 0,
+      headerSeconds: 1,
+      coldStart: false,
+    });
+    expect(measuredSecondsPerChar("gpu")!).toBeGreaterThan(GPU_SECONDS_PER_CHAR);
+  });
+
   it("keeps a cold start separate from warm renders", () => {
     seedGpu();
     expect(measuredColdStartSeconds("gpu")).toBeNull();
     seedGpuColdStart(27);
     expect(measuredColdStartSeconds("gpu")).toBeCloseTo(27, 3);
-    // The warm sample still sets the rate; the cold one is longer, and the
-    // median of two rates is what a single probe would otherwise skew.
-    expect(measuredSecondsPerChar("gpu")).not.toBeNull();
+  });
+
+  it("remembers the worst cold start, not the median", () => {
+    seedGpuColdStart(27);
+    seedGpuColdStart(112);
+    seedGpuColdStart(30);
+    // The median is 30; the estimate must use the tail a book can actually
+    // hit, because it cannot change engines halfway.
+    expect(measuredColdStartSeconds("gpu")).toBeCloseTo(30, 3);
+    expect(measuredWorstColdStartSeconds("gpu")).toBeCloseTo(112, 3);
   });
 
   it("ignores a sample with no usable numbers", () => {
@@ -138,10 +162,9 @@ describe("Kokoro opener stays on CPU", () => {
           remainingSections: 500,
           remainingChars: 350_000,
           index,
-          gpuReady: true,
           cpuLanes: 1,
           gpuLanes: 1,
-          gpuStartupSeconds: 0,
+          startupSeconds: 0,
         })
       ).toMatchObject({ move: false, reason: "opener" });
     }
@@ -155,120 +178,109 @@ describe("Kokoro L4 handoff decision", () => {
         remainingSections: 100,
         remainingChars: 70_000,
         index: 2,
-        gpuReady: true,
         cpuLanes: 1,
         gpuLanes: 1,
-        gpuStartupSeconds: 0,
+        startupSeconds: 0,
       })
     ).toMatchObject({ move: false, reason: "no-cpu-measurement" });
   });
 
-  it("stays on CPU while the L4 is not serving", () => {
+  it("stays on CPU when the GPU rate is unmeasured", () => {
     seedCpu();
     expect(
       decideKokoroHandoff({
         remainingSections: 100,
         remainingChars: 70_000,
         index: 2,
-        gpuReady: false,
         cpuLanes: 1,
         gpuLanes: 1,
+        startupSeconds: 27,
       })
-    ).toMatchObject({ move: false, reason: "gpu-not-ready" });
+    ).toMatchObject({ move: false, reason: "no-gpu-measurement" });
   });
 
-  it("probes once for a GPU rate when the L4 is warm and the book is long", () => {
+  it("stays on CPU when the startup is unknown", () => {
     seedCpu();
+    seedGpu();
     expect(
       decideKokoroHandoff({
-        remainingSections: 60,
-        remainingChars: 42_000,
+        remainingSections: 100,
+        remainingChars: 70_000,
         index: 2,
-        gpuReady: true,
         cpuLanes: 1,
         gpuLanes: 1,
-        gpuStartupSeconds: 0,
+        startupSeconds: Number.NaN,
       })
-    ).toMatchObject({ move: true, reason: "probe" });
+    ).toMatchObject({ move: false, reason: "no-startup-measurement" });
   });
 
-  it("does not probe for a book that would finish before a restore pays off", () => {
-    seedCpu();
-    // 3 sections of CPU work is ~60s; a 27s cold start plus a GPU render is
-    // not clearly better, and the estimate must say so.
-    const decision = decideKokoroHandoff({
-      remainingSections: 3,
-      remainingChars: 2_100,
-      index: 2,
-      gpuReady: true,
-      cpuLanes: 1,
-      gpuLanes: 1,
-      gpuStartupSeconds: 200,
-    });
-    expect(decision.move).toBe(false);
-    expect(decision.reason).toBe("not-enough-work");
-  });
-
-  it("moves a long book once both rates are measured", () => {
+  it("moves a long book when the CPU wall beats the GPU wall plus startup", () => {
     seedCpu();
     seedGpu();
     const decision = decideKokoroHandoff({
       remainingSections: 60,
       remainingChars: 42_000,
       index: 2,
-      gpuReady: true,
-      gpuStartupSeconds: 0,
+      cpuLanes: 1,
+      gpuLanes: 1,
+      startupSeconds: 0,
     });
     expect(decision).toMatchObject({ move: true, reason: "worth-it" });
-    // CPU ~1200s, GPU ~108s: the saving is the difference.
-    expect(decision.savedSeconds).toBeGreaterThan(1_000);
+    // CPU ~1200s against GPU ~108s.
+    expect(decision.cpuSeconds).toBeGreaterThan(1_000);
+    expect(decision.gpuSeconds).toBeLessThan(200);
   });
 
-  it("keeps a short book on CPU even with both rates measured", () => {
+  it("keeps a one-section tail on CPU when its work does not clear the startup", () => {
     seedCpu();
     seedGpu();
+    // One 700-char section left: ~20s of CPU wall, against a 27s restore plus
+    // ~1.8s of GPU render. The restore costs more than the section it saves.
     const decision = decideKokoroHandoff({
-      remainingSections: 2,
-      remainingChars: 1_400,
+      remainingSections: 1,
+      remainingChars: 700,
       index: 2,
-      gpuReady: true,
-      // A cold start the book cannot amortise.
-      gpuStartupSeconds: 27,
+      cpuLanes: 1,
+      gpuLanes: 1,
+      startupSeconds: 27,
     });
     expect(decision.move).toBe(false);
     expect(decision.reason).toBe("not-enough-work");
+    // The comparison itself is reported, so a log line can explain it.
+    expect(decision.cpuSeconds).toBeCloseTo(20, 0);
+    expect(decision.gpuSeconds).toBeCloseTo(28.8, 0);
   });
 
-  it("does not move when the GPU's remaining startup eats the saving", () => {
+  it("moves a two-section tail, which does clear a median restore", () => {
     seedCpu();
     seedGpu();
-    // CPU ~40s of work, a 112s cold start (the measured worst case).
+    // ~40s of CPU wall against 27s + ~3.6s. No margin constant decides this;
+    // the comparison does.
+    expect(
+      decideKokoroHandoff({
+        remainingSections: 2,
+        remainingChars: 1_400,
+        index: 2,
+        cpuLanes: 1,
+        gpuLanes: 1,
+        startupSeconds: 27,
+      })
+    ).toMatchObject({ move: true, reason: "worth-it" });
+  });
+
+  it("does not move when the worst measured cold start eats the saving", () => {
+    seedCpu();
+    seedGpu();
     const decision = decideKokoroHandoff({
       remainingSections: 2,
       remainingChars: 1_400,
       index: 2,
-      gpuReady: true,
-      gpuStartupSeconds: 112,
+      cpuLanes: 1,
+      gpuLanes: 1,
+      startupSeconds: 112,
     });
     expect(decision.move).toBe(false);
-    expect(decision.savedSeconds).toBeLessThan(0);
-  });
-
-  it("moves once the saving clears a 27s cold start", () => {
-    seedCpu();
-    seedGpu();
-    // CPU ~1200s against GPU ~108s + 27s: clearly worth it.
-    expect(
-      decideKokoroHandoff({
-        remainingSections: 60,
-        remainingChars: 42_000,
-        index: 2,
-        gpuReady: true,
-        cpuLanes: 1,
-        gpuLanes: 1,
-        gpuStartupSeconds: 27,
-      })
-    ).toMatchObject({ move: true, reason: "worth-it" });
+    expect(decision.cpuSeconds!).toBeLessThan(decision.gpuSeconds!);
   });
 
   it("respects the rollback flag", () => {
@@ -279,7 +291,9 @@ describe("Kokoro L4 handoff decision", () => {
         remainingSections: 60,
         remainingChars: 42_000,
         index: 2,
-        gpuReady: true,
+        cpuLanes: 1,
+        gpuLanes: 1,
+        startupSeconds: 0,
         enabled: false,
       })
     ).toMatchObject({ move: false, reason: "disabled" });
@@ -293,7 +307,9 @@ describe("Kokoro L4 handoff decision", () => {
         remainingSections: 0,
         remainingChars: 0,
         index: 2,
-        gpuReady: true,
+        cpuLanes: 1,
+        gpuLanes: 1,
+        startupSeconds: 0,
       })
     ).toMatchObject({ move: false, reason: "not-enough-work" });
   });
@@ -311,10 +327,9 @@ describe("Kokoro handoff compares wall clocks, not serial work", () => {
       remainingSections: 16,
       remainingChars: 16 * 700,
       index: 2,
-      gpuReady: true,
       cpuLanes: 16,
-      gpuLanes: 4,
-      gpuStartupSeconds: 27,
+      gpuLanes: 8,
+      startupSeconds: 27,
     });
     expect(decision.move).toBe(false);
   });
@@ -323,42 +338,39 @@ describe("Kokoro handoff compares wall clocks, not serial work", () => {
     seedCpu();
     seedGpu();
     // 143 sections: the CPU fleet needs ~9 waves (~180s) and the L4 needs a
-    // restore plus ~36 waves of its own (~92s). That clears the margin.
+    // restore plus ~18 waves of its own (~59s).
     const decision = decideKokoroHandoff({
       remainingSections: 143,
       remainingChars: 143 * 700,
       index: 2,
-      gpuReady: true,
       cpuLanes: 16,
-      gpuLanes: 4,
-      gpuStartupSeconds: 27,
+      gpuLanes: 8,
+      startupSeconds: 27,
     });
     expect(decision).toMatchObject({ move: true, reason: "worth-it" });
   });
 
-  it("counts the lanes when estimating the CPU wall", () => {
+  it("counts the lanes when estimating each fleet's wall", () => {
     seedCpu();
     seedGpu();
     const serial = decideKokoroHandoff({
       remainingSections: 60,
       remainingChars: 42_000,
       index: 2,
-      gpuReady: true,
       cpuLanes: 1,
       gpuLanes: 1,
-      gpuStartupSeconds: 0,
+      startupSeconds: 0,
     });
     const parallel = decideKokoroHandoff({
       remainingSections: 60,
       remainingChars: 42_000,
       index: 2,
-      gpuReady: true,
       cpuLanes: 16,
-      gpuLanes: 4,
-      gpuStartupSeconds: 0,
+      gpuLanes: 8,
+      startupSeconds: 0,
     });
     // Same work, fewer CPU wall seconds to save when the fleet is wider.
-    expect(serial.savedSeconds!).toBeGreaterThan(parallel.savedSeconds!);
+    expect(serial.cpuSeconds!).toBeGreaterThan(parallel.cpuSeconds!);
   });
 });
 
@@ -367,9 +379,20 @@ describe("Kokoro GPU startup estimate", () => {
     expect(estimateGpuStartupSeconds(true)).toBe(0);
   });
 
-  it("uses the measured cold start for a pool that is not", () => {
+  it("is null when neither a measurement nor a calibration exists", () => {
     expect(estimateGpuStartupSeconds(false)).toBeNull();
+  });
+
+  it("uses the worst measured cold start for a pool that is not serving", () => {
     seedGpuColdStart(27);
-    expect(estimateGpuStartupSeconds(false)).toBeCloseTo(27, 3);
+    seedGpuColdStart(112);
+    expect(estimateGpuStartupSeconds(false)).toBeCloseTo(112, 3);
+  });
+
+  it("falls back to the deploy-time calibration", () => {
+    expect(estimateGpuStartupSeconds(false, 90)).toBeCloseTo(90, 3);
+    // A real measurement wins over the configured number.
+    seedGpuColdStart(112);
+    expect(estimateGpuStartupSeconds(false, 90)).toBeCloseTo(112, 3);
   });
 });

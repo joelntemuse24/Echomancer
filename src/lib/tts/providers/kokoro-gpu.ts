@@ -19,9 +19,13 @@ import {
   kokoroMasterRecipe,
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
-import { recordKokoroTiming } from "@/lib/tts/kokoro-timing";
+import {
+  recordKokoroTiming,
+  setConfiguredSecondsPerChar,
+} from "@/lib/tts/kokoro-timing";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
+import { kokoroRuntimeIsOnnx } from "@/lib/tts/sowell-voice";
 import {
   readSowellTimingHeaders,
   type SowellRequestTiming,
@@ -58,10 +62,65 @@ export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | n
  *
  * `KOKORO_GPU=0` is the rollback: the pool then behaves exactly as it did
  * before this feature existed.
+ *
+ * The runtime must match too. The L4 class serves the torch graph
+ * (`KOKORO_RUNTIME=torch`), and a book whose CPU sections came from the ONNX
+ * image would change engine mid-book at the handoff — a different graph, a
+ * different cache key, and a different take. Until the L4 serves ONNX as
+ * well, an ONNX worker keeps every section on CPU.
  */
 export function kokoroGpuEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.KOKORO_GPU === "0") return false;
+  if (kokoroRuntimeIsOnnx(env)) return false;
   return Boolean(kokoroGpuUrl(env) && kokoroGpuToken(env));
+}
+
+/**
+ * Measured L4 lanes, which is the deployed class cap.
+ *
+ * The decision divides GPU work by this, and it is *not* this book's CPU lane
+ * cap: an L4 fleet of eight renders eight sections at once whatever the CPU
+ * fleet's per-book ceiling is. `KOKORO_GPU_MAX_CONTAINERS` is the same number
+ * `modal/kokoro_gpu_worker.py` reads at deploy.
+ */
+export function kokoroGpuFleetLanes(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.KOKORO_GPU_MAX_CONTAINERS?.trim();
+  const n = raw ? Number(raw) : NaN;
+  if (Number.isFinite(n) && n >= 1) return Math.min(16, Math.floor(n));
+  // The class default, from `MAX_CONTAINERS_DEFAULT` in the worker module.
+  return 8;
+}
+
+/**
+ * A cold start measured outside this process, in seconds.
+ *
+ * The L4's worst start has to exist before the first handoff, and a restarted
+ * worker has no sample of its own. `KOKORO_GPU_COLD_START_SECONDS` is that
+ * measured number (the tail of the L4 cold-start distribution). This
+ * process's own observations always win once they exist.
+ */
+export function kokoroGpuColdStartSeconds(
+  env: NodeJS.ProcessEnv = process.env
+): number | null {
+  const raw = env.KOKORO_GPU_COLD_START_SECONDS?.trim();
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Seed the GPU rate from the deploy-time calibration, once per process.
+ *
+ * `KOKORO_GPU_SECONDS_PER_CHAR` is the measured warm L4 section time over its
+ * character count. Without it a fresh worker could not make a handoff
+ * decision until it had rendered on the GPU — which is the very thing the
+ * decision gates. This process's own samples take over as soon as one exists.
+ */
+export function seedKokoroGpuCalibration(env: NodeJS.ProcessEnv = process.env): void {
+  const raw = env.KOKORO_GPU_SECONDS_PER_CHAR?.trim();
+  if (!raw) return;
+  const n = Number(raw);
+  setConfiguredSecondsPerChar("gpu", Number.isFinite(n) && n > 0 ? n : null);
 }
 
 export type KokoroGpuProbe = {
@@ -89,7 +148,13 @@ export async function probeKokoroGpu(opts?: {
   const token = kokoroGpuToken(env);
   if (!url || !token) return { ready: false, warm: false };
   const fetchImpl = opts?.fetchImpl ?? fetch;
-  const timeoutMs = Math.max(1_000, opts?.timeoutMs ?? 4_000);
+  // The same probe budget the worker already uses for its own HTTP calls
+  // (`TAKEHOME_WORKER_TIMEOUT_MS`), not a new number.
+  const configured = Number(env.TAKEHOME_WORKER_TIMEOUT_MS);
+  const timeoutMs = Math.max(
+    1_000,
+    opts?.timeoutMs ?? (Number.isFinite(configured) && configured > 0 ? configured : 4_000)
+  );
   try {
     const response = await fetchImpl(url, {
       method: "POST",
