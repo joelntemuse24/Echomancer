@@ -2441,6 +2441,7 @@ function PlayerPageInner({ id }: { id: string }) {
         // stop clears the start watchdog. A raw pause leaves that timer armed,
         // and it reloads the file after the listener has already stopped.
         listenerPausedRef.current = true;
+        setLivePlayIntent(audioRef.current, false);
         stopAudio();
       },
       seek: bookClock ? seekAbsolute : handleScrubCommit,

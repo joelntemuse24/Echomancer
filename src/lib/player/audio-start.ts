@@ -166,8 +166,8 @@ export function startIsStuck(
  * for voice samples; the player reuses it so an interruption is still never
  * surfaced as an error.
  */
-export function startFailureNotice(error: unknown): string | null {
-  if (isPlayInterruption(error)) return null;
+export function startFailureNotice(error: unknown, wantsPlayback = false): string | null {
+  if (isPlayInterruption(error, wantsPlayback)) return null;
   const name =
     error && typeof error === "object"
       ? (error as { name?: unknown }).name

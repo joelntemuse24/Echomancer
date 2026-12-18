@@ -1202,4 +1202,56 @@ describe("syncLivePlayback", () => {
     expect(audio.state.currentTime).toBe(2);
     expect(audio.state.plays).toBe(plays);
   });
+
+  it("starts the attached source when play was asked for before the session existed", async () => {
+    const audio = fakeAudio();
+    audio.paused = true;
+    audio.src = "https://app.test/api/storage/audiobooks/job/sections/0000.mp3";
+    installSource(new FakeBuffer(audio));
+    const playlist = hlsEventPlaylist([{ uri: "live/0000.mp3", seconds: 31 }], 900_000, false);
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).includes("live.m3u8")) return new Response(playlist, { status: 200 });
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    });
+    // The click lands while the playlist fetch is still in flight, so the
+    // attach was planned with play: false. The element is paused again once
+    // the new source replaces the section file.
+    setLivePlayIntent(audio, true);
+    const result = await syncLivePlayback({
+      audio,
+      playlistUrl: "https://app.test/api/storage/audiobooks/job/live.m3u8",
+      jobId: "job-click",
+      resumeAt: 0,
+      play: false,
+    });
+    expect(result.attached).toBe(true);
+    expect(audio.src.startsWith("blob:")).toBe(true);
+    expect(audio.state.plays).toBeGreaterThan(0);
+    expect(audio.paused).toBe(false);
+  });
+
+  it("does not start the attached source when that click was paused away", async () => {
+    const audio = fakeAudio();
+    audio.paused = true;
+    audio.src = "https://app.test/api/storage/audiobooks/job/sections/0000.mp3";
+    installSource(new FakeBuffer(audio));
+    const playlist = hlsEventPlaylist([{ uri: "live/0000.mp3", seconds: 31 }], 900_000, false);
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).includes("live.m3u8")) return new Response(playlist, { status: 200 });
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    });
+    setLivePlayIntent(audio, true);
+    setLivePlayIntent(audio, false);
+    const result = await syncLivePlayback({
+      audio,
+      playlistUrl: "https://app.test/api/storage/audiobooks/job/live.m3u8",
+      jobId: "job-paused",
+      resumeAt: 0,
+      play: false,
+      listenerPaused: true,
+    });
+    expect(result.attached).toBe(true);
+    expect(audio.state.plays).toBe(0);
+    expect(audio.paused).toBe(true);
+  });
 });

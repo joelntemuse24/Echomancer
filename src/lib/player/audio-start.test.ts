@@ -9,6 +9,7 @@ import {
   startIsStuck,
   type MediaSnapshot,
 } from "@/lib/player/audio-start";
+import { isPlayInterruption } from "@/lib/preview-audio";
 
 /**
  * The production bug: the main Play button did nothing at all — icon still
@@ -125,7 +126,10 @@ describe("startIsStuck", () => {
 describe("startFailureNotice", () => {
   it("stays quiet for the player's own interruptions", () => {
     // A newer load, a section switch, or our pause is not an error.
-    expect(startFailureNotice(new DOMException("interrupted", "AbortError"))).toBeNull();
+    const abort = new DOMException("interrupted", "AbortError");
+    expect(isPlayInterruption(abort)).toBe(true);
+    expect(isPlayInterruption(abort, true)).toBe(false);
+    expect(startFailureNotice(abort)).toBeNull();
     expect(
       startFailureNotice(
         new Error(
