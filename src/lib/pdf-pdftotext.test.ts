@@ -116,7 +116,7 @@ describe("pdf text layer", () => {
     expect(marks.hint.source).toBe("pdf-outline");
     expect(marks.outline?.length).toBe(311);
     expect(marks.text.match(/HTTP Semantics/g)?.length).toBe(1);
-  });
+  }, 60_000); // parses two full real PDFs twice; slower on CI runners
 
   it("reports a PDF with no text operators as empty", async () => {
     if (!popplerInstalled()) return;
