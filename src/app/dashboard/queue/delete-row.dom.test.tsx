@@ -100,16 +100,26 @@ describe("library delete", () => {
     const folderRow = await screen.findByRole("button", { name: "Coastal reading" });
     expect(titles.contains(folderRow)).toBe(true);
     expect(screen.queryByRole("list", { name: "Folders" })).toBeNull();
-    const create = screen.getByRole("button", { name: "New folder" });
-    expect(create.getAttribute("title")).toBe("New folder");
+    expect(screen.queryByRole("button", { name: "New folder" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "New folder" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Library options" }));
+    const create = screen.getByRole("menuitem", { name: "New folder" });
     expect(create.querySelector("svg")).toBeTruthy();
-    expect(create.textContent).toBe("");
+    fireEvent.click(create);
+    expect(screen.getByLabelText("Folder name")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(await screen.findByRole("button", { name: "Details for Harbor Lights" }));
     fireEvent.change(await screen.findByRole("combobox", { name: "Move to" }), { target: { value: FOLDER_ID } });
     await waitFor(() => expect(screen.queryByRole("link", { name: "Harbor Lights" })).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Coastal reading" }));
     expect(screen.getByRole("heading", { name: "Coastal reading" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Harbor Lights" })).toBeTruthy();
+    expect(screen.queryByText("Rename folder")).toBeNull();
+    expect(screen.queryByText("Delete folder")).toBeNull();
+    expect(screen.queryByText("New folder")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Folder options" }));
+    expect(screen.getByRole("menuitem", { name: "Rename folder" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Delete folder" })).toBeTruthy();
   });
 
   it("removes the row on success and keeps it gone when a stale poll returns it", async () => {
