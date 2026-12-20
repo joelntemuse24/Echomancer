@@ -539,6 +539,31 @@ Torch threads are `SOWELL_TORCH_THREADS` (default **4**), applied in
 `@modal.enter` before the first load. 4 is about 1.5x faster than 2 at the same container cost. `modal/sowell_bench.py` re-measures it on the
 same CPU-only image.
 
+**Kokoro on an L4 (`modal/kokoro_gpu_worker.py`).** A warm 700-character
+section measured **0.525 s** on an L4 (RTF 76, af_heart, fp32, torch
+2.14.1+cu126) against ~18-21 s on CPU, but a cold start is a median 27 s and
+was 84-112 s on 4 of 10 measured starts. The image is the CPU fleet's
+Dockerfile built with `TORCH_INDEX=cu126 TORCH_CUDA=1`; **no CUDA wheel exists
+for the CPU fleet's torch 2.15.0**, so the GPU image pins 2.14.1, and the
+class refuses to boot when `torch.cuda.is_available()` is false rather than
+falling back to the CPU graph. So the L4 is **never on the first-audio
+path**: section 0 and section 1 always render on the CPU fleet, and later
+sections move only when the worker's own measurements say the saving clears
+the remaining startup. A book whose GPU is not ready finishes on CPU and the
+L4 never runs. It is its own Modal app, not a class on `echomancer-sowell`,
+because that app is CPU-only by construction (its image has no CUDA wheels and
+`modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
+same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio
+in the L4 probe. `min_containers=0` and a 5 s `scaledown_window`, so an unused
+GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it;
+`KOKORO_GPU=0` is the rollback. `src/lib/tts/kokoro-handoff.ts` holds the
+decision and `src/lib/tts/kokoro-timing.ts` the measurements (from the
+`x-sowell-infer-ms` headers the container already sends). The comparison is
+**wall** time over the lanes each fleet holds, not serial work: the CPU fleet
+is 16 lanes, so a serial estimate would make every handoff look worth it.
+A failure, a 5xx, a 429, or a cold pool renders that same section on CPU — the
+book keeps its order and its narrator.
+
 **Drew speed:** Drew renders at Kokoro speed **0.88**. The app sends 1.0
 for natural pace and the container applies 0.88 **once**
 (`scripts/sowell/drew.py` → `drew_speed`, `DREW_NATIVE_KOKORO_SPEED`).

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { createServer, type Server } from "node:http";
+import { kokoroTimingSampleCount, measuredSecondsPerChar, resetKokoroTimingForTests } from "@/lib/tts/kokoro-timing";
 import { afterEach, describe, expect, it } from "vitest";
 import { getCatalogVoice, listCatalogVoices } from "@/lib/tts/catalog";
 import { DREW_CACHE_VARIANT } from "@/lib/tts/drew-voice";
@@ -92,6 +93,7 @@ describe("heart voice", () => {
 
   it("posts af_heart and refuses audio that did not confirm it", async () => {
     Object.assign(process.env, readyEnv);
+    resetKokoroTimingForTests();
     let posted = "";
     const server: Server = createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -116,6 +118,7 @@ describe("heart voice", () => {
           "content-type": "audio/wav",
           "x-kokoro-voice": "af_heart",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-sowell-infer-ms": "850",
         });
         res.end(Buffer.concat([header, Buffer.alloc(200, 7)]));
       });
@@ -137,6 +140,8 @@ describe("heart voice", () => {
       const body = JSON.parse(posted) as { voice?: string; speed?: number };
       expect(body.voice).toBe("af_heart");
       expect(body.speed).toBe(1);
+      expect(kokoroTimingSampleCount("cpu")).toBe(1);
+      expect(measuredSecondsPerChar("cpu")).toBeGreaterThan(0);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

@@ -287,6 +287,20 @@ import {
   withFishSlot,
 } from "@/lib/tts/fish-slots";
 import {
+  decideKokoroHandoff,
+  estimateGpuStartupSeconds,
+  KOKORO_GPU_OPENER_SECTIONS,
+  kokoroSectionStaysOnCpu,
+} from "@/lib/tts/kokoro-handoff";
+import {
+  kokoroGpuColdStartSeconds,
+  kokoroGpuEnabled,
+  kokoroGpuFleetLanes,
+  probeKokoroGpu,
+  seedKokoroGpuCalibration,
+  synthesizeKokoroGpu,
+} from "@/lib/tts/providers/kokoro-gpu";
+import {
   bindEdgeGoogleGate,
   createInFlightGate,
   edgeGoogleInFlightLimit,
@@ -1691,6 +1705,8 @@ export interface SynthesisFailure {
   queued?: boolean;
   /** Local opener missed. The caller speaks this section on Modal. */
   localOpenerMiss?: boolean;
+  /** Kokoro L4 missed. The caller speaks this section on Modal CPU. */
+  kokoroGpuMiss?: boolean;
 }
 
 /**
@@ -3015,11 +3031,20 @@ async function runClaimedTick(
     const renderSection = async (
       index: number,
       nextWriteIndex: () => number,
-      openingAudio?: Buffer
+      openingAudio?: Buffer,
+      /**
+       * Set when the pool decided this section belongs on the L4. The take is
+       * rendered there and, if that fails for any reason, the same section is
+       * rendered on the CPU fleet instead — never a different voice, and
+       * never a second take of audio that was already returned.
+       */
+      kokoroGpu?: boolean
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
       store: () => Promise<void>;
+      /** True when the take came from the L4 rather than the CPU fleet. */
+      usedGpu?: boolean;
     }> => {
       if (await takehomeLeaseStopped(jobId, lease)) {
         throw new LeaseLostError(jobId);
@@ -3033,9 +3058,10 @@ async function runClaimedTick(
       ) {
         localOpenerHeld = true;
       }
-      const capacitySlot = localOpenerHeld
-        ? null
-        : providerId === "edge" || providerId === "google"
+      const capacitySlot =
+        localOpenerHeld || kokoroGpu
+          ? null
+          : providerId === "edge" || providerId === "google"
           ? await holdEdgeSectionSlot(edgeGoogleSectionConcurrency())
           : providerId === "paradee"
             ? await holdNamedProviderSlot("paradee", paradeeFanout())
@@ -3065,6 +3091,7 @@ async function runClaimedTick(
       // True when the mastering half now owns the lease cover and the
       // segment write. The caller must run `store` or the cover leaks.
       let handedOff = false;
+      let usedGpu = false;
       try {
         if (clonePin === "omnivoice") await rememberOmniVoicePace();
         const synthArgs = {
@@ -3084,14 +3111,60 @@ async function runClaimedTick(
             omnivoiceReferencePace:
               clonePin === "omnivoice" ? omnivoiceReferencePace : undefined,
             squeakGuard,
+            abortSignal: opts?.signal,
           };
         let synthesized: SynthesisSuccess | SynthesisFailure;
-        if (localOpenerHeld && (await readyKokoroLocalOpener(provider.id))) {
+        if (kokoroGpu) {
+          // Route L4 takes through `synthesizeChecked` so section cache,
+          // duration settle, and Drew header checks match the CPU path.
+          synthesized = await synthesizeChecked(
+            { ...synthArgs, kokoroGpuOnly: true },
+            speechRate
+          );
+          if (synthesized.ok) {
+            usedGpu = true;
+          } else {
+            if (opts?.signal?.aborted) {
+              if (await takehomeLeaseStopped(jobId, lease)) {
+                throw new LeaseLostError(jobId);
+              }
+              return { result: synthesized, store: async () => {} };
+            }
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
+            console.warn(
+              `[Job ${jobId}] section ${index} fell back to CPU from the Kokoro L4: ${synthesized.error}`
+            );
+            const modalSlot = await holdNamedProviderSlot(
+              "kokoro",
+              kokoroFleetCap,
+              KOKORO_SLOT_WAIT_MS
+            );
+            try {
+              synthesized = await synthesizeChecked(synthArgs, speechRate);
+            } finally {
+              await modalSlot?.release();
+            }
+          }
+        } else if (localOpenerHeld && (await readyKokoroLocalOpener(provider.id))) {
           synthesized = await synthesizeChecked(
             { ...synthArgs, localOpenerOnly: true },
             speechRate
           );
           if (!synthesized.ok) {
+            // The local opener uses a raw fetch, so cancel does not abort it.
+            // A miss after the lease is gone must not POST Modal for a book
+            // that is already cancelled or claimed by another worker.
+            if (opts?.signal?.aborted) {
+              if (await takehomeLeaseStopped(jobId, lease)) {
+                throw new LeaseLostError(jobId);
+              }
+              return { result: synthesized, store: async () => {} };
+            }
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
             releaseKokoroLocalOpenerSlot();
             localOpenerHeld = false;
             const modalSlot = await holdNamedProviderSlot(
@@ -3107,6 +3180,18 @@ async function runClaimedTick(
           }
         } else {
           if (localOpenerHeld) {
+            if (opts?.signal?.aborted) {
+              if (await takehomeLeaseStopped(jobId, lease)) {
+                throw new LeaseLostError(jobId);
+              }
+              return {
+                result: { ok: false, error: "local opener skipped" },
+                store: async () => {},
+              };
+            }
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
             releaseKokoroLocalOpenerSlot();
             localOpenerHeld = false;
             const modalSlot = await holdNamedProviderSlot(
@@ -3216,6 +3301,7 @@ async function runClaimedTick(
           result: synthesized,
           store: () =>
             storeSection(index, synthesized, nextWriteIndex, life.end),
+          ...(usedGpu ? { usedGpu: true } : {}),
         };
       } finally {
         if (localOpenerHeld) releaseKokoroLocalOpenerSlot();
@@ -4306,6 +4392,182 @@ async function runClaimedTick(
       // ffmpeg pass and segment write. Every finished section still writes the
       // same `segments_json` row, so a restarted worker resumes from the DB.
       const claimedSet = new Set<number>();
+      /**
+       * Kokoro L4 handoff state for this tick.
+       *
+       * The opener always renders on CPU, and the GPU is only asked for a
+       * section when `decideKokoroHandoff` says the work left is worth more
+       * than its startup. `gpuReady` is set by a probe, never assumed: a book
+       * whose GPU is still restoring finishes on CPU exactly as it does
+       * today. One warm POST per book is shared by every claim that wants
+       * the L4, and a wait that lapses is retried rather than cached as a
+       * failure for the rest of the tick.
+       */
+      // The deploy-time L4 calibration, so a freshly restarted worker can
+      // decide without first paying a cold start to learn the GPU's rate.
+      seedKokoroGpuCalibration();
+      let gpuReady = false;
+      /**
+       * The one warm POST this book sent, if the decision asked for it.
+       *
+       * It is started once and awaited by every claim that wants the L4, so
+       * the wait is shared and the container that was placed is actually
+       * used. A failed wait is **not** cached: the next claim asks again, so
+       * a slow restore that outlived one section is picked up by the next
+       * instead of the book finishing on CPU beside a warm, idle L4.
+       */
+      let gpuWarm: Promise<boolean> | null = null;
+      /** The one shared retry has been spent, so no further probe is posted. */
+      let gpuRetried = false;
+      /** Seconds the decision accepted waiting for the restore, once known. */
+      let gpuWarmBudgetSeconds: number | null = null;
+      let gpuColdWarned = false;
+      // Sections the L4 could not render. A retry re-renders on CPU, and a
+      // section is never sent to the GPU twice.
+      const gpuUnavailable = new Set<number>();
+      /**
+       * The characters and sections still to render after the opener.
+       *
+       * This is what both questions are asked about: whether the GPU is worth
+       * warming at all, and whether this particular section belongs on it.
+       */
+      const remainingAfterOpener = (): { sections: number[]; chars: number } => {
+        const pending = claimableIndexes(segments, total).filter(
+          (i) => !kokoroSectionStaysOnCpu(i) && !gpuUnavailable.has(i)
+        );
+        return {
+          sections: pending,
+          chars: pending.reduce((sum, i) => sum + (sections[i]?.length ?? 0), 0),
+        };
+      };
+      /**
+       * Await the warm this book already sent, or ask again if it lapsed.
+       *
+       * The wait is the cold start the decision accepted, not the 4s budget
+       * for enqueuing work on the worker: aborting early does not cancel the
+       * Modal placement, so the container would boot and idle unused. The
+       * job's cancel signal stops the wait immediately.
+       */
+      const awaitGpuWarm = async (): Promise<boolean> => {
+        if (!kokoroGpuEnabled()) return false;
+        if (gpuReady) return true;
+        // Capture the promise actually awaited. Concurrent claims all wait on
+        // the same one, so a loser must compare against this, not against
+        // whatever `gpuWarm` holds by the time it wakes up.
+        const pending = gpuWarm;
+        if (!pending) return false;
+        if (await pending.catch(() => false)) {
+          gpuReady = true;
+          return true;
+        }
+        // The wait lapsed without the container answering. Exactly one
+        // waiter starts a retry; the rest await that retry rather than each
+        // posting their own. Without this, every claim that woke on the same
+        // failed attempt launched a probe, which placed extra containers.
+        if (gpuWarm === pending) {
+          // One retry per book. A retry that also fails ends the GPU attempt
+          // for this tick instead of posting again on every claim.
+          if (gpuRetried || opts?.signal?.aborted) return false;
+          gpuRetried = true;
+          gpuWarm = probeKokoroGpu({
+            timeoutMs: Math.max(1_000, (gpuWarmBudgetSeconds ?? 0) * 1000),
+            signal: opts?.signal,
+          }).then((probe) => probe.ready);
+        }
+        const retry = gpuWarm;
+        // Another waiter may already have given up on this book.
+        if (!retry || retry === pending) return false;
+        const nowReady = await retry.catch(() => false);
+        if (nowReady) gpuReady = true;
+        return nowReady;
+      };
+      /**
+       * Should this book use the L4, given where it is now?
+       *
+       * `startupSeconds` is the worst cold start measured, or zero once the
+       * pool is serving. Nothing here is posted; this is the decision only.
+       */
+      const decideFor = (index: number, startupSeconds: number) => {
+        const remaining = remainingAfterOpener();
+        return decideKokoroHandoff({
+          remainingSections: remaining.sections.length,
+          remainingChars: remaining.chars,
+          index,
+          // Wall clocks. The CPU fleet renders `fanout` sections at once for
+          // this book; the L4 renders its own fleet's worth, which is the
+          // deployed L4 cap rather than this book's CPU lane cap.
+          cpuLanes: Math.max(1, fanout),
+          gpuLanes: Math.max(1, kokoroGpuFleetLanes()),
+          startupSeconds,
+        });
+      };
+      /**
+       * Start the L4 only when the measured work ahead pays for its cold start.
+       *
+       * A `{warm:true}` POST is what places the container, and aborting the
+       * request does not un-place a placement Modal already accepted. So a
+       * book that will finish on CPU must not send one: a short book, a book
+       * with no measured rates, and a book whose remaining work does not
+       * clear the worst measured startup all skip this entirely. That is what
+       * keeps an unused L4 from being billed.
+       */
+      const warmGpuIfWorthIt = (): void => {
+        if (gpuWarm || gpuWarmBudgetSeconds != null || !kokoroGpuEnabled()) return;
+        const startup = estimateGpuStartupSeconds(false, kokoroGpuColdStartSeconds());
+        if (startup == null) return;
+        // Section 1 is the first one that could ever move, so it is the one
+        // to ask about: if the book is not worth it by then, it never will be.
+        const decision = decideFor(KOKORO_GPU_OPENER_SECTIONS, startup);
+        if (!decision.move) return;
+        // The budget is the cold start the decision just accepted, so the
+        // wait cannot abort before the restore it paid for can finish.
+        gpuWarmBudgetSeconds = startup;
+        console.log(
+          `[Job ${jobId}] warming the Kokoro L4: cpu ${Math.round(decision.cpuSeconds)}s ` +
+            `vs gpu ${Math.round(decision.gpuSeconds)}s (waiting up to ${Math.round(startup)}s)`
+        );
+        // Not awaited here: first audio is section 0 on CPU. The promise is
+        // shared, so the claim that wants the L4 waits on this same POST.
+        gpuWarm = probeKokoroGpu({
+          timeoutMs: Math.max(1_000, startup * 1000),
+          signal: opts?.signal,
+        }).then((probe) => probe.ready);
+      };
+      /**
+       * Whether this section should render on the L4, decided per claim.
+       *
+       * Uses the measured CPU and GPU rates and the characters still to
+       * render. Anything unmeasured, unready, or not worth it stays on CPU.
+       */
+      const wantsGpu = async (index: number): Promise<boolean> => {
+        if (!kokoroGpuEnabled() || gpuUnavailable.has(index)) return false;
+        if (kokoroSectionStaysOnCpu(index)) return false;
+        // No warm was sent, so nothing was placed and nothing is billed.
+        if (!gpuWarm) return false;
+        if (!(await awaitGpuWarm())) {
+          if (!gpuColdWarned) {
+            gpuColdWarned = true;
+            console.log(
+              `[Job ${jobId}] Kokoro L4 is not serving; this book stays on CPU`
+            );
+          }
+          return false;
+        }
+        const startup = estimateGpuStartupSeconds(true, kokoroGpuColdStartSeconds());
+        if (startup == null) return false;
+        const decision = decideFor(index, startup);
+        if (!decision.move) {
+          if (decision.reason === "not-enough-work") {
+            console.log(
+              `[Job ${jobId}] Kokoro L4 not worth it (cpu ${Math.round(
+                decision.cpuSeconds ?? 0
+              )}s vs gpu ${Math.round(decision.gpuSeconds ?? 0)}s); finishing on CPU`
+            );
+          }
+          return false;
+        }
+        return true;
+      };
       // Lane width is the per-book ceiling. A caller-supplied
       // `sectionsPerTick` (a short wave, or a test) only limits how many
       // sections this tick starts. `TTS_SECTIONS_PER_TICK` is not consulted.
@@ -4379,10 +4641,23 @@ async function runClaimedTick(
             return index;
           },
           render: async (index) => {
+            // The opener renders first and sets the remaining work; from the
+            // first section that could move, ask whether the L4 is worth it.
+            // `warmGpuIfWorthIt` is a no-op after the first decision and never
+            // posts for a book that will finish on CPU.
+            if (index >= KOKORO_GPU_OPENER_SECTIONS) warmGpuIfWorthIt();
+            const onGpu = await wantsGpu(index);
             try {
-              return await renderSection(index, () =>
-                lowestUnclaimedAfter(segments, total, [...claimedSet])
+              const rendered = await renderSection(
+                index,
+                () => lowestUnclaimedAfter(segments, total, [...claimedSet]),
+                undefined,
+                onGpu
               );
+              // The L4 was chosen but the take came from CPU: do not send this
+              // section there again, so a flapping pool cannot bounce it.
+              if (onGpu && !rendered.usedGpu) gpuUnavailable.add(index);
+              return rendered;
             } catch (err) {
               if (!(err instanceof ProviderSlotBusyError)) throw err;
               // Another process holds the last Kokoro container. Sections that
@@ -5300,6 +5575,8 @@ async function synthesizeChecked(
     /** Measured pace the OmniVoice wave used for this book's pace. */
     omnivoiceReferencePace?: number | null;
     localOpenerOnly?: boolean;
+    kokoroGpuOnly?: boolean;
+    abortSignal?: AbortSignal;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5371,6 +5648,8 @@ async function synthesizeSettled(
     openingAudio?: Buffer;
     clonePin?: CloneProviderChoice | null;
     localOpenerOnly?: boolean;
+    kokoroGpuOnly?: boolean;
+    abortSignal?: AbortSignal;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5527,6 +5806,10 @@ async function synthesizeSection(args: {
   omnivoiceReferencePace?: number | null;
   /** Speak this section on the local opener only. A miss is not a retry. */
   localOpenerOnly?: boolean;
+  /** Speak this section on the Kokoro L4 only. A miss falls back to CPU. */
+  kokoroGpuOnly?: boolean;
+  /** Job cancel/drain signal. */
+  abortSignal?: AbortSignal;
 }): Promise<SynthesisFailure | SynthesisSuccess> {
   const { resolveStylePrompt } = await import("@/lib/tts/resolve-style-prompt");
   const {
@@ -5558,7 +5841,10 @@ async function synthesizeSection(args: {
           performanceMarks: args.performanceMarks,
         });
 
-  const maxAttempts = args.localOpenerOnly ? 1 : (args.maxAttempts ?? SECTION_ATTEMPTS);
+  const maxAttempts =
+    args.localOpenerOnly || args.kokoroGpuOnly
+      ? 1
+      : (args.maxAttempts ?? SECTION_ATTEMPTS);
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (args.deadlineMs != null && Date.now() >= args.deadlineMs) break;
     if (attempt > 0) {
@@ -5646,6 +5932,17 @@ async function synthesizeSection(args: {
           extension: "mp3",
         };
       }
+      if (cacheEnabled && isKokoroCpuProvider(args.provider.id)) {
+        const cachedWav = await readSectionCache(cacheKey, "wav");
+        if (cachedWav && !isEmptyOrSilentAudio(cachedWav)) {
+          return {
+            ok: true,
+            audio: cachedWav,
+            contentType: "audio/wav",
+            extension: "wav",
+          };
+        }
+      }
 
       // Per provider. Fish at 10 chars/s plus 60s covers a 9,200-character
       // section (real jobs run near 37 chars/s). Edge uses its stream cap.
@@ -5662,11 +5959,24 @@ async function synthesizeSection(args: {
         const synthesize = () => {
           const remainingMs = args.deadlineMs == null ? budgetMs : Math.min(budgetMs, args.deadlineMs - Date.now());
           if (remainingMs <= 0) throw new Error("qa regeneration budget");
-          const signal = AbortSignal.timeout(remainingMs);
+          const timeoutSignal = AbortSignal.timeout(remainingMs);
+          const signal = args.abortSignal
+            ? AbortSignal.any([timeoutSignal, args.abortSignal])
+            : timeoutSignal;
           cover.until(Date.now() + remainingMs);
           const spoken = useDirection
             ? geminiDirectedInput(synthText, accent)
             : synthText;
+          if (args.kokoroGpuOnly) {
+            return synthesizeKokoroGpu({
+              text: spoken,
+              providerId: args.provider.id,
+              speed,
+              jobId: args.jobId,
+              sectionIndex: args.index,
+              signal,
+            });
+          }
           if (args.localOpenerOnly) {
             return synthesizeKokoroLocalOpener(
               {
@@ -5760,6 +6070,10 @@ async function synthesizeSection(args: {
           );
           return { ok: false, error: lastError, localOpenerMiss: true };
         }
+        if (args.kokoroGpuOnly) {
+          lastError = err instanceof Error ? err.message : String(err);
+          return { ok: false, error: lastError, kokoroGpuMiss: true };
+        }
         if (err instanceof ProviderSlotBusyError) throw err;
         const spared = refusalWithoutAttempt(err, args.jobId, args.index);
         if (spared) return spared;
@@ -5851,6 +6165,10 @@ async function synthesizeSection(args: {
       }
     } catch (err) {
       if (err instanceof ProviderSlotBusyError) throw err;
+      if (args.kokoroGpuOnly) {
+        lastError = err instanceof Error ? err.message : String(err);
+        return { ok: false, error: lastError, kokoroGpuMiss: true };
+      }
       const spared = refusalWithoutAttempt(err, args.jobId, args.index);
       if (spared) return spared;
       lastError = err instanceof Error ? err.message : String(err);
@@ -5869,6 +6187,9 @@ async function synthesizeSection(args: {
 
   if (args.localOpenerOnly) {
     return { ok: false, error: lastError, localOpenerMiss: true };
+  }
+  if (args.kokoroGpuOnly) {
+    return { ok: false, error: lastError, kokoroGpuMiss: true };
   }
   return { ok: false, error: lastError };
 }

@@ -31,6 +31,7 @@ import {
   formatSowellRequestLog,
   readSowellTimingHeaders,
 } from "@/lib/tts/sowell-timing";
+import { recordKokoroTimingFromHeaders } from "@/lib/tts/kokoro-timing";
 
 export function splitSowellText(text: string, max = SOWELL_MAX_CHARS): string[] {
   const cleaned = text.replace(/\s+/g, " ").trim();
@@ -154,6 +155,7 @@ async function onePiece(
     const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
     const audio = take.wav;
     const bodyMs = Date.now() - sentAt - headerMs;
+    const timing = readSowellTimingHeaders(res.headers);
     console.info(
       `[sowell] ${formatSowellRequestLog({
         jobId: input.jobId,
@@ -164,10 +166,16 @@ async function onePiece(
         headerMs,
         bodyMs,
         bytes: audio.length,
-        ...readSowellTimingHeaders(res.headers),
+        ...timing,
       })}`
     );
     if (audio.length < 44) throw new Error("Sowell returned empty audio");
+    recordKokoroTimingFromHeaders({
+      engine: "cpu",
+      chars: text.length,
+      headerMs,
+      timing,
+    });
     return take;
   }
   throw new Error(`Sowell TTS 429: ${last}`);

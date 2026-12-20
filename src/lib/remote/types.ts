@@ -8,6 +8,9 @@ export const REMOTE_PROVIDERS = [
   "s2-clone",
   "fish",
   "kokoro",
+  // The Kokoro L4 class on the same `echomancer-sowell` app. A separate
+  // provider so its rows are not mistaken for the CPU fleet's.
+  "kokoro-gpu",
   "modal-cpu",
   "preview",
   "prewarm",
