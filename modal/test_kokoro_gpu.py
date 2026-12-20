@@ -63,6 +63,29 @@ def test_fp16_is_refused_at_the_source() -> None:
     assert "Kokoro on the L4 runs fp32 only" in block
 
 
+def test_the_l4_uses_a_gpu_memory_snapshot() -> None:
+    text = worker()
+    start = text.index("class GpuSpeaker")
+    at = text[:start].rindex("@app.cls(")
+    decorators = text[at:start]
+    # CPU snapshots block GPU access. Without this flag, snap=True sees no
+    # CUDA device and the class refuses to boot.
+    assert "enable_memory_snapshot=True" in decorators
+    assert 'experimental_options={"enable_gpu_snapshot": True}' in decorators
+
+
+def test_cuda_work_stays_on_the_snapshot_thread() -> None:
+    text = worker()
+    block = gpu_class_block()
+    # A restored GPU snapshot pins CUDA to the thread that created it.
+    # FastAPI serves each request on a fresh thread, so load and speak
+    # both submit to the lane started in snap=True.
+    assert "class _GpuLane:" in text
+    assert "self._gpu = _GpuLane()" in block
+    assert "self._gpu.submit(self._load_cuda, timeout=180)" in block
+    assert "spoken = self._gpu.submit(_speak, timeout=170)" in block
+
+
 def test_the_l4_is_never_kept_warm() -> None:
     text = worker()
     start = text.index("class GpuSpeaker")

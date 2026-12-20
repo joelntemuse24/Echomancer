@@ -3153,6 +3153,18 @@ async function runClaimedTick(
             speechRate
           );
           if (!synthesized.ok) {
+            // The local opener uses a raw fetch, so cancel does not abort it.
+            // A miss after the lease is gone must not POST Modal for a book
+            // that is already cancelled or claimed by another worker.
+            if (opts?.signal?.aborted) {
+              if (await takehomeLeaseStopped(jobId, lease)) {
+                throw new LeaseLostError(jobId);
+              }
+              return { result: synthesized, store: async () => {} };
+            }
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
             releaseKokoroLocalOpenerSlot();
             localOpenerHeld = false;
             const modalSlot = await holdNamedProviderSlot(
@@ -3168,6 +3180,18 @@ async function runClaimedTick(
           }
         } else {
           if (localOpenerHeld) {
+            if (opts?.signal?.aborted) {
+              if (await takehomeLeaseStopped(jobId, lease)) {
+                throw new LeaseLostError(jobId);
+              }
+              return {
+                result: { ok: false, error: "local opener skipped" },
+                store: async () => {},
+              };
+            }
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
             releaseKokoroLocalOpenerSlot();
             localOpenerHeld = false;
             const modalSlot = await holdNamedProviderSlot(

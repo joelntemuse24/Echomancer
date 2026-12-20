@@ -57,11 +57,14 @@ bearer check).
 from __future__ import annotations
 
 import os
+import queue
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import modal
 from fastapi import Request
@@ -139,6 +142,45 @@ def max_containers(env: dict | None = None) -> int:
     return max(1, min(MAX_CONTAINERS_CEILING, n))
 
 
+class _GpuLane:
+    """Run every CUDA call on one dedicated thread, and nowhere else.
+
+    A GPU memory snapshot restores the CUDA context onto the thread that
+    created it. Modal serves a synchronous FastAPI endpoint from a fresh
+    worker thread per request, and that thread has no handle for a context
+    created elsewhere, so the first CUDA call on it fails. Load, Drew's
+    lazy load, and speak all go through `submit`.
+    """
+
+    def __init__(self) -> None:
+        self._requests: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(target=self._loop, name="kokoro-gpu", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while True:
+            item = self._requests.get()
+            if item is None:
+                return
+            fn, box, done = item
+            try:
+                box["value"] = fn()
+            except BaseException as err:
+                box["error"] = err
+            finally:
+                done.set()
+
+    def submit(self, fn: Callable[[], Any], timeout: float) -> Any:
+        box: dict[str, Any] = {}
+        done = threading.Event()
+        self._requests.put((fn, box, done))
+        if not done.wait(timeout):
+            raise TimeoutError("kokoro gpu thread timed out")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+
 def scaledown_seconds(env: dict | None = None) -> int:
     """Idle before the L4 scales away. Default 5 s, clamped to Modal's 2..1200."""
     raw = str((env or os.environ).get("KOKORO_GPU_SCALEDOWN_SECONDS", "")).strip()
@@ -185,8 +227,12 @@ def _authorized(request: Request) -> bool:
     scaledown_window=scaledown_seconds(),
     # The model load is the cold start, and it is the number the worker's
     # handoff decision is planned against. A snapshot restores it instead of
-    # reading the checkpoint again.
+    # reading the checkpoint again. CPU snapshots block GPU access, and
+    # `torch.cuda.is_available()` inside snap=True is False without a GPU
+    # snapshot, so the class would refuse to boot. GPU snapshots keep the
+    # CUDA weights and context across restore.
     enable_memory_snapshot=True,
+    experimental_options={"enable_gpu_snapshot": True},
     secrets=[modal.Secret.from_name(SOWELL_SECRET_NAME)],
     volumes={DREW_VOLUME_MOUNT: drew_volume},
 )
@@ -196,6 +242,12 @@ class GpuSpeaker:
 
     @modal.enter(snap=True)
     def load(self) -> None:
+        # CUDA is first touched on this lane, so the snapshot pins the
+        # context to the same thread that will serve every later speak.
+        self._gpu = _GpuLane()
+        self._gpu.submit(self._load_cuda, timeout=180)
+
+    def _load_cuda(self) -> None:
         sys.path.insert(0, "/opt/sowell/scripts")
         import torch
 
@@ -231,6 +283,13 @@ class GpuSpeaker:
         now = time.monotonic()
         self.boot = "restored" if isinstance(snap, float) and now + 0.5 < snap else "unknown"
         self.gate = threading.BoundedSemaphore(1)
+
+        def _touch_cuda() -> None:
+            import torch
+
+            torch.cuda.synchronize()
+
+        self._gpu.submit(_touch_cuda, timeout=60)
         print(f"[kokoro-gpu] boot={self.boot} device={self.device}", flush=True)
 
     @modal.fastapi_endpoint(method="POST", docs=False)
@@ -265,11 +324,6 @@ class GpuSpeaker:
             return JSONResponse({"ok": False, "error": "voice is not allowed"}, status_code=400)
         from drew import DREW_VOICE_ID
 
-        if voice == DREW_VOICE_ID and not self.engine.load_drew():
-            return JSONResponse(
-                {"ok": False, "error": "Drew weights are not mounted", "code": "DREW_UNAVAILABLE"},
-                status_code=503,
-            )
         raw_prosody = item.get("prosody", None)
         if raw_prosody is None or raw_prosody == "":
             prosody = ""
@@ -289,14 +343,27 @@ class GpuSpeaker:
             return JSONResponse({"ok": False, "deferred": True}, status_code=429)
         holding = True
         try:
-            wav, report = self.engine.speak(
-                text,
-                Path(PACK),
-                Path(MANIFEST),
-                voice=voice,
-                speed=item.get("speed", 1.0),
-                prosody=prosody,
-            )
+            def _speak() -> tuple[bytes, dict] | None:
+                # Drew's lazy load and the forward both touch CUDA, so they
+                # stay on the snapshot thread with the rest of the model.
+                if voice == DREW_VOICE_ID and not self.engine.load_drew():
+                    return None
+                return self.engine.speak(
+                    text,
+                    Path(PACK),
+                    Path(MANIFEST),
+                    voice=voice,
+                    speed=item.get("speed", 1.0),
+                    prosody=prosody,
+                )
+
+            spoken = self._gpu.submit(_speak, timeout=170)
+            if spoken is None:
+                return JSONResponse(
+                    {"ok": False, "error": "Drew weights are not mounted", "code": "DREW_UNAVAILABLE"},
+                    status_code=503,
+                )
+            wav, report = spoken
             if len(wav) < 1000:
                 return JSONResponse({"ok": False, "error": "empty audio"}, status_code=500)
             from timing import timing_headers

@@ -8,6 +8,7 @@ import {
   seedJob,
   seedUpload,
 } from "@/test/harness";
+import { execute } from "@/lib/turso";
 import { resetKokoroLocalOpenerForTests } from "@/lib/tts/kokoro-local-opener";
 
 const JOB_ID = "eeeeeeee-0000-4000-8000-000000000001";
@@ -138,6 +139,32 @@ describe("Kokoro local opener on the take-home tick", () => {
       status: string;
     }>;
     expect(segments.find((segment) => segment.index === 0)?.status).toBe("ready");
+  });
+
+  it("does not fall back to Modal after the lease is gone", async () => {
+    await seedDrewJob();
+    await stubConcat();
+    const fake = await installDrewProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    const opener = await import("@/lib/tts/kokoro-local-opener");
+    vi.spyOn(opener, "readyKokoroLocalOpener").mockResolvedValue(true);
+    vi.spyOn(opener, "synthesizeKokoroLocalOpener").mockImplementation(async () => {
+      await execute(
+        `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
+           lease_expires_at = NULL WHERE id = ?`,
+        [JOB_ID]
+      );
+      throw new Error("local opener busy");
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 }).catch(() => undefined);
+
+    expect(fake.calls.some((call) => call.sectionIndex === 0)).toBe(false);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("cancelled");
   });
 
   it("keeps section 0 on Modal when the local voice is not supported", async () => {
