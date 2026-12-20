@@ -75,7 +75,7 @@ export async function POST(request: NextRequest) {
       session.userId,
       process.env,
       fetch,
-      kokoroPrewarmHoldMs(body.hold),
+      kokoroPrewarmHoldMs(),
       tabId || null
     );
     if (dispatched !== "started") {

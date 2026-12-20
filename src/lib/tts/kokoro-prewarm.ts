@@ -35,7 +35,7 @@ export function kokoroScaledownSeconds(env: NodeJS.ProcessEnv = process.env): nu
   return Math.max(2, Math.min(1200, n));
 }
 
-export function kokoroPrewarmHoldMs(_hold?: unknown): number {
+export function kokoroPrewarmHoldMs(): number {
   return KOKORO_WARM_HOLD_MS;
 }
 
