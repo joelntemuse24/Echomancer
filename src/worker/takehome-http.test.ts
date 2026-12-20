@@ -407,6 +407,57 @@ describe("takehome worker HTTP routes", () => {
     expect(warmOmniVoice).toHaveBeenCalledTimes(1);
   });
 
+  it("POST /kokoro-warm requires the secret and does not run without a user", async () => {
+    setSecret("s3cret");
+    const denied = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/kokoro-warm",
+      bodyText: JSON.stringify({ userId: "user_a" }),
+      loop: loop(),
+      startedAt: Date.now(),
+    });
+    expect(denied.status).toBe(401);
+    const warmKokoro = vi.fn();
+    const missing = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/kokoro-warm",
+      authorization: "Bearer s3cret",
+      bodyText: "{}",
+      loop: loop(),
+      startedAt: Date.now(),
+      warmKokoro,
+    });
+    expect(missing.status).toBe(400);
+    expect(warmKokoro).not.toHaveBeenCalled();
+    const ok = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/kokoro-warm",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ userId: "user_a" }),
+      loop: loop(),
+      startedAt: Date.now(),
+      warmKokoro,
+    });
+    expect(ok.status).toBe(202);
+    expect(warmKokoro).toHaveBeenCalledWith("user_a", undefined, null);
+  });
+
+  it("POST /kokoro-warm-stop drops only that tab", async () => {
+    setSecret("s3cret");
+    const stopKokoro = vi.fn();
+    const stopped = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/kokoro-warm-stop",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ userId: "user_a", tabId: "tab-b" }),
+      loop: loop(),
+      startedAt: Date.now(),
+      stopKokoro,
+    });
+    expect(stopped.status).toBe(202);
+    expect(stopKokoro).toHaveBeenCalledWith("user_a", "tab-b");
+  });
+
   it("POST /omnivoice-warm-stop logs the user and tab and drops only that tab", async () => {
     setSecret("s3cret");
     const stopOmniVoice = vi.fn();

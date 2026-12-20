@@ -62,6 +62,11 @@ export interface RouteTakehomeWorkerInput {
   stopOmniVoice?: (userId: string, tabId?: string | null) => void;
   /** Whether this process has a warm slot for that user. Not a GPU call. */
   omnivoicePrewarmTracked?: (userId: string) => boolean;
+  /** Kokoro CPU `{warm:true}` plus the tab-scoped hold. Not a clone GPU. */
+  warmKokoro?: (userId: string, holdMs?: number, tabId?: string | null) => void;
+  showKokoroTab?: (userId: string, tabId: string) => void;
+  stopKokoro?: (userId: string, tabId?: string | null) => void;
+  kokoroPrewarmTracked?: () => boolean;
 }
 
 function json(
@@ -412,6 +417,90 @@ export async function routeTakehomeWorkerRequest(
     return json(200, {
       ok: true,
       live: input.omnivoicePrewarmTracked?.(userId) === true,
+    });
+  }
+
+  if (method === "POST" && path === "/kokoro-warm") {
+    if (
+      !authorizeWorkerRequest({
+        authorization: input.authorization,
+        workerSecret: input.workerSecret,
+        internalSecret: input.internalSecret,
+      })
+    ) {
+      return json(401, { ok: false, error: "Unauthorized" });
+    }
+    let userId = "";
+    let holdMs: number | undefined;
+    let tabId = "";
+    let visible = false;
+    try {
+      const parsed = JSON.parse(input.bodyText || "{}") as {
+        userId?: unknown;
+        holdMs?: unknown;
+        tabId?: unknown;
+        visible?: unknown;
+      };
+      if (typeof parsed.userId === "string") userId = parsed.userId.trim();
+      if (typeof parsed.holdMs === "number" && Number.isFinite(parsed.holdMs)) {
+        holdMs = parsed.holdMs;
+      }
+      if (typeof parsed.tabId === "string") tabId = parsed.tabId.trim();
+      visible = parsed.visible === true;
+    } catch {
+      userId = "";
+    }
+    if (!userId) return json(400, { ok: false, error: "userId is required" });
+    if (visible) {
+      if (tabId) input.showKokoroTab?.(userId, tabId);
+      return json(202, { ok: true });
+    }
+    console.info(`[kokoro-warm] ${JSON.stringify({ userId, phase: "accept", holdMs: holdMs ?? null })}`);
+    input.warmKokoro?.(userId, holdMs, tabId || null);
+    return json(202, { ok: true });
+  }
+
+  if (method === "POST" && path === "/kokoro-warm-stop") {
+    if (
+      !authorizeWorkerRequest({
+        authorization: input.authorization,
+        workerSecret: input.workerSecret,
+        internalSecret: input.internalSecret,
+      })
+    ) {
+      return json(401, { ok: false, error: "Unauthorized" });
+    }
+    let userId = "";
+    let tabId = "";
+    try {
+      const parsed = JSON.parse(input.bodyText || "{}") as {
+        userId?: unknown;
+        tabId?: unknown;
+      };
+      if (typeof parsed.userId === "string") userId = parsed.userId.trim();
+      if (typeof parsed.tabId === "string") tabId = parsed.tabId.trim();
+    } catch {
+      userId = "";
+    }
+    if (!userId) return json(400, { ok: false, error: "userId is required" });
+    console.info(`[kokoro-warm-stop] user=${userId} tab=${tabId || "-"}`);
+    input.stopKokoro?.(userId, tabId || null);
+    return json(202, { ok: true });
+  }
+
+  if (method === "POST" && path === "/kokoro-warm-status") {
+    if (
+      !authorizeWorkerRequest({
+        authorization: input.authorization,
+        workerSecret: input.workerSecret,
+        internalSecret: input.internalSecret,
+      })
+    ) {
+      return json(401, { ok: false, error: "Unauthorized" });
+    }
+    return json(200, {
+      ok: true,
+      live: input.kokoroPrewarmTracked?.() === true,
     });
   }
 

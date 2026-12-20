@@ -27,6 +27,12 @@ import {
   showOmniVoiceTab,
   stopOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
+import {
+  beginKokoroPrewarm,
+  kokoroPrewarmTracked,
+  showKokoroTab,
+  stopKokoroPrewarm,
+} from "@/lib/tts/kokoro-prewarm";
 import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
@@ -382,6 +388,21 @@ async function handle(
         stopOmniVoicePrewarm(userId, tabId);
       },
       omnivoicePrewarmTracked,
+      warmKokoro: (userId, holdMs, tabId) => {
+        void beginKokoroPrewarm(userId, process.env, fetch, holdMs, tabId).catch((err) => {
+          console.warn(
+            "[takehome-worker] kokoro warm failed",
+            err instanceof Error ? err.message : err
+          );
+        });
+      },
+      showKokoroTab: (userId, tabId) => {
+        showKokoroTab(userId, tabId);
+      },
+      stopKokoro: (userId, tabId) => {
+        stopKokoroPrewarm(userId, tabId);
+      },
+      kokoroPrewarmTracked,
       warmCapacity: async (pools) => {
         const { postWarm } = await import("@/lib/capacity/warm");
         const results: Record<string, string> = {};
