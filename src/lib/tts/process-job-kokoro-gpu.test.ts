@@ -896,6 +896,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
   it("does not fall back to CPU after the lease is lost during an L4 render", async () => {
     seedMeasuredRates();
+    // Keep every later lane on the L4 so overflow CPU is not mistaken for a
+    // fallback of the cancelled GPU take.
+    process.env.KOKORO_GPU_MAX_CONTAINERS = "16";
     await seedKokoroJob();
     const cpu = await installCpuAdapter();
     await stubConcat();
@@ -1019,6 +1022,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
   it("keeps later sections on the L4 after a 429 busy fallback", async () => {
     seedMeasuredRates();
     pinOnnxHandoff();
+    // One L4 lane, so a later GPU take cannot be an in-flight sibling of the
+    // busy section. The old gpuGaveUp bug would leave every later claim on CPU.
+    process.env.KOKORO_GPU_MAX_CONTAINERS = "1";
     await seedKokoroJob();
     const cpu = await installCpuAdapter();
     await stubConcat();
@@ -1056,13 +1062,16 @@ describe("Kokoro L4 handoff through the real tick", () => {
       .filter((call) => !call.warm)
       .map((call) => call.sectionIndex)
       .filter((index): index is number => index != null);
-    expect(gpuSections.length).toBeGreaterThan(1);
     const cpuIndexes = cpu.calls
       .map((call) => call.sectionIndex)
       .filter((index): index is number => index != null);
     const busySection = gpuSections.find((index) => cpuIndexes.includes(index));
     expect(busySection).toBeDefined();
-    expect(gpuSections.some((index) => !cpuIndexes.includes(index))).toBe(true);
+    expect(
+      gpuSections.some(
+        (index) => index > (busySection ?? -1) && !cpuIndexes.includes(index)
+      )
+    ).toBe(true);
   });
 
   it("hands a production-width ONNX book to the L4 when the restore is short", async () => {
@@ -1124,6 +1133,74 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
     expect(cpu.calls).toHaveLength(total);
     expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+  });
+
+  it("keeps concurrent L4 POSTs inside the fleet and speaks overflow on CPU", async () => {
+    recordKokoroTiming({
+      engine: "cpu",
+      chars: 350,
+      inferSeconds: 350 * CPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 10,
+      coldStart: false,
+    });
+    recordKokoroTiming({
+      engine: "gpu",
+      chars: 700,
+      inferSeconds: 700 * GPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 2,
+      coldStart: false,
+    });
+    process.env.KOKORO_RUNTIME = "onnx";
+    process.env.KOKORO_GPU_COLD_START_SECONDS = "1";
+    // Wider than the L4 fleet, so overflow claims have to land on CPU
+    // instead of waiting for a free GPU slot.
+    process.env.SOWELL_BOOK_LANES = "4";
+    process.env.KOKORO_GPU_MAX_CONTAINERS = "2";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    let inFlight = 0;
+    let peak = 0;
+    const { gpuCalls } = gpuFetch({
+      warm: true,
+      render: async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        inFlight -= 1;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(2);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(gpuSections.length).toBeGreaterThan(0);
+    const cpuIndexes = cpu.calls
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(cpuIndexes.some((index) => index >= 2)).toBe(true);
   });
 
   it("does not POST Modal after the lease is lost during the local opener", async () => {

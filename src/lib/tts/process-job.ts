@@ -3038,7 +3038,13 @@ async function runClaimedTick(
        * rendered on the CPU fleet instead — never a different voice, and
        * never a second take of audio that was already returned.
        */
-      kokoroGpu?: boolean
+      kokoroGpu?: boolean,
+      /**
+       * Released as soon as the L4 attempt ends, before any CPU fallback.
+       * Holding the slot through that fallback would park an L4 lane this
+       * section is no longer using.
+       */
+      releaseKokoroGpu?: () => void
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
@@ -3143,6 +3149,7 @@ async function runClaimedTick(
           );
           if (synthesized.ok) {
             usedGpu = true;
+            releaseKokoroGpu?.();
             // A take that arrived after cancel must not be stored, and must
             // not be spoken again on CPU.
             if (await takehomeLeaseStopped(jobId, lease)) {
@@ -3150,6 +3157,9 @@ async function runClaimedTick(
             }
           } else {
             gpuMiss = synthesized.error;
+            // The L4 is done with this section. Free the fleet slot before
+            // the CPU fallback, including the slot wait that follows a miss.
+            releaseKokoroGpu?.();
             if (opts?.signal?.aborted) {
               await stopIfLeaseLost();
               return {
@@ -4502,37 +4512,19 @@ async function runClaimedTick(
       /**
        * Concurrent L4 section POSTs. The CPU/ONNX lane count can be wider
        * than the L4 fleet (8 by default), and a GPU claim skips the Kokoro
-       * CPU slot. Extra claims wait here instead of 429-storming the L4.
+       * CPU slot. A claim that finds the fleet full renders on CPU now
+       * instead of parking the lane or 429-storming the L4. Later claims
+       * may try the L4 again.
        */
       let gpuInFlight = 0;
-      const gpuSlotWaiters: Array<() => void> = [];
-      const wakeGpuSlotWaiters = () => {
-        while (gpuSlotWaiters.length > 0) gpuSlotWaiters.shift()?.();
-      };
-      const acquireKokoroGpuSlot = async (): Promise<boolean> => {
+      const tryAcquireKokoroGpuSlot = (): boolean => {
         const cap = Math.max(1, kokoroGpuFleetLanes());
-        for (;;) {
-          if (opts?.signal?.aborted || gpuGaveUp) {
-            if (await takehomeLeaseStopped(jobId, lease)) {
-              throw new LeaseLostError(jobId);
-            }
-            return false;
-          }
-          if (await takehomeLeaseStopped(jobId, lease)) {
-            throw new LeaseLostError(jobId);
-          }
-          if (gpuInFlight < cap) {
-            gpuInFlight += 1;
-            return true;
-          }
-          await new Promise<void>((resolve) => {
-            gpuSlotWaiters.push(resolve);
-          });
-        }
+        if (gpuInFlight >= cap) return false;
+        gpuInFlight += 1;
+        return true;
       };
       const releaseKokoroGpuSlot = () => {
         gpuInFlight = Math.max(0, gpuInFlight - 1);
-        wakeGpuSlotWaiters();
       };
       /**
        * The characters and sections still to render after the opener.
@@ -4773,18 +4765,33 @@ async function runClaimedTick(
             if (index >= KOKORO_GPU_OPENER_SECTIONS) warmGpuIfWorthIt();
             let onGpu = await wantsGpu(index);
             let gpuSlotHeld = false;
+            const releaseGpuSlot = () => {
+              if (!gpuSlotHeld) return;
+              gpuSlotHeld = false;
+              releaseKokoroGpuSlot();
+            };
             if (onGpu) {
-              gpuSlotHeld = await acquireKokoroGpuSlot();
-              // A hard miss while this claim waited ends GPU use. Render
-              // this section on CPU without treating the wait as a miss.
-              if (!gpuSlotHeld) onGpu = false;
+              if (opts?.signal?.aborted || gpuGaveUp) {
+                if (await takehomeLeaseStopped(jobId, lease)) {
+                  throw new LeaseLostError(jobId);
+                }
+                onGpu = false;
+              } else if (await takehomeLeaseStopped(jobId, lease)) {
+                throw new LeaseLostError(jobId);
+              } else {
+                gpuSlotHeld = tryAcquireKokoroGpuSlot();
+                // The L4 fleet is full. Speak this section on CPU now so
+                // the lane is not parked, and leave later claims eligible.
+                if (!gpuSlotHeld) onGpu = false;
+              }
             }
             try {
               const rendered = await renderSection(
                 index,
                 () => lowestUnclaimedAfter(segments, total, [...claimedSet]),
                 undefined,
-                onGpu
+                onGpu,
+                onGpu ? releaseGpuSlot : undefined
               );
               // The L4 was chosen but the take came from CPU: do not send this
               // section there again, so a flapping pool cannot bounce it.
@@ -4797,7 +4804,6 @@ async function runClaimedTick(
                 // call and then speaking the same section twice.
                 if (rendered.gpuBusy !== true && !/Kokoro L4 is busy/i.test(miss)) {
                   gpuGaveUp = true;
-                  wakeGpuSlotWaiters();
                   console.log(
                     `[Job ${jobId}] Kokoro L4 missed (${miss || "cpu fallback"}); remaining sections stay on CPU`
                   );
@@ -4815,7 +4821,7 @@ async function runClaimedTick(
                 store: async () => {},
               };
             } finally {
-              if (gpuSlotHeld) releaseKokoroGpuSlot();
+              releaseGpuSlot();
             }
           },
           afterRender: async (_index, rendered) => {
