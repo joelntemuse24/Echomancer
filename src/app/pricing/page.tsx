@@ -23,22 +23,16 @@ import {
 
 export const metadata: Metadata = {
   title: "Pricing · Echomancer",
-  description: "Standard, Go, and Premium. Hours of narration, renewed each month.",
+  description: "Standard, Go, and Premium.",
 };
 
 const ORDER: PlanId[] = ["standard", "go", "premium"];
 
-/** What a tier includes, in the listener's words. */
-function features(plan: Plan): string[] {
-  return [
-    plan.monthlyHours == null
-      ? "Unlimited narration"
-      : `${plan.monthlyHours} hours of narration a month`,
-    "Download the finished book",
-    plan.studio
-      ? "A different voice for each chapter"
-      : "One narrator for the whole book",
-  ];
+/** The one line on a plan: the hours that plan includes. */
+function hoursLine(plan: Plan): string {
+  if (plan.monthlyHours == null) return "Unlimited";
+  if (plan.priceEur == null) return `${plan.monthlyHours} hours of narration per month`;
+  return `${plan.monthlyHours} hours of narration`;
 }
 
 /**
@@ -88,9 +82,6 @@ export default async function PricingPage() {
         <h1 className="font-serif text-5xl tracking-tight" style={{ fontWeight: 300 }}>
           Plans
         </h1>
-        <p className="mt-4 font-sans text-sm text-muted-foreground">
-          Hours of narration, renewed each month.
-        </p>
       </header>
 
       <section className="mt-14 grid md:grid-cols-3 md:gap-x-12">
@@ -114,18 +105,11 @@ export default async function PricingPage() {
                   <span className="block font-sans text-5xl font-medium tracking-tight tabular-nums lining-nums">
                     {tier.priceEur == null ? "Free" : `€${tier.priceEur}`}
                   </span>
-                  <span className="mt-2 block font-sans text-sm text-muted-foreground">
-                    {tier.priceEur == null ? "No subscription" : "a month"}
-                  </span>
                 </p>
               </div>
-              <ul className="space-y-3">
-                {features(tier).map((line) => (
-                  <li key={line} className="font-sans text-sm leading-relaxed text-muted-foreground">
-                    {line}
-                  </li>
-                ))}
-              </ul>
+              <p className="font-sans text-sm leading-relaxed text-muted-foreground">
+                {hoursLine(tier)}
+              </p>
               <div className="mt-auto">
                 {current ? (
                   <span className="inline-flex h-11 w-full items-center justify-center font-sans text-sm text-muted-foreground">
@@ -165,10 +149,6 @@ export default async function PricingPage() {
           );
         })}
       </section>
-
-      <p className="mt-6 font-sans text-sm text-muted-foreground">
-        Paid plans renew monthly. Change or cancel from billing.
-      </p>
 
       {canManage ? (
         <p className="mt-4">
