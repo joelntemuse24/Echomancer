@@ -210,9 +210,19 @@ redispatches a queued `cpu_tasks` row whose attempts are under
 `CPU_TASK_MAX_ATTEMPTS`. A Modal extract that returns `accepted` is
 watched on that row (`CPU_ROW_POLL_MS`) until it finishes, then the
 same extract-finished wake runs, so a book parked `waiting` does not
-sit until the next drain tick. A plain-text upload (txt or markdown)
+sit until the next drain tick. The watch also wakes when the upload
+is already `ready` or `failed`, so a finished read is not held until
+the cpu task row is terminal, and that wake is logged. A plain-text upload (txt or markdown)
 is read on the warm worker child even when `CPU_RUNNER=modal`. That
-child wakes the drain when it finishes. PDF and EPUB stay on Modal.
+child wakes the drain when it finishes. A PDF is read there too, by the
+same parser, when `pdftotext` returns more words than pages. Poppler's
+own text is not used: it keeps running heads and page numbers and does
+not read the outline. A PDF with no more words than pages, or a missing
+or failed `pdftotext`, stays on Modal, and so does EPUB. A thrown upload
+lookup, a missing row, a missing path, or a thrown download is tried
+once more before that fallback, and the reason is logged
+(`[extract] <id> sent to modal: …`). The worker host
+needs `poppler-utils` for that check.
 Extract moved to Modal so a full host would not parse those files
 beside ffmpeg; a text file does not. On the CPU container, extract
 reuses one `cpu-once.ts --serve` process so a later extract does not
@@ -433,7 +443,13 @@ lanes (default **5**) at `KOKORO_ONNX_THREADS` (default **1**) each, never more
 than `cores - 1`; a lane that is busy answers the same 429 `deferred` a
 saturated container answers. `KOKORO_LOCAL=1` is also what lets the worker
 accept a loopback URL under `WORKER=1`, and it makes the `kokoro` provider-slot
-cap the lane count instead of containers × streams. Weight files are local
+cap the lane count instead of containers × streams. When Modal stays the
+fleet, `KOKORO_LOCAL_OPENER_URL` may point at that same loopback daemon
+without `KOKORO_LOCAL=1`. Only section 0 uses it, and only when the worker
+is on `KOKORO_RUNTIME=onnx`, `/health` reports that voice, and Drew is not
+on `DREW_PROSODY_RULES`. The opener bearer is `KOKORO_TOKEN` when that is
+set, because the per-voice tokens stay the Modal secrets. Sections 1+ start
+on Modal immediately. A miss, 429, or busy opener falls back to Modal. Weight files are local
 (`KOKORO_ONNX_DIR`, `DREW_ONNX_DIR`, verified by SHA-256 at load);
 `scripts/kokoro/setup-models.sh` downloads and verifies the pinned stock files,
 and Drew's export comes from weights supplied out of band. A host without
@@ -479,6 +495,11 @@ that already has a backlog. One job alone still uses the whole cap.
 The ffmpeg gate uses the same order. A 429 from a busy container is retried with backoff,
 never failed. The 16-lane / 5 s-idle default keeps the idle tail short. A Kokoro warm is held for 25 s
 (`KOKORO_WARM_HOLD_MS`), about a 20 s boot plus the 5 s idle.
+Opening `/` or the voice page with a stock Kokoro voice (Drew when nothing
+is saved) posts one `{warm:true}` through `/api/capacity/kokoro-warm`. That
+hold uses the same tab ids as OmniVoice: hiding one tab does not stop
+another visible tab, and the pings stop when no visible tab remains. A
+clone pick does not take this path. A missing Kokoro URL fails open.
 
 Kokoro-CPU books pack at `KOKORO_CPU_SECTION_CHARS` (default **700** on torch,
 **350** when `KOKORO_RUNTIME=onnx`, clamped 300..2000) with a 400-character
@@ -721,8 +742,7 @@ busy-not-cold backstop.
   the container still warm. A later warm call waits the warm HTTP budget
   (400s), so the next POST does not overlap a handler that is still
   rendering. That wait also starts `clone_wait_started_at` (an existing
-  value is kept). Once `MODAL_S2_DEFER_MS` is spent the book switches to
-  direct Fish. A published section clears the stored clock and the
+  value is kept). Once `MODAL_S2_DEFER_MS` is spent the book fails with "The voice engine didn't start. Try again." It does not switch to Fish. A published section clears the stored clock and the
   in-memory copy, so a later timeout in the same tick does not switch a
   book that already published. The process-wide backoff is only when the
   probe sees zero warm containers and no other call in flight (or the
@@ -739,8 +759,9 @@ busy-not-cold backstop.
   (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). Opening the create
   page or the voice page with a saved clone posts one `{warm:true}` only
   when that person is signed in. That page-open hold is 60s after the
-  container is ready, and the pings stop at once when the tab is hidden
-  or closed. Selecting a clone, uploading, or Make lengthens it to the
+  container is ready. A release stops the hold only when no visible tab
+  remains. A tab that is visible again, or an action warm, clears the stop.
+  Selecting a clone, uploading, or Make lengthens it to the
   2.5 minute hold, and that hold stops the same way. A stock or Kokoro
   pick does not post. A reload, a re-selection, or another tab joins that
   warm instead of starting another container. A status probe that does
@@ -862,31 +883,31 @@ busy-not-cold backstop.
   long after that is kept. A take that is far too short, silent, or
   truncated is spoken again. `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
-  pinned `modal` stays on S2. An OmniVoice failure rewrites the pin to S2
-  when that URL is set, else direct Fish, and writes a warning. A client
+  pinned `modal` stays on S2. An OmniVoice failure fails the book with
+  "The voice engine didn't start. Try again." The pin stays `omnivoice`.
+  It does not move to Fish or S2. A client
   timeout does not: the container keeps rendering until its 600s cap, and
   the book stays on OmniVoice until that cap has passed (a second POST
   would be a second GPU). After `MODAL_S2_DEFER_MS` of those timeouts the
-  pin moves. A pinned
+  book fails the same way. Fish being configured does not change that. A pinned
   book passes `allowFallback: false`, so a section call does not quietly
   change voice; the tick does the rewrite. `drama3` is still *read* so a
   book stored under it keeps working, but it is resolved to `modal` or
   `fish` and never synthesized. Explicit `CLONE_TTS_PROVIDER=modal` forces
   new books onto S2.
-- **There is no substitute voice.** S2-Pro and direct Fish speak the clone, because Fish
-  trained the reference. With neither available the job fails or parks; it is
-  never handed to a different voice. `src/lib/tts/providers/openrouter-clone.ts`
+- **There is no substitute voice.** S2-Pro speaks a book pinned to S2, and
+  direct Fish speaks a book pinned to Fish or requested with
+  `CLONE_TTS_PROVIDER=fish`. Neither is a fallback for the other. Once the
+  existing defer is spent the book fails; it is never handed to a different voice. `src/lib/tts/providers/openrouter-clone.ts`
   is deleted, and `takehomeCacheVariant` has no `drama-3` branch.
 - **Cold is not failure.** `/ready` reads container heartbeats of the current
   `S2C_BUILD` and reports "a container finished restoring", not "a runner
   exists". A cold pool throws `ModalCloneColdError`; the tick releases the
   lease, sets `clone_wait_started_at`, and parks the book. Sections keep their
-  attempts. Only after `MODAL_S2_DEFER_MS` (default 25 min) does it switch
-  engine and write a `warning`. `MODAL_S2_DEFER_MS=0` is the rollback.
+  attempts. Only after `MODAL_S2_DEFER_MS` (default 25 min) does the book fail. `MODAL_S2_DEFER_MS=0` fails it on that tick.
 - **Cold is not a 500.** A bare HTTP 5xx is `ModalCloneProviderError`, not a
   cold placement: it gets one extra take and then the container's own message
-  is surfaced. It parks on the same defer clock and takes the same documented
-  fallback, so a broken deploy never fails a book with "Modal clone already
+  is surfaced. It parks on the same defer clock and then fails the book, so a broken deploy never fails a book with "Modal clone already
   retried".
 - **Reference decode never uses PyAV.** `torchaudio.load` is PyAV-backed on
   this image. `s2_contract.decode_reference_samples`
@@ -907,8 +928,7 @@ busy-not-cold backstop.
   posted nothing parks for the remaining 30s. The same wait starts
   `clone_wait_started_at` when it is unset. A published section clears that
   clock, including the copy this tick is holding. Repeated timeouts still
-  follow the defer → direct Fish path once `MODAL_S2_DEFER_MS` is spent
-  (the same voice). A real cold probe does too. A positive hold leaves the
+  fail the book once `MODAL_S2_DEFER_MS` is spent. Fish is not that path. A real cold probe does too. A positive hold leaves the
   row `processing` with a lease token nobody holds and `lease_expires_at`
   at the same instant as `sched_not_before`. The VM claim waits for an
   unexpired lease. A claim that selects `queued` rows and `processing`

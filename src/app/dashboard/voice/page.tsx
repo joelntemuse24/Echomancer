@@ -59,6 +59,8 @@ import {
 import {
   capacityWarmForVoiceSelect,
   requestCapacityWarm,
+  requestKokoroPageWarm,
+  requestKokoroPrewarm,
   requestOmniVoicePageWarm,
   requestOmniVoicePrewarm,
   requestSelectedCloneReference,
@@ -397,11 +399,13 @@ export default function VoiceSelectionPage() {
   }, []);
 
   useEffect(() => {
-    if (!identity?.signedIn) return;
     const pick = readStockVoicePick();
-    if (!pick?.catalogVoiceId.startsWith("clone:")) return;
-    requestOmniVoicePageWarm(pick.catalogVoiceId, true);
-  }, [identity?.signedIn]);
+    if (pick?.catalogVoiceId.startsWith("clone:")) {
+      if (identity?.signedIn) requestOmniVoicePageWarm(pick.catalogVoiceId, true);
+      return;
+    }
+    requestKokoroPageWarm(pick?.catalogVoiceId ?? selectedVoiceId);
+  }, [identity?.signedIn, selectedVoiceId]);
 
   useEffect(() => {
     if (previewCooldownUntil <= Date.now()) return;
@@ -655,6 +659,8 @@ export default function VoiceSelectionPage() {
     if (id.startsWith("clone:")) {
       requestSelectedCloneReference(id);
       requestOmniVoicePrewarm(id, "action");
+    } else {
+      requestKokoroPrewarm(id, "action");
     }
     if (activePath === "clone" && isPersistableStandardVoiceId(id)) {
       setVoicePath(null);
@@ -1025,6 +1031,7 @@ export default function VoiceSelectionPage() {
 
   const createStockJob = async (voice: CatalogVoice) => {
     if (voice.id.startsWith("clone:")) requestOmniVoicePrewarm(voice.id, "action");
+    else requestKokoroPrewarm(voice.id, "action");
     if (!pdfPath) {
       rememberVoice(voice.id);
       router.push("/");

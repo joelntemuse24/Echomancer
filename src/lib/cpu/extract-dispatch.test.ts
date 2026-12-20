@@ -7,8 +7,13 @@ import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptDocumentExtract } from "@/lib/cpu/extract-dispatch";
 import { completeCpuTask, getCpuTask } from "@/lib/cpu/tasks";
+import { queueWaitingAfterExtract } from "@/lib/jobs/release-waiting-takehomes";
+import { installPdfTextReader, type PdfTextLayer } from "@/lib/pdf-pdftotext";
+import * as storage from "@/lib/storage";
+import { uploadFile } from "@/lib/storage";
 import { execute } from "@/lib/turso";
-import { resetDatabase, USER_A } from "@/test/harness";
+import * as uploads from "@/lib/turso/uploads";
+import { jobRow, resetDatabase, seedJob, USER_A } from "@/test/harness";
 import {
   installExtractChildSpawner,
   resetNodeExtractForTests,
@@ -49,6 +54,7 @@ describe("modal extract wake", () => {
   });
 
   afterEach(async () => {
+    installPdfTextReader(null);
     resetNodeExtractForTests();
     if (server) await close(server);
     server = null;
@@ -78,6 +84,64 @@ describe("modal extract wake", () => {
       expect(wakes).toEqual(["upload-modal"]);
     });
     expect(live.posts()).toBe(1);
+  });
+
+  it("starts a waiting book when the Modal extract's upload is ready", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const uploadId = "up-wait";
+    const jobId = "dddddddd-0000-4000-8000-000000000507";
+    const path = `pdfs/${uploadId}/source.pdf`;
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES (?, ?, ?, ?, 'book.pdf', 'pdf', 'extracting', 'application/pdf')`,
+      [uploadId, USER_A, path, path]
+    );
+    await seedJob({
+      id: jobId,
+      userId: USER_A,
+      pdfStoragePath: path,
+      status: "waiting",
+      jobKind: "takehome",
+    });
+    const drains: string[] = [];
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const started = Date.now();
+    try {
+      await acceptDocumentExtract(uploadId, () => {
+        void queueWaitingAfterExtract(uploadId, async () => {
+          drains.push(jobId);
+          return { started: [jobId], released: 0 };
+        });
+      });
+      await vi.waitFor(async () => {
+        const row = await getCpuTask(`extract:${uploadId}`);
+        expect(row?.status).toBe("claimed");
+      });
+      expect((await jobRow(jobId))?.status).toBe("waiting");
+      await execute(`UPDATE uploads SET status = 'ready' WHERE id = ?`, [uploadId]);
+      await vi.waitFor(async () => {
+        expect((await jobRow(jobId))?.status).toBe("queued");
+        expect(drains).toEqual([jobId]);
+      });
+      expect(Date.now() - started).toBeLessThan(15_000);
+      expect(
+        info.mock.calls.some((call) =>
+          String(call[0]).includes(`modal extract finished ${uploadId}; waking drain`)
+        )
+      ).toBe(true);
+      const task = await getCpuTask(`extract:${uploadId}`);
+      expect(task?.status).toBe("claimed");
+    } finally {
+      info.mockRestore();
+      await execute(`UPDATE uploads SET status = 'failed' WHERE id = ?`, [uploadId]);
+      const row = await getCpuTask(`extract:${uploadId}`);
+      if (row?.status === "claimed" && row.owner_token) {
+        await completeCpuTask(row.id, row.owner_token);
+      }
+    }
   });
 
   it("reads txt and markdown on the warm worker and still posts a PDF to Modal", async () => {
@@ -168,4 +232,230 @@ describe("modal extract wake", () => {
     const child = sent.find((message) => message.uploadId === "up-txt");
     expect(child?.type).toBe("extract");
   });
+
+  it("reads a text-layer PDF on the warm worker and leaves a scan on Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const sent: string[] = [];
+    const finished: string[] = [];
+    setExtractFinishedHandler((uploadId) => finished.push(uploadId));
+    installExtractChildSpawner(() => {
+      const listeners: ((message: unknown) => void)[] = [];
+      return {
+        send(message: unknown) {
+          const body = message as { uploadId?: string };
+          if (body.uploadId) sent.push(body.uploadId);
+          queueMicrotask(() => {
+            for (const listener of listeners) {
+              listener({ type: "done", requestId: 1, status: "ready", heapMb: 1 });
+            }
+          });
+          return true;
+        },
+        on(event: string, listener: (message: unknown) => void) {
+          if (event === "message") {
+            listeners.push(listener);
+            queueMicrotask(() => listener({ type: "ready" }));
+          }
+          return this;
+        },
+        once() {
+          return this;
+        },
+        removeAllListeners() {
+          return this;
+        },
+        kill() {
+          return true;
+        },
+      };
+    });
+    const layers = new Map<string, PdfTextLayer>([
+      ["pdfs/up-text/source.pdf", { kind: "text", pages: ["The lamps were lit along the quay."] }],
+      ["pdfs/up-scan/source.pdf", { kind: "empty" }],
+    ]);
+    installPdfTextReader(async (bytes) => {
+      const key = new TextDecoder().decode(bytes);
+      return layers.get(key) ?? { kind: "unavailable" };
+    });
+    await uploadFile("pdfs/up-text", "source.pdf", Buffer.from("pdfs/up-text/source.pdf"));
+    await uploadFile("pdfs/up-scan", "source.pdf", Buffer.from("pdfs/up-scan/source.pdf"));
+    await uploadFile("pdfs/up-miss", "source.pdf", Buffer.from("pdfs/up-miss/source.pdf"));
+    for (const [id, name] of [
+      ["up-text", "pdfs/up-text/source.pdf"],
+      ["up-scan", "pdfs/up-scan/source.pdf"],
+      ["up-miss", "pdfs/up-miss/source.pdf"],
+      ["up-epub", "pdfs/up-epub/source.epub"],
+    ] as const) {
+      await execute(
+        `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+         VALUES (?, ?, ?, ?, ?, ?, 'uploaded', ?)`,
+        [
+          id,
+          USER_A,
+          name,
+          name,
+          name.endsWith(".epub") ? "book.epub" : "book.pdf",
+          name.endsWith(".epub") ? "epub" : "pdf",
+          name.endsWith(".epub") ? "application/epub+zip" : "application/pdf",
+        ]
+      );
+    }
+
+    await acceptDocumentExtract("up-text", () => {});
+    await acceptDocumentExtract("up-scan", () => {});
+    await acceptDocumentExtract("up-miss", () => {});
+    await acceptDocumentExtract("up-epub", () => {});
+    await vi.waitFor(() => {
+      expect(sent).toEqual(["up-text"]);
+      expect(finished).toEqual(["up-text"]);
+      expect(live.posts()).toBe(3);
+    });
+    for (const id of ["extract:up-scan", "extract:up-miss", "extract:up-epub"]) {
+      const row = await getCpuTask(id);
+      if (row?.status === "claimed" && row.owner_token) {
+        await completeCpuTask(row.id, row.owner_token);
+      }
+    }
+  });
+
+  it("keeps a text-layer PDF on the warm child when the download fails once", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const sent: string[] = [];
+    setExtractFinishedHandler(() => {});
+    installExtractChildSpawner(() => childThatFinishes(sent));
+    const key = "pdfs/up-retry/source.pdf";
+    installPdfTextReader(async () => ({
+      kind: "text",
+      pages: ["Berenice had a text layer."],
+    }));
+    await uploadFile("pdfs/up-retry", "source.pdf", Buffer.from(key));
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES ('up-retry', ?, ?, ?, 'book.pdf', 'pdf', 'uploaded', 'application/pdf')`,
+      [USER_A, key, key]
+    );
+    const original = storage.downloadFile;
+    let calls = 0;
+    const download = vi.spyOn(storage, "downloadFile").mockImplementation(async (path) => {
+      calls += 1;
+      if (calls === 1) throw new Error("storage not ready");
+      return original(path);
+    });
+    try {
+      await acceptDocumentExtract("up-retry", () => {});
+      await vi.waitFor(() => {
+        expect(sent).toEqual(["up-retry"]);
+      });
+      expect(calls).toBe(2);
+      expect(live.posts()).toBe(0);
+    } finally {
+      download.mockRestore();
+    }
+  });
+
+  it("retries a missing upload row once before sending a PDF to Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const sent: string[] = [];
+    setExtractFinishedHandler(() => {});
+    installExtractChildSpawner(() => childThatFinishes(sent));
+    const key = "pdfs/up-late/source.pdf";
+    installPdfTextReader(async () => ({
+      kind: "text",
+      pages: ["The row landed on the second read."],
+    }));
+    await uploadFile("pdfs/up-late", "source.pdf", Buffer.from(key));
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES ('up-late', ?, ?, ?, 'book.pdf', 'pdf', 'uploaded', 'application/pdf')`,
+      [USER_A, key, key]
+    );
+    const original = uploads.getUploadById;
+    let calls = 0;
+    const lookup = vi.spyOn(uploads, "getUploadById").mockImplementation(async (id) => {
+      calls += 1;
+      if (calls === 1) return null;
+      return original(id);
+    });
+    try {
+      await acceptDocumentExtract("up-late", () => {});
+      await vi.waitFor(() => {
+        expect(sent).toEqual(["up-late"]);
+      });
+      expect(calls).toBe(2);
+      expect(live.posts()).toBe(0);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it("logs the reason when a PDF still cannot be read and goes to Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const key = "pdfs/up-gone/source.pdf";
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES ('up-gone', ?, ?, ?, 'book.pdf', 'pdf', 'uploaded', 'application/pdf')`,
+      [USER_A, key, key]
+    );
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await acceptDocumentExtract("up-gone", () => {});
+      await vi.waitFor(() => {
+        expect(live.posts()).toBe(1);
+      });
+      const line = info.mock.calls.map((call) => String(call[0])).find((message) =>
+        message.includes("up-gone sent to modal")
+      );
+      expect(line).toMatch(/download failed:/);
+    } finally {
+      info.mockRestore();
+      const row = await getCpuTask("extract:up-gone");
+      if (row?.status === "claimed" && row.owner_token) {
+        await completeCpuTask(row.id, row.owner_token);
+      }
+    }
+  });
 });
+
+function childThatFinishes(sent: string[]) {
+  const listeners: ((message: unknown) => void)[] = [];
+  return {
+    send(message: unknown) {
+      const body = message as { uploadId?: string };
+      if (body.uploadId) sent.push(body.uploadId);
+      queueMicrotask(() => {
+        for (const listener of listeners) {
+          listener({ type: "done", requestId: 1, status: "ready", heapMb: 1 });
+        }
+      });
+      return true;
+    },
+    on(event: string, listener: (message: unknown) => void) {
+      if (event === "message") {
+        listeners.push(listener);
+        queueMicrotask(() => listener({ type: "ready" }));
+      }
+      return this;
+    },
+    once() {
+      return this;
+    },
+    removeAllListeners() {
+      return this;
+    },
+    kill() {
+      return true;
+    },
+  };
+}

@@ -693,7 +693,7 @@ MODAL_S2_BATCH_SIZE=24             # largest warm call, only once the buffer cov
 MODAL_S2_COLD_WAIT_MS=150000       # restore-sized; hard ceiling 180s, never a compile
 MODAL_S2_FIRST_LIGHT_WAIT_MS=75000 # section 0 only; gives up before a compile
 MODAL_S2_FIRST_LIGHT=1             # section 0 alone first, then the playback ramp
-MODAL_S2_DEFER_MS=1500000          # 25 min of parking before any fallback
+MODAL_S2_DEFER_MS=1500000          # 25 min of parking, then the book fails
 ```
 
 3. Upload the synthetic book as a throwaway anonymous session and make one
@@ -746,15 +746,12 @@ While the pool is cold, a tick must:
 - release the lease and set the row back to `queued` when nothing was staged
 - set `clone_wait_started_at`
 - **not** consume one of the section's two attempts
-- **not** switch engine until `MODAL_S2_DEFER_MS` has passed
+- **not** switch engine when `MODAL_S2_DEFER_MS` has passed; the book fails
 - kick `modal run …::cover` (RPC) when a token is configured, and not wait for it
 
-Once the budget is gone, and `FISH_API_KEY` is set, the book is pinned to
-direct **Fish** for the rest of the book — the same reference, not a different
-narrator — and `CLONE_COLD_TIMEOUT_WARNING` is written so the person sees why
-the engine changed. A hard provider fault uses `CLONE_PROVIDER_FAULT_WARNING`
-instead. Drama 3 is not called. With no Fish key the book parks again rather
-than substituting a voice.
+Once the budget is gone the book fails, whether or not `FISH_API_KEY` is set.
+`CLONE_COLD_TIMEOUT_WARNING` and `CLONE_PROVIDER_FAULT_WARNING` are no longer
+written. Drama 3 is not called.
 
 ---
 
@@ -1186,7 +1183,7 @@ modal run modal/s2_clone_warm.py --verify --containers 3
 | Clone audio is wrong / silent | `CLONE_TTS_PROVIDER=fish` on the worker. A leftover `openrouter` value is read as `fish` (`resolveCloneProviderPin`). It does not select Drama 3. No deploy needed. |
 | Clone path errors | remove `MODAL_S2_TTS_URL` → a book that is not already pinned uses direct Fish. An existing `modal` pin is kept. |
 | Cost or container runaway | live: `update_autoscaler(max_containers=1)` on `echomancer-s2-clone.S2CloneWorker` (see "Rolling the lane count back") — no redeploy, snapshots survive. The dashboard's autoscaler panel does the same thing. |
-| Books stuck parked | `MODAL_S2_DEFER_MS=0` skips the park and continues the tick. It does not rewrite `provider_pin` on that branch and it does not call Drama 3. After the normal defer budget, with `FISH_API_KEY` set, the rest of the book is pinned to direct Fish (the same voice). With no Fish key the book stays parked. |
+| Books stuck parked | `MODAL_S2_DEFER_MS=0` fails the book on that tick. It does not rewrite `provider_pin` and it does not call Drama 3 or Fish. After the normal defer budget the book fails the same way, whether or not `FISH_API_KEY` is set. |
 | Bad deploy | redeploy the previous commit; **the snapshot is rebuilt**, so re-run steps 3–4 (`bash scripts/s2/post-deploy-cover.sh`), then re-apply 8c so `max_containers` stays 1 (raising it needs explicit owner approval). |
 | Compile cache hit is wrong (boot fails, or audio changes after a hit) | Redeploy with `S2C_COMPILE_CACHE=0`. The volume is not read and not committed; Inductor uses `/opt/torchinductor` again. Then run `bash scripts/s2/post-deploy-cover.sh`. Deleting the volume key is the other rollback; the next boot compiles from scratch and writes a new key. |
 
@@ -1484,14 +1481,14 @@ Health labels:      /ready max_containers still ____ (deploy-time env; live cap 
 | Restored snapshot replays a take | RNG state is captured | seed from `(job, section, epoch)` every call |
 | `/ready` says ready while compiling | a compiling container is already a runner | heartbeat after the post-restore hook only |
 | A 3rd `enter()` method | `@modal.enter()` takes no args; `snap=` only | at most one `snap=True` plus one plain |
-| Silent narrator switch | per-section fallback | pin on `jobs.provider_pin`, warn on change |
+| Silent narrator switch | per-section fallback | pin on `jobs.provider_pin`; a failed OmniVoice or S2 book stops instead of changing engine |
 | Duplicate charge on retry | retry re-renders | `seed_epoch` + section cache + lease |
 | **CUDA off the owner thread** | a restored context has no cuBLAS handle for a fresh FastAPI worker thread, so the first `wqkv` dies with `CUBLAS_STATUS_ALLOC_FAILED` while `.remote()` still works | all GPU work goes through `GpuExecutor`; `engine.selftest()` at boot |
 | **`restored_s` from the snapshot mark** | `compiled_at` is frozen in the snapshot, so restores looked huge and compiles small — exactly inverted | no in-process restore number at all: `boot` from the host monotonic clock, cold-call wall clock from outside |
 | **Appending a route to a Modal URL** | each `@modal.fastapi_endpoint` is its own hostname; `${base}/ready` 404s | one absolute URL per endpoint, validated as a bare origin |
 | **Wrong codec probe shape** | `decode_codes` wants a `(num_codebooks, T)` unit; a `(1, num_codebooks)` dummy looks fine and dies in `torch.cat` on every start | `codec_probe_codes()`; `modal/test_s2_codec_probe.py` asserts it without a GPU |
 | **`TypeError: ... metadata_errors` on every lane** | the reference decoder went through PyAV: `torchaudio.load` (and `faster-whisper`'s file decoder) reach `av.open`, and the PyAV under fish-speech's lockfile predates the `metadata_errors` kwarg current `faster-whisper` passes. A WAV probe still passes, so the pool looks healthy — only a non-WAV reference fails (`job 5f09ee0e`, 2026-11-06) | decode through ffmpeg (`s2_contract.decode_reference_samples` / `reference_float_samples`); WAV stays stdlib. `modal/test_s2_reference_decode.py` decodes real MP3/M4A/OGG/FLAC/WebM/WAV clips and fails if `torchaudio` or `av.open` reappears on that path |
-| **`Section 0: Modal clone already retried`** | a bare HTTP 500 was retried like a transient blip, spending the section's attempt ledger, so the retry policy became the error message | a 5xx is `ModalCloneProviderError`, gets one extra take, then surfaces the provider's own text; the tick parks on the defer clock and takes the documented fallback instead of failing the book |
+| **`Section 0: Modal clone already retried`** | a bare HTTP 500 was retried like a transient blip, spending the section's attempt ledger, so the retry policy became the error message | a 5xx is `ModalCloneProviderError`, gets one extra take, then surfaces the provider's own text; the tick parks on the defer clock and then fails the book |
 | **Inferring a restore from a pid** | Modal runs the app as **pid 2** both before and after a restore, so pid equality reported every real restore as `compiled` | `boot` is `restored` only on a backwards host monotonic clock, else `unknown`; Modal's log line is authoritative |
 | **`warm_containers` > `max_containers`** | an entry outlived its container; the old 420 s TTL was needed because heartbeats only happened on a call | timer refresh + `@modal.exit()` removal, TTL 90 s; a brief overshoot during a replace is genuine and documented |
 | **Health label disagrees with the live cap** | `max_containers` in `/ready` and `status()` is read from the deploy-time `S2C_*` env, so a runtime `update_autoscaler` leaves it at the old value | expected; confirm the live cap from the 8c printout and the dashboard. A plain `modal deploy` resets the live cap too, so re-apply 8c (`max_containers` 1) after every deploy. Raising it needs explicit owner approval |

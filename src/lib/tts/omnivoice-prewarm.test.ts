@@ -10,6 +10,7 @@ import { resetDatabase } from "@/test/harness";
 import {
   OMNIVOICE_COLD_START_S,
   OMNIVOICE_PREWARM_HOLD_MS,
+  OMNIVOICE_SCALEDOWN_S,
   OMNIVOICE_PREWARM_VISIT_HOLD_MS,
   abandonedOmniVoicePrewarmUsd,
   beginOmniVoicePrewarm,
@@ -161,10 +162,10 @@ describe("omnivoice prewarm", () => {
     requestOmniVoicePageWarm("clone:abc", true);
     await Promise.resolve();
     expect(browserFetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body))).toEqual({
-      voiceId: "clone:abc",
-      hold: "visit",
-    });
+    const visit = JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body));
+    expect(visit).toMatchObject({ voiceId: "clone:abc", hold: "visit" });
+    expect(typeof visit.tabId).toBe("string");
+    expect(visit.tabId.length).toBeGreaterThan(0);
   });
 
   it("posts {warm:true} to OmniVoice and treats a pre-redeploy 422 as up", async () => {
@@ -338,7 +339,74 @@ describe("omnivoice prewarm", () => {
     requestOmniVoicePrewarm("clone:abc");
     expect(browserFetch).toHaveBeenCalledTimes(1);
     const sent = JSON.parse(String(browserFetch.mock.calls[0]?.[1]?.body));
-    expect(sent).toEqual({ voiceId: "clone:abc", hold: "action" });
+    expect(sent).toMatchObject({ voiceId: "clone:abc", hold: "action" });
+    expect(typeof sent.tabId).toBe("string");
     expect(String(browserFetch.mock.calls[0]?.[0])).toBe("/api/capacity/omnivoice-warm");
+  });
+
+  it("keeps the hold when a background tab releases and another tab is still visible", async () => {
+    vi.useFakeTimers();
+    const calls: unknown[] = [];
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body)));
+      return new Response("{}", { status: 200 });
+    });
+    const first = beginOmniVoicePrewarm(
+      "user_tabs",
+      ENV,
+      fetchImpl as typeof fetch,
+      OMNIVOICE_PREWARM_VISIT_HOLD_MS,
+      "tab-a"
+    );
+    const second = beginOmniVoicePrewarm(
+      "user_tabs",
+      ENV,
+      fetchImpl as typeof fetch,
+      OMNIVOICE_PREWARM_VISIT_HOLD_MS,
+      "tab-b"
+    );
+    await Promise.all([first, second]);
+    const afterReady = calls.length;
+    expect(afterReady).toBe(1);
+    stopOmniVoicePrewarm("user_tabs", "tab-b");
+    await vi.advanceTimersByTimeAsync(OMNIVOICE_SCALEDOWN_S * 1000);
+    expect(calls.length).toBeGreaterThan(afterReady);
+    const whileVisible = calls.length;
+    stopOmniVoicePrewarm("user_tabs", "tab-a");
+    await vi.advanceTimersByTimeAsync(OMNIVOICE_SCALEDOWN_S * 1000);
+    expect(calls.length).toBe(whileVisible);
+    vi.useRealTimers();
+  });
+
+  it("holds after a stop during the restore when an action warm clears it", async () => {
+    let release: (response: Response) => void = () => {};
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchImpl = vi.fn(() => gate);
+    const started = beginOmniVoicePrewarm(
+      "user_restore",
+      ENV,
+      fetchImpl as typeof fetch,
+      OMNIVOICE_PREWARM_VISIT_HOLD_MS,
+      "tab-a"
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    stopOmniVoicePrewarm("user_restore", "tab-a");
+    const again = beginOmniVoicePrewarm(
+      "user_restore",
+      ENV,
+      fetchImpl as typeof fetch,
+      OMNIVOICE_PREWARM_HOLD_MS,
+      "tab-a"
+    );
+    expect(await again).toBe("busy");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers();
+    release(new Response("{}", { status: 200 }));
+    await started;
+    await vi.advanceTimersByTimeAsync(OMNIVOICE_SCALEDOWN_S * 1000);
+    expect(fetchImpl.mock.calls.length).toBeGreaterThan(1);
+    vi.useRealTimers();
   });
 });

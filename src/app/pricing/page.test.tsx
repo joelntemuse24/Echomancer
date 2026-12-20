@@ -66,6 +66,17 @@ describe("pricing page CTAs", () => {
     expect(html).not.toContain("font-cormorant-sc");
     expect(html).not.toContain("Listen to more books");
     expect(html).not.toContain("font-variant-caps");
+    expect(html).toContain(">Plans</h1>");
+    expect(html).toContain("25 hours of narration per month");
+    expect(html).toContain("100 hours of narration");
+    expect(html).not.toContain("100 hours of narration per month");
+    expect(html).toContain("Unlimited");
+    expect(html).not.toContain("Download the finished book");
+    expect(html).not.toContain("One narrator for the whole book");
+    expect(html).not.toContain("A different voice for each chapter");
+    expect(html).not.toContain("Hours of narration, renewed each month.");
+    expect(html).not.toContain("No subscription");
+    expect(html).not.toContain("Studio features");
     expect(html).toContain("Choose Go");
     expect(html).toContain("/sign-in?next=/pricing");
     expect(html).not.toContain("Current plan");

@@ -2,8 +2,8 @@
  * OmniVoice clone synthesis. GPU serverless only (Modal L4, or A10G).
  *
  * The default clone engine once `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN`
- * are set. A failure falls back to S2 when that endpoint exists, then to
- * direct Fish. A book already pinned to `modal` never enters this file:
+ * are set. A failure fails the book. It does not continue on Fish or S2.
+ * A book already pinned to `modal` never enters this file:
  * `jobs.provider_pin` wins, and this module is only called for `omnivoice`.
  */
 import { spawn } from "node:child_process";

@@ -24,8 +24,15 @@ import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   beginOmniVoicePrewarm,
   omnivoicePrewarmTracked,
+  showOmniVoiceTab,
   stopOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
+import {
+  beginKokoroPrewarm,
+  kokoroPrewarmTracked,
+  showKokoroTab,
+  stopKokoroPrewarm,
+} from "@/lib/tts/kokoro-prewarm";
 import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
@@ -328,9 +335,16 @@ async function handle(
       extractInflight: extractInflightCount(),
       startExtract: async (uploadId) => {
         const accepted = await acceptDocumentExtract(uploadId, () => {
+          console.info(`[takehome-worker] extract finished ${uploadId}; waking drain`);
           watchLoop(
             "extract wake",
-            queueWaitingAfterExtract(uploadId, () => loop.drain())
+            queueWaitingAfterExtract(uploadId, () => loop.drain()).then((result) => {
+              if (result.started.length > 0 || result.released > 0) {
+                console.info(
+                  `[takehome-worker] extract wake started=${result.started.length} released=${result.released}`
+                );
+              }
+            })
           );
         });
         return accepted;
@@ -359,18 +373,36 @@ async function handle(
           console.warn("[takehome-worker] OmniVoice reference preparation failed");
         });
       },
-      warmOmniVoice: (userId, holdMs) => {
-        void beginOmniVoicePrewarm(userId, process.env, fetch, holdMs).catch((err) => {
+      warmOmniVoice: (userId, holdMs, tabId) => {
+        void beginOmniVoicePrewarm(userId, process.env, fetch, holdMs, tabId).catch((err) => {
           console.warn(
             "[takehome-worker] omnivoice warm failed",
             err instanceof Error ? err.message : err
           );
         });
       },
-      stopOmniVoice: (userId) => {
-        stopOmniVoicePrewarm(userId);
+      showOmniVoiceTab: (userId, tabId) => {
+        showOmniVoiceTab(userId, tabId);
+      },
+      stopOmniVoice: (userId, tabId) => {
+        stopOmniVoicePrewarm(userId, tabId);
       },
       omnivoicePrewarmTracked,
+      warmKokoro: (userId, holdMs, tabId) => {
+        void beginKokoroPrewarm(userId, process.env, fetch, holdMs, tabId).catch((err) => {
+          console.warn(
+            "[takehome-worker] kokoro warm failed",
+            err instanceof Error ? err.message : err
+          );
+        });
+      },
+      showKokoroTab: (userId, tabId) => {
+        showKokoroTab(userId, tabId);
+      },
+      stopKokoro: (userId, tabId) => {
+        stopKokoroPrewarm(userId, tabId);
+      },
+      kokoroPrewarmTracked,
       warmCapacity: async (pools) => {
         const { postWarm } = await import("@/lib/capacity/warm");
         const results: Record<string, string> = {};
@@ -381,7 +413,9 @@ async function handle(
           results[pool] =
             pool === "s2"
               ? await (await import("@/lib/remote/prewarm")).prewarmS2Clone()
-              : await postWarm(pool, process.env, fetch);
+              : pool === "kokoro"
+                ? await beginKokoroPrewarm("shared", process.env, fetch)
+                : await postWarm(pool, process.env, fetch);
         }
         if (results.cpu === "ready") {
           const { startCpuWarmKeepalive } = await import("@/lib/capacity/cpu-warm-keepalive");

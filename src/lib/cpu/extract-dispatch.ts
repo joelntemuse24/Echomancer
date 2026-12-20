@@ -9,6 +9,8 @@
 
 import { detectFormat, type DocumentFormat } from "@/lib/document-formats";
 import { CPU_ROW_POLL_MS, cpuRunner, runCpuTask } from "@/lib/cpu/runner";
+import { readPdfTextLayer } from "@/lib/pdf-pdftotext";
+import { downloadFile } from "@/lib/storage";
 import {
   CPU_TASK_LEASE_SECONDS,
   claimCpuTask,
@@ -51,16 +53,102 @@ export function plainTextExtract(row: Pick<UploadRow, "file_name" | "content_typ
   return mime === "text/markdown" || mime === "text/x-markdown";
 }
 
+function isPdfUpload(row: Pick<UploadRow, "file_name" | "content_type" | "format">): boolean {
+  if (row.format === "pdf") return true;
+  return detectFormat(row.file_name || "", row.content_type || undefined) === "pdf";
+}
+
+/**
+ * A PDF with a real text layer is read on the warm child by the existing
+ * PDF parser. `pdftotext` only answers whether that layer exists: poppler's
+ * own words keep running heads and do not read the outline, so they are
+ * not the narration. A missing or failed `pdftotext`, or a layer with no
+ * more words than pages (a scan), stays on Modal, and so does EPUB.
+ *
+ * A thrown lookup or download, a missing row, or a row that has no path
+ * yet is tried once more. Those are the races where Create asks for the
+ * extract before the upload row or the object is visible. A second miss
+ * is the reason logged when the PDF goes to Modal.
+ */
+async function readOnWorker(uploadId: string): Promise<{
+  onWorker: boolean;
+  modalReason: string | null;
+  retry: boolean;
+}> {
+  let row: UploadRow | null;
+  try {
+    row = await getUploadById(uploadId);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      onWorker: false,
+      modalReason: `upload lookup failed: ${message}`,
+      retry: true,
+    };
+  }
+  if (!row) {
+    return { onWorker: false, modalReason: "upload row missing", retry: true };
+  }
+  if (plainTextExtract(row)) {
+    return { onWorker: true, modalReason: null, retry: false };
+  }
+  if (!isPdfUpload(row)) {
+    return { onWorker: false, modalReason: null, retry: false };
+  }
+  const key = row.source_path || row.storage_path;
+  if (!key) {
+    return { onWorker: false, modalReason: "no storage path", retry: true };
+  }
+  try {
+    const bytes = await downloadFile(key);
+    const layer = await readPdfTextLayer(bytes);
+    if (layer.kind === "text") {
+      return { onWorker: true, modalReason: null, retry: false };
+    }
+    if (layer.kind === "empty") {
+      return { onWorker: false, modalReason: "no text layer", retry: false };
+    }
+    return { onWorker: false, modalReason: "pdftotext unavailable", retry: false };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      onWorker: false,
+      modalReason: `download failed: ${message}`,
+      retry: true,
+    };
+  }
+}
+
 const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);
 
-/** True once the extract row has finished. A past deadline stops the watch. */
-async function modalExtractSettled(taskId: string): Promise<boolean> {
+/**
+ * True once this extract can release a waiting book.
+ *
+ * The cpu task row and the upload row are written by the container as
+ * two statements. A poll that sees the task `done` while the upload is
+ * still `extracting` used to wake once, `releaseWaitingTakehomesForUpload`
+ * skipped, and the book sat until the drain interval. A `ready` or
+ * `failed` upload is the signal the book can start, including while the
+ * task row is still claimed. A missing upload keeps the old signal: the
+ * task row itself. A past deadline with the task still open stops the
+ * watch and is logged.
+ */
+async function modalExtractSettled(taskId: string, uploadId: string): Promise<boolean> {
   for (;;) {
+    const upload = await getUploadById(uploadId).catch(() => null);
+    if (upload && (upload.status === "ready" || upload.status === "failed")) return true;
     const row = await getCpuTask(taskId);
-    if (!row) return false;
-    if (TERMINAL.has(row.status)) return true;
+    if (!row) {
+      console.info(`[extract] modal watch stopped for ${uploadId}: task missing`);
+      return false;
+    }
+    if (TERMINAL.has(row.status) && !upload) return true;
     const deadline = row.deadline_at ?? null;
-    if (deadline != null && deadline <= Math.floor(Date.now() / 1000)) return false;
+    if (deadline != null && deadline <= Math.floor(Date.now() / 1000)) {
+      if (TERMINAL.has(row.status)) return true;
+      console.info(`[extract] modal watch stopped for ${uploadId}: deadline`);
+      return false;
+    }
     await new Promise((resolve) => setTimeout(resolve, CPU_ROW_POLL_MS));
   }
 }
@@ -95,19 +183,31 @@ export async function acceptDocumentExtract(
     );
   }
 
-  const upload = await getUploadById(uploadId).catch(() => null);
-  // PDF and EPUB stay on Modal. Plain text uses the warm child below.
-  if (cpuRunner() === "modal" && !(upload && plainTextExtract(upload))) {
+  let place = await readOnWorker(uploadId);
+  if (!place.onWorker && place.retry) place = await readOnWorker(uploadId);
+  const onWorker = place.onWorker;
+  // EPUB stays on Modal. A PDF whose text layer could not be read does too,
+  // and the reason is logged so a text-layer PDF is not sent there silently.
+  if (cpuRunner() === "modal" && !onWorker) {
+    if (place.modalReason) {
+      console.info(`[extract] ${uploadId} sent to modal: ${place.modalReason}`);
+    }
     void runCpuTask(id)
       .then(async (result) => {
-        if (result === "done" || result === "failed" || result === "cancelled") {
-          wake();
-          return;
-        }
+        const finished =
+          result === "done" || result === "failed" || result === "cancelled";
         // `accepted` is the 202. The container is still reading. The
         // same row poll the concat wait uses is the completion signal,
         // and the wake is the one the local extract child already calls.
-        if (result === "accepted" && (await modalExtractSettled(id))) wake();
+        const settled = finished || (result === "accepted" && (await modalExtractSettled(id, uploadId)));
+        if (settled) {
+          console.info(`[extract] modal extract finished ${uploadId}; waking drain`);
+          wake();
+          return;
+        }
+        if (result !== "accepted") {
+          console.info(`[extract] modal watch stopped for ${uploadId}: result ${result}`);
+        }
       })
       .catch((err) => {
         console.warn(

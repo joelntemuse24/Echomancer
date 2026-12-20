@@ -2246,10 +2246,11 @@ function PlayerPageInner({ id }: { id: string }) {
     );
     const elementSeconds = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
     const saved = playbackResume.savedRef.current;
+    const sectionStart = onSection ? elementClockOffset(spansRef.current, segmentIndexRef.current) : 0;
     const bookAt = liveAttachResumeAt({
       elementSeconds,
       onSection,
-      sectionStart: onSection ? elementClockOffset(spansRef.current, segmentIndexRef.current) : 0,
+      sectionStart,
       saved,
       savedSectionStart:
         saved?.sectionIndex != null ? elementClockOffset(spansRef.current, saved.sectionIndex) : 0,
@@ -2263,6 +2264,7 @@ function PlayerPageInner({ id }: { id: string }) {
       playlistUrl: `/api/storage/audiobooks/${job.id}/live.m3u8`,
       jobId: job.id,
       resumeAt: bookAt,
+      sectionStart,
       play: playing && !listenerPausedRef.current,
       listenerPaused: listenerPausedRef.current,
     }).then((result) => {
@@ -2318,10 +2320,11 @@ function PlayerPageInner({ id }: { id: string }) {
     );
     const elementSeconds = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
     const saved = playbackResume.savedRef.current;
+    const sectionStart = onSection ? elementClockOffset(spansRef.current, segmentIndexRef.current) : 0;
     const bookAt = liveAttachResumeAt({
       elementSeconds,
       onSection,
-      sectionStart: onSection ? elementClockOffset(spansRef.current, segmentIndexRef.current) : 0,
+      sectionStart,
       saved,
       savedSectionStart:
         saved?.sectionIndex != null ? elementClockOffset(spansRef.current, saved.sectionIndex) : 0,
@@ -2336,6 +2339,7 @@ function PlayerPageInner({ id }: { id: string }) {
       playlistUrl,
       jobId: job.id,
       resumeAt: bookAt,
+      sectionStart,
       play: wasPlaying,
       listenerPaused: !wasPlaying,
     })

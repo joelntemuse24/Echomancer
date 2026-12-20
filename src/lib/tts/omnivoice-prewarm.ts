@@ -5,11 +5,13 @@
  * One POST of `{ warm: true }` starts a container. `enter` restores the
  * snapshot before the handler, and the handler returns without `generate`.
  * The class still idles after 10s, so this process re-posts until the
- * hold ends. A page open holds for 60s after the container answers, and
- * only while that tab stays visible. Selecting a clone, uploading, or
- * Make lengthens that to 2.5 minutes. Hiding or closing the tab stops
- * the pings at once. The book joins the open warm, so it waits for that
- * call instead of starting a second GPU.
+ * hold ends. A page open holds for 60s after the container answers.
+ * Each tab has its own id. Hiding or closing one tab drops only that
+ * tab, and the pings stop when no visible tab remains. A tab that
+ * becomes visible again, or an action warm, clears that stop. Selecting
+ * a clone, uploading, or Make lengthens the hold to 2.5 minutes. The
+ * book joins the open warm, so it waits for that call instead of
+ * starting a second GPU.
  *
  * A bounce that leaves the tab open is the cold restore (about 75s) plus
  * the 60s page-open hold: 135s of GPU. The explicit hold is the same
@@ -193,8 +195,10 @@ type Slot = {
   fetchImpl: typeof fetch;
 };
 
-/** Tabs that hid or closed. A page-open begin after this does not POST. */
+/** Users with no visible tab left. A page-open begin after this does not POST. */
 const hiddenUsers = new Set<string>();
+/** Visible tabs per user. A release stops the hold only when this set is empty. */
+const visibleTabs = new Map<string, Set<string>>();
 /** An explicit hold that arrived while the page-open dispatch was still open. */
 const pendingHoldMs = new Map<string, number>();
 
@@ -208,7 +212,35 @@ export function resetOmniVoicePrewarmForTests(): void {
   }
   slots.clear();
   hiddenUsers.clear();
+  visibleTabs.clear();
   pendingHoldMs.clear();
+}
+
+function tabsFor(userId: string): Set<string> {
+  let tabs = visibleTabs.get(userId);
+  if (!tabs) {
+    tabs = new Set();
+    visibleTabs.set(userId, tabs);
+  }
+  return tabs;
+}
+
+/** A tab is on screen again. The hold is not stopped while any tab is visible. */
+export function showOmniVoiceTab(
+  userId: string | null | undefined,
+  tabId: string | null | undefined
+): void {
+  if (!userId || !tabId) return;
+  tabsFor(userId).add(tabId);
+  hiddenUsers.delete(userId);
+  const slot = slots.get(userId);
+  if (!slot || slot.joined || slot.released) return;
+  slot.stopped = false;
+  if (!slot.readyAt || slot.inflight) return;
+  if (slot.holdUntil < slot.readyAt + slot.holdMs) {
+    slot.holdUntil = slot.readyAt + slot.holdMs;
+  }
+  ensureHoldLoop(slot, userId);
 }
 
 export function omnivoicePrewarmHoldMs(hold: unknown): number {
@@ -284,8 +316,10 @@ export function beginOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
-  holdMs = OMNIVOICE_PREWARM_HOLD_MS
+  holdMs = OMNIVOICE_PREWARM_HOLD_MS,
+  tabId?: string | null
 ): Promise<OmniVoiceWarmPost> {
+  if (tabId) showOmniVoiceTab(userId, tabId);
   const existing = slots.get(userId);
   if (existing && !existing.released && existing.joined) {
     return Promise.resolve("busy");
@@ -362,11 +396,23 @@ export function beginOmniVoicePrewarm(
 }
 
 /**
- * The tab was hidden or closed. Pings stop now. The restore POST already
- * on the wire is left to finish, and it does not start the hold.
+ * One tab was hidden or closed. Pings stop only when no visible tab
+ * remains. The restore POST already on the wire is left to finish, and
+ * a stop that lands while it is open does not start the hold.
  */
-export function stopOmniVoicePrewarm(userId: string | null | undefined): void {
+export function stopOmniVoicePrewarm(
+  userId: string | null | undefined,
+  tabId?: string | null
+): void {
   if (!userId) return;
+  if (tabId) {
+    const tabs = visibleTabs.get(userId);
+    tabs?.delete(tabId);
+    if (tabs && tabs.size > 0) return;
+    visibleTabs.delete(userId);
+  } else {
+    visibleTabs.delete(userId);
+  }
   hiddenUsers.add(userId);
   const slot = slots.get(userId);
   if (!slot || slot.joined || slot.released) return;
@@ -567,7 +613,8 @@ export async function dispatchOmniVoicePrewarm(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
-  holdMs = OMNIVOICE_PREWARM_HOLD_MS
+  holdMs = OMNIVOICE_PREWARM_HOLD_MS,
+  tabId?: string | null
 ): Promise<"started" | "unreachable" | "timeout"> {
   const secret = (
     env.WORKER_SECRET ||
@@ -589,7 +636,11 @@ export async function dispatchOmniVoicePrewarm(
         "content-type": "application/json",
         authorization: `Bearer ${secret}`,
       },
-      body: JSON.stringify({ userId, holdMs }),
+      body: JSON.stringify({
+        userId,
+        holdMs,
+        ...(tabId ? { tabId } : {}),
+      }),
       signal: AbortSignal.timeout(8_000),
     });
     if (response.status === 202 || response.ok) return "started";
@@ -602,9 +653,10 @@ export async function dispatchOmniVoicePrewarm(
   }
 }
 
-/** Tell the worker to stop pings. A missing worker does not start a GPU. */
-export async function dispatchOmniVoicePrewarmStop(
+/** Tell the worker this tab is visible again. It does not start a GPU. */
+export async function dispatchOmniVoiceTabVisible(
   userId: string,
+  tabId: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch
 ): Promise<void> {
@@ -615,8 +667,42 @@ export async function dispatchOmniVoicePrewarmStop(
     ""
   ).trim();
   const target = omnivoiceWorkerTarget(env);
-  if (!target.origin || !secret) {
-    stopOmniVoicePrewarm(userId);
+  if (!target.origin || !secret || !tabId) {
+    showOmniVoiceTab(userId, tabId);
+    return;
+  }
+  try {
+    await fetchImpl(`${target.origin}/omnivoice-warm`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify({ userId, tabId, visible: true }),
+      signal: AbortSignal.timeout(3_000),
+      keepalive: true,
+    });
+  } catch {
+    showOmniVoiceTab(userId, tabId);
+  }
+}
+
+/** Tell the worker to stop pings for this tab. A missing worker does not start a GPU. */
+export async function dispatchOmniVoicePrewarmStop(
+  userId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch,
+  tabId?: string | null
+): Promise<void> {
+  const secret = (
+    env.WORKER_SECRET ||
+    env.TAKEHOME_WORKER_SECRET ||
+    env.INTERNAL_JOB_SECRET ||
+    ""
+  ).trim();
+  const target = omnivoiceWorkerTarget(env);
+    if (!target.origin || !secret) {
+    stopOmniVoicePrewarm(userId, tabId);
     return;
   }
   try {
@@ -626,12 +712,12 @@ export async function dispatchOmniVoicePrewarmStop(
         "content-type": "application/json",
         authorization: `Bearer ${secret}`,
       },
-      body: JSON.stringify({ userId }),
+      body: JSON.stringify({ userId, ...(tabId ? { tabId } : {}) }),
       signal: AbortSignal.timeout(3_000),
       keepalive: true,
     });
   } catch {
-    stopOmniVoicePrewarm(userId);
+    stopOmniVoicePrewarm(userId, tabId);
   }
 }
 

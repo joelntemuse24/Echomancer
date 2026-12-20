@@ -4,7 +4,7 @@
  */
 
 import { readStockVoicePick } from "@/lib/stock-voice-pick";
-import { isKokoroCpuVoiceId } from "@/lib/tts/kokoro-voice-ids";
+import { isKokoroCpuVoiceId, kokoroWarmVoiceId } from "@/lib/tts/kokoro-voice-ids";
 import { omnivoiceWarmShouldStop } from "@/lib/tts/omnivoice-warm-tab";
 
 /**
@@ -26,7 +26,8 @@ export function capacityWarmForVoiceSelect(
  * One browser warm. A page open is `visit` (60s, signed-in only). Selecting
  * a clone, uploading, or Make is `action` and lengthens that to the full
  * hold. A second visit or a second action does not POST. Hiding or closing
- * the tab stops the pings. A stock id, including Drew, does not leave the
+ * this tab releases only this tab, and the armed flags reset so a tab that
+ * comes back can warm again. A stock id, including Drew, does not leave the
  * browser.
  */
 export type OmniVoiceWarmHold = "visit" | "action";
@@ -35,6 +36,10 @@ let visitArmed = false;
 let actionArmed = false;
 let warmTail: Promise<void> = Promise.resolve();
 let tabWatch: (() => void) | null = null;
+let tabId = "";
+let tabSeq = 0;
+let lastVoiceId: string | null = null;
+let lastHold: OmniVoiceWarmHold = "visit";
 
 export function resetOmniVoicePrewarmClientForTests(): void {
   visitArmed = false;
@@ -42,6 +47,29 @@ export function resetOmniVoicePrewarmClientForTests(): void {
   warmTail = Promise.resolve();
   tabWatch?.();
   tabWatch = null;
+  tabId = "";
+  lastVoiceId = null;
+  lastHold = "visit";
+}
+
+/** One id for this document. A reload is a new tab. */
+function warmTabId(): string {
+  if (tabId) return tabId;
+  const randomUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
+  tabSeq += 1;
+  tabId = randomUUID ? randomUUID() : `tab-${tabSeq}`;
+  return tabId;
+}
+
+function releaseWarmTab(): void {
+  visitArmed = false;
+  actionArmed = false;
+  void fetch("/api/capacity/omnivoice-warm", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ release: true, tabId: warmTabId() }),
+    keepalive: true,
+  }).catch(() => {});
 }
 
 function postWarm(body: Record<string, unknown>): void {
@@ -49,7 +77,7 @@ function postWarm(body: Record<string, unknown>): void {
     fetch("/api/capacity/omnivoice-warm", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, tabId: warmTabId() }),
       keepalive: true,
     })
   );
@@ -63,19 +91,17 @@ function watchOmniVoiceWarmTab(): void {
   if (tabWatch || typeof document === "undefined") return;
   const stop = (event: Event) => {
     if (
-      !omnivoiceWarmShouldStop({
+      omnivoiceWarmShouldStop({
         type: event.type,
         visibilityState: document.visibilityState,
       })
     ) {
+      releaseWarmTab();
       return;
     }
-    void fetch("/api/capacity/omnivoice-warm", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ release: true }),
-      keepalive: true,
-    }).catch(() => {});
+    if (event.type === "visibilitychange" && document.visibilityState === "visible" && lastVoiceId) {
+      requestOmniVoicePrewarm(lastVoiceId, lastHold);
+    }
   };
   document.addEventListener("visibilitychange", stop);
   window.addEventListener("pagehide", stop);
@@ -96,6 +122,10 @@ export function requestOmniVoicePrewarm(
   hold: OmniVoiceWarmHold = "action"
 ): void {
   if (!voiceId.startsWith("clone:")) return;
+  lastKokoroVoiceId = null;
+  if (kokoroVisitArmed || kokoroActionArmed) releaseKokoroWarmTab();
+  lastVoiceId = voiceId;
+  lastHold = hold;
   if (hold === "visit") {
     if (visitArmed || actionArmed) return;
     visitArmed = true;
@@ -117,6 +147,129 @@ export function requestSelectedCloneReference(voiceId: string): void {
     body: JSON.stringify({ voiceId, prepareReference: true }),
     keepalive: true,
   }).catch(() => {});
+}
+
+/**
+ * Stock Kokoro page-open warm. A clone id does not leave this function.
+ * Fire-and-forget: Create and the picker never wait on it.
+ */
+export type KokoroWarmHold = "visit" | "action";
+
+let kokoroVisitArmed = false;
+let kokoroActionArmed = false;
+let kokoroWarmTail: Promise<void> = Promise.resolve();
+let kokoroTabWatch: (() => void) | null = null;
+let kokoroTabId = "";
+let kokoroTabSeq = 0;
+let lastKokoroVoiceId: string | null = null;
+let lastKokoroHold: KokoroWarmHold = "visit";
+
+export function resetKokoroPrewarmClientForTests(): void {
+  kokoroVisitArmed = false;
+  kokoroActionArmed = false;
+  kokoroWarmTail = Promise.resolve();
+  kokoroTabWatch?.();
+  kokoroTabWatch = null;
+  kokoroTabId = "";
+  lastKokoroVoiceId = null;
+  lastKokoroHold = "visit";
+}
+
+function kokoroWarmTabId(): string {
+  if (kokoroTabId) return kokoroTabId;
+  const randomUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
+  kokoroTabSeq += 1;
+  kokoroTabId = randomUUID ? randomUUID() : `tab-${kokoroTabSeq}`;
+  return kokoroTabId;
+}
+
+function releaseKokoroWarmTab(): void {
+  kokoroVisitArmed = false;
+  kokoroActionArmed = false;
+  void fetch("/api/capacity/kokoro-warm", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ release: true, tabId: kokoroWarmTabId() }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+function postKokoroWarm(body: Record<string, unknown>): void {
+  const run = kokoroWarmTail.then(() =>
+    fetch("/api/capacity/kokoro-warm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...body, tabId: kokoroWarmTabId() }),
+      keepalive: true,
+    })
+  );
+  kokoroWarmTail = run.then(
+    () => undefined,
+    () => undefined
+  );
+}
+
+function watchKokoroWarmTab(): void {
+  if (kokoroTabWatch || typeof document === "undefined") return;
+  const stop = (event: Event) => {
+    if (
+      omnivoiceWarmShouldStop({
+        type: event.type,
+        visibilityState: document.visibilityState,
+      })
+    ) {
+      releaseKokoroWarmTab();
+      return;
+    }
+    if (
+      event.type === "visibilitychange" &&
+      document.visibilityState === "visible" &&
+      lastKokoroVoiceId
+    ) {
+      const pick = readStockVoicePick();
+      const activeId = pick ? kokoroWarmVoiceId(pick.catalogVoiceId) : lastKokoroVoiceId;
+      if (!activeId) {
+        lastKokoroVoiceId = null;
+        return;
+      }
+      requestKokoroPrewarm(activeId, lastKokoroHold);
+    }
+  };
+  document.addEventListener("visibilitychange", stop);
+  window.addEventListener("pagehide", stop);
+  kokoroTabWatch = () => {
+    document.removeEventListener("visibilitychange", stop);
+    window.removeEventListener("pagehide", stop);
+  };
+}
+
+/** Page open. Missing pick is Drew, the app default. A clone does not POST. */
+export function requestKokoroPageWarm(voiceId?: string | null): void {
+  requestKokoroPrewarm(voiceId ?? "", "visit");
+}
+
+export function requestKokoroPrewarm(
+  voiceId: string,
+  hold: KokoroWarmHold = "action"
+): void {
+  const id = kokoroWarmVoiceId(voiceId);
+  if (!id) {
+    lastKokoroVoiceId = null;
+    if (kokoroVisitArmed || kokoroActionArmed) releaseKokoroWarmTab();
+    return;
+  }
+  lastKokoroVoiceId = id;
+  lastKokoroHold = hold;
+  if (hold === "visit") {
+    if (kokoroVisitArmed || kokoroActionArmed) return;
+    kokoroVisitArmed = true;
+  } else if (kokoroActionArmed) {
+    return;
+  } else {
+    kokoroActionArmed = true;
+  }
+  watchKokoroWarmTab();
+  postKokoroWarm({ voiceId: id, hold });
 }
 
 export function requestCapacityWarm(input: {
@@ -146,4 +299,5 @@ export function prepareNewAudiobook(): void {
     voiceId: pick?.catalogVoiceId ?? null,
     reason: "create",
   });
+  requestKokoroPrewarm(pick?.catalogVoiceId ?? "", "action");
 }
