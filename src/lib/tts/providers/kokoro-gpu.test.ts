@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { kokoroGpuEnabled } from "@/lib/tts/providers/kokoro-gpu";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  kokoroGpuEnabled,
+  releaseKokoroGpuFleetSlot,
+  resetKokoroGpuFleetSlotsForTests,
+  tryAcquireKokoroGpuFleetSlot,
+} from "@/lib/tts/providers/kokoro-gpu";
 
 const BASE = {
   KOKORO_GPU_URL: "https://acme--echomancer-kokoro-gpu-gpuspeaker-speak.modal.run",
@@ -26,5 +31,20 @@ describe("kokoroGpuEnabled", () => {
         KOKORO_LOCAL: "1",
       })
     ).toBe(false);
+  });
+});
+
+describe("L4 fleet slots", () => {
+  afterEach(() => {
+    resetKokoroGpuFleetSlotsForTests();
+  });
+
+  it("caps concurrent POSTs at the fleet size and frees a slot on release", () => {
+    const env = { KOKORO_GPU_MAX_CONTAINERS: "2" } as NodeJS.ProcessEnv;
+    expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(true);
+    expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(true);
+    expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(false);
+    releaseKokoroGpuFleetSlot();
+    expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(true);
   });
 });

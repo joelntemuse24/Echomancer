@@ -297,8 +297,10 @@ import {
   kokoroGpuEnabled,
   kokoroGpuFleetLanes,
   probeKokoroGpu,
+  releaseKokoroGpuFleetSlot,
   seedKokoroGpuCalibration,
   synthesizeKokoroGpu,
+  tryAcquireKokoroGpuFleetSlot,
 } from "@/lib/tts/providers/kokoro-gpu";
 import {
   bindEdgeGoogleGate,
@@ -3143,13 +3145,18 @@ async function runClaimedTick(
         if (kokoroGpu) {
           // Route L4 takes through `synthesizeChecked` so section cache,
           // duration settle, and Drew header checks match the CPU path.
-          synthesized = await synthesizeChecked(
-            { ...synthArgs, kokoroGpuOnly: true },
-            speechRate
-          );
+          try {
+            synthesized = await synthesizeChecked(
+              { ...synthArgs, kokoroGpuOnly: true },
+              speechRate
+            );
+          } finally {
+            // Free the fleet slot as soon as the L4 attempt ends, including
+            // a throw, so a CPU fallback does not park an L4 lane.
+            releaseKokoroGpu?.();
+          }
           if (synthesized.ok) {
             usedGpu = true;
-            releaseKokoroGpu?.();
             // A take that arrived after cancel must not be stored, and must
             // not be spoken again on CPU.
             if (await takehomeLeaseStopped(jobId, lease)) {
@@ -3157,9 +3164,6 @@ async function runClaimedTick(
             }
           } else {
             gpuMiss = synthesized.error;
-            // The L4 is done with this section. Free the fleet slot before
-            // the CPU fallback, including the slot wait that follows a miss.
-            releaseKokoroGpu?.();
             if (opts?.signal?.aborted) {
               await stopIfLeaseLost();
               return {
@@ -3177,11 +3181,20 @@ async function runClaimedTick(
             console.warn(
               `[Job ${jobId}] section ${index} fell back to CPU from the Kokoro L4: ${synthesized.error}`
             );
-            const modalSlot = await holdNamedProviderSlot(
-              "kokoro",
-              kokoroFleetCap,
-              KOKORO_SLOT_WAIT_MS
-            );
+            let modalSlot: Awaited<ReturnType<typeof holdNamedProviderSlot>>;
+            try {
+              modalSlot = await holdNamedProviderSlot(
+                "kokoro",
+                kokoroFleetCap,
+                KOKORO_SLOT_WAIT_MS
+              );
+            } catch (err) {
+              if (err instanceof ProviderSlotBusyError && gpuMiss) {
+                err.gpuMiss = gpuMiss;
+                err.gpuBusy = /Kokoro L4 is busy/i.test(gpuMiss);
+              }
+              throw err;
+            }
             try {
               // The slot wait can outlive a cancel. Do not POST Modal for a
               // book whose lease is already gone.
@@ -4512,19 +4525,15 @@ async function runClaimedTick(
       /**
        * Concurrent L4 section POSTs. The CPU/ONNX lane count can be wider
        * than the L4 fleet (8 by default), and a GPU claim skips the Kokoro
-       * CPU slot. A claim that finds the fleet full renders on CPU now
+       * CPU slot. The cap is process-wide so two books in this worker share
+       * the fleet. A claim that finds the fleet full renders on CPU now
        * instead of parking the lane or 429-storming the L4. Later claims
        * may try the L4 again.
        */
-      let gpuInFlight = 0;
-      const tryAcquireKokoroGpuSlot = (): boolean => {
-        const cap = Math.max(1, kokoroGpuFleetLanes());
-        if (gpuInFlight >= cap) return false;
-        gpuInFlight += 1;
-        return true;
-      };
+      const tryAcquireKokoroGpuSlot = (): boolean =>
+        tryAcquireKokoroGpuFleetSlot();
       const releaseKokoroGpuSlot = () => {
-        gpuInFlight = Math.max(0, gpuInFlight - 1);
+        releaseKokoroGpuFleetSlot();
       };
       /**
        * The characters and sections still to render after the opener.
@@ -4816,6 +4825,19 @@ async function runClaimedTick(
               // already hold a permit finish and write; the book is deferred
               // rather than failed.
               providerCapFull = true;
+              if (onGpu) {
+                gpuUnavailable.add(index);
+                const miss = err.gpuMiss ?? "";
+                if (
+                  err.gpuBusy !== true &&
+                  !/Kokoro L4 is busy/i.test(miss)
+                ) {
+                  gpuGaveUp = true;
+                  console.log(
+                    `[Job ${jobId}] Kokoro L4 missed (${miss || "cpu fallback"}); remaining sections stay on CPU`
+                  );
+                }
+              }
               return {
                 result: { ok: false as const, error: err.message },
                 store: async () => {},

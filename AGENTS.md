@@ -561,10 +561,11 @@ host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
 `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`, even if the
 CPU fleet is ONNX. A 429 falls that section back to CPU and later
 claims may try the L4 again. A hard miss keeps the rest of the tick on CPU.
-Concurrent L4 section POSTs are capped at the L4 fleet size. A claim that
-finds the fleet full renders that section on CPU immediately, and the L4
-slot is released before any CPU fallback, so a wider ONNX pool does not
-park lanes or 429-storm the L4.
+Concurrent L4 section POSTs are capped at the L4 fleet size across this
+worker, so two books share the same slots. A claim that finds the fleet
+full renders that section on CPU immediately, and the L4 slot is released
+before any CPU fallback, so a wider ONNX pool does not park lanes or
+429-storm the L4.
 Drew `DREW_PROSODY_RULES` still needs a torch CPU fleet for the sections
 that stay on CPU: Modal ONNX refuses G, and the local opener skips Drew
 while G is on. The L4 can apply G. `src/lib/tts/kokoro-handoff.ts` holds the

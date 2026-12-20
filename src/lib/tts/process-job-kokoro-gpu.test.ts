@@ -20,6 +20,7 @@ import {
 import { resetKokoroTimingForTests, recordKokoroTiming } from "@/lib/tts/kokoro-timing";
 import { KOKORO_PRONUNCIATION_ID } from "@/lib/tts/kokoro-pronunciation";
 import { resetKokoroLocalOpenerForTests } from "@/lib/tts/kokoro-local-opener";
+import { resetKokoroGpuFleetSlotsForTests } from "@/lib/tts/providers/kokoro-gpu";
 import { resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { execute } from "@/lib/turso";
 
@@ -156,6 +157,7 @@ beforeEach(async () => {
   delete process.env.DREW_PROSODY_RULES;
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
+  resetKokoroGpuFleetSlotsForTests();
 });
 
 afterEach(() => {
@@ -178,6 +180,7 @@ afterEach(() => {
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
   resetKokoroTimingForTests();
+  resetKokoroGpuFleetSlotsForTests();
 });
 
 /**
@@ -1014,6 +1017,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
       await processTakehomeTick(job3, { deadlineMs: Date.now() + 60_000 });
       expect(third.gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
       expect(cpu.calls).toHaveLength(0);
+      const row3 = await jobRow(job3);
+      expect(row3?.status).toBe("ready");
+      expect(segmentsOf(row3).every((s) => s.status === "ready")).toBe(true);
+      expect(segmentsOf(row3).length).toBe(Number(row3?.total_sections ?? 0));
     } finally {
       delete process.env.TTS_SECTION_CACHE;
     }
@@ -1097,10 +1104,19 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     const { gpuCalls } = gpuFetch({ warm: true });
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg) => {
+      logs.push(String(msg));
+    });
 
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
+    const laneLine = logs.find((line) => line.includes("kokoro rolling pool"));
+    const fairShare = Number(/fair_share=(\d+)/.exec(laneLine ?? "")?.[1] ?? 0);
+    // A 1s restore hands off even at 2 CPU lanes. Production ONNX width is
+    // the fair share, which must clear the torch fleet.
+    expect(fairShare).toBeGreaterThan(16);
     const row = await jobRow(JOB_ID);
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
     const gpuSections = gpuCalls
@@ -1124,10 +1140,19 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     const { gpuCalls } = gpuFetch({ warm: true });
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((msg) => {
+      logs.push(String(msg));
+    });
 
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
+    const laneLine = logs.find((line) => line.includes("kokoro rolling pool"));
+    const fairShare = Number(/fair_share=(\d+)/.exec(laneLine ?? "")?.[1] ?? 0);
+    // Stay-on-CPU at a 27s restore is only true when the CPU wall uses a
+    // wide ONNX share. Two lanes would still hand this book to the L4.
+    expect(fairShare).toBeGreaterThan(16);
     const row = await jobRow(JOB_ID);
     const total = Number(row?.total_sections ?? 0);
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
