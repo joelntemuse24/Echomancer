@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, FolderPlus } from "lucide-react";
+import { ArrowLeft, Ellipsis, FolderPlus, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { onScreenCacheReset } from "@/lib/nav/screen-cache";
 
@@ -14,6 +14,7 @@ type FolderAction =
 const EMPTY: FolderData = { folders: [], assignments: [] };
 const URL = "/api/library/folders";
 const control = "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50";
+const menuItem = "flex min-h-11 w-full items-center gap-3 px-2 text-left text-sm text-muted-foreground hover:text-foreground disabled:opacity-50";
 
 export function useLibraryFolders() {
   const [data, setData] = useState(EMPTY);
@@ -81,6 +82,9 @@ export function LibraryFolderHeader({ model, folder, onOpen }: {
 }) {
   const [editor, setEditor] = useState<"create" | "rename" | null>(null);
   const [name, setName] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!name.trim()) return;
@@ -90,13 +94,33 @@ export function LibraryFolderHeader({ model, folder, onOpen }: {
     if (await model.request(command)) setEditor(null);
   };
   const start = (mode: "create" | "rename") => {
+    setMenuOpen(false);
     setName(mode === "rename" ? folder?.name ?? "" : "");
     setEditor(mode);
   };
+  useEffect(() => {
+    if (!menuOpen) return;
+    const dismissOutside = (event: Event) => {
+      if (menuRef.current && !event.composedPath().includes(menuRef.current)) setMenuOpen(false);
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (menuRef.current?.contains(document.activeElement)) menuButtonRef.current?.focus();
+      setMenuOpen(false);
+    };
+    document.addEventListener("click", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
+    document.addEventListener("keydown", dismissOnEscape);
+    return () => {
+      document.removeEventListener("click", dismissOutside);
+      document.removeEventListener("focusin", dismissOutside);
+      document.removeEventListener("keydown", dismissOnEscape);
+    };
+  }, [menuOpen]);
   return (
     <header className="space-y-5">
       {folder ? (
-        <button type="button" className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground" onClick={() => { setEditor(null); onOpen(null); }}>
+        <button type="button" className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground" onClick={() => { setEditor(null); setMenuOpen(false); onOpen(null); }}>
           <ArrowLeft aria-hidden="true" className="size-4" /> Library
         </button>
       ) : null}
@@ -104,27 +128,54 @@ export function LibraryFolderHeader({ model, folder, onOpen }: {
         <div className="min-w-0">
           <h1 className="wrap-anywhere font-serif text-4xl font-light tracking-tight sm:text-5xl">{folder?.name ?? "Library"}</h1>
         </div>
-        {model.ready ? <div className="flex flex-wrap gap-2">
-          {folder ? <>
-            <button type="button" className={control} disabled={model.busy} onClick={() => start("rename")}>Rename folder</button>
-            <button type="button" className={control} disabled={model.busy} onClick={async () => {
-              if (!confirm("Delete this folder? Its titles will return to the Library.")) return;
-              if (await model.request({ action: "remove", id: folder.id })) onOpen(null);
-            }}>Delete folder</button>
-          </> : (
+        {model.ready ? (
+          <div className="relative" ref={menuRef}>
             <button
               type="button"
-              className="inline-flex size-11 items-center justify-center text-muted-foreground hover:text-foreground focus-visible:text-foreground disabled:opacity-50"
+              ref={menuButtonRef}
+              aria-label={folder ? "Folder options" : "Library options"}
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
               disabled={model.busy}
-              aria-label="New folder"
-              title="New folder"
-              aria-expanded={editor === "create"}
-              onClick={() => start("create")}
+              onClick={() => setMenuOpen((open) => !open)}
+              className="grid size-11 place-items-center rounded-full text-muted-foreground hover:text-foreground aria-expanded:text-foreground disabled:opacity-50"
             >
-              <FolderPlus aria-hidden="true" className="size-4" strokeWidth={1.5} />
+              <Ellipsis aria-hidden="true" className="size-5" />
             </button>
-          )}
-        </div> : null}
+            {menuOpen ? (
+              <div
+                role="menu"
+                aria-label={folder ? "Folder options" : "Library options"}
+                className="absolute right-0 top-full z-20 mt-1 w-48 bg-popover p-2 text-popover-foreground"
+              >
+                {folder ? (
+                  <>
+                    <button type="button" role="menuitem" className={menuItem} disabled={model.busy} onClick={() => start("rename")}>
+                      <Pencil aria-hidden="true" className="size-4" /> Rename folder
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`${menuItem} text-destructive`}
+                      disabled={model.busy}
+                      onClick={async () => {
+                        setMenuOpen(false);
+                        if (!confirm("Delete this folder? Its titles will return to the Library.")) return;
+                        if (await model.request({ action: "remove", id: folder.id })) onOpen(null);
+                      }}
+                    >
+                      <Trash2 aria-hidden="true" className="size-4" /> Delete folder
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" role="menuitem" className={menuItem} disabled={model.busy} onClick={() => start("create")}>
+                    <FolderPlus aria-hidden="true" className="size-4" strokeWidth={1.5} /> New folder
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       {editor ? (
         <form onSubmit={(event) => void save(event)} className="flex flex-wrap items-end gap-2">
