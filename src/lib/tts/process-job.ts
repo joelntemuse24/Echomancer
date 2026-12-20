@@ -206,6 +206,13 @@ import {
   runRollingRenderPool,
 } from "@/lib/tts/kokoro-pool";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
+import {
+  claimKokoroLocalOpenerSlot,
+  kokoroLocalOpenerConfigured,
+  readyKokoroLocalOpener,
+  releaseKokoroLocalOpenerSlot,
+  synthesizeKokoroLocalOpener,
+} from "@/lib/tts/kokoro-local-opener";
 import { CpuBacklogError, CpuSaturatedError } from "@/lib/cpu/errors";
 import { cpuYieldSeconds } from "@/lib/cpu/deadlines";
 import { holdBookConcat } from "@/lib/cpu/runner";
@@ -1680,6 +1687,8 @@ export interface SynthesisFailure {
   holdSec?: number;
   /** Park queued instead of a sealed processing lease, so the per-user slot is free. */
   queued?: boolean;
+  /** Local opener missed. The caller speaks this section on Modal. */
+  localOpenerMiss?: boolean;
 }
 
 /**
@@ -3013,8 +3022,18 @@ async function runClaimedTick(
       if (await takehomeLeaseStopped(jobId, lease)) {
         throw new LeaseLostError(jobId);
       }
-      const capacitySlot =
-        providerId === "edge" || providerId === "google"
+      let localOpenerHeld = false;
+      if (
+        kokoroBook &&
+        index === 0 &&
+        kokoroLocalOpenerConfigured() &&
+        claimKokoroLocalOpenerSlot()
+      ) {
+        localOpenerHeld = true;
+      }
+      const capacitySlot = localOpenerHeld
+        ? null
+        : providerId === "edge" || providerId === "google"
           ? await holdEdgeSectionSlot(edgeGoogleSectionConcurrency())
           : providerId === "paradee"
             ? await holdNamedProviderSlot("paradee", paradeeFanout())
@@ -3046,8 +3065,7 @@ async function runClaimedTick(
       let handedOff = false;
       try {
         if (clonePin === "omnivoice") await rememberOmniVoicePace();
-        const synthesized = await synthesizeChecked(
-          {
+        const synthArgs = {
             jobId,
             index,
             sectionText: sections[index]!,
@@ -3064,9 +3082,45 @@ async function runClaimedTick(
             omnivoiceReferencePace:
               clonePin === "omnivoice" ? omnivoiceReferencePace : undefined,
             squeakGuard,
-          },
-          speechRate
-        );
+          };
+        let synthesized: SynthesisSuccess | SynthesisFailure;
+        if (localOpenerHeld && (await readyKokoroLocalOpener(provider.id))) {
+          synthesized = await synthesizeChecked(
+            { ...synthArgs, localOpenerOnly: true },
+            speechRate
+          );
+          if (!synthesized.ok) {
+            releaseKokoroLocalOpenerSlot();
+            localOpenerHeld = false;
+            const modalSlot = await holdNamedProviderSlot(
+              "kokoro",
+              kokoroFleetCap,
+              KOKORO_SLOT_WAIT_MS
+            );
+            try {
+              synthesized = await synthesizeChecked(synthArgs, speechRate);
+            } finally {
+              await modalSlot?.release();
+            }
+          }
+        } else {
+          if (localOpenerHeld) {
+            releaseKokoroLocalOpenerSlot();
+            localOpenerHeld = false;
+            const modalSlot = await holdNamedProviderSlot(
+              "kokoro",
+              kokoroFleetCap,
+              KOKORO_SLOT_WAIT_MS
+            );
+            try {
+              synthesized = await synthesizeChecked(synthArgs, speechRate);
+            } finally {
+              await modalSlot?.release();
+            }
+          } else {
+            synthesized = await synthesizeChecked(synthArgs, speechRate);
+          }
+        }
         if (!synthesized.ok) {
           if (synthesized.held) {
             if (synthesized.deployFault) kokoroDeployHold = true;
@@ -3162,6 +3216,7 @@ async function runClaimedTick(
             storeSection(index, synthesized, nextWriteIndex, life.end),
         };
       } finally {
+        if (localOpenerHeld) releaseKokoroLocalOpenerSlot();
         await releaseSlot();
         if (!handedOff) life.end();
       }
@@ -4261,56 +4316,82 @@ async function runClaimedTick(
           `book_cap=${sowellCap} fair_share=${fanout} rank=${kokoroRank} ` +
           `claims_per_tick=${Number.isFinite(claimsPerTick) ? claimsPerTick : "deadline"}`
       );
-      await runRollingRenderPool({
-        lanes: maxClaim,
-        laneBudget: kokoroLaneBudget,
-        shouldStop: () =>
-          providerCapFull ||
-          kokoroDeployHold ||
-          Boolean(stopAt && Date.now() >= stopAt),
-        claimNext: async () => {
-          if (claimsLeft <= 0) return null;
-          // Reserve before the lease read. The pool has one lane per
-          // container, and those lanes call this together; checking after
-          // an await let a 2-section tick start a whole fair share.
-          if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
-          if (await takehomeLeaseStopped(jobId, lease)) {
-            throw new LeaseLostError(jobId);
-          }
-          const index = nextClaimableIndex(segments, total, claimedSet);
-          if (index === null) return null;
-          claimedSet.add(index);
-          await writeWithLease(
-            jobId,
-            lease,
-            `UPDATE jobs SET next_section_index = ?, total_sections = ?,
-               status = 'processing', updated_at = unixepoch()
-             WHERE id = ? AND processing_lease_token = ?`,
-            [lowestUnclaimedAfter(segments, total, [...claimedSet]), total]
-          );
-          return index;
-        },
-        render: async (index) => {
+      // Section 0 on the local daemon must not occupy a Modal lane, and
+      // sections 1+ must start without waiting for that opener.
+      let localOpenerWork: Promise<void> | null = null;
+      if (
+        kokoroLocalOpenerConfigured() &&
+        claimsLeft > 0 &&
+        nextClaimableIndex(segments, total, claimedSet) === 0
+      ) {
+        claimedSet.add(0);
+        if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
+        localOpenerWork = (async () => {
           try {
-            return await renderSection(index, () =>
+            const rendered = await renderSection(0, () =>
               lowestUnclaimedAfter(segments, total, [...claimedSet])
             );
+            await rendered.store();
           } catch (err) {
             if (!(err instanceof ProviderSlotBusyError)) throw err;
-            // Another process holds the last Kokoro container. Sections that
-            // already hold a permit finish and write; the book is deferred
-            // rather than failed.
             providerCapFull = true;
-            return {
-              result: { ok: false as const, error: err.message },
-              store: async () => {},
-            };
           }
-        },
-        afterRender: async (_index, rendered) => {
-          await rendered.store();
-        },
-      });
+        })();
+      }
+      try {
+        await runRollingRenderPool({
+          lanes: maxClaim,
+          laneBudget: kokoroLaneBudget,
+          shouldStop: () =>
+            providerCapFull ||
+            kokoroDeployHold ||
+            Boolean(stopAt && Date.now() >= stopAt),
+          claimNext: async () => {
+            if (claimsLeft <= 0) return null;
+            // Reserve before the lease read. The pool has one lane per
+            // container, and those lanes call this together; checking after
+            // an await let a 2-section tick start a whole fair share.
+            if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
+            const index = nextClaimableIndex(segments, total, claimedSet);
+            if (index === null) return null;
+            claimedSet.add(index);
+            await writeWithLease(
+              jobId,
+              lease,
+              `UPDATE jobs SET next_section_index = ?, total_sections = ?,
+                 status = 'processing', updated_at = unixepoch()
+               WHERE id = ? AND processing_lease_token = ?`,
+              [lowestUnclaimedAfter(segments, total, [...claimedSet]), total]
+            );
+            return index;
+          },
+          render: async (index) => {
+            try {
+              return await renderSection(index, () =>
+                lowestUnclaimedAfter(segments, total, [...claimedSet])
+              );
+            } catch (err) {
+              if (!(err instanceof ProviderSlotBusyError)) throw err;
+              // Another process holds the last Kokoro container. Sections that
+              // already hold a permit finish and write; the book is deferred
+              // rather than failed.
+              providerCapFull = true;
+              return {
+                result: { ok: false as const, error: err.message },
+                store: async () => {},
+              };
+            }
+          },
+          afterRender: async (_index, rendered) => {
+            await rendered.store();
+          },
+        });
+      } finally {
+        if (localOpenerWork) await localOpenerWork;
+      }
     } else if (!modalPrefetchHandled) {
       let claimed = claimIndexSet({
         segments,
@@ -5207,6 +5288,7 @@ async function synthesizeChecked(
     squeakGuard?: SqueakGuardContext | null;
     /** Measured pace the OmniVoice wave used for this book's pace. */
     omnivoiceReferencePace?: number | null;
+    localOpenerOnly?: boolean;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5277,6 +5359,7 @@ async function synthesizeSettled(
     ttsOptions: TtsOptions;
     openingAudio?: Buffer;
     clonePin?: CloneProviderChoice | null;
+    localOpenerOnly?: boolean;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5431,6 +5514,8 @@ async function synthesizeSection(args: {
   deadlineMs?: number;
   /** Measured pace the OmniVoice wave used for this book's pace. */
   omnivoiceReferencePace?: number | null;
+  /** Speak this section on the local opener only. A miss is not a retry. */
+  localOpenerOnly?: boolean;
 }): Promise<SynthesisFailure | SynthesisSuccess> {
   const { resolveStylePrompt } = await import("@/lib/tts/resolve-style-prompt");
   const {
@@ -5462,7 +5547,8 @@ async function synthesizeSection(args: {
           performanceMarks: args.performanceMarks,
         });
 
-  for (let attempt = 0; attempt < (args.maxAttempts ?? SECTION_ATTEMPTS); attempt++) {
+  const maxAttempts = args.localOpenerOnly ? 1 : (args.maxAttempts ?? SECTION_ATTEMPTS);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (args.deadlineMs != null && Date.now() >= args.deadlineMs) break;
     if (attempt > 0) {
       // A rejected request will be rejected again; only retry transient faults.
@@ -5567,10 +5653,29 @@ async function synthesizeSection(args: {
           if (remainingMs <= 0) throw new Error("qa regeneration budget");
           const signal = AbortSignal.timeout(remainingMs);
           cover.until(Date.now() + remainingMs);
+          const spoken = useDirection
+            ? geminiDirectedInput(synthText, accent)
+            : synthText;
+          if (args.localOpenerOnly) {
+            return synthesizeKokoroLocalOpener(
+              {
+                text: spoken,
+                voiceId: args.voiceId,
+                catalogVoiceId: catalog?.id,
+                jobId: args.jobId,
+                sectionIndex: args.index,
+                language: catalog?.locale,
+                model: modelSlug,
+                latency: takehomeCacheLatency(args.index, attempt),
+                chunkLength: TAKEHOME_FISH_CHUNK_LENGTH,
+                speed,
+                signal,
+              },
+              args.provider.id
+            );
+          }
           return args.provider.synthesize({
-            text: useDirection
-              ? geminiDirectedInput(synthText, accent)
-              : synthText,
+            text: spoken,
             voiceId: args.voiceId,
             catalogVoiceId: catalog?.id,
             jobId: args.jobId,
@@ -5723,6 +5828,9 @@ async function synthesizeSection(args: {
           `[Job ${args.jobId}] section ${args.index} attempt ${attempt + 1} failed:`,
           lastError
         );
+        if (args.localOpenerOnly) {
+          return { ok: false, error: lastError, localOpenerMiss: true };
+        }
       } finally {
         cover.end();
       }
@@ -5731,6 +5839,12 @@ async function synthesizeSection(args: {
       const spared = refusalWithoutAttempt(err, args.jobId, args.index);
       if (spared) return spared;
       lastError = err instanceof Error ? err.message : String(err);
+      if (args.localOpenerOnly) {
+        console.info(
+          `[Job ${args.jobId}] section ${args.index} local opener missed — ${lastError}`
+        );
+        return { ok: false, error: lastError, localOpenerMiss: true };
+      }
       console.error(
         `[Job ${args.jobId}] section ${args.index} attempt ${attempt + 1} failed:`,
         lastError
@@ -5738,6 +5852,9 @@ async function synthesizeSection(args: {
     }
   }
 
+  if (args.localOpenerOnly) {
+    return { ok: false, error: lastError, localOpenerMiss: true };
+  }
   return { ok: false, error: lastError };
 }
 

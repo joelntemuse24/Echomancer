@@ -1,0 +1,160 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  USER_A,
+  createFakeProvider,
+  fakeMp3,
+  jobRow,
+  resetDatabase,
+  seedJob,
+  seedUpload,
+} from "@/test/harness";
+import { resetKokoroLocalOpenerForTests } from "@/lib/tts/kokoro-local-opener";
+
+const JOB_ID = "eeeeeeee-0000-4000-8000-000000000001";
+
+const BOOK_TEXT = Array.from({ length: 3 }, (_, i) =>
+  `Chapter ${i + 1}. ${"The harbor was quiet after the rain. ".repeat(80)}`
+).join("\n\n");
+
+async function seedDrewJob() {
+  const pdfPath = await seedUpload({
+    id: JOB_ID,
+    userId: USER_A,
+    text: BOOK_TEXT,
+  });
+  await seedJob({
+    id: JOB_ID,
+    userId: USER_A,
+    pdfStoragePath: pdfPath,
+    ttsProvider: "drew",
+    catalogVoiceId: "drew",
+    providerVoiceId: "drew",
+    model: "kokoro/drew",
+  });
+}
+
+async function installDrewProvider(
+  respond?: Parameters<typeof createFakeProvider>[0]
+) {
+  const providers = await import("@/lib/tts/providers");
+  const fake = createFakeProvider(respond);
+  fake.id = "drew";
+  vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(fake);
+  return fake;
+}
+
+async function stubConcat() {
+  const concat = await import("@/lib/tts/concat-audio");
+  return vi
+    .spyOn(concat, "materializeFullAudiobook")
+    .mockImplementation(async (jobId, _segments, _total, opts) => {
+      const path = `audiobooks/${jobId}/full.mp3`;
+      await opts?.onDryUploaded?.(path);
+      return path;
+    });
+}
+
+beforeEach(async () => {
+  vi.restoreAllMocks();
+  resetKokoroLocalOpenerForTests();
+  await resetDatabase();
+  process.env.TTS_SECTION_QA_ENABLED = "0";
+  process.env.KOKORO_RUNTIME = "onnx";
+  process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetKokoroLocalOpenerForTests();
+  delete process.env.TTS_SECTION_QA_ENABLED;
+  delete process.env.KOKORO_RUNTIME;
+  delete process.env.KOKORO_LOCAL_OPENER_URL;
+});
+
+describe("Kokoro local opener on the take-home tick", () => {
+  it("speaks section 0 locally and starts Modal for section 1 before that opener finishes", async () => {
+    await seedDrewJob();
+    await stubConcat();
+    const fake = await installDrewProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    const opener = await import("@/lib/tts/kokoro-local-opener");
+    vi.spyOn(opener, "readyKokoroLocalOpener").mockResolvedValue(true);
+    let openerFinishedAt = 0;
+    let modalStartedAt = 0;
+    vi.spyOn(opener, "synthesizeKokoroLocalOpener").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      openerFinishedAt = Date.now();
+      return { audio: fakeMp3(2048, 9), contentType: "audio/mpeg" };
+    });
+    fake.synthesize = async (input) => {
+      if ((input.sectionIndex ?? 0) === 1 && modalStartedAt === 0) {
+        modalStartedAt = Date.now();
+      }
+      fake.calls.push(input);
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    };
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    expect(opener.synthesizeKokoroLocalOpener).toHaveBeenCalled();
+    const openerCall = vi.mocked(opener.synthesizeKokoroLocalOpener).mock.calls[0];
+    expect(openerCall?.[0]?.sectionIndex).toBe(0);
+    expect(fake.calls.some((call) => call.sectionIndex === 0)).toBe(false);
+    expect(fake.calls.some((call) => call.sectionIndex === 1)).toBe(true);
+    expect(modalStartedAt).toBeGreaterThan(0);
+    expect(openerFinishedAt).toBeGreaterThan(0);
+    expect(modalStartedAt).toBeLessThanOrEqual(openerFinishedAt);
+    const row = await jobRow(JOB_ID);
+    const segments = JSON.parse(String(row?.segments_json || "[]")) as Array<{
+      index: number;
+      status: string;
+    }>;
+    expect(segments.find((segment) => segment.index === 0)?.status).toBe("ready");
+  });
+
+  it("falls back to Modal when the local opener misses", async () => {
+    await seedDrewJob();
+    await stubConcat();
+    const fake = await installDrewProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    const opener = await import("@/lib/tts/kokoro-local-opener");
+    vi.spyOn(opener, "readyKokoroLocalOpener").mockResolvedValue(true);
+    vi.spyOn(opener, "synthesizeKokoroLocalOpener").mockRejectedValue(
+      new Error("local opener busy")
+    );
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(fake.calls.some((call) => call.sectionIndex === 0)).toBe(true);
+    const row = await jobRow(JOB_ID);
+    const segments = JSON.parse(String(row?.segments_json || "[]")) as Array<{
+      index: number;
+      status: string;
+    }>;
+    expect(segments.find((segment) => segment.index === 0)?.status).toBe("ready");
+  });
+
+  it("keeps section 0 on Modal when the local voice is not supported", async () => {
+    await seedDrewJob();
+    await stubConcat();
+    const fake = await installDrewProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    const opener = await import("@/lib/tts/kokoro-local-opener");
+    vi.spyOn(opener, "readyKokoroLocalOpener").mockResolvedValue(false);
+    const speak = vi.spyOn(opener, "synthesizeKokoroLocalOpener");
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(speak).not.toHaveBeenCalled();
+    expect(fake.calls.some((call) => call.sectionIndex === 0)).toBe(true);
+  });
+});
