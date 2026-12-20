@@ -19,6 +19,8 @@
 /** Which fleet served a section. `cpu` is `echomancer-sowell`; `gpu` is its L4 class. */
 export type KokoroEngineClass = "cpu" | "gpu";
 
+import type { SowellRequestTiming } from "@/lib/tts/sowell-timing";
+
 export type KokoroTimingSample = {
   /** Engine that rendered this section. */
   engine: KokoroEngineClass;
@@ -156,4 +158,32 @@ export function measuredWorstColdStartSeconds(
 /** How many samples back a measurement. Exposed for the handoff log line. */
 export function kokoroTimingSampleCount(engine: KokoroEngineClass): number {
   return samples[engine].length;
+}
+
+/**
+ * Record one Kokoro HTTP call from its response timing headers.
+ *
+ * Shared by all four stock Kokoro CPU providers (Drew, Esther/Heart, George,
+ * Walter/Sowell) and the L4 endpoint so every Kokoro call feeds the same
+ * measured per-character rate and cold-start record.
+ */
+export function recordKokoroTimingFromHeaders(input: {
+  engine: KokoroEngineClass;
+  chars: number;
+  headerMs: number;
+  timing: Pick<SowellRequestTiming, "inferMs" | "loadMs" | "init">;
+}): void {
+  const loadSeconds = (input.timing.loadMs ?? 0) / 1000;
+  const inferSeconds =
+    input.timing.inferMs != null && input.timing.inferMs > 0
+      ? input.timing.inferMs / 1000
+      : Math.max(0, input.headerMs - (input.timing.loadMs ?? 0)) / 1000;
+  recordKokoroTiming({
+    engine: input.engine,
+    chars: input.chars,
+    inferSeconds,
+    loadSeconds,
+    headerSeconds: input.headerMs / 1000,
+    coldStart: input.timing.init === 1,
+  });
 }

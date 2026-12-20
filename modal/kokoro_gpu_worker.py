@@ -311,7 +311,9 @@ class GpuSpeaker:
             headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID
             if report.get("prosody"):
                 headers["x-kokoro-prosody"] = str(report["prosody"])
-            headers["x-kokoro-runtime"] = "gpu"
+            # The L4 runs the torch graph; reporting "torch" keeps the header
+            # contract identical to the CPU fleet so checked synthesis accepts it.
+            headers["x-kokoro-runtime"] = "torch"
             headers["x-kokoro-engine"] = "gpu"
             job_id = str(item.get("jobId") or "")[:80]
             section = item.get("sectionIndex")

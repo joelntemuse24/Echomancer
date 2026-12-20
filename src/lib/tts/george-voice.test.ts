@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { kokoroTimingSampleCount, measuredSecondsPerChar, resetKokoroTimingForTests } from "@/lib/tts/kokoro-timing";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -39,6 +40,7 @@ describe("george voice", () => {
 
   it("lists George on the Kokoro CPU adapter and does not call OpenRouter", async () => {
     Object.assign(process.env, readyEnv);
+    resetKokoroTimingForTests();
     const voice = await getCatalogVoice("george");
     expect(voice?.provider).toBe("george");
     expect(voice?.providerVoiceId).toBe("bm_george");
@@ -80,6 +82,7 @@ describe("george voice", () => {
           "content-type": "audio/wav",
           "x-kokoro-voice": "bm_george",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-sowell-infer-ms": "820",
         });
         res.end(Buffer.concat([header, Buffer.alloc(200, 7)]));
       });
@@ -106,6 +109,8 @@ describe("george voice", () => {
       expect(body.text).toContain("harbour");
       expect(host).not.toContain("openrouter");
       expect(posted).not.toContain("en-GB-RyanNeural");
+      expect(kokoroTimingSampleCount("cpu")).toBe(1);
+      expect(measuredSecondsPerChar("cpu")).toBeGreaterThan(0);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

@@ -30,9 +30,8 @@ import {
 import {
   formatSowellRequestLog,
   readSowellTimingHeaders,
-  type SowellRequestTiming,
 } from "@/lib/tts/sowell-timing";
-import { recordKokoroTiming } from "@/lib/tts/kokoro-timing";
+import { recordKokoroTimingFromHeaders } from "@/lib/tts/kokoro-timing";
 
 export function splitSowellText(text: string, max = SOWELL_MAX_CHARS): string[] {
   const cleaned = text.replace(/\s+/g, " ").trim();
@@ -157,7 +156,6 @@ async function onePiece(
     const audio = take.wav;
     const bodyMs = Date.now() - sentAt - headerMs;
     const timing = readSowellTimingHeaders(res.headers);
-    recordCpuTiming({ chars: text.length, headerMs, timing });
     console.info(
       `[sowell] ${formatSowellRequestLog({
         jobId: input.jobId,
@@ -172,36 +170,15 @@ async function onePiece(
       })}`
     );
     if (audio.length < 44) throw new Error("Sowell returned empty audio");
+    recordKokoroTimingFromHeaders({
+      engine: "cpu",
+      chars: text.length,
+      headerMs,
+      timing,
+    });
     return take;
   }
   throw new Error(`Sowell TTS 429: ${last}`);
-}
-
-/**
- * Keep this call's numbers so the L4 handoff can compare measured rates.
- *
- * The container reports `x-sowell-infer-ms` (render only) and
- * `x-sowell-load-ms` (model load). The rate the decision uses is inference per
- * character; the header time is what a cold start costs.
- */
-function recordCpuTiming(input: {
-  chars: number;
-  headerMs: number;
-  timing: Pick<SowellRequestTiming, "inferMs" | "loadMs" | "init">;
-}): void {
-  const loadSeconds = (input.timing.loadMs ?? 0) / 1000;
-  const inferSeconds =
-    input.timing.inferMs != null && input.timing.inferMs > 0
-      ? input.timing.inferMs / 1000
-      : Math.max(0, input.headerMs - (input.timing.loadMs ?? 0)) / 1000;
-  recordKokoroTiming({
-    engine: "cpu",
-    chars: input.chars,
-    inferSeconds,
-    loadSeconds,
-    headerSeconds: input.headerMs / 1000,
-    coldStart: input.timing.init === 1,
-  });
 }
 
 async function synthesizeSowell(input: SynthesizeInput): Promise<SynthesizeResult> {

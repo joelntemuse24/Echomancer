@@ -208,6 +208,9 @@ class SowellEngine:
         try:
             assets = check_drew_assets()
             model = load_kmodel(assets.kmodel)
+            if self._device != "cpu":
+                # fp32 only. fp16 on this model produced non-finite audio.
+                model = model.to(device=self._device, dtype=torch.float32)
             pack = load_voice_pack(assets.voice)
             pipeline_cls = kpipeline()
 

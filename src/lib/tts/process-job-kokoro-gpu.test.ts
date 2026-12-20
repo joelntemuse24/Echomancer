@@ -85,23 +85,34 @@ function seedMeasuredRates(): void {
   });
 }
 
-async function seedKokoroJob(): Promise<void> {
-  const pdfPath = await seedUpload({ id: JOB_ID, userId: USER_A, text: BOOK_TEXT });
+async function seedKokoroJob(opts?: {
+  id?: string;
+  provider?: "drew" | "heart" | "george" | "sowell";
+  providerVoiceId?: string;
+  model?: string;
+}): Promise<void> {
+  const id = opts?.id ?? JOB_ID;
+  const provider = opts?.provider ?? "drew";
+  const providerVoiceId = opts?.providerVoiceId ?? provider;
+  const model = opts?.model ?? `kokoro/${providerVoiceId}`;
+  const pdfPath = await seedUpload({ id, userId: USER_A, text: BOOK_TEXT });
   await seedJob({
-    id: JOB_ID,
+    id,
     userId: USER_A,
     pdfStoragePath: pdfPath,
-    ttsProvider: "drew",
-    catalogVoiceId: "drew",
-    providerVoiceId: "drew",
-    model: "kokoro/drew",
+    ttsProvider: provider,
+    catalogVoiceId: provider,
+    providerVoiceId,
+    model,
   });
 }
 
-async function installCpuAdapter() {
+async function installCpuAdapter(
+  providerId: "drew" | "heart" | "george" | "sowell" = "drew"
+) {
   const providers = await import("@/lib/tts/providers");
   const fake = createFakeProvider();
-  fake.id = "drew";
+  fake.id = providerId;
   vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(fake);
   return fake;
 }
@@ -163,15 +174,28 @@ function gpuFetch(opts: {
   warm?: boolean;
   /** Simulates a restore: the warm POST answers only after this long. */
   warmDelayMs?: number;
-  render?: (body: { text?: string; sectionIndex?: number }) => Response | Promise<Response>;
+  render?: (body: {
+    text?: string;
+    sectionIndex?: number;
+    voice?: string;
+    speed?: number;
+  }) => Response | Promise<Response>;
 }) {
-  const gpuCalls: Array<{ warm: boolean; sectionIndex?: number; text?: string }> = [];
+  const gpuCalls: Array<{
+    warm: boolean;
+    sectionIndex?: number;
+    text?: string;
+    voice?: string;
+    speed?: number;
+  }> = [];
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     if (String(url) !== GPU_URL) throw new Error(`unexpected ${String(url)}`);
     const body = JSON.parse(String(init?.body ?? "{}")) as {
       warm?: boolean;
       text?: string;
       sectionIndex?: number;
+      voice?: string;
+      speed?: number;
     };
     if (body.warm === true) {
       gpuCalls.push({ warm: true });
@@ -204,8 +228,16 @@ function gpuFetch(opts: {
       }
       return Response.json({ ok: true, state: "warm", device: "cuda" });
     }
-    gpuCalls.push({ warm: false, sectionIndex: body.sectionIndex, text: body.text });
+    gpuCalls.push({
+      warm: false,
+      sectionIndex: body.sectionIndex,
+      text: body.text,
+      voice: body.voice,
+      speed: body.speed,
+    });
     if (opts.render) return opts.render(body);
+    const voice = body.voice ?? "am_sowell";
+    const speed = voice === "drew" ? String(Math.round((body.speed ?? 1) * 0.88 * 1000) / 1000) : "1.0";
     return new Response(new Uint8Array(toneWav()), {
       status: 200,
       headers: {
@@ -213,6 +245,10 @@ function gpuFetch(opts: {
         "x-sowell-infer-ms": "1800",
         "x-sowell-audio-ms": "18000",
         "x-sowell-init": "0",
+        "x-kokoro-voice": voice,
+        "x-kokoro-speed": speed,
+        "x-kokoro-runtime": "torch",
+        "x-kokoro-engine": "gpu",
         // The container names the lexicon its phonemes came from. A take
         // without it is not stored, on either fleet.
         "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
@@ -300,6 +336,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
           headers: {
             "content-type": "audio/wav",
             "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
           },
         });
@@ -485,6 +524,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
         headers: {
           "content-type": "audio/wav",
           "x-sowell-infer-ms": "1800",
+          "x-kokoro-voice": "drew",
+          "x-kokoro-speed": "0.88",
+          "x-kokoro-runtime": "torch",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
         },
       });
@@ -549,5 +591,112 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
     expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
     expect(cpu.calls.length).toBeGreaterThan(0);
+  });
+
+  it("passes the book voice to the L4 for Drew, Esther/Heart, and George", async () => {
+    const cases: Array<{
+      id: string;
+      provider: "drew" | "heart" | "george";
+      providerVoiceId: string;
+      expectedVoice: string;
+    }> = [
+      {
+        id: "dddddddd-0000-4000-8000-0000000000b1",
+        provider: "drew",
+        providerVoiceId: "drew",
+        expectedVoice: "drew",
+      },
+      {
+        id: "dddddddd-0000-4000-8000-0000000000b2",
+        provider: "heart",
+        providerVoiceId: "af_heart",
+        expectedVoice: "af_heart",
+      },
+      {
+        id: "dddddddd-0000-4000-8000-0000000000b3",
+        provider: "george",
+        providerVoiceId: "bm_george",
+        expectedVoice: "bm_george",
+      },
+    ];
+
+    for (const c of cases) {
+      await resetDatabase();
+      resetKokoroTimingForTests();
+      seedMeasuredRates();
+      await seedKokoroJob({
+        id: c.id,
+        provider: c.provider,
+        providerVoiceId: c.providerVoiceId,
+      });
+      await installCpuAdapter(c.provider);
+      await stubConcat();
+      const { gpuCalls } = gpuFetch({ warm: true });
+
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      await processTakehomeTick(c.id, { deadlineMs: Date.now() + 60_000 });
+
+      const renders = gpuCalls.filter((call) => !call.warm);
+      expect(renders.length).toBeGreaterThan(0);
+      for (const render of renders) {
+        expect(render.voice).toBe(c.expectedVoice);
+      }
+    }
+  });
+
+  it("falls back to CPU when the L4 returns a wrong voice or runtime header", async () => {
+    seedMeasuredRates();
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter("drew");
+    await stubConcat();
+    gpuFetch({
+      warm: true,
+      render: () =>
+        new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            // Wrong runtime header: checked synthesis must reject it.
+            "x-kokoro-runtime": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        }),
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    const total = Number(row?.total_sections ?? 0);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(cpu.calls).toHaveLength(total);
+  });
+
+  it("writes and reads the section cache for GPU-rendered sections", async () => {
+    process.env.TTS_SECTION_CACHE = "1";
+    try {
+      seedMeasuredRates();
+      await seedKokoroJob();
+      await installCpuAdapter("drew");
+      await stubConcat();
+      const first = gpuFetch({ warm: true });
+
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+      expect(first.gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
+
+      // A second book with the same text and voice hits the section cache and
+      // skips GPU synthesis for the cached sections.
+      const job2 = "dddddddd-0000-4000-8000-0000000000c2";
+      await seedKokoroJob({ id: job2 });
+      const second = gpuFetch({ warm: true });
+      await processTakehomeTick(job2, { deadlineMs: Date.now() + 60_000 });
+      expect(second.gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+    } finally {
+      delete process.env.TTS_SECTION_CACHE;
+    }
   });
 });

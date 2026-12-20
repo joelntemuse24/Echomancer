@@ -40,7 +40,12 @@ def test_the_l4_class_serves_the_cpu_fleet_contract() -> None:
     # Same voice cap and voice allowlist.
     assert "len(text) > MAX_CHARS" in block
     assert "canonical_kokoro_voice" in block
-    # Same pronunciation header, so a take is storable under the same key.
+    # Same voice, speed, runtime, and pronunciation headers so checked
+    # synthesis accepts takes interchangeably with the CPU torch fleet.
+    assert 'headers["x-kokoro-voice"] = str(report.get("voice") or voice)' in block
+    assert 'headers["x-kokoro-speed"] = str(report.get("speed") or 1.0)' in block
+    assert 'headers["x-kokoro-runtime"] = "torch"' in block
+    assert 'headers["x-kokoro-engine"] = "gpu"' in block
     assert 'headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID' in block
     # Same mastered bundle, so the app's mastering path is unchanged.
     assert "KOKORO_BUNDLE_CONTENT_TYPE" in block
@@ -132,8 +137,8 @@ def test_the_engine_moves_the_model_and_packs_to_the_device() -> None:
     # The CPU fleet is unchanged: no device means CPU.
     assert 'self._device = "cpu"' in engine
     assert "self._device = device or \"cpu\"" in engine
-    # The L4 path moves the model once, at load, in fp32.
-    assert "model = model.to(device=self._device, dtype=torch.float32)" in engine
+    # Both the stock kmodel and Drew's kmodel move once, at load, in fp32.
+    assert engine.count("model = model.to(device=self._device, dtype=torch.float32)") == 2
     # Packs move with it, so a render does not copy per call.
     assert ".to(self._device)" in engine
 

@@ -23,16 +23,30 @@ import {
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
 import {
-  recordKokoroTiming,
+  recordKokoroTimingFromHeaders,
   setConfiguredSecondsPerChar,
 } from "@/lib/tts/kokoro-timing";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
-import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
-import { kokoroRuntimeIsOnnx } from "@/lib/tts/sowell-voice";
 import {
-  readSowellTimingHeaders,
-  type SowellRequestTiming,
-} from "@/lib/tts/sowell-timing";
+  DREW_MAX_CHARS,
+  DREW_PROVIDER_VOICE_ID,
+  drewProsodyField,
+  drewProsodyRulesEnabled,
+  drewTakeMismatch,
+} from "@/lib/tts/drew-voice";
+import {
+  GEORGE_MAX_CHARS,
+  GEORGE_PROVIDER_VOICE_ID,
+} from "@/lib/tts/george-voice";
+import {
+  HEART_MAX_CHARS,
+  HEART_PROVIDER_VOICE_ID,
+} from "@/lib/tts/heart-voice";
+import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
+import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
+import { SOWELL_MAX_CHARS, kokoroRuntimeIsOnnx } from "@/lib/tts/sowell-voice";
+import { readSowellTimingHeaders } from "@/lib/tts/sowell-timing";
+import type { SynthesizeResult } from "@/lib/tts/types";
 
 /**
  * The L4 could not render this section. The caller falls back to CPU for it.
@@ -56,7 +70,11 @@ export function kokoroGpuUrl(env: NodeJS.ProcessEnv = process.env): string | nul
 }
 
 export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | null {
-  const raw = env.KOKORO_GPU_TOKEN?.trim() || env.SOWELL_TOKEN?.trim() || "";
+  const raw =
+    env.KOKORO_GPU_TOKEN?.trim() ||
+    env.SOWELL_TOKEN?.trim() ||
+    env.DREW_TOKEN?.trim() ||
+    "";
   return raw || null;
 }
 
@@ -74,6 +92,7 @@ export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | n
  */
 export function kokoroGpuEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.KOKORO_GPU === "0") return false;
+  if (kokoroLocalEnabled(env)) return false;
   if (kokoroRuntimeIsOnnx(env)) return false;
   return Boolean(kokoroGpuUrl(env) && kokoroGpuToken(env));
 }
@@ -211,28 +230,61 @@ export async function probeKokoroGpu(opts: {
  * the CPU adapter, so a split section is joined the same way either fleet
  * rendered its pieces.
  */
+function kokoroGpuVoiceForProvider(
+  providerId: string
+): { voice: string; maxChars: number } | null {
+  if (providerId === "drew") {
+    return { voice: DREW_PROVIDER_VOICE_ID, maxChars: DREW_MAX_CHARS };
+  }
+  if (providerId === "heart") {
+    return { voice: HEART_PROVIDER_VOICE_ID, maxChars: HEART_MAX_CHARS };
+  }
+  if (providerId === "george") {
+    return { voice: GEORGE_PROVIDER_VOICE_ID, maxChars: GEORGE_MAX_CHARS };
+  }
+  if (providerId === "sowell") {
+    return { voice: "am_sowell", maxChars: SOWELL_MAX_CHARS };
+  }
+  return null;
+}
+
 export async function synthesizeKokoroGpu(input: {
   text: string;
+  providerId: string;
+  speed?: number;
   jobId?: string;
   sectionIndex?: number;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
-}): Promise<KokoroTake> {
+}): Promise<SynthesizeResult> {
   const env = input.env ?? process.env;
   const url = kokoroGpuUrl(env);
   const token = kokoroGpuToken(env);
   if (!url || !token) {
     throw new KokoroGpuUnavailableError("Kokoro L4 is not configured", { cold: true });
   }
-  const pieces = splitSowellText(input.text);
+  const target = kokoroGpuVoiceForProvider(input.providerId);
+  if (!target) {
+    throw new KokoroGpuUnavailableError(
+      `Kokoro L4 does not serve provider ${input.providerId}`
+    );
+  }
+  const pieces = splitSowellText(input.text, target.maxChars);
   if (pieces.length === 0) {
     throw new KokoroGpuUnavailableError("Kokoro L4 received empty text");
   }
+  const speed =
+    input.providerId === "drew" &&
+    typeof input.speed === "number" &&
+    Number.isFinite(input.speed) &&
+    input.speed > 0
+      ? input.speed
+      : 1;
+  const prosody = input.providerId === "drew" ? drewProsodyField(env) : undefined;
   // A split section is joined by the caller, so only a one-call section can
   // come back mastered — the same rule the CPU adapter uses.
   const master = pieces.length === 1 && kokoroContainerMasterEnabled(env);
-  const fetchImpl = input.fetchImpl ?? fetch;
   const takes: KokoroTake[] = [];
   for (const piece of pieces) {
     takes.push(
@@ -240,57 +292,77 @@ export async function synthesizeKokoroGpu(input: {
         piece,
         url,
         token,
+        providerId: input.providerId,
+        voice: target.voice,
+        speed,
+        prosody,
         master,
+        env,
         jobId: input.jobId,
         sectionIndex: input.sectionIndex,
         signal: input.signal,
-        fetchImpl,
+        fetchImpl: input.fetchImpl,
       })
     );
   }
+  const mastered = master ? takes[0]?.mastered : undefined;
   // The same join the CPU adapter uses, so a split section is assembled
   // identically whichever fleet rendered its pieces.
-  return takes[0] && takes.length === 1
-    ? takes[0]!
-    : { wav: concatWav(takes.map((take) => take.wav)) };
+  return {
+    audio: concatWav(takes.map((take) => take.wav)),
+    contentType: "audio/wav",
+    ...(mastered ? { mastered } : {}),
+  };
 }
 
 async function oneGpuPiece(opts: {
   piece: string;
   url: string;
   token: string;
+  providerId: string;
+  voice: string;
+  speed: number;
+  prosody?: "G";
   master: boolean;
+  env: NodeJS.ProcessEnv;
   jobId?: string;
   sectionIndex?: number;
   signal?: AbortSignal;
-  fetchImpl: typeof fetch;
+  fetchImpl?: typeof fetch;
 }): Promise<KokoroTake> {
   const sentAt = Date.now();
+  const init: RequestInit = {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "audio/wav",
+      authorization: `Bearer ${opts.token}`,
+    },
+    body: JSON.stringify({
+      text: opts.piece,
+      speed: opts.speed,
+      voice: opts.voice,
+      ...(opts.prosody ? { prosody: opts.prosody } : {}),
+      ...(opts.master ? { master: kokoroMasterRecipe(opts.env) } : {}),
+      ...(opts.jobId ? { jobId: opts.jobId } : {}),
+      ...(opts.sectionIndex != null ? { sectionIndex: opts.sectionIndex } : {}),
+    }),
+    signal: opts.signal,
+  };
   let response: Response;
   try {
-    const { remoteFetch, remoteSectionKey } = await import("@/lib/remote/http");
-    response = await remoteFetch({
-      provider: "kokoro-gpu",
-      jobId: opts.jobId,
-      section: remoteSectionKey(opts.sectionIndex, opts.piece),
-      url: opts.url,
-      init: {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "audio/wav",
-          authorization: `Bearer ${opts.token}`,
-        },
-        body: JSON.stringify({
-          text: opts.piece,
-          speed: 1,
-          ...(opts.master ? { master: kokoroMasterRecipe() } : {}),
-          ...(opts.jobId ? { jobId: opts.jobId } : {}),
-          ...(opts.sectionIndex != null ? { sectionIndex: opts.sectionIndex } : {}),
-        }),
-        signal: opts.signal,
-      },
-    });
+    if (opts.fetchImpl) {
+      response = await opts.fetchImpl(opts.url, init);
+    } else {
+      const { remoteFetch, remoteSectionKey } = await import("@/lib/remote/http");
+      response = await remoteFetch({
+        provider: "kokoro-gpu",
+        jobId: opts.jobId,
+        section: remoteSectionKey(opts.sectionIndex, opts.piece),
+        url: opts.url,
+        init,
+      });
+    }
   } catch (err) {
     throw new KokoroGpuUnavailableError(
       `Kokoro L4 request failed: ${err instanceof Error ? err.message : String(err)}`
@@ -309,41 +381,35 @@ async function oneGpuPiece(opts: {
       { cold: response.status === 502 || response.status === 503 || response.status === 504 }
     );
   }
-  const pronunciation = kokoroPronunciationMismatch(response.headers);
-  if (pronunciation) throw new KokoroGpuUnavailableError(pronunciation);
+  const spoken = response.headers.get("x-kokoro-voice");
+  if (spoken !== opts.voice) {
+    throw new KokoroGpuUnavailableError(
+      `Kokoro L4 spoke ${spoken ?? "unknown"}, not ${opts.voice}`
+    );
+  }
+  if (opts.providerId === "drew") {
+    if (
+      drewProsodyRulesEnabled(opts.env) &&
+      response.headers.get("x-kokoro-prosody") !== "G"
+    ) {
+      throw new KokoroGpuUnavailableError("Kokoro L4 did not apply prosody G");
+    }
+    const mismatch = drewTakeMismatch(response.headers, opts.speed, opts.env);
+    if (mismatch) throw new KokoroGpuUnavailableError(mismatch);
+  } else {
+    const pronunciation = kokoroPronunciationMismatch(response.headers);
+    if (pronunciation) throw new KokoroGpuUnavailableError(pronunciation);
+  }
   const timing = readSowellTimingHeaders(response.headers);
   const take = parseKokoroBody(Buffer.from(await response.arrayBuffer()), response.headers);
-  const bodyMs = Date.now() - sentAt - headerMs;
-  recordGpuTiming({ chars: opts.piece.length, headerMs, bodyMs, timing });
   if (take.wav.length < 44) {
     throw new KokoroGpuUnavailableError("Kokoro L4 returned empty audio");
   }
-  return take;
-}
-
-/**
- * Record what this call measured, so the handoff estimate has a GPU rate and
- * a cold-start figure. The container's own `x-sowell-infer-ms` is preferred;
- * `headerMs` minus the reported load is the fallback for an image that does
- * not send the header.
- */
-function recordGpuTiming(input: {
-  chars: number;
-  headerMs: number;
-  bodyMs: number;
-  timing: Pick<SowellRequestTiming, "inferMs" | "loadMs" | "audioMs" | "init">;
-}): void {
-  const loadSeconds = (input.timing.loadMs ?? 0) / 1000;
-  const inferSeconds =
-    input.timing.inferMs != null && input.timing.inferMs > 0
-      ? input.timing.inferMs / 1000
-      : Math.max(0, input.headerMs - (input.timing.loadMs ?? 0)) / 1000;
-  recordKokoroTiming({
+  recordKokoroTimingFromHeaders({
     engine: "gpu",
-    chars: input.chars,
-    inferSeconds,
-    loadSeconds,
-    headerSeconds: input.headerMs / 1000,
-    coldStart: input.timing.init === 1,
+    chars: opts.piece.length,
+    headerMs,
+    timing,
   });
+  return take;
 }

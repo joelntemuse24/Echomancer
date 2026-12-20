@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { kokoroTimingSampleCount, measuredSecondsPerChar, resetKokoroTimingForTests } from "@/lib/tts/kokoro-timing";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -239,6 +240,7 @@ describe("Drew provider", () => {
 
   it("sends the app speed once and never posts a vendor id", async () => {
     const seen: Record<string, unknown>[] = [];
+    resetKokoroTimingForTests();
     const url = await listen((body, res) => {
       seen.push(JSON.parse(body) as Record<string, unknown>);
       res.writeHead(200, {
@@ -247,6 +249,7 @@ describe("Drew provider", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "torch",
         "x-kokoro-pronunciation": "lex1",
+        "x-sowell-infer-ms": "900",
       });
       res.end(wavBody());
     });
@@ -274,6 +277,8 @@ describe("Drew provider", () => {
     // Flag off: the field is absent, so an older container's stock forward
     // is what this cache key stores.
     expect(seen[0]).not.toHaveProperty("prosody");
+    expect(kokoroTimingSampleCount("cpu")).toBe(1);
+    expect(measuredSecondsPerChar("cpu")).toBeGreaterThan(0);
   });
 
   it("asks for G and refuses audio that did not apply it", async () => {
