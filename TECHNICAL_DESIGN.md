@@ -2355,12 +2355,14 @@ books or doubling provider calls:
   must be on `KOKORO_RUNTIME=onnx`: the local server is ONNX only. Drew
   with `DREW_PROSODY_RULES` stays on Modal, because G is a torch hook the
   local server refuses. `/health` must report the voice (`drew`, or
-  `af_heart` / `bm_george` / `am_sowell`). Only section 0 is spoken there,
-  and it does not take a `kokoro` provider slot. Sections 1+ start on Modal
-  immediately. A down daemon, a timeout, a non-200, a 429, a missing pack,
-  or a second book already holding the opener slot falls back to Modal.
-  Cache keys, speed, pronunciation, runtime headers, and the optional
-  container master recipe are the same as the Modal ONNX path.
+  `af_heart` / `bm_george` / `am_sowell`). The opener bearer is
+  `KOKORO_TOKEN` when set; otherwise it uses that voice's Modal token.
+  Only section 0 is spoken there, and it does not take a `kokoro` provider
+  slot. Sections 1+ start on Modal immediately. A down daemon, a timeout,
+  a non-200, a 429, a missing pack, or a second book already holding the
+  opener slot falls back to Modal. Cache keys, speed, pronunciation,
+  runtime headers, and the optional container master recipe are the same
+  as the Modal ONNX path.
 - **Shared permits.** `provider_slots` (`src/lib/tts/provider-slots.ts`) caps
   Fish take-home calls at 5, Edge sections at `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`
   (default 8), and Modal clone HTTP lanes at `MODAL_S2_SECTION_CONCURRENCY`

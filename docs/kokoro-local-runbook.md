@@ -200,11 +200,14 @@ the library is re-spoken.
 
 ## Modal fleet, local opener only
 
-Leave the four voice URLs on Modal and leave `KOKORO_LOCAL` unset. Set
-`KOKORO_LOCAL_OPENER_URL=http://127.0.0.1:8794` on the take-home worker and
-keep `KOKORO_RUNTIME=onnx`. Restart the worker. Section 0 is spoken on this
-daemon when `/health` reports that voice; sections 1+ stay on Modal and
-start without waiting for section 0. A miss falls back to Modal.
+Leave the four voice URLs and tokens on Modal and leave `KOKORO_LOCAL` unset.
+Set `KOKORO_LOCAL_OPENER_URL=http://127.0.0.1:8794` on the take-home worker
+and keep `KOKORO_RUNTIME=onnx`. Also set `KOKORO_TOKEN` on that worker to the
+same bearer the local daemon expects. The per-voice tokens stay the Modal
+secrets, so the opener prefers `KOKORO_TOKEN` and only falls back to a voice
+token when `KOKORO_TOKEN` is unset. Restart the worker. Section 0 is spoken
+on this daemon when `/health` reports that voice; sections 1+ stay on Modal
+and start without waiting for section 0. A miss falls back to Modal.
 
 Do not set this URL when the worker is on torch, or when `DREW_PROSODY_RULES`
 is on: those takes are not the local ONNX forward, so section 0 stays on

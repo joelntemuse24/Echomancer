@@ -239,6 +239,31 @@ describe("Kokoro local opener", () => {
     expect(authHeaders).toEqual(["Bearer local-daemon-secret"]);
   });
 
+  it("falls back to the voice token when KOKORO_TOKEN is unset", async () => {
+    const authHeaders: string[] = [];
+    const url = await listen((req, _body, res) => {
+      authHeaders.push(String(req.headers.authorization ?? ""));
+      res.writeHead(200, {
+        "content-type": "audio/wav",
+        "x-kokoro-voice": "drew",
+        "x-kokoro-speed": "0.88",
+        "x-kokoro-runtime": "onnx",
+        "x-kokoro-pronunciation": "lex1",
+      });
+      res.end(wavBody());
+    });
+    await synthesizeKokoroLocalOpener(
+      { text: "The harbor was quiet after the rain.", voiceId: "drew", speed: 1 },
+      "drew",
+      {
+        ...ENV,
+        KOKORO_LOCAL_OPENER_URL: url,
+        DREW_TOKEN: "voice-token",
+      }
+    );
+    expect(authHeaders).toEqual(["Bearer voice-token"]);
+  });
+
   it("skips the /health probe when runtime or prosody rules disqualify the opener", async () => {
     let probed = 0;
     const fakeFetch = (async () => {

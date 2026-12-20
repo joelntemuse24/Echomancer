@@ -447,8 +447,9 @@ cap the lane count instead of containers × streams. When Modal stays the
 fleet, `KOKORO_LOCAL_OPENER_URL` may point at that same loopback daemon
 without `KOKORO_LOCAL=1`. Only section 0 uses it, and only when the worker
 is on `KOKORO_RUNTIME=onnx`, `/health` reports that voice, and Drew is not
-on `DREW_PROSODY_RULES`. Sections 1+ start on Modal immediately. A miss,
-429, or busy opener falls back to Modal. Weight files are local
+on `DREW_PROSODY_RULES`. The opener bearer is `KOKORO_TOKEN` when that is
+set, because the per-voice tokens stay the Modal secrets. Sections 1+ start
+on Modal immediately. A miss, 429, or busy opener falls back to Modal. Weight files are local
 (`KOKORO_ONNX_DIR`, `DREW_ONNX_DIR`, verified by SHA-256 at load);
 `scripts/kokoro/setup-models.sh` downloads and verifies the pinned stock files,
 and Drew's export comes from weights supplied out of band. A host without
