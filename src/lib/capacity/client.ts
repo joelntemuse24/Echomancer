@@ -122,6 +122,8 @@ export function requestOmniVoicePrewarm(
   hold: OmniVoiceWarmHold = "action"
 ): void {
   if (!voiceId.startsWith("clone:")) return;
+  lastKokoroVoiceId = null;
+  if (kokoroVisitArmed || kokoroActionArmed) releaseKokoroWarmTab();
   lastVoiceId = voiceId;
   lastHold = hold;
   if (hold === "visit") {
@@ -224,7 +226,13 @@ function watchKokoroWarmTab(): void {
       document.visibilityState === "visible" &&
       lastKokoroVoiceId
     ) {
-      requestKokoroPrewarm(lastKokoroVoiceId, lastKokoroHold);
+      const pick = readStockVoicePick();
+      const activeId = pick ? kokoroWarmVoiceId(pick.catalogVoiceId) : lastKokoroVoiceId;
+      if (!activeId) {
+        lastKokoroVoiceId = null;
+        return;
+      }
+      requestKokoroPrewarm(activeId, lastKokoroHold);
     }
   };
   document.addEventListener("visibilitychange", stop);
@@ -245,7 +253,11 @@ export function requestKokoroPrewarm(
   hold: KokoroWarmHold = "action"
 ): void {
   const id = kokoroWarmVoiceId(voiceId);
-  if (!id) return;
+  if (!id) {
+    lastKokoroVoiceId = null;
+    if (kokoroVisitArmed || kokoroActionArmed) releaseKokoroWarmTab();
+    return;
+  }
   lastKokoroVoiceId = id;
   lastKokoroHold = hold;
   if (hold === "visit") {

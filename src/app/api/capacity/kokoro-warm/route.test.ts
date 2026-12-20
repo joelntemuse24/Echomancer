@@ -79,7 +79,34 @@ describe("POST /api/capacity/kokoro-warm", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ ok: true, posted: true });
-    expect(urls.some((url) => url.endsWith("/kokoro-warm"))).toBe(true);
+    expect(urls).toEqual(["https://worker.example/kokoro-warm"]);
     expect(urls.some((url) => url.includes("omnivoice"))).toBe(false);
+  });
+
+  it("forwards release to /kokoro-warm-stop with the tab id", async () => {
+    await resetDatabase();
+    process.env.WORKER_URL = "https://worker.example";
+    process.env.WORKER_SECRET = "sec";
+    const calls: { url: string; body: unknown }[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response("{}", { status: 202 });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    const response = await POST(
+      await buildRequest("http://localhost/api/capacity/kokoro-warm", {
+        method: "POST",
+        userId: USER_A,
+        body: { release: true, tabId: "tab-a" },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, posted: false, released: true });
+    expect(calls).toEqual([
+      {
+        url: "https://worker.example/kokoro-warm-stop",
+        body: { userId: USER_A, tabId: "tab-a" },
+      },
+    ]);
   });
 });

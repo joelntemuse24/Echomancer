@@ -202,9 +202,9 @@ export function beginKokoroPrewarm(
   holdMs = KOKORO_WARM_HOLD_MS,
   tabId?: string | null
 ): Promise<KokoroWarmPost> {
-  if (tabId) showKokoroTab(userId, tabId);
   if (kokoroLocalEnabled(env)) return Promise.resolve("unconfigured");
   if (!warmTarget("kokoro", env)) return Promise.resolve("unconfigured");
+  if (tabId) showKokoroTab(userId, tabId);
   if (slot && slot.inflight) {
     hiddenUsers.delete(userId);
     slot.stopped = false;
@@ -224,6 +224,10 @@ export function beginKokoroPrewarm(
     return Promise.resolve("ready");
   }
   hiddenUsers.delete(userId);
+  if (slot) {
+    slot.stopped = true;
+    slot.wake?.();
+  }
   const current: Slot = {
     stopped: false,
     holdMs,

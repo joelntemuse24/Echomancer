@@ -7,7 +7,6 @@ import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   dispatchKokoroPrewarm,
   dispatchKokoroPrewarmStop,
-  dispatchKokoroTabVisible,
   kokoroPrewarmHoldMs,
   kokoroWorkerTarget,
 } from "@/lib/tts/kokoro-prewarm";
@@ -15,7 +14,7 @@ import { kokoroWarmVoiceId } from "@/lib/tts/kokoro-voice-ids";
 
 export const runtime = "nodejs";
 
-const limitPrewarm = createRateLimiter("kokoro-prewarm", 4, 10 * 60 * 1000, {
+const limitPrewarm = createRateLimiter("kokoro-prewarm", 20, 10 * 60 * 1000, {
   onError: "closed",
 });
 
@@ -67,9 +66,6 @@ export async function POST(request: NextRequest) {
         { error: "Too many voice starts. Wait a few minutes." },
         { status: 429 }
       );
-    }
-    if (tabId) {
-      await dispatchKokoroTabVisible(session.userId, tabId, process.env, fetch);
     }
     const dispatched = await dispatchKokoroPrewarm(
       session.userId,

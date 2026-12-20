@@ -144,6 +144,57 @@ describe("Kokoro CPU page warm", () => {
     expect(sent).toMatchObject({ voiceId: "clone:abc", hold: "action" });
   });
 
+  it("releases Kokoro and does not re-warm it on tab return after switching to a clone", async () => {
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    const doc = {
+      visibilityState: "visible",
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    const browserFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", browserFetch);
+
+    requestKokoroPageWarm("drew");
+    await Promise.resolve();
+    requestOmniVoicePrewarm("clone:abc", "action");
+    await Promise.resolve();
+    expect(calls.some((c) => c.url === "/api/capacity/kokoro-warm" && c.body.release === true)).toBe(
+      true
+    );
+
+    const countBeforeVisibility = calls.filter(
+      (c) => c.url === "/api/capacity/kokoro-warm" && !c.body.release
+    ).length;
+    doc.visibilityState = "hidden";
+    for (const fn of listeners.get("visibilitychange") ?? []) {
+      fn({ type: "visibilitychange" } as Event);
+    }
+    doc.visibilityState = "visible";
+    for (const fn of listeners.get("visibilitychange") ?? []) {
+      fn({ type: "visibilitychange" } as Event);
+    }
+    await Promise.resolve();
+    const countAfterVisibility = calls.filter(
+      (c) => c.url === "/api/capacity/kokoro-warm" && !c.body.release
+    ).length;
+    expect(countAfterVisibility).toBe(countBeforeVisibility);
+  });
+
   it("uses the same hide and close rule as the OmniVoice tab stop", () => {
     expect(omnivoiceWarmShouldStop({ type: "pagehide" })).toBe(true);
     expect(

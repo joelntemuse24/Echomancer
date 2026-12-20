@@ -413,7 +413,9 @@ async function handle(
           results[pool] =
             pool === "s2"
               ? await (await import("@/lib/remote/prewarm")).prewarmS2Clone()
-              : await postWarm(pool, process.env, fetch);
+              : pool === "kokoro"
+                ? await beginKokoroPrewarm("shared", process.env, fetch)
+                : await postWarm(pool, process.env, fetch);
         }
         if (results.cpu === "ready") {
           const { startCpuWarmKeepalive } = await import("@/lib/capacity/cpu-warm-keepalive");
