@@ -92,11 +92,15 @@ export function kokoroLocalOpenerConfigured(
 }
 
 function openerToken(providerId: string, env: NodeJS.ProcessEnv): string {
-  if (providerId === "drew") return env.DREW_TOKEN?.trim() || env.KOKORO_TOKEN?.trim() || "";
-  if (providerId === "heart") return env.HEART_TOKEN?.trim() || env.KOKORO_TOKEN?.trim() || "";
-  if (providerId === "george") return env.GEORGE_TOKEN?.trim() || env.KOKORO_TOKEN?.trim() || "";
-  if (providerId === "sowell") return env.SOWELL_TOKEN?.trim() || env.KOKORO_TOKEN?.trim() || "";
-  return env.KOKORO_TOKEN?.trim() || "";
+  // Prefer KOKORO_TOKEN: when Modal stays the fleet, per-voice tokens hold the
+  // Modal secret while KOKORO_TOKEN holds the local daemon's own token.
+  const local = env.KOKORO_TOKEN?.trim();
+  if (local) return local;
+  if (providerId === "drew") return env.DREW_TOKEN?.trim() || "";
+  if (providerId === "heart") return env.HEART_TOKEN?.trim() || "";
+  if (providerId === "george") return env.GEORGE_TOKEN?.trim() || "";
+  if (providerId === "sowell") return env.SOWELL_TOKEN?.trim() || "";
+  return "";
 }
 
 function maxChars(providerId: string): number {
@@ -114,6 +118,20 @@ function spokenVoice(providerId: string): string | null {
 }
 
 /**
+ * Env-only reason this voice cannot use the local opener, or null when a
+ * `/health` probe is worthwhile.
+ */
+export function kokoroLocalOpenerEnvSkipReason(
+  providerId: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  if (!isKokoroCpuProvider(providerId)) return "not-kokoro";
+  if (drewRuntimeLabel(env) !== "onnx") return "runtime";
+  if (providerId === "drew" && drewProsodyRulesEnabled(env)) return "prosody";
+  return null;
+}
+
+/**
  * Why this voice cannot use the local opener, or null when it can.
  * Health is the daemon's own `/health` body.
  */
@@ -122,9 +140,8 @@ export function kokoroLocalOpenerSkipReason(
   health: KokoroLocalHealth | null,
   env: NodeJS.ProcessEnv = process.env
 ): string | null {
-  if (!isKokoroCpuProvider(providerId)) return "not-kokoro";
-  if (drewRuntimeLabel(env) !== "onnx") return "runtime";
-  if (providerId === "drew" && drewProsodyRulesEnabled(env)) return "prosody";
+  const envReason = kokoroLocalOpenerEnvSkipReason(providerId, env);
+  if (envReason) return envReason;
   if (!health || health.ok !== true) return "unhealthy";
   if (health.runtime !== "onnx") return "runtime";
   if (providerId === "drew") {
@@ -267,6 +284,7 @@ export async function readyKokoroLocalOpener(
   fetchImpl: typeof fetch = fetch
 ): Promise<boolean> {
   if (!kokoroLocalOpenerConfigured(env)) return false;
+  if (kokoroLocalOpenerEnvSkipReason(providerId, env) != null) return false;
   const health = await probeKokoroLocalOpener(env, fetchImpl);
   return kokoroLocalOpenerSkipReason(providerId, health, env) == null;
 }

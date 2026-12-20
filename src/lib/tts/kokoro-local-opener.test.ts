@@ -12,6 +12,7 @@ import {
   kokoroLocalOpenerOrigin,
   kokoroLocalOpenerSkipReason,
   probeKokoroLocalOpener,
+  readyKokoroLocalOpener,
   releaseKokoroLocalOpenerSlot,
   resetKokoroLocalOpenerForTests,
   synthesizeKokoroLocalOpener,
@@ -210,5 +211,46 @@ describe("Kokoro local opener", () => {
     expect(claimKokoroLocalOpenerSlot()).toBe(false);
     releaseKokoroLocalOpenerSlot();
     expect(claimKokoroLocalOpenerSlot()).toBe(true);
+  });
+
+  it("prefers KOKORO_TOKEN over Modal voice tokens when both are set", async () => {
+    const authHeaders: string[] = [];
+    const url = await listen((req, _body, res) => {
+      authHeaders.push(String(req.headers.authorization ?? ""));
+      res.writeHead(200, {
+        "content-type": "audio/wav",
+        "x-kokoro-voice": "drew",
+        "x-kokoro-speed": "0.88",
+        "x-kokoro-runtime": "onnx",
+        "x-kokoro-pronunciation": "lex1",
+      });
+      res.end(wavBody());
+    });
+    await synthesizeKokoroLocalOpener(
+      { text: "The harbor was quiet after the rain.", voiceId: "drew", speed: 1 },
+      "drew",
+      {
+        ...ENV,
+        KOKORO_LOCAL_OPENER_URL: url,
+        DREW_TOKEN: "modal-secret",
+        KOKORO_TOKEN: "local-daemon-secret",
+      }
+    );
+    expect(authHeaders).toEqual(["Bearer local-daemon-secret"]);
+  });
+
+  it("skips the /health probe when runtime or prosody rules disqualify the opener", async () => {
+    let probed = 0;
+    const fakeFetch = (async () => {
+      probed += 1;
+      return new Response(JSON.stringify({ ok: true, runtime: "onnx", drew: true }));
+    }) as unknown as typeof fetch;
+    expect(
+      await readyKokoroLocalOpener("drew", { ...ENV, KOKORO_RUNTIME: "torch" }, fakeFetch)
+    ).toBe(false);
+    expect(
+      await readyKokoroLocalOpener("drew", { ...ENV, DREW_PROSODY_RULES: "1" }, fakeFetch)
+    ).toBe(false);
+    expect(probed).toBe(0);
   });
 });

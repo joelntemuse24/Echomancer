@@ -208,7 +208,9 @@ import {
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import {
   claimKokoroLocalOpenerSlot,
+  kokoroLocalOpenerBusy,
   kokoroLocalOpenerConfigured,
+  kokoroLocalOpenerEnvSkipReason,
   readyKokoroLocalOpener,
   releaseKokoroLocalOpenerSlot,
   synthesizeKokoroLocalOpener,
@@ -4319,8 +4321,12 @@ async function runClaimedTick(
       // Section 0 on the local daemon must not occupy a Modal lane, and
       // sections 1+ must start without waiting for that opener.
       let localOpenerWork: Promise<void> | null = null;
+      let localOpenerError: unknown = null;
       if (
         kokoroLocalOpenerConfigured() &&
+        kokoroLocalOpenerEnvSkipReason(provider.id) == null &&
+        !kokoroLocalOpenerBusy() &&
+        !(stopAt && Date.now() >= stopAt) &&
         claimsLeft > 0 &&
         nextClaimableIndex(segments, total, claimedSet) === 0
       ) {
@@ -4333,8 +4339,11 @@ async function runClaimedTick(
             );
             await rendered.store();
           } catch (err) {
-            if (!(err instanceof ProviderSlotBusyError)) throw err;
-            providerCapFull = true;
+            if (err instanceof ProviderSlotBusyError) {
+              providerCapFull = true;
+            } else {
+              localOpenerError = err;
+            }
           }
         })();
       }
@@ -4345,6 +4354,7 @@ async function runClaimedTick(
           shouldStop: () =>
             providerCapFull ||
             kokoroDeployHold ||
+            localOpenerError !== null ||
             Boolean(stopAt && Date.now() >= stopAt),
           claimNext: async () => {
             if (claimsLeft <= 0) return null;
@@ -4392,6 +4402,7 @@ async function runClaimedTick(
       } finally {
         if (localOpenerWork) await localOpenerWork;
       }
+      if (localOpenerError !== null) throw localOpenerError;
     } else if (!modalPrefetchHandled) {
       let claimed = claimIndexSet({
         segments,
@@ -5742,6 +5753,13 @@ async function synthesizeSection(args: {
           ...(result.mastered ? { mastered: result.mastered } : {}),
         };
       } catch (err) {
+        if (args.localOpenerOnly) {
+          lastError = err instanceof Error ? err.message : String(err);
+          console.info(
+            `[Job ${args.jobId}] section ${args.index} local opener missed — ${lastError}`
+          );
+          return { ok: false, error: lastError, localOpenerMiss: true };
+        }
         if (err instanceof ProviderSlotBusyError) throw err;
         const spared = refusalWithoutAttempt(err, args.jobId, args.index);
         if (spared) return spared;
@@ -5828,9 +5846,6 @@ async function synthesizeSection(args: {
           `[Job ${args.jobId}] section ${args.index} attempt ${attempt + 1} failed:`,
           lastError
         );
-        if (args.localOpenerOnly) {
-          return { ok: false, error: lastError, localOpenerMiss: true };
-        }
       } finally {
         cover.end();
       }

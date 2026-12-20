@@ -157,4 +157,24 @@ describe("Kokoro local opener on the take-home tick", () => {
     expect(speak).not.toHaveBeenCalled();
     expect(fake.calls.some((call) => call.sectionIndex === 0)).toBe(true);
   });
+
+  it("keeps section 0 in the Modal pool when another book holds the opener slot", async () => {
+    await seedDrewJob();
+    await stubConcat();
+    const fake = await installDrewProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    const opener = await import("@/lib/tts/kokoro-local-opener");
+    expect(opener.claimKokoroLocalOpenerSlot()).toBe(true);
+    const ready = vi.spyOn(opener, "readyKokoroLocalOpener");
+    const speak = vi.spyOn(opener, "synthesizeKokoroLocalOpener");
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(ready).not.toHaveBeenCalled();
+    expect(speak).not.toHaveBeenCalled();
+    expect(fake.calls.some((call) => call.sectionIndex === 0)).toBe(true);
+  });
 });
