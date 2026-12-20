@@ -559,7 +559,13 @@ GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it
 on a torch or ONNX worker (`KOKORO_LOCAL=1` keeps every section on this
 host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
 `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`, even if the
-CPU fleet is ONNX. `src/lib/tts/kokoro-handoff.ts` holds the
+CPU fleet is ONNX. A 429 falls that section back to CPU and later
+claims may try the L4 again. A hard miss keeps the rest of the tick on CPU.
+Concurrent L4 section POSTs are capped at the L4 fleet size, so a wider
+ONNX CPU pool waits for a free L4 rather than 429-storming it.
+Drew `DREW_PROSODY_RULES` still needs a torch CPU fleet for the sections
+that stay on CPU: Modal ONNX refuses G, and the local opener skips Drew
+while G is on. The L4 can apply G. `src/lib/tts/kokoro-handoff.ts` holds the
 decision and `src/lib/tts/kokoro-timing.ts` the measurements (from the
 `x-sowell-infer-ms` headers the container already sends). The comparison is
 **wall** time over the lanes each fleet holds, not serial work: the CPU fleet

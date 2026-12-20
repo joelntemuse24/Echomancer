@@ -59,7 +59,9 @@ export const DREW_WEIGHTS_ID = "stageA-step00900";
  * (still 1.0) while the container spoke 0.88, so an early worker deploy
  * would have cached the old pace under the new name, and an ONNX take
  * would have replayed on the torch graph. A section is stored only when
- * the response headers match this key.
+ * the response headers match this key. An L4 take is torch audio stored
+ * under this worker's key, so a later lookup does not speak the section
+ * again after a handoff.
  */
 export const DREW_FIXED_STYLE_INDEX = 300;
 

@@ -387,6 +387,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
       .filter((index): index is number => index != null);
     const covered = new Set([...cpuIndexes, ...gpuSections]);
     for (let i = 0; i < total; i += 1) expect(covered.has(i)).toBe(true);
+    // A hard miss ends L4 use for the rest of the tick. In-flight claims
+    // from the same wave may still have posted; later waves must not.
+    expect(gpuSections.length).toBeLessThan(total - 2);
   });
 
   it("never asks the L4 for anything when the feature is off", async () => {
@@ -855,6 +858,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(keptOnGpu.length).toBeGreaterThan(0);
     expect(failedOnGpu.length).toBeGreaterThan(0);
     expect(new Set(cpuIndexes).size).toBe(cpuIndexes.length);
+    // After the hard miss, later claims stay on CPU. Two ONNX lanes can
+    // already be in flight when the 500 lands.
+    expect(gpuSections.length).toBeLessThanOrEqual(4);
   });
 
   it("does not POST CPU or L4 after the lease is lost during L4 warm-up", async () => {
@@ -998,9 +1004,126 @@ describe("Kokoro L4 handoff through the real tick", () => {
       const second = gpuFetch({ warm: true });
       await processTakehomeTick(job2, { deadlineMs: Date.now() + 60_000 });
       expect(second.gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+      const cpu = await installCpuAdapter("drew");
+      const job3 = "dddddddd-0000-4000-8000-0000000000c4";
+      await seedKokoroJob({ id: job3 });
+      const third = gpuFetch({ warm: true });
+      await processTakehomeTick(job3, { deadlineMs: Date.now() + 60_000 });
+      expect(third.gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+      expect(cpu.calls).toHaveLength(0);
     } finally {
       delete process.env.TTS_SECTION_CACHE;
     }
+  });
+
+  it("keeps later sections on the L4 after a 429 busy fallback", async () => {
+    seedMeasuredRates();
+    pinOnnxHandoff();
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    let gpuRenders = 0;
+    const { gpuCalls } = gpuFetch({
+      warm: true,
+      render: () => {
+        gpuRenders += 1;
+        if (gpuRenders === 1) {
+          return new Response(JSON.stringify({ ok: false, error: "busy" }), {
+            status: 429,
+          });
+        }
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(gpuSections.length).toBeGreaterThan(1);
+    const cpuIndexes = cpu.calls
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    const busySection = gpuSections.find((index) => cpuIndexes.includes(index));
+    expect(busySection).toBeDefined();
+    expect(gpuSections.some((index) => !cpuIndexes.includes(index))).toBe(true);
+  });
+
+  it("hands a production-width ONNX book to the L4 when the restore is short", async () => {
+    recordKokoroTiming({
+      engine: "cpu",
+      chars: 350,
+      inferSeconds: 350 * CPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 10,
+      coldStart: false,
+    });
+    recordKokoroTiming({
+      engine: "gpu",
+      chars: 700,
+      inferSeconds: 700 * GPU_SECONDS_PER_CHAR,
+      loadSeconds: 0,
+      headerSeconds: 2,
+      coldStart: false,
+    });
+    process.env.KOKORO_RUNTIME = "onnx";
+    process.env.KOKORO_GPU_COLD_START_SECONDS = "1";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({ warm: true });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(gpuSections.length).toBeGreaterThan(0);
+    expect(gpuSections).not.toContain(0);
+    expect(gpuSections).not.toContain(1);
+    const cpuIndexes = cpu.calls
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    for (const index of gpuSections) expect(cpuIndexes).not.toContain(index);
+  });
+
+  it("keeps a production-width ONNX book on CPU when the restore does not pay", async () => {
+    seedMeasuredRates();
+    process.env.KOKORO_RUNTIME = "onnx";
+    process.env.SOWELL_MAX_CONTAINERS = "16";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({ warm: true });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    const total = Number(row?.total_sections ?? 0);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(cpu.calls).toHaveLength(total);
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
   });
 
   it("does not POST Modal after the lease is lost during the local opener", async () => {
