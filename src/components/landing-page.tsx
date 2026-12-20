@@ -17,7 +17,12 @@ import {
 import { PASTE_MAX_CHARS, PASTE_MIN_CHARS } from "@/lib/paste-limits";
 import { bookTitleFromFileName } from "@/lib/book-title";
 import { checkPublicHttpUrl } from "@/lib/public-url";
-import { requestOmniVoicePageWarm, requestOmniVoicePrewarm } from "@/lib/capacity/client";
+import {
+  requestKokoroPageWarm,
+  requestKokoroPrewarm,
+  requestOmniVoicePageWarm,
+  requestOmniVoicePrewarm,
+} from "@/lib/capacity/client";
 import { readStockVoicePick } from "@/lib/stock-voice-pick";
 import { networkOrParseError, uploadBookFile } from "@/lib/upload-client";
 import { warmJobs } from "@/lib/nav/screen-cache";
@@ -47,13 +52,15 @@ export function LandingPage() {
   }, []);
 
   useEffect(() => {
+    const pick = readStockVoicePick();
     // A signed-in saved clone starts its GPU while the file is still being
     // chosen. The hold is the short page-open one. Upload lengthens it.
-    if (!identity?.signedIn) return;
-    const pick = readStockVoicePick();
     if (pick?.catalogVoiceId.startsWith("clone:")) {
-      requestOmniVoicePageWarm(pick.catalogVoiceId, true);
+      if (identity?.signedIn) requestOmniVoicePageWarm(pick.catalogVoiceId, true);
+      return;
     }
+    // Stock Kokoro, including the Drew default when nothing is saved.
+    requestKokoroPageWarm(pick?.catalogVoiceId ?? null);
   }, [identity?.signedIn]);
 
   const pasteLen = pastedText.trim().length;
@@ -190,6 +197,8 @@ export function LandingPage() {
     const pick = readStockVoicePick();
     if (pick?.catalogVoiceId.startsWith("clone:")) {
       requestOmniVoicePrewarm(pick.catalogVoiceId);
+    } else {
+      requestKokoroPrewarm(pick?.catalogVoiceId ?? "", "action");
     }
     // A file, pasted text, and a link all confirm on this page, then open
     // the voice step. Paste does not skip a review the others have.

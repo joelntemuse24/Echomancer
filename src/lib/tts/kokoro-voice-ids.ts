@@ -33,3 +33,15 @@ export function isKokoroCpuVoiceId(id?: string | null): boolean {
     id && (KOKORO_CPU_VOICE_IDS as readonly string[]).includes(id)
   );
 }
+
+/**
+ * Catalog id a New Book page may warm. Empty is Drew, the app default.
+ * A clone or an Edge id is not this path.
+ */
+export function kokoroWarmVoiceId(voiceId: string | null | undefined): string | null {
+  const id = (voiceId ?? "").trim();
+  if (!id) return DREW_VOICE_ID;
+  if (id.startsWith("clone:")) return null;
+  if (!isKokoroCpuVoiceId(id)) return null;
+  return id;
+}

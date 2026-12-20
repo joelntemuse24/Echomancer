@@ -3687,6 +3687,10 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   `cpu` 300 s, `kokoro` 25 s, `s2` 90 s, and `KOKORO_WARM_CONTAINERS` is 1.
   The worker's `/capacity-warm` route sends a warm request for cpu/kokoro and
   calls `prewarmS2Clone` for s2. A hold does not change `min_containers`.
+  Opening `/` or `/dashboard/voice` with a stock Kokoro voice also posts
+  `/api/capacity/kokoro-warm`. The worker holds that one container for
+  `KOKORO_WARM_HOLD_MS` with tab-scoped pings (`/kokoro-warm`,
+  `/kokoro-warm-stop`). A clone does not use this route.
 - **S2 prewarm** — `prewarmS2Clone` (`src/lib/remote/prewarm.ts`) is itself a
   remote call (provider `prewarm`). It joins an in-flight prewarm and does
   not start a second container. It runs `modal run modal/s2_clone_warm.py::prewarm`

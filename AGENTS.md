@@ -489,6 +489,11 @@ that already has a backlog. One job alone still uses the whole cap.
 The ffmpeg gate uses the same order. A 429 from a busy container is retried with backoff,
 never failed. The 16-lane / 5 s-idle default keeps the idle tail short. A Kokoro warm is held for 25 s
 (`KOKORO_WARM_HOLD_MS`), about a 20 s boot plus the 5 s idle.
+Opening `/` or the voice page with a stock Kokoro voice (Drew when nothing
+is saved) posts one `{warm:true}` through `/api/capacity/kokoro-warm`. That
+hold uses the same tab ids as OmniVoice: hiding one tab does not stop
+another visible tab, and the pings stop when no visible tab remains. A
+clone pick does not take this path. A missing Kokoro URL fails open.
 
 Kokoro-CPU books pack at `KOKORO_CPU_SECTION_CHARS` (default **700** on torch,
 **350** when `KOKORO_RUNTIME=onnx`, clamped 300..2000) with a 400-character
