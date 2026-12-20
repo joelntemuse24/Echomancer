@@ -112,7 +112,8 @@ export function drewCacheVariant(env: KokoroEnv = process.env): string {
 export function drewTakeMismatch(
   headers: { get(name: string): string | null },
   requestedSpeed: number,
-  env: KokoroEnv = process.env
+  env: KokoroEnv = process.env,
+  expectedRuntime: "onnx" | "torch" = drewRuntimeLabel(env)
 ): string | null {
   const expectedSpeed = drewKokoroSpeed(requestedSpeed);
   const speedHeader = headers.get("x-kokoro-speed");
@@ -121,7 +122,6 @@ export function drewTakeMismatch(
     return `Drew endpoint spoke at Kokoro speed ${speedHeader ?? "unknown"}, not ${expectedSpeed}. The audio was not stored.`;
   }
   const runtime = headers.get("x-kokoro-runtime");
-  const expectedRuntime = drewRuntimeLabel(env);
   if (runtime !== expectedRuntime) {
     return `Drew endpoint runtime was ${runtime ?? "unknown"}, not ${expectedRuntime}. The audio was not stored.`;
   }

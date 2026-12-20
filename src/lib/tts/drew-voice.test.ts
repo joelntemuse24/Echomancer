@@ -352,6 +352,19 @@ describe("Drew provider", () => {
         1
       )
     ).toBeNull();
+    // An L4 take is torch even when this worker's CPU fleet is ONNX.
+    expect(
+      drewTakeMismatch(
+        new Headers({
+          "x-kokoro-speed": "0.88",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-pronunciation": "lex1",
+        }),
+        1,
+        { KOKORO_RUNTIME: "onnx" },
+        "torch"
+      )
+    ).toBeNull();
     const url = await listen((_body, res) => {
       res.writeHead(200, {
         "content-type": "audio/wav",

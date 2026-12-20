@@ -555,8 +555,11 @@ because that app is CPU-only by construction (its image has no CUDA wheels and
 `modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
 same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio
 in the L4 probe. `min_containers=0` and a 5 s `scaledown_window`, so an unused
-GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it;
-`KOKORO_GPU=0` is the rollback. `src/lib/tts/kokoro-handoff.ts` holds the
+GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it
+on a torch or ONNX worker (`KOKORO_LOCAL=1` keeps every section on this
+host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
+`x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`, even if the
+CPU fleet is ONNX. `src/lib/tts/kokoro-handoff.ts` holds the
 decision and `src/lib/tts/kokoro-timing.ts` the measurements (from the
 `x-sowell-infer-ms` headers the container already sends). The comparison is
 **wall** time over the lanes each fleet holds, not serial work: the CPU fleet

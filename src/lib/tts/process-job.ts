@@ -3123,6 +3123,11 @@ async function runClaimedTick(
           );
           if (synthesized.ok) {
             usedGpu = true;
+            // A take that arrived after cancel must not be stored, and must
+            // not be spoken again on CPU.
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
           } else {
             if (opts?.signal?.aborted) {
               if (await takehomeLeaseStopped(jobId, lease)) {
@@ -3130,7 +3135,10 @@ async function runClaimedTick(
               }
               return { result: synthesized, store: async () => {} };
             }
-            if (await takehomeLeaseStopped(jobId, lease)) {
+            if (
+              /This book was stopped/i.test(synthesized.error) ||
+              (await takehomeLeaseStopped(jobId, lease))
+            ) {
               throw new LeaseLostError(jobId);
             }
             console.warn(
@@ -4426,6 +4434,12 @@ async function runClaimedTick(
       // section is never sent to the GPU twice.
       const gpuUnavailable = new Set<number>();
       /**
+       * A hard L4 miss (5xx, timeout, network, header mismatch) ends GPU use
+       * for the rest of this tick. 429 is busy, not dead: that section falls
+       * back to CPU and the next claim may try the L4 again.
+       */
+      let gpuGaveUp = false;
+      /**
        * The characters and sections still to render after the opener.
        *
        * This is what both questions are asked about: whether the GPU is worth
@@ -4450,6 +4464,10 @@ async function runClaimedTick(
        */
       const awaitGpuWarm = async (): Promise<boolean> => {
         if (!kokoroGpuEnabled()) return false;
+        if (opts?.signal?.aborted) return false;
+        if (await takehomeLeaseStopped(jobId, lease)) {
+          throw new LeaseLostError(jobId);
+        }
         if (gpuReady) return true;
         // Capture the promise actually awaited. Concurrent claims all wait on
         // the same one, so a loser must compare against this, not against
@@ -4540,11 +4558,19 @@ async function runClaimedTick(
        * render. Anything unmeasured, unready, or not worth it stays on CPU.
        */
       const wantsGpu = async (index: number): Promise<boolean> => {
-        if (!kokoroGpuEnabled() || gpuUnavailable.has(index)) return false;
+        if (!kokoroGpuEnabled() || gpuGaveUp || gpuUnavailable.has(index)) return false;
         if (kokoroSectionStaysOnCpu(index)) return false;
+        if (opts?.signal?.aborted) return false;
+        if (await takehomeLeaseStopped(jobId, lease)) {
+          throw new LeaseLostError(jobId);
+        }
         // No warm was sent, so nothing was placed and nothing is billed.
         if (!gpuWarm) return false;
         if (!(await awaitGpuWarm())) {
+          if (opts?.signal?.aborted) return false;
+          if (await takehomeLeaseStopped(jobId, lease)) {
+            throw new LeaseLostError(jobId);
+          }
           if (!gpuColdWarned) {
             gpuColdWarned = true;
             console.log(
@@ -4552,6 +4578,10 @@ async function runClaimedTick(
             );
           }
           return false;
+        }
+        if (opts?.signal?.aborted) return false;
+        if (await takehomeLeaseStopped(jobId, lease)) {
+          throw new LeaseLostError(jobId);
         }
         const startup = estimateGpuStartupSeconds(true, kokoroGpuColdStartSeconds());
         if (startup == null) return false;
@@ -4656,7 +4686,20 @@ async function runClaimedTick(
               );
               // The L4 was chosen but the take came from CPU: do not send this
               // section there again, so a flapping pool cannot bounce it.
-              if (onGpu && !rendered.usedGpu) gpuUnavailable.add(index);
+              if (onGpu && !rendered.usedGpu) {
+                gpuUnavailable.add(index);
+                const miss = rendered.result.ok ? "" : rendered.result.error;
+                // Busy is temporary. Any other miss means the L4 is not a
+                // reliable narrator for the rest of this tick, so later
+                // sections stay on CPU instead of paying another failed GPU
+                // call and then speaking the same section twice.
+                if (!/Kokoro L4 is busy/i.test(miss)) {
+                  gpuGaveUp = true;
+                  console.log(
+                    `[Job ${jobId}] Kokoro L4 missed (${miss || "cpu fallback"}); remaining sections stay on CPU`
+                  );
+                }
+              }
               return rendered;
             } catch (err) {
               if (!(err instanceof ProviderSlotBusyError)) throw err;

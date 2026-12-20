@@ -6,8 +6,11 @@
  * with the same headers. Only the URL, the token, and the engine class in the
  * timing record differ, so the narration and the mastering path are identical.
  * The samples are not bitwise identical to the CPU fleet's — this runs
- * torch 2.14.1 on CUDA against 2.15.0 on CPU — but every input that decides
- * the voice does match, so a take is interchangeable between the fleets.
+ * torch 2.14.1 on CUDA against 2.15.0 on CPU, or against the ONNX graph —
+ * but every input that decides the voice does match, so a take is
+ * interchangeable between the fleets. GPU audio is stored under the same
+ * section cache key the CPU path uses, so a later lookup does not speak
+ * the section again.
  *
  * This module is deliberately *not* a `TtsProviderAdapter`. The L4 is never
  * the narrator of a book: it renders some of the sections between the opener
@@ -43,8 +46,9 @@ import {
   HEART_PROVIDER_VOICE_ID,
 } from "@/lib/tts/heart-voice";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
+import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
-import { SOWELL_MAX_CHARS, kokoroRuntimeIsOnnx } from "@/lib/tts/sowell-voice";
+import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
 import { readSowellTimingHeaders } from "@/lib/tts/sowell-timing";
 import type { SynthesizeResult } from "@/lib/tts/types";
 
@@ -82,20 +86,26 @@ export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | n
  * True when this deployment can hand sections to the L4 at all.
  *
  * `KOKORO_GPU=0` is the rollback: the pool then behaves exactly as it did
- * before this feature existed.
+ * before this feature existed. `KOKORO_LOCAL=1` already speaks every section
+ * on this host, so the L4 stays off there.
  *
- * The runtime must match too. The L4 class serves the torch graph
- * (`KOKORO_RUNTIME=torch`), and a book whose CPU sections came from the ONNX
- * image would change engine mid-book at the handoff — a different graph, a
- * different cache key, and a different take. Until the L4 serves ONNX as
- * well, an ONNX worker keeps every section on CPU.
+ * The worker's `KOKORO_RUNTIME` does not gate this. The Contabo fleet runs
+ * ONNX on Modal CPU (and the local section-0 opener), while the L4 class
+ * serves the torch graph. Early sections stay on that CPU path; later
+ * sections of a long book may move to the L4 when the measured saving
+ * clears the restore. The L4 take is checked against the L4 contract
+ * (`x-kokoro-engine: gpu`, torch runtime), not against the worker's CPU
+ * runtime, so an ONNX worker can store it.
  */
 export function kokoroGpuEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.KOKORO_GPU === "0") return false;
   if (kokoroLocalEnabled(env)) return false;
-  if (kokoroRuntimeIsOnnx(env)) return false;
   return Boolean(kokoroGpuUrl(env) && kokoroGpuToken(env));
 }
+
+/** L4 takes always come from the torch graph, whatever the CPU fleet runs. */
+export const KOKORO_GPU_RUNTIME = "torch" as const;
+export const KOKORO_GPU_ENGINE = "gpu" as const;
 
 /**
  * Measured L4 lanes, which is the deployed class cap.
@@ -354,7 +364,6 @@ async function oneGpuPiece(opts: {
     if (opts.fetchImpl) {
       response = await opts.fetchImpl(opts.url, init);
     } else {
-      const { remoteFetch, remoteSectionKey } = await import("@/lib/remote/http");
       response = await remoteFetch({
         provider: "kokoro-gpu",
         jobId: opts.jobId,
@@ -387,14 +396,38 @@ async function oneGpuPiece(opts: {
       `Kokoro L4 spoke ${spoken ?? "unknown"}, not ${opts.voice}`
     );
   }
+  const engine = response.headers.get("x-kokoro-engine");
+  if (engine !== KOKORO_GPU_ENGINE) {
+    throw new KokoroGpuUnavailableError(
+      `Kokoro L4 engine was ${engine ?? "unknown"}, not ${KOKORO_GPU_ENGINE}`
+    );
+  }
+  const runtime = response.headers.get("x-kokoro-runtime");
+  if (runtime !== KOKORO_GPU_RUNTIME) {
+    throw new KokoroGpuUnavailableError(
+      `Kokoro L4 runtime was ${runtime ?? "unknown"}, not ${KOKORO_GPU_RUNTIME}`
+    );
+  }
   if (opts.providerId === "drew") {
-    if (
-      drewProsodyRulesEnabled(opts.env) &&
-      response.headers.get("x-kokoro-prosody") !== "G"
-    ) {
+    const ruled = drewProsodyRulesEnabled(opts.env);
+    const prosody = response.headers.get("x-kokoro-prosody");
+    if (ruled && prosody !== "G") {
       throw new KokoroGpuUnavailableError("Kokoro L4 did not apply prosody G");
     }
-    const mismatch = drewTakeMismatch(response.headers, opts.speed, opts.env);
+    if (!ruled && prosody === "G") {
+      throw new KokoroGpuUnavailableError(
+        "Kokoro L4 applied prosody G while the flag is off"
+      );
+    }
+    // The L4 is torch even when this worker's CPU fleet is ONNX. Checking
+    // the worker runtime here would reject every L4 Drew take and bounce
+    // the section back to CPU.
+    const mismatch = drewTakeMismatch(
+      response.headers,
+      opts.speed,
+      opts.env,
+      KOKORO_GPU_RUNTIME
+    );
     if (mismatch) throw new KokoroGpuUnavailableError(mismatch);
   } else {
     const pronunciation = kokoroPronunciationMismatch(response.headers);
