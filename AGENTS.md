@@ -531,11 +531,18 @@ and `progress` Turso writes plus `repairLivePlaylist`: a flush starts at once
 when none is in flight, and sections that land during a flush share the next
 single UPDATE. While the live join is on, `first_section_at` is written
 only once section 0 is ready and `live.m3u8` exists. A retry or failure
-row updates that same snapshot, so an older flush cannot drop it. A final flush runs before the pool exits, and a lost lease
-still throws. While that pool (and the local opener) is
-running, a poller snapshots `segments` without waiting on those Turso writes,
-adopts landed Modal CPU masters about every 1.5 s, then merges
-only rows that are still `mastering` and publishes `live.m3u8`. Edge and
+row updates that same snapshot, so an older flush cannot drop it. A landed
+master is merged into the current list under the same lock: a retry or
+failed row is kept, and the playlist wait and the Turso write are that
+flush, never a list captured before the wait. `next_section_index` only
+moves forward within the tick, including claim-only updates. A final flush
+runs before the pool exits. A playlist repair still copying waits out,
+up to 2s, before the tick returns, so it does not write `live.m3u8` into
+the next run; a writer stuck on a section read does not hold the tick.
+A lost lease still throws. While that pool (and the
+local opener) is running, a poller snapshots `segments` without waiting on
+those Turso writes, adopts landed Modal CPU masters about every 1.5 s, then
+merges only rows that are still `mastering` and publishes `live.m3u8`. Edge and
 Google rolling pools do the same when `CPU_RUNNER=modal`. The live playback join is not
 part of that promise: a section is ready when its audio is stored, and
 `extendLiveJoin` copy-joins up to 16 ready sections per ffmpeg pass on a

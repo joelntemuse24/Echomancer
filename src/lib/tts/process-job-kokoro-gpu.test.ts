@@ -1101,12 +1101,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const written: number[] = [];
     vi.spyOn(turso, "execute").mockImplementation(async (sql, args) => {
       const text = String(sql);
-      if (
-        text.includes("UPDATE jobs SET") &&
-        text.includes("segments_json") &&
-        text.includes("next_section_index")
-      ) {
-        const next = Number((args as unknown[])[0]);
+      const marker = "next_section_index = ?";
+      if (text.includes("UPDATE jobs SET") && text.includes(marker)) {
+        const slot = (text.slice(0, text.indexOf(marker)).match(/\?/g) ?? []).length;
+        const next = Number((args as unknown[])[slot]);
         if (Number.isFinite(next)) written.push(next);
       }
       return realExecute(sql, args);

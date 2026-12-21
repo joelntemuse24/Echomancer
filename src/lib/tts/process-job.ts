@@ -2686,6 +2686,11 @@ async function runClaimedTick(
     if (!gpuReady) gpuWarmAbort?.abort();
     leaveKokoroGpuBook(jobId);
   };
+  // The playlist catch-up is detached during the pool so a section store
+  // does not wait on ffmpeg. It is still this tick's work: a write that
+  // continues after the tick returns lands in the next test's storage.
+  let playlistRepairDirty = false;
+  let playlistRepairLoop: Promise<void> | null = null;
   try {
   if (gpuEligible && gpuWarmAbort) {
     enterKokoroGpuBook(jobId);
@@ -2832,6 +2837,7 @@ async function runClaimedTick(
   }
 
   let segments = parseSegments(job.segments_json);
+  const readyAtTickStart = readyIndexSet(segments);
   const liveJoinOn =
     (!process.env.VITEST || process.env.TTS_LIVE_JOIN === "1") &&
     !(kokoroBook && kokoroSkipsWorkerLiveJoin());
@@ -2854,6 +2860,27 @@ async function runClaimedTick(
    * does not commit, and the next flush writes the newer list.
    */
   let segmentEpoch = 0;
+  let segmentWriteDirty = false;
+  let segmentWriteLoop: Promise<void> | null = null;
+  let segmentWriteError: unknown = null;
+  let pendingNextSectionIndex: number | null = null;
+  let highestNextSectionIndex = Math.max(0, job.next_section_index ?? 0);
+  const inFlightClaims = new Set<number>();
+  const writeLock = createAsyncMutex();
+  // Assigned once `persistSegmentSnapshot` exists. Until then a publish only
+  // merges memory and leaves the row dirty for that first flush.
+  let flushSegmentWrites: () => Promise<void> = async () => {
+    segmentWriteDirty = true;
+  };
+  const noteNextSectionIndex = (next: number): number => {
+    const value = Math.max(highestNextSectionIndex, next);
+    highestNextSectionIndex = value;
+    pendingNextSectionIndex =
+      pendingNextSectionIndex == null
+        ? value
+        : Math.max(pendingNextSectionIndex, value);
+    return value;
+  };
   let firstAudioPlaylistWritten = false;
   let playlistRepairFlight: Promise<boolean> | null = null;
   let playlistRepairWaited = false;
@@ -2911,32 +2938,42 @@ async function runClaimedTick(
    * the rolling playlist. Start-of-pass promotion, a master that lands
    * during the page, and the tick-end adopt all come through here, so the
    * playlist grows with the row instead of waiting for the book to finish.
-   * The SQL stays the short update (segments, current section, progress).
-   * Bumping `segmentEpoch` first makes an older coalesced snapshot skip
-   * its commit and write this list on the next flush.
+   * Landed rows are merged under `writeLock` and the playlist wait plus the
+   * DB write go through `flushSegmentWrites`. Replacing `segments` with the
+   * list from before that wait dropped a retry or failure written meanwhile.
    */
   const publishMasterResults = async (next: JobSegment[]) => {
-    const wasReady = readyIndexSet(segments);
-    const nowReady = readyIndexSet(next);
-    const newlyReady = [...nowReady].some((index) => !wasReady.has(index));
-    const stampFirst = newlyReady && (await playlistAllowsFirstAudio(next));
-    const timing = stampFirst
-      ? `first_section_at = COALESCE(first_section_at, unixepoch()),
-         last_section_at = unixepoch(),`
-      : newlyReady
-        ? `last_section_at = unixepoch(),`
-        : "";
-    segments = next;
-    segmentEpoch += 1;
-    await writeWithLease(
-      jobId,
-      lease,
-      `UPDATE jobs SET segments_json = ?, current_section = ?, progress = ?,
-         ${timing}
-         updated_at = unixepoch()
-       WHERE id = ? AND processing_lease_token = ?`,
-      [JSON.stringify(next), nowReady.size, narrationProgressPercent(nowReady.size, total)]
-    );
+    let changed = false;
+    await writeLock(async () => {
+      for (const incoming of next) {
+        const current = segments.find((segment) => segment.index === incoming.index);
+        if (!current) {
+          segments = upsertSegment(segments, incoming);
+          changed = true;
+          continue;
+        }
+        // A retry or failure written while this list was being built stays.
+        if (current.status === "retry" || current.status === "failed") continue;
+        if (current.status === "mastering") {
+          segments = upsertSegment(segments, incoming);
+          changed = true;
+          continue;
+        }
+        if (
+          current.status === "ready" &&
+          incoming.status === "ready" &&
+          current.mastered !== true &&
+          (incoming.mastered === true || incoming.path !== current.path)
+        ) {
+          segments = upsertSegment(segments, incoming);
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      segmentEpoch += 1;
+      segmentWriteDirty = true;
+    });
+    if (changed) await flushSegmentWrites();
   };
   // A crash can leave raw takes on disk with an empty segments_json, so
   // orphan recovery still lists storage. Promotion only has work when a
@@ -3072,7 +3109,6 @@ async function runClaimedTick(
     console.log(`[Job ${jobId}] clone provider pinned to ${clonePin}`);
   }
 
-  const writeLock = createAsyncMutex();
   /**
    * A Modal CPU master is accepted before the container writes the file.
    * The paged clone path adopts each page as it lands. A rolling pool
@@ -3115,32 +3151,30 @@ async function runClaimedTick(
       }, rollingMasterAdoptPollMs);
     });
   };
-  let segmentWriteDirty = false;
-  let segmentWriteLoop: Promise<void> | null = null;
-  let segmentWriteError: unknown = null;
-  let pendingNextSectionIndex: number | null = null;
-  const noteNextSectionIndex = (next: number) => {
-    pendingNextSectionIndex =
-      pendingNextSectionIndex == null
-        ? next
-        : Math.max(pendingNextSectionIndex, next);
-  };
   const persistSegmentSnapshot = async () => {
     const epoch = segmentEpoch;
     const snapshot = segments.slice();
     const done = readyCount(snapshot);
-    const nextIndex =
-      pendingNextSectionIndex ?? lowestUnclaimedAfter(snapshot, total, []);
     const anyReady = snapshot.some((segment) => segment.status === "ready");
-    const stampFirst = anyReady && (await playlistAllowsFirstAudio(snapshot));
+    const newlyReady = snapshot.some(
+      (segment) =>
+        segment.status === "ready" &&
+        Boolean(segment.path) &&
+        !readyAtTickStart.has(segment.index)
+    );
+    const stampFirst = newlyReady && (await playlistAllowsFirstAudio(snapshot));
     if (segmentEpoch !== epoch) {
       segmentWriteDirty = true;
       return;
     }
+    const nextIndex = noteNextSectionIndex(
+      pendingNextSectionIndex ??
+        lowestUnclaimedAfter(snapshot, total, [...inFlightClaims])
+    );
     const timing = stampFirst
       ? `first_section_at = COALESCE(first_section_at, unixepoch()),
          last_section_at = unixepoch(),`
-      : anyReady
+      : newlyReady
         ? `last_section_at = unixepoch(),`
         : "";
     await writeWithLease(
@@ -3165,8 +3199,6 @@ async function runClaimedTick(
     if (segmentEpoch !== epoch) segmentWriteDirty = true;
     if (anyReady) schedulePlaylistRepair();
   };
-  let playlistRepairDirty = false;
-  let playlistRepairLoop: Promise<void> | null = null;
   const schedulePlaylistRepair = () => {
     playlistRepairDirty = true;
     if (playlistRepairLoop) return;
@@ -3198,7 +3230,7 @@ async function runClaimedTick(
       }
     })();
   };
-  const flushSegmentWrites = async (): Promise<void> => {
+  flushSegmentWrites = async (): Promise<void> => {
     segmentWriteDirty = true;
     if (!segmentWriteLoop) {
       segmentWriteError = null;
@@ -3221,6 +3253,7 @@ async function runClaimedTick(
     if (segmentWriteError) throw segmentWriteError;
     if (segmentWriteDirty) await flushSegmentWrites();
   };
+  if (segmentWriteDirty) await flushSegmentWrites();
   const adoptLandedMastersLocked = async () => {
     let more = true;
     while (more && !rollingMasterAdoptStop && !opts?.signal?.aborted) {
@@ -4120,11 +4153,7 @@ async function runClaimedTick(
        * playlist for a row another worker now owns.
        */
       const writeLandedMaster = async (segment: JobSegment) => {
-        await writeLock(async () => {
-          // `writeWithLease` appends the job id and the lease token.
-          // The values here are only the three SET placeholders.
-          await publishMasterResults(upsertSegment(segments, segment));
-        });
+        await publishMasterResults(upsertSegment(segments, segment));
       };
 
       const publishOmniVoiceIndexes = async (
@@ -4138,7 +4167,9 @@ async function runClaimedTick(
         // claims at once instead of waiting out a paused heartbeat.
         const cover = coverLeaseUntil(jobId, Date.now() + 10 * 60_000);
         try {
-          const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
+          const nextUnclaimed = noteNextSectionIndex(
+            lowestUnclaimedAfter(segments, total, indexes)
+          );
           await writeWithLease(
             jobId,
             lease,
@@ -4344,7 +4375,10 @@ async function runClaimedTick(
           };
           const publishIndexes = async (indexes: number[]) => {
             if (indexes.length === 0) return;
-            const nextUnclaimed = lowestUnclaimedAfter(segments, total, indexes);
+            for (const index of indexes) inFlightClaims.add(index);
+            const nextUnclaimed = noteNextSectionIndex(
+              lowestUnclaimedAfter(segments, total, indexes)
+            );
             await writeWithLease(
               jobId,
               lease,
@@ -4596,14 +4630,9 @@ async function runClaimedTick(
                   });
                   segmentEpoch += 1;
                 }
-                await writeWithLease(
-                  jobId,
-                  lease,
-                  `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
-                   WHERE id = ? AND processing_lease_token = ?`,
-                  [JSON.stringify(segments)]
-                );
+                segmentWriteDirty = true;
               });
+              await flushSegmentWrites();
             }
             console.error(
               `[Job ${jobId}] s2 control rejected the submit: ${dispatch.controlRejected}`
@@ -4694,23 +4723,10 @@ async function runClaimedTick(
                   });
                   segmentEpoch += 1;
                 }
-                const done = readyCount(segments);
-                await writeWithLease(
-                  jobId,
-                  lease,
-                  `UPDATE jobs SET next_section_index = ?, segments_json = ?, progress = ?,
-                     current_section = ?, total_sections = ?, status = 'processing',
-                     updated_at = unixepoch()
-                   WHERE id = ? AND processing_lease_token = ?`,
-                  [
-                    lowestUnreadyIndex(segments, total),
-                    JSON.stringify(segments),
-                    narrationProgressPercent(done, total),
-                    done,
-                    total,
-                  ]
-                );
+                noteNextSectionIndex(lowestUnreadyIndex(segments, total));
+                segmentWriteDirty = true;
               });
+              await flushSegmentWrites();
             }
             const remain = modalCloneJobBackoffRemainingMs(jobId);
             const firstLightMiss = Boolean(
@@ -4862,23 +4878,10 @@ async function runClaimedTick(
                   });
                   segmentEpoch += 1;
                 }
-                const done = readyCount(segments);
-                await writeWithLease(
-                  jobId,
-                  lease,
-                  `UPDATE jobs SET next_section_index = ?, segments_json = ?, progress = ?,
-                     current_section = ?, total_sections = ?, status = 'processing',
-                     updated_at = unixepoch()
-                   WHERE id = ? AND processing_lease_token = ?`,
-                  [
-                    lowestUnreadyIndex(segments, total),
-                    JSON.stringify(segments),
-                    narrationProgressPercent(done, total),
-                    done,
-                    total,
-                  ]
-                );
+                noteNextSectionIndex(lowestUnreadyIndex(segments, total));
+                segmentWriteDirty = true;
               });
+              await flushSegmentWrites();
             }
             if ((dispatch?.busy ?? 0) > 0 || dispatch?.handedOff) handGpuOff = true;
             modalPrefetchHandled =
@@ -4938,6 +4941,7 @@ async function runClaimedTick(
             // later claims are still waiting on sections.json.
             if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
             claimedSet.add(index);
+            inFlightClaims.add(index);
             if (index !== 0) await awaitFrozenPersist();
             if (index === 0) schedulePlaybackAfterSection0();
             await writeWithLease(
@@ -4946,7 +4950,12 @@ async function runClaimedTick(
               `UPDATE jobs SET next_section_index = ?, total_sections = ?,
                  status = 'processing', updated_at = unixepoch()
                WHERE id = ? AND processing_lease_token = ?`,
-              [lowestUnclaimedAfter(segments, total, [...claimedSet]), total]
+              [
+                noteNextSectionIndex(
+                  lowestUnclaimedAfter(segments, total, [...claimedSet])
+                ),
+                total,
+              ]
             );
             return index;
           },
@@ -5037,6 +5046,7 @@ async function runClaimedTick(
           (!gpuEligible || gpuGaveUp)
         ) {
           claimedSet.add(0);
+          inFlightClaims.add(0);
           if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
           schedulePlaybackAfterSection0();
           localOpenerWork = (async () => {
@@ -5102,6 +5112,7 @@ async function runClaimedTick(
               // and two lanes that waited together would otherwise take the
               // same index and POST that section twice.
               claimedSet.add(index);
+              inFlightClaims.add(index);
               if (index !== 0) await awaitFrozenPersist();
               if (index === 0) schedulePlaybackAfterSection0();
               await writeWithLease(
@@ -5110,7 +5121,12 @@ async function runClaimedTick(
                 `UPDATE jobs SET next_section_index = ?, total_sections = ?,
                    status = 'processing', updated_at = unixepoch()
                  WHERE id = ? AND processing_lease_token = ?`,
-                [lowestUnclaimedAfter(segments, total, [...claimedSet]), total]
+                [
+                  noteNextSectionIndex(
+                    lowestUnclaimedAfter(segments, total, [...claimedSet])
+                  ),
+                  total,
+                ]
               );
               return index;
             }
@@ -5254,7 +5270,10 @@ async function runClaimedTick(
       if (claimed.length > 0) {
         if (claimed.some((index) => index !== 0)) await awaitFrozenPersist();
         if (claimed.includes(0)) schedulePlaybackAfterSection0();
-        const nextUnclaimed = lowestUnclaimedAfter(segments, total, claimed);
+        for (const index of claimed) inFlightClaims.add(index);
+        const nextUnclaimed = noteNextSectionIndex(
+          lowestUnclaimedAfter(segments, total, claimed)
+        );
         await writeWithLease(
           jobId,
           lease,
@@ -5587,7 +5606,7 @@ async function runClaimedTick(
       const readyArgs = [
         publishedStatus,
         complete ? 100 : narrationProgressPercent(doneCount, total),
-        total,
+        noteNextSectionIndex(total),
         JSON.stringify(segments),
         playable ? path : null,
         doneCount,
@@ -5938,7 +5957,7 @@ async function runClaimedTick(
        updated_at = unixepoch()
      WHERE id = ? AND processing_lease_token = ?`,
     [
-      nextIndex,
+      noteNextSectionIndex(nextIndex),
       narrationProgressPercent(doneCount, total),
       doneCount,
     ]
@@ -5946,6 +5965,22 @@ async function runClaimedTick(
 
   return { done: false, nextIndex, total, yieldSlot: handGpuOff };
   } finally {
+    // A playlist repair still copying when the tick returns writes
+    // `live.m3u8` into the next run on this job. Wait it out, but a writer
+    // stuck on a section read must not hold the tick (one 2s bound, the
+    // same ceiling as the first-audio playlist check).
+    if (playlistRepairLoop) {
+      await Promise.race([
+        (async () => {
+          while (playlistRepairLoop) {
+            const pending = playlistRepairLoop;
+            await pending.catch(() => undefined);
+            if (playlistRepairLoop === pending) playlistRepairLoop = null;
+          }
+        })(),
+        new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+      ]);
+    }
     leaveKokoroGpuWarm();
   }
 }
