@@ -5,7 +5,10 @@
 
 import { createServer, type Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { acceptDocumentExtract } from "@/lib/cpu/extract-dispatch";
+import {
+  acceptDocumentExtract,
+  fallbackLocalExtractToModal,
+} from "@/lib/cpu/extract-dispatch";
 import { completeCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { queueWaitingAfterExtract } from "@/lib/jobs/release-waiting-takehomes";
 import { installPdfTextReader, type PdfTextLayer } from "@/lib/pdf-pdftotext";
@@ -426,6 +429,48 @@ describe("modal extract wake", () => {
         await completeCpuTask(row.id, row.owner_token);
       }
     }
+  });
+
+  it("reopens a failed upload before sending the local miss to Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, error_message, content_type)
+       VALUES ('up-fail', ?, 'pdfs/up-fail/source.epub', 'pdfs/up-fail/source.epub', 'book.epub', 'epub', 'failed', 'local read failed', 'application/epub+zip')`,
+      [USER_A]
+    );
+    const fellBack = await fallbackLocalExtractToModal("up-fail", () => {});
+    expect(fellBack).toBe(true);
+    const upload = await uploads.getUploadById("up-fail");
+    expect(upload?.status).toBe("uploaded");
+    expect(upload?.error_message).toBeNull();
+    await vi.waitFor(() => {
+      expect(live.posts()).toBe(1);
+    });
+    const row = await getCpuTask("extract:up-fail");
+    expect(row?.status === "queued" || row?.status === "claimed").toBe(true);
+    if (row?.status === "claimed" && row.owner_token) {
+      await completeCpuTask(row.id, row.owner_token);
+    }
+  });
+
+  it("leaves a ready upload alone and does not post Modal", async () => {
+    const live = await listen();
+    server = live.server;
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    await execute(
+      `INSERT INTO uploads (id, user_id, storage_path, source_path, file_name, format, status, content_type)
+       VALUES ('up-ready', ?, 'pdfs/up-ready/source.epub', 'pdfs/up-ready/source.epub', 'book.epub', 'epub', 'ready', 'application/epub+zip')`,
+      [USER_A]
+    );
+    const fellBack = await fallbackLocalExtractToModal("up-ready", () => {});
+    expect(fellBack).toBe(false);
+    expect((await uploads.getUploadById("up-ready"))?.status).toBe("ready");
+    expect(live.posts()).toBe(0);
+    expect(await getCpuTask("extract:up-ready")).toBeNull();
   });
 });
 

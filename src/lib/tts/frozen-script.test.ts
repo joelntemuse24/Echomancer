@@ -73,6 +73,38 @@ describe("frozen script", () => {
     expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(true);
   });
 
+  it("holds a deferred persist failure until the caller reads it", async () => {
+    const jobId = "defer-persist-reject";
+    const rawText = "Opening words introduce the first part. ".repeat(40);
+    const storage = await import("@/lib/storage");
+    const original = storage.uploadFile;
+    const upload = vi.spyOn(storage, "uploadFile").mockImplementation(async (prefix, name, data, contentType) => {
+      if (name === "sections.json") throw new Error("sections upload failed");
+      return original(prefix, name, data, contentType);
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const built = await buildAndPersistFrozenScript(jobId, {
+        rawText,
+        maxChars: 800,
+        deferPersist: true,
+        deferPlaybackChapters: true,
+      });
+      await built.persist;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(built.persistError?.()).toBeInstanceOf(Error);
+      expect(String(built.persistError?.())).toContain("sections upload failed");
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      upload.mockRestore();
+    }
+  });
+
   it("stores sections.json before the chapter anchor finishes", async () => {
     const jobId = "anchor-after-sections";
     const rawText = ["Part One", "Opening words introduce the first part. ".repeat(30),

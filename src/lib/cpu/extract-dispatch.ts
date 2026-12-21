@@ -271,13 +271,19 @@ export async function fallbackLocalExtractToModal(
   if (cpuRunner() !== "modal") return false;
   const upload = await getUploadById(uploadId).catch(() => null);
   if (!upload || upload.status === "ready") return false;
+  // Reopen before the task is queued. A drain tick that sees the queued
+  // row would otherwise POST Modal against a still-failed upload, and
+  // `runClaimedExtract` skips a failed row.
   if (upload.status === "failed") {
     await execute(
       `UPDATE uploads
        SET status = 'uploaded', error_message = NULL, extract_host = NULL
        WHERE id = ? AND status = 'failed'`,
       [uploadId]
-    ).catch(() => {});
+    );
+    const reopened = await getUploadById(uploadId).catch(() => null);
+    if (!reopened || reopened.status === "failed") return false;
+    if (reopened.status === "ready") return false;
   }
   const id = cpuTaskId("extract", uploadId);
   await enqueueCpuTask({

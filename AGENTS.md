@@ -549,10 +549,10 @@ Dockerfile built with `TORCH_INDEX=cu126 TORCH_CUDA=1`; **no CUDA wheel exists
 for the CPU fleet's torch 2.15.0**, so the GPU image pins 2.14.1, and the
 class refuses to boot when `torch.cuda.is_available()` is false rather than
 falling back to the CPU graph. So the L4 is **never on the first-audio
-path**: section 0 and section 1 always render on the CPU fleet, and later
-sections move only when the worker's own measurements say the saving clears
-the remaining startup. A book whose GPU is not ready finishes on CPU and the
-L4 never runs. It is its own Modal app, not a class on `echomancer-sowell`,
+path**: section 0 and section 1 always render on the CPU fleet. A book over
+5,000 words warms the L4 beside those opener sections. CPU keeps rendering
+until the warm reports ready, then later claims move to the L4. A book whose
+GPU is not ready finishes on CPU. It is its own Modal app, not a class on `echomancer-sowell`,
 because that app is CPU-only by construction (its image has no CUDA wheels and
 `modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
 same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio

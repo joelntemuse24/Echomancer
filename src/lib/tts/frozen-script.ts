@@ -59,6 +59,11 @@ export type FrozenScript = {
   rebuilt: boolean;
   /** Present when persist was deferred so Section 0 can start first. */
   persist?: Promise<void>;
+  /**
+   * Set when a deferred persist fails. The persist promise itself resolves
+   * so a rejection cannot go unhandled before the tick awaits it.
+   */
+  persistError?: () => unknown;
 };
 
 export type BuildFrozenScriptInput = {
@@ -712,7 +717,8 @@ export async function buildAndPersistFrozenScript(
   console.log(
     `[Job ${jobId}] pack evenFanout=${pack.evenFanout ?? "off"} sections=${built.sections.length} target=${pack.maxChars} first=${first} max=${max}`
   );
-  const persist = persistFrozenScript(jobId, built).then(() => {
+  let persistFailure: unknown;
+  const persistWork = persistFrozenScript(jobId, built).then(() => {
     const sectionsAt = Date.now();
     console.log(`[Job ${jobId}] sections.json written sections=${built.sections.length}`);
     // Synthesis continues on this turn. The lag line is how long the loop
@@ -723,6 +729,13 @@ export async function buildAndPersistFrozenScript(
       );
     });
   });
+  // Attach immediately. Section 0 starts before anyone awaits this, and a
+  // rejection with no handler crashes the worker on Node 22.
+  const persist = input.deferPersist
+    ? persistWork.catch((err: unknown) => {
+        persistFailure = err;
+      })
+    : persistWork;
   const anchoredText = built.speakable;
   const packedSections = built.sections;
   const sourceChapters = chaptersDoc?.chapters ?? [];
@@ -732,8 +745,13 @@ export async function buildAndPersistFrozenScript(
     );
   if (!input.deferPersist) await persist;
   if (!input.deferPlaybackChapters) {
-    if (input.deferPersist) void persist.then(() => schedule()).catch(() => {});
-    else schedule();
+    if (input.deferPersist) {
+      void persist.then(() => {
+        if (persistFailure === undefined) schedule();
+      });
+    } else schedule();
   }
-  return input.deferPersist ? { ...built, persist } : built;
+  return input.deferPersist
+    ? { ...built, persist, persistError: () => persistFailure }
+    : built;
 }

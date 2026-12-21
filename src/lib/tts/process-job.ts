@@ -306,8 +306,7 @@ import {
 } from "@/lib/tts/fish-slots";
 import {
   enterKokoroGpuBook,
-  KOKORO_GPU_MIN_WORDS,
-  kokoroGpuEnabled,
+  kokoroGpuEligible,
   kokoroGpuLaneBudget,
   kokoroSectionStaysOnCpu,
   leaveKokoroGpuBook,
@@ -2577,6 +2576,7 @@ async function runClaimedTick(
     await persistFrozenSections(jobId, frozen.sections);
   }
   let frozenPersist: Promise<void> | null = null;
+  let frozenPersistError: (() => unknown) | null = null;
   if (!frozen) {
     const uploadId = uploadIdFromContentPath(job.pdf_storage_path);
     const [rawText, chaptersDoc] = await Promise.all([
@@ -2644,6 +2644,7 @@ async function runClaimedTick(
       packProvider: providerId,
     });
     frozenPersist = frozen.persist ?? null;
+    frozenPersistError = frozen.persistError ?? null;
   } else {
     const delivery = resolveDeliverySettings(
       frozen.speakable,
@@ -2655,6 +2656,8 @@ async function runClaimedTick(
   const awaitFrozenPersist = async (): Promise<void> => {
     if (!frozenPersist) return;
     await frozenPersist;
+    const err = frozenPersistError?.();
+    if (err !== undefined) throw err;
   };
   let playbackChaptersScheduled = false;
   const schedulePlaybackAfterSection0 = (): void => {
@@ -4659,12 +4662,12 @@ async function runClaimedTick(
        * so the book finishes on CPU. A 429 waits for a slot rather than
        * spilling the section back to CPU.
        */
-      const gpuEligible =
-        kokoroGpuEnabled() && wordCount(text) > KOKORO_GPU_MIN_WORDS;
+      const gpuEligible = kokoroGpuEligible(text);
       let gpuReady = false;
       let gpuGaveUp = false;
       let gpuReadyLogged = false;
       let gpuFailLogged = false;
+      const gpuWarmAbort = gpuEligible ? new AbortController() : null;
       const logGpuReady = () => {
         if (gpuReadyLogged) return;
         gpuReadyLogged = true;
@@ -4675,14 +4678,17 @@ async function runClaimedTick(
         gpuFailLogged = true;
         console.log(`[Job ${jobId}] Kokoro L4 warm failed; finishing on CPU`);
       };
-      if (gpuEligible) {
+      if (gpuEligible && gpuWarmAbort) {
         enterKokoroGpuBook(jobId);
+        const warmSignal = opts?.signal
+          ? AbortSignal.any([opts.signal, gpuWarmAbort.signal])
+          : gpuWarmAbort.signal;
         void probeKokoroGpu({
           timeoutMs: 120_000,
-          signal: opts?.signal,
+          signal: warmSignal,
         })
           .then((probe) => {
-            if (opts?.signal?.aborted) return;
+            if (warmSignal.aborted) return;
             if (probe.ready) {
               gpuReady = true;
               logGpuReady();
@@ -4692,6 +4698,7 @@ async function runClaimedTick(
             logGpuWarmFailed();
           })
           .catch(() => {
+            if (warmSignal.aborted) return;
             gpuGaveUp = true;
             logGpuWarmFailed();
           });
@@ -4877,6 +4884,9 @@ async function runClaimedTick(
         });
       } finally {
         if (localOpenerWork) await localOpenerWork;
+        // The book finished on CPU before the L4 answered. Drop the warm
+        // POST so it does not keep the tick's fetch open.
+        if (gpuEligible && !gpuReady) gpuWarmAbort?.abort();
         if (gpuEligible) leaveKokoroGpuBook(jobId);
       }
       if (localOpenerError !== null) throw localOpenerError;

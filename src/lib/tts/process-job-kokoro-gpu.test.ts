@@ -325,6 +325,32 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
   });
 
+  it("aborts an in-flight L4 warm when the book finishes on CPU first", async () => {
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    const { fetchMock, gpuCalls } = gpuFetch({ warm: true, warmDelayMs: 5_000 });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      deadlineMs: Date.now() + 60_000,
+      sectionsPerTick: 2,
+    });
+
+    const row = await jobRow(JOB_ID);
+    expect(Number(row?.total_sections ?? 0)).toBeGreaterThan(2);
+    expect(cpu.calls.length).toBeGreaterThan(0);
+    expect(gpuCalls.some((call) => call.warm)).toBe(true);
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+    const warmCall = fetchMock.mock.calls.find((call) => {
+      const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? "{}")) as {
+        warm?: boolean;
+      };
+      return body.warm === true;
+    });
+    expect((warmCall?.[1] as RequestInit | undefined)?.signal?.aborted).toBe(true);
+  });
+
   it("falls back to CPU after a hard L4 miss and finishes the book there", async () => {
     await seedKokoroJob();
     const cpu = await installCpuAdapter();

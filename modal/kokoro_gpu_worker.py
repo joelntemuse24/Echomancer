@@ -224,9 +224,10 @@ def _authorized(request: Request) -> bool:
     min_containers=0,
     max_containers=max_containers(),
     scaledown_window=scaledown_seconds(),
-    # The model load is the cold start, and it is the number the worker's
-    # handoff decision is planned against. A snapshot restores it instead of
-    # reading the checkpoint again. CPU snapshots block GPU access, and
+    # The model load is the cold start. The worker warms this class beside
+    # the opener sections and keeps CPU rendering until the restore answers.
+    # A snapshot restores the load instead of reading the checkpoint again.
+    # CPU snapshots block GPU access, and
     # `torch.cuda.is_available()` inside snap=True is False without a GPU
     # snapshot, so the class would refuse to boot. GPU snapshots keep the
     # CUDA weights and context across restore.
@@ -337,8 +338,8 @@ class GpuSpeaker:
         if recipe is not None and not isinstance(recipe, dict):
             return JSONResponse({"ok": False, "error": "master is not an object"}, status_code=400)
         if not self.gate.acquire(blocking=False):
-            # Busy is not cold. The worker falls back to CPU for this section
-            # rather than waiting, and the next claim tries again.
+            # Busy is not cold. The worker waits for a slot and retries this
+            # section on the L4 rather than spilling it back to CPU.
             return JSONResponse({"ok": False, "deferred": True}, status_code=429)
         holding = True
         try:
