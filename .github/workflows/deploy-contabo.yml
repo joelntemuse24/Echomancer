@@ -1,0 +1,105 @@
+name: deploy-contabo
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-contabo
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Deploy echomancer-takehome to Contabo
+        env:
+          CONTABO_HOST: ${{ secrets.CONTABO_HOST }}
+          CONTABO_USER: ${{ secrets.CONTABO_USER }}
+          CONTABO_KNOWN_HOSTS: ${{ secrets.CONTABO_KNOWN_HOSTS }}
+          CONTABO_SSH_KEY: ${{ secrets.CONTABO_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          trap 'rm -f ~/.ssh/contabo_cd' EXIT
+          printf '%s\n' "$CONTABO_SSH_KEY" > ~/.ssh/contabo_cd
+          chmod 600 ~/.ssh/contabo_cd
+          printf '%s\n' "$CONTABO_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/contabo_cd \
+              -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile=~/.ssh/known_hosts \
+              -o ServerAliveInterval=30 \
+              -o ServerAliveCountMax=3 \
+              "${CONTABO_USER}@${CONTABO_HOST}" 'bash -s' <<'REMOTE_EOF'
+          set -euo pipefail
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+          wait_for_idle() {
+            echo "Waiting for echomancer-takehome to become idle (inflight=0, extractInflight=0)..."
+            for i in $(seq 1 120); do
+              HEALTH=$(curl -sfS --max-time 5 http://127.0.0.1:8788/health || true)
+              if [ -n "$HEALTH" ] && printf '%s' "$HEALTH" | node -e '
+                const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+                process.exit(d.ok === true && d.inflight === 0 && (d.extractInflight ?? 0) === 0 ? 0 : 1);
+              ' 2>/dev/null; then
+                echo "Worker is idle: $HEALTH"
+                return 0
+              fi
+              echo "Attempt $i/120: busy or unavailable ($HEALTH); sleeping 10s..."
+              sleep 10
+            done
+            echo "ERROR: Worker still busy after 20 minutes; aborting without restarting." >&2
+            return 1
+          }
+
+          cd /opt/echomancer/app
+          BEFORE=$(git rev-parse HEAD)
+          echo "Current HEAD: $(git rev-parse --short HEAD)"
+
+          git fetch origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "ERROR: Remote HEAD ($BEFORE) is not an ancestor of origin/main; refusing to deploy." >&2
+            exit 1
+          fi
+
+          wait_for_idle
+
+          git checkout -B main origin/main
+          AFTER=$(git rev-parse HEAD)
+          echo "Updated HEAD: $(git rev-parse --short HEAD)"
+
+          if [ "$BEFORE" != "$AFTER" ] && ! git diff --quiet "$BEFORE" "$AFTER" -- package.json package-lock.json; then
+            echo "package.json or package-lock.json changed; running npm ci --omit=dev"
+            npm ci --omit=dev
+            wait_for_idle
+          fi
+
+          echo "Restarting echomancer-takehome..."
+          pm2 restart echomancer-takehome
+
+          echo "Waiting for healthy /health after restart..."
+          for i in $(seq 1 20); do
+            HEALTH=$(curl -sfS --max-time 5 http://127.0.0.1:8788/health || true)
+            if [ -n "$HEALTH" ] && printf '%s' "$HEALTH" | node -e '
+              const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              process.exit(d.ok === true ? 0 : 1);
+            ' 2>/dev/null; then
+              echo "Healthy after restart: $HEALTH"
+              echo "Deployed commit: $(git rev-parse --short HEAD)"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "ERROR: echomancer-takehome did not report ok:true within 40s after restart." >&2
+          exit 1
+          REMOTE_EOF
