@@ -4,6 +4,7 @@ import { cpuTaskId, enqueueCpuTask } from "@/lib/cpu/tasks";
 import { uploadFile } from "@/lib/storage";
 import { execute } from "@/lib/turso";
 import { persistFrozenScript } from "@/lib/tts/frozen-script";
+import { MODAL_WORKSPACE_DISABLED_MESSAGE } from "@/lib/modal/workspace-disabled";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import { processTakehomeTick } from "@/lib/tts/process-job";
 import { resolveStockAdapter } from "@/lib/tts/providers";
@@ -108,6 +109,49 @@ it("counts a master that lands during the current tick and preserves earlier fir
   expect(row).toMatchObject({ current_section: 2, progress: narrationProgressPercent(2, 3), first_section_at: 100 });
   expect(Number(row?.last_section_at)).toBeGreaterThan(100);
   expect(fake.calls).toHaveLength(1);
+});
+
+it("persists a promoted section before stopping when the next master is unavailable", async () => {
+  await seedBook([
+    { index: 0, path: "", status: "mastering", rawPath: `${bookDir}/raw/0000.wav` },
+    { index: 1, path: "", status: "mastering", rawPath: `${bookDir}/raw/0001.wav` },
+    { index: 2, path: "", status: "mastering", rawPath: `${bookDir}/raw/0002.wav` },
+  ]);
+  const doneId = cpuTaskId("master", JOB_ID, 0);
+  await enqueueCpuTask({
+    id: doneId,
+    kind: "master",
+    jobId: JOB_ID,
+    sectionIndex: 0,
+    outputPath: firstPath,
+  });
+  await uploadFile(`${bookDir}/sections`, "0000.mp3", fakeMp3(), "audio/mpeg");
+  await execute("UPDATE cpu_tasks SET status = 'done' WHERE id = ?", [doneId]);
+  const blockedId = cpuTaskId("master", JOB_ID, 1);
+  await enqueueCpuTask({
+    id: blockedId,
+    kind: "master",
+    jobId: JOB_ID,
+    sectionIndex: 1,
+    outputPath: secondPath,
+  });
+  vi.mocked(runCpuTask).mockImplementation(async (id) => {
+    expect(id).toBe(blockedId);
+    return "unavailable";
+  });
+
+  expect(await processTakehomeTick(JOB_ID)).toMatchObject({ done: true });
+  const row = await jobRow(JOB_ID);
+  expect(row?.status).toBe("failed");
+  expect(row?.error_message).toBe(MODAL_WORKSPACE_DISABLED_MESSAGE);
+  expect(JSON.parse(String(row?.segments_json))[0]).toMatchObject({
+    status: "ready",
+    path: firstPath,
+    mastered: true,
+  });
+  expect(JSON.parse(String(row?.segments_json))[1]).toMatchObject({
+    status: "mastering",
+  });
 });
 
 it("adds the next section to live.m3u8 when its master is promoted before the book is finished", async () => {

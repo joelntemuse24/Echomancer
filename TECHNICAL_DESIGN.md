@@ -2249,7 +2249,9 @@ cleared this process's lease, the take-home loop aborts the run and drops
 the job from `inflight` so the row can be claimed again. Claims are in-memory. Finished sections share one coalesced
 `segments_json` flush: a landed master is merged under that lock, so a
 retry or failed row written during the playlist wait is not replaced, and
-`next_section_index` only moves forward within the tick. A restarted worker
+`next_section_index` only moves forward within the tick. The flush exists
+before the start-of-pass promotion, so a promoted section is stored before
+a workspace-disabled master stops the book. A restarted worker
 re-claims only the unfinished ones. Direct Fish keeps the batch barrier and uses `withFishSlot`.
 Clone calls use `withCloneBatchSlot`, not the Fish account slot. An Edge 429
 or 503 halves that in-flight cap for the rest of the process and the section

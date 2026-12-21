@@ -534,7 +534,10 @@ only once section 0 is ready and `live.m3u8` exists. A retry or failure
 row updates that same snapshot, so an older flush cannot drop it. A landed
 master is merged into the current list under the same lock: a retry or
 failed row is kept, and the playlist wait and the Turso write are that
-flush, never a list captured before the wait. `next_section_index` only
+flush, never a list captured before the wait. That flush is installed
+before the start-of-pass promotion, so a master that lands and then finds
+the CPU workspace unavailable is stored before the book is stopped.
+`next_section_index` only
 moves forward within the tick, including claim-only updates. A final flush
 runs before the pool exits. A playlist repair still copying waits out,
 up to 2s, before the tick returns, so it does not write `live.m3u8` into

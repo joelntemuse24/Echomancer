@@ -2867,11 +2867,6 @@ async function runClaimedTick(
   let highestNextSectionIndex = Math.max(0, job.next_section_index ?? 0);
   const inFlightClaims = new Set<number>();
   const writeLock = createAsyncMutex();
-  // Assigned once `persistSegmentSnapshot` exists. Until then a publish only
-  // merges memory and leaves the row dirty for that first flush.
-  let flushSegmentWrites: () => Promise<void> = async () => {
-    segmentWriteDirty = true;
-  };
   const noteNextSectionIndex = (next: number): number => {
     const value = Math.max(highestNextSectionIndex, next);
     highestNextSectionIndex = value;
@@ -2933,6 +2928,108 @@ async function runClaimedTick(
     }
     return false;
   };
+  const persistSegmentSnapshot = async () => {
+    const epoch = segmentEpoch;
+    const snapshot = segments.slice();
+    const done = readyCount(snapshot);
+    const anyReady = snapshot.some((segment) => segment.status === "ready");
+    const newlyReady = snapshot.some(
+      (segment) =>
+        segment.status === "ready" &&
+        Boolean(segment.path) &&
+        !readyAtTickStart.has(segment.index)
+    );
+    const stampFirst = newlyReady && (await playlistAllowsFirstAudio(snapshot));
+    if (segmentEpoch !== epoch) {
+      segmentWriteDirty = true;
+      return;
+    }
+    const nextIndex = noteNextSectionIndex(
+      pendingNextSectionIndex ??
+        lowestUnclaimedAfter(snapshot, total, [...inFlightClaims])
+    );
+    const timing = stampFirst
+      ? `first_section_at = COALESCE(first_section_at, unixepoch()),
+         last_section_at = unixepoch(),`
+      : newlyReady
+        ? `last_section_at = unixepoch(),`
+        : "";
+    await writeWithLease(
+      jobId,
+      lease,
+      `UPDATE jobs SET next_section_index = ?, segments_json = ?, progress = ?,
+         current_section = ?, total_sections = ?, tts_options = ?,
+         ${timing}
+         ${anyReady ? "clone_wait_started_at = NULL," : ""}
+         status = 'processing', updated_at = unixepoch()
+       WHERE id = ? AND processing_lease_token = ?`,
+      [
+        nextIndex,
+        JSON.stringify(snapshot),
+        narrationProgressPercent(done, total),
+        done,
+        total,
+        JSON.stringify(ttsOptions),
+      ]
+    );
+    if (stampFirst) job.clone_wait_started_at = null;
+    if (segmentEpoch !== epoch) segmentWriteDirty = true;
+    if (anyReady) schedulePlaylistRepair();
+  };
+  const schedulePlaylistRepair = () => {
+    playlistRepairDirty = true;
+    if (playlistRepairLoop) return;
+    playlistRepairLoop = (async () => {
+      try {
+        while (playlistRepairDirty) {
+          playlistRepairDirty = false;
+          await repairLivePlaylist({
+            jobId,
+            lease,
+            segments: segments.slice(),
+            joinKinds: packed.map((section) => section.joinKind),
+            crossfadeMs:
+              typeof ttsOptions.crossfadeMs === "number"
+                ? ttsOptions.crossfadeMs
+                : undefined,
+            liveJoinOn,
+            openingUnmastered,
+          });
+        }
+      } catch (err) {
+        console.warn(
+          `[Job ${jobId}] live playlist:`,
+          err instanceof Error ? err.message : err
+        );
+      } finally {
+        playlistRepairLoop = null;
+        if (playlistRepairDirty) schedulePlaylistRepair();
+      }
+    })();
+  };
+  const flushSegmentWrites = async (): Promise<void> => {
+    segmentWriteDirty = true;
+    if (!segmentWriteLoop) {
+      segmentWriteError = null;
+      segmentWriteLoop = (async () => {
+        try {
+          while (segmentWriteDirty) {
+            segmentWriteDirty = false;
+            await persistSegmentSnapshot();
+          }
+        } catch (err) {
+          segmentWriteError = err;
+          segmentWriteDirty = true;
+          throw err;
+        } finally {
+          segmentWriteLoop = null;
+        }
+      })();
+    }
+    await segmentWriteLoop;
+    if (segmentWriteError) throw segmentWriteError;
+    if (segmentWriteDirty) await flushSegmentWrites();
+  };
   /**
    * Persist a segment list that has newly playable sections, then extend
    * the rolling playlist. Start-of-pass promotion, a master that lands
@@ -2941,6 +3038,8 @@ async function runClaimedTick(
    * Landed rows are merged under `writeLock` and the playlist wait plus the
    * DB write go through `flushSegmentWrites`. Replacing `segments` with the
    * list from before that wait dropped a retry or failure written meanwhile.
+   * The flush above is the real writer: a promotion that then stops the
+   * book still stores the merged list.
    */
   const publishMasterResults = async (next: JobSegment[]) => {
     let changed = false;
@@ -3151,109 +3250,6 @@ async function runClaimedTick(
       }, rollingMasterAdoptPollMs);
     });
   };
-  const persistSegmentSnapshot = async () => {
-    const epoch = segmentEpoch;
-    const snapshot = segments.slice();
-    const done = readyCount(snapshot);
-    const anyReady = snapshot.some((segment) => segment.status === "ready");
-    const newlyReady = snapshot.some(
-      (segment) =>
-        segment.status === "ready" &&
-        Boolean(segment.path) &&
-        !readyAtTickStart.has(segment.index)
-    );
-    const stampFirst = newlyReady && (await playlistAllowsFirstAudio(snapshot));
-    if (segmentEpoch !== epoch) {
-      segmentWriteDirty = true;
-      return;
-    }
-    const nextIndex = noteNextSectionIndex(
-      pendingNextSectionIndex ??
-        lowestUnclaimedAfter(snapshot, total, [...inFlightClaims])
-    );
-    const timing = stampFirst
-      ? `first_section_at = COALESCE(first_section_at, unixepoch()),
-         last_section_at = unixepoch(),`
-      : newlyReady
-        ? `last_section_at = unixepoch(),`
-        : "";
-    await writeWithLease(
-      jobId,
-      lease,
-      `UPDATE jobs SET next_section_index = ?, segments_json = ?, progress = ?,
-         current_section = ?, total_sections = ?, tts_options = ?,
-         ${timing}
-         ${anyReady ? "clone_wait_started_at = NULL," : ""}
-         status = 'processing', updated_at = unixepoch()
-       WHERE id = ? AND processing_lease_token = ?`,
-      [
-        nextIndex,
-        JSON.stringify(snapshot),
-        narrationProgressPercent(done, total),
-        done,
-        total,
-        JSON.stringify(ttsOptions),
-      ]
-    );
-    if (stampFirst) job.clone_wait_started_at = null;
-    if (segmentEpoch !== epoch) segmentWriteDirty = true;
-    if (anyReady) schedulePlaylistRepair();
-  };
-  const schedulePlaylistRepair = () => {
-    playlistRepairDirty = true;
-    if (playlistRepairLoop) return;
-    playlistRepairLoop = (async () => {
-      try {
-        while (playlistRepairDirty) {
-          playlistRepairDirty = false;
-          await repairLivePlaylist({
-            jobId,
-            lease,
-            segments: segments.slice(),
-            joinKinds: packed.map((section) => section.joinKind),
-            crossfadeMs:
-              typeof ttsOptions.crossfadeMs === "number"
-                ? ttsOptions.crossfadeMs
-                : undefined,
-            liveJoinOn,
-            openingUnmastered,
-          });
-        }
-      } catch (err) {
-        console.warn(
-          `[Job ${jobId}] live playlist:`,
-          err instanceof Error ? err.message : err
-        );
-      } finally {
-        playlistRepairLoop = null;
-        if (playlistRepairDirty) schedulePlaylistRepair();
-      }
-    })();
-  };
-  flushSegmentWrites = async (): Promise<void> => {
-    segmentWriteDirty = true;
-    if (!segmentWriteLoop) {
-      segmentWriteError = null;
-      segmentWriteLoop = (async () => {
-        try {
-          while (segmentWriteDirty) {
-            segmentWriteDirty = false;
-            await persistSegmentSnapshot();
-          }
-        } catch (err) {
-          segmentWriteError = err;
-          segmentWriteDirty = true;
-          throw err;
-        } finally {
-          segmentWriteLoop = null;
-        }
-      })();
-    }
-    await segmentWriteLoop;
-    if (segmentWriteError) throw segmentWriteError;
-    if (segmentWriteDirty) await flushSegmentWrites();
-  };
-  if (segmentWriteDirty) await flushSegmentWrites();
   const adoptLandedMastersLocked = async () => {
     let more = true;
     while (more && !rollingMasterAdoptStop && !opts?.signal?.aborted) {
