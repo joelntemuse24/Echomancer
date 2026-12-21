@@ -10,6 +10,8 @@ import {
 } from "@/lib/tts/pronunciation-dict";
 import { requeueStudioSections } from "@/lib/tts/studio-requeue";
 import { loadFrozenScript } from "@/lib/tts/frozen-script";
+import { speakableTextForJob } from "@/lib/tts/studio-source";
+import { suggestPronunciationTerms } from "@/lib/tts/studio-suggest";
 
 export async function GET(
   request: NextRequest,
@@ -20,7 +22,17 @@ export async function GET(
     const { id } = await context.params;
     await requireOwnedJob(request, id);
     const entries = await listPronunciationEntries(session.userId, id);
-    return NextResponse.json({ entries, entitled: await studioEntitled(session.userId) });
+    const outline = await speakableTextForJob(id).catch(() => null);
+    return NextResponse.json({
+      entries,
+      entitled: await studioEntitled(session.userId),
+      suggestions: outline
+        ? suggestPronunciationTerms(
+            outline.text,
+            entries.map((entry) => entry.phrase)
+          )
+        : [],
+    });
   } catch (error) {
     return handleApiError(error);
   }

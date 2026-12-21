@@ -35,6 +35,29 @@ describe("InlineSelect", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("shows group headers and skips them with the arrow keys", () => {
+    const onChange = vi.fn();
+    render(
+      <InlineSelect
+        label="Voice"
+        value="clone:one"
+        options={[
+          { value: "clone:one", label: "Ada", group: "Cloned" },
+          { value: "drew", label: "Drew", group: "Catalog" },
+          { value: "heart", label: "Esther", group: "Catalog" },
+        ]}
+        onChange={onChange}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Voice" }));
+    expect(screen.getByText("Cloned")).toBeTruthy();
+    expect(screen.getByText("Catalog")).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("drew");
+  });
+
   it("does not open when disabled", () => {
     render(
       <InlineSelect

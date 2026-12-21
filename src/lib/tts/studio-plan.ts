@@ -6,11 +6,16 @@ import type { FrozenSection } from "@/lib/tts/types";
 import type { StudioAssignment } from "@/lib/tts/studio";
 import { resolveSectionVoice } from "@/lib/tts/studio-hydrate";
 import type { JobSectionOverride } from "@/lib/tts/studio-sections";
+import {
+  castSectionTurns,
+  sectionCastFingerprint,
+  sectionMentionsSpeaker,
+} from "@/lib/tts/studio-turns";
 
 export type StudioApplyScope = "section" | "chapter" | "all" | "speaker";
 
 export function indexesForScope(input: {
-  sections: readonly Pick<FrozenSection, "index" | "chapterIndex" | "speaker">[];
+  sections: readonly Pick<FrozenSection, "index" | "chapterIndex" | "speaker" | "text">[];
   scope: StudioApplyScope;
   sectionIndex?: number;
   chapterIndex?: number;
@@ -25,7 +30,12 @@ export function indexesForScope(input: {
         .map((section) => section.index);
     case "speaker":
       return input.sections
-        .filter((section) => (section.speaker ?? "") === (input.speaker ?? ""))
+        .filter((section) =>
+          sectionMentionsSpeaker(
+            { text: section.text ?? "", speaker: section.speaker },
+            input.speaker ?? ""
+          )
+        )
         .map((section) => section.index);
     case "all":
       return input.sections.map((section) => section.index);
@@ -62,7 +72,30 @@ export function previewRerenderCount(input: {
     const afterSpeed = input.nextOverrides.get(section.index)?.speed ?? 1;
     const beforeText = input.overrides.get(section.index)?.textOverride ?? section.text;
     const afterText = input.nextOverrides.get(section.index)?.textOverride ?? section.text;
-    if (before !== after || beforeSpeed !== afterSpeed || beforeText !== afterText) {
+    const beforeCast = sectionCastFingerprint(
+      castSectionTurns({
+        text: beforeText,
+        section,
+        override: input.overrides.get(section.index),
+        assignment: input.assignment,
+        defaultVoiceId: input.defaultVoiceId,
+      })
+    );
+    const afterCast = sectionCastFingerprint(
+      castSectionTurns({
+        text: afterText,
+        section,
+        override: input.nextOverrides.get(section.index),
+        assignment: input.nextAssignment,
+        defaultVoiceId: input.defaultVoiceId,
+      })
+    );
+    if (
+      before !== after ||
+      beforeSpeed !== afterSpeed ||
+      beforeText !== afterText ||
+      beforeCast !== afterCast
+    ) {
       indexes.push(section.index);
     }
   }

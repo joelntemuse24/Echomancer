@@ -13,6 +13,7 @@ import {
 import { speakerForSectionText } from "@/lib/tts/studio-dialogue";
 import { jobSectionMap, type JobSectionOverride } from "@/lib/tts/studio-sections";
 import { readStudioAssignment } from "@/lib/tts/studio-store";
+import { castSectionTurns, sectionNeedsMultiVoice } from "@/lib/tts/studio-turns";
 
 export interface HydratedStudio {
   sections: FrozenSection[];
@@ -77,11 +78,22 @@ export async function hydrateStudioSections(input: {
   const voices = new Set(
     sections.map((section) => section.voiceId || input.defaultVoiceId || "")
   );
+  const mixedTurns = sections.some((section) =>
+    sectionNeedsMultiVoice(
+      castSectionTurns({
+        text: section.text,
+        section,
+        override: overrides.get(section.index),
+        assignment,
+        defaultVoiceId: input.defaultVoiceId,
+      })
+    )
+  );
   return {
     sections,
     overrides,
     assignment,
-    mixedVoices: voices.size > 1,
+    mixedVoices: voices.size > 1 || mixedTurns,
   };
 }
 

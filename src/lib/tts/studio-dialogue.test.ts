@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { detectDialogueSpeakers, speakerForSectionText } from "@/lib/tts/studio-dialogue";
+import {
+  detectDialogueSpeakers,
+  findDialogueQuoteSpans,
+  speakerForSectionText,
+  splitDialogueTurns,
+} from "@/lib/tts/studio-dialogue";
 
 describe("detectDialogueSpeakers", () => {
   it("reads said-after and asked-before attribution", () => {
@@ -31,5 +36,34 @@ describe("detectDialogueSpeakers", () => {
   it("prefers a NAME: line on a packed section", () => {
     expect(speakerForSectionText("MARA: The road curved.")).toBe("MARA");
     expect(speakerForSectionText(`"Wait," said Hale.`)).toBe("Hale");
+  });
+});
+
+describe("splitDialogueTurns", () => {
+  it("keeps contractions as narration and splits attributed quotes", () => {
+    const text = `Mara didn't wait. "The road is closed," said Mara. Hale asked, "Then we wait?"`;
+    const turns = splitDialogueTurns(text);
+    expect(turns.map((turn) => turn.kind)).toEqual([
+      "narration",
+      "dialogue",
+      "narration",
+      "dialogue",
+    ]);
+    expect(turns[0]?.text).toContain("didn't");
+    expect(turns[1]).toMatchObject({ kind: "dialogue", speaker: "Mara", text: "The road is closed," });
+    expect(turns[3]).toMatchObject({ kind: "dialogue", speaker: "Hale" });
+  });
+
+  it("reads curly quotes without treating apostrophes as dialogue", () => {
+    const spans = findDialogueQuoteSpans(`She said, “Don’t stop.” Then ‘Wait.’`);
+    expect(spans.map((span) => span.inner)).toEqual(["Don’t stop.", "Wait."]);
+  });
+
+  it("splits a script of NAME: lines into dialogue turns", () => {
+    const turns = splitDialogueTurns("MARA: Stay here.\nHALE: I will.");
+    expect(turns).toEqual([
+      { index: 0, kind: "dialogue", speaker: "MARA", text: "Stay here." },
+      { index: 1, kind: "dialogue", speaker: "HALE", text: "I will." },
+    ]);
   });
 });

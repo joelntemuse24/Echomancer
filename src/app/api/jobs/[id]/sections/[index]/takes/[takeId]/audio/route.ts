@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleApiError } from "@/lib/errors";
-import { requireOwnedJob } from "@/lib/auth/guard";
+import { requireOwnedJob, requireSession } from "@/lib/auth/guard";
+import { studioEntitled } from "@/lib/tts/studio-store";
 import { getSectionTake } from "@/lib/tts/studio-sections";
 import { downloadFile } from "@/lib/storage";
 
@@ -9,8 +10,15 @@ export async function GET(
   context: { params: Promise<{ id: string; index: string; takeId: string }> }
 ) {
   try {
+    const session = await requireSession(request);
     const { id, takeId } = await context.params;
     await requireOwnedJob(request, id);
+    if (!(await studioEntitled(session.userId))) {
+      return NextResponse.json(
+        { error: "Studio is part of Premium.", code: "STUDIO_NOT_IN_PLAN" },
+        { status: 402 }
+      );
+    }
     const take = await getSectionTake(id, takeId);
     if (!take) return NextResponse.json({ error: "Take not found" }, { status: 404 });
     const bytes = await downloadFile(take.storageKey);

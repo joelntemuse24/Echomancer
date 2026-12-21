@@ -78,6 +78,8 @@ describe("GET /api/jobs/[id]/studio", () => {
     expect(body.entitled).toBe(false);
     expect(body.chapters.length).toBeGreaterThan(0);
     expect(body.speakers).toEqual(expect.arrayContaining(["Mara"]));
+    expect(body.speakerStats?.Mara?.lines).toBeGreaterThan(0);
+    expect(Array.isArray(body.suggestions)).toBe(true);
 
     const hidden = await GET(
       await buildRequest(`/api/jobs/${JOB}/studio`, { userId: OTHER }),

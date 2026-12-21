@@ -1,6 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { usePlayback } from "@/components/playback-provider";
+import {
+  pauseMainPlayer,
+  playStudioUrl,
+  stopStudioAudition,
+} from "@/lib/studio/audition";
 
 interface TakeRow {
   id: string;
@@ -27,11 +33,12 @@ export function StudioSectionActions({
   quiet?: boolean;
   active?: boolean;
 }) {
+  const { audioRef } = usePlayback();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [takes, setTakes] = useState<TakeRow[] | null>(null);
-  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [playingId, setPlayingId] = useState<string | null>(null);
   const revealed = !quiet || active || open;
 
   const loadTakes = async () => {
@@ -39,6 +46,11 @@ export function StudioSectionActions({
     if (!response.ok) throw new Error("Could not load takes");
     const body = (await response.json()) as { takes: TakeRow[] };
     setTakes(body.takes);
+  };
+
+  const stopTake = () => {
+    stopStudioAudition();
+    setPlayingId(null);
   };
 
   return (
@@ -113,9 +125,24 @@ export function StudioSectionActions({
               <button
                 type="button"
                 className={actionClass}
-                onClick={() => setPreviewId(take.id)}
+                onClick={async () => {
+                  if (playingId === take.id) {
+                    stopTake();
+                    return;
+                  }
+                  pauseMainPlayer(audioRef.current);
+                  try {
+                    await playStudioUrl(take.audioUrl, {
+                      onEnded: () => setPlayingId(null),
+                    });
+                    setPlayingId(take.id);
+                  } catch {
+                    setError("Could not play that take");
+                    setPlayingId(null);
+                  }
+                }}
               >
-                Play
+                {playingId === take.id ? "Stop" : "Play"}
               </button>
               <span aria-hidden="true" className="px-2 text-muted-foreground/50">
                 ·
@@ -146,9 +173,6 @@ export function StudioSectionActions({
                     Use this take
                   </button>
                 </>
-              ) : null}
-              {previewId === take.id ? (
-                <audio className="mt-1 h-8 w-full" controls src={take.audioUrl} />
               ) : null}
             </li>
           ))}

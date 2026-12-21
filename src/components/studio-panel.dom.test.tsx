@@ -3,7 +3,13 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PlaybackProvider } from "@/components/playback-provider";
 import { StudioPanel } from "./studio-panel";
+import { invalidateStudioPrefetch, prefetchStudio } from "@/lib/studio/prefetch";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard/player/book-1",
+}));
 
 const STUDIO = {
   entitled: false,
@@ -59,6 +65,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  invalidateStudioPrefetch("book-1");
   vi.unstubAllGlobals();
 });
 
@@ -70,7 +77,9 @@ describe("StudioPanel", () => {
         <button type="button" id="studio-trigger">
           Studio
         </button>
-        <StudioPanel jobId="book-1" open onClose={onClose} />
+        <PlaybackProvider>
+          <StudioPanel jobId="book-1" open onClose={onClose} />
+        </PlaybackProvider>
       </>
     );
 
@@ -96,5 +105,28 @@ describe("StudioPanel", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("opens from a prefetch and seeks the playing section", async () => {
+    const onSeek = vi.fn();
+    await prefetchStudio("book-1");
+    render(
+      <PlaybackProvider>
+        <StudioPanel
+          jobId="book-1"
+          open
+          onClose={() => undefined}
+          currentSectionIndex={0}
+          onSeekSection={onSeek}
+        />
+      </PlaybackProvider>
+    );
+    await screen.findByRole("dialog", { name: "Studio" });
+    expect(screen.queryByText("Opening Studio…")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Sections" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Section" })).toBeTruthy();
+    });
+    expect(onSeek).not.toHaveBeenCalled();
   });
 });

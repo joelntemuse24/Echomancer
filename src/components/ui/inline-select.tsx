@@ -6,6 +6,7 @@ import { ChevronDown } from "lucide-react";
 export interface InlineSelectOption {
   value: string;
   label: string;
+  group?: string;
 }
 
 export function InlineSelect({
@@ -128,8 +129,20 @@ export function InlineSelect({
           {options.map((option, index) => {
             const isSelected = option.value === value;
             const isActive = index === activeIndex;
+            const header =
+              option.group && option.group !== options[index - 1]?.group
+                ? option.group
+                : null;
             return (
               <li key={option.value} role="none">
+                {header ? (
+                  <div
+                    role="presentation"
+                    className="border-t border-foreground/10 px-3 pb-1 pt-2 text-[11px] uppercase tracking-wide text-muted-foreground first:border-t-0"
+                  >
+                    {header}
+                  </div>
+                ) : null}
                 <button
                   type="button"
                   role="option"

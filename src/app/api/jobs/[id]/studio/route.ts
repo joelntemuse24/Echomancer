@@ -28,6 +28,9 @@ import { requeueStudioSections, studioJobBusyError } from "@/lib/tts/studio-requ
 import { remasterStudioSectionsOnHost } from "@/lib/tts/studio-audio-dispatch";
 import { hydrateStudioSections } from "@/lib/tts/studio-hydrate";
 import { loadFrozenScript } from "@/lib/tts/frozen-script";
+import { speakerAppearanceStats } from "@/lib/tts/studio-turns";
+import { suggestPronunciationTerms } from "@/lib/tts/studio-suggest";
+import { listPronunciationEntries } from "@/lib/tts/pronunciation-dict";
 
 function premiumRefusal() {
   return NextResponse.json(
@@ -63,11 +66,29 @@ export async function GET(
     const speakers = outline
       ? speakersInText(outline.text, [...state.speakers, ...sectionSpeakers])
       : state.speakers;
+    const sectionRows = outline
+      ? outline.sections.map((section) => {
+          const override = sections.find((row) => row.sectionIndex === section.index);
+          return {
+            index: section.index,
+            text: override?.textOverride ?? section.text,
+            speaker: override?.speaker ?? section.speaker ?? null,
+          };
+        })
+      : [];
+    const dict = await listPronunciationEntries(session.userId, id).catch(() => []);
     return NextResponse.json({
       entitled,
       assignment,
       chapters: outline ? studioChapters({ sections: outline.sections }) : [],
       speakers,
+      speakerStats: speakerAppearanceStats(sectionRows),
+      suggestions: outline
+        ? suggestPronunciationTerms(
+            outline.text,
+            dict.map((entry) => entry.phrase)
+          )
+        : [],
       sections: outline
         ? outline.sections.map((section) => {
             const override = sections.find((row) => row.sectionIndex === section.index);
