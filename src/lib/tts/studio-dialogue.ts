@@ -9,9 +9,6 @@
 const SPEECH_VERBS =
   "said|asked|replied|answered|cried|whispered|shouted|muttered|called|exclaimed|murmured|added|continued|told|demanded|insisted|declared|remarked|observed|suggested|inquired|yelled|growled|hissed|snapped|sighed|laughed|agreed|protested|warned|promised";
 
-const QUOTE_SPAN =
-  /["“]([^"”]{1,800})["”]|['‘]([^'’]{1,800})['’]/g;
-
 const NAME = "([A-Z][a-z]+(?:\\s+[A-Z][a-z]+){0,2}|[A-Z]{2,}(?:\\s+[A-Z]{2,}){0,2})";
 
 const AFTER_QUOTE = new RegExp(
@@ -32,6 +29,7 @@ export interface DialogueTurn {
   speaker: string;
   quote: string;
   index: number;
+  start: number;
 }
 
 export interface DialogueDetection {
@@ -66,13 +64,11 @@ export function detectDialogueSpeakers(text: string): DialogueDetection {
     speakers.push(name);
   };
 
-  QUOTE_SPAN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = QUOTE_SPAN.exec(text))) {
-    const quote = (match[1] ?? match[2] ?? "").trim();
+  for (const span of findDialogueQuoteSpans(text)) {
+    const quote = span.inner;
     if (!quote) continue;
-    const start = match.index;
-    const end = start + match[0].length;
+    const start = span.start;
+    const end = span.end;
     const before = text.slice(Math.max(0, start - 80), start);
     const after = text.slice(end, Math.min(text.length, end + 80));
 
@@ -102,7 +98,7 @@ export function detectDialogueSpeakers(text: string): DialogueDetection {
 
     if (!speaker) continue;
     remember(speaker);
-    turns.push({ speaker, quote, index: turns.length });
+    turns.push({ speaker, quote, index: turns.length, start });
     if (speaker !== lastNamed) {
       previousNamed = lastNamed;
       lastNamed = speaker;
@@ -125,4 +121,166 @@ export function speakerForSectionText(text: string): string | null {
   if (named?.[1]) return named[1].replace(/\.$/, "").trim();
   const detected = detectDialogueSpeakers(text);
   return detected.turns[0]?.speaker ?? null;
+}
+
+export interface DialogueTurnSlice {
+  index: number;
+  kind: "narration" | "dialogue";
+  speaker: string | null;
+  text: string;
+}
+
+interface QuoteSpan {
+  start: number;
+  end: number;
+  inner: string;
+}
+
+const DOUBLE_OPEN = new Set(['"', "“"]);
+const CURLY_SINGLE_OPEN = "‘";
+const CURLY_SINGLE_CLOSE = "’";
+
+function isWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[\p{L}\p{N}]/u.test(ch));
+}
+
+/**
+ * Quote spans that do not treat apostrophes or contractions as dialogue.
+ * Straight `'...'` is dialogue only when the opener is not inside a word
+ * and the closer is not followed by a letter.
+ */
+export function findDialogueQuoteSpans(text: string): QuoteSpan[] {
+  const spans: QuoteSpan[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    let closer: string | null = null;
+    if (DOUBLE_OPEN.has(ch)) closer = ch === "“" ? "”" : '"';
+    else if (ch === CURLY_SINGLE_OPEN) closer = CURLY_SINGLE_CLOSE;
+    else if (ch === "'" && !isWordChar(text[i - 1]) && isWordChar(text[i + 1])) {
+      closer = "'";
+    }
+    if (!closer) {
+      i += 1;
+      continue;
+    }
+    const innerStart = i + 1;
+    let j = innerStart;
+    let found = -1;
+    while (j < text.length && j - innerStart <= 800) {
+      const cur = text[j]!;
+      if (closer === "'" || closer === CURLY_SINGLE_CLOSE) {
+        if (cur === closer && !isWordChar(text[j + 1])) {
+          found = j;
+          break;
+        }
+      } else if (cur === closer || (closer === "”" && cur === '"') || (closer === '"' && cur === "”")) {
+        found = j;
+        break;
+      }
+      j += 1;
+    }
+    if (found < 0) {
+      i += 1;
+      continue;
+    }
+    const inner = text.slice(innerStart, found).trim();
+    if (inner) {
+      spans.push({ start: i, end: found + 1, inner });
+    }
+    i = found + 1;
+  }
+  return spans;
+}
+
+function speakerForQuote(text: string, span: QuoteSpan, fallback: string | null): string | null {
+  const before = text.slice(Math.max(0, span.start - 80), span.start);
+  const after = text.slice(span.end, Math.min(text.length, span.end + 80));
+  return (
+    cleanName(AFTER_QUOTE.exec(after)?.[1]) ||
+    cleanName(AFTER_QUOTE_INVERTED.exec(after)?.[1]) ||
+    cleanName(BEFORE_QUOTE.exec(before)?.[1]) ||
+    fallback
+  );
+}
+
+function pushTurn(
+  turns: DialogueTurnSlice[],
+  kind: DialogueTurnSlice["kind"],
+  speaker: string | null,
+  text: string
+): void {
+  const trimmed = text.replace(/^\s+|\s+$/g, "");
+  if (!trimmed) return;
+  const last = turns[turns.length - 1];
+  if (last && last.kind === kind && last.speaker === speaker) {
+    last.text = `${last.text} ${trimmed}`.replace(/\s+/g, " ").trim();
+    return;
+  }
+  turns.push({ index: turns.length, kind, speaker, text: trimmed });
+}
+
+/**
+ * Ordered narration and dialogue turns for one section. Attribution stays
+ * with the surrounding narration so the character only speaks the quoted
+ * words. NAME: script lines become dialogue turns.
+ */
+export function splitDialogueTurns(text: string): DialogueTurnSlice[] {
+  const source = text.replace(/\r\n/g, "\n");
+  if (!source.trim()) return [];
+
+  const scriptTurns: DialogueTurnSlice[] = [];
+  const lines = source.split("\n");
+  const scriptLines = lines.filter((line) =>
+    /^\s*([A-Z][A-Z0-9 .'-]{0,40}):\s+\S/.test(line.trim())
+  );
+  if (scriptLines.length > 0 && scriptLines.length === lines.filter((line) => line.trim()).length) {
+    for (const line of lines) {
+      const match = /^\s*([A-Z][A-Z0-9 .'-]{0,40}):\s+(.+)$/.exec(line.trim());
+      if (!match) continue;
+      const speaker = match[1]!.replace(/\.$/, "").trim();
+      pushTurn(scriptTurns, "dialogue", speaker, match[2]!.trim());
+    }
+    return scriptTurns.map((turn, index) => ({ ...turn, index }));
+  }
+
+  const spans = findDialogueQuoteSpans(source);
+  if (spans.length === 0) {
+    return [{ index: 0, kind: "narration", speaker: null, text: source.trim() }];
+  }
+
+  const detected = detectDialogueSpeakers(source);
+  const speakerByStart = new Map<number, string>();
+  for (const turn of detected.turns) {
+    speakerByStart.set(turn.start, turn.speaker);
+  }
+  const turns: DialogueTurnSlice[] = [];
+  let cursor = 0;
+  let lastSpeaker: string | null = null;
+  for (const span of spans) {
+    if (span.start > cursor) {
+      pushTurn(turns, "narration", null, source.slice(cursor, span.start));
+    }
+    const attributed: string | null =
+      speakerByStart.get(span.start) || speakerForQuote(source, span, lastSpeaker);
+    lastSpeaker = attributed ?? lastSpeaker;
+    pushTurn(turns, "dialogue", attributed, span.inner);
+    cursor = span.end;
+  }
+  if (cursor < source.length) {
+    pushTurn(turns, "narration", null, source.slice(cursor));
+  }
+  return turns.map((turn, index) => ({ ...turn, index }));
+}
+
+export function speakersInTurns(turns: readonly DialogueTurnSlice[]): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const turn of turns) {
+    const name = turn.speaker?.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
 }

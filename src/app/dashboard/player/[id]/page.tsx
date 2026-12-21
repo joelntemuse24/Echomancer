@@ -85,6 +85,8 @@ import {
 } from "@/components/player-chapter-sheet";
 import { ReadAlongTranscript } from "@/components/read-along-transcript";
 import { StudioPanel } from "@/components/studio-panel";
+import { prefetchStudio } from "@/lib/studio/prefetch";
+import { stopStudioAudition } from "@/lib/studio/audition";
 import { ReadAlongFocus } from "@/components/read-along-focus";
 import { PlayerBookmarks } from "@/components/player-bookmarks";
 import { useReadAlongFocus } from "@/hooks/use-read-along-focus";
@@ -327,6 +329,14 @@ function PlayerPageInner({ id }: { id: string }) {
     openedStudioFromQuery.current = true;
     setStudioOpen(true);
   }, [openStudioFromQuery, job]);
+  const studioPrefetchJobId = job && job.job_kind !== "stream" ? job.id : null;
+  useEffect(() => {
+    if (!studioPrefetchJobId) return;
+    void prefetchStudio(studioPrefetchJobId).catch(() => undefined);
+  }, [studioPrefetchJobId]);
+  useEffect(() => {
+    if (isPlaying) stopStudioAudition();
+  }, [isPlaying]);
   /** Read-along fills the viewport with its own slim player bar. */
   const { focus: focusTranscript, setFocus: setFocusTranscript } = useReadAlongFocus();
   const jobBookmarks = useJobBookmarks(id);
@@ -3016,7 +3026,17 @@ function PlayerPageInner({ id }: { id: string }) {
           </button>
         </div>
       )}
-      <StudioPanel jobId={job.id} open={studioOpen} onClose={closeStudio} />
+      <StudioPanel
+        jobId={job.id}
+        open={studioOpen}
+        onClose={closeStudio}
+        currentSectionIndex={segmentIndex}
+        onSeekSection={(index) => {
+          const span = spans.find((item) => item.index === index);
+          if (!span) return;
+          handleScrubCommit(span.startSeconds);
+        }}
+      />
     </div>
   );
 }

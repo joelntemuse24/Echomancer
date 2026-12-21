@@ -78,12 +78,50 @@ describe("GET /api/jobs/[id]/studio", () => {
     expect(body.entitled).toBe(false);
     expect(body.chapters.length).toBeGreaterThan(0);
     expect(body.speakers).toEqual(expect.arrayContaining(["Mara"]));
+    expect(body.speakerStats?.Mara?.lines).toBeGreaterThan(0);
+    expect(Array.isArray(body.suggestions)).toBe(true);
+    expect(body.sections[0]?.audioUrl).toBe(
+      `/api/storage/audiobooks/${JOB}/sections/0000.mp3`
+    );
 
     const hidden = await GET(
       await buildRequest(`/api/jobs/${JOB}/studio`, { userId: OTHER }),
       routeParams({ id: JOB })
     );
     expect(hidden.status).toBe(404);
+  });
+
+  it("returns the stored WAV section path instead of a hardcoded mp3 URL", async () => {
+    await seedOwner("premium");
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: OWNER,
+      text: TEXT,
+    });
+    await seedJob({
+      id: JOB,
+      userId: OWNER,
+      pdfStoragePath: pdfPath,
+      jobKind: "takehome",
+      status: "ready",
+      catalogVoiceId: "drew",
+      segments: [
+        { index: 0, status: "ready", path: `audiobooks/${JOB}/sections/0000.wav` },
+        { index: 1, status: "ready", path: `audiobooks/${JOB}/sections/0001.wav` },
+      ],
+      totalSections: 2,
+    });
+    const built = buildFrozenScript({ rawText: TEXT, maxChars: 400 });
+    await persistFrozenScript(JOB, { speakable: TEXT, sections: built.sections });
+    const ok = await GET(
+      await buildRequest(`/api/jobs/${JOB}/studio`, { userId: OWNER }),
+      routeParams({ id: JOB })
+    );
+    expect(ok.status).toBe(200);
+    const body = await ok.json();
+    expect(body.sections[0]?.audioUrl).toBe(
+      `/api/storage/audiobooks/${JOB}/sections/0000.wav`
+    );
   });
 });
 

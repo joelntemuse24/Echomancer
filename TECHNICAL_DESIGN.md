@@ -2740,9 +2740,23 @@ monochrome slider and an inline listbox. Premium is required to save; a
 reader without it still sees chapters and speakers, and **See plans**
 goes to `/pricing`. The panel reads
 `GET /api/jobs/[id]/studio` and writes casting, pauses, speed, and volume
-through `PUT`. The casting tab previews
-`"N sections will re-render"` before a voice change. The read-along
-transcript can regenerate a section and open take history. Export
+through `PUT`. The player prefetches that Studio payload on mount so the
+sheet opens with the tabs already filled. Selecting a section seeks the
+book to that section’s start, and Studio opens on the section now playing.
+The casting tab previews
+`"N sections will re-render"` before a voice change. Casting and Sections
+can audition a short clip (`POST /api/jobs/[id]/studio/preview`, Premium,
+about 250 characters) without saving. Speed and volume alone replay the
+stored section with playback rate and gain. The Music tab can preview the
+narration against the bed (`GET /api/jobs/[id]/studio/music/audio`) and
+the bed slider changes that gain live. Dialogue turns can take a
+character voice; a section whose turns resolve to more than one voice is
+spoken turn by turn on the worker and stitched with a 200 ms pause.
+A single resolved voice keeps the one-pass section path. Pronunciation
+can test a draft respelling and offers deterministic proper-noun
+suggestions from the book. Voice lists group Cloned and Catalog.
+The read-along transcript can regenerate a section, play a stored take,
+and open take history. Export
 (`GET /api/jobs/[id]/export`) offers MP3 or WAV, a full-book file or a
 per-chapter ZIP, and SRT. `format=srt` downloads subtitles alone;
 `format=mp3&pack=file&srt=1` returns a ZIP of the MP3 and the SRT.

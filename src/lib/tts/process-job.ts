@@ -187,6 +187,12 @@ import {
 import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
 import { hydrateStudioSections } from "@/lib/tts/studio-hydrate";
 import { scheduleDialogueDetection } from "@/lib/tts/studio-detect";
+import {
+  studioCastCacheSuffix,
+  synthesizeMultiVoiceSection,
+} from "@/lib/tts/studio-multivoice";
+import type { StudioAssignment } from "@/lib/tts/studio";
+import type { JobSectionOverride } from "@/lib/tts/studio-sections";
 import { kokoroCacheVariantWithDictionary } from "@/lib/tts/kokoro-pronunciation";
 import {
   activePronunciationEntries,
@@ -3173,6 +3179,10 @@ async function runClaimedTick(
             studioSpeed,
             pronunciationEntries,
             dictSuffix,
+            studioAssignment: studioHydrated?.assignment ?? null,
+            studioOverride: studioOverrides.get(index) ?? null,
+            defaultVoiceId: job.catalog_voice_id,
+            userId: job.user_id,
             openingAudio,
             clonePin: sectionClonePin,
             omnivoiceReferencePace:
@@ -5706,6 +5716,10 @@ async function synthesizeChecked(
     studioSpeed?: number | null;
     pronunciationEntries?: readonly PronunciationEntry[];
     dictSuffix?: string;
+    studioAssignment?: StudioAssignment | null;
+    studioOverride?: JobSectionOverride | null;
+    defaultVoiceId?: string | null;
+    userId?: string | null;
     useCache?: boolean;
   },
   rate: SpeechRate
@@ -5783,6 +5797,10 @@ async function synthesizeSettled(
     studioSpeed?: number | null;
     pronunciationEntries?: readonly PronunciationEntry[];
     dictSuffix?: string;
+    studioAssignment?: StudioAssignment | null;
+    studioOverride?: JobSectionOverride | null;
+    defaultVoiceId?: string | null;
+    userId?: string | null;
     useCache?: boolean;
   },
   rate: SpeechRate
@@ -5948,6 +5966,10 @@ async function synthesizeSection(args: {
   studioSpeed?: number | null;
   pronunciationEntries?: readonly PronunciationEntry[];
   dictSuffix?: string;
+  studioAssignment?: StudioAssignment | null;
+  studioOverride?: JobSectionOverride | null;
+  defaultVoiceId?: string | null;
+  userId?: string | null;
 }): Promise<SynthesisFailure | SynthesisSuccess> {
   const { resolveStylePrompt } = await import("@/lib/tts/resolve-style-prompt");
   const {
@@ -5982,6 +6004,107 @@ async function synthesizeSection(args: {
     spokenBase,
     args.pronunciationEntries ?? []
   );
+
+  const mixedCastSuffix =
+    args.frozen && args.studioAssignment
+      ? studioCastCacheSuffix({
+          text: args.frozen.text || sectionText,
+          section: args.frozen,
+          override: args.studioOverride,
+          assignment: args.studioAssignment,
+          defaultVoiceId: args.defaultVoiceId ?? args.catalog?.id ?? null,
+        })
+      : "";
+  const dictSuffix = `${args.dictSuffix ?? ""}${mixedCastSuffix}`;
+
+  if (mixedCastSuffix && args.frozen && args.studioAssignment) {
+    const cacheEnabled =
+      args.useCache !== false &&
+      process.env.TTS_SECTION_CACHE !== "0" &&
+      !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1");
+    const mixedSpeed =
+      typeof args.studioSpeed === "number" && Number.isFinite(args.studioSpeed)
+        ? Math.min(1.5, Math.max(0.75, args.studioSpeed))
+        : undefined;
+    const mixedKey =
+      args.clonePin === "omnivoice"
+        ? omnivoiceTakehomeSectionCacheKey({
+            text: synthText,
+            voiceId: args.voiceId,
+            model: modelId,
+            index: args.index,
+            attempt: 0,
+            narrationSpeed: ttsOptions.narrationSpeed,
+            referencePace: args.omnivoiceReferencePace,
+            catalogVoiceId: args.catalog?.id,
+            pauseStyle: ttsOptions.pauseStyle,
+            dictSuffix,
+          })
+        : takehomeSectionCacheKey({
+            text: args.frozen.text || sectionText,
+            voiceId: args.voiceId,
+            model: modelId,
+            index: args.index,
+            attempt: 0,
+            speed: mixedSpeed,
+            providerId: args.provider.id,
+            catalogVoiceId: args.catalog?.id,
+            clonePin: args.clonePin,
+            dictSuffix,
+          });
+    if (cacheEnabled) {
+      const cachedMp3 = await readSectionCache(mixedKey, "mp3");
+      if (cachedMp3 && !isEmptyOrSilentAudio(cachedMp3)) {
+        return {
+          ok: true,
+          audio: cachedMp3,
+          contentType: "audio/mpeg",
+          extension: "mp3",
+        };
+      }
+      const cachedWav = await readSectionCache(mixedKey, "wav");
+      if (cachedWav && !isEmptyOrSilentAudio(cachedWav)) {
+        return {
+          ok: true,
+          audio: cachedWav,
+          contentType: "audio/wav",
+          extension: "wav",
+        };
+      }
+    }
+    try {
+      const mixed = await synthesizeMultiVoiceSection({
+        userId: args.userId ?? null,
+        text: args.frozen.text || sectionText,
+        section: args.frozen,
+        override: args.studioOverride,
+        assignment: args.studioAssignment,
+        defaultVoiceId: args.defaultVoiceId ?? args.catalog?.id ?? null,
+        pronunciationEntries: args.pronunciationEntries,
+        speed: args.studioSpeed,
+        abortSignal: args.abortSignal,
+      });
+      if (mixed) {
+        if (cacheEnabled) {
+          await writeSectionCache(
+            mixedKey,
+            mixed.extension,
+            mixed.audio,
+            mixed.contentType
+          );
+        }
+        return {
+          ok: true,
+          audio: mixed.audio,
+          contentType: mixed.contentType,
+          extension: mixed.extension,
+        };
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : "Dialogue casting failed";
+      return { ok: false, error: lastError };
+    }
+  }
 
   const maxAttempts =
     args.localOpenerOnly || args.kokoroGpuOnly
@@ -6046,7 +6169,7 @@ async function synthesizeSection(args: {
             referencePace: args.omnivoiceReferencePace,
             catalogVoiceId: args.catalog?.id,
             pauseStyle: ttsOptions.pauseStyle,
-            dictSuffix: args.dictSuffix,
+            dictSuffix,
           })
         : takehomeSectionCacheKey({
             text: cacheSource,
@@ -6058,7 +6181,7 @@ async function synthesizeSection(args: {
             providerId: args.provider.id,
             catalogVoiceId: args.catalog?.id,
             clonePin: args.clonePin,
-            dictSuffix: args.dictSuffix,
+            dictSuffix,
           });
     const cacheEnabled =
       args.useCache !== false &&

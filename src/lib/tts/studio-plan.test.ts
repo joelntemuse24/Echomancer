@@ -29,6 +29,18 @@ describe("studio apply scopes", () => {
     expect(indexesForScope({ sections, scope: "section", sectionIndex: 1 })).toEqual([1]);
     expect(indexesForScope({ sections, scope: "chapter", chapterIndex: 0 })).toEqual([0, 1]);
     expect(indexesForScope({ sections, scope: "speaker", speaker: "Mara" })).toEqual([0, 2]);
+    expect(
+      indexesForScope({
+        sections: [
+          {
+            ...section(0, 0),
+            text: `"Stay here," said Mara.`,
+          },
+        ],
+        scope: "speaker",
+        speaker: "Mara",
+      })
+    ).toEqual([0]);
     expect(indexesForScope({ sections, scope: "all" })).toEqual([0, 1, 2]);
   });
 

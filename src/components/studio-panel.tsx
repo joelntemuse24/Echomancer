@@ -2,9 +2,22 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { usePlayback } from "@/components/playback-provider";
 import { StudioSectionActions } from "@/components/studio-section-actions";
 import { InlineSelect } from "@/components/ui/inline-select";
 import { Slider } from "@/components/ui/slider";
+import {
+  pauseMainPlayer,
+  playMusicMix,
+  playStudioBlob,
+  playStudioUrl,
+  setMusicBedGain,
+  stopStudioAudition,
+} from "@/lib/studio/audition";
+import {
+  invalidateStudioPrefetch,
+  prefetchStudio,
+} from "@/lib/studio/prefetch";
 
 type Scope = "section" | "chapter" | "all" | "speaker";
 type StudioTab = "cast" | "sections" | "pronounce" | "export" | "music";
@@ -19,6 +32,12 @@ interface StudioSection {
   preDelayMs: number;
   speed: number | null;
   volumeDb: number;
+  audioUrl?: string | null;
+}
+
+interface SpeakerStat {
+  lines: number;
+  sections: number;
 }
 
 interface StudioPayload {
@@ -26,6 +45,8 @@ interface StudioPayload {
   assignment: { byChapter: Record<string, string>; bySpeaker: Record<string, string> };
   chapters: Array<{ index: number; title: string | null; speakers: string[]; sectionCount: number }>;
   speakers: string[];
+  speakerStats?: Record<string, SpeakerStat>;
+  suggestions?: string[];
   sections: StudioSection[];
   dialogueStatus: string;
   music: { enabled: boolean; volumeDb: number; duckRatio: number; present: boolean };
@@ -35,6 +56,7 @@ interface StudioPayload {
 interface VoiceOption {
   id: string;
   name: string;
+  group: "Cloned" | "Catalog";
 }
 
 interface PronunciationEntry {
@@ -75,6 +97,22 @@ function formatDb(value: number): string {
   if (value > 0) return `+${abs} dB`;
   if (value < 0) return `−${abs} dB`;
   return "0.0 dB";
+}
+
+function sectionAudioUrl(
+  jobId: string,
+  index: number,
+  storedUrl?: string | null
+): string {
+  if (storedUrl) return storedUrl;
+  return `/api/storage/audiobooks/${jobId}/sections/${String(index).padStart(4, "0")}.mp3`;
+}
+
+function speakerStatLabel(name: string, stats: SpeakerStat | undefined): string {
+  if (!stats) return name;
+  const lineWord = stats.lines === 1 ? "line" : "lines";
+  const sectionWord = stats.sections === 1 ? "section" : "sections";
+  return `${name} · ${stats.lines} ${lineWord} across ${stats.sections} ${sectionWord}`;
 }
 
 function StudioSwitch({
@@ -156,15 +194,21 @@ export function StudioPanel({
   jobId,
   open,
   onClose,
+  currentSectionIndex = 0,
+  onSeekSection,
 }: {
   jobId: string;
   open: boolean;
   onClose: () => void;
+  currentSectionIndex?: number;
+  onSeekSection?: (index: number) => void;
 }) {
+  const { audioRef, playing } = usePlayback();
   const [tab, setTab] = useState<StudioTab>("cast");
   const [studio, setStudio] = useState<StudioPayload | null>(null);
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [entries, setEntries] = useState<PronunciationEntry[]>([]);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [scope, setScope] = useState<Scope>("chapter");
@@ -182,51 +226,90 @@ export function StudioPanel({
   const [exportSrt, setExportSrt] = useState(false);
   const [musicVolumeDb, setMusicVolumeDb] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [audition, setAudition] = useState<string | null>(null);
+  const [suggestOpen, setSuggestOpen] = useState(true);
   const sheetRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const spokenRef = useRef<HTMLInputElement>(null);
   const didFocus = useRef(false);
+  const syncedOpen = useRef(false);
   const headingId = useId();
 
-  const load = useCallback(async () => {
-    const [studioRes, voicesRes, dictRes] = await Promise.all([
-      fetch(`/api/jobs/${jobId}/studio`),
-      fetch("/api/tts/voices"),
-      fetch(`/api/jobs/${jobId}/pronunciation`),
-    ]);
-    if (!studioRes.ok) throw new Error("Could not open Studio");
-    const payload = (await studioRes.json()) as StudioPayload;
-    setStudio(payload);
-    setMusicVolumeDb(payload.music.volumeDb);
-    if (payload.speakers[0]) setSpeaker(payload.speakers[0]);
-    let listed: VoiceOption[] = [];
-    if (voicesRes.ok) {
-      const body = (await voicesRes.json()) as {
-        voices?: Array<{ id: string; name?: string; displayName?: string }>;
-      };
-      listed = (body.voices ?? []).map((voice) => ({
-        id: voice.id,
-        name: voice.displayName || voice.name || voice.id,
-      }));
+  const applyPayload = useCallback(
+    (payload: StudioPayload, listed: VoiceOption[], dict: PronunciationEntry[], nextSuggestions: string[]) => {
+      setStudio(payload);
+      setMusicVolumeDb(payload.music.volumeDb);
+      if (payload.speakers[0]) setSpeaker((current) => current || payload.speakers[0]!);
       setVoices(listed);
-    }
-    const assigned =
-      payload.assignment.byChapter[String(chapterIndex)] || payload.defaultVoiceId || "";
-    const listedIds = new Set(listed.map((voice) => voice.id));
-    if (assigned && (listedIds.size === 0 || listedIds.has(assigned))) setVoiceId(assigned);
-    else if (listed[0]) setVoiceId(listed[0].id);
-    if (dictRes.ok) {
-      const body = (await dictRes.json()) as { entries: PronunciationEntry[] };
-      setEntries(body.entries);
-    }
-  }, [jobId, chapterIndex]);
+      const assigned =
+        payload.assignment.byChapter[String(chapterIndex)] || payload.defaultVoiceId || "";
+      const listedIds = new Set(listed.map((voice) => voice.id));
+      if (assigned && (listedIds.size === 0 || listedIds.has(assigned))) setVoiceId(assigned);
+      else if (listed[0]) setVoiceId(listed[0].id);
+      setEntries(dict);
+      setSuggestions(nextSuggestions.length ? nextSuggestions : payload.suggestions ?? []);
+    },
+    [chapterIndex]
+  );
+
+  const load = useCallback(async (fresh = false) => {
+    if (fresh) invalidateStudioPrefetch(jobId);
+    const packed = await prefetchStudio(jobId);
+    const payload = packed.studio as StudioPayload;
+    const voiceBody = packed.voices as {
+      voices?: Array<{ id: string; name?: string; displayName?: string }>;
+    };
+    const listed = (voiceBody.voices ?? []).map((voice) => ({
+      id: voice.id,
+      name: voice.displayName || voice.name || voice.id,
+      group: voice.id.startsWith("clone:") ? ("Cloned" as const) : ("Catalog" as const),
+    }));
+    const dictBody = packed.pronunciation as {
+      entries?: PronunciationEntry[];
+      suggestions?: string[];
+    };
+    applyPayload(payload, listed, dictBody.entries ?? [], dictBody.suggestions ?? []);
+  }, [jobId, applyPayload]);
 
   useEffect(() => {
-    if (!open) return;
+    return () => {
+      stopStudioAudition();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      syncedOpen.current = false;
+      stopStudioAudition();
+      setAudition(null);
+      return;
+    }
     setError(null);
     void load().catch((err: unknown) => {
       setError(err instanceof Error ? err.message : "Could not open Studio");
     });
   }, [open, load]);
+
+  useEffect(() => {
+    if (!open || !studio || syncedOpen.current) return;
+    syncedOpen.current = true;
+    const index = Number.isInteger(currentSectionIndex) ? currentSectionIndex : 0;
+    setSectionIndex(index);
+    const row = studio?.sections.find((section) => section.index === index);
+    if (row) {
+      setChapterIndex(row.chapterIndex);
+      setDelayMs(row.preDelayMs);
+      setSpeed(row.speed ?? 1);
+      setVolumeDb(row.volumeDb);
+    }
+  }, [open, currentSectionIndex, studio]);
+
+  useEffect(() => {
+    if (playing) {
+      stopStudioAudition();
+      setAudition(null);
+    }
+  }, [playing]);
 
   const selectedSection = studio?.sections.find((section) => section.index === sectionIndex);
 
@@ -285,6 +368,54 @@ export function StudioPanel({
     };
   }, [open, onClose]);
 
+  const selectSection = (index: number) => {
+    setSectionIndex(index);
+    const row = studio?.sections.find((section) => section.index === index);
+    if (row) {
+      setChapterIndex(row.chapterIndex);
+      setDelayMs(row.preDelayMs);
+      setSpeed(row.speed ?? 1);
+      setVolumeDb(row.volumeDb);
+    }
+    onSeekSection?.(index);
+  };
+
+  const stopAudition = () => {
+    stopStudioAudition();
+    setAudition(null);
+  };
+
+  const playPreviewClip = async (body: Record<string, unknown>, key: string) => {
+    if (audition === key) {
+      stopAudition();
+      return;
+    }
+    pauseMainPlayer(audioRef.current);
+    setError(null);
+    try {
+      const response = await fetch(`/api/jobs/${jobId}/studio/preview`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (response.status === 402) {
+        setError("Studio is part of Premium.");
+        return;
+      }
+      if (!response.ok) throw new Error("Could not preview that clip");
+      const blob = await response.blob();
+      await playStudioBlob(blob, {
+        playbackRate: 1,
+        volumeDb: typeof body.volumeDb === "number" ? body.volumeDb : 0,
+        onEnded: () => setAudition(null),
+      });
+      setAudition(key);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not preview that clip");
+      setAudition(null);
+    }
+  };
+
   if (!open) return null;
 
   const locked = Boolean(studio && !studio.entitled);
@@ -309,7 +440,7 @@ export function StudioPanel({
         return;
       }
       if (!response.ok) throw new Error("Could not save Studio");
-      await load();
+      await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save Studio");
     } finally {
@@ -321,9 +452,16 @@ export function StudioPanel({
     const index = TABS.findIndex(([id]) => id === tab);
     const next = (index + direction + TABS.length) % TABS.length;
     const nextTab = TABS[next]![0];
+    stopAudition();
     setTab(nextTab);
     tabRefs.current[next]?.focus();
   };
+
+  const voiceOptions = voices.map((voice) => ({
+    value: voice.id,
+    label: voice.name,
+    group: voice.group,
+  }));
 
   return (
     <div
@@ -378,7 +516,10 @@ export function StudioPanel({
                 ? "border-b border-foreground text-foreground"
                 : "border-b border-transparent text-muted-foreground"
             }`}
-            onClick={() => setTab(id)}
+            onClick={() => {
+              if (id !== tab) stopAudition();
+              setTab(id);
+            }}
           >
             {label}
           </button>
@@ -412,7 +553,7 @@ export function StudioPanel({
               label="Voice"
               value={voiceId}
               serif
-              options={voices.map((voice) => ({ value: voice.id, label: voice.name }))}
+              options={voiceOptions}
               onChange={setVoiceId}
             />
             <fieldset className="space-y-1">
@@ -440,7 +581,7 @@ export function StudioPanel({
                   value: String(section.index),
                   label: `Section ${section.index + 1}`,
                 }))}
-                onChange={(next) => setSectionIndex(Number(next))}
+                onChange={(next) => selectSection(Number(next))}
               />
             ) : null}
             {scope === "chapter" ? (
@@ -451,16 +592,31 @@ export function StudioPanel({
                   value: String(chapter.index),
                   label: chapter.title || `Chapter ${chapter.index + 1}`,
                 }))}
-                onChange={(next) => setChapterIndex(Number(next))}
+                onChange={(next) => {
+                  const chapter = Number(next);
+                  setChapterIndex(chapter);
+                  const first = studio.sections.find((section) => section.chapterIndex === chapter);
+                  if (first) selectSection(first.index);
+                }}
               />
             ) : null}
             {scope === "speaker" ? (
-              <InlineSelect
-                label="Speaker"
-                value={speaker}
-                options={studio.speakers.map((name) => ({ value: name, label: name }))}
-                onChange={setSpeaker}
-              />
+              <>
+                <InlineSelect
+                  label="Speaker"
+                  value={speaker}
+                  options={studio.speakers.map((name) => ({
+                    value: name,
+                    label: speakerStatLabel(name, studio.speakerStats?.[name]),
+                  }))}
+                  onChange={setSpeaker}
+                />
+                {studio.speakerStats?.[speaker] ? (
+                  <p className="text-xs text-muted-foreground">
+                    {speakerStatLabel(speaker, studio.speakerStats[speaker])}
+                  </p>
+                ) : null}
+              </>
             ) : null}
             <p className="text-xs text-muted-foreground">
               {preview ?? "Choose a voice to see how many sections will re-render."}
@@ -486,6 +642,21 @@ export function StudioPanel({
               </button>
               <button
                 type="button"
+                disabled={busy || locked || !voiceId}
+                title={lockTitle}
+                aria-describedby={lockDescribedBy}
+                className={quietAction}
+                onClick={() =>
+                  void playPreviewClip(
+                    { sectionIndex, voiceId, speed, volumeDb },
+                    "cast-preview"
+                  )
+                }
+              >
+                {audition === "cast-preview" ? "Stop preview" : "Preview"}
+              </button>
+              <button
+                type="button"
                 disabled={busy || locked}
                 title={lockTitle}
                 aria-describedby={lockDescribedBy}
@@ -498,8 +669,20 @@ export function StudioPanel({
             <ul className="space-y-2 text-xs text-muted-foreground">
               {studio.chapters.map((chapter) => (
                 <li key={chapter.index}>
-                  {chapter.title || `Chapter ${chapter.index + 1}`} · {chapter.sectionCount} sections
-                  {chapter.speakers.length ? ` · ${chapter.speakers.join(", ")}` : ""}
+                  <button
+                    type="button"
+                    className="inline-flex min-h-11 items-center text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    onClick={() => {
+                      setChapterIndex(chapter.index);
+                      const first = studio.sections.find(
+                        (section) => section.chapterIndex === chapter.index
+                      );
+                      if (first) selectSection(first.index);
+                    }}
+                  >
+                    {chapter.title || `Chapter ${chapter.index + 1}`} · {chapter.sectionCount} sections
+                    {chapter.speakers.length ? ` · ${chapter.speakers.join(", ")}` : ""}
+                  </button>
                 </li>
               ))}
             </ul>
@@ -517,14 +700,7 @@ export function StudioPanel({
                   section.preDelayMs > 0 ? ` · pause ${(section.preDelayMs / 1000).toFixed(1)}s` : ""
                 }`,
               }))}
-              onChange={(next) => {
-                const index = Number(next);
-                setSectionIndex(index);
-                const row = studio.sections.find((section) => section.index === index);
-                setDelayMs(row?.preDelayMs ?? 0);
-                setSpeed(row?.speed ?? 1);
-                setVolumeDb(row?.volumeDb ?? 0);
-              }}
+              onChange={(next) => selectSection(Number(next))}
             />
             {selectedSection?.preDelayMs ? (
               <p className="text-xs text-muted-foreground">
@@ -606,6 +782,44 @@ export function StudioPanel({
               </button>
               <button
                 type="button"
+                disabled={busy || locked || !selectedSection}
+                title={lockTitle}
+                aria-describedby={lockDescribedBy}
+                className={quietAction}
+                onClick={async () => {
+                  if (audition === "section-preview") {
+                    stopAudition();
+                    return;
+                  }
+                  const savedVoice = selectedSection?.voiceId || studio.defaultVoiceId || "";
+                  const voiceChanged = Boolean(voiceId && savedVoice && voiceId !== savedVoice);
+                  pauseMainPlayer(audioRef.current);
+                  if (!voiceChanged) {
+                    try {
+                      await playStudioUrl(
+                        sectionAudioUrl(jobId, sectionIndex, selectedSection?.audioUrl),
+                        {
+                          playbackRate: speed,
+                          volumeDb,
+                          onEnded: () => setAudition(null),
+                        }
+                      );
+                      setAudition("section-preview");
+                    } catch {
+                      setError("Could not preview that section");
+                    }
+                    return;
+                  }
+                  await playPreviewClip(
+                    { sectionIndex, voiceId, speed, volumeDb },
+                    "section-preview"
+                  );
+                }}
+              >
+                {audition === "section-preview" ? "Stop preview" : "Preview"}
+              </button>
+              <button
+                type="button"
                 disabled={busy || locked}
                 title={lockTitle}
                 aria-describedby={lockDescribedBy}
@@ -665,6 +879,7 @@ export function StudioPanel({
             <label className="block">
               <span className={groupLabel}>Spoken respelling</span>
               <input
+                ref={spokenRef}
                 className={fieldClass}
                 value={spoken}
                 disabled={locked}
@@ -673,6 +888,37 @@ export function StudioPanel({
                 onChange={(event) => setSpoken(event.target.value)}
               />
             </label>
+            {suggestions.length > 0 ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  className={quietAction}
+                  onClick={() => setSuggestOpen((value) => !value)}
+                >
+                  {suggestOpen ? "Hide suggestions" : "Suggested from this book"}
+                </button>
+                {suggestOpen ? (
+                  <div className="flex flex-wrap gap-x-4">
+                    {suggestions.map((term) => (
+                      <button
+                        key={term}
+                        type="button"
+                        className={quietAction}
+                        disabled={locked}
+                        title={lockTitle}
+                        aria-describedby={lockDescribedBy}
+                        onClick={() => {
+                          setPhrase(term);
+                          spokenRef.current?.focus();
+                        }}
+                      >
+                        {term}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-x-5 border-t border-foreground/10 pt-4">
               <button
                 type="button"
@@ -691,7 +937,7 @@ export function StudioPanel({
                     if (!response.ok) throw new Error("Could not save pronunciation");
                     setPhrase("");
                     setSpoken("");
-                    await load();
+                    await load(true);
                   } catch (err) {
                     setError(err instanceof Error ? err.message : "Could not save pronunciation");
                   } finally {
@@ -700,6 +946,24 @@ export function StudioPanel({
                 }}
               >
                 Save for this book
+              </button>
+              <button
+                type="button"
+                disabled={busy || locked || !spoken.trim()}
+                title={lockTitle}
+                aria-describedby={lockDescribedBy}
+                className={quietAction}
+                onClick={() =>
+                  void playPreviewClip(
+                    {
+                      spoken: spoken.trim(),
+                      voiceId: studio.defaultVoiceId || voiceId,
+                    },
+                    "pronounce-draft"
+                  )
+                }
+              >
+                {audition === "pronounce-draft" ? "Stop" : "Test"}
               </button>
               <button
                 type="button"
@@ -718,7 +982,7 @@ export function StudioPanel({
                     if (!response.ok) throw new Error("Could not save pronunciation");
                     setPhrase("");
                     setSpoken("");
-                    await load();
+                    await load(true);
                   } catch (err) {
                     setError(err instanceof Error ? err.message : "Could not save pronunciation");
                   } finally {
@@ -736,21 +1000,41 @@ export function StudioPanel({
                     {entry.phrase} → {entry.spoken}
                     {entry.jobId ? "" : " · all books"}
                   </span>
-                  <button
-                    type="button"
-                    className={quietAction}
-                    disabled={locked}
-                    title={lockTitle}
-                    aria-describedby={lockDescribedBy}
-                    onClick={async () => {
-                      await fetch(`/api/jobs/${jobId}/pronunciation?id=${entry.id}`, {
-                        method: "DELETE",
-                      });
-                      await load();
-                    }}
-                  >
-                    Remove
-                  </button>
+                  <span className="flex items-center">
+                    <button
+                      type="button"
+                      className={quietAction}
+                      disabled={locked}
+                      title={lockTitle}
+                      aria-describedby={lockDescribedBy}
+                      onClick={() =>
+                        void playPreviewClip(
+                          {
+                            spoken: entry.spoken,
+                            voiceId: studio.defaultVoiceId || voiceId,
+                          },
+                          `pronounce-${entry.id}`
+                        )
+                      }
+                    >
+                      {audition === `pronounce-${entry.id}` ? "Stop" : "Test"}
+                    </button>
+                    <button
+                      type="button"
+                      className={quietAction}
+                      disabled={locked}
+                      title={lockTitle}
+                      aria-describedby={lockDescribedBy}
+                      onClick={async () => {
+                        await fetch(`/api/jobs/${jobId}/pronunciation?id=${entry.id}`, {
+                          method: "DELETE",
+                        });
+                        await load(true);
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </span>
                 </li>
               ))}
             </ul>
@@ -879,7 +1163,7 @@ export function StudioPanel({
                       setError("Could not upload that audio file.");
                       return;
                     }
-                    await load();
+                    await load(true);
                   }}
                 />
               </label>
@@ -895,7 +1179,7 @@ export function StudioPanel({
                   headers: { "content-type": "application/json" },
                   body: JSON.stringify({ enabled: next }),
                 });
-                await load();
+                await load(true);
               }}
             >
               Mix under narration
@@ -915,17 +1199,55 @@ export function StudioPanel({
                 disabled={locked}
                 aria-describedby={lockDescribedBy}
                 title={lockTitle}
-                onValueChange={(next) => setMusicVolumeDb(next[0] ?? 0)}
+                onValueChange={(next) => {
+                  const value = next[0] ?? 0;
+                  setMusicVolumeDb(value);
+                  setMusicBedGain(value);
+                }}
                 onValueCommit={async (next) => {
                   await fetch(`/api/jobs/${jobId}/studio/music`, {
                     method: "POST",
                     headers: { "content-type": "application/json" },
                     body: JSON.stringify({ volumeDb: next[0] ?? 0 }),
                   });
-                  await load();
+                  await load(true);
                 }}
               />
             </div>
+            {studio.music.present ? (
+              <button
+                type="button"
+                disabled={locked}
+                title={lockTitle}
+                aria-describedby={lockDescribedBy}
+                className={quietAction}
+                onClick={async () => {
+                  if (audition === "music-mix") {
+                    stopAudition();
+                    return;
+                  }
+                  pauseMainPlayer(audioRef.current);
+                  try {
+                    await playMusicMix({
+                      narrationUrl: sectionAudioUrl(
+                        jobId,
+                        sectionIndex,
+                        selectedSection?.audioUrl
+                      ),
+                      bedUrl: `/api/jobs/${jobId}/studio/music/audio`,
+                      bedVolumeDb: musicVolumeDb,
+                      onEnded: () => setAudition(null),
+                    });
+                    setAudition("music-mix");
+                  } catch {
+                    setError("Could not preview that mix");
+                    setAudition(null);
+                  }
+                }}
+              >
+                {audition === "music-mix" ? "Stop" : "Preview mix"}
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>
