@@ -24,8 +24,8 @@ import {
   upsertJobSection,
 } from "@/lib/tts/studio-sections";
 import { indexesForScope, previewRerenderCount, type StudioApplyScope } from "@/lib/tts/studio-plan";
-import { requeueStudioSections } from "@/lib/tts/studio-requeue";
-import { remasterStudioSections } from "@/lib/tts/studio-remaster";
+import { requeueStudioSections, studioJobBusyError } from "@/lib/tts/studio-requeue";
+import { remasterStudioSectionsOnHost } from "@/lib/tts/studio-audio-dispatch";
 import { hydrateStudioSections } from "@/lib/tts/studio-hydrate";
 import { loadFrozenScript } from "@/lib/tts/frozen-script";
 
@@ -127,6 +127,7 @@ export async function PUT(
       const speakers = await detectAndStoreSpeakers(id);
       return NextResponse.json({ ok: true, speakers });
     }
+    if (!body.preview && job.status === "processing") throw studioJobBusyError();
 
     const outline = await speakableTextForJob(id);
     const frozen = await loadFrozenScript(id);
@@ -281,23 +282,25 @@ export async function PUT(
       nextOverrides: afterOverrides,
     });
 
-    const volumeOnly =
-      body.volumeDb !== undefined &&
-      body.speed === undefined &&
-      !voiceId &&
-      body.preDelayMs == null;
-    const delayOnly =
-      body.preDelayMs != null &&
-      body.speed === undefined &&
-      !voiceId &&
-      body.volumeDb === undefined;
+    const remasterIndexes: number[] = [];
+    for (const [index, after] of afterOverrides) {
+      const before = currentOverrides.get(index);
+      if (
+        (before?.preDelayMs ?? 0) !== (after.preDelayMs ?? 0) ||
+        (before?.volumeDb ?? 0) !== (after.volumeDb ?? 0)
+      ) {
+        remasterIndexes.push(index);
+      }
+    }
 
     let rerendered = 0;
-    if ((volumeOnly || delayOnly) && (scopedIndexes.length || delayIndexes.length)) {
-      await remasterStudioSections(id, delayOnly ? delayIndexes : scopedIndexes);
-    } else if (!volumeOnly && !delayOnly && preview.indexes.length > 0 && job.status !== "queued") {
+    if (preview.indexes.length > 0 && job.status !== "queued") {
+      if (job.status === "processing") throw studioJobBusyError();
       const result = await requeueStudioSections({ jobId: id, indexes: preview.indexes });
       rerendered = result.requeued;
+    } else if (preview.indexes.length === 0 && remasterIndexes.length > 0) {
+      if (job.status === "processing") throw studioJobBusyError();
+      await remasterStudioSectionsOnHost(id, remasterIndexes);
     }
 
     return NextResponse.json({

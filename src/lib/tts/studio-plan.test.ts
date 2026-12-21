@@ -44,4 +44,32 @@ describe("studio apply scopes", () => {
     expect(preview.count).toBe(2);
     expect(preview.indexes).toEqual([0, 1]);
   });
+
+  it("treats a missing speed and 1 as the same pace", () => {
+    const preview = previewRerenderCount({
+      sections,
+      assignment: { byChapter: {}, bySpeaker: {} },
+      overrides: new Map(),
+      defaultVoiceId: "drew",
+      nextAssignment: { byChapter: {}, bySpeaker: {} },
+      nextOverrides: new Map([
+        [
+          0,
+          {
+            jobId: "book",
+            sectionIndex: 0,
+            voiceId: null,
+            speaker: null,
+            preDelayMs: 800,
+            speed: 1,
+            volumeDb: -2,
+            textOverride: null,
+            selectedTakeId: null,
+          },
+        ],
+      ]),
+    });
+    expect(preview.count).toBe(0);
+    expect(preview.indexes).toEqual([]);
+  });
 });

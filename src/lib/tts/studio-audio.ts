@@ -14,7 +14,12 @@ export function looksLikeAudio(bytes: Buffer): boolean {
   if (bytes.length < 12) return false;
   if (bytes.subarray(0, 3).toString("ascii") === "ID3") return true;
   if (bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0) return true;
-  if (bytes.subarray(0, 4).toString("ascii") === "RIFF") return true;
+  if (
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WAVE"
+  ) {
+    return true;
+  }
   if (bytes.subarray(0, 4).toString("ascii") === "fLaC") return true;
   if (bytes.subarray(0, 4).toString("ascii") === "OggS") return true;
   if (bytes.subarray(4, 8).toString("ascii") === "ftyp") return true;

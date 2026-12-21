@@ -7,8 +7,8 @@ import {
   clampVolumeDb,
   upsertJobSection,
 } from "@/lib/tts/studio-sections";
-import { requeueStudioSections } from "@/lib/tts/studio-requeue";
-import { remasterStudioSections } from "@/lib/tts/studio-remaster";
+import { requeueStudioSections, studioJobBusyError } from "@/lib/tts/studio-requeue";
+import { remasterStudioSectionsOnHost } from "@/lib/tts/studio-audio-dispatch";
 
 export async function POST(
   request: NextRequest,
@@ -17,7 +17,7 @@ export async function POST(
   try {
     const session = await requireSession(request);
     const { id, index: rawIndex } = await context.params;
-    await requireOwnedJob(request, id);
+    const { job } = await requireOwnedJob(request, id);
     if (!(await studioEntitled(session.userId))) {
       return NextResponse.json(
         { error: "Studio is part of Premium.", code: "STUDIO_NOT_IN_PLAN" },
@@ -34,6 +34,7 @@ export async function POST(
       speed?: number;
       volumeDb?: number;
     };
+    if (job.status === "processing") throw studioJobBusyError();
     const patch: Parameters<typeof upsertJobSection>[2] = {};
     if (typeof body.text === "string" && body.text.trim()) patch.textOverride = body.text.trim();
     if (typeof body.voiceId === "string" && body.voiceId.trim()) patch.voiceId = body.voiceId.trim();
@@ -44,7 +45,7 @@ export async function POST(
     const needsSynth =
       patch.textOverride != null || patch.voiceId != null || patch.speed !== undefined;
     if (!needsSynth && patch.volumeDb !== undefined) {
-      await remasterStudioSections(id, [index]);
+      await remasterStudioSectionsOnHost(id, [index]);
       return NextResponse.json({ ok: true, remastered: true, index });
     }
     const result = await requeueStudioSections({ jobId: id, indexes: [index] });

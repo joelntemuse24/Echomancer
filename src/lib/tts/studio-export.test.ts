@@ -26,6 +26,8 @@ describe("music bed validation", () => {
   it("accepts ID3 and WAV headers and rejects a text file", () => {
     expect(looksLikeAudio(Buffer.from("ID3........."))).toBe(true);
     expect(looksLikeAudio(Buffer.from("RIFF....WAVE"))).toBe(true);
+    expect(looksLikeAudio(Buffer.from("RIFF....WEBP"))).toBe(false);
+    expect(looksLikeAudio(Buffer.from("RIFF....AVI "))).toBe(false);
     expect(looksLikeAudio(Buffer.from("not audio at all"))).toBe(false);
   });
 

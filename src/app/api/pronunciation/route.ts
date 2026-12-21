@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleApiError } from "@/lib/errors";
-import { requireSession } from "@/lib/auth/guard";
+import { requireOwnedJob, requireSession } from "@/lib/auth/guard";
 import { studioEntitled } from "@/lib/tts/studio-store";
 import {
   deletePronunciationEntry,
@@ -14,6 +14,7 @@ export async function GET(request: NextRequest) {
   try {
     const session = await requireSession(request);
     const jobId = request.nextUrl.searchParams.get("jobId");
+    if (jobId) await requireOwnedJob(request, jobId);
     const entries = await listPronunciationEntries(session.userId, jobId);
     return NextResponse.json({ entries, entitled: await studioEntitled(session.userId) });
   } catch (error) {
@@ -44,6 +45,7 @@ export async function POST(request: NextRequest) {
       );
     }
     const jobId = typeof body.jobId === "string" && body.jobId.trim() ? body.jobId.trim() : null;
+    if (jobId) await requireOwnedJob(request, jobId);
     const entry = await upsertPronunciationEntry({
       userId: session.userId,
       jobId,

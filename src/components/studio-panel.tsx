@@ -157,6 +157,10 @@ export function StudioPanel({
         setError("Studio is part of Premium.");
         return;
       }
+      if (response.status === 409) {
+        setError("This book is still generating. Wait until it finishes, then try again.");
+        return;
+      }
       if (!response.ok) throw new Error("Could not save Studio");
       await load();
     } catch (err) {
@@ -611,6 +615,14 @@ export function StudioPanel({
                 }`}
               >
                 Download export
+              </a>
+              <a
+                className={`tap inline-flex rounded-md border border-foreground/15 px-3 py-2 ${
+                  studio.entitled ? "" : "pointer-events-none opacity-40"
+                }`}
+                href={`/api/jobs/${jobId}/export?format=srt`}
+              >
+                Download SRT only
               </a>
             </div>
           ) : null}

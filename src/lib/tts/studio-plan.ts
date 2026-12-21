@@ -58,8 +58,8 @@ export function previewRerenderCount(input: {
       assignment: input.nextAssignment,
       defaultVoiceId: input.defaultVoiceId,
     });
-    const beforeSpeed = input.overrides.get(section.index)?.speed ?? null;
-    const afterSpeed = input.nextOverrides.get(section.index)?.speed ?? null;
+    const beforeSpeed = input.overrides.get(section.index)?.speed ?? 1;
+    const afterSpeed = input.nextOverrides.get(section.index)?.speed ?? 1;
     const beforeText = input.overrides.get(section.index)?.textOverride ?? section.text;
     const afterText = input.nextOverrides.get(section.index)?.textOverride ?? section.text;
     if (before !== after || beforeSpeed !== afterSpeed || beforeText !== afterText) {

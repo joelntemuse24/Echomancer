@@ -10,9 +10,21 @@ import type { JobSegment } from "@/lib/tts/types";
 import { downloadFile, uploadFile } from "@/lib/storage";
 import {
   insertSectionTake,
+  listSectionTakes,
   takeStorageKey,
 } from "@/lib/tts/studio-sections";
 import { createHash } from "crypto";
+import { AppError } from "@/lib/errors";
+
+export const STUDIO_JOB_BUSY = "STUDIO_JOB_BUSY";
+
+export function studioJobBusyError(): AppError {
+  return new AppError(
+    STUDIO_JOB_BUSY,
+    "This book is still generating. Wait until it finishes, then try again.",
+    409
+  );
+}
 
 export function reopenStudioSections(
   segments: JobSegment[],
@@ -69,6 +81,7 @@ export async function requeueStudioSections(input: {
     [input.jobId]
   );
   if (!job) return { requeued: 0 };
+  if (job.status === "processing") throw studioJobBusyError();
   const segments = parseSegmentMap(job.segments_json);
   for (const index of input.indexes) {
     const segment = segments.find((row) => row.index === index);
@@ -84,12 +97,12 @@ export async function requeueStudioSections(input: {
   const ready = next.filter((segment) => segment.status === "ready").length;
   const total = job.total_sections && job.total_sections > 0 ? job.total_sections : next.length;
   const lowest = input.indexes.reduce((min, index) => Math.min(min, index), input.indexes[0]!);
-  await execute(
+  const updated = await execute(
     `UPDATE jobs SET status = 'queued', segments_json = ?, next_section_index = ?,
        current_section = ?, progress = ?, audio_storage_path = NULL,
        error_message = NULL, processing_lease_token = NULL, lease_expires_at = NULL,
        download_ready_at = NULL, updated_at = unixepoch()
-     WHERE id = ? AND deleted_at IS NULL`,
+     WHERE id = ? AND deleted_at IS NULL AND status != 'processing'`,
     [
       JSON.stringify(next),
       lowest,
@@ -98,10 +111,41 @@ export async function requeueStudioSections(input: {
       input.jobId,
     ]
   );
+  if (!updated.rowsAffected) throw studioJobBusyError();
   if (job.job_kind === "takehome" || job.job_kind == null) {
     await enqueueTakehomeAdvance(input.jobId, { resume: true });
   }
   return { requeued: input.indexes.length };
+}
+
+/** Keep a regenerated publish so an older take can be restored later. */
+export async function recordPublishedSectionTake(input: {
+  jobId: string;
+  sectionIndex: number;
+  path: string;
+  voiceId?: string | null;
+  text?: string | null;
+}): Promise<void> {
+  const existing = await listSectionTakes(input.jobId, input.sectionIndex);
+  if (existing.length === 0) return;
+  const bytes = await downloadFile(input.path).catch(() => null);
+  if (!bytes || bytes.length === 0) return;
+  const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  const key = takeStorageKey(input.jobId, input.sectionIndex, digest);
+  if (existing.some((take) => take.storageKey === key && take.selected)) return;
+  const slash = key.lastIndexOf("/");
+  await uploadFile(key.slice(0, slash), key.slice(slash + 1), bytes, "audio/mpeg");
+  await insertSectionTake({
+    jobId: input.jobId,
+    sectionIndex: input.sectionIndex,
+    storageKey: key,
+    voiceId: input.voiceId,
+    textHash: input.text
+      ? createHash("sha256").update(input.text, "utf8").digest("hex")
+      : null,
+    textSnapshot: input.text ?? null,
+    selected: true,
+  });
 }
 
 export const USER_TAKEHOME_JOBS_SQL = `SELECT id FROM jobs
@@ -120,8 +164,13 @@ export async function requeueUserPhrase(userId: string, phrase: string): Promise
         .filter((section) => section.text.toLowerCase().includes(needle))
         .map((section) => section.index) ?? [];
     if (indexes.length === 0) continue;
-    const result = await requeueStudioSections({ jobId: job.id, indexes });
-    requeued += result.requeued;
+    try {
+      const result = await requeueStudioSections({ jobId: job.id, indexes });
+      requeued += result.requeued;
+    } catch (error) {
+      if (error instanceof AppError && error.code === STUDIO_JOB_BUSY) continue;
+      throw error;
+    }
   }
   return requeued;
 }

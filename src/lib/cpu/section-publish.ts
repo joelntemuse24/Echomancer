@@ -33,6 +33,7 @@ import {
   applyStudioToSectionAudio,
   applyStudioToStoredSection,
 } from "@/lib/tts/studio-publish";
+import { recordPublishedSectionTake } from "@/lib/tts/studio-requeue";
 
 /** A Xing/Info or WAV header fits in this prefix. The rest of the file stays put. */
 const DURATION_PREFIX_BYTES = 256 * 1024;
@@ -109,7 +110,22 @@ export interface SectionCommit {
   durationSeconds?: number;
 }
 
-export async function commitSectionAudio(input: {
+export async function commitSectionAudio(
+  input: Parameters<typeof commitSectionAudioInner>[0]
+): Promise<SectionCommit> {
+  const result = await commitSectionAudioInner(input);
+  if (result.ready && result.path) {
+    await recordPublishedSectionTake({
+      jobId: input.jobId,
+      sectionIndex: input.index,
+      path: result.path,
+      text: input.sourceText,
+    }).catch(() => undefined);
+  }
+  return result;
+}
+
+async function commitSectionAudioInner(input: {
   jobId: string;
   index: number;
   audio: Buffer;
@@ -484,6 +500,11 @@ async function landedMasterFor(
   if (!landed) return null;
   noteCpuMasterWarm();
   await applyStudioToStoredSection(jobId, segment.index, output);
+  await recordPublishedSectionTake({
+    jobId,
+    sectionIndex: segment.index,
+    path: output,
+  }).catch(() => undefined);
   const durationSeconds = sectionDurationForStore({
     hinted: segment.durationSeconds,
     measured: await durationOfStoredAudio(output),
@@ -658,6 +679,11 @@ export async function promoteFinishedSections(
     if (landedThisAttempt && master?.output_path) {
       noteCpuMasterWarm();
       await applyStudioToStoredSection(jobId, segment.index, master.output_path);
+      await recordPublishedSectionTake({
+        jobId,
+        sectionIndex: segment.index,
+        path: master.output_path,
+      }).catch(() => undefined);
       changed = true;
       const durationSeconds = sectionDurationForStore({
         hinted: segment.durationSeconds,
@@ -696,6 +722,11 @@ export async function promoteFinishedSections(
         published,
         "application/octet-stream"
       );
+      await recordPublishedSectionTake({
+        jobId,
+        sectionIndex: segment.index,
+        path: uploaded.path,
+      }).catch(() => undefined);
       changed = true;
       next.push({
         index: segment.index,

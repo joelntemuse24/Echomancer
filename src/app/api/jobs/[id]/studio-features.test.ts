@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { execute } from "@/lib/turso";
+import JSZip from "jszip";
+import { execute, queryOne } from "@/lib/turso";
 import { ensureBillingSchema } from "@/lib/billing/store";
 import { buildFrozenScript, persistFrozenScript } from "@/lib/tts/frozen-script";
 import { uploadFile } from "@/lib/storage";
@@ -70,6 +71,27 @@ describe("section regenerate and takes", () => {
     expect(body.requeued).toBe(1);
   });
 
+  it("refuses to regenerate while the book is still processing", async () => {
+    await execute(`UPDATE jobs SET status = 'processing', processing_lease_token = 'lease-1' WHERE id = ?`, [
+      JOB,
+    ]);
+    const response = await regeneratePost(
+      await buildRequest(`/api/jobs/${JOB}/sections/0/regenerate`, {
+        method: "POST",
+        userId: OWNER,
+        body: { speed: 0.9 },
+      }),
+      routeParams({ id: JOB, index: "0" })
+    );
+    expect(response.status).toBe(409);
+    const job = await queryOne<{ status: string; processing_lease_token: string | null }>(
+      `SELECT status, processing_lease_token FROM jobs WHERE id = ?`,
+      [JOB]
+    );
+    expect(job?.status).toBe("processing");
+    expect(job?.processing_lease_token).toBe("lease-1");
+  });
+
   it("lists a stored take for the owner", async () => {
     await insertSectionTake({
       jobId: JOB,
@@ -107,12 +129,80 @@ describe("pronunciation dictionary", () => {
 describe("export and music bed", () => {
   it("exports SRT from stored section text", async () => {
     const response = await exportGet(
-      await buildRequest(`/api/jobs/${JOB}/export?srt=1`, { userId: OWNER }),
+      await buildRequest(`/api/jobs/${JOB}/export?format=srt`, { userId: OWNER }),
       routeParams({ id: JOB })
     );
     expect(response.status).toBe(200);
     const text = await response.text();
     expect(text).toContain("Siobhan walked");
+  });
+
+  it("does not mix a stored full book a second time", async () => {
+    const stored = fakeMp3(4096, 7);
+    await uploadFile(`audiobooks/${JOB}`, "full.mp3", stored, "audio/mpeg");
+    await execute(`UPDATE jobs SET audio_storage_path = ? WHERE id = ?`, [
+      `audiobooks/${JOB}/full.mp3`,
+      JOB,
+    ]);
+    const { writeStudioState } = await import("@/lib/tts/studio-sections");
+    await writeStudioState(JOB, {
+      musicEnabled: true,
+      musicStorageKey: `audiobooks/${JOB}/studio-bed.audio`,
+    });
+    await uploadFile(`audiobooks/${JOB}`, "studio-bed.audio", fakeMp3(2048, 3), "audio/mpeg");
+    const response = await exportGet(
+      await buildRequest(`/api/jobs/${JOB}/export?format=mp3&pack=file`, { userId: OWNER }),
+      routeParams({ id: JOB })
+    );
+    expect(response.status).toBe(200);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(bytes.equals(stored)).toBe(true);
+  });
+
+  it("keeps the MP3 when a single-file export also asks for SRT", async () => {
+    await uploadFile(`audiobooks/${JOB}`, "full.mp3", fakeMp3(), "audio/mpeg");
+    await execute(`UPDATE jobs SET audio_storage_path = ? WHERE id = ?`, [
+      `audiobooks/${JOB}/full.mp3`,
+      JOB,
+    ]);
+    const response = await exportGet(
+      await buildRequest(`/api/jobs/${JOB}/export?format=mp3&pack=file&srt=1`, {
+        userId: OWNER,
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/zip");
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(bytes.subarray(0, 2).toString("ascii")).toBe("PK");
+    const zip = await JSZip.loadAsync(bytes);
+    const names = Object.keys(zip.files);
+    expect(names.some((name) => name.endsWith(".mp3"))).toBe(true);
+    const srtName = names.find((name) => name.endsWith(".srt"));
+    expect(srtName).toBeTruthy();
+    expect(await zip.file(srtName!)!.async("string")).toContain("Siobhan walked");
+  });
+
+  it("clears the stored full book when music settings change", async () => {
+    await execute(
+      `UPDATE jobs SET audio_storage_path = ?, download_ready_at = unixepoch() WHERE id = ?`,
+      [`audiobooks/${JOB}/full.mp3`, JOB]
+    );
+    const response = await musicPost(
+      await buildRequest(`/api/jobs/${JOB}/studio/music`, {
+        method: "POST",
+        userId: OWNER,
+        body: { enabled: true, volumeDb: -18 },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(response.status).toBe(200);
+    const job = await queryOne<{ audio_storage_path: string | null; download_ready_at: number | null }>(
+      `SELECT audio_storage_path, download_ready_at FROM jobs WHERE id = ?`,
+      [JOB]
+    );
+    expect(job?.audio_storage_path).toBeNull();
+    expect(job?.download_ready_at).toBeNull();
   });
 
   it("rejects a non-audio music upload", async () => {

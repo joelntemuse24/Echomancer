@@ -39,6 +39,11 @@ export async function POST(
             ? Math.max(2, Math.min(20, body.duckRatio))
             : undefined,
       });
+      await execute(
+        `UPDATE jobs SET audio_storage_path = NULL, download_ready_at = NULL, updated_at = unixepoch()
+         WHERE id = ? AND deleted_at IS NULL`,
+        [id]
+      );
       return NextResponse.json({ ok: true, music: state });
     }
 

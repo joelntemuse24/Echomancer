@@ -237,6 +237,96 @@ describe("takehome worker HTTP routes", () => {
     expect(result.body).toMatchObject({ ok: false });
   });
 
+  it("POST /studio-remaster needs the worker secret", async () => {
+    setSecret("s3cret");
+    const remasterStudio = vi.fn(async () => 1);
+    const result = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/studio-remaster",
+      authorization: "Bearer wrong",
+      bodyText: JSON.stringify({ jobId: "book-1", indexes: [0] }),
+      loop: loop(),
+      startedAt: Date.now(),
+      remasterStudio,
+    });
+    expect(result.status).toBe(401);
+    expect(remasterStudio).not.toHaveBeenCalled();
+  });
+
+  it("POST /studio-remaster runs the worker remaster", async () => {
+    setSecret("s3cret");
+    const remasterStudio = vi.fn(async () => 2);
+    const result = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/studio-remaster",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ jobId: "book-1", indexes: [0, 1] }),
+      loop: loop(),
+      startedAt: Date.now(),
+      remasterStudio,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ ok: true, wrote: 2 });
+    expect(remasterStudio).toHaveBeenCalledWith("book-1", [0, 1]);
+  });
+
+  it("POST /studio-export needs the worker secret", async () => {
+    setSecret("s3cret");
+    const exportStudio = vi.fn(async () => ({
+      path: "audiobooks/book-1/studio-export/book.mp3",
+      filename: "book.mp3",
+      contentType: "audio/mpeg",
+    }));
+    const result = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/studio-export",
+      authorization: "Bearer wrong",
+      bodyText: JSON.stringify({ jobId: "book-1", format: "mp3", pack: "file", srt: false }),
+      loop: loop(),
+      startedAt: Date.now(),
+      exportStudio,
+    });
+    expect(result.status).toBe(401);
+    expect(exportStudio).not.toHaveBeenCalled();
+  });
+
+  it("POST /studio-export stores the worker export", async () => {
+    setSecret("s3cret");
+    const exportStudio = vi.fn(async () => ({
+      path: "audiobooks/book-1/studio-export/book.wav",
+      filename: "book.wav",
+      contentType: "audio/wav",
+    }));
+    const result = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/studio-export",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({
+        jobId: "book-1",
+        format: "wav",
+        pack: "file",
+        srt: false,
+        chapters: null,
+      }),
+      loop: loop(),
+      startedAt: Date.now(),
+      exportStudio,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      ok: true,
+      path: "audiobooks/book-1/studio-export/book.wav",
+      filename: "book.wav",
+    });
+    expect(exportStudio).toHaveBeenCalledWith({
+      jobId: "book-1",
+      format: "wav",
+      pack: "file",
+      srt: false,
+      chapters: null,
+    });
+  });
+
   it("POST /reference-quality needs the worker secret", async () => {
     setSecret("s3cret");
     const checkReference = vi.fn(async () => ({ ok: 1 }));

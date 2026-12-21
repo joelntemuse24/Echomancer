@@ -403,6 +403,18 @@ async function handle(
         stopKokoroPrewarm(userId, tabId);
       },
       kokoroPrewarmTracked,
+      remasterStudio: async (jobId, indexes) => {
+        const { remasterStudioSections } = await import("@/lib/tts/studio-remaster");
+        return remasterStudioSections(jobId, indexes);
+      },
+      exportStudio: async (request) => {
+        const { buildStudioExport, storeStudioExport } = await import(
+          "@/lib/tts/studio-export-job"
+        );
+        const file = await buildStudioExport(request);
+        const path = await storeStudioExport(request.jobId, file);
+        return { path, filename: file.filename, contentType: file.contentType };
+      },
       warmCapacity: async (pools) => {
         const { postWarm } = await import("@/lib/capacity/warm");
         const results: Record<string, string> = {};

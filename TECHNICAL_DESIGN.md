@@ -2737,8 +2737,13 @@ through `PUT`. Premium is required to save. The casting tab previews
 `"N sections will re-render"` before a voice change. The read-along
 transcript can regenerate a section and open take history. Export
 (`GET /api/jobs/[id]/export`) offers MP3 or WAV, a full-book file or a
-per-chapter ZIP, and SRT. Dialogue detection runs after Section 0 or when
-Studio is opened; it never blocks first audio.
+per-chapter ZIP, and SRT. `format=srt` downloads subtitles alone;
+`format=mp3&pack=file&srt=1` returns a ZIP of the MP3 and the SRT.
+A save while the book is `processing` returns 409 and leaves the lease
+alone. Delay and volume remaster without GPU; a missing speed and `1` are
+the same pace. ffmpeg remaster, WAV encode, and music mix run on the
+Contabo worker when the request lands on Vercel. Dialogue detection runs
+after Section 0 or when Studio is opened; it never blocks first audio.
 
 ### Landing — `src/app/page.tsx`
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { execute } from "@/lib/turso";
+import { execute, queryOne } from "@/lib/turso";
 import { ensureBillingSchema } from "@/lib/billing/store";
 import { buildFrozenScript, persistFrozenScript } from "@/lib/tts/frozen-script";
 import { listJobSections } from "@/lib/tts/studio-sections";
@@ -136,5 +136,49 @@ describe("PUT /api/jobs/[id]/studio", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.sectionIndex).toBe(0);
     expect(rows[0]?.preDelayMs).toBe(1200);
+  });
+
+  it("refuses to requeue a book that is still processing", async () => {
+    await seedOwner("premium");
+    await seedBook();
+    await execute(`UPDATE jobs SET status = 'processing' WHERE id = ?`, [JOB]);
+    const saved = await PUT(
+      await buildRequest(`/api/jobs/${JOB}/studio`, {
+        method: "PUT",
+        userId: OWNER,
+        body: { scope: "chapter", chapterIndex: 0, voiceId: "heart" },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(saved.status).toBe(409);
+    const job = await queryOne<{ status: string }>(`SELECT status FROM jobs WHERE id = ?`, [JOB]);
+    expect(job?.status).toBe("processing");
+  });
+
+  it("remasters a delay and volume edit without re-rendering when speed stays 1", async () => {
+    await seedOwner("premium");
+    await seedBook();
+    const saved = await PUT(
+      await buildRequest(`/api/jobs/${JOB}/studio`, {
+        method: "PUT",
+        userId: OWNER,
+        body: {
+          scope: "section",
+          sectionIndex: 0,
+          preDelayMs: 500,
+          speed: 1,
+          volumeDb: -1,
+        },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(saved.status).toBe(200);
+    const body = await saved.json();
+    expect(body.rerenderCount).toBe(0);
+    const job = await queryOne<{ status: string }>(`SELECT status FROM jobs WHERE id = ?`, [JOB]);
+    expect(job?.status).toBe("ready");
+    const rows = await listJobSections(JOB);
+    expect(rows[0]?.preDelayMs).toBe(500);
+    expect(rows[0]?.volumeDb).toBe(-1);
   });
 });
