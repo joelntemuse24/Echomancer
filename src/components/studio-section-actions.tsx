@@ -48,7 +48,9 @@ export function StudioSectionActions({
   }, []);
 
   const loadTakes = async () => {
-    const response = await fetch(`/api/jobs/${jobId}/sections/${index}/takes`);
+    const response = await fetch(`/api/jobs/${jobId}/sections/${index}/takes`, {
+      credentials: "same-origin",
+    });
     if (!response.ok) throw new Error("Could not load takes");
     const body = (await response.json()) as { takes: TakeRow[] };
     setTakes(body.takes);
@@ -77,7 +79,12 @@ export function StudioSectionActions({
           try {
             const response = await fetch(
               `/api/jobs/${jobId}/sections/${index}/regenerate`,
-              { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }
+              {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "content-type": "application/json" },
+                body: "{}",
+              }
             );
             if (response.status === 402) {
               setError("Studio is part of Premium.");

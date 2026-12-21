@@ -264,7 +264,10 @@ export async function PUT(
         preview: true,
         rerenderCount: preview.count,
         indexes: preview.indexes,
-        label: `${preview.count} ${preview.count === 1 ? "section" : "sections"} will re-render`,
+        label:
+          preview.count === 0
+            ? null
+            : `Will re-render ${preview.count} ${preview.count === 1 ? "section" : "sections"}`,
       });
     }
 
@@ -331,7 +334,10 @@ export async function PUT(
       assignment: await readStudioAssignment(id),
       rerenderCount: preview.count,
       rerendered,
-      label: `${preview.count} ${preview.count === 1 ? "section" : "sections"} will re-render`,
+      label:
+        preview.count === 0
+          ? null
+          : `Will re-render ${preview.count} ${preview.count === 1 ? "section" : "sections"}`,
     });
   } catch (error) {
     return handleApiError(error);

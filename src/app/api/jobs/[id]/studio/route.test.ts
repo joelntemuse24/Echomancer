@@ -154,7 +154,7 @@ describe("PUT /api/jobs/[id]/studio", () => {
     expect(preview.status).toBe(200);
     const body = await preview.json();
     expect(body.preview).toBe(true);
-    expect(body.label).toMatch(/sections? will re-render/);
+    expect(body.label).toMatch(/Will re-render \d+ sections?/);
     expect(body.rerenderCount).toBeGreaterThan(0);
   });
 

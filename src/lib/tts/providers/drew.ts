@@ -101,9 +101,13 @@ async function onePiece(
     }
     // The cache key names this worker's runtime, Kokoro speed, and
     // pronunciation. A container on another speed, the other graph, or an
-    // older lexicon must not be stored under it.
-    const mismatch = drewTakeMismatch(res.headers, speed);
-    if (mismatch) throw new Error(mismatch);
+    // older lexicon must not be stored under it. A Studio audition is not
+    // stored, so a Vercel function whose KOKORO_RUNTIME is unset can still
+    // play an ONNX take.
+    if (!input.audition) {
+      const mismatch = drewTakeMismatch(res.headers, speed);
+      if (mismatch) throw new Error(mismatch);
+    }
     const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
     const audio = take.wav;
     if (audio.length < 44) throw new Error("Drew returned empty audio");

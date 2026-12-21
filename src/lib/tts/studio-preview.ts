@@ -12,6 +12,7 @@ import {
   type PronunciationEntry,
 } from "@/lib/tts/pronunciation-dict";
 import { isFishCloneCatalogId } from "@/lib/tts/fish-clone";
+import { DrewNotConfiguredError } from "@/lib/tts/drew-voice";
 
 export const STUDIO_PREVIEW_MAX_CHARS = 250;
 export const STUDIO_PREVIEW_MIN_CHARS = 8;
@@ -30,6 +31,22 @@ export function clipPreviewText(text: string, maxChars = STUDIO_PREVIEW_MAX_CHAR
 
 export function previewTextFromSection(sectionText: string): string {
   return clipPreviewText(sectionText);
+}
+
+function previewFailure(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+  if (error instanceof DrewNotConfiguredError) {
+    return new AppError("DREW_NOT_CONFIGURED", "Drew is not configured.", 503);
+  }
+  const raw = error instanceof Error ? error.message : "";
+  if (/not configured/i.test(raw)) {
+    return new AppError("PREVIEW_NOT_CONFIGURED", "That narrator is not configured.", 503);
+  }
+  return new AppError(
+    "STUDIO_PREVIEW_FAILED",
+    "Could not preview that clip.",
+    502
+  );
 }
 
 export async function synthesizeStudioPreview(input: {
@@ -60,16 +77,21 @@ export async function synthesizeStudioPreview(input: {
     typeof input.speed === "number" && Number.isFinite(input.speed)
       ? Math.min(1.5, Math.max(0.75, input.speed))
       : undefined;
-  const result = await provider.synthesize({
-    text: spoken,
-    voiceId: catalog.providerVoiceId,
-    catalogVoiceId: catalog.id,
-    language: catalog.locale,
-    model: catalog.model,
-    speed,
-  });
-  if (isEmptyOrSilentAudio(result.audio)) {
-    throw new AppError("PREVIEW_EMPTY", "Preview audio came back empty.", 422);
+  try {
+    const result = await provider.synthesize({
+      text: spoken,
+      voiceId: catalog.providerVoiceId,
+      catalogVoiceId: catalog.id,
+      language: catalog.locale,
+      model: catalog.model,
+      speed,
+      audition: true,
+    });
+    if (isEmptyOrSilentAudio(result.audio)) {
+      throw new AppError("PREVIEW_EMPTY", "Preview audio came back empty.", 422);
+    }
+    return { audio: result.audio, contentType: result.contentType };
+  } catch (error) {
+    throw previewFailure(error);
   }
-  return { audio: result.audio, contentType: result.contentType };
 }

@@ -2733,20 +2733,25 @@ ETA.
 
 A take-home player shows **Studio** beside Transcript. Studio opens as the
 same full-height side sheet as Chapters: no dimmed backdrop, a serif
-heading, and text tabs. `/dashboard/studio` lists finished books and
-opens `/dashboard/player/[id]?studio=1` with that sheet already open.
+heading, and text tabs. `/dashboard/studio` opens on the Studio workspace:
+a one-line explanation, a book picker, and the five tools. `?book=<id>`
+pre-selects a finished audiobook and loads its controls in place. The
+player still opens the same tools as a side sheet.
 Casting, section, and export choices use the
 monochrome slider and an inline listbox. Premium is required to save; a
 reader without it still sees chapters and speakers, and **See plans**
 goes to `/pricing`. The panel reads
 `GET /api/jobs/[id]/studio` and writes casting, pauses, speed, and volume
-through `PUT`. The player prefetches that Studio payload on mount so the
+through `PUT`. Opening the sheet does not PUT. The player prefetches that Studio payload on mount so the
 sheet opens with the tabs already filled. Selecting a section seeks the
 book to that section’s start, and Studio opens on the section now playing.
-The casting tab previews
-`"N sections will re-render"` before a voice change. Casting and Sections
+The casting tab shows `Will re-render N sections` only when a voice change
+would actually re-speak sections. Casting and Sections
 can audition a short clip (`POST /api/jobs/[id]/studio/preview`, Premium,
-about 250 characters) without saving. Speed and volume alone replay the
+about 250 characters) without saving. That preview is not stored, so it
+does not apply the take-home cache-identity check: a Vercel function with
+`KOKORO_RUNTIME` unset can still play an ONNX Drew take. A failed preview
+returns a structured `{ error, code }` body. Speed and volume alone replay the
 stored section with playback rate and gain. The Music tab can preview the
 narration against the bed (`GET /api/jobs/[id]/studio/music/audio`) and
 the bed slider changes that gain live. Dialogue turns can take a

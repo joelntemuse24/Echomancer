@@ -386,6 +386,32 @@ describe("Drew provider", () => {
     ).rejects.toThrow(/not stored/i);
   });
 
+  it("plays a Studio audition even when the container runtime is not the cache key", async () => {
+    const url = await listen((_body, res) => {
+      res.writeHead(200, {
+        "content-type": "audio/wav",
+        "x-kokoro-voice": DREW_PROVIDER_VOICE_ID,
+        "x-kokoro-speed": "0.88",
+        "x-kokoro-runtime": "onnx",
+        "x-kokoro-pronunciation": "lex1",
+      });
+      res.end(wavBody());
+    });
+    process.env.DREW_URL = url;
+    delete process.env.WORKER;
+    delete process.env.KOKORO_RUNTIME;
+    const audio = await resolveStockAdapter({
+      provider: "drew",
+      catalogVoiceId: "drew",
+    }).synthesize({
+      text: "The harbor was quiet.",
+      voiceId: DREW_PROVIDER_VOICE_ID,
+      speed: 1,
+      audition: true,
+    });
+    expect(audio.audio.length).toBe(244);
+  });
+
   it("refuses audio that did not confirm the Drew voice", async () => {
     const url = await listen((_body, res) => {
       // An older app that answers for Sowell must not be stored as Drew.

@@ -143,6 +143,12 @@ export interface SynthesizeInput {
   seedEpoch?: number;
   /** Take-home section index. Sent to the Kokoro CPU app and its request log. Not spoken. */
   sectionIndex?: number;
+  /**
+   * Short Studio audition. Cache-identity headers (runtime, speed,
+   * pronunciation) decide whether a take may be stored. A preview is not
+   * stored, so those checks stay off this path.
+   */
+  audition?: boolean;
 }
 
 export interface SynthesizeResult {

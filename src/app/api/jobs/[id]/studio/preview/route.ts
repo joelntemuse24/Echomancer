@@ -3,7 +3,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { handleApiError } from "@/lib/errors";
+import { AppError, handleApiError } from "@/lib/errors";
 import { requireOwnedJob, requireSession } from "@/lib/auth/guard";
 import { studioEntitled } from "@/lib/tts/studio-store";
 import {
@@ -136,6 +136,15 @@ export async function POST(
       },
     });
   } catch (error) {
+    if (!(error instanceof AppError)) {
+      console.error(
+        "[studio/preview]",
+        error instanceof Error ? error.message : error
+      );
+      return handleApiError(
+        new AppError("STUDIO_PREVIEW_FAILED", "Could not preview that clip.", 502)
+      );
+    }
     return handleApiError(error);
   }
 }
