@@ -18,10 +18,9 @@
 import { execute, query, queryOne } from "@/lib/turso";
 import type { SlotSql } from "@/lib/tts/provider-slots";
 
-export const MODAL_S2_MAX_GPUS_DEFAULT = 20;
-export const MODAL_S2_MAX_GPUS_PER_USER_DEFAULT = 5;
-/** A typo must not open an unbounded fleet. The live autoscaler is this high too. */
-export const MODAL_S2_MAX_GPUS_LIMIT = 64;
+/** Unset means no worker lease ceiling. These counters do not raise `max_containers`. */
+export const MODAL_S2_MAX_GPUS_DEFAULT = 0;
+export const MODAL_S2_MAX_GPUS_PER_USER_DEFAULT = 0;
 
 export const CREATE_MODAL_GPU_LEASES_SQL = `
 CREATE TABLE IF NOT EXISTS modal_gpu_leases (
@@ -49,26 +48,31 @@ export async function ensureModalGpuLeaseTable(db: SlotSql = appDb): Promise<voi
   if (db === appDb) tableReady = true;
 }
 
-function clampCap(raw: string | undefined, fallback: number): number {
-  const n = Number((raw ?? "").trim());
-  const chosen = Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
-  return Math.min(MODAL_S2_MAX_GPUS_LIMIT, Math.max(1, chosen));
+/** `0` is unlimited. A positive integer is the only ceiling. */
+function readLeaseCap(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.floor(n);
 }
 
-/** GPUs the fleet may have in flight. `MODAL_S2_MAX_GPUS`, default 20. */
+/** Worker GPU leases in flight. Unset `MODAL_S2_MAX_GPUS` means no ceiling. */
 export function modalCloneMaxGpus(env: NodeJS.ProcessEnv = process.env): number {
-  return clampCap(env.MODAL_S2_MAX_GPUS, MODAL_S2_MAX_GPUS_DEFAULT);
+  return readLeaseCap(env.MODAL_S2_MAX_GPUS, MODAL_S2_MAX_GPUS_DEFAULT);
 }
 
 /**
- * GPUs one user may have in flight. `MODAL_S2_MAX_GPUS_PER_USER`, default 5.
- * Never above the global ceiling.
+ * Worker GPU leases one user may hold. Unset means no per-user ceiling.
+ * A positive value is never above a positive global ceiling.
  */
 export function modalCloneMaxGpusPerUser(env: NodeJS.ProcessEnv = process.env): number {
-  return Math.min(
-    modalCloneMaxGpus(env),
-    clampCap(env.MODAL_S2_MAX_GPUS_PER_USER, MODAL_S2_MAX_GPUS_PER_USER_DEFAULT)
+  const perUser = readLeaseCap(
+    env.MODAL_S2_MAX_GPUS_PER_USER,
+    MODAL_S2_MAX_GPUS_PER_USER_DEFAULT
   );
+  const global = modalCloneMaxGpus(env);
+  if (perUser <= 0 || global <= 0) return perUser;
+  return Math.min(global, perUser);
 }
 
 export type GpuLeaseView = {
@@ -146,8 +150,8 @@ export function decideCloneGpuAdmission(input: {
     .sort(byAge);
   const held = leases.find((lease) => lease.jobId === input.jobId);
   const userLeases = leases.filter((lease) => lease.userId === input.userId).length;
-  const globalFull = leases.length >= input.globalCap;
-  const userFull = userLeases >= input.perUserCap;
+  const globalFull = input.globalCap > 0 && leases.length >= input.globalCap;
+  const userFull = input.perUserCap > 0 && userLeases >= input.perUserCap;
   const oldestShort = waiters.find((waiter) => isShortCloneBook(waiter.charCount));
 
   const oldestLive = (userId?: string): GpuLeaseView | undefined =>
@@ -180,11 +184,14 @@ export function decideCloneGpuAdmission(input: {
   }
 
   const eligible = waiters.filter((waiter) => {
+    if (input.perUserCap <= 0) return true;
     const count = leases.filter((lease) => lease.userId === waiter.userId).length;
     return count < input.perUserCap;
   });
-  const freeGlobal = input.globalCap - leases.length;
-  const userRoom = input.perUserCap - userLeases;
+  const freeGlobal =
+    input.globalCap <= 0 ? Number.POSITIVE_INFINITY : input.globalCap - leases.length;
+  const userRoom =
+    input.perUserCap <= 0 ? Number.POSITIVE_INFINITY : input.perUserCap - userLeases;
   const globalRank = eligible.findIndex((waiter) => waiter.jobId === input.jobId);
   const userRank = eligible
     .filter((waiter) => waiter.userId === input.userId)
@@ -231,14 +238,14 @@ export async function acquireModalGpuLease(
   const result = await db.execute(
     `INSERT INTO modal_gpu_leases (job_id, user_id, owner_token, created_at, expires_at)
      SELECT ?, ?, ?, ?, unixepoch() + ?
-     WHERE (
+     WHERE (? <= 0 OR (
        SELECT COUNT(*) FROM modal_gpu_leases
        WHERE expires_at > unixepoch() AND job_id != ?
-     ) < ?
-     AND (
+     ) < ?)
+     AND (? <= 0 OR (
        SELECT COUNT(*) FROM modal_gpu_leases
        WHERE user_id = ? AND expires_at > unixepoch() AND job_id != ?
-     ) < ?
+     ) < ?)
      ON CONFLICT(job_id) DO UPDATE SET
        owner_token = excluded.owner_token,
        user_id = excluded.user_id,
@@ -251,18 +258,25 @@ export async function acquireModalGpuLease(
       opts.ownerToken,
       createdAt,
       ttl,
+      Math.floor(opts.globalCap),
       opts.jobId,
-      Math.max(1, Math.floor(opts.globalCap)),
+      Math.floor(opts.globalCap),
+      Math.floor(opts.perUserCap),
       opts.userId,
       opts.jobId,
-      Math.max(1, Math.floor(opts.perUserCap)),
+      Math.floor(opts.perUserCap),
     ]
   );
   if (result.rowsAffected > 0) return { ok: true, reason: "acquired" };
   const row = await queryOneLease(db, opts.jobId);
   if (row && row.owner_token !== opts.ownerToken) return { ok: false, reason: "book" };
   const counts = await countLiveLeases(db, opts.userId);
-  if (counts.user >= opts.perUserCap) return { ok: false, reason: "user" };
+  if (opts.perUserCap > 0 && counts.user >= opts.perUserCap) {
+    return { ok: false, reason: "user" };
+  }
+  if (opts.globalCap > 0 && counts.global >= opts.globalCap) {
+    return { ok: false, reason: "global" };
+  }
   return { ok: false, reason: "global" };
 }
 

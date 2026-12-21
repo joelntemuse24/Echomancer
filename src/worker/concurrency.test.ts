@@ -37,12 +37,18 @@ describe("effectiveOrchestratorConcurrency", () => {
   });
 
   it("opens several orchestrator slots when CPU runs on Modal", () => {
-    expect(effectiveOrchestratorConcurrency({ CPU_RUNNER: "modal" })).toBe(8);
+    expect(effectiveOrchestratorConcurrency({ CPU_RUNNER: "modal" })).toBe(64);
     expect(
       effectiveOrchestratorConcurrency({ CPU_RUNNER: "modal", ORCH_CONCURRENCY: "3" })
     ).toBe(3);
     expect(
+      effectiveOrchestratorConcurrency({ CPU_RUNNER: "modal", ORCH_CONCURRENCY: "80" })
+    ).toBe(80);
+    expect(
       effectiveOrchestratorConcurrency({ CPU_RUNNER: "modal", WORKER_CONCURRENCY: "2" })
     ).toBe(2);
+    expect(
+      effectiveOrchestratorConcurrency({ CPU_RUNNER: "modal", WORKER_CONCURRENCY: "96" })
+    ).toBe(96);
   });
 });

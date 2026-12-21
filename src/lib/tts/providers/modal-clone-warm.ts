@@ -175,14 +175,18 @@ function prewarmWithinGpuCap(opts: ModalClonePrewarmOptions, now: number): boole
     ? opts.leases.filter((row) => row.jobId !== opts.jobId)
     : null;
   const held = (leaseOthers?.length ?? 0) + recentOthers;
-  if (leaseOthers) {
-    if (held >= modalCloneMaxGpus()) return false;
-  } else if (recentOthers >= modalCloneMaxGpus()) {
-    return false;
+  const globalCap = modalCloneMaxGpus();
+  if (globalCap > 0) {
+    if (leaseOthers) {
+      if (held >= globalCap) return false;
+    } else if (recentOthers >= globalCap) {
+      return false;
+    }
   }
-  if (opts.userId && leaseOthers) {
+  const perUserCap = modalCloneMaxGpusPerUser();
+  if (opts.userId && leaseOthers && perUserCap > 0) {
     const used = leaseOthers.filter((row) => row.userId === opts.userId).length;
-    if (used >= modalCloneMaxGpusPerUser()) return false;
+    if (used >= perUserCap) return false;
   }
   return true;
 }

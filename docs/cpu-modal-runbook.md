@@ -78,12 +78,12 @@ and active-time columns. Dispatch and completion log one `[cpu]` JSON line.
 
 A book whose remaining work is CPU goes back to `queued` with
 `sched_not_before` (`CPU_YIELD_SEC`, default 3). Another book can take
-the orchestrator slot. `TAKEHOME_GLOBAL_ACTIVE` (default 16) is the
-cluster lease cap. `TAKEHOME_MAX_INFLIGHT_PER_USER` (default 1) is the
-per-user cap. Both are enforced on the claim, not only on the list.
+the orchestrator slot. `TAKEHOME_GLOBAL_ACTIVE` and
+`TAKEHOME_MAX_INFLIGHT_PER_USER` are off unless set to a positive
+integer. A set cap is enforced on the claim, not only on the list.
 
 With `CPU_RUNNER=modal` and `WORKER_CONCURRENCY` unset, each VM opens
-`ORCH_CONCURRENCY` slots (default 8). An explicit `WORKER_CONCURRENCY`
+`ORCH_CONCURRENCY` slots (default 64, not clamped). An explicit `WORKER_CONCURRENCY`
 still wins. Replicas share the database caps. The S2 GPU pool is a
 different app and stays scale-to-zero.
 
@@ -247,10 +247,11 @@ MODAL_CPU_URL=https://<workspace>--echomancer-cpu-run.modal.run
 MODAL_CPU_TOKEN=<same value as the secret>
 CPU_DISPATCH_ACCEPT_MS=20000
 CPU_PLACEMENT_LEASE_S=180
-# Leave WORKER_CONCURRENCY unset so ORCH_CONCURRENCY (default 8) applies.
-ORCH_CONCURRENCY=8
-TAKEHOME_GLOBAL_ACTIVE=16
-TAKEHOME_MAX_INFLIGHT_PER_USER=1
+# Leave WORKER_CONCURRENCY unset so ORCH_CONCURRENCY (default 64) applies.
+# Per-user and cluster lease caps stay off unless set to a positive integer.
+# ORCH_CONCURRENCY=64
+# TAKEHOME_GLOBAL_ACTIVE=
+# TAKEHOME_MAX_INFLIGHT_PER_USER=
 ```
 
 Restart the worker so it reads the env. Restart is an operational step.

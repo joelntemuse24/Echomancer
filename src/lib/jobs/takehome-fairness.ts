@@ -7,9 +7,10 @@
  * the user clock. Same-user ties still use `updated_at`, so the existing
  * yield order inside one library is unchanged.
  *
- * The in-flight cap defaults to 1. With `WORKER_CONCURRENCY=1` only one
- * book runs, so the cap does not change that host. A second worker cannot
- * give one user every slot.
+ * Per-user and cluster lease caps are off unless an operator sets a
+ * positive integer. `0`, a blank value, and a non-numeric value do not
+ * enforce a ceiling. Local ffmpeg still runs one book on this host unless
+ * `WORKER_LOCAL_MULTIBOOK=1`.
  */
 
 import { execute } from "@/lib/turso";
@@ -22,31 +23,33 @@ CREATE TABLE IF NOT EXISTS takehome_fairness (
 
 let tableReady = false;
 
+/** Positive integer, or `0` when the cap is off. */
+function optionalPositiveCap(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.floor(n);
+}
+
+/**
+ * Live take-home leases one user may hold. Unset means no per-user cap.
+ * A positive `TAKEHOME_MAX_INFLIGHT_PER_USER` is the only ceiling.
+ */
 export function takehomeInflightCap(
   env: Record<string, string | undefined> = process.env
 ): number {
-  const raw = env.TAKEHOME_MAX_INFLIGHT_PER_USER;
-  if (raw === undefined || raw.trim() === "") return 1;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return 1;
-  if (n <= 0) return 0;
-  return Math.min(100, Math.floor(n));
+  return optionalPositiveCap(env.TAKEHOME_MAX_INFLIGHT_PER_USER);
 }
 
 /**
  * Cluster-wide synthesis leases. This is not the CPU fleet and not a
- * provider account cap. `0` disables it. The default is a finite budget,
- * not "one book".
+ * provider account cap. Unset means no cluster cap. A positive
+ * `TAKEHOME_GLOBAL_ACTIVE` is the only ceiling.
  */
 export function takehomeGlobalActiveCap(
   env: Record<string, string | undefined> = process.env
 ): number {
-  const raw = env.TAKEHOME_GLOBAL_ACTIVE;
-  if (raw === undefined || raw.trim() === "") return 16;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return 16;
-  if (n <= 0) return 0;
-  return Math.min(200, Math.floor(n));
+  return optionalPositiveCap(env.TAKEHOME_GLOBAL_ACTIVE);
 }
 
 /**
