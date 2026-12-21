@@ -338,6 +338,7 @@ import {
   charsPerSec,
   durationDrift,
   qaRegenerationBudgetMs,
+  seedSpeechRateFromReference,
   settleSectionTake,
   settleTakeWithoutTranscript,
   spokenCharCount,
@@ -1388,7 +1389,7 @@ async function stageOmniVoiceWave(opts: {
   /** Set on the tick that writes the pin, so the first POST can report the gap. */
   pinnedAt?: number | null;
   /** The pace the cache key and the request both use, and the measured pace behind it. */
-  onPace?: (speed: number, referencePace: number | null) => void;
+  onPace?: (speed: number, referencePace: number | null, prepared?: OmniVoicePrepared) => void;
   waitStartedAt?: number | string | null;
   pauseStyle?: string | null;
   userId?: string | null;
@@ -1453,7 +1454,7 @@ async function stageOmniVoiceWave(opts: {
     );
   }
   const pace = omnivoiceTakehomeSpeed(opts.narrationSpeed, prepared.pace);
-  opts.onPace?.(pace, prepared.pace);
+  opts.onPace?.(pace, prepared.pace, prepared);
   console.log(
     `[Job ${opts.jobId}] omnivoice reference ready ms=${Date.now() - refAt} warm_ms=${Date.now() - warmAt} pace=${prepared.pace ?? "na"} speed=${pace.toFixed(2)}`
   );
@@ -3651,10 +3652,18 @@ async function runClaimedTick(
           spoken: omnivoiceSendText,
           prepared: omnivoicePrepared,
           pinnedAt,
-          onPace: (speed, pace) => {
+          onPace: (speed, pace, prepared) => {
             omnivoicePace = speed;
             omnivoiceReferencePace = pace;
             omnivoicePaceKnown = true;
+            if (prepared) {
+              seedSpeechRateFromReference(
+                speechRate,
+                prepared.transcript,
+                audioDurationSeconds(prepared.audio),
+                speed
+              );
+            }
           },
           waitStartedAt: job.clone_wait_started_at,
           pauseStyle: ttsOptions.pauseStyle,
