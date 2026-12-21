@@ -142,10 +142,10 @@ describe("remote_calls rows read", () => {
       });
     }
     await executeBatch(statements);
-    const detail = await plan(OPEN_REMOTE_CALLS_SQL, [now - 3_600_000]);
-    expect(detail).toContain("idx_remote_calls_outcome_started");
-    expect(detail).toContain("idx_remote_calls_flight_end");
+    const detail = await plan(OPEN_REMOTE_CALLS_SQL, [now - 3_600_000, now - 3_600_000]);
+    expect(detail).toMatch(/idx_remote_calls_open/);
     expect(detail).not.toMatch(/SCAN remote_calls(?!\s+USING INDEX)/);
+    expect(detail).not.toMatch(/SCAN remote_calls USING INDEX idx_remote_calls_flight_end/);
   });
 
 });

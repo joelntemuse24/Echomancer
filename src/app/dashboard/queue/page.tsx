@@ -64,7 +64,7 @@ function progressSignature(jobs: Job[]): string {
         j.current_section,
         j.download_preparing ? 1 : 0,
         j.total_sections,
-        j.segments?.filter((s) => s.status === "ready").length ?? 0,
+        j.segments?.filter((s) => s.status === "ready").length ?? j.current_section ?? 0,
         j.error_message ?? "",
       ].join(":")
     )
@@ -283,7 +283,10 @@ export default function QueuePage() {
     if (job.job_kind === "stream") {
       return `/dashboard/player/${job.id}?mode=stream`;
     }
-    const hasReadySection = job.segments?.some((s) => s.status === "ready");
+    const hasReadySection =
+      job.segments?.some((s) => s.status === "ready") ||
+      (job.current_section ?? 0) > 0 ||
+      Boolean(job.first_section_at);
     return hasReadySection && job.status !== "ready"
       ? `/dashboard/player/${job.id}?mode=segments`
       : `/dashboard/player/${job.id}`;
@@ -314,7 +317,11 @@ export default function QueuePage() {
 
   const handleDownload = (e: React.MouseEvent, job: Job) => {
     e.stopPropagation();
-    if (job.status !== "ready" && !job.segments?.some((s) => s.status === "ready")) {
+    if (
+      job.status !== "ready" &&
+      !job.segments?.some((s) => s.status === "ready") &&
+      !((job.current_section ?? 0) > 0 || job.first_section_at)
+    ) {
       setNotice(job.id, "Not ready to download yet.");
       return;
     }

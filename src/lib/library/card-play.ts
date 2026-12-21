@@ -7,7 +7,16 @@ export type PlaybackJob = {
   status: string;
   job_kind?: string | null;
   segments?: Array<{ status?: string | null }> | null;
+  current_section?: number | null;
+  first_section_at?: number | null;
 };
+
+function generatingBookHasReadySection(job: PlaybackJob): boolean {
+  if (job.segments?.some((segment) => segment.status === "ready")) return true;
+  if (typeof job.current_section === "number" && job.current_section > 0) return true;
+  if (typeof job.first_section_at === "number" && job.first_section_at > 0) return true;
+  return false;
+}
 
 /** One rule for the transport, parts list, media session, and audio url. */
 export function playbackAllowed(status: string | null | undefined): boolean {
@@ -19,7 +28,7 @@ export function libraryCardCanPlay(job: PlaybackJob): boolean {
   return (
     job.status === "ready" ||
     job.job_kind === "stream" ||
-    (job.segments?.some((segment) => segment.status === "ready") ?? false)
+    generatingBookHasReadySection(job)
   );
 }
 

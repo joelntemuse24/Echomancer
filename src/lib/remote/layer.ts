@@ -290,6 +290,7 @@ export function admitRemoteCall(input: AdmitInput): AdmitResult {
         callId: flight.callId,
         outcome: "joined",
         startedAt: now,
+        endedAt: now,
       });
       return { kind: "join", promise: flight.promise };
     }

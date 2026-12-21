@@ -84,4 +84,10 @@ describe("libraryStatus", () => {
     });
     expect(libraryStatus({ status: "failed" }).label).toBe("Failed");
   });
+
+  it("says Ready to play when a generating book already has a stored section", () => {
+    expect(
+      libraryStatus({ status: "processing", current_section: 1 }).id
+    ).toBe("ready_to_play");
+  });
 });

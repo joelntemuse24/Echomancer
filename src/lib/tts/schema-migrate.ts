@@ -429,6 +429,11 @@ const INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_remote_calls_flight_end ON remote_calls (flight_key, ended_at)`,
   `CREATE INDEX IF NOT EXISTS idx_remote_calls_flight_outcome_end ON remote_calls (flight_key, outcome, ended_at)`,
   `CREATE INDEX IF NOT EXISTS idx_remote_calls_open ON remote_calls (outcome, started_at) WHERE ended_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_remote_calls_open_flight ON remote_calls (flight_key) WHERE ended_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_remote_calls_open_job_section ON remote_calls (job_id, section_key) WHERE ended_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_remote_calls_live ON remote_calls (outcome, started_at) WHERE outcome IN ('still_live', 'submit_unconfirmed')`,
+  `CREATE INDEX IF NOT EXISTS idx_remote_calls_closed_started ON remote_calls (ended_at) WHERE ended_at IS NOT NULL AND outcome = 'started'`,
+  `CREATE INDEX IF NOT EXISTS idx_remote_calls_joined_open ON remote_calls (started_at) WHERE outcome = 'joined' AND ended_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS idx_youtube_clips_created ON youtube_clips (created_at)`,
 ];
 

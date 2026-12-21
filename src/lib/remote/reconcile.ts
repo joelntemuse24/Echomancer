@@ -38,6 +38,7 @@ import {
   loadActiveBrakes,
   persistRemoteEvent,
   closeOrphanedRemoteCalls,
+  maintainRemoteCalls,
   stampOpenRemoteCall,
 } from "@/lib/remote/store";
 
@@ -192,6 +193,12 @@ export async function reconcileRemoteCalls(): Promise<void> {
   await closeOrphanedRemoteCalls().catch((err) => {
     console.warn(
       "[remote] open-call close failed",
+      err instanceof Error ? err.message : err
+    );
+  });
+  await maintainRemoteCalls().catch((err) => {
+    console.warn(
+      "[remote] call log maintenance failed",
       err instanceof Error ? err.message : err
     );
   });

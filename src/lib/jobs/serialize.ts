@@ -65,6 +65,48 @@ function num(value: unknown): number | null {
   return typeof value === "number" ? value : null;
 }
 
+/**
+ * Columns the library list needs. `segments_json` and `stream_timeline_json`
+ * stay on the detail route: a finished book can store hundreds of kilobytes
+ * of per-section rows that the list never renders.
+ */
+export const JOB_LIST_COLUMNS = [
+  "id",
+  "book_title",
+  "voice_name",
+  "status",
+  "progress",
+  "current_section",
+  "total_sections",
+  "duration_seconds",
+  "error_message",
+  "warning",
+  "generation_mode",
+  "job_kind",
+  "tts_provider",
+  "provider_voice_id",
+  "catalog_voice_id",
+  "char_count",
+  "stream_cursor",
+  "stream_chars_used",
+  "stream_max_chars",
+  "price_estimate_eur",
+  "parent_job_id",
+  "audio_storage_path",
+  "processing_lease_token",
+  "lease_expires_at",
+  "generation_started_at",
+  "generation_baseline_sections",
+  "first_section_at",
+  "last_section_at",
+  "created_at",
+  "updated_at",
+] as const;
+
+export const JOB_LIST_SELECT_SQL = `SELECT ${JOB_LIST_COLUMNS.join(", ")} FROM jobs
+ WHERE user_id = ? AND deleted_at IS NULL
+ ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+
 export function serializeJob(job: Record<string, unknown>): SerializedJob {
   let segments: unknown = null;
   if (typeof job.segments_json === "string" && job.segments_json) {
