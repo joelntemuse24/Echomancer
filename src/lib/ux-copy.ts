@@ -170,6 +170,8 @@ export function libraryStatus(job: {
   status: string;
   job_kind?: string | null;
   segments?: Array<{ status: string }> | null;
+  current_section?: number | null;
+  first_section_at?: number | null;
 }): { id: LibraryStatus; label: string } {
   // A stopped book is distinct from `failed`: nothing went wrong, so
   // offering "Retry" for it would misread the listener's intent.
@@ -185,7 +187,9 @@ export function libraryStatus(job: {
     (job.status === "processing" ||
       job.status === "queued" ||
       job.status === "waiting") &&
-    job.segments?.some((s) => s.status === "ready")
+    (job.segments?.some((s) => s.status === "ready") ||
+      (typeof job.current_section === "number" && job.current_section > 0) ||
+      (typeof job.first_section_at === "number" && job.first_section_at > 0))
   ) {
     return { id: "ready_to_play", label: UX.readyToPlay };
   }

@@ -36,6 +36,12 @@ describe("libraryCardCanPlay", () => {
         segments: [{ status: "ready" }],
       })
     ).toBe(true);
+    expect(
+      libraryCardCanPlay({
+        status: "processing",
+        current_section: 1,
+      })
+    ).toBe(true);
     expect(libraryCardCanOpen({ status: "queued" })).toBe(true);
     expect(playerShowsPlay("ready")).toBe(true);
     expect(playerShowsPlay("processing")).toBe(true);

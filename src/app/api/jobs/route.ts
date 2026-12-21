@@ -43,7 +43,7 @@ import {
   isAllowedCatalogVoice,
   isAllowedSpeechModel,
 } from "@/lib/tts/catalog/allowlist";
-import { serializeJob } from "@/lib/jobs/serialize";
+import { JOB_LIST_SELECT_SQL, serializeJob } from "@/lib/jobs/serialize";
 import { withDirectDownloadUrl } from "@/lib/jobs/direct-download";
 import { resumeFields } from "@/lib/player/playback-position";
 import { listPlaybackPositions, type PlaybackPosition } from "@/lib/turso/playback-positions";
@@ -597,8 +597,7 @@ export async function GET(request: NextRequest) {
     const count = countResult?.count ?? 0;
 
     const jobs = await query<Record<string, unknown>>(
-      `SELECT * FROM jobs WHERE user_id = ? AND deleted_at IS NULL
-       ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+      JOB_LIST_SELECT_SQL,
       [userId, limit, offset]
     );
 

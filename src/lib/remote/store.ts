@@ -32,17 +32,63 @@ export function openCallSinceMs(now = Date.now()): number {
 
 export const OPEN_REMOTE_CALLS_SQL = `SELECT flight_key, idempotency_key, provider, path, job_id, section_key,
               call_id, call_tag, outcome, started_at
-       FROM remote_calls
-       WHERE rowid IN (
-         SELECT MAX(rowid) FROM remote_calls
-         WHERE started_at >= ?
-         GROUP BY flight_key
+       FROM remote_calls AS candidate
+       WHERE candidate.rowid IN (
+         SELECT open_row.rowid
+           FROM remote_calls AS open_row INDEXED BY idx_remote_calls_open
+          WHERE open_row.ended_at IS NULL
+            AND open_row.outcome = 'started'
+            AND open_row.started_at >= ?
+         UNION
+         SELECT live_row.rowid
+           FROM remote_calls AS live_row INDEXED BY idx_remote_calls_live
+          WHERE live_row.outcome IN ('still_live', 'submit_unconfirmed')
+            AND live_row.started_at >= ?
        )
-         AND outcome IN ('started', 'still_live', 'submit_unconfirmed')
-         AND (
-           ended_at IS NULL
-           OR outcome IN ('still_live', 'submit_unconfirmed')
+         AND candidate.rowid = (
+           SELECT MAX(latest.rowid)
+             FROM remote_calls AS latest
+            WHERE latest.flight_key = candidate.flight_key
          )`;
+
+const OPEN_CALL_OUTCOMES = "('started', 'still_live', 'submit_unconfirmed')";
+
+/** Close every still-open row of one flight. */
+export const CLOSE_OPEN_REMOTE_CALLS_FLIGHT_SQL = `UPDATE remote_calls INDEXED BY idx_remote_calls_open_flight
+       SET ended_at = ?,
+           status = 'aborted',
+           outcome = 'abandoned',
+           error = CASE
+             WHEN error IS NOT NULL AND error != '' THEN error
+             ELSE 'aborted'
+           END
+     WHERE ended_at IS NULL
+       AND outcome IN ${OPEN_CALL_OUTCOMES}
+       AND started_at <= ?
+       AND flight_key = ?
+       AND id != ?`;
+
+/** Close older open rows of the same book section after a later success. */
+export const CLOSE_OPEN_REMOTE_CALLS_SECTION_SQL = `UPDATE remote_calls INDEXED BY idx_remote_calls_open_job_section
+       SET ended_at = ?,
+           status = 'superseded',
+           outcome = 'abandoned',
+           error = CASE
+             WHEN error IS NOT NULL AND error != '' THEN error
+             ELSE 'superseded'
+           END
+     WHERE ended_at IS NULL
+       AND outcome IN ${OPEN_CALL_OUTCOMES}
+       AND started_at <= ?
+       AND job_id = ?
+       AND section_key = ?
+       AND flight_key != ?
+       AND id != ?`;
+
+export const REMOTE_CALL_REPAIR_BATCH = 400;
+export const REMOTE_CALL_PRUNE_BATCH = 400;
+export const REMOTE_CALL_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+const REMOTE_CALL_MAINT_ROUNDS = 25;
 
 function asMs(value: number): number {
   const n = Number(value);
@@ -93,7 +139,11 @@ export async function persistRemoteEvent(event: RemoteEvent): Promise<void> {
         event.callTag ?? null,
         event.outcome,
         Math.floor(event.startedAt),
-        event.endedAt ? Math.floor(event.endedAt) : null,
+        event.endedAt
+          ? Math.floor(event.endedAt)
+          : event.outcome === "joined" || event.outcome === "refused"
+            ? Math.floor(event.startedAt)
+            : null,
         event.outcome,
         null,
         event.error ?? null,
@@ -150,12 +200,12 @@ export async function settleRemoteEvent(input: {
   return result.rowsAffected > 0;
 }
 
-const OPEN_CALL_OUTCOMES = "('started', 'still_live', 'submit_unconfirmed')";
-
 /**
  * An open `started` row stays that way when the finish event is a new id.
  * The same flight is aborted. A later success for the same section closes
  * older open rows as superseded. A newer open call is left alone.
+ * Closing writes `outcome` as well as `status`, so a later close does not
+ * scan every historical `started` row.
  */
 export async function closeOpenRemoteCalls(input: {
   flightKey: string;
@@ -168,40 +218,27 @@ export async function closeOpenRemoteCalls(input: {
 }): Promise<number> {
   const endedAt = Math.floor(input.endedAt);
   const startedAt = Math.floor(input.startedAt);
-  const section = input.sectionKey?.trim() || "";
-  const sibling =
-    input.succeeded && section.length > 0 && input.jobId
-      ? `OR (job_id = ? AND section_key = ?)`
-      : "";
-  const args: Array<string | number | null> = [
+  const exceptId = input.exceptId ?? "";
+  const flight = await execute(CLOSE_OPEN_REMOTE_CALLS_FLIGHT_SQL, [
     endedAt,
-    input.flightKey,
-    input.flightKey,
     startedAt,
     input.flightKey,
-  ];
-  if (sibling) args.push(input.jobId!, section);
-  if (input.exceptId) args.push(input.exceptId);
-  const result = await execute(
-    `UPDATE remote_calls
-       SET ended_at = ?,
-           status = CASE WHEN flight_key = ? THEN 'aborted' ELSE 'superseded' END,
-           error = CASE
-             WHEN error IS NOT NULL AND error != '' THEN error
-             WHEN flight_key = ? THEN 'aborted'
-             ELSE 'superseded'
-           END
-     WHERE outcome IN ${OPEN_CALL_OUTCOMES}
-       AND (ended_at IS NULL OR ended_at <= started_at)
-       AND started_at <= ?
-       AND (
-         flight_key = ?
-         ${sibling}
-       )
-       ${input.exceptId ? "AND id != ?" : ""}`,
-    args
-  );
-  return result.rowsAffected;
+    exceptId,
+  ]);
+  let closed = flight.rowsAffected;
+  const section = input.sectionKey?.trim() || "";
+  if (input.succeeded && section.length > 0 && input.jobId) {
+    const sibling = await execute(CLOSE_OPEN_REMOTE_CALLS_SECTION_SQL, [
+      endedAt,
+      startedAt,
+      input.jobId,
+      section,
+      input.flightKey,
+      exceptId,
+    ]);
+    closed += sibling.rowsAffected;
+  }
+  return closed;
 }
 
 /**
@@ -239,6 +276,7 @@ export async function closeOrphanedRemoteCalls(now = Date.now()): Promise<number
              ) THEN 'aborted'
              ELSE 'superseded'
            END,
+           outcome = 'abandoned',
            error = CASE
              WHEN error IS NOT NULL AND error != '' THEN error
              WHEN EXISTS (
@@ -250,8 +288,8 @@ export async function closeOrphanedRemoteCalls(now = Date.now()): Promise<number
              ) THEN 'aborted'
              ELSE 'superseded'
            END
-     WHERE outcome IN ${OPEN_CALL_OUTCOMES}
-       AND (ended_at IS NULL OR ended_at <= started_at)
+     WHERE ended_at IS NULL
+       AND outcome IN ${OPEN_CALL_OUTCOMES}
        AND EXISTS (
          SELECT 1 FROM remote_calls later
           WHERE later.id != remote_calls.id
@@ -289,7 +327,7 @@ export async function hydrateOpenRemoteCalls(now = Date.now()): Promise<number> 
       call_tag: string | null;
       outcome: string;
       started_at: number;
-    }>(OPEN_REMOTE_CALLS_SQL, [openCallSinceMs(now)]);
+    }>(OPEN_REMOTE_CALLS_SQL, [openCallSinceMs(now), openCallSinceMs(now)]);
     let loaded = 0;
     for (const row of rows) {
       if (row.provider !== "s2-clone" && !row.call_id) continue;
@@ -343,6 +381,80 @@ export async function stampOpenRemoteCall(flight: {
       "[remote] call id was not stored:",
       err instanceof Error ? err.message : err
     );
+  }
+}
+
+/**
+ * Closed rows written before outcome was updated, and join rows that never
+ * stored an end. Each call touches one bounded batch so a large history
+ * cannot lock Turso.
+ */
+export async function repairClosedRemoteCalls(
+  opts: { limit?: number } = {}
+): Promise<number> {
+  const limit = Math.max(1, Math.floor(opts.limit ?? REMOTE_CALL_REPAIR_BATCH));
+  const closed = await execute(
+    `UPDATE remote_calls
+        SET outcome = 'abandoned',
+            status = CASE
+              WHEN status IN ('started', 'still_live', 'submit_unconfirmed') THEN 'aborted'
+              ELSE status
+            END
+      WHERE id IN (
+        SELECT id FROM remote_calls
+         WHERE ended_at IS NOT NULL
+           AND outcome = 'started'
+         LIMIT ?
+      )`,
+    [limit]
+  );
+  const joined = await execute(
+    `UPDATE remote_calls
+        SET ended_at = started_at
+      WHERE id IN (
+        SELECT id FROM remote_calls
+         WHERE outcome = 'joined'
+           AND ended_at IS NULL
+         LIMIT ?
+      )`,
+    [limit]
+  );
+  return closed.rowsAffected + joined.rowsAffected;
+}
+
+/**
+ * Drop terminal diagnostics older than the retention window. Open calls stay.
+ */
+export async function pruneTerminalRemoteCalls(
+  opts: { now?: number; retentionMs?: number; limit?: number } = {}
+): Promise<number> {
+  const now = Math.floor(opts.now ?? Date.now());
+  const retentionMs = Math.max(1, Math.floor(opts.retentionMs ?? REMOTE_CALL_RETENTION_MS));
+  const limit = Math.max(1, Math.floor(opts.limit ?? REMOTE_CALL_PRUNE_BATCH));
+  const cutoff = now - retentionMs;
+  const result = await execute(
+    `DELETE FROM remote_calls
+      WHERE id IN (
+        SELECT id FROM remote_calls
+         WHERE ended_at IS NOT NULL
+           AND ended_at < ?
+           AND outcome NOT IN ('started', 'still_live', 'submit_unconfirmed')
+         LIMIT ?
+      )`,
+    [cutoff, limit]
+  );
+  return result.rowsAffected;
+}
+
+/** Repair leftover open/closed mismatches, then prune one bounded pass. */
+export async function maintainRemoteCalls(now = Date.now()): Promise<void> {
+  for (let round = 0; round < REMOTE_CALL_MAINT_ROUNDS; round += 1) {
+    const repaired = await repairClosedRemoteCalls();
+    if (repaired < REMOTE_CALL_REPAIR_BATCH) break;
+  }
+  for (let round = 0; round < REMOTE_CALL_MAINT_ROUNDS; round += 1) {
+    const pruned = await pruneTerminalRemoteCalls({ now });
+    if (pruned < REMOTE_CALL_PRUNE_BATCH) break;
   }
 }
 
