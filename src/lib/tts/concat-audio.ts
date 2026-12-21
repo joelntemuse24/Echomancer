@@ -51,6 +51,7 @@ import {
   stripWavHeader,
 } from "@/lib/tts/pcm-wav";
 import { allIndexesReady, readyCount } from "@/lib/tts/section-index";
+import { mixStudioMusicBed } from "@/lib/tts/studio-publish";
 import {
   applyFullBookMastering,
   MASTER_OUTPUT_MP3_BITRATE,
@@ -753,6 +754,16 @@ export async function materializeFullAudiobook(
         }
         // After the timed chapter file, so a poll that sees ready also sees it.
         if (opts?.onDryUploaded) await opts.onDryUploaded(streamed.storagePath);
+        const dryBytes = await downloadFile(streamed.storagePath).catch(() => null);
+        if (dryBytes) {
+          const mixed = await mixStudioMusicBed(jobId, dryBytes);
+          if (mixed !== dryBytes) {
+            await putAudiobookObject(jobId, () =>
+              uploadFile(outputPrefix, "full.mp3", mixed, "audio/mpeg")
+            );
+            console.log(`[Job ${jobId}] mixed optional music bed under narration`);
+          }
+        }
         return streamed.storagePath;
       } catch (err) {
         console.error(
@@ -837,6 +848,18 @@ export async function materializeFullAudiobook(
     console.log(
       `[Job ${jobId}] remaster skipped or identical (${mastered.reason})`
     );
+  }
+  const mixed = await mixStudioMusicBed(jobId, mastered.buffer);
+  if (mixed !== mastered.buffer) {
+    await putAudiobookObject(jobId, () =>
+      uploadFile(
+        outputPrefix,
+        `full.${built.format.extension}`,
+        mixed,
+        built.format.contentType
+      )
+    );
+    console.log(`[Job ${jobId}] mixed optional music bed under narration`);
   }
   return dry.path;
 }

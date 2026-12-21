@@ -10,6 +10,17 @@ export const KOKORO_PRONUNCIATION_SUFFIX = `-g2p${KOKORO_PRONUNCIATION_ID}`;
 export const KOKORO_PRONUNCIATION_HEADER = "x-kokoro-pronunciation";
 
 /**
+ * Append the active user/book dictionary hash. Empty dictionaries leave the
+ * lexicon suffix unchanged, matching `KOKORO_PRONUNCIATION_SUFFIX` semantics.
+ */
+export function kokoroCacheVariantWithDictionary(
+  variant: string,
+  dictSuffix = ""
+): string {
+  return dictSuffix ? `${variant}${dictSuffix}` : variant;
+}
+
+/**
  * Null when this response was spoken with the lexicon the cache key names.
  * A missing or different header is an older container: storing it would
  * file the old phonemes under the new key.

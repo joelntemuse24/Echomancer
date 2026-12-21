@@ -74,6 +74,9 @@ const JOB_COLUMNS: { name: string; def: string }[] = [
   // Bumped when the book is deleted or its owner changes, so a playback
   // grant signed for the previous value stops on the next storage read.
   { name: "playback_nonce", def: "INTEGER DEFAULT 0" },
+  // Studio chapter/speaker assignment. Per-section overrides live in
+  // `job_sections`, not in `segments_json`.
+  { name: "studio_json", def: "TEXT" },
 ];
 
 const CREATE_JOBS_SQL = `
@@ -435,6 +438,11 @@ const INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_remote_calls_closed_started ON remote_calls (ended_at) WHERE ended_at IS NOT NULL AND outcome = 'started'`,
   `CREATE INDEX IF NOT EXISTS idx_remote_calls_joined_open ON remote_calls (started_at) WHERE outcome = 'joined' AND ended_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS idx_youtube_clips_created ON youtube_clips (created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_job_sections_job ON job_sections (job_id, section_index)`,
+  `CREATE INDEX IF NOT EXISTS idx_job_section_takes_section ON job_section_takes (job_id, section_index, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_job_section_takes_selected ON job_section_takes (job_id, section_index, selected)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_pronunciation_user_job_phrase ON pronunciation_entries (user_id, job_id, phrase)`,
+  `CREATE INDEX IF NOT EXISTS idx_pronunciation_user_job ON pronunciation_entries (user_id, job_id)`,
 ];
 
 /**
@@ -479,6 +487,66 @@ CREATE TABLE IF NOT EXISTS playback_positions (
   section_index INTEGER,
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
   PRIMARY KEY (user_id, job_id)
+)`;
+
+/** Per-section Studio overrides. One row per edited section, not a blob on jobs. */
+const CREATE_JOB_SECTIONS_SQL = `
+CREATE TABLE IF NOT EXISTS job_sections (
+  job_id TEXT NOT NULL,
+  section_index INTEGER NOT NULL,
+  voice_id TEXT,
+  speaker TEXT,
+  pre_delay_ms INTEGER NOT NULL DEFAULT 0,
+  speed REAL,
+  volume_db REAL NOT NULL DEFAULT 0,
+  text_override TEXT,
+  selected_take_id TEXT,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (job_id, section_index)
+)`;
+
+/** Timestamped takes for one section. The selected take is the published audio. */
+const CREATE_JOB_SECTION_TAKES_SQL = `
+CREATE TABLE IF NOT EXISTS job_section_takes (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  section_index INTEGER NOT NULL,
+  storage_key TEXT NOT NULL,
+  voice_id TEXT,
+  speed REAL,
+  volume_db REAL,
+  text_hash TEXT,
+  text_snapshot TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  selected INTEGER NOT NULL DEFAULT 0
+)`;
+
+/**
+ * User-wide (`job_id = ''`) and per-book pronunciation. `job_id` is never
+ * NULL so the unique index can treat a user-wide phrase as one row.
+ */
+const CREATE_PRONUNCIATION_ENTRIES_SQL = `
+CREATE TABLE IF NOT EXISTS pronunciation_entries (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  job_id TEXT NOT NULL DEFAULT '',
+  phrase TEXT NOT NULL,
+  spoken TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+)`;
+
+/** Book-level Studio state: detected speakers and the optional music bed. */
+const CREATE_JOB_STUDIO_STATE_SQL = `
+CREATE TABLE IF NOT EXISTS job_studio_state (
+  job_id TEXT PRIMARY KEY,
+  speakers_json TEXT,
+  dialogue_status TEXT NOT NULL DEFAULT 'pending',
+  music_storage_key TEXT,
+  music_enabled INTEGER NOT NULL DEFAULT 0,
+  music_volume_db REAL NOT NULL DEFAULT -18,
+  music_duck_ratio REAL NOT NULL DEFAULT 8,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 )`;
 
 const CREATE_TAKEHOME_CREATE_KEYS_SQL = `
@@ -618,7 +686,8 @@ SELECT
     'fish_inflight', 'users', 'email_login_tokens', 'youtube_search_cache',
     'youtube_clips', 'takehome_create_keys', 'provider_slots', 'takehome_fairness',
     'provider_throttle', 'cpu_tasks', 'capacity_warms', 'modal_gpu_leases',
-    'remote_calls', 'remote_brake', 'bookmarks', 'playback_positions', 'library_folders'
+    'remote_calls', 'remote_brake', 'bookmarks', 'playback_positions', 'library_folders',
+    'job_sections', 'job_section_takes', 'pronunciation_entries', 'job_studio_state'
   )) AS tables_ok,
   (SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name IN (${JOB_COLUMN_NAMES_SQL})) AS jobs_col,
   (SELECT COUNT(*) FROM pragma_table_info('uploads') WHERE name IN (
@@ -771,7 +840,7 @@ async function schemaAlreadyCurrent(): Promise<boolean> {
       `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'`
     );
     return (
-      Number(row?.tables_ok || 0) >= 22 &&
+      Number(row?.tables_ok || 0) >= 26 &&
       Number(row?.jobs_col || 0) >= JOB_COLUMNS.length &&
       Number(row?.uploads_col || 0) >= 4 &&
       Number(row?.users_col || 0) >= USER_COLUMNS.length &&
@@ -834,6 +903,10 @@ async function runSchemaEnsure(): Promise<"hot" | "migrated"> {
         { sql: CREATE_BOOKMARKS_SQL },
         { sql: CREATE_LIBRARY_FOLDERS_SQL },
         { sql: CREATE_PLAYBACK_POSITIONS_SQL },
+        { sql: CREATE_JOB_SECTIONS_SQL },
+        { sql: CREATE_JOB_SECTION_TAKES_SQL },
+        { sql: CREATE_PRONUNCIATION_ENTRIES_SQL },
+        { sql: CREATE_JOB_STUDIO_STATE_SQL },
       ]);
     } catch {
       await execute(CREATE_JOBS_SQL);
@@ -858,6 +931,10 @@ async function runSchemaEnsure(): Promise<"hot" | "migrated"> {
       await execute(CREATE_BOOKMARKS_SQL);
       await execute(CREATE_LIBRARY_FOLDERS_SQL);
       await execute(CREATE_PLAYBACK_POSITIONS_SQL);
+      await execute(CREATE_JOB_SECTIONS_SQL);
+      await execute(CREATE_JOB_SECTION_TAKES_SQL);
+      await execute(CREATE_PRONUNCIATION_ENTRIES_SQL);
+      await execute(CREATE_JOB_STUDIO_STATE_SQL);
     }
 
     await execute(`ALTER TABLE remote_calls ADD COLUMN call_tag TEXT`).catch(() => {});

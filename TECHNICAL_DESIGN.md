@@ -623,6 +623,14 @@ Statuses used in practice: `queued`, `waiting`, `processing`, `ready`, `failed`,
 (CREATE TABLE IF NOT EXISTS is a no-op on that leftover). Uniqueness is the
 `idx_users_google_sub` index — SQLite cannot ADD a UNIQUE / NOT NULL column.
 
+Studio keeps per-section overrides out of `jobs.segments_json`. The migrator
+creates `job_sections` (voice, speaker, `pre_delay_ms`, speed, volume, text
+override, selected take), `job_section_takes` (timestamped R2 keys),
+`pronunciation_entries` (user-wide `job_id = ''` or one book), and
+`job_studio_state` (detected speakers and the optional music bed). Reads are
+keyed by `job_id` / `(job_id, section_index)` / `(user_id, job_id)` so they
+use those indexes.
+
 Called at the top of upload/job/worker/auth routes so cold DBs self-heal.
 
 ---
@@ -2720,6 +2728,17 @@ ETA.
 ---
 
 ## 22. Frontend surfaces
+
+### Studio — player panel
+
+A take-home player shows **Studio** beside Transcript. The panel reads
+`GET /api/jobs/[id]/studio` and writes casting, pauses, speed, and volume
+through `PUT`. Premium is required to save. The casting tab previews
+`"N sections will re-render"` before a voice change. The read-along
+transcript can regenerate a section and open take history. Export
+(`GET /api/jobs/[id]/export`) offers MP3 or WAV, a full-book file or a
+per-chapter ZIP, and SRT. Dialogue detection runs after Section 0 or when
+Studio is opened; it never blocks first audio.
 
 ### Landing — `src/app/page.tsx`
 

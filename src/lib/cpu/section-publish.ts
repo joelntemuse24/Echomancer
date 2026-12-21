@@ -29,6 +29,10 @@ import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { cpuTaskDeadlineRemainingMs, lateCpuObjectWaitMs } from "@/lib/cpu/deadlines";
 import { waitForLateCpuOutput } from "@/lib/cpu/late-output";
 import { readWhisperVerdict, runCpuTask } from "@/lib/cpu/runner";
+import {
+  applyStudioToSectionAudio,
+  applyStudioToStoredSection,
+} from "@/lib/tts/studio-publish";
 
 /** A Xing/Info or WAV header fits in this prefix. The rest of the file stays put. */
 const DURATION_PREFIX_BYTES = 256 * 1024;
@@ -146,10 +150,15 @@ export async function commitSectionAudio(input: {
           input.chain
         );
         if (mastered && !isEmptyOrSilentAudio(mastered)) {
+          const published = await applyStudioToSectionAudio(
+            input.jobId,
+            input.index,
+            mastered
+          );
           const uploaded = await uploadFile(
             `audiobooks/${input.jobId}`,
             sectionObjectName(input.index, "mp3"),
-            mastered,
+            published,
             "audio/mpeg"
           );
           return {
@@ -157,7 +166,7 @@ export async function commitSectionAudio(input: {
             path: uploaded.path,
             contentType: "audio/mpeg",
             mastered: true,
-            durationSeconds: durationOfBuffer(mastered),
+            durationSeconds: durationOfBuffer(published),
           };
         }
       } catch {
@@ -165,10 +174,15 @@ export async function commitSectionAudio(input: {
         // opening playback is never blocked.
       }
     }
+    const published = await applyStudioToSectionAudio(
+      input.jobId,
+      input.index,
+      input.audio
+    );
     const uploaded = await uploadFile(
       `audiobooks/${input.jobId}`,
       sectionObjectName(input.index, input.extension),
-      input.audio,
+      published,
       input.contentType
     );
     return {
@@ -176,16 +190,21 @@ export async function commitSectionAudio(input: {
       path: uploaded.path,
       contentType: input.contentType,
       mastered: false,
-      durationSeconds: durationOfBuffer(input.audio),
+      durationSeconds: durationOfBuffer(published),
     };
   }
 
   const masterOn = shouldSectionMaster();
   if (!masterOn && !input.qaDeferred) {
+    const published = await applyStudioToSectionAudio(
+      input.jobId,
+      input.index,
+      input.audio
+    );
     const uploaded = await uploadFile(
       `audiobooks/${input.jobId}`,
       sectionObjectName(input.index, input.extension),
-      input.audio,
+      published,
       input.contentType
     );
     return {
@@ -193,7 +212,7 @@ export async function commitSectionAudio(input: {
       path: uploaded.path,
       contentType: input.contentType,
       mastered: false,
-      durationSeconds: durationOfBuffer(input.audio),
+      durationSeconds: durationOfBuffer(published),
     };
   }
 
@@ -246,10 +265,15 @@ export async function commitSectionAudio(input: {
   }
 
   if (!masterOn) {
+    const published = await applyStudioToSectionAudio(
+      input.jobId,
+      input.index,
+      input.audio
+    );
     const uploaded = await uploadFile(
       `audiobooks/${input.jobId}`,
       sectionObjectName(input.index, input.extension),
-      input.audio,
+      published,
       input.contentType
     );
     return {
@@ -258,7 +282,7 @@ export async function commitSectionAudio(input: {
       rawPath: raw.path,
       contentType: input.contentType,
       mastered: false,
-      durationSeconds: durationOfBuffer(input.audio),
+      durationSeconds: durationOfBuffer(published),
     };
   }
 
@@ -268,10 +292,15 @@ export async function commitSectionAudio(input: {
     !input.qaDeferred &&
     !isEmptyOrSilentAudio(input.premastered)
   ) {
+    const published = await applyStudioToSectionAudio(
+      input.jobId,
+      input.index,
+      input.premastered
+    );
     const uploaded = await uploadFile(
       `audiobooks/${input.jobId}`,
       sectionObjectName(input.index, "mp3"),
-      input.premastered,
+      published,
       "audio/mpeg"
     );
     return {
@@ -280,7 +309,7 @@ export async function commitSectionAudio(input: {
       rawPath: raw.path,
       contentType: "audio/mpeg",
       mastered: true,
-      durationSeconds: durationOfBuffer(input.premastered),
+      durationSeconds: durationOfBuffer(published),
     };
   }
 
@@ -315,6 +344,7 @@ export async function commitSectionAudio(input: {
       mastered: false,
     };
   }
+  await applyStudioToStoredSection(input.jobId, input.index, output);
   return {
     ready: true,
     path: output,
@@ -453,6 +483,7 @@ async function landedMasterFor(
       : await masterFileFromThisAttempt(output, master.started_at));
   if (!landed) return null;
   noteCpuMasterWarm();
+  await applyStudioToStoredSection(jobId, segment.index, output);
   const durationSeconds = sectionDurationForStore({
     hinted: segment.durationSeconds,
     measured: await durationOfStoredAudio(output),
@@ -626,6 +657,7 @@ export async function promoteFinishedSections(
         : await masterFileFromThisAttempt(master.output_path, master.started_at));
     if (landedThisAttempt && master?.output_path) {
       noteCpuMasterWarm();
+      await applyStudioToStoredSection(jobId, segment.index, master.output_path);
       changed = true;
       const durationSeconds = sectionDurationForStore({
         hinted: segment.durationSeconds,
@@ -656,11 +688,12 @@ export async function promoteFinishedSections(
     }
     if (!master && segment.rawPath && !shouldSectionMaster()) {
       const audio = await downloadFile(segment.rawPath);
+      const published = await applyStudioToSectionAudio(jobId, segment.index, audio);
       const extension = extensionOf(segment.rawPath);
       const uploaded = await uploadFile(
         `audiobooks/${jobId}`,
         sectionObjectName(segment.index, extension),
-        audio,
+        published,
         "application/octet-stream"
       );
       changed = true;

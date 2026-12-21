@@ -39,6 +39,7 @@ import {
   subscribePrefs,
 } from "@/lib/player/player-prefs";
 import { cn } from "@/lib/utils";
+import { StudioSectionActions } from "@/components/studio-section-actions";
 
 /** Caret offset into an element's text, or null when the browser has no hit test. */
 function offsetInElement(el: HTMLElement, x: number, y: number): number | null {
@@ -215,6 +216,7 @@ export function ReadAlongTranscript({
   onSeek,
   fullscreen = false,
   onToggleFullscreen,
+  studioJobId,
 }: {
   document: ReadAlongDocument;
   position: ReadAlongPosition;
@@ -224,6 +226,8 @@ export function ReadAlongTranscript({
   fullscreen?: boolean;
   /** Provided when the reader can open or leave the focus overlay. */
   onToggleFullscreen?: () => void;
+  /** Take-home books can regenerate a section from the transcript. */
+  studioJobId?: string;
 }) {
   const active = useMemo(
     () => activeBlockIndex(document, position),
@@ -501,16 +505,25 @@ export function ReadAlongTranscript({
               const index = win.start + offset;
               const state: BlockState =
                 active < 0 || index > active ? "upcoming" : index === active ? "current" : "past";
+              const previous = offset > 0 ? rows[offset - 1] : document.blocks[index - 1];
+              const showStudio =
+                Boolean(studioJobId) &&
+                block.sectionIndex != null &&
+                previous?.sectionIndex !== block.sectionIndex;
               return (
-                <BlockRow
-                  key={block.id}
-                  block={block}
-                  index={index}
-                  state={state}
-                  activeOffset={index === active ? activeChar - block.charStart : null}
-                  seekable={Boolean(onSeek)}
-                  onSeekBlock={onSeekBlock}
-                />
+                <div key={block.id}>
+                  <BlockRow
+                    block={block}
+                    index={index}
+                    state={state}
+                    activeOffset={index === active ? activeChar - block.charStart : null}
+                    seekable={Boolean(onSeek)}
+                    onSeekBlock={onSeekBlock}
+                  />
+                  {showStudio && studioJobId && block.sectionIndex != null ? (
+                    <StudioSectionActions jobId={studioJobId} index={block.sectionIndex} />
+                  ) : null}
+                </div>
               );
             })}
           </div>
