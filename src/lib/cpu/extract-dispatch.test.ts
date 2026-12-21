@@ -211,19 +211,20 @@ describe("modal extract wake", () => {
     await vi.waitFor(() => {
       expect(sent.some((message) => message.uploadId === "up-txt")).toBe(true);
       expect(sent.some((message) => message.uploadId === "up-md")).toBe(true);
-      expect(finished).toEqual(["up-txt", "up-md"]);
+      expect(sent.some((message) => message.uploadId === "up-epub")).toBe(true);
+      expect(finished).toEqual(expect.arrayContaining(["up-txt", "up-md", "up-epub"]));
+      expect(finished).toHaveLength(3);
     });
     expect(sent.some((message) => message.uploadId === "up-pdf")).toBe(false);
     expect(txt.queued || txt.started).toBe(true);
     expect(md.queued || md.started).toBe(true);
+    expect(epub.queued || epub.started).toBe(true);
     expect(pdf).toEqual({ started: true, queued: true });
-    expect(epub).toEqual({ started: true, queued: true });
     expect(sent.some((message) => message.uploadId === "up-pdf")).toBe(false);
-    expect(sent.some((message) => message.uploadId === "up-epub")).toBe(false);
     await vi.waitFor(() => {
-      expect(live.posts()).toBe(2);
+      expect(live.posts()).toBe(1);
     });
-    for (const id of ["extract:up-pdf", "extract:up-epub"]) {
+    for (const id of ["extract:up-pdf"]) {
       const row = await getCpuTask(id);
       if (row?.status === "claimed" && row.owner_token) {
         await completeCpuTask(row.id, row.owner_token);
@@ -309,11 +310,11 @@ describe("modal extract wake", () => {
     await acceptDocumentExtract("up-miss", () => {});
     await acceptDocumentExtract("up-epub", () => {});
     await vi.waitFor(() => {
-      expect(sent).toEqual(["up-text"]);
-      expect(finished).toEqual(["up-text"]);
-      expect(live.posts()).toBe(3);
+      expect(sent).toEqual(["up-text", "up-epub"]);
+      expect(finished).toEqual(["up-text", "up-epub"]);
+      expect(live.posts()).toBe(2);
     });
-    for (const id of ["extract:up-scan", "extract:up-miss", "extract:up-epub"]) {
+    for (const id of ["extract:up-scan", "extract:up-miss"]) {
       const row = await getCpuTask(id);
       if (row?.status === "claimed" && row.owner_token) {
         await completeCpuTask(row.id, row.owner_token);

@@ -12,9 +12,8 @@ What it is for. A warm Kokoro section is ~1.8 s on an L4 against ~18-21 s on
 CPU, but a cold start is a median 27 s and was 84-112 s on 4 of 10 measured
 starts. So the worker never puts this on the first-audio path: section 0 and
 section 1 always render on the CPU fleet, and later sections move here only
-when the worker's own measurements say the saving clears the remaining startup
-(`src/lib/tts/kokoro-handoff.ts`). A book whose GPU is not ready finishes on
-CPU and this app never runs.
+when the book is over 5,000 words and the warm probe reports ready.
+A book whose GPU is not ready finishes on CPU and this app never runs.
 
 fp32 only. fp16 on this model produced non-finite audio in the L4 probe, so
 the dtype is fixed here and the engine refuses to build a half graph.

@@ -25,8 +25,6 @@ import {
 } from "@/lib/tts/george-voice";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
-import { readSowellTimingHeaders } from "@/lib/tts/sowell-timing";
-import { recordKokoroTimingFromHeaders } from "@/lib/tts/kokoro-timing";
 
 async function onePiece(
   input: SynthesizeInput,
@@ -37,7 +35,6 @@ async function onePiece(
   const token = process.env.GEORGE_TOKEN?.trim() || "";
   let last = "";
   for (let attempt = 0; attempt < 4; attempt++) {
-    const sentAt = Date.now();
     const res = await remoteFetch({
         provider: "kokoro",
         jobId: input.jobId,
@@ -62,7 +59,6 @@ async function onePiece(
           signal: input.signal,
         },
       });
-    const headerMs = Date.now() - sentAt;
     if (res.status === 429 && attempt < 3) {
       await new Promise((resolve) => setTimeout(resolve, 40));
       continue;
@@ -84,12 +80,6 @@ async function onePiece(
     const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
     const audio = take.wav;
     if (audio.length < 44) throw new Error("George returned empty audio");
-    recordKokoroTimingFromHeaders({
-      engine: "cpu",
-      chars: text.length,
-      headerMs,
-      timing: readSowellTimingHeaders(res.headers),
-    });
     return take;
   }
   throw new Error(`George TTS 429: ${last}`);

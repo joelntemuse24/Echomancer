@@ -31,8 +31,6 @@ import {
   formatSowellRequestLog,
   readSowellTimingHeaders,
 } from "@/lib/tts/sowell-timing";
-import { recordKokoroTimingFromHeaders } from "@/lib/tts/kokoro-timing";
-
 export function splitSowellText(text: string, max = SOWELL_MAX_CHARS): string[] {
   const cleaned = text.replace(/\s+/g, " ").trim();
   if (!cleaned) return [];
@@ -172,12 +170,6 @@ async function onePiece(
       })}`
     );
     if (audio.length < 44) throw new Error("Sowell returned empty audio");
-    recordKokoroTimingFromHeaders({
-      engine: "cpu",
-      chars: text.length,
-      headerMs,
-      timing,
-    });
     return take;
   }
   throw new Error(`Sowell TTS 429: ${last}`);

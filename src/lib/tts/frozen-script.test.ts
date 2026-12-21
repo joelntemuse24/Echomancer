@@ -58,6 +58,21 @@ describe("frozen script", () => {
     expect(built.speakable).toContain("Part Two");
   });
 
+  it("returns packed sections before sections.json is stored when persist is deferred", async () => {
+    const jobId = "defer-persist-section0";
+    const rawText = "Opening words introduce the first part. ".repeat(40);
+    const built = await buildAndPersistFrozenScript(jobId, {
+      rawText,
+      maxChars: 800,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+    });
+    expect(built.sections.length).toBeGreaterThan(0);
+    expect(built.persist).toBeDefined();
+    await built.persist;
+    expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(true);
+  });
+
   it("stores sections.json before the chapter anchor finishes", async () => {
     const jobId = "anchor-after-sections";
     const rawText = ["Part One", "Opening words introduce the first part. ".repeat(30),

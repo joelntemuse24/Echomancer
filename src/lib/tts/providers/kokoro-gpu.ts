@@ -25,11 +25,8 @@ import {
   kokoroMasterRecipe,
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
-import {
-  recordKokoroTimingFromHeaders,
-  setConfiguredSecondsPerChar,
-} from "@/lib/tts/kokoro-timing";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
+import { wordCount } from "@/lib/tts/narration-pace";
 import {
   DREW_MAX_CHARS,
   DREW_PROVIDER_VOICE_ID,
@@ -49,7 +46,6 @@ import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
-import { readSowellTimingHeaders } from "@/lib/tts/sowell-timing";
 import type { SynthesizeResult } from "@/lib/tts/types";
 
 /**
@@ -92,8 +88,8 @@ export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | n
  * The worker's `KOKORO_RUNTIME` does not gate this. The Contabo fleet runs
  * ONNX on Modal CPU (and the local section-0 opener), while the L4 class
  * serves the torch graph. Early sections stay on that CPU path; later
- * sections of a long book may move to the L4 when the measured saving
- * clears the restore. The L4 take is checked against the L4 contract
+ * sections of a book over 5,000 words move to the L4 once the warm probe
+ * reports ready. The L4 take is checked against the L4 contract
  * (`x-kokoro-engine: gpu`, torch runtime), not against the worker's CPU
  * runtime, so an ONNX worker can store it.
  */
@@ -107,12 +103,33 @@ export function kokoroGpuEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
 export const KOKORO_GPU_RUNTIME = "torch" as const;
 export const KOKORO_GPU_ENGINE = "gpu" as const;
 
+/** Books at or under this word count stay on the CPU fleet. */
+export const KOKORO_GPU_MIN_WORDS = 5_000;
+
+/**
+ * Sections that always stay on CPU: the opening and the one behind it.
+ * First audio must not wait on a GPU restore.
+ */
+export const KOKORO_GPU_OPENER_SECTIONS = 2;
+
+export function kokoroSectionStaysOnCpu(index: number): boolean {
+  return index < KOKORO_GPU_OPENER_SECTIONS;
+}
+
+/** True when this book is long enough to warm the L4 and hand later sections over. */
+export function kokoroGpuEligible(
+  text: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return kokoroGpuEnabled(env) && wordCount(text) > KOKORO_GPU_MIN_WORDS;
+}
+
 /**
  * Measured L4 lanes, which is the deployed class cap.
  *
- * The decision divides GPU work by this, and it is *not* this book's CPU lane
- * cap: an L4 fleet of eight renders eight sections at once whatever the CPU
- * fleet's per-book ceiling is. `KOKORO_GPU_MAX_CONTAINERS` is the same number
+ * After the cutover this is the book's lane budget, and it is *not* the CPU
+ * fleet's per-book ceiling: an L4 fleet of eight renders eight sections at
+ * once. `KOKORO_GPU_MAX_CONTAINERS` is the same number
  * `modal/kokoro_gpu_worker.py` reads at deploy.
  */
 export function kokoroGpuFleetLanes(env: NodeJS.ProcessEnv = process.env): number {
@@ -126,9 +143,37 @@ export function kokoroGpuFleetLanes(env: NodeJS.ProcessEnv = process.env): numbe
 /**
  * Process-wide L4 POSTs in flight. Two books in this worker share the same
  * fleet, so the cap is the deployed container count rather than a per-tick
- * counter. A claim that finds the fleet full speaks that section on CPU.
+ * counter. A claim that finds the fleet full waits for a slot rather than
+ * spilling that section back to CPU.
  */
 let kokoroGpuFleetInFlight = 0;
+const kokoroGpuBooks = new Set<string>();
+
+export function enterKokoroGpuBook(jobId: string): void {
+  kokoroGpuBooks.add(jobId);
+}
+
+export function leaveKokoroGpuBook(jobId: string): void {
+  kokoroGpuBooks.delete(jobId);
+}
+
+export function resetKokoroGpuBooksForTests(): void {
+  kokoroGpuBooks.clear();
+}
+
+/**
+ * Lanes this book may hold after the L4 is ready. The fleet is split across
+ * the GPU books on this worker, and never exceeds `maxClaim`.
+ */
+export function kokoroGpuLaneBudget(
+  maxClaim: number,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  const fleet = Math.max(1, kokoroGpuFleetLanes(env));
+  const books = Math.max(1, kokoroGpuBooks.size);
+  const share = Math.max(1, Math.floor(fleet / books));
+  return Math.max(1, Math.min(Math.max(1, Math.floor(maxClaim) || 1), share));
+}
 
 export function tryAcquireKokoroGpuFleetSlot(
   env: NodeJS.ProcessEnv = process.env
@@ -145,38 +190,7 @@ export function releaseKokoroGpuFleetSlot(): void {
 
 export function resetKokoroGpuFleetSlotsForTests(): void {
   kokoroGpuFleetInFlight = 0;
-}
-
-/**
- * A cold start measured outside this process, in seconds.
- *
- * The L4's worst start has to exist before the first handoff, and a restarted
- * worker has no sample of its own. `KOKORO_GPU_COLD_START_SECONDS` is that
- * measured number (the tail of the L4 cold-start distribution). This
- * process's own observations always win once they exist.
- */
-export function kokoroGpuColdStartSeconds(
-  env: NodeJS.ProcessEnv = process.env
-): number | null {
-  const raw = env.KOKORO_GPU_COLD_START_SECONDS?.trim();
-  if (!raw) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : null;
-}
-
-/**
- * Seed the GPU rate from the deploy-time calibration, once per process.
- *
- * `KOKORO_GPU_SECONDS_PER_CHAR` is the measured warm L4 section time over its
- * character count. Without it a fresh worker could not make a handoff
- * decision until it had rendered on the GPU — which is the very thing the
- * decision gates. This process's own samples take over as soon as one exists.
- */
-export function seedKokoroGpuCalibration(env: NodeJS.ProcessEnv = process.env): void {
-  const raw = env.KOKORO_GPU_SECONDS_PER_CHAR?.trim();
-  if (!raw) return;
-  const n = Number(raw);
-  setConfiguredSecondsPerChar("gpu", Number.isFinite(n) && n > 0 ? n : null);
+  kokoroGpuBooks.clear();
 }
 
 export type KokoroGpuProbe = {
@@ -192,22 +206,17 @@ export type KokoroGpuProbe = {
  * This is the same `{warm:true}` the class answers without touching the
  * model, so it starts a restore rather than waiting for one.
  *
- * **The wait must cover the cold start the handoff decision accepted.** An
- * earlier version reused `TAKEHOME_WORKER_TIMEOUT_MS` (4 s, the budget for
- * enqueuing work on the worker). That aborted while the container was still
- * restoring, and aborting the client does **not** cancel the Modal placement:
- * the L4 finished booting, idled out after its scale-down, and the book
- * rendered that tick on CPU. The caller now passes the accepted cold start as
- * `timeoutMs`, so the POST stays open for as long as the decision agreed to
- * wait. `signal` is the job's own cancel, so a stopped book aborts at once.
+ * Pool start fires this unawaited with a 120s wait so a cold restore can
+ * finish while CPU keeps rendering. Aborting the client does **not** cancel
+ * the Modal placement. `signal` is the job's own cancel, so a stopped book
+ * aborts at once.
  */
 export async function probeKokoroGpu(opts: {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   /**
-   * How long to hold the POST open, in milliseconds. The caller derives it
-   * from the cold start the decision accepted; there is no default, because
-   * any default would be a number nobody measured.
+   * How long to hold the POST open, in milliseconds. Pool start uses 120s
+   * so a cold restore can finish while CPU keeps rendering.
    */
   timeoutMs: number;
   /** The job's cancel signal. A stopped book stops waiting immediately. */
@@ -364,7 +373,6 @@ async function oneGpuPiece(opts: {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }): Promise<KokoroTake> {
-  const sentAt = Date.now();
   const init: RequestInit = {
     method: "POST",
     headers: {
@@ -401,10 +409,9 @@ async function oneGpuPiece(opts: {
       `Kokoro L4 request failed: ${err instanceof Error ? err.message : String(err)}`
     );
   }
-  const headerMs = Date.now() - sentAt;
   if (response.status === 429) {
-    // Busy is not cold and not a failure: the caller renders this section on
-    // CPU and tries the L4 again on the next claim.
+    // Busy is not a hard failure: the caller waits for a fleet slot and
+    // tries the L4 again rather than spilling this section back to CPU.
     throw new KokoroGpuUnavailableError("Kokoro L4 is busy");
   }
   if (!response.ok) {
@@ -457,16 +464,9 @@ async function oneGpuPiece(opts: {
     const pronunciation = kokoroPronunciationMismatch(response.headers);
     if (pronunciation) throw new KokoroGpuUnavailableError(pronunciation);
   }
-  const timing = readSowellTimingHeaders(response.headers);
   const take = parseKokoroBody(Buffer.from(await response.arrayBuffer()), response.headers);
   if (take.wav.length < 44) {
     throw new KokoroGpuUnavailableError("Kokoro L4 returned empty audio");
   }
-  recordKokoroTimingFromHeaders({
-    engine: "gpu",
-    chars: opts.piece.length,
-    headerMs,
-    timing,
-  });
   return take;
 }

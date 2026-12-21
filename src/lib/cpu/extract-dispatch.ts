@@ -22,6 +22,7 @@ import {
   heartbeatCpuTask,
   type CpuTaskStatus,
 } from "@/lib/cpu/tasks";
+import { execute } from "@/lib/turso";
 import { getUploadById, type UploadRow } from "@/lib/turso/uploads";
 import { startNodeExtract } from "@/worker/node-extract";
 
@@ -35,8 +36,8 @@ const STRUCTURED: ReadonlySet<DocumentFormat> = new Set([
 
 /**
  * Plain text stays on the warm worker. Extract moved to Modal so a full
- * host would not spend its CPU on ffmpeg and on parsing a large PDF or
- * EPUB (`b03dcc4d`). A txt or markdown file does neither, and the warm
+ * host would not spend its CPU on ffmpeg and on parsing a large PDF
+ * (`b03dcc4d`). A txt or markdown file does neither, and the warm
  * child already wakes the drain when it finishes. The bytes are read by
  * the same extractor, so the cleaned text does not change.
  */
@@ -59,11 +60,24 @@ function isPdfUpload(row: Pick<UploadRow, "file_name" | "content_type" | "format
 }
 
 /**
+ * EPUB is zipped XHTML. The warm child already runs `extractEPUB` through
+ * `extractUploadedDocument`, so it stays on this host the same way a txt
+ * file does. A failed local read still falls back to Modal.
+ */
+export function epubExtract(
+  row: Pick<UploadRow, "file_name" | "content_type" | "format">
+): boolean {
+  if (row.format === "epub") return true;
+  return detectFormat(row.file_name || "", row.content_type || undefined) === "epub";
+}
+
+/**
  * A PDF with a real text layer is read on the warm child by the existing
  * PDF parser. `pdftotext` only answers whether that layer exists: poppler's
  * own words keep running heads and do not read the outline, so they are
  * not the narration. A missing or failed `pdftotext`, or a layer with no
- * more words than pages (a scan), stays on Modal, and so does EPUB.
+ * more words than pages (a scan), stays on Modal. EPUB is read on the
+ * warm child; Modal is the fallback when that local read fails.
  *
  * A thrown lookup or download, a missing row, or a row that has no path
  * yet is tried once more. Those are the races where Create asks for the
@@ -89,7 +103,7 @@ async function readOnWorker(uploadId: string): Promise<{
   if (!row) {
     return { onWorker: false, modalReason: "upload row missing", retry: true };
   }
-  if (plainTextExtract(row)) {
+  if (plainTextExtract(row) || epubExtract(row)) {
     return { onWorker: true, modalReason: null, retry: false };
   }
   if (!isPdfUpload(row)) {
@@ -186,8 +200,9 @@ export async function acceptDocumentExtract(
   let place = await readOnWorker(uploadId);
   if (!place.onWorker && place.retry) place = await readOnWorker(uploadId);
   const onWorker = place.onWorker;
-  // EPUB stays on Modal. A PDF whose text layer could not be read does too,
-  // and the reason is logged so a text-layer PDF is not sent there silently.
+  // A PDF whose text layer could not be read stays on Modal, and the
+  // reason is logged so a text-layer PDF is not sent there silently.
+  // EPUB is read on the warm child; Modal is only the fallback.
   if (cpuRunner() === "modal" && !onWorker) {
     if (place.modalReason) {
       console.info(`[extract] ${uploadId} sent to modal: ${place.modalReason}`);
@@ -242,4 +257,51 @@ export async function finishDocumentExtract(uploadId: string, ok: boolean): Prom
   const id = cpuTaskId("extract", uploadId);
   if (ok) await completeCpuTask(id, owner).catch(() => {});
   else await failCpuTask(id, owner, "extract child failed").catch(() => {});
+}
+
+/**
+ * A warm-child read that did not leave the upload `ready` is sent to Modal
+ * when that runner is on. The failed row is reopened so the container can
+ * claim it; a ready upload is left alone.
+ */
+export async function fallbackLocalExtractToModal(
+  uploadId: string,
+  wake: () => void
+): Promise<boolean> {
+  if (cpuRunner() !== "modal") return false;
+  const upload = await getUploadById(uploadId).catch(() => null);
+  if (!upload || upload.status === "ready") return false;
+  if (upload.status === "failed") {
+    await execute(
+      `UPDATE uploads
+       SET status = 'uploaded', error_message = NULL, extract_host = NULL
+       WHERE id = ? AND status = 'failed'`,
+      [uploadId]
+    ).catch(() => {});
+  }
+  const id = cpuTaskId("extract", uploadId);
+  await enqueueCpuTask({
+    id,
+    kind: "extract",
+    uploadId,
+    outputPath: `pdfs/${uploadId}/content.txt`,
+  }).catch(() => {});
+  console.info(`[extract] ${uploadId} local read failed; sent to modal`);
+  void runCpuTask(id)
+    .then(async (result) => {
+      const finished =
+        result === "done" || result === "failed" || result === "cancelled";
+      const settled = finished || (result === "accepted" && (await modalExtractSettled(id, uploadId)));
+      if (settled) {
+        console.info(`[extract] modal extract finished ${uploadId}; waking drain`);
+        wake();
+      }
+    })
+    .catch((err) => {
+      console.warn(
+        `[extract] modal fallback failed for ${uploadId}:`,
+        err instanceof Error ? err.message : err
+      );
+    });
+  return true;
 }
