@@ -3,6 +3,7 @@ import { execute } from "@/lib/turso";
 import { ensureBillingSchema } from "@/lib/billing/store";
 import { buildFrozenScript, persistFrozenScript } from "@/lib/tts/frozen-script";
 import { drewTtsProvider } from "@/lib/tts/providers/drew";
+import { fishTtsProvider } from "@/lib/tts/providers/fish";
 import {
   UPLOAD_ID_A,
   buildRequest,
@@ -67,6 +68,11 @@ beforeEach(async () => {
     audio: fakeMp3(),
     contentType: "audio/mpeg",
   });
+  vi.spyOn(fishTtsProvider, "synthesize").mockResolvedValue({
+    audio: fakeMp3(),
+    contentType: "audio/mpeg",
+  });
+  process.env.FISH_API_KEY = "fish-test-key";
 });
 
 afterEach(() => {
@@ -154,6 +160,78 @@ describe("POST /api/jobs/[id]/studio/preview", () => {
     );
     expect(missing.status).toBe(422);
     expect((await missing.json()).error).toMatch(/voice/i);
+  });
+
+  it("accepts a session cookie POST with no CSRF header and auditions Drew", async () => {
+    await seedOwner("premium");
+    await seedBook();
+    const ok = await POST(
+      await buildRequest(`/api/jobs/${JOB}/studio/preview`, {
+        method: "POST",
+        userId: OWNER,
+        body: { sectionIndex: 0, voiceId: "drew" },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(ok.status).toBe(200);
+    expect(drewTtsProvider.synthesize).toHaveBeenCalledWith(
+      expect.objectContaining({ audition: true, catalogVoiceId: "drew" })
+    );
+  });
+
+  it("returns a structured error when Drew synthesis fails", async () => {
+    await seedOwner("premium");
+    await seedBook();
+    vi.mocked(drewTtsProvider.synthesize).mockRejectedValueOnce(
+      new Error("Drew endpoint runtime was onnx, not torch. The audio was not stored.")
+    );
+    const failed = await POST(
+      await buildRequest(`/api/jobs/${JOB}/studio/preview`, {
+        method: "POST",
+        userId: OWNER,
+        body: { sectionIndex: 0, voiceId: "drew" },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(failed.status).toBe(502);
+    const body = (await failed.json()) as { error?: string; code?: string };
+    expect(body.code).toBe("STUDIO_PREVIEW_FAILED");
+    expect(body.error).toBe("Could not preview that clip.");
+  });
+
+  it("auditions a cloned voice and a pronunciation phrase", async () => {
+    await seedOwner("premium");
+    await seedBook();
+    await execute(
+      `INSERT INTO cloned_voices
+         (id, user_id, fish_voice_id, title, sample_storage_path, state, model, reference_transcript)
+       VALUES (?, ?, ?, ?, ?, 'trained', 's2.1-pro-base', 'the sample words')`,
+      ["clone-studio-1", OWNER, "clone-ref", "Harbor clone", "clones/saved/sample.wav"]
+    );
+    const clone = await POST(
+      await buildRequest(`/api/jobs/${JOB}/studio/preview`, {
+        method: "POST",
+        userId: OWNER,
+        body: { spoken: "Hello from the clone.", voiceId: "clone:clone-studio-1" },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(clone.status).toBe(200);
+    expect(fishTtsProvider.synthesize).toHaveBeenCalled();
+
+    const spoken = await POST(
+      await buildRequest(`/api/jobs/${JOB}/studio/preview`, {
+        method: "POST",
+        userId: OWNER,
+        body: {
+          spoken: "Shiv-awn",
+          voiceId: "drew",
+          pronunciation: { phrase: "Siobhan", spoken: "Shiv-awn" },
+        },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(spoken.status).toBe(200);
   });
 });
 

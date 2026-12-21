@@ -77,8 +77,10 @@ async function onePiece(
         "Heart endpoint did not confirm af_heart. The audio was not stored."
       );
     }
-    const pronunciation = kokoroPronunciationMismatch(res.headers);
-    if (pronunciation) throw new Error(pronunciation);
+    if (!input.audition) {
+      const pronunciation = kokoroPronunciationMismatch(res.headers);
+      if (pronunciation) throw new Error(pronunciation);
+    }
     const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
     const audio = take.wav;
     if (audio.length < 44) throw new Error("Heart returned empty audio");

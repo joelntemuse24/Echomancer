@@ -110,7 +110,8 @@ describe("StudioPanel", () => {
     });
     expect(screen.getByText("Pause before section")).toBeTruthy();
     expect(screen.getByText("1.00×")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Apply to this section" }).getAttribute("aria-describedby")).toBe(
+    expect(screen.getByText("Adjust pause, speed, and volume for any section, or regenerate a take.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Apply changes" }).getAttribute("aria-describedby")).toBe(
       "studio-premium-gate"
     );
 
@@ -269,5 +270,91 @@ describe("StudioPanel", () => {
       spoken: "Shiv-awn",
       voiceId: "drew",
     });
+    expect(previewCall?.[1]).toMatchObject({ credentials: "same-origin" });
+  });
+
+  it("does not PUT Studio on open and hides a zero re-render count", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/studio") && init?.method === "PUT") {
+        return new Response(JSON.stringify({ preview: true, rerenderCount: 0, label: null }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/studio")) {
+        return new Response(JSON.stringify({ ...STUDIO, entitled: true }), { status: 200 });
+      }
+      if (url.includes("/api/tts/voices")) {
+        return new Response(JSON.stringify({ voices: [{ id: "drew", name: "Drew" }] }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/pronunciation")) {
+        return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    invalidateStudioPrefetch("book-1");
+    render(
+      <PlaybackProvider>
+        <StudioPanel jobId="book-1" open onClose={() => undefined} />
+      </PlaybackProvider>
+    );
+    await screen.findByRole("dialog", { name: "Studio" });
+    await waitFor(() => {
+      expect(screen.getByText("Assign a different narrator to a section, chapter, or dialogue speaker.")).toBeTruthy();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) => String(input).includes("/studio") && init?.method === "PUT"
+      )
+    ).toBe(false);
+    expect(screen.queryByText(/will re-render/i)).toBeNull();
+    expect(screen.queryByText("0 sections will re-render")).toBeNull();
+  });
+
+  it("clears a preview error when switching tabs", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/studio/preview")) {
+          return new Response(JSON.stringify({ error: "Could not preview that clip." }), {
+            status: 502,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/studio")) {
+          return new Response(JSON.stringify({ ...STUDIO, entitled: true }), { status: 200 });
+        }
+        if (url.includes("/api/tts/voices")) {
+          return new Response(JSON.stringify({ voices: [{ id: "drew", name: "Drew" }] }), {
+            status: 200,
+          });
+        }
+        if (url.includes("/pronunciation")) {
+          return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+        }
+        return new Response("{}", { status: 404 });
+      })
+    );
+    invalidateStudioPrefetch("book-1");
+    render(
+      <PlaybackProvider>
+        <StudioPanel jobId="book-1" open onClose={() => undefined} />
+      </PlaybackProvider>
+    );
+    await screen.findByRole("dialog", { name: "Studio" });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toMatch(/preview/i);
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Music" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByText("Upload a background audio track to mix under narration and preview it live.")
+    ).toBeTruthy();
   });
 });

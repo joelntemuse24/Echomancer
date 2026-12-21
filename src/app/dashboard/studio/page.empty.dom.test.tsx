@@ -4,6 +4,7 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetScreenCache } from "@/lib/nav/screen-cache";
+import { resetClientSearchForTests } from "@/lib/nav/client-search";
 import StudioIndexPage from "./page";
 
 vi.mock("next/link", () => ({
@@ -14,6 +15,8 @@ vi.mock("next/link", () => ({
 
 beforeEach(() => {
   resetScreenCache();
+  resetClientSearchForTests();
+  window.history.replaceState(null, "", "/dashboard/studio");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -34,9 +37,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Studio index empty state", () => {
-  it("asks for a finished book and links home to make one", async () => {
+describe("Studio workspace empty state", () => {
+  it("explains Studio and asks for a finished book", async () => {
     render(<StudioIndexPage />);
+    expect(screen.getByRole("heading", { name: "Casting" })).toBeTruthy();
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "No completed books yet" })).toBeTruthy();
     });
