@@ -2780,8 +2780,9 @@ async function runClaimedTick(
   // is what writes the pin; it starts from this same value.
   const clonePin: CloneProviderChoice | null = pinForPack;
   /**
-   * OmniVoice and Kokoro both publish the opening sections for playback
-   * before a later Modal CPU master. The live join uses the same flag.
+   * OmniVoice may publish an unmastered MP3 opening for playback. Kokoro
+   * openings are mastered locally; a WAV take that cannot be mastered stays
+   * `mastering` and does not enter the live join as `.wav`.
    */
   const openingUnmastered = clonePin === "omnivoice" || kokoroBook;
   const openingPlaysBeforeMaster = (index: number) =>
@@ -2962,9 +2963,11 @@ async function runClaimedTick(
    * The paged clone path adopts each page as it lands. A rolling pool
    * (Kokoro, Edge, Google) keeps claiming for the whole tick, so this
    * poller publishes those landed masters while speech is still running.
-   * Writes go through `writeLock` so a concurrent `storeSection` cannot
-   * clobber `segments`. Lease loss stops the pool; any other error is
-   * logged and the next poll tries again.
+   * The Turso/R2 walk runs with `writeLock` released. The merge then takes
+   * the lock and upserts only rows that are still `mastering`, so a
+   * concurrent `storeSection` is not stalled and is not clobbered. Lease
+   * loss stops the pool; any other error is logged and the next poll tries
+   * again.
    */
   const rollingMasterAdoptPollMs = (() => {
     const raw = Number(process.env.MASTER_ADOPT_POLL_MS);
@@ -2974,24 +2977,53 @@ async function runClaimedTick(
   let rollingMasterAdoptStop = false;
   let rollingMasterAdoptLeaseLost: LeaseLostError | null = null;
   let rollingMasterAdoptLoop: Promise<void> | null = null;
-  const waitForRollingMasterAdoptTick = async () => {
-    const step = 50;
-    let waited = 0;
-    while (
-      waited < rollingMasterAdoptPollMs &&
-      !rollingMasterAdoptStop &&
-      !opts?.signal?.aborted
-    ) {
-      await new Promise<void>((resolve) => setTimeout(resolve, step));
-      waited += step;
+  let rollingMasterAdoptTimer: ReturnType<typeof setTimeout> | null = null;
+  let rollingMasterAdoptWake: (() => void) | null = null;
+  const clearRollingMasterAdoptTimer = () => {
+    if (rollingMasterAdoptTimer) {
+      clearTimeout(rollingMasterAdoptTimer);
+      rollingMasterAdoptTimer = null;
     }
+    const wake = rollingMasterAdoptWake;
+    rollingMasterAdoptWake = null;
+    wake?.();
+  };
+  const waitForRollingMasterAdoptTick = async () => {
+    if (rollingMasterAdoptStop || opts?.signal?.aborted) return;
+    await new Promise<void>((resolve) => {
+      rollingMasterAdoptWake = resolve;
+      rollingMasterAdoptTimer = setTimeout(() => {
+        rollingMasterAdoptTimer = null;
+        rollingMasterAdoptWake = null;
+        resolve();
+      }, rollingMasterAdoptPollMs);
+    });
   };
   const adoptLandedMastersLocked = async () => {
+    let snapshot: JobSegment[] | null = null;
     await writeLock(async () => {
       if (rollingMasterAdoptStop) return;
       if (!segments.some((segment) => segment.status === "mastering")) return;
-      const adopted = await adoptLandedMasters(jobId, segments);
-      if (adopted.changed) await publishMasterResults(adopted.segments);
+      snapshot = segments.slice();
+    });
+    if (!snapshot) return;
+    const adopted = await adoptLandedMasters(jobId, snapshot);
+    if (!adopted.changed) return;
+    await writeLock(async () => {
+      if (rollingMasterAdoptStop) return;
+      const adoptedByIndex = new Map(
+        adopted.segments.map((segment) => [segment.index, segment])
+      );
+      let next = segments;
+      let changed = false;
+      for (const current of segments) {
+        if (current.status !== "mastering") continue;
+        const landed = adoptedByIndex.get(current.index);
+        if (landed?.status !== "ready") continue;
+        next = upsertSegment(next, landed);
+        changed = true;
+      }
+      if (changed) await publishMasterResults(next);
     });
   };
   const startRollingMasterAdopt = () => {
@@ -3030,10 +3062,13 @@ async function runClaimedTick(
   };
   const stopRollingMasterAdopt = async () => {
     rollingMasterAdoptStop = true;
+    clearRollingMasterAdoptTimer();
     const loop = rollingMasterAdoptLoop;
     rollingMasterAdoptLoop = null;
     if (loop) await loop.catch(() => undefined);
-    if (rollingMasterAdoptLeaseLost) throw rollingMasterAdoptLeaseLost;
+  };
+  const throwIfAdoptLostLease = (poolFailed: boolean) => {
+    if (!poolFailed && rollingMasterAdoptLeaseLost) throw rollingMasterAdoptLeaseLost;
   };
   const speechRate: SpeechRate = { chars: 0, seconds: 0 };
   // Clone voices only: reference pitch profile for the per-section squeak guard.
@@ -4686,6 +4721,7 @@ async function runClaimedTick(
         }`
       );
       startRollingMasterAdopt();
+      let edgePoolFailed = false;
       try {
         await runRollingIndexPool({
           concurrency: maxClaim,
@@ -4724,8 +4760,12 @@ async function runClaimedTick(
               () => lowestUnclaimedAfter(segments, total, [...claimedSet])
             ),
         });
+      } catch (err) {
+        edgePoolFailed = true;
+        throw err;
       } finally {
         await stopRollingMasterAdopt();
+        throwIfAdoptLostLease(edgePoolFailed);
       }
     } else if (kokoroBook) {
       // Rolling pool for Drew / Walter / George.
@@ -4822,6 +4862,7 @@ async function runClaimedTick(
       // sections 1+ must start without waiting for that opener.
       let localOpenerWork: Promise<void> | null = null;
       let localOpenerError: unknown = null;
+      let kokoroPoolFailed = false;
       try {
         startRollingMasterAdopt();
         if (
@@ -4975,6 +5016,9 @@ async function runClaimedTick(
             await rendered.store();
           },
         });
+      } catch (err) {
+        kokoroPoolFailed = true;
+        throw err;
       } finally {
         try {
           if (localOpenerWork) await localOpenerWork;
@@ -4982,8 +5026,12 @@ async function runClaimedTick(
           // POST so it does not keep the tick's fetch open.
           if (gpuEligible && !gpuReady) gpuWarmAbort?.abort();
           if (gpuEligible) leaveKokoroGpuBook(jobId);
+        } catch (err) {
+          kokoroPoolFailed = true;
+          throw err;
         } finally {
           await stopRollingMasterAdopt();
+          throwIfAdoptLostLease(kokoroPoolFailed);
         }
       }
       if (localOpenerError !== null) throw localOpenerError;

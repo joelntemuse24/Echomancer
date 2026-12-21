@@ -1225,6 +1225,43 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
     }
   });
 
+  it("publishes Kokoro section 1 with playNow and does not enqueue a Modal CPU master", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
+    await seedKokoroJob(
+      JOB_ID,
+      USER_A,
+      "drew",
+      "The harbor was quiet after the rain. ".repeat(80)
+    );
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    await installKokoroProvider(async () => ({
+      audio: toneWav(),
+      contentType: "audio/wav",
+    }));
+    await stubConcat();
+    const live = await listenAcceptOnly();
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    try {
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      await processTakehomeTick(JOB_ID, { sectionsPerTick: 2, deadlineMs: Date.now() + 30_000 });
+      const stored = segmentsOf(await jobRow(JOB_ID));
+      expect(stored.find((segment) => segment.index === 1)).toMatchObject({
+        index: 1,
+        status: "ready",
+        path: `audiobooks/${JOB_ID}/sections/0001.mp3`,
+      });
+      expect(await fileExists(`audiobooks/${JOB_ID}/sections/0001.mp3`)).toBe(true);
+      expect(await fileExists(`audiobooks/${JOB_ID}/sections/0001.wav`)).toBe(false);
+      expect(await getCpuTask(`master:${JOB_ID}:1`)).toBeNull();
+    } finally {
+      await closeServer(live.server);
+    }
+  });
+
   it("adopts a landed later master and writes live.m3u8 while the pool is still speaking", async () => {
     process.env.TTS_SECTION_MASTER = "1";
     process.env.WORKER = "1";
@@ -1298,6 +1335,85 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
       const row = await jobRow(JOB_ID);
       const total = Number(row?.total_sections ?? 0);
       for (let index = 2; index < Math.max(total, 3); index++) {
+        if (await getCpuTask(`master:${JOB_ID}:${index}`)) {
+          await landMaster(JOB_ID, index);
+        }
+      }
+      await tick.catch(() => undefined);
+      await closeServer(live.server);
+    }
+  }, 30_000);
+
+  it("lets storeSection finish while adoptLandedMasters is still reading", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
+    process.env.MASTER_ADOPT_POLL_MS = "100";
+    process.env.SOWELL_BOOK_LANES = "2";
+    await seedKokoroJob(
+      JOB_ID,
+      USER_A,
+      "drew",
+      "The harbor was quiet after the rain. ".repeat(80)
+    );
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    let releaseLater!: () => void;
+    const laterHeld = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    await installKokoroProvider(async (input) => {
+      const index = input.sectionIndex ?? 0;
+      if (index >= 3) await laterHeld;
+      return { audio: toneWav(), contentType: "audio/wav" };
+    });
+    await stubConcat();
+    const live = await listenAcceptOnly();
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const publish = await import("@/lib/cpu/section-publish");
+    const realAdopt = publish.adoptLandedMasters.bind(publish);
+    let releaseAdopt!: () => void;
+    const adoptHeld = new Promise<void>((resolve) => {
+      releaseAdopt = resolve;
+    });
+    let adoptStarted = false;
+    vi.spyOn(publish, "adoptLandedMasters").mockImplementation(async (jobId, snapshot) => {
+      adoptStarted = true;
+      await adoptHeld;
+      return realAdopt(jobId, snapshot);
+    });
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await vi.waitFor(async () => {
+        const stored = segmentsOf(await jobRow(JOB_ID));
+        expect(stored.find((segment) => segment.index === 2)?.status).toBe("mastering");
+      }, { timeout: 15_000, interval: 50 });
+      await vi.waitFor(() => {
+        expect(adoptStarted).toBe(true);
+      }, { timeout: 8_000, interval: 25 });
+      releaseLater();
+      const storeStarted = Date.now();
+      await vi.waitFor(async () => {
+        const stored = segmentsOf(await jobRow(JOB_ID));
+        expect(stored.find((segment) => segment.index === 3)?.status).toBe("mastering");
+      }, { timeout: 8_000, interval: 25 });
+      expect(Date.now() - storeStarted).toBeLessThan(4_000);
+      expect(adoptStarted).toBe(true);
+      await landMaster(JOB_ID, 2);
+      releaseAdopt();
+      await vi.waitFor(async () => {
+        const stored = segmentsOf(await jobRow(JOB_ID));
+        expect(stored.find((segment) => segment.index === 2)?.status).toBe("ready");
+        expect(stored.find((segment) => segment.index === 3)?.status).toBe("mastering");
+      }, { timeout: 8_000, interval: 50 });
+    } finally {
+      releaseLater();
+      releaseAdopt();
+      const row = await jobRow(JOB_ID);
+      const total = Number(row?.total_sections ?? 0);
+      for (let index = 2; index < Math.max(total, 4); index++) {
         if (await getCpuTask(`master:${JOB_ID}:${index}`)) {
           await landMaster(JOB_ID, index);
         }

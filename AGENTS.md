@@ -516,11 +516,13 @@ The take-home tick drives those lanes with a **rolling pool**
 next section the moment it frees, and mastering runs on a detached promise so
 the lane starts speaking again immediately. Kokoro sections 0 and 1 use
 `playNow`: the worker masters them locally and publishes `ready` without
-waiting on a Modal CPU master, falling back to the raw take if local ffmpeg
-is unavailable. While that pool (and the local opener) is running, a
-serialized poller adopts landed Modal CPU masters about every 1.5 s and
-publishes `live.m3u8`, using the same `writeLock` as `storeSection`. Edge
-and Google rolling pools do the same when `CPU_RUNNER=modal`. The live playback join is not
+waiting on a Modal CPU master. A container-mastered MP3 is published as-is.
+If local ffmpeg fails, a WAV take stays on the CPU master queue and is never
+written to `sections/NNNN.wav`. While that pool (and the local opener) is
+running, a poller snapshots `segments` under `writeLock`, adopts landed
+Modal CPU masters about every 1.5 s with the lock released, then merges
+only rows that are still `mastering` and publishes `live.m3u8`. Edge and
+Google rolling pools do the same when `CPU_RUNNER=modal`. The live playback join is not
 part of that promise: a section is ready when its audio is stored, and
 `extendLiveJoin` copy-joins up to 16 ready sections per ffmpeg pass on a
 background queue. The next sections render while that queue is behind. Before a tick
