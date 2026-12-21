@@ -519,7 +519,9 @@ the lane starts speaking again immediately. Kokoro sections 0 and 1 use
 waiting on a Modal CPU master. A container-mastered MP3 is published as-is,
 including when local `shouldSectionMaster` is off: `KOKORO_CONTAINER_MASTER=1`
 asks the Kokoro container to master, and `commitSectionAudio` stores that
-MP3 `ready` with `durationSeconds` and no `cpu_tasks` row. `TTS_SECTION_MASTER=0`,
+MP3 `ready` with `durationSeconds` and no `cpu_tasks` row. A WAV take with
+no container MP3 still enqueues the CPU master and is never published as
+`sections/NNNN.wav`. `TTS_SECTION_MASTER=0`,
 `TTS_MASTER_SKIP=1`, or a DeepFilter wet mix still keep container mastering
 off. `WORKER=1` and a local ffmpeg binary are not required.
 If local ffmpeg fails, a WAV take stays on the CPU master queue and is never

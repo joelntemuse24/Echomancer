@@ -2677,8 +2677,10 @@ async function runClaimedTick(
     gpuFailLogged = true;
     console.log(`[Job ${jobId}] Kokoro L4 warm failed; finishing on CPU`);
   };
+  let kokoroGpuWarmLeft = false;
   const leaveKokoroGpuWarm = () => {
-    if (!gpuEligible) return;
+    if (!gpuEligible || kokoroGpuWarmLeft) return;
+    kokoroGpuWarmLeft = true;
     if (!gpuReady) gpuWarmAbort?.abort();
     leaveKokoroGpuBook(jobId);
   };
@@ -2707,6 +2709,7 @@ async function runClaimedTick(
         logGpuWarmFailed();
       });
   }
+  try {
   const awaitFrozenPersist = async (): Promise<void> => {
     if (!frozenPersist) return;
     await frozenPersist;
@@ -3059,6 +3062,13 @@ async function runClaimedTick(
   let segmentWriteLoop: Promise<void> | null = null;
   let segmentWriteError: unknown = null;
   let pendingNextSectionIndex: number | null = null;
+  let firstAudioPlaylistWritten = false;
+  const noteNextSectionIndex = (next: number) => {
+    pendingNextSectionIndex =
+      pendingNextSectionIndex == null
+        ? next
+        : Math.max(pendingNextSectionIndex, next);
+  };
   const persistSegmentSnapshot = async () => {
     const snapshot = segments.slice();
     const done = readyCount(snapshot);
@@ -3066,6 +3076,30 @@ async function runClaimedTick(
       pendingNextSectionIndex ?? lowestUnclaimedAfter(snapshot, total, []);
     const anyReady = snapshot.some((segment) => segment.status === "ready");
     if (anyReady) {
+      const section0Ready = snapshot.some(
+        (segment) => segment.index === 0 && segment.status === "ready"
+      );
+      if (section0Ready && !firstAudioPlaylistWritten) {
+        firstAudioPlaylistWritten = true;
+        // Write the playlist before first_section_at so the player does not
+        // fetch live.m3u8 while that row is already marked started. A stuck
+        // playlist writer must not hold the section flush.
+        await Promise.race([
+          repairLivePlaylist({
+            jobId,
+            lease,
+            segments: snapshot,
+            joinKinds: packed.map((section) => section.joinKind),
+            crossfadeMs:
+              typeof ttsOptions.crossfadeMs === "number"
+                ? ttsOptions.crossfadeMs
+                : undefined,
+            liveJoinOn,
+            openingUnmastered,
+          }),
+          new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+        ]);
+      }
       await writeWithLease(
         jobId,
         lease,
@@ -3878,7 +3912,7 @@ async function runClaimedTick(
           };
           await writeLock(async () => {
             segments = upsertSegment(segments, segment);
-            pendingNextSectionIndex = nextWriteIndex();
+            noteNextSectionIndex(nextWriteIndex());
           });
           await flushSegmentWrites();
           if (stored.unavailable) throw new CpuProviderUnavailableError();
@@ -3905,7 +3939,7 @@ async function runClaimedTick(
 
         await writeLock(async () => {
           segments = upsertSegment(segments, segment);
-          pendingNextSectionIndex = nextWriteIndex();
+          noteNextSectionIndex(nextWriteIndex());
         });
         await flushSegmentWrites();
         // The defer decision later in this tick reads this copy. The
@@ -4855,6 +4889,7 @@ async function runClaimedTick(
       );
       startRollingMasterAdopt();
       let edgePoolFailed = false;
+      let edgePoolError: unknown;
       try {
         await runRollingIndexPool({
           concurrency: maxClaim,
@@ -4895,10 +4930,25 @@ async function runClaimedTick(
         });
       } catch (err) {
         edgePoolFailed = true;
-        throw err;
+        edgePoolError = err;
       } finally {
-        await flushSegmentWrites();
-        await stopRollingMasterAdopt();
+        let flushError: unknown;
+        try {
+          await flushSegmentWrites();
+        } catch (err) {
+          flushError = err;
+        }
+        try {
+          await stopRollingMasterAdopt();
+        } catch (err) {
+          if (flushError === undefined) flushError = err;
+        }
+        leaveKokoroGpuWarm();
+        if (edgePoolError !== undefined) throw edgePoolError;
+        if (flushError !== undefined) {
+          edgePoolFailed = true;
+          throw flushError;
+        }
         throwIfAdoptLostLease(edgePoolFailed);
       }
     } else if (kokoroBook) {
@@ -4946,6 +4996,7 @@ async function runClaimedTick(
       let localOpenerWork: Promise<void> | null = null;
       let localOpenerError: unknown = null;
       let kokoroPoolFailed = false;
+      let kokoroPoolError: unknown;
       try {
         startRollingMasterAdopt();
         if (
@@ -5118,19 +5169,27 @@ async function runClaimedTick(
         });
       } catch (err) {
         kokoroPoolFailed = true;
-        throw err;
+        kokoroPoolError = err;
       } finally {
+        let flushError: unknown;
         try {
           if (localOpenerWork) await localOpenerWork;
           await flushSegmentWrites();
-          leaveKokoroGpuWarm();
         } catch (err) {
-          kokoroPoolFailed = true;
-          throw err;
-        } finally {
-          await stopRollingMasterAdopt();
-          throwIfAdoptLostLease(kokoroPoolFailed);
+          flushError = err;
         }
+        try {
+          await stopRollingMasterAdopt();
+        } catch (err) {
+          if (flushError === undefined) flushError = err;
+        }
+        leaveKokoroGpuWarm();
+        if (kokoroPoolError !== undefined) throw kokoroPoolError;
+        if (flushError !== undefined) {
+          kokoroPoolFailed = true;
+          throw flushError;
+        }
+        throwIfAdoptLostLease(kokoroPoolFailed);
       }
       if (localOpenerError !== null) throw localOpenerError;
     } else if (!modalPrefetchHandled) {
@@ -5858,6 +5917,9 @@ async function runClaimedTick(
   );
 
   return { done: false, nextIndex, total, yieldSlot: handGpuOff };
+  } finally {
+    leaveKokoroGpuWarm();
+  }
 }
 
 const STORED_GOOGLE_STOPPED =

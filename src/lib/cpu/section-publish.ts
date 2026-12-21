@@ -21,6 +21,7 @@ import {
   usableSectionDuration,
 } from "@/lib/tts/section-index";
 import { masterSectionBuffer, shouldSectionMaster } from "@/lib/tts/section-master";
+import { kokoroContainerMasterEnabled } from "@/lib/tts/kokoro-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 import type { JobSegment } from "@/lib/tts/types";
@@ -282,7 +283,9 @@ async function commitSectionAudioInner(input: {
     };
   }
 
-  const masterOn = shouldSectionMaster();
+  const masterOn =
+    shouldSectionMaster() ||
+    (kokoroContainerMasterEnabled() && input.extension === "wav");
   if (!masterOn && !input.qaDeferred) {
     const published = await applyStudioToSectionAudio(
       input.jobId,
@@ -734,7 +737,12 @@ export async function promoteFinishedSections(
       continue;
     }
     let master = await getCpuTask(masterId);
-    if (!master && segment.rawPath && shouldSectionMaster()) {
+    if (
+      !master &&
+      segment.rawPath &&
+      (shouldSectionMaster() ||
+        (kokoroContainerMasterEnabled() && extensionOf(segment.rawPath) === "wav"))
+    ) {
       await enqueueCpuTask({
         id: masterId,
         kind: "master",
@@ -817,7 +825,12 @@ export async function promoteFinishedSections(
       });
       continue;
     }
-    if (!master && segment.rawPath && !shouldSectionMaster()) {
+    if (
+      !master &&
+      segment.rawPath &&
+      !shouldSectionMaster() &&
+      !(kokoroContainerMasterEnabled() && extensionOf(segment.rawPath) === "wav")
+    ) {
       const audio = await downloadFile(segment.rawPath);
       const published = await applyStudioToSectionAudio(jobId, segment.index, audio);
       const extension = extensionOf(segment.rawPath);
@@ -910,7 +923,11 @@ export async function recoverOrphanRawSections(input: {
   }
 
   const park = async (index: number, rawPath: string, hasMaster: boolean) => {
-    if (shouldSectionMaster() && !hasMaster) {
+    if (
+      (shouldSectionMaster() ||
+        (kokoroContainerMasterEnabled() && extensionOf(rawPath) === "wav")) &&
+      !hasMaster
+    ) {
       await enqueueCpuTask({
         id: cpuTaskId("master", input.jobId, index),
         kind: "master",

@@ -19,7 +19,13 @@ import {
 } from "@/test/harness";
 import { KOKORO_PRONUNCIATION_ID } from "@/lib/tts/kokoro-pronunciation";
 import { resetKokoroLocalOpenerForTests } from "@/lib/tts/kokoro-local-opener";
-import { resetKokoroGpuFleetSlotsForTests } from "@/lib/tts/providers/kokoro-gpu";
+import {
+  enterKokoroGpuBook,
+  kokoroGpuLaneBudget,
+  leaveKokoroGpuBook,
+  resetKokoroGpuFleetSlotsForTests,
+} from "@/lib/tts/providers/kokoro-gpu";
+import { downloadFile, fileExists } from "@/lib/storage";
 import { resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { execute } from "@/lib/turso";
 import { wordCount } from "@/lib/tts/narration-pace";
@@ -125,6 +131,8 @@ beforeEach(async () => {
   delete process.env.SOWELL_MAX_CONTAINERS;
   delete process.env.KOKORO_RUNTIME;
   delete process.env.TTS_LIVE_JOIN;
+  delete process.env.TTS_SECTION_MASTER;
+  delete process.env.WORKER;
   delete process.env.KOKORO_ISOLATE_IO;
   process.env.KOKORO_GPU_URL = GPU_URL;
   process.env.KOKORO_GPU_TOKEN = "gpu-token";
@@ -144,6 +152,8 @@ afterEach(() => {
   delete process.env.SOWELL_MAX_CONTAINERS;
   delete process.env.KOKORO_RUNTIME;
   delete process.env.TTS_LIVE_JOIN;
+  delete process.env.TTS_SECTION_MASTER;
+  delete process.env.WORKER;
   delete process.env.KOKORO_ISOLATE_IO;
   delete process.env.KOKORO_GPU_URL;
   delete process.env.KOKORO_GPU_TOKEN;
@@ -1022,4 +1032,146 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(segmentWrites).toBeLessThan(total);
     expect(peakInFlight).toBe(1);
   });
+
+  it("releases the L4 book set and aborts the warm probe after a lease loss before the pool", async () => {
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    const { fetchMock, gpuCalls } = gpuFetch({ warm: true, warmDelayMs: 5_000 });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    await vi.waitFor(() => {
+      expect(gpuCalls.some((call) => call.warm)).toBe(true);
+    });
+    await execute(
+      `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
+         lease_expires_at = NULL WHERE id = ?`,
+      [JOB_ID]
+    );
+    await tick.catch(() => undefined);
+
+    const warmCall = fetchMock.mock.calls.find((call) => {
+      const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? "{}")) as {
+        warm?: boolean;
+      };
+      return body.warm === true;
+    });
+    expect((warmCall?.[1] as RequestInit | undefined)?.signal?.aborted).toBe(true);
+    enterKokoroGpuBook("probe-after-lease-loss");
+    expect(kokoroGpuLaneBudget(64)).toBe(8);
+    leaveKokoroGpuBook("probe-after-lease-loss");
+  });
+
+  it("releases the L4 book set when a segments_json flush throws", async () => {
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({ warm: true });
+
+    const turso = await import("@/lib/turso");
+    const realExecute = turso.execute.bind(turso);
+    vi.spyOn(turso, "execute").mockImplementation(async (sql, args) => {
+      const text = String(sql);
+      if (text.includes("UPDATE jobs SET") && text.includes("segments_json")) {
+        throw new Error("turso write failed");
+      }
+      return realExecute(sql, args);
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 }).catch(
+      () => undefined
+    );
+
+    expect(gpuCalls.some((call) => call.warm)).toBe(true);
+    enterKokoroGpuBook("probe-after-flush-throw");
+    expect(kokoroGpuLaneBudget(64)).toBe(8);
+    leaveKokoroGpuBook("probe-after-flush-throw");
+  });
+
+  it("never writes a smaller next_section_index during coalesced segment flushes", async () => {
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    gpuFetch({ warm: true });
+
+    const turso = await import("@/lib/turso");
+    const realExecute = turso.execute.bind(turso);
+    const written: number[] = [];
+    vi.spyOn(turso, "execute").mockImplementation(async (sql, args) => {
+      const text = String(sql);
+      if (
+        text.includes("UPDATE jobs SET") &&
+        text.includes("segments_json") &&
+        text.includes("next_section_index")
+      ) {
+        const next = Number((args as unknown[])[0]);
+        if (Number.isFinite(next)) written.push(next);
+      }
+      return realExecute(sql, args);
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    expect(written.length).toBeGreaterThan(1);
+    for (let i = 1; i < written.length; i += 1) {
+      expect(written[i]).toBeGreaterThanOrEqual(written[i - 1]!);
+    }
+  });
+
+  it("writes live.m3u8 before later L4 sections finish", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    let releaseLater!: () => void;
+    const laterHeld = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    gpuFetch({
+      warm: true,
+      render: async (body) => {
+        if ((body.sectionIndex ?? 0) > 0) await laterHeld;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    let tickSettled = false;
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 }).finally(
+      () => {
+        tickSettled = true;
+      }
+    );
+    try {
+      await vi.waitFor(async () => {
+        expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(true);
+      }, { timeout: 15_000, interval: 50 });
+      expect(tickSettled).toBe(false);
+      const playlist = (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString(
+        "utf8"
+      );
+      expect(playlist).toContain("live/0000.mp3");
+    } finally {
+      releaseLater();
+      await tick.catch(() => undefined);
+    }
+  }, 20_000);
 });
