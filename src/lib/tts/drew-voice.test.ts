@@ -30,9 +30,11 @@ import {
   drewEnabled,
   drewEndpoint,
   drewKokoroSpeed,
+  drewProsodyCpuBlocked,
   drewProsodyField,
   drewProsodyRulesEnabled,
   drewReady,
+  DREW_PROSODY_CPU_BLOCKED,
 } from "@/lib/tts/drew-voice";
 
 const readyEnv = {
@@ -177,6 +179,24 @@ describe("Drew identity", () => {
     expect(drewProsodyRulesEnabled({ DREW_PROSODY_RULES: "" })).toBe(false);
   });
 
+  it("blocks Drew prosody G on an ONNX CPU fleet", () => {
+    expect(
+      drewProsodyCpuBlocked({
+        DREW_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      } as NodeJS.ProcessEnv)
+    ).toBe(true);
+    expect(
+      drewProsodyCpuBlocked({
+        DREW_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "torch",
+      } as NodeJS.ProcessEnv)
+    ).toBe(false);
+    expect(
+      drewProsodyCpuBlocked({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)
+    ).toBe(false);
+  });
+
   it("serves a committed Drew preview", () => {
     expect(stockPreviewUrl("drew")).toBe("/voice-previews/drew.mp3");
     expect(stockPreviewUrl("standard")).toBe("/voice-previews/drew.mp3");
@@ -275,6 +295,27 @@ describe("Drew provider", () => {
     // Flag off: the field is absent, so an older container's stock forward
     // is what this cache key stores.
     expect(seen[0]).not.toHaveProperty("prosody");
+  });
+
+  it("refuses to POST G to an ONNX CPU fleet", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const url = await listen((body, res) => {
+      seen.push(JSON.parse(body) as Record<string, unknown>);
+      res.writeHead(200, { "content-type": "audio/wav" });
+      res.end(wavBody());
+    });
+    process.env.DREW_URL = url;
+    process.env.DREW_PROSODY_RULES = "1";
+    process.env.KOKORO_RUNTIME = "onnx";
+    delete process.env.WORKER;
+    await expect(
+      resolveStockAdapter({ provider: "drew", catalogVoiceId: "drew" }).synthesize({
+        text: "Is the harbor quiet?",
+        voice: DREW_PROVIDER_VOICE_ID,
+      })
+    ).rejects.toThrow(DREW_PROSODY_CPU_BLOCKED);
+    expect(seen).toHaveLength(0);
+    delete process.env.KOKORO_RUNTIME;
   });
 
   it("asks for G and refuses audio that did not apply it", async () => {

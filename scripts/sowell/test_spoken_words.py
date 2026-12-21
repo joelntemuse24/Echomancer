@@ -61,6 +61,23 @@ class SpokenWordCoverage(unittest.TestCase):
         ]
         self.assertFalse(spoken_words_match(Tokenizer, tokens))
 
+    def test_an_empty_phoneme_word_inside_a_spoken_chunk_fails(self) -> None:
+        # The neighbour still gives the chunk a phoneme string, so the old
+        # chunk-level skip kept "Zorblax" in the graphemes and dropped it
+        # from the audio.
+        tokens = [
+            Tok("Hello", "həˈloʊ", " "),
+            Tok("Zorblax", "", ""),
+        ]
+        chunks = [
+            (text, phonemes)
+            for text, phonemes, _chunk in Tokenizer.en_tokenize(tokens)
+        ]
+        self.assertEqual(len(chunks), 1)
+        self.assertTrue(chunks[0][1])
+        self.assertIn("Zorblax", chunks[0][0])
+        self.assertFalse(spoken_words_match(Tokenizer, tokens))
+
 
 if __name__ == "__main__":
     unittest.main()

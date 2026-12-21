@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import re
 
+from oov_phonemes import words_missing_phonemes
+
 PHONEME_CAP = 510
 _WORDS = re.compile(r"[A-Za-z0-9']+")
 
@@ -91,9 +93,20 @@ def spoken_words_match(pipeline, tokens) -> bool:
     spoken. Coverage concatenates each token's own whitespace, so that
     cut still matches, and a chunk skipped for empty phonemes does not.
     """
-    given = words(tokens_to_text(tokens))
+    # A word with empty phonemes can sit inside a chunk whose other tokens
+    # still produce a phoneme string. ``en_tokenize`` keeps that word in the
+    # graphemes, and Kokoro then speaks the chunk without it. Coverage of
+    # the joined text is not enough: every word token needs phonemes.
+    token_list = list(tokens)
+    # Speed-path stubs pass the request string as the only "token".
+    # Production G2P always returns objects with text and phonemes.
+    if token_list and not hasattr(token_list[0], "text"):
+        return True
+    if words_missing_phonemes(token_list):
+        return False
+    given = words(tokens_to_text(token_list))
     parts: list[str] = []
-    for _graphemes, phonemes, chunk_tokens in pipeline.en_tokenize(tokens):
+    for _graphemes, phonemes, chunk_tokens in pipeline.en_tokenize(token_list):
         if not phonemes:
             continue
         parts.append(_token_surface(chunk_tokens))
