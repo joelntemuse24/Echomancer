@@ -202,6 +202,15 @@ describe("takehomeSectionCacheKey", () => {
     expect(asChosenFish).not.toBe(pacedWave);
   });
 
+  it("changes when the pronunciation dictionary hash changes", () => {
+    const plain = takehomeSectionCacheKey({ ...base, index: 1 });
+    const dictated = takehomeSectionCacheKey({ ...base, index: 1, dictSuffix: "-dictabc123def456" });
+    expect(dictated).not.toBe(plain);
+    expect(
+      takehomeSectionCacheKey({ ...base, index: 1, dictSuffix: "-dictfff000111222" })
+    ).not.toBe(dictated);
+  });
+
   it("keeps a Drama 3 take out of the S2 entry", () => {
     configureModalClone();
     const modal = takehomeSectionCacheKey({ ...base, index: 1 });

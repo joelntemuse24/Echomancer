@@ -84,6 +84,7 @@ import {
   useChapterListOpen,
 } from "@/components/player-chapter-sheet";
 import { ReadAlongTranscript } from "@/components/read-along-transcript";
+import { StudioPanel } from "@/components/studio-panel";
 import { ReadAlongFocus } from "@/components/read-along-focus";
 import { PlayerBookmarks } from "@/components/player-bookmarks";
 import { useReadAlongFocus } from "@/hooks/use-read-along-focus";
@@ -307,6 +308,7 @@ function PlayerPageInner({ id }: { id: string }) {
    */
   const { preciseSeek, setPreciseSeek } = usePreciseSeek();
   const [showTranscript, setShowTranscript] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
   /** Read-along fills the viewport with its own slim player bar. */
   const { focus: focusTranscript, setFocus: setFocusTranscript } = useReadAlongFocus();
   const jobBookmarks = useJobBookmarks(id);
@@ -2770,6 +2772,7 @@ function PlayerPageInner({ id }: { id: string }) {
             </div>
           </>
         ) : null}
+        <div className="flex items-center justify-center gap-4">
         <button
           type="button"
           aria-expanded={showTranscript}
@@ -2780,6 +2783,16 @@ function PlayerPageInner({ id }: { id: string }) {
         >
           {showTranscript ? "Hide transcript" : "Transcript"}
         </button>
+        {job.job_kind !== "stream" ? (
+          <button
+            type="button"
+            onClick={() => setStudioOpen(true)}
+            className="tap text-xs text-muted-foreground/70 hover:text-foreground transition-colors"
+          >
+            Studio
+          </button>
+        ) : null}
+        </div>
         </div>
       </div>
 
@@ -2799,6 +2812,7 @@ function PlayerPageInner({ id }: { id: string }) {
               onSeek={!showPlay || isStreamMode ? undefined : seekToChar}
               onToggleFullscreen={() => setFocus(true)}
               position={readAlongPosition}
+              studioJobId={job.job_kind !== "stream" ? job.id : undefined}
             />
           ) : null}
         </div>
@@ -2981,6 +2995,7 @@ function PlayerPageInner({ id }: { id: string }) {
           </button>
         </div>
       )}
+      <StudioPanel jobId={job.id} open={studioOpen} onClose={() => setStudioOpen(false)} />
     </div>
   );
 }

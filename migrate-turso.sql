@@ -319,3 +319,64 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   window_start INTEGER NOT NULL,
   PRIMARY KEY (key, identifier)
 );
+
+-- ==================== STUDIO ====================
+-- Per-section overrides, take history, pronunciation, and book-level Studio
+-- state. These stay off `jobs.segments_json`.
+CREATE TABLE IF NOT EXISTS job_sections (
+  job_id TEXT NOT NULL,
+  section_index INTEGER NOT NULL,
+  voice_id TEXT,
+  speaker TEXT,
+  pre_delay_ms INTEGER NOT NULL DEFAULT 0,
+  speed REAL,
+  volume_db REAL NOT NULL DEFAULT 0,
+  text_override TEXT,
+  selected_take_id TEXT,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (job_id, section_index)
+);
+CREATE INDEX IF NOT EXISTS idx_job_sections_job ON job_sections (job_id, section_index);
+
+CREATE TABLE IF NOT EXISTS job_section_takes (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  section_index INTEGER NOT NULL,
+  storage_key TEXT NOT NULL,
+  voice_id TEXT,
+  speed REAL,
+  volume_db REAL,
+  text_hash TEXT,
+  text_snapshot TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  selected INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_job_section_takes_section
+  ON job_section_takes (job_id, section_index, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_job_section_takes_selected
+  ON job_section_takes (job_id, section_index, selected);
+
+CREATE TABLE IF NOT EXISTS pronunciation_entries (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  job_id TEXT NOT NULL DEFAULT '',
+  phrase TEXT NOT NULL,
+  spoken TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pronunciation_user_job_phrase
+  ON pronunciation_entries (user_id, job_id, phrase);
+CREATE INDEX IF NOT EXISTS idx_pronunciation_user_job
+  ON pronunciation_entries (user_id, job_id);
+
+CREATE TABLE IF NOT EXISTS job_studio_state (
+  job_id TEXT PRIMARY KEY,
+  speakers_json TEXT,
+  dialogue_status TEXT NOT NULL DEFAULT 'pending',
+  music_storage_key TEXT,
+  music_enabled INTEGER NOT NULL DEFAULT 0,
+  music_volume_db REAL NOT NULL DEFAULT -18,
+  music_duck_ratio REAL NOT NULL DEFAULT 8,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);

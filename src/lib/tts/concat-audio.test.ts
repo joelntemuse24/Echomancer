@@ -89,6 +89,25 @@ describe("materializeFullAudiobook", () => {
     const uploaded = await downloadFile(path!);
     expect(uploaded.equals(mastered)).toBe(true);
   });
+
+  it("reads studio music state before downloading the stored full book", () => {
+    const src = readFileSync(path.join(process.cwd(), "src/lib/tts/concat-audio.ts"), "utf8");
+    const streamed = src.indexOf("downloadFile(streamed.storagePath)");
+    const state = src.lastIndexOf("readStudioState(jobId)", streamed);
+    expect(streamed).toBeGreaterThan(-1);
+    expect(state).toBeGreaterThan(-1);
+    expect(state).toBeLessThan(streamed);
+    expect(src.slice(state, streamed)).toContain("musicEnabled");
+  });
+
+  it("leaves the dry concat in place when the music bed is unset", async () => {
+    const audio = fakeMp3(64_000);
+    const segments = await seedSection(audio);
+    const path = await materializeFullAudiobook(JOB_ID, segments, 1);
+    expect(path).toBe(`audiobooks/${JOB_ID}/full.mp3`);
+    const uploaded = await downloadFile(path!);
+    expect(uploaded.equals(audio)).toBe(true);
+  });
 });
 
 describe("concatReadySegments remux", () => {

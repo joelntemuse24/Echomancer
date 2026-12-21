@@ -14,6 +14,7 @@
  */
 
 import type { FrozenSection, SectionJoinKind } from "@/lib/tts/types";
+import { speakerForSectionText } from "@/lib/tts/studio-dialogue";
 
 export interface StudioAssignment {
   /** Catalog voice per chapter index. */
@@ -50,11 +51,14 @@ export function speakerAtLineStart(text: string): string | null {
 }
 
 /** Every speaker the whole book names, in first-seen order. */
-export function speakersInText(text: string): string[] {
+export function speakersInText(text: string, dialogueSpeakers: readonly string[] = []): string[] {
   const seen = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
     const name = speakerAtLineStart(line);
     if (name) seen.add(name);
+  }
+  for (const name of dialogueSpeakers) {
+    if (name.trim()) seen.add(name.trim());
   }
   return [...seen];
 }
@@ -132,7 +136,11 @@ export function applyStudioAssignment(input: {
 }): FrozenSection[] {
   if (isEmptyAssignment(input.assignment)) return input.sections;
   return input.sections.map((section) => {
-    const speaker = section.speaker ?? speakerAtLineStart(section.text) ?? undefined;
+    const speaker =
+      section.speaker ??
+      speakerAtLineStart(section.text) ??
+      speakerForSectionText(section.text) ??
+      undefined;
     const voiceId = voiceForSection({
       section: { chapterIndex: section.chapterIndex, speaker },
       assignment: input.assignment,

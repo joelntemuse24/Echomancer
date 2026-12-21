@@ -185,6 +185,15 @@ import {
   materializeFullAudiobook,
 } from "@/lib/tts/concat-audio";
 import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
+import { hydrateStudioSections } from "@/lib/tts/studio-hydrate";
+import { scheduleDialogueDetection } from "@/lib/tts/studio-detect";
+import { kokoroCacheVariantWithDictionary } from "@/lib/tts/kokoro-pronunciation";
+import {
+  activePronunciationEntries,
+  applyPronunciationDictionary,
+  pronunciationCacheSuffix,
+  type PronunciationEntry,
+} from "@/lib/tts/pronunciation-dict";
 import { GEORGE_CACHE_VARIANT } from "@/lib/tts/george-voice";
 import { HEART_CACHE_VARIANT } from "@/lib/tts/heart-voice";
 import {
@@ -686,6 +695,7 @@ export function takehomeSectionCacheKey(opts: {
   providerId: string;
   catalogVoiceId?: string | null;
   clonePin?: CloneProviderChoice | null;
+  dictSuffix?: string;
 }): string {
   return sectionCacheKey({
     text: opts.text,
@@ -694,11 +704,14 @@ export function takehomeSectionCacheKey(opts: {
     latency: takehomeCacheLatency(opts.index, opts.attempt ?? 0),
     speed: opts.speed,
     chunkLength: TAKEHOME_FISH_CHUNK_LENGTH,
-    variant: takehomeCacheVariant(
-      opts.providerId,
-      opts.catalogVoiceId,
-      opts.clonePin,
-      opts.clonePin === "omnivoice" ? opts.speed : undefined
+    variant: kokoroCacheVariantWithDictionary(
+      takehomeCacheVariant(
+        opts.providerId,
+        opts.catalogVoiceId,
+        opts.clonePin,
+        opts.clonePin === "omnivoice" ? opts.speed : undefined
+      ),
+      opts.dictSuffix ?? ""
     ),
   });
 }
@@ -732,6 +745,7 @@ export function omnivoiceTakehomeSectionCacheKey(opts: {
   referencePace?: number | null;
   catalogVoiceId?: string | null;
   pauseStyle?: string | null;
+  dictSuffix?: string;
 }): string {
   return takehomeSectionCacheKey({
     text: omnivoiceSectionCacheText(opts.text, opts.pauseStyle),
@@ -743,6 +757,7 @@ export function omnivoiceTakehomeSectionCacheKey(opts: {
     providerId: "fish",
     catalogVoiceId: opts.catalogVoiceId,
     clonePin: "omnivoice",
+    dictSuffix: opts.dictSuffix,
   });
 }
 
@@ -1412,6 +1427,8 @@ async function stageOmniVoiceWave(opts: {
   knownMiss?: Set<number>;
   /** Indexes already proven cached this tick. Not read again. */
   knownHit?: Set<number>;
+  /** Hash suffix for the active pronunciation dictionary. */
+  dictSuffix?: string;
 }): Promise<OmniVoiceWaveResult> {
   if (!opts.catalogVoiceId || opts.pending.length === 0) return null;
   if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
@@ -1471,6 +1488,7 @@ async function stageOmniVoiceWave(opts: {
       referencePace: prepared.pace,
       catalogVoiceId: opts.catalogVoiceId,
       pauseStyle: opts.pauseStyle,
+      dictSuffix: opts.dictSuffix,
     });
   const knownMiss = opts.knownMiss ?? new Set<number>();
   const knownHit = opts.knownHit ?? new Set<number>();
@@ -2618,8 +2636,23 @@ async function runClaimedTick(
     ttsOptions = applyResolvedDelivery(ttsOptions, delivery);
   }
   const text = frozen.speakable;
-  const packed = frozen.sections;
-  const sections = packed.map((s) => s.text);
+  let packed = frozen.sections;
+  let sections = packed.map((s) => s.text);
+  const studioHydrated = await hydrateStudioSections({
+    jobId,
+    sections: packed,
+    defaultVoiceId: job.catalog_voice_id,
+  }).catch(() => null);
+  if (studioHydrated) {
+    packed = studioHydrated.sections;
+    sections = packed.map((s) => s.text);
+  }
+  const studioMixedVoices = Boolean(studioHydrated?.mixedVoices);
+  const studioOverrides = studioHydrated?.overrides ?? new Map();
+  const pronunciationEntries: PronunciationEntry[] = job.user_id
+    ? await activePronunciationEntries(job.user_id, jobId).catch(() => [])
+    : [];
+  const dictSuffix = pronunciationCacheSuffix(pronunciationEntries);
   const total = packed.length;
   /**
    * Kokoro lanes: the split among the books running now, re-derived on every
@@ -2912,12 +2945,18 @@ async function runClaimedTick(
     // peek; lexical cues still apply to a fish section.
     const performanceMarks: PerformanceMark[] = [];
     const spokenFishSection = (index: number): string =>
-      fishSpokenSection(sections[index] ?? "", {
-        previousText: index > 0 ? (sections[index - 1] ?? "") : "",
-        marks: performanceMarks,
-      });
+      applyPronunciationDictionary(
+        fishSpokenSection(sections[index] ?? "", {
+          previousText: index > 0 ? (sections[index - 1] ?? "") : "",
+          marks: performanceMarks,
+        }),
+        pronunciationEntries
+      );
     const omnivoiceSendText = (index: number): string =>
-      omnivoiceSpokenSection(sections[index] ?? "");
+      applyPronunciationDictionary(
+        omnivoiceSpokenSection(sections[index] ?? ""),
+        pronunciationEntries
+      );
     let omnivoiceReferencePace: number | null = null;
     let omnivoicePaceKnown = false;
     let omnivoicePace = omnivoiceTakehomeSpeed(ttsOptions.narrationSpeed, null);
@@ -2949,6 +2988,7 @@ async function runClaimedTick(
         referencePace: omnivoiceReferencePace,
         catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
         pauseStyle: ttsOptions.pauseStyle,
+        dictSuffix,
       });
       const audio = await readSectionCache(key, "mp3");
       return Boolean(audio && !isEmptyOrSilentAudio(audio));
@@ -3095,6 +3135,29 @@ async function runClaimedTick(
       let usedGpu = false;
       try {
         if (clonePin === "omnivoice") await rememberOmniVoicePace();
+        const sectionCatalogId = packed[index]?.voiceId || job.catalog_voice_id;
+        let sectionCatalog = catalog;
+        let sectionProvider = provider;
+        let sectionVoiceId = voiceId;
+        let sectionClonePin = clonePin;
+        let sectionModelSlug = modelSlug;
+        if (sectionCatalogId && sectionCatalogId !== (catalog?.id ?? job.catalog_voice_id)) {
+          const resolved = await getCatalogVoice(sectionCatalogId, { userId: job.user_id });
+          if (resolved) {
+            sectionCatalog = resolved;
+            sectionProvider = resolveStockAdapter({
+              provider: resolved.provider,
+              model: resolved.model,
+              catalogVoiceId: resolved.id,
+            });
+            sectionVoiceId = resolved.providerVoiceId;
+            sectionModelSlug = resolved.model;
+            sectionClonePin = resolved.id.startsWith("clone:")
+              ? clonePin ?? (omnivoiceConfigured() ? "omnivoice" : "fish")
+              : null;
+          }
+        }
+        const studioSpeed = studioOverrides.get(index)?.speed ?? undefined;
         const synthArgs = {
             jobId,
             index,
@@ -3102,17 +3165,24 @@ async function runClaimedTick(
             previousSectionText: index > 0 ? sections[index - 1] : "",
             performanceMarks,
             frozen: packed[index],
-            provider,
-            voiceId,
-            catalog,
-            modelSlug,
+            provider: sectionProvider,
+            voiceId: sectionVoiceId,
+            catalog: sectionCatalog,
+            modelSlug: sectionModelSlug,
             ttsOptions,
+            studioSpeed,
+            pronunciationEntries,
+            dictSuffix,
             openingAudio,
-            clonePin,
+            clonePin: sectionClonePin,
             omnivoiceReferencePace:
-              clonePin === "omnivoice" ? omnivoiceReferencePace : undefined,
+              sectionClonePin === "omnivoice" ? omnivoiceReferencePace : undefined,
             squeakGuard,
             abortSignal: opts?.signal,
+            useCache:
+              segments.find((segment) => segment.index === index)?.status === "retry"
+                ? false
+                : undefined,
           };
         let synthesized: SynthesisSuccess | SynthesisFailure;
         if (kokoroGpu) {
@@ -3425,6 +3495,7 @@ async function runClaimedTick(
           // switch the book to Fish after audio has already published.
           job.clone_wait_started_at = null;
         });
+        if (index === 0) scheduleDialogueDetection(jobId);
         if (clonePin === "omnivoice" && stored.path) {
           const spoken = omnivoiceSendText(index);
           const cacheKey = voiceId
@@ -3437,6 +3508,7 @@ async function runClaimedTick(
                 referencePace: omnivoiceReferencePace,
                 catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
                 pauseStyle: ttsOptions.pauseStyle,
+                dictSuffix,
               })
             : null;
           enqueueOmniVoiceSectionQa({
@@ -3567,7 +3639,7 @@ async function runClaimedTick(
     // A cold pool parks the book instead of switching narrator: the job is
     // asynchronous, so "come back in a minute" is strictly better than
     // "different voice from section 7".
-    if (clonePin === "omnivoice") {
+    if (clonePin === "omnivoice" && !studioMixedVoices) {
       // Indexes this publish is mastering. The follow-up call snapshots
       // its pending list before those rows are ready, so without this set
       // it posts the same sections again.
@@ -3674,6 +3746,7 @@ async function runClaimedTick(
           opening: hooks.opening,
           knownMiss,
           knownHit,
+          dictSuffix,
         });
       // The next GPU call starts once this body is read, before pause
       // capping and the cache write. Publishing still runs beside that
@@ -3734,7 +3807,7 @@ async function runClaimedTick(
         modalPrefetchHandled = true;
       }
     }
-    if (clonePin === "modal") {
+    if (clonePin === "modal" && !studioMixedVoices) {
       await noteCloneGpuWait(jobId, lease, job);
       const pendingAll = clonePendingIndexes(segments, total);
       if (pendingAll.length >= 1) {
@@ -3757,6 +3830,7 @@ async function runClaimedTick(
             providerId: provider.id,
             catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
             clonePin,
+            dictSuffix,
           });
         const reusable = async (index: number): Promise<boolean> => {
           if (!cacheOn) return false;
@@ -5629,6 +5703,10 @@ async function synthesizeChecked(
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
     abortSignal?: AbortSignal;
+    studioSpeed?: number | null;
+    pronunciationEntries?: readonly PronunciationEntry[];
+    dictSuffix?: string;
+    useCache?: boolean;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5702,6 +5780,10 @@ async function synthesizeSettled(
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
     abortSignal?: AbortSignal;
+    studioSpeed?: number | null;
+    pronunciationEntries?: readonly PronunciationEntry[];
+    dictSuffix?: string;
+    useCache?: boolean;
   },
   rate: SpeechRate
 ): Promise<SynthesisFailure | SynthesisSuccess> {
@@ -5862,6 +5944,10 @@ async function synthesizeSection(args: {
   kokoroGpuOnly?: boolean;
   /** Job cancel/drain signal. */
   abortSignal?: AbortSignal;
+  /** Explicit Studio speed. Drew may use 0.75–1.5; default Drew stays 1.0. */
+  studioSpeed?: number | null;
+  pronunciationEntries?: readonly PronunciationEntry[];
+  dictSuffix?: string;
 }): Promise<SynthesisFailure | SynthesisSuccess> {
   const { resolveStylePrompt } = await import("@/lib/tts/resolve-style-prompt");
   const {
@@ -5881,7 +5967,7 @@ async function synthesizeSection(args: {
 
   let lastError = "TTS failed";
 
-  const synthText =
+  const spokenBase =
     args.clonePin === "omnivoice"
       ? omnivoiceSpokenSection(args.frozen?.text ?? sectionText)
       : narrationScriptForSynthesis(sectionText, args.provider.id, {
@@ -5892,6 +5978,10 @@ async function synthesizeSection(args: {
           previousText: args.frozen ? args.previousSectionText : undefined,
           performanceMarks: args.performanceMarks,
         });
+  const synthText = applyPronunciationDictionary(
+    spokenBase,
+    args.pronunciationEntries ?? []
+  );
 
   const maxAttempts =
     args.localOpenerOnly || args.kokoroGpuOnly
@@ -5923,14 +6013,21 @@ async function synthesizeSection(args: {
     // Drew takes the app speed and multiplies it by 1.0 in the container, so
     // 1.0 here is Drew's natural pace — `drewSpeedForRequest` only clamps it
     // and keeps it out of the unset-Fish-prosody path.
+    const studioSpeed =
+      typeof args.studioSpeed === "number" && Number.isFinite(args.studioSpeed)
+        ? Math.min(1.5, Math.max(0.75, args.studioSpeed))
+        : null;
     const speed =
       args.clonePin === "omnivoice"
-        ? omnivoiceTakehomeSpeed(ttsOptions.narrationSpeed, args.omnivoiceReferencePace)
+        ? omnivoiceTakehomeSpeed(
+            studioSpeed ?? ttsOptions.narrationSpeed,
+            args.omnivoiceReferencePace
+          )
         : args.provider.id === "paradee"
           ? undefined
           : args.provider.id === "drew"
-            ? drewSpeedForRequest(ttsOptions.narrationSpeed)
-            : fishSpeedForRequest(ttsOptions.narrationSpeed);
+            ? studioSpeed ?? drewSpeedForRequest(ttsOptions.narrationSpeed)
+            : studioSpeed ?? fishSpeedForRequest(ttsOptions.narrationSpeed);
     const cacheSource =
       args.clonePin === "omnivoice"
         ? synthText
@@ -5949,6 +6046,7 @@ async function synthesizeSection(args: {
             referencePace: args.omnivoiceReferencePace,
             catalogVoiceId: args.catalog?.id,
             pauseStyle: ttsOptions.pauseStyle,
+            dictSuffix: args.dictSuffix,
           })
         : takehomeSectionCacheKey({
             text: cacheSource,
@@ -5960,6 +6058,7 @@ async function synthesizeSection(args: {
             providerId: args.provider.id,
             catalogVoiceId: args.catalog?.id,
             clonePin: args.clonePin,
+            dictSuffix: args.dictSuffix,
           });
     const cacheEnabled =
       args.useCache !== false &&

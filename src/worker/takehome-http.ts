@@ -67,6 +67,14 @@ export interface RouteTakehomeWorkerInput {
   showKokoroTab?: (userId: string, tabId: string) => void;
   stopKokoro?: (userId: string, tabId?: string | null) => void;
   kokoroPrewarmTracked?: () => boolean;
+  remasterStudio?: (jobId: string, indexes: number[]) => Promise<number>;
+  exportStudio?: (input: {
+    jobId: string;
+    format: "mp3" | "wav" | "srt";
+    pack: "file" | "zip";
+    srt: boolean;
+    chapters: number[] | null;
+  }) => Promise<{ path: string; filename: string; contentType: string }>;
 }
 
 function json(
@@ -518,6 +526,40 @@ export async function routeTakehomeWorkerRequest(
     return json(202, { ok: true });
   }
 
+  if (method === "POST" && path === "/studio-remaster") {
+    if (
+      !authorizeWorkerRequest({
+        authorization: input.authorization,
+        workerSecret: input.workerSecret,
+        internalSecret: input.internalSecret,
+      })
+    ) {
+      return json(401, { ok: false, error: "Unauthorized" });
+    }
+    const remaster = parseStudioRemaster(input.bodyText);
+    if (!remaster) return json(400, { ok: false, error: "jobId and indexes are required" });
+    if (!input.remasterStudio) return json(503, { ok: false, error: "Not available" });
+    const wrote = await input.remasterStudio(remaster.jobId, remaster.indexes);
+    return json(200, { ok: true, wrote });
+  }
+
+  if (method === "POST" && path === "/studio-export") {
+    if (
+      !authorizeWorkerRequest({
+        authorization: input.authorization,
+        workerSecret: input.workerSecret,
+        internalSecret: input.internalSecret,
+      })
+    ) {
+      return json(401, { ok: false, error: "Unauthorized" });
+    }
+    const exported = parseStudioExport(input.bodyText);
+    if (!exported) return json(400, { ok: false, error: "jobId is required" });
+    if (!input.exportStudio) return json(503, { ok: false, error: "Not available" });
+    const file = await input.exportStudio(exported);
+    return json(200, { ok: true, ...file });
+  }
+
   if (method === "POST" && path === "/reference-quality") {
     if (
       !authorizeWorkerRequest({
@@ -538,6 +580,59 @@ export async function routeTakehomeWorkerRequest(
   }
 
   return json(404, { ok: false, error: "Not found" });
+}
+
+function parseStudioRemaster(
+  bodyText: string | undefined
+): { jobId: string; indexes: number[] } | null {
+  if (!bodyText?.trim()) return null;
+  try {
+    const parsed = JSON.parse(bodyText) as { jobId?: unknown; indexes?: unknown };
+    const jobId = typeof parsed.jobId === "string" ? parsed.jobId.trim() : "";
+    if (!jobId || jobId.length > 80) return null;
+    if (!Array.isArray(parsed.indexes)) return null;
+    const indexes = parsed.indexes.filter(
+      (value): value is number => Number.isInteger(value) && value >= 0
+    );
+    return { jobId, indexes };
+  } catch {
+    return null;
+  }
+}
+
+function parseStudioExport(bodyText: string | undefined): {
+  jobId: string;
+  format: "mp3" | "wav" | "srt";
+  pack: "file" | "zip";
+  srt: boolean;
+  chapters: number[] | null;
+} | null {
+  if (!bodyText?.trim()) return null;
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      jobId?: unknown;
+      format?: unknown;
+      pack?: unknown;
+      srt?: unknown;
+      chapters?: unknown;
+    };
+    const jobId = typeof parsed.jobId === "string" ? parsed.jobId.trim() : "";
+    if (!jobId || jobId.length > 80) return null;
+    const format = parsed.format === "wav" || parsed.format === "srt" ? parsed.format : "mp3";
+    const pack = parsed.pack === "zip" ? "zip" : "file";
+    const chapters = Array.isArray(parsed.chapters)
+      ? parsed.chapters.filter((value): value is number => Number.isInteger(value) && value >= 0)
+      : null;
+    return {
+      jobId,
+      format,
+      pack,
+      srt: parsed.srt === true,
+      chapters: chapters && chapters.length ? chapters : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function parseReferenceInput(

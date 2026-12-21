@@ -15,13 +15,8 @@ import {
   type StudioAssignment,
 } from "@/lib/tts/studio";
 
-let ensured = false;
-
 async function ensureStudioColumn(): Promise<void> {
-  if (ensured) return;
-  ensured = true;
   await ensureTtsJobColumns().catch(() => undefined);
-  await execute(`ALTER TABLE jobs ADD COLUMN studio_json TEXT`).catch(() => undefined);
 }
 
 /** Studio is a Premium feature, so the plan decides, not the request. */
