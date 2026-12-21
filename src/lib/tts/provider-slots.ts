@@ -285,6 +285,9 @@ export async function holdProviderSlot(
  * retry.
  */
 export class ProviderSlotBusyError extends Error {
+  /** L4 miss that preceded this CPU-slot wait, kept so a 429 stays busy. */
+  gpuMiss?: string;
+  gpuBusy?: boolean;
   constructor(provider: string) {
     super(`${provider} capacity is in use`);
     this.name = "ProviderSlotBusyError";

@@ -124,6 +124,30 @@ export function kokoroGpuFleetLanes(env: NodeJS.ProcessEnv = process.env): numbe
 }
 
 /**
+ * Process-wide L4 POSTs in flight. Two books in this worker share the same
+ * fleet, so the cap is the deployed container count rather than a per-tick
+ * counter. A claim that finds the fleet full speaks that section on CPU.
+ */
+let kokoroGpuFleetInFlight = 0;
+
+export function tryAcquireKokoroGpuFleetSlot(
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  const cap = Math.max(1, kokoroGpuFleetLanes(env));
+  if (kokoroGpuFleetInFlight >= cap) return false;
+  kokoroGpuFleetInFlight += 1;
+  return true;
+}
+
+export function releaseKokoroGpuFleetSlot(): void {
+  kokoroGpuFleetInFlight = Math.max(0, kokoroGpuFleetInFlight - 1);
+}
+
+export function resetKokoroGpuFleetSlotsForTests(): void {
+  kokoroGpuFleetInFlight = 0;
+}
+
+/**
  * A cold start measured outside this process, in seconds.
  *
  * The L4's worst start has to exist before the first handoff, and a restarted
