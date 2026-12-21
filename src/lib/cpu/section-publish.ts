@@ -63,6 +63,11 @@ export async function durationOfStoredAudio(path: string): Promise<number | unde
   }
 }
 
+function looksLikeMp3(audio: Buffer): boolean {
+  if (audio.length >= 3 && audio.toString("ascii", 0, 3) === "ID3") return true;
+  return audio.length >= 2 && audio[0] === 0xff && (audio[1]! & 0xe0) === 0xe0;
+}
+
 function isWavBuffer(audio: Buffer): boolean {
   return (
     audio.length >= 12 &&
@@ -141,10 +146,11 @@ async function commitSectionAudioInner(input: {
    */
   premastered?: Buffer;
   /**
-   * Store these bytes on the section key and return ready without a CPU
-   * master. OmniVoice's solo opening sections use this so playback is
-   * not waiting on a Modal CPU placement. The final file still masters
-   * an unmastered section when the book is joined.
+   * Master locally and publish ready without waiting on a CPU placement.
+   * OmniVoice's solo opening sections, and Kokoro sections 0 and 1, use
+   * this. A container-mastered MP3 is published as-is. If local mastering
+   * fails, an MP3 take may still be stored for playback; a WAV take falls
+   * through to the CPU master queue so `sections/` never mixes WAV and MP3.
    */
   playNow?: boolean;
 }): Promise<SectionCommit> {
@@ -156,7 +162,35 @@ async function commitSectionAudioInner(input: {
       mastered: false,
     };
   }
+  const premasteredMp3 =
+    input.premastered &&
+    input.chain === "podcast" &&
+    !input.qaDeferred &&
+    !isEmptyOrSilentAudio(input.premastered) &&
+    looksLikeMp3(input.premastered)
+      ? input.premastered
+      : null;
   if (input.playNow && !input.qaDeferred && !isEmptyOrSilentAudio(input.audio)) {
+    if (premasteredMp3) {
+      const published = await applyStudioToSectionAudio(
+        input.jobId,
+        input.index,
+        premasteredMp3
+      );
+      const uploaded = await uploadFile(
+        `audiobooks/${input.jobId}`,
+        sectionObjectName(input.index, "mp3"),
+        published,
+        "audio/mpeg"
+      );
+      return {
+        ready: true,
+        path: uploaded.path,
+        contentType: "audio/mpeg",
+        mastered: true,
+        durationSeconds: durationOfBuffer(published),
+      };
+    }
     if (shouldSectionMaster()) {
       try {
         const mastered = await masterSectionBuffer(
@@ -186,28 +220,30 @@ async function commitSectionAudioInner(input: {
           };
         }
       } catch {
-        // Local CPU saturated or ffmpeg unavailable — fall back to raw so
-        // opening playback is never blocked.
+        // Local CPU saturated or ffmpeg unavailable. MP3 openings can still
+        // play the raw take; WAV openings fall through to the CPU master.
       }
     }
-    const published = await applyStudioToSectionAudio(
-      input.jobId,
-      input.index,
-      input.audio
-    );
-    const uploaded = await uploadFile(
-      `audiobooks/${input.jobId}`,
-      sectionObjectName(input.index, input.extension),
-      published,
-      input.contentType
-    );
-    return {
-      ready: true,
-      path: uploaded.path,
-      contentType: input.contentType,
-      mastered: false,
-      durationSeconds: durationOfBuffer(published),
-    };
+    if (input.extension === "mp3") {
+      const published = await applyStudioToSectionAudio(
+        input.jobId,
+        input.index,
+        input.audio
+      );
+      const uploaded = await uploadFile(
+        `audiobooks/${input.jobId}`,
+        sectionObjectName(input.index, "mp3"),
+        published,
+        "audio/mpeg"
+      );
+      return {
+        ready: true,
+        path: uploaded.path,
+        contentType: "audio/mpeg",
+        mastered: false,
+        durationSeconds: durationOfBuffer(published),
+      };
+    }
   }
 
   const masterOn = shouldSectionMaster();

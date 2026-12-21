@@ -120,12 +120,37 @@ describe("playNow opening sections", () => {
     expect(await getCpuTask("master:job-playnow-mastered:0")).toBeNull();
   });
 
-  it("falls back to raw opening audio when local mastering returns null", async () => {
+  it("publishes a premastered MP3 for a WAV opening even when local mastering returns null", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    const spy = vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(null);
+    const committed = await commitSectionAudio({
+      jobId: "job-playnow-premastered",
+      index: 0,
+      audio: toneWav(),
+      extension: "wav",
+      contentType: "audio/wav",
+      chain: "podcast",
+      qaDeferred: false,
+      premastered: fakeMp3(),
+      playNow: true,
+    });
+    expect(spy).not.toHaveBeenCalled();
+    expect(committed.ready).toBe(true);
+    expect(committed.mastered).toBe(true);
+    expect(committed.contentType).toBe("audio/mpeg");
+    expect(committed.path).toBe("audiobooks/job-playnow-premastered/sections/0000.mp3");
+    expect(await fileExists(committed.path)).toBe(true);
+    expect(await fileExists("audiobooks/job-playnow-premastered/sections/0000.wav")).toBe(false);
+    expect(await getCpuTask("master:job-playnow-premastered:0")).toBeNull();
+  });
+
+  it("falls a WAV opening through to the CPU master when local mastering fails", async () => {
     process.env.TTS_SECTION_MASTER = "1";
     process.env.WORKER = "1";
     vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(null);
     const committed = await commitSectionAudio({
-      jobId: "job-playnow-fallback",
+      jobId: "job-playnow-wav-queue",
       index: 1,
       audio: toneWav(),
       extension: "wav",
@@ -134,11 +159,53 @@ describe("playNow opening sections", () => {
       qaDeferred: false,
       playNow: true,
     });
+    expect(committed.ready).toBe(false);
+    expect(committed.path).toBe("");
+    expect(await fileExists("audiobooks/job-playnow-wav-queue/sections/0001.wav")).toBe(false);
+    expect(await fileExists("audiobooks/job-playnow-wav-queue/sections/0001.mp3")).toBe(false);
+    expect(await getCpuTask("master:job-playnow-wav-queue:1")).not.toBeNull();
+  });
+
+  it("masters Kokoro section 1 locally with playNow", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    const masteredMp3 = fakeMp3();
+    const spy = vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(masteredMp3);
+    const committed = await commitSectionAudio({
+      jobId: "job-playnow-section-1",
+      index: 1,
+      audio: toneWav(),
+      extension: "wav",
+      contentType: "audio/wav",
+      chain: "podcast",
+      qaDeferred: false,
+      playNow: true,
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(committed.ready).toBe(true);
+    expect(committed.mastered).toBe(true);
+    expect(committed.path).toBe("audiobooks/job-playnow-section-1/sections/0001.mp3");
+    expect(await getCpuTask("master:job-playnow-section-1:1")).toBeNull();
+  });
+
+  it("publishes a raw MP3 opening when local mastering returns null", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(null);
+    const committed = await commitSectionAudio({
+      jobId: "job-playnow-mp3-fallback",
+      index: 0,
+      audio: fakeMp3(),
+      extension: "mp3",
+      contentType: "audio/mpeg",
+      chain: "podcast",
+      qaDeferred: false,
+      playNow: true,
+    });
     expect(committed.ready).toBe(true);
     expect(committed.mastered).toBe(false);
-    expect(committed.contentType).toBe("audio/wav");
-    expect(committed.path).toBe("audiobooks/job-playnow-fallback/sections/0001.wav");
+    expect(committed.path).toBe("audiobooks/job-playnow-mp3-fallback/sections/0000.mp3");
     expect(await fileExists(committed.path)).toBe(true);
-    expect(await getCpuTask("master:job-playnow-fallback:1")).toBeNull();
+    expect(await getCpuTask("master:job-playnow-mp3-fallback:0")).toBeNull();
   });
 });
