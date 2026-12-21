@@ -218,7 +218,9 @@ child wakes the drain when it finishes. A PDF is read there too, by the
 same parser, when `pdftotext` returns more words than pages. Poppler's
 own text is not used: it keeps running heads and page numbers and does
 not read the outline. A PDF with no more words than pages, or a missing
-or failed `pdftotext`, stays on Modal, and so does EPUB. A thrown upload
+or failed `pdftotext`, stays on Modal. An EPUB is read on the warm child
+by the existing EPUB helpers; Modal is the fallback when that local read
+fails. A thrown upload
 lookup, a missing row, a missing path, or a thrown download is tried
 once more before that fallback, and the reason is logged
 (`[extract] <id> sent to modal: …`). The worker host
@@ -547,10 +549,10 @@ Dockerfile built with `TORCH_INDEX=cu126 TORCH_CUDA=1`; **no CUDA wheel exists
 for the CPU fleet's torch 2.15.0**, so the GPU image pins 2.14.1, and the
 class refuses to boot when `torch.cuda.is_available()` is false rather than
 falling back to the CPU graph. So the L4 is **never on the first-audio
-path**: section 0 and section 1 always render on the CPU fleet, and later
-sections move only when the worker's own measurements say the saving clears
-the remaining startup. A book whose GPU is not ready finishes on CPU and the
-L4 never runs. It is its own Modal app, not a class on `echomancer-sowell`,
+path**: section 0 and section 1 always render on the CPU fleet. A book over
+5,000 words warms the L4 beside those opener sections. CPU keeps rendering
+until the warm reports ready, then later claims move to the L4. A book whose
+GPU is not ready finishes on CPU. It is its own Modal app, not a class on `echomancer-sowell`,
 because that app is CPU-only by construction (its image has no CUDA wheels and
 `modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
 same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio
@@ -559,22 +561,17 @@ GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it
 on a torch or ONNX worker (`KOKORO_LOCAL=1` keeps every section on this
 host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
 `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`, even if the
-CPU fleet is ONNX. A 429 falls that section back to CPU and later
-claims may try the L4 again. A hard miss keeps the rest of the tick on CPU.
-Concurrent L4 section POSTs are capped at the L4 fleet size across this
-worker, so two books share the same slots. A claim that finds the fleet
-full renders that section on CPU immediately, and the L4 slot is released
-before any CPU fallback, so a wider ONNX pool does not park lanes or
-429-storm the L4.
+CPU fleet is ONNX. A book over 5,000 words warms the L4 beside section 0
+(`probeKokoroGpu` with a 120s wait, unawaited). CPU keeps rendering at
+full speed until that probe reports ready. Sections 0 and 1 stay on CPU.
+After the L4 is ready, new claims go to the L4 and `laneBudget` shrinks
+to the L4 fleet cap (default 8, fair-shared across GPU books on this
+worker). A claim that finds the fleet full waits for a slot. A 429 waits
+and retries the L4. A hard miss (5xx, timeout, network, header mismatch)
+keeps the rest of the tick on CPU and restores the CPU lane budget.
 Drew `DREW_PROSODY_RULES` still needs a torch CPU fleet for the sections
 that stay on CPU: Modal ONNX refuses G, and the local opener skips Drew
-while G is on. The L4 can apply G. `src/lib/tts/kokoro-handoff.ts` holds the
-decision and `src/lib/tts/kokoro-timing.ts` the measurements (from the
-`x-sowell-infer-ms` headers the container already sends). The comparison is
-**wall** time over the lanes each fleet holds, not serial work: the CPU fleet
-is 16 lanes, so a serial estimate would make every handoff look worth it.
-A failure, a 5xx, a 429, or a cold pool renders that same section on CPU — the
-book keeps its order and its narrator.
+while G is on. The L4 can apply G.
 
 **Drew speed:** Drew renders at Kokoro speed **0.88**. The app sends 1.0
 for natural pace and the container applies 0.88 **once**

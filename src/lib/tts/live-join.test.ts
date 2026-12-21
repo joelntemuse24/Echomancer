@@ -681,6 +681,65 @@ describe("per-section live parts", () => {
     ]);
   });
 
+  it("uses a stored durationSeconds and does not re-download live/0000.mp3", async () => {
+    const jobId = "live-section-stored-duration";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    const downloads: string[] = [];
+    const originalDownload = storage.downloadFile;
+    vi.spyOn(storage, "downloadFile").mockImplementation(async (key) => {
+      downloads.push(key);
+      return originalDownload(key);
+    });
+    const segments: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    await syncLiveSectionPlaylist(jobId, segments);
+    const text = (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8");
+    expect(text).toContain("#EXTINF:2.000,");
+    expect(text).toContain("live/0000.mp3");
+    expect(downloads.filter((key) => key.endsWith("/live/0000.mp3"))).toHaveLength(0);
+    vi.restoreAllMocks();
+  });
+
+  it("reads live/0000.mp3 only when a legacy row has no durationSeconds", async () => {
+    const jobId = "live-section-legacy-duration";
+    const root = await mkdtemp(path.join(tmpdir(), "live-join-legacy-"));
+    try {
+      const file = path.join(root, "s0.mp3");
+      await sine(file, 220);
+      const audio = await readFile(file);
+      await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+      const downloads: string[] = [];
+      const originalDownload = storage.downloadFile;
+      vi.spyOn(storage, "downloadFile").mockImplementation(async (key) => {
+        downloads.push(key);
+        return originalDownload(key);
+      });
+      const segments: JobSegment[] = [
+        {
+          index: 0,
+          path: `audiobooks/${jobId}/sections/0000.mp3`,
+          status: "ready",
+          mastered: true,
+        },
+      ];
+      await syncLiveSectionPlaylist(jobId, segments);
+      expect(downloads.some((key) => key.endsWith("/live/0000.mp3"))).toBe(true);
+      const text = (await originalDownload(`audiobooks/${jobId}/live.m3u8`)).toString("utf8");
+      expect(text).toContain("live/0000.mp3");
+    } finally {
+      vi.restoreAllMocks();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it("does not let the folded join replace section parts", async () => {
     const jobId = "live-section-fold";
     const audio = Buffer.from("section-bytes");

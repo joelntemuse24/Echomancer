@@ -12,9 +12,8 @@ What it is for. A warm Kokoro section is ~1.8 s on an L4 against ~18-21 s on
 CPU, but a cold start is a median 27 s and was 84-112 s on 4 of 10 measured
 starts. So the worker never puts this on the first-audio path: section 0 and
 section 1 always render on the CPU fleet, and later sections move here only
-when the worker's own measurements say the saving clears the remaining startup
-(`src/lib/tts/kokoro-handoff.ts`). A book whose GPU is not ready finishes on
-CPU and this app never runs.
+when the book is over 5,000 words and the warm probe reports ready.
+A book whose GPU is not ready finishes on CPU and this app never runs.
 
 fp32 only. fp16 on this model produced non-finite audio in the L4 probe, so
 the dtype is fixed here and the engine refuses to build a half graph.
@@ -225,9 +224,10 @@ def _authorized(request: Request) -> bool:
     min_containers=0,
     max_containers=max_containers(),
     scaledown_window=scaledown_seconds(),
-    # The model load is the cold start, and it is the number the worker's
-    # handoff decision is planned against. A snapshot restores it instead of
-    # reading the checkpoint again. CPU snapshots block GPU access, and
+    # The model load is the cold start. The worker warms this class beside
+    # the opener sections and keeps CPU rendering until the restore answers.
+    # A snapshot restores the load instead of reading the checkpoint again.
+    # CPU snapshots block GPU access, and
     # `torch.cuda.is_available()` inside snap=True is False without a GPU
     # snapshot, so the class would refuse to boot. GPU snapshots keep the
     # CUDA weights and context across restore.
@@ -338,8 +338,8 @@ class GpuSpeaker:
         if recipe is not None and not isinstance(recipe, dict):
             return JSONResponse({"ok": False, "error": "master is not an object"}, status_code=400)
         if not self.gate.acquire(blocking=False):
-            # Busy is not cold. The worker falls back to CPU for this section
-            # rather than waiting, and the next claim tries again.
+            # Busy is not cold. The worker waits for a slot and retries this
+            # section on the L4 rather than spilling it back to CPU.
             return JSONResponse({"ok": False, "deferred": True}, status_code=429)
         holding = True
         try:

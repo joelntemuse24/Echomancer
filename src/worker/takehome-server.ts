@@ -43,7 +43,12 @@ import {
   setExtractFinishedHandler,
   stopNodeExtracts,
 } from "@/worker/node-extract";
-import { acceptDocumentExtract, finishDocumentExtract } from "@/lib/cpu/extract-dispatch";
+import {
+  acceptDocumentExtract,
+  fallbackLocalExtractToModal,
+  finishDocumentExtract,
+} from "@/lib/cpu/extract-dispatch";
+import { getUploadById } from "@/lib/turso/uploads";
 import { redispatchQueuedCpuTasks } from "@/lib/cpu/runner";
 import { queueWaitingAfterExtract } from "@/lib/jobs/release-waiting-takehomes";
 import { TakehomeWorkerLoop } from "@/worker/takehome-loop";
@@ -163,18 +168,37 @@ async function main(): Promise<void> {
     },
   });
   setExtractFinishedHandler((uploadId) => {
-    void finishDocumentExtract(uploadId, true).catch(() => {});
-    console.info(`[takehome-worker] extract finished ${uploadId}; waking drain`);
-    watchLoop(
-      "extract wake",
-      queueWaitingAfterExtract(uploadId, () => loop.drain()).then((result) => {
-        if (result.started.length > 0 || result.released > 0) {
-          console.info(
-            `[takehome-worker] extract wake started=${result.started.length} released=${result.released}`
+    void (async () => {
+      const upload = await getUploadById(uploadId).catch(() => null);
+      const ok = upload?.status === "ready";
+      await finishDocumentExtract(uploadId, ok).catch(() => {});
+      if (!ok) {
+        const fellBack = await fallbackLocalExtractToModal(uploadId, () => {
+          watchLoop(
+            "extract wake",
+            queueWaitingAfterExtract(uploadId, () => loop.drain()).then((result) => {
+              if (result.started.length > 0 || result.released > 0) {
+                console.info(
+                  `[takehome-worker] extract wake started=${result.started.length} released=${result.released}`
+                );
+              }
+            })
           );
-        }
-      })
-    );
+        }).catch(() => false);
+        if (fellBack) return;
+      }
+      console.info(`[takehome-worker] extract finished ${uploadId}; waking drain`);
+      watchLoop(
+        "extract wake",
+        queueWaitingAfterExtract(uploadId, () => loop.drain()).then((result) => {
+          if (result.started.length > 0 || result.released > 0) {
+            console.info(
+              `[takehome-worker] extract wake started=${result.started.length} released=${result.released}`
+            );
+          }
+        })
+      );
+    })();
   });
 
   const server = createServer((req, res) => {

@@ -778,7 +778,10 @@ describe("Kokoro rolling pool", () => {
 
     expect(result.busy).toBe(true);
     expect(result.deferred).toBe(true);
-    expect(fake.calls).toHaveLength(0);
+    // Section 0 skips the shared Kokoro cap so first audio is not queued
+    // behind the fleet. Later sections still wait and the book defers.
+    expect(fake.calls.every((call) => call.sectionIndex === 0)).toBe(true);
+    expect(fake.calls.length).toBeLessThanOrEqual(1);
     const row = await jobRow(JOB_ID);
     // Not failed, and claimable again as soon as a container frees.
     expect(row?.status).toBe("queued");

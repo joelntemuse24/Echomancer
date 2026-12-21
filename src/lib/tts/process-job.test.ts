@@ -447,6 +447,36 @@ describe("processTakehomeTick", () => {
     );
   });
 
+  it("requeues when a deferred sections.json upload fails, with no unhandled rejection", async () => {
+    await seedTakehomeJob("A sentence of narration continues. ".repeat(400));
+    await useProvider();
+    const storage = await import("@/lib/storage");
+    const original = storage.uploadFile;
+    const upload = vi.spyOn(storage, "uploadFile").mockImplementation(async (prefix, name, data, contentType) => {
+      if (name === "sections.json") throw new Error("sections upload failed");
+      return original(prefix, name, data, contentType);
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      await expect(processTakehomeTick(JOB_ID, { sectionsPerTick: 2 })).rejects.toThrow(
+        /sections upload failed/
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      const row = await jobRow(JOB_ID);
+      expect(row?.status).toBe("queued");
+      expect(row?.processing_lease_token).toBeNull();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      upload.mockRestore();
+    }
+  });
+
   it("keeps the good sections when one section fails, without calling it complete", async () => {
     const text = [
       "Chapter 1",

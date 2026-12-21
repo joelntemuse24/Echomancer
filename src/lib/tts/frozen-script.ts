@@ -18,6 +18,7 @@ import {
   resolveChapters,
   type BookChapter,
   type ChapterTitleHint,
+  type ChaptersDocument,
   restoreProtectedHeadingBreaks,
 } from "@/lib/book-chapters";
 import { readUploadChapters } from "@/lib/uploads/chapters-store";
@@ -56,10 +57,17 @@ export type FrozenScript = {
   speakable: string;
   sections: FrozenSection[];
   rebuilt: boolean;
+  /** Present when persist was deferred so Section 0 can start first. */
+  persist?: Promise<void>;
+  /**
+   * Set when a deferred persist fails. The persist promise itself resolves
+   * so a rejection cannot go unhandled before the tick awaits it.
+   */
+  persistError?: () => unknown;
 };
 
 export type BuildFrozenScriptInput = {
-  rawText: string;
+  rawText?: string;
   maxChars: number;
   hardMaxChars?: number;
   firstSectionMaxChars?: number;
@@ -96,6 +104,18 @@ export type BuildFrozenScriptInput = {
   packProvider?: string;
   /** `pdfs/<uploadId>/content.txt`, so a cleaned copy can be reused. */
   pdfStoragePath?: string | null;
+  /** Already-downloaded `chapters.json`, so freeze does not fetch it again. */
+  chaptersDoc?: ChaptersDocument | null;
+  /**
+   * Return as soon as the script is packed. The caller starts Section 0
+   * and awaits `persist` before later claims or the end of the tick.
+   */
+  deferPersist?: boolean;
+  /**
+   * Leave the chapter walk unscheduled. The tick starts it after Section 0
+   * has been dispatched.
+   */
+  deferPlaybackChapters?: boolean;
 };
 
 export function frozenScriptPrefix(jobId: string): string {
@@ -268,7 +288,7 @@ function packFromSpeakable(
 }
 
 export function buildFrozenScript(input: BuildFrozenScriptInput): FrozenScript {
-  const speakable = toSpeakableText(input.rawText, {
+  const speakable = toSpeakableText(input.rawText ?? "", {
     normalizeTitles: input.normalizeTitles,
   });
   return packFromSpeakable(speakable, input);
@@ -607,7 +627,7 @@ function playbackTimingPrefix(jobId: string, audioPath: unknown): string {
   return root;
 }
 
-function uploadIdFromContentPath(path: string | null | undefined): string | null {
+export function uploadIdFromContentPath(path: string | null | undefined): string | null {
   const match = path?.match(/^pdfs\/([^/]+)\/content\.txt$/);
   return match?.[1] ?? null;
 }
@@ -625,7 +645,7 @@ function frozenCleanText(
   input: BuildFrozenScriptInput,
   protectLines: string[] | undefined
 ): string {
-  const cleaned = deterministicCleanText(input.rawText, protectLines);
+  const cleaned = deterministicCleanText(input.rawText ?? "", protectLines);
   console.log(`[Job ${jobId}] clean deterministic`);
   return protectLines?.length
     ? restoreProtectedHeadingBreaks(cleaned, protectLines)
@@ -645,22 +665,36 @@ export async function buildAndPersistFrozenScript(
   input: BuildFrozenScriptInput
 ): Promise<FrozenScript> {
   const uploadId = uploadIdFromContentPath(input.pdfStoragePath);
-  let chaptersDoc = uploadId ? await readUploadChapters(uploadId) : null;
+  const chaptersPromise =
+    input.chaptersDoc !== undefined
+      ? Promise.resolve(input.chaptersDoc)
+      : uploadId
+        ? readUploadChapters(uploadId)
+        : Promise.resolve(null);
+  const rawPromise =
+    input.rawText !== undefined
+      ? Promise.resolve(input.rawText)
+      : input.pdfStoragePath
+        ? downloadFile(input.pdfStoragePath).then((buf) => buf.toString("utf8"))
+        : Promise.resolve("");
+  const [rawText, loadedChapters] = await Promise.all([rawPromise, chaptersPromise]);
+  input = { ...input, rawText };
+  let chaptersDoc = loadedChapters;
   // The stored outline was resolved against this same text at extract time, so
   // it is reused as-is. The heuristics only run when the stored one is missing
   // or fails the boundary check.
-  if (!chaptersDoc || !hasValidChapterStructure(input.rawText, chaptersDoc)) {
+  if (!chaptersDoc || !hasValidChapterStructure(rawText, chaptersDoc)) {
     const hints = (nodes: BookChapter[]): ChapterTitleHint[] => nodes.flatMap((chapter) => [
       { title: chapter.title, level: chapter.level, anchors: [chapter.match ?? chapter.title] },
       ...hints(chapter.children ?? []),
     ]);
-    const rebuilt = resolveChapters(input.rawText, {
+    const rebuilt = resolveChapters(rawText, {
       source: chaptersDoc?.source ?? "heading-lines",
       titles: hints(chaptersDoc?.chapters ?? []),
     });
     // A stored outline that fails the check is still kept when the rebuild
     // fails it too: the source's own labels beat a worsened guess.
-    if (!chaptersDoc || hasValidChapterStructure(input.rawText, rebuilt)) {
+    if (!chaptersDoc || hasValidChapterStructure(rawText, rebuilt)) {
       chaptersDoc = rebuilt;
     }
   }
@@ -683,21 +717,41 @@ export async function buildAndPersistFrozenScript(
   console.log(
     `[Job ${jobId}] pack evenFanout=${pack.evenFanout ?? "off"} sections=${built.sections.length} target=${pack.maxChars} first=${first} max=${max}`
   );
-  await persistFrozenScript(jobId, built);
-  const sectionsAt = Date.now();
-  console.log(`[Job ${jobId}] sections.json written sections=${built.sections.length}`);
-  // Synthesis continues on this turn. The lag line is how long the loop
-  // waited before it could turn again after the section file was stored.
-  setImmediate(() => {
-    console.log(
-      `[Job ${jobId}] event-loop lag after sections.json ms=${Date.now() - sectionsAt}`
-    );
+  let persistFailure: unknown;
+  const persistWork = persistFrozenScript(jobId, built).then(() => {
+    const sectionsAt = Date.now();
+    console.log(`[Job ${jobId}] sections.json written sections=${built.sections.length}`);
+    // Synthesis continues on this turn. The lag line is how long the loop
+    // waited before it could turn again after the section file was stored.
+    setImmediate(() => {
+      console.log(
+        `[Job ${jobId}] event-loop lag after sections.json ms=${Date.now() - sectionsAt}`
+      );
+    });
   });
+  // Attach immediately. Section 0 starts before anyone awaits this, and a
+  // rejection with no handler crashes the worker on Node 22.
+  const persist = input.deferPersist
+    ? persistWork.catch((err: unknown) => {
+        persistFailure = err;
+      })
+    : persistWork;
   const anchoredText = built.speakable;
   const packedSections = built.sections;
   const sourceChapters = chaptersDoc?.chapters ?? [];
-  schedulePlaybackChapters(jobId, (token) =>
-    writeAnchoredPlaybackChapters(jobId, token, anchoredText, sourceChapters, packedSections)
-  );
-  return built;
+  const schedule = () =>
+    schedulePlaybackChapters(jobId, (token) =>
+      writeAnchoredPlaybackChapters(jobId, token, anchoredText, sourceChapters, packedSections)
+    );
+  if (!input.deferPersist) await persist;
+  if (!input.deferPlaybackChapters) {
+    if (input.deferPersist) {
+      void persist.then(() => {
+        if (persistFailure === undefined) schedule();
+      });
+    } else schedule();
+  }
+  return input.deferPersist
+    ? { ...built, persist, persistError: () => persistFailure }
+    : built;
 }

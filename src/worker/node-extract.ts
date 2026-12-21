@@ -2,10 +2,12 @@
  * Document extract on the take-home process, outside the Whole-book
  * slot table. A warm child parses each upload so a multi-megabyte PDF
  * does not stall audio jobs and a tiny file does not pay Node startup
- * again. Parsing stays in the child. The child's execArgv is the
- * parent's (inspector stripped, tsx loader kept), so a heap cap the
- * process was started with still applies. `EXTRACT_CHILD_MEMORY_MB`
- * sets an explicit V8 old-space cap on top of that.
+ * again. EPUB is zipped XHTML and is read here by the same
+ * `extractUploadedDocument` helpers as a text-layer PDF. Parsing stays
+ * in the child. The child's execArgv is the parent's (inspector
+ * stripped, tsx loader kept), so a heap cap the process was started
+ * with still applies. `EXTRACT_CHILD_MEMORY_MB` sets an explicit V8
+ * old-space cap on top of that.
  */
 
 import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
