@@ -2786,8 +2786,11 @@ function PlayerPageInner({ id }: { id: string }) {
         {job.job_kind !== "stream" ? (
           <button
             type="button"
+            id="studio-trigger"
+            aria-expanded={studioOpen}
+            aria-controls={studioOpen ? "studio-sheet" : undefined}
             onClick={() => setStudioOpen(true)}
-            className="tap text-xs text-muted-foreground/70 hover:text-foreground transition-colors"
+            className="tap inline-flex min-h-11 items-center text-xs text-muted-foreground/70 hover:text-foreground transition-colors"
           >
             Studio
           </button>

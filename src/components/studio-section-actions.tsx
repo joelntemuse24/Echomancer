@@ -12,18 +12,27 @@ interface TakeRow {
   downloadUrl: string;
 }
 
+const actionClass =
+  "inline-flex min-h-11 items-center text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40";
+
 export function StudioSectionActions({
   jobId,
   index,
+  quiet = false,
+  active = false,
 }: {
   jobId: string;
   index: number;
+  /** Transcript rows hide the actions until hover, focus, or the active section. */
+  quiet?: boolean;
+  active?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [takes, setTakes] = useState<TakeRow[] | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const revealed = !quiet || active || open;
 
   const loadTakes = async () => {
     const response = await fetch(`/api/jobs/${jobId}/sections/${index}/takes`);
@@ -33,11 +42,17 @@ export function StudioSectionActions({
   };
 
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+    <div
+      className={`mt-1 flex flex-wrap items-center text-xs text-muted-foreground transition-opacity ${
+        revealed
+          ? "opacity-100"
+          : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100"
+      }`}
+    >
       <button
         type="button"
         disabled={busy}
-        className="tap hover:text-foreground disabled:opacity-40"
+        className={actionClass}
         onClick={async () => {
           setBusy(true);
           setError(null);
@@ -60,9 +75,12 @@ export function StudioSectionActions({
       >
         {busy ? "Regenerating…" : "Regenerate"}
       </button>
+      <span aria-hidden="true" className="px-2 text-muted-foreground/50">
+        ·
+      </span>
       <button
         type="button"
-        className="tap hover:text-foreground"
+        className={actionClass}
         onClick={async () => {
           setOpen((value) => !value);
           setError(null);
@@ -75,47 +93,62 @@ export function StudioSectionActions({
       >
         {open ? "Hide takes" : "Take history"}
       </button>
-      {error ? <span role="alert">{error}</span> : null}
+      {error ? (
+        <span role="alert" className="basis-full text-xs">
+          {error}
+        </span>
+      ) : null}
       {open && takes ? (
         <ul className="basis-full space-y-1 pt-1">
-          {takes.length === 0 ? <li>No earlier takes yet.</li> : null}
+          {takes.length === 0 ? <li className="min-h-11 content-center">No earlier takes yet.</li> : null}
           {takes.map((take) => (
-            <li key={take.id} className="flex flex-wrap items-center gap-2">
-              <span>
+            <li key={take.id} className="flex flex-wrap items-center text-xs text-muted-foreground">
+              <span className="inline-flex min-h-11 items-center">
                 {take.selected ? "Active" : "Take"} · {take.voice ?? "book voice"}
                 {take.speed != null ? ` · ${take.speed.toFixed(2)}×` : ""}
               </span>
+              <span aria-hidden="true" className="px-2 text-muted-foreground/50">
+                ·
+              </span>
               <button
                 type="button"
-                className="tap hover:text-foreground"
+                className={actionClass}
                 onClick={() => setPreviewId(take.id)}
               >
                 Play
               </button>
-              <a className="tap hover:text-foreground" href={take.downloadUrl}>
+              <span aria-hidden="true" className="px-2 text-muted-foreground/50">
+                ·
+              </span>
+              <a className={actionClass} href={take.downloadUrl}>
                 Download
               </a>
               {!take.selected ? (
-                <button
-                  type="button"
-                  className="tap hover:text-foreground"
-                  onClick={async () => {
-                    const response = await fetch(
-                      `/api/jobs/${jobId}/sections/${index}/takes/${take.id}`,
-                      { method: "POST" }
-                    );
-                    if (!response.ok) {
-                      setError("Could not select that take");
-                      return;
-                    }
-                    await loadTakes();
-                  }}
-                >
-                  Use this take
-                </button>
+                <>
+                  <span aria-hidden="true" className="px-2 text-muted-foreground/50">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    className={actionClass}
+                    onClick={async () => {
+                      const response = await fetch(
+                        `/api/jobs/${jobId}/sections/${index}/takes/${take.id}`,
+                        { method: "POST" }
+                      );
+                      if (!response.ok) {
+                        setError("Could not select that take");
+                        return;
+                      }
+                      await loadTakes();
+                    }}
+                  >
+                    Use this take
+                  </button>
+                </>
               ) : null}
               {previewId === take.id ? (
-                <audio className="h-8" controls src={take.audioUrl} />
+                <audio className="mt-1 h-8 w-full" controls src={take.audioUrl} />
               ) : null}
             </li>
           ))}

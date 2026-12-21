@@ -2731,9 +2731,14 @@ ETA.
 
 ### Studio — player panel
 
-A take-home player shows **Studio** beside Transcript. The panel reads
+A take-home player shows **Studio** beside Transcript. Studio opens as the
+same full-height side sheet as Chapters: no dimmed backdrop, a serif
+heading, and text tabs. Casting, section, and export choices use the
+monochrome slider and an inline listbox. Premium is required to save; a
+reader without it still sees chapters and speakers, and **See plans**
+goes to `/pricing`. The panel reads
 `GET /api/jobs/[id]/studio` and writes casting, pauses, speed, and volume
-through `PUT`. Premium is required to save. The casting tab previews
+through `PUT`. The casting tab previews
 `"N sections will re-render"` before a voice change. The read-along
 transcript can regenerate a section and open take history. Export
 (`GET /api/jobs/[id]/export`) offers MP3 or WAV, a full-book file or a
