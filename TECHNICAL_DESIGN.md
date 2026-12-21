@@ -6,17 +6,22 @@ exports are explained, and end-to-end flows are traced through concrete files
 and functions.
 
 **Live app:** [echomancer.xyz](https://echomancer.xyz) (operator-reported;
-the package name and the README host are `echomancer-v2`). **Selected sections
-refreshed against `main` at `6d7ffc2` (#381) on 2026-12-04.** Other sections
-may retain wording from the 2026-11-21 audit at `e4b6ef2` (#316). Between the
-2026-11-07 audit (`a975b42`, #248) and #316, the repo gained the Kokoro CPU
-voices (Drew, Walter, George, Esther), the Modal CPU task queue, the remote-call
-layer with Stop, resume and bookmarks, Fish-baked clone previews, the root
-playback shell with a mini player, speed persistence, the Echomancer Andrew
-retirement (#314), and the Ava/Libby retirement once Esther is configured
-(#315). Since #316, OmniVoice became the default clone engine when configured
-(Fish is a primary engine when selected, not a fallback), remote spend and wall-time caps were removed, and a lone
-Modal ONNX Kokoro book is capped at a quarter of the fleet.
+the package name and the README host are `echomancer-v2`). **Refreshed against
+`main` at `2525b204` (#462) on 2026-12-21.** Between the 2026-12-04 refresh
+(`6d7ffc2`, #381) and #462, the repo removed coins and per-plan clone limits in
+favor of Stripe subscriptions (Standard / Go / Premium, #410, #416), deleted
+listen-prep (#404, #419), the Fish hybrid opening (#418), and the per-book
+quarter-fleet Kokoro cap (#402), added single-stream live playback for
+generating books (#408, #433, #436, #437, #441), moved OmniVoice clone reference
+cutting to Modal CPU with Cohere Transcribe 2 Nano (#424, #426), added
+fast-speaker speech-rate calibration and local mastering of `playNow` openers
+(#454), added the local ONNX Kokoro Section 0 opener (#450), Modal Kokoro CPU
+New Book warm (#449), and L4 GPU handoff (`echomancer-kokoro-gpu`, #440, #452),
+added `pdftotext` worker extraction for text-layer PDFs (#439), Library folders
+(#394, #428, #447), GitHub Actions auto-deploy to Contabo (`deploy-contabo.yml`,
+#455), `remote_calls` partial-index close and 14-day retention (#456), and
+Echomancer Studio (#457–#461), which is currently gated off in production behind
+`NEXT_PUBLIC_STUDIO_ENABLED` (default `false`, #462).
 
 **Companion docs:** `AGENTS.md` (agent/ops cheat sheet), `WORKER.md`
 (VM + pm2 + Caddy), `DEPLOYMENT.md`, `TURSO_R2_SETUP.md`, `README.md`.
@@ -51,8 +56,8 @@ here is not a live-host probe. Read each claim as one of these:
 **Verification scope:**
 
 - This refresh did not render a book, run tests or lint, or call a live
-  endpoint. Refreshed claims are taken from source at `6d7ffc2` (#381). The
-  other verification limits below are carried forward from the 2026-11-21 audit.
+  endpoint. Refreshed claims are taken from source at `2525b204` (#462). The
+  other verification limits below are carried forward from earlier audits.
 - Which Modal image versions are deployed, whether the live S2 image already
   carries `@modal.concurrent(max_inputs=2)`, and which `*_ENABLED` voice
   flags are set on Vercel and the VM. Source defaults are stated; live
@@ -183,11 +188,11 @@ not a ceiling the code enforces.
 | App + API | Next.js App Router on Vercel (`echomancer.xyz`; package name and README host `echomancer-v2`). Upload presign, job create/list, storage proxy, Live Listen, Live Stream, auth. Functions run in `dub1` (`vercel.json` `regions`), next to Turso in `aws-eu-west-1`. No Vercel cron. |
 | Database | Turso (libSQL). It is also the queue: jobs, leases, CPU tasks, provider slots, remote-call ledger (§7, §19, §28). |
 | Objects | Cloudflare R2 (`src/lib/r2-storage.ts`), local disk when R2 is unset. |
-| Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
+| Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Pushes to `main` auto-deploy via `.github/workflows/deploy-contabo.yml` (waits for `inflight=0` and `extractInflight=0`, fast-forwards `main`, runs `npm ci --omit=dev` on lockfile change, restarts pm2, and verifies `/health`). Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
 | Document extract | Warm child process of the worker (`POST /extract`, `src/worker/extract-child.ts`); Cloudflare `workers/extract` when that POST fails; Vercel as the last resort (§9). |
 | Clone GPU | Default when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set: `echomancer-omnivoice` (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`), L4 by default or A10G, `min_containers=0`, scaledown default and maximum 10s. Already-pinned-`modal`: `echomancer-s2-clone` (`modal/s2_clone_service.py`), Fish S2-Pro on H100 with GPU memory snapshots, `min_containers=0`, code-default `max_containers=1`, configured by `MODAL_S2_TTS_URL`. S2 submit/poll/cancel goes through CPU-only `s2_control` at `MODAL_S2_CONTROL_URL`. |
-| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), George (`bm_george`), and Walter (`sowell`). `cpu=2`, `memory=6144` (torch and the measured ONNX default), `min_containers=0`, `max_containers` from `SOWELL_MAX_CONTAINERS` (containers, default 16, clamp 1–16), `scaledown_window` default 5 s. ONNX serves 4 calls per container, so the worker call cap is 48–64. Torch stays one call per container. With `KOKORO_LOCAL=1`, Drew, Walter, George, and Heart (Esther) use a local server on the take-home host. |
-| CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, and `extract` tasks when `CPU_RUNNER=modal`. `min_containers=0`, `CPU_MAX_CONTAINERS` default 4, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
+| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), George (`bm_george`), and Walter (`sowell`). `cpu=2`, `memory=6144` (torch and the measured ONNX default), `min_containers=0`, `max_containers` from `SOWELL_MAX_CONTAINERS` (containers, default 16, clamp 1–16), `scaledown_window` default 5 s. ONNX serves 4 calls per container, so the worker call cap is 48–64. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Later sections of long books can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, `KOKORO_GPU_MAX_CONTAINERS` default 8, clamp 1–16, scaledown default 5 s) when `KOKORO_GPU_URL` is set and measured timing shows the handoff pays (`src/lib/tts/kokoro-handoff.ts`). |
+| CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, `extract`, and OmniVoice clone `reference` (cut + Cohere Transcribe 2 Nano) tasks when `CPU_RUNNER=modal`. `min_containers=0`, `CPU_MAX_CONTAINERS` default 4, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
 | Fish API | Direct Fish (`FISH_API_KEY`, `src/lib/tts/providers/fish.ts`): clone training (`POST /model`), clone synthesis when the book is pinned to `fish`, clone preview bakes, stored Clara books, Live Listen for clones. Native model id `s2.1-pro-free` (`FISH_NATIVE_FREE_MODEL`). |
 | Edge TTS (legacy) | Microsoft Edge Read Aloud websocket (`src/lib/tts/edge-tts.ts`): stored Andrew/Ava/Libby/Ryan/Michelle books, and new Ava/Libby/Michelle requests until Esther is configured. |
 | Paradee (legacy) | `src/lib/tts/providers/paradee.ts`: only a book already stored as Echomancer Andrew (`echomancer-andrew`). A new request that names that id is coerced to Drew. |
@@ -309,15 +314,17 @@ src/
   app/
     page.tsx                   # Landing upload / paste
     layout.tsx                 # Fonts, theme, PlaybackProvider (root <audio>)
+    pricing/page.tsx           # Standard / Go / Premium plans + Stripe checkout
     privacy/page.tsx           # Privacy statement
     sign-in/                   # Google + email sign-in, /sign-in/confirm
     dashboard/
       layout.tsx               # Nav shell
       voice/page.tsx           # Narrator picker + clone + job create
-      queue/page.tsx           # Library + polling
-      player/[id]/page.tsx     # Player, chapters, transcript, bookmarks
+      queue/page.tsx           # Library + folders + polling
+      studio/page.tsx          # Studio workspace (redirects to Library unless NEXT_PUBLIC_STUDIO_ENABLED=true)
+      player/[id]/page.tsx     # Player, chapters, transcript, bookmarks, Studio sheet (flag-gated)
       player/[id]/markup/      # Operator-only Fish markup
-      account/                 # Settings
+      account/                 # Settings + billing portal
     api/
       pdf/upload/              # JSON presign. Browser PUTs to R2.
       pdf/upload/[id]/         # complete + poll extraction
@@ -325,12 +332,17 @@ src/
       text/upload/             # Paste or public URL
       jobs/                    # Create / list
       jobs/[id]/               # Detail / rename / retry / delete
-      jobs/[id]/{cancel,download,stream,takehome,process,transcript,markup}/  # cancel is the Stop button
+      jobs/[id]/{cancel,download,export,stream,takehome,process,transcript,markup,pronunciation}/  # cancel is the Stop button
+      jobs/[id]/sections/[index]/{regenerate,takes}/  # Studio section takes & regeneration (flag-gated)
+      jobs/[id]/studio/{,music/,music/audio/,preview/} # Studio state, music bed & preview audition (flag-gated)
       jobs/[id]/position/      # Resume position (GET/PUT)
       jobs/[id]/bookmarks/[bookmarkId]/
+      library/folders/         # Library folder list & create
+      pronunciation/           # User-wide pronunciation entries (flag-gated)
+      billing/{checkout,portal,webhook}/  # Stripe subscriptions (Go / Premium)
       cron/process-jobs/       # Operator fallback drain (no Vercel cron configured)
       storage/[[...path]]/     # Ownership-gated file proxy
-      capacity/warm/           # Shared CPU / Kokoro / S2 warm (cookie required)
+      capacity/{warm,kokoro-warm,omnivoice-warm}/  # Shared CPU / Kokoro / OmniVoice warms (cookie required)
       tts/voices/              # Slim catalog + session clones
       tts/preview/             # Committed stock preview bytes
       tts/live/                # Fish chunked live listen
@@ -343,6 +355,9 @@ src/
       health/
   lib/
     auth/                      # session, guard, google, authjs, email-login, …
+    billing/                   # plans, guard, store, stripe, stripe-events
+    features/                  # studio.ts, studio-gate.ts (NEXT_PUBLIC_STUDIO_ENABLED)
+    studio/                    # audition, prefetch
     rate-limit.ts
     jobs/                      # serialize, worker-auth, takehome-dispatch, takehome-identity, direct-download, …
     turso.ts + turso/          # jobs, uploads, cloned-voices, clone-uploads
@@ -363,7 +378,8 @@ modal/
   s2_clone_service.py          # echomancer-s2-clone (H100, snapshots, s2_control, ready)
   s2_contract.py, s2_batch.py, s2_endpoints.py, s2_clone_warm.py, s2_compile_cache.py, …
   sowell_worker.py             # echomancer-sowell (Kokoro CPU voices)
-  cpu_worker.py                # echomancer-cpu (master / whisper / concat / extract)
+  kokoro_gpu_worker.py         # echomancer-kokoro-gpu (Kokoro L4 GPU handoff for later sections)
+  cpu_worker.py                # echomancer-cpu (master / whisper / concat / extract / reference)
   test_*.py, conftest.py, no_live_modal.py
 workers/
   extract/                     # Cloudflare Worker: document parse fallback
@@ -623,13 +639,25 @@ Statuses used in practice: `queued`, `waiting`, `processing`, `ready`, `failed`,
 (CREATE TABLE IF NOT EXISTS is a no-op on that leftover). Uniqueness is the
 `idx_users_google_sub` index — SQLite cannot ADD a UNIQUE / NOT NULL column.
 
-Studio keeps per-section overrides out of `jobs.segments_json`. The migrator
+The migrator also creates `library_folders` (with `jobs.library_folder_id`),
+`youtube_clips`, `takehome_create_keys`, `modal_gpu_leases`, `provider_slots`,
+`takehome_fairness`, `provider_throttle`, `capacity_warms`, `remote_calls`,
+`remote_brake`, and `cpu_tasks`.
+
+Studio keeps per-section overrides out of `jobs.segments_json` (and stores
+chapter/speaker assignment metadata in `jobs.studio_json`). The migrator
 creates `job_sections` (voice, speaker, `pre_delay_ms`, speed, volume, text
 override, selected take), `job_section_takes` (timestamped R2 keys),
 `pronunciation_entries` (user-wide `job_id = ''` or one book), and
 `job_studio_state` (detected speakers and the optional music bed). Reads are
 keyed by `job_id` / `(job_id, section_index)` / `(user_id, job_id)` so they
 use those indexes.
+
+Billing schema is managed separately by `ensureBillingSchema()`
+(`src/lib/billing/store.ts`), which adds `plan_id`, `plan_renews_at`,
+`billing_customer_id`, and `billing_event_at` to `users`, plus `month_key`
+and `idx_usage_logs_month` on `usage_logs`. `/api/viewer` uses
+`getPlanIdNoMigrate()` so header identity reads never trigger migrations.
 
 Called at the top of upload/job/worker/auth routes so cold DBs self-heal.
 
@@ -1396,7 +1424,7 @@ under the new key.
  | `tts/providers/modal-clone-warm.ts` | `kickModalCloneSnapshotWarm` starts `modal run modal/s2_clone_warm.py::cover` after a placement misses the restore budget (20 min cooldown, off the book path, may sit through a compile). It returns false while an S2 flight that already has a function-call id is `running` or `still_live`, and while this book's own flight is in those states before an id is stored. A flight with no id does not block another book. `prewarmModalCloneSnapshot` does not spawn. Cover's `status()` is a light input; `max_inputs=2` lets it share the container with `render_batch`. The worker does not POST the GPU web endpoints while `MODAL_S2_CONTROL_URL` is set. `MODAL_S2_WARM_HOOK=0` disables the kick. |
  | `tts/omnivoice-dispatch.ts` | The OmniVoice batch chain. `opening` is true while fewer than `OMNIVOICE_OPENING_SOLO_SECTIONS` sections have been **delivered** (rows returned, or cached rows a stage handed back), so the call the listener is waiting on renders one row. Counting GPU POSTs instead declared the follow-up a head while the previous body was still being capped, which batched a page behind an opener that was not playable yet. |
 | `tts/omnivoice-reference.ts` | One stored reference per clone: the cut, the Cohere transcript and the measured pace. `prepareCloneReferenceForUse` starts it when the clone is saved and when a take-home book is created — inline on the worker, and from Vercel only after `POST /clone-reference-prep` is accepted (202). The caller does not need `OMNIVOICE_TTS_URL`. `isCurrent` rebuilds after an `OMNIVOICE_REFERENCE_VERSION` bump with no book-side work. |
-| `cpu/section-publish.ts` | `commitSectionAudio` publishes one section. `adoptPageMastersAsTheyLand` reports each of a page's masters through a callback as its own object lands, so a tick writes a playable path per section instead of holding the page until every row has been placed. |
+| `cpu/section-publish.ts` | `commitSectionAudio` publishes one section. For `playNow` opening sections, it runs local `masterSectionBuffer()` (same podcast chain & target LUFS as Modal CPU mastering, without the Modal round-trip) and publishes `mastered: true`, falling back to raw audio only if local mastering is unavailable or saturated (#454). `adoptPageMastersAsTheyLand` reports each of a page's masters through a callback as its own object lands, so a tick writes a playable path per section instead of holding the page until every row has been placed. In `src/lib/tts/transcript-qa.ts`, `seedSpeechRateFromReference()` seeds an empty `SpeechRate` tracker from the clone reference's measured chars/sec before section 0 (and `settleTakeWithoutTranscript()` calibrates from agreeing takes) so fast speakers do not fail `durationDrift` against the 14 chars/sec fallback (#454). |
 | `tts/kokoro-handoff.ts` | `decideKokoroHandoff` moves a book's sections after the opener to the Kokoro L4 only when the measured saving clears the GPU's remaining startup. Compares **wall** time over the lanes each fleet holds (`cpuLanes` / `gpuLanes`), not serial work — the CPU fleet is 16 lanes wide, so a serial estimate makes every handoff look worth it. Sections 0 and 1 are never eligible. With no measurement on either side the answer is "stay on CPU". |
 | `tts/kokoro-timing.ts` | The measured record behind that decision: per-engine median inference seconds per character and the **worst** observed cold start, both from the `x-sowell-infer-ms` / `x-sowell-load-ms` headers the container already sends. Per process and tiny; a restarted worker hands nothing off until it has measured both fleets. |
 | `tts/providers/kokoro-gpu.ts` | The L4 endpoint. Same request/response contract as `providers/sowell.ts`, so the audio and the mastering path are identical. Not a `TtsProviderAdapter`: it renders some sections, never narrates a book. Enabled whenever `KOKORO_GPU_URL` is set and `KOKORO_LOCAL` is not `1`, including when the CPU fleet is `KOKORO_RUNTIME=onnx`. The take is accepted only when `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`. Busy, cold, 5xx, or timeout throws `KokoroGpuUnavailableError` and the caller renders that section on CPU. A 429 keeps later claims eligible for the L4; a hard miss keeps the rest of the tick on CPU. Concurrent L4 POSTs are capped at the L4 fleet size across the worker. A claim that finds the fleet full renders on CPU immediately, and the slot is released before any CPU fallback. |
@@ -2721,6 +2749,27 @@ clamps the change to ±25%. `serializeJob` exposes `eta_seconds`, `eta_label` an
 (`etaLabelSuffix`) and compute no ETA of their own. Stream jobs carry no section
 ETA.
 
+### Plans & Stripe billing — `src/lib/billing/`
+
+Coins and per-plan clone limits were removed (#410). Subscriptions are modeled
+as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe (#416):
+
+| Plan id | Monthly hours | Studio | Price |
+|---------|---------------|--------|-------|
+| `standard` (default) | 25 | No | Free |
+| `go` | 100 | No | €8 / $8 |
+| `premium` | Unlimited (`null`) | Yes (when `NEXT_PUBLIC_STUDIO_ENABLED=true`) | €20 / $20 |
+
+- `resolvePlan()` returns the active plan from `users.plan_id` /
+  `users.plan_renews_at`, falling back to `standard` when missing or expired.
+- `CHARS_PER_AUDIO_HOUR = 54_000`. `refusalForBook()`
+  (`src/lib/billing/guard.ts`) checks the month's `usage_logs` hours before
+  inserting a job row and refuses with `PLAN_HOURS_EXHAUSTED` if exceeded.
+- `POST /api/billing/checkout`, `POST /api/billing/portal`, and
+  `POST /api/billing/webhook` (`src/lib/billing/stripe.ts`,
+  `src/lib/billing/stripe-events.ts`) handle Checkout sessions, customer
+  portal redirects, and subscription lifecycle webhooks.
+
 ### `src/lib/tts/premium.ts`
 
 `isHdVoice` is true for a model containing `minimax`, `speech-01`, or `speech-02`, or a tag `hd`. Those voices are refused. There is no enable flag.
@@ -2732,9 +2781,12 @@ ETA.
 ### Studio — player panel
 
 Studio is off unless `NEXT_PUBLIC_STUDIO_ENABLED=true` (`src/lib/features/studio.ts`).
-While it is off, nav, the player sheet, `/dashboard/studio` (redirects to
-Library), and Studio-only APIs stay hidden. Normal book download is unchanged.
-The implementation stays in the tree so the flag can turn it back on.
+While it is off, nav, the account menu entry, the player sheet, the Studio
+feature line on the Premium card at `/pricing`, `/dashboard/studio` (redirects
+to Library), and Studio-only APIs (which return 404 via
+`studioUnavailableResponse()` in `src/lib/features/studio-gate.ts`) stay hidden.
+Normal book download is unchanged. The implementation stays in the tree so the
+flag can turn it back on.
 
 A take-home player shows **Studio** beside Transcript. Studio opens as the
 same full-height side sheet as Chapters: no dimmed backdrop, a serif
@@ -2756,7 +2808,9 @@ can audition a short clip (`POST /api/jobs/[id]/studio/preview`, Premium,
 about 250 characters) without saving. That preview is not stored, so it
 does not apply the take-home cache-identity check: a Vercel function with
 `KOKORO_RUNTIME` unset can still play an ONNX Drew take. A failed preview
-returns a structured `{ error, code }` body. Speed and volume alone replay the
+returns a structured `{ error, code }` body and logs the underlying provider
+error via `console.error` in `synthesizeStudioPreview`
+(`src/lib/tts/studio-preview.ts`, #461). Speed and volume alone replay the
 stored section with playback rate and gain. The Music tab can preview the
 narration against the bed (`GET /api/jobs/[id]/studio/music/audio`) and
 the bed slider changes that gain live. Dialogue turns can take a
@@ -2950,6 +3004,8 @@ corner of the landing and dashboard footers, at low opacity.
   30s, back to 5s on a change or when the tab returns (each poll is a Vercel
   invocation)
 - Cards are real links/buttons; progressbars + live regions
+- Folders (`GET/POST /api/library/folders`, `jobs.library_folder_id`) group
+  books alongside unfiled rows, with folder actions behind a three-dot menu (#394, #428, #447)
 - Actions: cancel / retry / delete / download / listen URL selection by kind
 
 ### Player — `src/app/dashboard/player/[id]/page.tsx`
@@ -3339,17 +3395,18 @@ already holds.
 
 ### Shell
 
-`dashboard/layout.tsx`: Voices / Library / Studio in the header (and mobile tab bar).
+`dashboard/layout.tsx`: Voices / Library in the header and mobile tab bar
+(plus Studio when `NEXT_PUBLIC_STUDIO_ENABLED=true`; default off).
 **Privacy** is a quiet right-corner footer link on the dashboard and the
 landing page. Signed-out chrome shows **Sign in**
 (provider-agnostic), which opens a small menu: Sign in, Voices
-(`/dashboard/voice`, browsable without a book), Library, and Studio
-(`/dashboard/studio`). The account
+(`/dashboard/voice`, browsable without a book), Library, and (when enabled)
+Studio (`/dashboard/studio`). The account
 settings page keeps a plain Sign in link. Signed-in chrome shows the
 visitor’s name; **Sign out is not a top-right control** — it lives inside
 that name menu with Settings (`/dashboard/account`), Voices, Library,
-Studio (`/dashboard/studio`), Plans and billing (`/pricing`), and Dark mode
-(`src/components/auth-controls.tsx`). The signed-in list sits on
+(when enabled) Studio (`/dashboard/studio`), Plans and billing (`/pricing`),
+and Dark mode (`src/components/auth-controls.tsx`). The signed-in list sits on
 `bg-background` with a hairline border. Landing has no top-left
 wordmark and no standalone Library / Sign out links — only the centered
 formal serif logo and the account control. Other pages use that same
@@ -3507,6 +3564,10 @@ TTS_POLL_NUDGE_BUDGET_MS   # 0 in production (VM worker runs generation)
 TTS_VM_WAVE_BUDGET_MS / TTS_TAKEHOME_FANOUT
 TTS_* worker knobs (see §19)
 TTS_PRICE_* / STREAM_MAX_AUDIO_SECONDS
+NEXT_PUBLIC_STUDIO_ENABLED   # "true" enables Studio UI and APIs; unset/false keeps it hidden
+KOKORO_GPU_URL / KOKORO_GPU_TOKEN / KOKORO_GPU_MAX_CONTAINERS / KOKORO_GPU_SCALEDOWN_SECONDS
+KOKORO_LOCAL_OPENER_URL      # Optional local ONNX daemon URL for Kokoro section 0 opener
+STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMIUM
 ```
 
 ### Deploy notes
@@ -3516,6 +3577,11 @@ TTS_PRICE_* / STREAM_MAX_AUDIO_SECONDS
 - `vercel.json` is the bare schema with no `crons`. Whole book is the VM worker
   behind Caddy (`WORKER_URL` → `src/worker/takehome-server.ts` on
   `127.0.0.1:8788`; the hostname in `AGENTS.md` is the operator's). Polls are read-only.
+- `.github/workflows/deploy-contabo.yml` auto-deploys `echomancer-takehome` on
+  pushes to `main`: it waits up to 20 minutes for `inflight=0` and
+  `extractInflight=0`, refuses non-fast-forward remote states, updates `main`,
+  runs `npm ci --omit=dev` when lockfiles change, restarts pm2, and verifies
+  `/health` (#455).
 - Procedures live in `DEPLOYMENT.md` (Vercel + Turso + R2), `WORKER.md` (pm2
   worker, deploy and rollback), and `docs/*-runbook.md` (`cpu-modal`,
   `drew-walter-voice`, `george-voice`, `heart-voice`, `s2-gpu-staging`,
@@ -3596,7 +3662,7 @@ OpenTelemetry). What exists:
 Nothing in code keeps a container running. Every Modal app is declared with
 `min_containers: 0` (`modalAppRegistry`; `modal/omnivoice_contract.py`,
 `modal/s2_contract.py` `container_limits`, `modal/sowell_worker.py`,
-`modal/cpu_worker.py`). A warm
+`modal/kokoro_gpu_worker.py`, `modal/cpu_worker.py`). A warm
 container exists only while a request, a book, or a short warm hold is using
 it, and then scales to zero after its scaledown window.
 
@@ -3606,8 +3672,9 @@ it, and then scales to zero after its scaledown window.
 |-----|-----|-----|-----------|-------|
 | `echomancer-omnivoice` (L4 default, A10G allowed) | 0 | `OMNIVOICE_MAX_CONTAINERS`, default **2** (clamp 1–4) | `OMNIVOICE_SCALEDOWN_SECONDS`, default 10 s (clamp 2–10) | Default clone GPU when configured. Live autoscaler is not verified here. |
 | `echomancer-s2-clone` (H100 GPU) | 0 | `S2C_MAX_CONTAINERS`, default **1** (clamp 1–64) | `S2C_SCALEDOWN`, default 300 s | Already-pinned-`modal`. A production cap above 1 needs `S2_ALLOW_PROD_CAP_ABOVE_1`. The drain may brake the live max and restore the value it read; any other change is an operator running `scripts/s2/set-live-autoscaler.py`. Live value is operator-reported as max 1. |
-| `echomancer-sowell` (CPU Kokoro) | 0 | `SOWELL_MAX_CONTAINERS`, default 16 (clamp 1–16) | default 5 s (clamp 2–1200) | Drew, Walter, George, Esther. |
-| `echomancer-cpu` (CPU) | 0 | `CPU_MAX_CONTAINERS`, default 4 | 10 s | Mastering, Whisper for engines that still transcribe, join, extract when `CPU_RUNNER=modal`. The five-minute New Book warm is a worker keepalive when the worker is told this window. A fleet size, not a spend cap. |
+| `echomancer-sowell` (CPU Kokoro) | 0 | `SOWELL_MAX_CONTAINERS`, default 16 (clamp 1–16) | default 5 s (clamp 2–1200) | Drew, Walter, George, Esther (opener + CPU fleet). |
+| `echomancer-kokoro-gpu` (L4 GPU Kokoro) | 0 | `KOKORO_GPU_MAX_CONTAINERS`, default **8** (clamp 1–16) | `KOKORO_GPU_SCALEDOWN_SECONDS`, default 5 s (clamp 2–1200) | Optional L4 fp32 handoff for later sections of long Kokoro books when `KOKORO_GPU_URL` is set and handoff pays (`modal/kokoro_gpu_worker.py`, #440, #452). |
+| `echomancer-cpu` (CPU) | 0 | `CPU_MAX_CONTAINERS`, default 4 | 10 s | Mastering, Whisper for engines that still transcribe, join, extract, and OmniVoice clone reference cutting (`reference`, #426) when `CPU_RUNNER=modal`. The five-minute New Book warm is a worker keepalive when the worker is told this window. A fleet size, not a spend cap. |
 
 `MODAL_S2_MAX_GPUS` (default 20) is a count of `modal_gpu_leases` rows the app
 will hand out (`src/lib/tts/providers/modal-gpu-lease.ts`). It does not start
@@ -3797,7 +3864,7 @@ estimate for tests, not a gate.
 
 ## 29. Known limitations
 
-- **One take-home worker.** Whole-book generation, extract, listen prep and
+- **One take-home worker.** Whole-book generation, extract, and
   drain all run in one pm2 process (`src/worker/takehome-server.ts`). If it is
   down, books queue and no generation runs. Restart and rollback are in `WORKER.md`.
 - **Clone books share one GPU.** With the S2 cap at 1, concurrent clone books
@@ -3925,13 +3992,16 @@ the live autoscaler is set by an operator with
 8. `app/dashboard/{voice,queue,player}` with `lib/ux-copy.ts` open beside them
 9. `src/test/harness.ts` + `src/test/acceptance/book-path.acceptance.test.ts`
 
-*Document tracks Echomancer v2 source as of 2026-12-04 (`6d7ffc2`, #381);
-some sections still carry wording from 2026-11-21 (`e4b6ef2`, #316):
-Next.js on Vercel, Turso + R2, the pm2 take-home worker behind Caddy, Modal
-apps `echomancer-omnivoice` (default clone GPU when configured, min 0 / max 2
-by default), `echomancer-s2-clone` (pinned-modal, GPU, min 0 /
-max 1 by default), `echomancer-sowell` and `echomancer-cpu` (CPU, min 0), and
-Fish for clone previews and stored Clara books. Edge serves stored legacy
+*Document tracks Echomancer v2 source as of 2026-12-21 (`2525b204`, #462):
+Next.js on Vercel, Turso + R2, the pm2 take-home worker behind Caddy
+(auto-deployed from `main` via `deploy-contabo.yml`), Stripe subscriptions
+(Standard / Go / Premium), Library folders, flag-gated Studio
+(`NEXT_PUBLIC_STUDIO_ENABLED`, default off), Modal apps
+`echomancer-omnivoice` (default clone GPU when configured, min 0 / max 2 by
+default), `echomancer-s2-clone` (pinned-modal, GPU, min 0 / max 1 by default),
+`echomancer-sowell` (CPU Kokoro, min 0), `echomancer-kokoro-gpu` (L4 GPU
+Kokoro handoff, min 0 / max 8 by default), and `echomancer-cpu` (CPU, min 0),
+and Fish for clone previews and stored Clara books. Edge serves stored legacy
 books (and Ava/Libby until Esther is configured); Paradee serves stored
 Echomancer Andrew books only. Live deploy overrides and unverified gaps are in
 "How to read claims" at the top. Job `75944dc9` was not regenerated.*
