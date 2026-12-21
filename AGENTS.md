@@ -67,7 +67,7 @@ The production clone app is `echomancer-s2-clone`. It stays
 `min_containers` 0 and `max_containers` 1. Any change to that cap needs
 explicit owner approval. Never leave a GPU running. Do not
 change the live cap to enforce that; report what a read-only list shows.
-`MODAL_S2_MAX_GPUS` (the worker lease count, default 20) is not permission
+`MODAL_S2_MAX_GPUS` (the worker lease count; unset means no ceiling) is not permission
 to set `max_containers`. Do not run `scripts/s2/set-live-autoscaler.py`
 or the runbook's step 8c to raise it.
 A container count above zero is a report, not a reason to stop or scale
@@ -242,8 +242,8 @@ disabled stops the book: usage is stopped, spoken takes stay, and the
 worker does not switch engine or hammer the endpoint. That Modal app
 is not deployed by a git push. With `CPU_RUNNER=modal` and
 `WORKER_CONCURRENCY` unset, this process opens `ORCH_CONCURRENCY` slots
-(default 8). `TAKEHOME_GLOBAL_ACTIVE` (default 16) is the cluster lease
-cap. `WORKER_CONCURRENCY` above 1 is ignored while CPU is local unless
+(default 64, not clamped). `TAKEHOME_GLOBAL_ACTIVE` is off unless set to
+a positive integer. `WORKER_CONCURRENCY` above 1 is ignored while CPU is local unless
 `WORKER_LOCAL_MULTIBOOK=1`. Cloudflare `workers/extract` is only the
 fallback when the Node worker is unreachable or unhealthy. A full host
 does not store an unmastered take on the section key; the raw object stays
@@ -349,9 +349,10 @@ job. Sections already stored stay put. While CPU tasks run on this
 machine the process orchestrates one book, because ffmpeg is local.
 `CPU_RUNNER=modal` moves that work off the machine: a book waiting on a
 container releases its lease (`sched_not_before`) and another book can
-synthesize. `TAKEHOME_GLOBAL_ACTIVE` (default 16) and
-`TAKEHOME_MAX_INFLIGHT_PER_USER` (default 1) bound how many leases are
-live across replicas. `CPU_MAX_CONTAINERS` bounds containers, not dollars.
+synthesize. `TAKEHOME_GLOBAL_ACTIVE` and
+`TAKEHOME_MAX_INFLIGHT_PER_USER` bound leases only when set to a
+positive integer; unset means no per-user or cluster ceiling.
+`CPU_MAX_CONTAINERS` bounds containers, not dollars.
 
 ## Empty audio
 
@@ -994,8 +995,8 @@ busy-not-cold backstop.
   `planModalCloneBookWave` sends one call at a time. Another book, from
   any user or the same user, queues on that same GPU and never opens a
   second one. `echomancer-s2-clone` stays `max_containers` 1 until the
-  owner approves a change. `MODAL_S2_MAX_GPUS` (default 20) and `MODAL_S2_MAX_GPUS_PER_USER`
-  (default 5) are worker lease counters. They do not raise the Modal
+  owner approves a change. `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) and `MODAL_S2_MAX_GPUS_PER_USER`
+  (unset means no per-user lease ceiling) are worker lease counters. They do not raise the Modal
   autoscaler. Those counts
   are rows in `modal_gpu_leases`, renewed by the take-home heartbeat and
   deleted when the tick ends or the worker shuts down. A dead worker stops
@@ -1031,8 +1032,8 @@ busy-not-cold backstop.
   Warmth is in-process memory: a worker restart costs one cold call.
   Production `echomancer-s2-clone` stays `min_containers` 0 and
   `max_containers` 1. A second book queues on that same GPU and does not
-  open another container. `MODAL_S2_MAX_GPUS` (default 20) and
-  `MODAL_S2_MAX_GPUS_PER_USER` (default 5) count worker leases. They do
+  open another container. `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) and
+  `MODAL_S2_MAX_GPUS_PER_USER` (unset means no per-user lease ceiling) count worker leases. They do
   not raise the container cap. Raising `max_containers` needs explicit
   owner approval. One `synthesize_batch` still has one reference and one
   seed, so rows from two books cannot share a call until the container

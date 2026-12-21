@@ -64,6 +64,8 @@ import {
 } from "@/lib/tts/providers/modal-clone-guard";
 import {
   decideCloneGpuAdmission,
+  modalCloneMaxGpus,
+  modalCloneMaxGpusPerUser,
   MODAL_CLONE_SHORT_BOOK_CHARS,
   type GpuLeaseView,
 } from "@/lib/tts/providers/modal-gpu-lease";
@@ -2449,8 +2451,8 @@ export function simulateCloneFleet(input: {
 }): { totalWallMs: number; peakGpus: number; reports: CloneFleetListener[] } {
   const env = input.env ?? process.env;
   const batch = input.batch ?? 24;
-  const globalCap = input.globalCap ?? 20;
-  const perUserCap = input.perUserCap ?? 5;
+  const globalCap = input.globalCap ?? modalCloneMaxGpus(env);
+  const perUserCap = input.perUserCap ?? modalCloneMaxGpusPerUser(env);
   type Seat = {
     book: CloneFleetBook & { startAt: number; createdAt: number };
     mode: CloneFleetListener["mode"];

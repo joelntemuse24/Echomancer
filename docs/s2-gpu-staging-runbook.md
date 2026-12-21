@@ -758,7 +758,7 @@ written. Drama 3 is not called.
 ## 8. Set the live cap to one GPU per book
 
 **Production stays at `max_containers` 1.** Do not raise it to
-`MODAL_S2_MAX_GPUS` (default 20) without explicit owner approval. The
+`MODAL_S2_MAX_GPUS` (unset means no lease ceiling) without explicit owner approval. The
 commands later in this section that set 20 are historical and are not the
 current rule. Each active clone book sends one `synthesize_batch` at a time.
 A second book queues on that same GPU and never opens a second one.
@@ -794,7 +794,7 @@ runtime override on `2c43f284208e` (`e4e2d54`): the app was deployed with
 `S2C_MAX_CONTAINERS=1`, and `update_autoscaler` changed the live cap without
 another deploy, with the GPU memory snapshots surviving it. The deploy still
 does **not** bake `S2C_MAX_CONTAINERS` above 1. The number 8c applies on
-production is 1. `MODAL_S2_MAX_GPUS` (default 20) is the worker lease count
+production is 1. `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) is the worker lease count
 and is not the container cap. Raising `max_containers` above 1 needs explicit
 owner approval.
 
@@ -846,7 +846,7 @@ Do this after every production deploy, including a deploy that left
 `S2C_MAX_CONTAINERS` unset. A plain `modal deploy` resets the live
 autoscaler to the baked env. The post-deploy step sets it back to
 `max_containers` 1 and `min_containers` 0. Raising `max_containers` above 1
-needs explicit owner approval. `MODAL_S2_MAX_GPUS` (default 20) is the
+needs explicit owner approval. `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) is the
 worker lease count and is not this number.
 
 `/ready` still reports the deploy-time value. The printout from
@@ -1120,7 +1120,7 @@ This is expected, not a failed override. Do not "fix" it by calling
 
 A plain `modal deploy` resets the live autoscaler to the values baked into the
 deployment environment. Production's baked env stays at 1, and the live cap
-stays at 1 as well. `MODAL_S2_MAX_GPUS` (default 20) is the worker lease
+stays at 1 as well. `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) is the worker lease
 count and is not applied here. After each production deploy, in this order:
 
 1. `bash scripts/s2/post-deploy-cover.sh` (the deploy invalidated the

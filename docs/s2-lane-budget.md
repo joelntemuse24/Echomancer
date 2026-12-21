@@ -196,8 +196,8 @@ cold and **33,576 ms** warm. The tightest margin at 1× is the second call
 Production `echomancer-s2-clone` stays `min_containers` 0 and
 `max_containers` 1. A second book queues on that GPU and never opens a
 second one. Raising the cap needs explicit owner approval. The lease
-planner still counts rows up to `MODAL_S2_MAX_GPUS` (default 20) and
-`MODAL_S2_MAX_GPUS_PER_USER` (default 5). Those counters do not raise the
+planner counts `modal_gpu_leases` rows only when `MODAL_S2_MAX_GPUS` or
+`MODAL_S2_MAX_GPUS_PER_USER` is a positive integer. Those counters do not raise the
 container cap. The count is a row in `modal_gpu_leases`, one per book,
 renewed with the take-home heartbeat and expired if that worker dies. A
 book still sends one call at a time. Past either ceiling the oldest waiter

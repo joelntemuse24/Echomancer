@@ -36,9 +36,9 @@ async function take(opts: {
 }
 
 describe("clone GPU ceilings", () => {
-  it("defaults to 20 GPUs and 5 per user", () => {
-    expect(modalCloneMaxGpus(env)).toBe(20);
-    expect(modalCloneMaxGpusPerUser(env)).toBe(5);
+  it("stays unlimited unless a positive integer is set", () => {
+    expect(modalCloneMaxGpus(env)).toBe(0);
+    expect(modalCloneMaxGpusPerUser(env)).toBe(0);
     expect(modalCloneMaxGpus({ MODAL_S2_MAX_GPUS: "3" } as NodeJS.ProcessEnv)).toBe(3);
     expect(
       modalCloneMaxGpusPerUser({
@@ -46,7 +46,15 @@ describe("clone GPU ceilings", () => {
         MODAL_S2_MAX_GPUS_PER_USER: "9",
       } as NodeJS.ProcessEnv)
     ).toBe(9);
-    expect(modalCloneMaxGpus({ MODAL_S2_MAX_GPUS: "500" } as NodeJS.ProcessEnv)).toBe(64);
+    expect(modalCloneMaxGpus({ MODAL_S2_MAX_GPUS: "500" } as NodeJS.ProcessEnv)).toBe(500);
+    expect(
+      modalCloneMaxGpusPerUser({ MODAL_S2_MAX_GPUS: "20" } as NodeJS.ProcessEnv)
+    ).toBe(0);
+    expect(
+      modalCloneMaxGpusPerUser({
+        MODAL_S2_MAX_GPUS_PER_USER: "4",
+      } as NodeJS.ProcessEnv)
+    ).toBe(4);
   });
 
   it("gives each book its own GPU until a ceiling, then shares oldest-first", () => {
@@ -194,6 +202,14 @@ describe("modal_gpu_leases", () => {
     expect((await take({ jobId: "book-a", ownerToken: "worker-1" })).ok).toBe(true);
     const rows = await query<{ job_id: string }>(`SELECT job_id FROM modal_gpu_leases`);
     expect(rows.map((row) => row.job_id)).toEqual(["book-a"]);
+  });
+
+  it("does not stop when the ceilings are off", async () => {
+    for (let i = 0; i < 8; i += 1) {
+      expect(
+        (await take({ jobId: `open-${i}`, userId: "same", globalCap: 0, perUserCap: 0 })).ok
+      ).toBe(true);
+    }
   });
 
   it("stops at the global ceiling and at the per-user ceiling", async () => {

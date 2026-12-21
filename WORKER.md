@@ -32,9 +32,9 @@ one cap. A full cap leaves the raw take queued and the section not ready.
 
 `CPU_RUNNER=modal` does not run ffmpeg for those tasks on this VM. With
 `WORKER_CONCURRENCY` unset the process opens `ORCH_CONCURRENCY` slots
-(default 8). An explicit `WORKER_CONCURRENCY` still wins. Replicas share
-`TAKEHOME_GLOBAL_ACTIVE` (default 16) and
-`TAKEHOME_MAX_INFLIGHT_PER_USER` (default 1). A book waiting on a
+(default 64, not clamped). An explicit `WORKER_CONCURRENCY` still wins. Replicas share
+`TAKEHOME_GLOBAL_ACTIVE` and
+`TAKEHOME_MAX_INFLIGHT_PER_USER` only when those are positive integers. A book waiting on a
 container drops its lease for `CPU_YIELD_SEC` (default 3) so another
 book can synthesize. `CPU_MAX_CONTAINERS` (default 4) is how many CPU
 containers may exist. It is not a dollar cap. Cold start, idle
@@ -356,8 +356,8 @@ running is not aborted. `runTakehomeUntilSettled` stops on `ready` /
 take-home is queued, or waiting on a file that is already read or failed.
 The drain then prefers the user who has waited longer since their last
 claim (`takehome_fairness`). Inside one user, order is still `updated_at`.
-A user with a live lease is not given a second book
-(`TAKEHOME_MAX_INFLIGHT_PER_USER`, default 1). When a read finishes, that
+A user with a live lease is not given a second book only when
+`TAKEHOME_MAX_INFLIGHT_PER_USER` is a positive integer. When a read finishes, that
 upload's waiting books are queued (or failed) before the drain wakes.
 Sections already written stay on the book. A section whose master is still
 queued is `mastering`, not `ready`, and its provider audio lives under

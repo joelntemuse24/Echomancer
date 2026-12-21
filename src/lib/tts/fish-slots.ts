@@ -147,7 +147,8 @@ const cloneWaiters: Array<() => void> = [];
  */
 export async function withCloneBatchSlot<T>(fn: () => Promise<T>): Promise<T> {
   const limit = modalCloneMaxGpus();
-  while (cloneInProcess >= limit) {
+  // `0` is no worker lease ceiling. A zero comparison would park every call.
+  while (limit > 0 && cloneInProcess >= limit) {
     await new Promise<void>((resolve) => cloneWaiters.push(resolve));
   }
   cloneInProcess += 1;

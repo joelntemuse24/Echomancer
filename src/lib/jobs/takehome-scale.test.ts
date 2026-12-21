@@ -21,6 +21,10 @@ import {
   seedJob,
   seedUpload,
 } from "@/test/harness";
+import {
+  takehomeGlobalActiveCap,
+  takehomeInflightCap,
+} from "@/lib/jobs/takehome-fairness";
 import { execute, query, queryOne } from "@/lib/turso";
 import {
   ensureTtsJobColumns,
@@ -483,17 +487,34 @@ describe("queue fairness", () => {
       pdfStoragePath: pathB,
     });
     const { listDrainableTakehomeJobs } = await import("@/lib/tts/process-job");
-    const capped = await listDrainableTakehomeJobs();
-    expect(capped).toContain("job-b-next");
-    expect(capped).not.toContain("job-a-backlog");
-    process.env.TAKEHOME_MAX_INFLIGHT_PER_USER = "0";
+    process.env.TAKEHOME_MAX_INFLIGHT_PER_USER = "1";
     try {
+      const capped = await listDrainableTakehomeJobs();
+      expect(capped).toContain("job-b-next");
+      expect(capped).not.toContain("job-a-backlog");
+      process.env.TAKEHOME_MAX_INFLIGHT_PER_USER = "0";
       const open = await listDrainableTakehomeJobs();
       expect(open).toContain("job-a-backlog");
       expect(open).toContain("job-b-next");
+      delete process.env.TAKEHOME_MAX_INFLIGHT_PER_USER;
+      const unset = await listDrainableTakehomeJobs();
+      expect(unset).toContain("job-a-backlog");
+      expect(unset).toContain("job-b-next");
     } finally {
       delete process.env.TAKEHOME_MAX_INFLIGHT_PER_USER;
     }
+  });
+});
+
+describe("lease caps", () => {
+  it("stays off unless a positive integer is set", () => {
+    expect(takehomeInflightCap({})).toBe(0);
+    expect(takehomeGlobalActiveCap({})).toBe(0);
+    expect(takehomeInflightCap({ TAKEHOME_MAX_INFLIGHT_PER_USER: "nope" })).toBe(0);
+    expect(takehomeGlobalActiveCap({ TAKEHOME_GLOBAL_ACTIVE: "" })).toBe(0);
+    expect(takehomeInflightCap({ TAKEHOME_MAX_INFLIGHT_PER_USER: "0" })).toBe(0);
+    expect(takehomeInflightCap({ TAKEHOME_MAX_INFLIGHT_PER_USER: "250" })).toBe(250);
+    expect(takehomeGlobalActiveCap({ TAKEHOME_GLOBAL_ACTIVE: "400" })).toBe(400);
   });
 });
 
