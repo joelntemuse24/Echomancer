@@ -408,6 +408,31 @@ export function charsPerSec(rate: SpeechRate): number {
   return DEFAULT_CHARS_PER_SEC;
 }
 
+/**
+ * Seed an empty speech-rate tracker from a clone's measured reference clip so
+ * fast speakers do not fail `durationDrift` on section 0 against the flat
+ * `DEFAULT_CHARS_PER_SEC` fallback. No-op once real sections have been noted.
+ */
+export function seedSpeechRateFromReference(
+  rate: SpeechRate,
+  transcript: string,
+  durationSec: number | null,
+  speed?: number | null
+): boolean {
+  if (rate.chars > 0 || rate.seconds > 0) return false;
+  const chars = spokenCharCount(transcript);
+  if (chars < 20 || durationSec == null || !Number.isFinite(durationSec) || durationSec < 1) {
+    return false;
+  }
+  const effectiveSpeed =
+    typeof speed === "number" && Number.isFinite(speed) && speed > 0 ? speed : 1;
+  const adjustedSeconds = durationSec / effectiveSpeed;
+  const cps = chars / adjustedSeconds;
+  if (cps < 8 || cps > 30) return false;
+  noteSpeechRate(rate, chars, adjustedSeconds);
+  return true;
+}
+
 /** Split on the sentence boundary closest to `problemWord`. */
 export function splitNearestSentence(
   text: string,
@@ -648,6 +673,28 @@ export async function settleTakeWithoutTranscript(opts: {
       `[Job ${opts.jobId}] section ${opts.index} retake action=retry`
     );
     return { audio: second.audio, contentType: second.contentType, durationSec: secondDuration };
+  }
+  // When both takes are intact, non-truncated, and agree on duration (within 20%),
+  // the drift came from a stale seed rate rather than a bad take. Calibrate from
+  // the kept take so subsequent sections stop retaking 1-by-1.
+  const chars = spokenCharCount(opts.sourceText);
+  const neitherCorrupt =
+    !isEmptyOrSilentAudio(opts.first.audio) &&
+    !isEmptyOrSilentAudio(second.audio) &&
+    !opts.truncated?.(firstDuration) &&
+    !opts.truncated?.(secondDuration);
+  if (
+    neitherCorrupt &&
+    firstDuration != null &&
+    secondDuration != null &&
+    firstDuration > 0 &&
+    secondDuration > 0 &&
+    Math.abs(firstDuration - secondDuration) / Math.max(firstDuration, secondDuration) <= 0.2
+  ) {
+    const impliedCps = chars / firstDuration;
+    if (impliedCps >= 8 && impliedCps <= 30) {
+      noteSpeechRate(opts.rate, chars, firstDuration);
+    }
   }
   console.log(
     `[Job ${opts.jobId}] section ${opts.index} retake action=keep`

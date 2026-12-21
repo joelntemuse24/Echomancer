@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as sectionMaster from "@/lib/tts/section-master";
 import { fileExists } from "@/lib/storage";
 import { getCpuTask } from "@/lib/cpu/tasks";
 import { commitSectionAudio } from "@/lib/cpu/section-publish";
@@ -84,5 +85,60 @@ describe("premastered Kokoro sections", () => {
     expect(committed.ready).toBe(false);
     expect(await getCpuTask("master:job-silent-master:0")).not.toBeNull();
     expect(await fileExists("audiobooks/job-silent-master/sections/0000.mp3")).toBe(false);
+  });
+});
+
+describe("playNow opening sections", () => {
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    delete process.env.TTS_SECTION_MASTER;
+    delete process.env.WORKER;
+    await resetDatabase();
+  });
+
+  it("masters locally and publishes mastered:true without enqueueing a CPU master task", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    const masteredMp3 = fakeMp3();
+    const spy = vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(masteredMp3);
+    const committed = await commitSectionAudio({
+      jobId: "job-playnow-mastered",
+      index: 0,
+      audio: toneWav(),
+      extension: "wav",
+      contentType: "audio/wav",
+      chain: "podcast",
+      qaDeferred: false,
+      playNow: true,
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(committed.ready).toBe(true);
+    expect(committed.mastered).toBe(true);
+    expect(committed.contentType).toBe("audio/mpeg");
+    expect(committed.path).toBe("audiobooks/job-playnow-mastered/sections/0000.mp3");
+    expect(await fileExists(committed.path)).toBe(true);
+    expect(await getCpuTask("master:job-playnow-mastered:0")).toBeNull();
+  });
+
+  it("falls back to raw opening audio when local mastering returns null", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(null);
+    const committed = await commitSectionAudio({
+      jobId: "job-playnow-fallback",
+      index: 1,
+      audio: toneWav(),
+      extension: "wav",
+      contentType: "audio/wav",
+      chain: "podcast",
+      qaDeferred: false,
+      playNow: true,
+    });
+    expect(committed.ready).toBe(true);
+    expect(committed.mastered).toBe(false);
+    expect(committed.contentType).toBe("audio/wav");
+    expect(committed.path).toBe("audiobooks/job-playnow-fallback/sections/0001.wav");
+    expect(await fileExists(committed.path)).toBe(true);
+    expect(await getCpuTask("master:job-playnow-fallback:1")).toBeNull();
   });
 });

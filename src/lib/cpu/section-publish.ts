@@ -20,7 +20,7 @@ import {
   upsertSegment,
   usableSectionDuration,
 } from "@/lib/tts/section-index";
-import { shouldSectionMaster } from "@/lib/tts/section-master";
+import { masterSectionBuffer, shouldSectionMaster } from "@/lib/tts/section-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 import type { JobSegment } from "@/lib/tts/types";
@@ -137,6 +137,34 @@ export async function commitSectionAudio(input: {
     };
   }
   if (input.playNow && !input.qaDeferred && !isEmptyOrSilentAudio(input.audio)) {
+    if (shouldSectionMaster()) {
+      try {
+        const mastered = await masterSectionBuffer(
+          input.audio,
+          input.extension,
+          process.env,
+          input.chain
+        );
+        if (mastered && !isEmptyOrSilentAudio(mastered)) {
+          const uploaded = await uploadFile(
+            `audiobooks/${input.jobId}`,
+            sectionObjectName(input.index, "mp3"),
+            mastered,
+            "audio/mpeg"
+          );
+          return {
+            ready: true,
+            path: uploaded.path,
+            contentType: "audio/mpeg",
+            mastered: true,
+            durationSeconds: durationOfBuffer(mastered),
+          };
+        }
+      } catch {
+        // Local CPU saturated or ffmpeg unavailable — fall back to raw so
+        // opening playback is never blocked.
+      }
+    }
     const uploaded = await uploadFile(
       `audiobooks/${input.jobId}`,
       sectionObjectName(input.index, input.extension),

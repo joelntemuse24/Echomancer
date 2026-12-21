@@ -10,6 +10,7 @@ import {
   localWhisperWaitMs,
   resolveQaProvider,
   settleSectionTake,
+  seedSpeechRateFromReference,
   settleTakeWithoutTranscript,
 } from "@/lib/tts/transcript-qa";
 import {
@@ -640,5 +641,69 @@ describe("settleTakeWithoutTranscript", () => {
     });
     expect(calls).toBe(1);
     expect(result.durationSec).toBe(30);
+  });
+
+  it("calibrates speech rate on section 0 when two fast takes agree so section 1 does not retake", async () => {
+    const rate = { chars: 0, seconds: 0 };
+    // ~460 chars at ~20 chars/sec = 23s (faster than default 14 chars/sec by >25%)
+    let calls0 = 0;
+    const sec0 = await settleTakeWithoutTranscript({
+      jobId: "fast-speaker-calibrate",
+      index: 0,
+      sourceText: text,
+      first: { audio: Buffer.alloc(2000, 10), contentType: "audio/mpeg", durationSec: 23 },
+      rate,
+      why: "omnivoice",
+      synthesize: async () => {
+        calls0 += 1;
+        return { audio: Buffer.alloc(2000, 11), contentType: "audio/mpeg", durationSec: 23.4 };
+      },
+    });
+    expect(calls0).toBe(1);
+    expect(sec0.durationSec).toBe(23);
+    expect(rate.chars).toBeGreaterThan(0);
+    expect(rate.seconds).toBe(23);
+
+    let calls1 = 0;
+    const sec1 = await settleTakeWithoutTranscript({
+      jobId: "fast-speaker-calibrate",
+      index: 1,
+      sourceText: text,
+      first: { audio: Buffer.alloc(2000, 12), contentType: "audio/mpeg", durationSec: 22.8 },
+      rate,
+      why: "omnivoice",
+      synthesize: async () => {
+        calls1 += 1;
+        return { audio: Buffer.alloc(2000, 13), contentType: "audio/mpeg", durationSec: 23 };
+      },
+    });
+    expect(calls1).toBe(0);
+    expect(sec1.durationSec).toBe(22.8);
+  });
+
+  it("skips section 0 retake when speech rate is seeded from a fast clone reference", async () => {
+    const rate = { chars: 0, seconds: 0 };
+    const refTranscript = "The harbor was quiet after the rain and the boats rested against the wooden pier until morning light broke across the water.";
+    const seeded = seedSpeechRateFromReference(rate, refTranscript, 6.0, 1.0);
+    expect(seeded).toBe(true);
+
+    let calls = 0;
+    const sec0 = await settleTakeWithoutTranscript({
+      jobId: "fast-speaker-seeded",
+      index: 0,
+      sourceText: text,
+      first: { audio: Buffer.alloc(2000, 14), contentType: "audio/mpeg", durationSec: 23 },
+      rate,
+      why: "omnivoice",
+      synthesize: async () => {
+        calls += 1;
+        return { audio: Buffer.alloc(2000, 15), contentType: "audio/mpeg", durationSec: 23 };
+      },
+    });
+    expect(calls).toBe(0);
+    expect(sec0.durationSec).toBe(23);
+
+    // Must not overwrite an already-populated rate.
+    expect(seedSpeechRateFromReference(rate, refTranscript, 12.0, 1.0)).toBe(false);
   });
 });
