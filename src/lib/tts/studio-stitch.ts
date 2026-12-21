@@ -1,6 +1,7 @@
 /**
  * Join per-turn Studio takes into one section file.
- * WAV is concatenated in process. MP3 uses ffmpeg on the worker, never on Vercel.
+ * Matching 16-bit mono WAV is concatenated in process. Mixed codecs, rates,
+ * or channel layouts go through ffmpeg on the worker, never on Vercel.
  */
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -9,6 +10,7 @@ import path from "node:path";
 import {
   createWavHeader,
   pcmToWav,
+  readWavPcmFormat,
   readWavSampleRate,
   sniffAudioContentType,
   stripWavHeader,
@@ -17,6 +19,7 @@ import { spawnFfmpeg } from "@/lib/tts/stream-finalize";
 import { TURN_PAUSE_MS } from "@/lib/tts/studio-turns";
 
 export const TURN_FADE_MS = 12;
+const STITCH_SAMPLE_RATE = 44_100;
 
 function silencePcm(sampleRate: number, ms: number): Buffer {
   const samples = Math.max(0, Math.round((sampleRate * ms) / 1000));
@@ -61,51 +64,86 @@ function allWav(parts: readonly Buffer[]): boolean {
   return parts.every((part) => sniffAudioContentType(part) === "audio/wav");
 }
 
+/** In-process concat is safe only for identical 16-bit mono PCM WAV parts. */
+export function wavPartsShareStudioPcm(parts: readonly Buffer[]): boolean {
+  if (parts.length === 0 || !allWav(parts)) return false;
+  const first = readWavPcmFormat(parts[0]!);
+  if (!first) return false;
+  if (first.audioFormat !== 1 || first.channels !== 1 || first.bitDepth !== 16) {
+    return false;
+  }
+  return parts.every((part) => {
+    const format = readWavPcmFormat(part);
+    return (
+      format != null &&
+      format.audioFormat === first.audioFormat &&
+      format.channels === first.channels &&
+      format.sampleRate === first.sampleRate &&
+      format.bitDepth === first.bitDepth
+    );
+  });
+}
+
+function partExtension(part: Buffer): string {
+  const kind = sniffAudioContentType(part);
+  if (kind === "audio/wav") return "wav";
+  if (kind === "audio/mpeg") return "mp3";
+  if (kind === "audio/ogg") return "ogg";
+  return "audio";
+}
+
 async function stitchWithFfmpeg(
   parts: readonly Buffer[],
   pauseMs: number
 ): Promise<Buffer> {
   const dir = await mkdtemp(path.join(tmpdir(), "ec-turns-"));
   try {
-    const listPath = path.join(dir, "list.txt");
-    const lines: string[] = [];
+    const args: string[] = [];
+    const filters: string[] = [];
+    const labels: string[] = [];
+    let inputIndex = 0;
+
+    const addDecodedInput = () => {
+      const label = `a${inputIndex}`;
+      filters.push(
+        `[${inputIndex}:a]aresample=${STITCH_SAMPLE_RATE},aformat=sample_fmts=s16:channel_layouts=mono[${label}]`
+      );
+      labels.push(`[${label}]`);
+      inputIndex += 1;
+    };
+
     for (let i = 0; i < parts.length; i++) {
-      const file = path.join(dir, `t${i}.audio`);
+      const file = path.join(dir, `t${i}.${partExtension(parts[i]!)}`);
       await writeFile(file, parts[i]!);
-      lines.push(`file '${file.replace(/'/g, "'\\''")}'`);
+      args.push("-i", file);
+      addDecodedInput();
       if (i < parts.length - 1 && pauseMs > 0) {
-        const silence = path.join(dir, `s${i}.wav`);
-        await spawnFfmpeg(
-          [
-            "-f",
-            "lavfi",
-            "-i",
-            `anullsrc=r=44100:cl=mono`,
-            "-t",
-            (pauseMs / 1000).toFixed(3),
-            "-c:a",
-            "pcm_s16le",
-            silence,
-          ],
-          15_000
+        args.push(
+          "-f",
+          "lavfi",
+          "-t",
+          (pauseMs / 1000).toFixed(3),
+          "-i",
+          `anullsrc=r=${STITCH_SAMPLE_RATE}:cl=mono`
         );
-        lines.push(`file '${silence.replace(/'/g, "'\\''")}'`);
+        addDecodedInput();
       }
     }
-    await writeFile(listPath, lines.join("\n"));
+
+    filters.push(`${labels.join("")}concat=n=${inputIndex}:v=0:a=1[joined]`);
+    filters.push(
+      `[joined]afade=t=in:st=0:d=${(TURN_FADE_MS / 1000).toFixed(3)}[out]`
+    );
     const out = path.join(dir, "out.mp3");
     await spawnFfmpeg(
       [
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        listPath,
-        "-af",
-        `afade=t=in:st=0:d=${(TURN_FADE_MS / 1000).toFixed(3)}`,
+        ...args,
+        "-filter_complex",
+        filters.join(";"),
+        "-map",
+        "[out]",
         "-ar",
-        "44100",
+        String(STITCH_SAMPLE_RATE),
         "-ac",
         "1",
         "-c:a",
@@ -136,7 +174,7 @@ export async function stitchTurnAudio(
     }
     return { audio: parts[0]!, contentType: "audio/mpeg", extension: "mp3" };
   }
-  if (allWav(parts)) {
+  if (wavPartsShareStudioPcm(parts)) {
     return { audio: stitchWavTurns(parts, pauseMs), contentType: "audio/wav", extension: "wav" };
   }
   if (process.env.VERCEL === "1") {

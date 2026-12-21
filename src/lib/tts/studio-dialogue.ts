@@ -9,9 +9,6 @@
 const SPEECH_VERBS =
   "said|asked|replied|answered|cried|whispered|shouted|muttered|called|exclaimed|murmured|added|continued|told|demanded|insisted|declared|remarked|observed|suggested|inquired|yelled|growled|hissed|snapped|sighed|laughed|agreed|protested|warned|promised";
 
-const QUOTE_SPAN =
-  /["“]([^"”]{1,800})["”]|['‘]([^'’]{1,800})['’]/g;
-
 const NAME = "([A-Z][a-z]+(?:\\s+[A-Z][a-z]+){0,2}|[A-Z]{2,}(?:\\s+[A-Z]{2,}){0,2})";
 
 const AFTER_QUOTE = new RegExp(
@@ -32,6 +29,7 @@ export interface DialogueTurn {
   speaker: string;
   quote: string;
   index: number;
+  start: number;
 }
 
 export interface DialogueDetection {
@@ -66,13 +64,11 @@ export function detectDialogueSpeakers(text: string): DialogueDetection {
     speakers.push(name);
   };
 
-  QUOTE_SPAN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = QUOTE_SPAN.exec(text))) {
-    const quote = (match[1] ?? match[2] ?? "").trim();
+  for (const span of findDialogueQuoteSpans(text)) {
+    const quote = span.inner;
     if (!quote) continue;
-    const start = match.index;
-    const end = start + match[0].length;
+    const start = span.start;
+    const end = span.end;
     const before = text.slice(Math.max(0, start - 80), start);
     const after = text.slice(end, Math.min(text.length, end + 80));
 
@@ -102,7 +98,7 @@ export function detectDialogueSpeakers(text: string): DialogueDetection {
 
     if (!speaker) continue;
     remember(speaker);
-    turns.push({ speaker, quote, index: turns.length });
+    turns.push({ speaker, quote, index: turns.length, start });
     if (speaker !== lastNamed) {
       previousNamed = lastNamed;
       lastNamed = speaker;
@@ -173,8 +169,8 @@ export function findDialogueQuoteSpans(text: string): QuoteSpan[] {
     let found = -1;
     while (j < text.length && j - innerStart <= 800) {
       const cur = text[j]!;
-      if (closer === "'" ) {
-        if (cur === "'" && !isWordChar(text[j + 1])) {
+      if (closer === "'" || closer === CURLY_SINGLE_CLOSE) {
+        if (cur === closer && !isWordChar(text[j + 1])) {
           found = j;
           break;
         }
@@ -254,16 +250,19 @@ export function splitDialogueTurns(text: string): DialogueTurnSlice[] {
   }
 
   const detected = detectDialogueSpeakers(source);
+  const speakerByStart = new Map<number, string>();
+  for (const turn of detected.turns) {
+    speakerByStart.set(turn.start, turn.speaker);
+  }
   const turns: DialogueTurnSlice[] = [];
   let cursor = 0;
   let lastSpeaker: string | null = null;
-  for (let s = 0; s < spans.length; s++) {
-    const span = spans[s]!;
+  for (const span of spans) {
     if (span.start > cursor) {
       pushTurn(turns, "narration", null, source.slice(cursor, span.start));
     }
     const attributed: string | null =
-      detected.turns[s]?.speaker || speakerForQuote(source, span, lastSpeaker);
+      speakerByStart.get(span.start) || speakerForQuote(source, span, lastSpeaker);
     lastSpeaker = attributed ?? lastSpeaker;
     pushTurn(turns, "dialogue", attributed, span.inner);
     cursor = span.end;

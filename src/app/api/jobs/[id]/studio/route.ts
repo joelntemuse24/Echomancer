@@ -31,6 +31,7 @@ import { loadFrozenScript } from "@/lib/tts/frozen-script";
 import { speakerAppearanceStats } from "@/lib/tts/studio-turns";
 import { suggestPronunciationTerms } from "@/lib/tts/studio-suggest";
 import { listPronunciationEntries } from "@/lib/tts/pronunciation-dict";
+import { studioSectionAudioUrl } from "@/lib/tts/studio-section-audio";
 
 function premiumRefusal() {
   return NextResponse.json(
@@ -102,6 +103,7 @@ export async function GET(
               preDelayMs: override?.preDelayMs ?? 0,
               speed: override?.speed ?? null,
               volumeDb: override?.volumeDb ?? 0,
+              audioUrl: studioSectionAudioUrl(id, section.index, job.segments_json),
             };
           })
         : [],

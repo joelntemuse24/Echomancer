@@ -115,11 +115,44 @@ export function ensureBrowserPlayable(
   };
 }
 
+export interface WavPcmFormat {
+  audioFormat: number;
+  channels: number;
+  sampleRate: number;
+  bitDepth: number;
+}
+
+/** PCM format from a RIFF/WAVE `fmt ` chunk, or null when the buffer is not WAV. */
+export function readWavPcmFormat(buf: Buffer): WavPcmFormat | null {
+  if (buf.length < 44) return null;
+  if (buf.toString("ascii", 0, 4) !== "RIFF") return null;
+  if (buf.toString("ascii", 8, 12) !== "WAVE") return null;
+  let offset = 12;
+  while (offset + 8 <= buf.length) {
+    const id = buf.toString("ascii", offset, offset + 4);
+    const size = buf.readUInt32LE(offset + 4);
+    const dataStart = offset + 8;
+    if (id === "fmt ") {
+      if (dataStart + 16 > buf.length) return null;
+      return {
+        audioFormat: buf.readUInt16LE(dataStart),
+        channels: buf.readUInt16LE(dataStart + 2),
+        sampleRate: buf.readUInt32LE(dataStart + 4),
+        bitDepth: buf.readUInt16LE(dataStart + 14),
+      };
+    }
+    offset = dataStart + size + (size % 2);
+  }
+  return null;
+}
+
 /** Sample rate from a RIFF/WAVE `fmt ` chunk; fallback when not a WAV. */
 export function readWavSampleRate(
   buf: Buffer,
   fallback = PCM_DEFAULTS.sampleRate
 ): number {
+  const format = readWavPcmFormat(buf);
+  if (format && format.sampleRate > 0) return format.sampleRate;
   if (buf.length < 28) return fallback;
   if (buf.toString("ascii", 0, 4) !== "RIFF") return fallback;
   if (buf.toString("ascii", 8, 12) !== "WAVE") return fallback;

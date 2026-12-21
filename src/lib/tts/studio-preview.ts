@@ -3,6 +3,7 @@
  * section or spend a full-book synthesis.
  */
 
+import { AppError } from "@/lib/errors";
 import { getCatalogVoice } from "@/lib/tts/catalog";
 import { isStockProvider, resolveStockAdapter } from "@/lib/tts/providers";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
@@ -40,14 +41,14 @@ export async function synthesizeStudioPreview(input: {
 }): Promise<{ audio: Buffer; contentType: string }> {
   const text = clipPreviewText(input.text);
   if (text.length < 1) {
-    throw new Error("Nothing to preview.");
+    throw new AppError("PREVIEW_EMPTY", "Nothing to preview.", 400);
   }
   const catalog = await getCatalogVoice(input.voiceId, { userId: input.userId });
   if (!catalog) {
-    throw new Error("That voice isn't available.");
+    throw new AppError("VOICE_UNAVAILABLE", "That voice isn't available.", 422);
   }
   if (!isStockProvider(catalog.provider) && !isFishCloneCatalogId(catalog.id)) {
-    throw new Error("That narrator isn't supported.");
+    throw new AppError("VOICE_UNSUPPORTED", "That narrator isn't supported.", 422);
   }
   const provider = resolveStockAdapter({
     provider: catalog.provider,
@@ -68,7 +69,7 @@ export async function synthesizeStudioPreview(input: {
     speed,
   });
   if (isEmptyOrSilentAudio(result.audio)) {
-    throw new Error("Preview audio came back empty.");
+    throw new AppError("PREVIEW_EMPTY", "Preview audio came back empty.", 422);
   }
   return { audio: result.audio, contentType: result.contentType };
 }

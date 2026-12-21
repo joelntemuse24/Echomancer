@@ -6,6 +6,7 @@ import {
   pcmToWav,
   sampleRateFromContentType,
   sniffAudioContentType,
+  readWavPcmFormat,
   readWavSampleRate,
   stripWavHeader,
 } from "./pcm-wav";
@@ -33,6 +34,12 @@ describe("pcm-wav", () => {
     expect(wav.readUInt32LE(24)).toBe(24000);
     expect(readWavSampleRate(wav)).toBe(24000);
     expect(readWavSampleRate(Buffer.from([1, 2, 3]))).toBe(24000);
+    expect(readWavPcmFormat(wav)).toEqual({
+      audioFormat: 1,
+      channels: 1,
+      sampleRate: 24000,
+      bitDepth: 16,
+    });
   });
 
   it("ensureBrowserPlayable converts PCM and leaves MP3 alone", () => {

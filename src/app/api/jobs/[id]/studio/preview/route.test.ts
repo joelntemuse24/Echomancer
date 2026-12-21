@@ -127,6 +127,34 @@ describe("POST /api/jobs/[id]/studio/preview", () => {
     );
     expect(tooLong.status).toBe(400);
   });
+
+  it("accepts a spoken-only pronunciation preview and 422s an unknown voice", async () => {
+    await seedOwner("premium");
+    await seedBook();
+    const spoken = await POST(
+      await buildRequest(`/api/jobs/${JOB}/studio/preview`, {
+        method: "POST",
+        userId: OWNER,
+        body: { spoken: "Shiv-awn", voiceId: "drew" },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(spoken.status).toBe(200);
+    expect(drewTtsProvider.synthesize).toHaveBeenCalled();
+    const heard = vi.mocked(drewTtsProvider.synthesize).mock.calls.at(-1)?.[0]?.text ?? "";
+    expect(heard).toContain("Shiv-awn");
+
+    const missing = await POST(
+      await buildRequest(`/api/jobs/${JOB}/studio/preview`, {
+        method: "POST",
+        userId: OWNER,
+        body: { spoken: "Shiv-awn", voiceId: "not-a-voice" },
+      }),
+      routeParams({ id: JOB })
+    );
+    expect(missing.status).toBe(422);
+    expect((await missing.json()).error).toMatch(/voice/i);
+  });
 });
 
 describe("take and music audio gates", () => {

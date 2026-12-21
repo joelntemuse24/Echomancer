@@ -74,6 +74,8 @@ export async function POST(
         return NextResponse.json({ error: "Invalid section" }, { status: 400 });
       }
       source = overrides.get(section.index)?.textOverride ?? section.text;
+    } else if (typeof body.spoken === "string" && body.spoken.trim()) {
+      source = body.spoken.trim();
     } else {
       return NextResponse.json(
         { error: "Choose a section or a short phrase." },

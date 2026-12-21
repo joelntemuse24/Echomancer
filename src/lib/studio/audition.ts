@@ -17,14 +17,14 @@ export function dbToGain(db: number): number {
   return Math.min(4, Math.max(0, 10 ** (db / 20)));
 }
 
-export function stopStudioAudition(): void {
-  activeStop?.();
-  activeStop = null;
-  if (previewAudio) {
-    previewAudio.pause();
-    previewAudio.src = "";
-    previewAudio = null;
-  }
+function releasePreviewAudio(): void {
+  if (!previewAudio) return;
+  previewAudio.pause();
+  previewAudio.src = "";
+  previewAudio = null;
+}
+
+function releaseMixGraph(): void {
   if (mixVoice) {
     mixVoice.pause();
     mixVoice.src = "";
@@ -42,6 +42,14 @@ export function stopStudioAudition(): void {
   }
 }
 
+export function stopStudioAudition(): void {
+  const stop = activeStop;
+  activeStop = null;
+  stop?.();
+  releasePreviewAudio();
+  releaseMixGraph();
+}
+
 export function pauseMainPlayer(audio: HTMLAudioElement | null | undefined): void {
   audio?.pause();
 }
@@ -56,17 +64,28 @@ export async function playStudioBlob(
   previewAudio = audio;
   audio.playbackRate = opts?.playbackRate && opts.playbackRate > 0 ? opts.playbackRate : 1;
   audio.volume = Math.min(1, dbToGain(opts?.volumeDb ?? 0));
-  const cleanup = () => {
+  let finished = false;
+  const finish = (notify: boolean) => {
+    if (finished) return;
+    finished = true;
     URL.revokeObjectURL(url);
     if (previewAudio === audio) previewAudio = null;
-    opts?.onEnded?.();
+    if (activeStop === stop) activeStop = null;
+    if (notify) opts?.onEnded?.();
   };
-  activeStop = () => {
+  const stop = () => {
     audio.pause();
-    cleanup();
+    finish(true);
   };
-  audio.addEventListener("ended", cleanup, { once: true });
-  await audio.play();
+  activeStop = stop;
+  audio.addEventListener("ended", () => finish(true), { once: true });
+  try {
+    await audio.play();
+  } catch (error) {
+    audio.pause();
+    finish(false);
+    throw error;
+  }
   return audio;
 }
 
@@ -79,22 +98,36 @@ export async function playStudioUrl(
   previewAudio = audio;
   audio.playbackRate = opts?.playbackRate && opts.playbackRate > 0 ? opts.playbackRate : 1;
   audio.volume = Math.min(1, dbToGain(opts?.volumeDb ?? 0));
-  const cleanup = () => {
+  let finished = false;
+  const finish = (notify: boolean) => {
+    if (finished) return;
+    finished = true;
     if (previewAudio === audio) previewAudio = null;
-    opts?.onEnded?.();
+    if (activeStop === stop) activeStop = null;
+    if (notify) opts?.onEnded?.();
   };
-  activeStop = () => {
+  const stop = () => {
     audio.pause();
-    cleanup();
+    finish(true);
   };
-  audio.addEventListener("ended", cleanup, { once: true });
-  await audio.play();
+  activeStop = stop;
+  audio.addEventListener("ended", () => finish(true), { once: true });
+  try {
+    await audio.play();
+  } catch (error) {
+    audio.pause();
+    finish(false);
+    throw error;
+  }
   return audio;
 }
 
 export function setMusicBedGain(volumeDb: number): void {
-  if (mixBedGain) mixBedGain.gain.value = dbToGain(volumeDb);
-  if (mixBed) mixBed.volume = Math.min(1, dbToGain(volumeDb));
+  if (mixBedGain) {
+    mixBedGain.gain.value = dbToGain(volumeDb);
+  } else if (mixBed) {
+    mixBed.volume = Math.min(1, dbToGain(volumeDb));
+  }
 }
 
 export async function playMusicMix(input: {
@@ -122,16 +155,38 @@ export async function playMusicMix(input: {
     gain.connect(context.destination);
     if (context.state === "suspended") await context.resume();
   } catch {
+    mixBedGain = null;
+    if (mixContext) {
+      void mixContext.close().catch(() => undefined);
+      mixContext = null;
+    }
     bed.volume = Math.min(1, dbToGain(input.bedVolumeDb));
   }
-  const stop = () => {
+  let finished = false;
+  const finish = (notify: boolean) => {
+    if (finished) return;
+    finished = true;
     voice.pause();
     bed.pause();
-    input.onEnded?.();
+    if (mixVoice === voice) mixVoice = null;
+    if (mixBed === bed) mixBed = null;
+    mixBedGain = null;
+    if (mixContext) {
+      void mixContext.close().catch(() => undefined);
+      mixContext = null;
+    }
+    if (activeStop === stop) activeStop = null;
+    if (notify) input.onEnded?.();
   };
+  const stop = () => finish(true);
   activeStop = stop;
-  voice.addEventListener("ended", stop, { once: true });
-  await Promise.all([voice.play(), bed.play()]);
+  voice.addEventListener("ended", () => finish(true), { once: true });
+  try {
+    await Promise.all([voice.play(), bed.play()]);
+  } catch (error) {
+    finish(false);
+    throw error;
+  }
 }
 
 export function studioAuditionPlaying(): boolean {
@@ -140,4 +195,14 @@ export function studioAuditionPlaying(): boolean {
       (mixVoice && !mixVoice.paused) ||
       (mixBed && !mixBed.paused)
   );
+}
+
+/** Test helper: current Web Audio bed gain, or null when the fallback path is active. */
+export function studioMixBedGainValue(): number | null {
+  return mixBedGain ? mixBedGain.gain.value : null;
+}
+
+/** Test helper: whether a mix AudioContext is still open. */
+export function studioMixContextOpen(): boolean {
+  return mixContext != null;
 }

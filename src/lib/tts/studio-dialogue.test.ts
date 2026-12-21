@@ -59,6 +59,22 @@ describe("splitDialogueTurns", () => {
     expect(spans.map((span) => span.inner)).toEqual(["Don’t stop.", "Wait."]);
   });
 
+  it("keeps a curly contraction inside a single-quoted turn", () => {
+    const spans = findDialogueQuoteSpans(`Mara said, ‘don’t go’.`);
+    expect(spans.map((span) => span.inner)).toEqual(["don’t go"]);
+  });
+
+  it("attributes quotes by span offset when contractions and unattributed lines appear", () => {
+    const text = `Mara didn't wait. Hale couldn't stay. "Stay here," said Mara. "I will."`;
+    const detected = detectDialogueSpeakers(text);
+    expect(detected.turns.map((turn) => turn.speaker)).toEqual(["Mara", "Mara"]);
+    expect(detected.turns[0]?.start).toBe(text.indexOf(`"Stay here,"`));
+    const turns = splitDialogueTurns(text);
+    const dialogue = turns.filter((turn) => turn.kind === "dialogue");
+    expect(dialogue.map((turn) => turn.speaker)).toEqual(["Mara", "Mara"]);
+    expect(dialogue[0]?.text).toBe("Stay here,");
+  });
+
   it("splits a script of NAME: lines into dialogue turns", () => {
     const turns = splitDialogueTurns("MARA: Stay here.\nHALE: I will.");
     expect(turns).toEqual([

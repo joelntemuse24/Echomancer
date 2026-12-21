@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePlayback } from "@/components/playback-provider";
 import {
   pauseMainPlayer,
@@ -40,6 +40,12 @@ export function StudioSectionActions({
   const [takes, setTakes] = useState<TakeRow[] | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const revealed = !quiet || active || open;
+
+  useEffect(() => {
+    return () => {
+      stopStudioAudition();
+    };
+  }, []);
 
   const loadTakes = async () => {
     const response = await fetch(`/api/jobs/${jobId}/sections/${index}/takes`);

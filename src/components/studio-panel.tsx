@@ -32,6 +32,7 @@ interface StudioSection {
   preDelayMs: number;
   speed: number | null;
   volumeDb: number;
+  audioUrl?: string | null;
 }
 
 interface SpeakerStat {
@@ -98,7 +99,12 @@ function formatDb(value: number): string {
   return "0.0 dB";
 }
 
-function sectionAudioUrl(jobId: string, index: number): string {
+function sectionAudioUrl(
+  jobId: string,
+  index: number,
+  storedUrl?: string | null
+): string {
+  if (storedUrl) return storedUrl;
   return `/api/storage/audiobooks/${jobId}/sections/${String(index).padStart(4, "0")}.mp3`;
 }
 
@@ -266,6 +272,12 @@ export function StudioPanel({
   }, [jobId, applyPayload]);
 
   useEffect(() => {
+    return () => {
+      stopStudioAudition();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) {
       syncedOpen.current = false;
       stopStudioAudition();
@@ -279,7 +291,7 @@ export function StudioPanel({
   }, [open, load]);
 
   useEffect(() => {
-    if (!open || syncedOpen.current) return;
+    if (!open || !studio || syncedOpen.current) return;
     syncedOpen.current = true;
     const index = Number.isInteger(currentSectionIndex) ? currentSectionIndex : 0;
     setSectionIndex(index);
@@ -393,7 +405,7 @@ export function StudioPanel({
       if (!response.ok) throw new Error("Could not preview that clip");
       const blob = await response.blob();
       await playStudioBlob(blob, {
-        playbackRate: typeof body.speed === "number" ? body.speed : 1,
+        playbackRate: 1,
         volumeDb: typeof body.volumeDb === "number" ? body.volumeDb : 0,
         onEnded: () => setAudition(null),
       });
@@ -440,6 +452,7 @@ export function StudioPanel({
     const index = TABS.findIndex(([id]) => id === tab);
     const next = (index + direction + TABS.length) % TABS.length;
     const nextTab = TABS[next]![0];
+    stopAudition();
     setTab(nextTab);
     tabRefs.current[next]?.focus();
   };
@@ -503,7 +516,10 @@ export function StudioPanel({
                 ? "border-b border-foreground text-foreground"
                 : "border-b border-transparent text-muted-foreground"
             }`}
-            onClick={() => setTab(id)}
+            onClick={() => {
+              if (id !== tab) stopAudition();
+              setTab(id);
+            }}
           >
             {label}
           </button>
@@ -780,11 +796,14 @@ export function StudioPanel({
                   pauseMainPlayer(audioRef.current);
                   if (!voiceChanged) {
                     try {
-                      await playStudioUrl(sectionAudioUrl(jobId, sectionIndex), {
-                        playbackRate: speed,
-                        volumeDb,
-                        onEnded: () => setAudition(null),
-                      });
+                      await playStudioUrl(
+                        sectionAudioUrl(jobId, sectionIndex, selectedSection?.audioUrl),
+                        {
+                          playbackRate: speed,
+                          volumeDb,
+                          onEnded: () => setAudition(null),
+                        }
+                      );
                       setAudition("section-preview");
                     } catch {
                       setError("Could not preview that section");
@@ -1210,7 +1229,11 @@ export function StudioPanel({
                   pauseMainPlayer(audioRef.current);
                   try {
                     await playMusicMix({
-                      narrationUrl: sectionAudioUrl(jobId, sectionIndex),
+                      narrationUrl: sectionAudioUrl(
+                        jobId,
+                        sectionIndex,
+                        selectedSection?.audioUrl
+                      ),
                       bedUrl: `/api/jobs/${jobId}/studio/music/audio`,
                       bedVolumeDb: musicVolumeDb,
                       onEnded: () => setAudition(null),
