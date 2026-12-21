@@ -6,6 +6,7 @@ import { signInWithGoogle } from "@/lib/auth/actions";
 import { applyDocumentAuthHint, hintedNameFromCookieHeader } from "@/lib/auth/auth-hint";
 import { publishAuthChangeFromHere } from "@/components/viewer-identity";
 import type { ViewerIdentity } from "@/lib/auth/identity";
+import { LIBRARY_HREF, STUDIO_HREF, VOICES_HREF } from "@/lib/nav/routes";
 import { LANDING, NAV } from "@/lib/ux-copy";
 import { DarkModeToggle } from "@/components/dark-mode-toggle";
 
@@ -64,11 +65,14 @@ export function AuthControls({
               onClick={close}
               role="menuitem"
             />
-            <MenuLink href="/dashboard/voice" onClick={close}>
+            <MenuLink href={VOICES_HREF} onClick={close}>
               {NAV.voices}
             </MenuLink>
-            <MenuLink href="/dashboard/queue" onClick={close}>
+            <MenuLink href={LIBRARY_HREF} onClick={close}>
               {NAV.library}
+            </MenuLink>
+            <MenuLink href={STUDIO_HREF} onClick={close}>
+              {NAV.studio}
             </MenuLink>
           </>
         )}
@@ -175,17 +179,20 @@ function AccountMenu({
 }) {
   const label = identity.name || identity.email || NAV.account;
   return (
-    <HeaderMenu label={label} plain>
+    <HeaderMenu label={label}>
       {(close) => (
         <>
           <MenuLink href="/dashboard/account" onClick={close}>
             {NAV.settings}
           </MenuLink>
-          <MenuLink href="/dashboard/voice" onClick={close}>
+          <MenuLink href={VOICES_HREF} onClick={close}>
             {NAV.voices}
           </MenuLink>
-          <MenuLink href="/dashboard/queue" onClick={close}>
+          <MenuLink href={LIBRARY_HREF} onClick={close}>
             {NAV.library}
+          </MenuLink>
+          <MenuLink href={STUDIO_HREF} onClick={close}>
+            {NAV.studio}
           </MenuLink>
           <MenuLink href="/pricing" onClick={close}>
             {NAV.plansAndBilling}
@@ -215,12 +222,9 @@ function AccountMenu({
 
 function HeaderMenu({
   label,
-  plain = false,
   children,
 }: {
   label: string;
-  /** Account menu: words only, with no panel fill or border. */
-  plain?: boolean;
   children: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -258,11 +262,7 @@ function HeaderMenu({
       {open ? (
         <div
           role="menu"
-          className={
-            plain
-              ? "absolute right-0 top-full z-40 mt-3 min-w-[11rem] border-0 bg-transparent py-2 shadow-none ring-0 outline-none"
-              : "absolute right-0 top-full z-40 mt-3 min-w-[11rem] bg-secondary py-2"
-          }
+          className="absolute right-0 top-full z-50 mt-3 min-w-[11rem] border border-foreground/15 bg-background px-1 py-2 shadow-none"
         >
           {children(() => setOpen(false))}
         </div>

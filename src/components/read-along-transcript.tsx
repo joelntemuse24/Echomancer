@@ -511,7 +511,7 @@ export function ReadAlongTranscript({
                 block.sectionIndex != null &&
                 previous?.sectionIndex !== block.sectionIndex;
               return (
-                <div key={block.id}>
+                <div key={block.id} className="group">
                   <BlockRow
                     block={block}
                     index={index}
@@ -521,7 +521,12 @@ export function ReadAlongTranscript({
                     onSeekBlock={onSeekBlock}
                   />
                   {showStudio && studioJobId && block.sectionIndex != null ? (
-                    <StudioSectionActions jobId={studioJobId} index={block.sectionIndex} />
+                    <StudioSectionActions
+                      jobId={studioJobId}
+                      index={block.sectionIndex}
+                      quiet
+                      active={state === "current"}
+                    />
                   ) : null}
                 </div>
               );

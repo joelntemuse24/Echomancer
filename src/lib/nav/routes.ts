@@ -4,19 +4,21 @@
  * Home is the create flow and the plus points there. The header plus is an
  * icon only (its name is the aria-label), and it is absent on `/` itself:
  * the home page already opens with a book upload, so a second "new book"
- * control next to it would be the same action twice. Library and Voices are
- * the other two stops. Full prefetch is required: these routes read cookies
- * nowhere in their shell, but a default Link prefetch still stops at
+ * control next to it would be the same action twice. Library, Voices, and
+ * Studio are the other stops. Full prefetch is required: these routes read
+ * cookies nowhere in their shell, but a default Link prefetch still stops at
  * `loading.tsx` for anything Next treats as dynamic.
  */
 
 export const CREATE_HREF = "/";
 export const VOICES_HREF = "/dashboard/voice";
 export const LIBRARY_HREF = "/dashboard/queue";
+export const STUDIO_HREF = "/dashboard/studio";
 
 export const DASHBOARD_NAV = [
   { href: VOICES_HREF, label: "voices" },
   { href: LIBRARY_HREF, label: "library" },
+  { href: STUDIO_HREF, label: "studio" },
 ] as const;
 
 /** Load the route's RSC and JS, not only the loading boundary. */

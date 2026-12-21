@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Mic2, Library, Plus } from "lucide-react";
+import { Mic2, Library, Plus, SlidersHorizontal } from "lucide-react";
 import { AuthControls } from "@/components/auth-controls";
 import { useViewerIdentity } from "@/components/viewer-identity";
 import { Wordmark } from "@/components/wordmark";
@@ -20,10 +20,40 @@ import { warmJobs, warmVoices } from "@/lib/nav/screen-cache";
 import { NAV } from "@/lib/ux-copy";
 import { cn } from "@/lib/utils";
 
+function navLabel(label: (typeof DASHBOARD_NAV)[number]["label"]): string {
+  switch (label) {
+    case "voices":
+      return NAV.voices;
+    case "library":
+      return NAV.library;
+    case "studio":
+      return NAV.studio;
+    default: {
+      const exhaustive: never = label;
+      return exhaustive;
+    }
+  }
+}
+
+function navIcon(label: (typeof DASHBOARD_NAV)[number]["label"]) {
+  switch (label) {
+    case "voices":
+      return Mic2;
+    case "library":
+      return Library;
+    case "studio":
+      return SlidersHorizontal;
+    default: {
+      const exhaustive: never = label;
+      return exhaustive;
+    }
+  }
+}
+
 const navItems = DASHBOARD_NAV.map((item) => ({
   href: item.href,
-  label: item.href === VOICES_HREF ? NAV.voices : NAV.library,
-  icon: item.href === VOICES_HREF ? Mic2 : Library,
+  label: navLabel(item.label),
+  icon: navIcon(item.label),
 }));
 
 function voicesIntent(href: string): { onMouseEnter?: () => void; onFocus?: () => void } {
