@@ -92,6 +92,12 @@ export async function synthesizeStudioPreview(input: {
     }
     return { audio: result.audio, contentType: result.contentType };
   } catch (error) {
+    console.error("[studio/preview] provider failed", {
+      voiceId: input.voiceId,
+      provider: catalog.provider,
+      chars: spoken.length,
+      message: error instanceof Error ? error.message : String(error),
+    });
     throw previewFailure(error);
   }
 }
