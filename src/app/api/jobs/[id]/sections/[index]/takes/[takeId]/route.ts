@@ -6,11 +6,14 @@ import { selectSectionTake } from "@/lib/tts/studio-sections";
 import { downloadFile, uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { parseSegmentMap } from "@/lib/tts/section-index";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string; index: string; takeId: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id, takeId } = await context.params;

@@ -32,6 +32,7 @@ import { speakerAppearanceStats } from "@/lib/tts/studio-turns";
 import { suggestPronunciationTerms } from "@/lib/tts/studio-suggest";
 import { listPronunciationEntries } from "@/lib/tts/pronunciation-dict";
 import { studioSectionAudioUrl } from "@/lib/tts/studio-section-audio";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 function premiumRefusal() {
   return NextResponse.json(
@@ -44,6 +45,8 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;
@@ -125,6 +128,8 @@ export async function PUT(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;

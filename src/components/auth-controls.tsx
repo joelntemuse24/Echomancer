@@ -6,6 +6,7 @@ import { signInWithGoogle } from "@/lib/auth/actions";
 import { applyDocumentAuthHint, hintedNameFromCookieHeader } from "@/lib/auth/auth-hint";
 import { publishAuthChangeFromHere } from "@/components/viewer-identity";
 import type { ViewerIdentity } from "@/lib/auth/identity";
+import { isStudioEnabled } from "@/lib/features/studio";
 import { LIBRARY_HREF, STUDIO_HREF, VOICES_HREF } from "@/lib/nav/routes";
 import { LANDING, NAV } from "@/lib/ux-copy";
 import { DarkModeToggle } from "@/components/dark-mode-toggle";
@@ -71,9 +72,11 @@ export function AuthControls({
             <MenuLink href={LIBRARY_HREF} onClick={close}>
               {NAV.library}
             </MenuLink>
-            <MenuLink href={STUDIO_HREF} onClick={close}>
-              {NAV.studio}
-            </MenuLink>
+            {isStudioEnabled() ? (
+              <MenuLink href={STUDIO_HREF} onClick={close}>
+                {NAV.studio}
+              </MenuLink>
+            ) : null}
           </>
         )}
       </HeaderMenu>
@@ -191,9 +194,11 @@ function AccountMenu({
           <MenuLink href={LIBRARY_HREF} onClick={close}>
             {NAV.library}
           </MenuLink>
-          <MenuLink href={STUDIO_HREF} onClick={close}>
-            {NAV.studio}
-          </MenuLink>
+          {isStudioEnabled() ? (
+            <MenuLink href={STUDIO_HREF} onClick={close}>
+              {NAV.studio}
+            </MenuLink>
+          ) : null}
           <MenuLink href="/pricing" onClick={close}>
             {NAV.plansAndBilling}
           </MenuLink>

@@ -12,11 +12,14 @@ import { requeueStudioSections } from "@/lib/tts/studio-requeue";
 import { loadFrozenScript } from "@/lib/tts/frozen-script";
 import { speakableTextForJob } from "@/lib/tts/studio-source";
 import { suggestPronunciationTerms } from "@/lib/tts/studio-suggest";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;
@@ -42,6 +45,8 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;
@@ -86,6 +91,8 @@ export async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;

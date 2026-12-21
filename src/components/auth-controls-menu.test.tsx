@@ -64,4 +64,55 @@ describe("account menu", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
   });
+
+  it("hides Studio from the signed-out menu while the flag is off", () => {
+    const previous = process.env.NEXT_PUBLIC_STUDIO_ENABLED;
+    delete process.env.NEXT_PUBLIC_STUDIO_ENABLED;
+    try {
+      render(
+        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+          <AuthControls
+            identity={{
+              signedIn: false,
+              googleEnabled: true,
+              emailEnabled: true,
+            }}
+          />
+        </ThemeProvider>
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Sign in", expanded: false }));
+      expect(screen.queryByRole("menuitem", { name: "Studio" })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: "Library" })).toBeTruthy();
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_STUDIO_ENABLED;
+      else process.env.NEXT_PUBLIC_STUDIO_ENABLED = previous;
+    }
+  });
+
+  it("hides Studio from the account menu while the flag is off", () => {
+    const previous = process.env.NEXT_PUBLIC_STUDIO_ENABLED;
+    delete process.env.NEXT_PUBLIC_STUDIO_ENABLED;
+    try {
+      render(
+        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+          <AuthControls
+            identity={{
+              signedIn: true,
+              googleEnabled: true,
+              emailEnabled: true,
+              name: "Ada",
+              email: "ada@example.com",
+              image: null,
+            }}
+          />
+        </ThemeProvider>
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Ada", expanded: false }));
+      expect(screen.queryByRole("menuitem", { name: "Studio" })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: "Library" })).toBeTruthy();
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_STUDIO_ENABLED;
+      else process.env.NEXT_PUBLIC_STUDIO_ENABLED = previous;
+    }
+  });
 });

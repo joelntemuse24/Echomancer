@@ -40,6 +40,7 @@ import {
 } from "@/lib/player/player-prefs";
 import { cn } from "@/lib/utils";
 import { StudioSectionActions } from "@/components/studio-section-actions";
+import { isStudioEnabled } from "@/lib/features/studio";
 
 /** Caret offset into an element's text, or null when the browser has no hit test. */
 function offsetInElement(el: HTMLElement, x: number, y: number): number | null {
@@ -507,6 +508,7 @@ export function ReadAlongTranscript({
                 active < 0 || index > active ? "upcoming" : index === active ? "current" : "past";
               const previous = offset > 0 ? rows[offset - 1] : document.blocks[index - 1];
               const showStudio =
+                isStudioEnabled() &&
                 Boolean(studioJobId) &&
                 block.sectionIndex != null &&
                 previous?.sectionIndex !== block.sectionIndex;

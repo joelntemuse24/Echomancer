@@ -13,6 +13,7 @@ import {
   DASHBOARD_NAV,
   LIBRARY_HREF,
   PREFETCH_SCREEN,
+  dashboardNavItems,
   showHeaderNewBook,
   VOICES_HREF,
 } from "@/lib/nav/routes";
@@ -50,11 +51,13 @@ function navIcon(label: (typeof DASHBOARD_NAV)[number]["label"]) {
   }
 }
 
-const navItems = DASHBOARD_NAV.map((item) => ({
-  href: item.href,
-  label: navLabel(item.label),
-  icon: navIcon(item.label),
-}));
+function dashboardNav() {
+  return dashboardNavItems().map((item) => ({
+    href: item.href,
+    label: navLabel(item.label),
+    icon: navIcon(item.label),
+  }));
+}
 
 function voicesIntent(href: string): { onMouseEnter?: () => void; onFocus?: () => void } {
   if (href !== VOICES_HREF) return {};
@@ -70,6 +73,7 @@ export function DashboardChrome({
   const pathname = usePathname();
   const identity = useViewerIdentity();
   const showNewBook = showHeaderNewBook(pathname);
+  const navItems = dashboardNav();
 
   useEffect(() => {
     warmJobs();

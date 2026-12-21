@@ -1,3 +1,5 @@
+import { isStudioEnabled } from "@/lib/features/studio";
+
 /**
  * Destinations the header actually moves between.
  *
@@ -20,6 +22,12 @@ export const DASHBOARD_NAV = [
   { href: LIBRARY_HREF, label: "library" },
   { href: STUDIO_HREF, label: "studio" },
 ] as const;
+
+/** Interior nav the chrome actually renders. Studio drops out while the flag is off. */
+export function dashboardNavItems(): Array<(typeof DASHBOARD_NAV)[number]> {
+  if (isStudioEnabled()) return [...DASHBOARD_NAV];
+  return DASHBOARD_NAV.filter((item) => item.label !== "studio");
+}
 
 /** Load the route's RSC and JS, not only the loading boundary. */
 export const PREFETCH_SCREEN = true;

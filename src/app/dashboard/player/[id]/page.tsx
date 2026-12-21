@@ -87,6 +87,7 @@ import { ReadAlongTranscript } from "@/components/read-along-transcript";
 import { StudioPanel } from "@/components/studio-panel";
 import { prefetchStudio } from "@/lib/studio/prefetch";
 import { stopStudioAudition } from "@/lib/studio/audition";
+import { isStudioEnabled } from "@/lib/features/studio";
 import { ReadAlongFocus } from "@/components/read-along-focus";
 import { PlayerBookmarks } from "@/components/player-bookmarks";
 import { useReadAlongFocus } from "@/hooks/use-read-along-focus";
@@ -260,7 +261,8 @@ function PlayerPageInner({ id }: { id: string }) {
   const searchParams = useClientSearchParams();
   const forceStream = searchParams.get("mode") === "stream";
   const forceSegments = searchParams.get("mode") === "segments";
-  const openStudioFromQuery = searchParams.get("studio") === "1";
+  const studioEnabled = isStudioEnabled();
+  const openStudioFromQuery = studioEnabled && searchParams.get("studio") === "1";
   /**
    * `playing` is the shared element's own state, and the page's only source for
    * the transport icon.
@@ -323,20 +325,21 @@ function PlayerPageInner({ id }: { id: string }) {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }, [pathname, router, searchParams]);
   useEffect(() => {
-    if (!openStudioFromQuery || !job) return;
+    if (!studioEnabled || !openStudioFromQuery || !job) return;
     if (job.job_kind === "stream") return;
     if (openedStudioFromQuery.current) return;
     openedStudioFromQuery.current = true;
     setStudioOpen(true);
-  }, [openStudioFromQuery, job]);
-  const studioPrefetchJobId = job && job.job_kind !== "stream" ? job.id : null;
+  }, [studioEnabled, openStudioFromQuery, job]);
+  const studioPrefetchJobId =
+    studioEnabled && job && job.job_kind !== "stream" ? job.id : null;
   useEffect(() => {
     if (!studioPrefetchJobId) return;
     void prefetchStudio(studioPrefetchJobId).catch(() => undefined);
   }, [studioPrefetchJobId]);
   useEffect(() => {
-    if (isPlaying) stopStudioAudition();
-  }, [isPlaying]);
+    if (studioEnabled && isPlaying) stopStudioAudition();
+  }, [studioEnabled, isPlaying]);
   /** Read-along fills the viewport with its own slim player bar. */
   const { focus: focusTranscript, setFocus: setFocusTranscript } = useReadAlongFocus();
   const jobBookmarks = useJobBookmarks(id);
@@ -2811,7 +2814,7 @@ function PlayerPageInner({ id }: { id: string }) {
         >
           {showTranscript ? "Hide transcript" : "Transcript"}
         </button>
-        {job.job_kind !== "stream" ? (
+        {studioEnabled && job.job_kind !== "stream" ? (
           <button
             type="button"
             id="studio-trigger"
@@ -2843,7 +2846,9 @@ function PlayerPageInner({ id }: { id: string }) {
               onSeek={!showPlay || isStreamMode ? undefined : seekToChar}
               onToggleFullscreen={() => setFocus(true)}
               position={readAlongPosition}
-              studioJobId={job.job_kind !== "stream" ? job.id : undefined}
+              studioJobId={
+                studioEnabled && job.job_kind !== "stream" ? job.id : undefined
+              }
             />
           ) : null}
         </div>
@@ -3026,17 +3031,19 @@ function PlayerPageInner({ id }: { id: string }) {
           </button>
         </div>
       )}
-      <StudioPanel
-        jobId={job.id}
-        open={studioOpen}
-        onClose={closeStudio}
-        currentSectionIndex={segmentIndex}
-        onSeekSection={(index) => {
-          const span = spans.find((item) => item.index === index);
-          if (!span) return;
-          handleScrubCommit(span.startSeconds);
-        }}
-      />
+      {studioEnabled ? (
+        <StudioPanel
+          jobId={job.id}
+          open={studioOpen}
+          onClose={closeStudio}
+          currentSectionIndex={segmentIndex}
+          onSeekSection={(index) => {
+            const span = spans.find((item) => item.index === index);
+            if (!span) return;
+            handleScrubCommit(span.startSeconds);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

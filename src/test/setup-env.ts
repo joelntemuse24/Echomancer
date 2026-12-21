@@ -76,3 +76,5 @@ delete process.env.DEEP_FILTER_BIN;
 // The OmniVoice page size is asserted from the code default. A host override
 // must not change how many sections one call carries.
 delete process.env.OMNIVOICE_BATCH_SIZE;
+// Existing Studio tests exercise the feature. Hide-by-default tests unset this.
+process.env.NEXT_PUBLIC_STUDIO_ENABLED = "true";

@@ -2731,6 +2731,11 @@ ETA.
 
 ### Studio — player panel
 
+Studio is off unless `NEXT_PUBLIC_STUDIO_ENABLED=true` (`src/lib/features/studio.ts`).
+While it is off, nav, the player sheet, `/dashboard/studio` (redirects to
+Library), and Studio-only APIs stay hidden. Normal book download is unchanged.
+The implementation stays in the tree so the flag can turn it back on.
+
 A take-home player shows **Studio** beside Transcript. Studio opens as the
 same full-height side sheet as Chapters: no dimmed backdrop, a serif
 heading, and text tabs. `/dashboard/studio` opens on the Studio workspace:

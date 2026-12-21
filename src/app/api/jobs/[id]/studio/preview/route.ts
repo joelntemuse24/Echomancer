@@ -21,6 +21,7 @@ import {
   synthesizeStudioPreview,
 } from "@/lib/tts/studio-preview";
 import { applyPronunciationDictionary } from "@/lib/tts/pronunciation-dict";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -40,6 +41,8 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;

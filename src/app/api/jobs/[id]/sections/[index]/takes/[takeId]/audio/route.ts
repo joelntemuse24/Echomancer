@@ -4,11 +4,14 @@ import { requireOwnedJob, requireSession } from "@/lib/auth/guard";
 import { studioEntitled } from "@/lib/tts/studio-store";
 import { getSectionTake } from "@/lib/tts/studio-sections";
 import { downloadFile } from "@/lib/storage";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string; index: string; takeId: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id, takeId } = await context.params;
