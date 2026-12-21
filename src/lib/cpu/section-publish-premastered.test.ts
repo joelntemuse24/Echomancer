@@ -67,6 +67,32 @@ describe("premastered Kokoro sections", () => {
     expect(await fileExists(committed.path)).toBe(true);
     expect(await fileExists(committed.rawPath!)).toBe(true);
     expect(await getCpuTask("master:job-premastered:3")).toBeNull();
+    expect(committed.durationSeconds == null || committed.durationSeconds > 0).toBe(true);
+  });
+
+  it("publishes a container MP3 as ready when local section mastering is off", async () => {
+    delete process.env.TTS_SECTION_MASTER;
+    delete process.env.WORKER;
+    process.env.KOKORO_CONTAINER_MASTER = "1";
+    const mp3 = fakeMp3();
+    const committed = await commitSectionAudio({
+      jobId: "job-premastered-contabo",
+      index: 4,
+      audio: toneWav(),
+      extension: "wav",
+      contentType: "audio/wav",
+      chain: "podcast",
+      qaDeferred: false,
+      premastered: mp3,
+    });
+    expect(committed.ready).toBe(true);
+    expect(committed.mastered).toBe(true);
+    expect(committed.contentType).toBe("audio/mpeg");
+    expect(committed.path).toBe("audiobooks/job-premastered-contabo/sections/0004.mp3");
+    expect(await fileExists(committed.path)).toBe(true);
+    expect(await getCpuTask("master:job-premastered-contabo:4")).toBeNull();
+    expect(committed.durationSeconds == null || committed.durationSeconds > 0).toBe(true);
+    delete process.env.KOKORO_CONTAINER_MASTER;
   });
 
   it("keeps the CPU master when the premastered bytes are silent", async () => {

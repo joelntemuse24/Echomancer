@@ -20,13 +20,13 @@ import {
   MASTER_OUTPUT_SAMPLE_RATE,
   SHORT_SECTION_GAIN_CLAMP_DB,
   SHORT_SECTION_MASTER_SECONDS,
+  masterDenoiseWet,
   masterLoudnormAf,
   masterPreLoudnormAf,
   masterProfessionalAf,
   masterProfessionalMeasureAf,
   sectionLoudnessTarget,
 } from "@/lib/tts/mastering";
-import { shouldSectionMaster } from "@/lib/tts/section-master";
 
 export const KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle";
 
@@ -43,10 +43,20 @@ export type KokoroMasterRecipe = {
   bitrate: string;
 };
 
-/** On when asked for, and only where the section would be mastered at all. */
+/**
+ * On when the worker asks for container mastering.
+ *
+ * The Kokoro container runs ffmpeg itself, so this does not require
+ * `WORKER=1`, `TTS_SECTION_MASTER=1`, or a local ffmpeg binary. Explicit
+ * mastering-off flags still win: `TTS_SECTION_MASTER=0`, `TTS_MASTER_SKIP=1`,
+ * or a DeepFilter wet mix.
+ */
 export function kokoroContainerMasterEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.KOKORO_CONTAINER_MASTER !== "1") return false;
-  return shouldSectionMaster(env);
+  if (env.TTS_SECTION_MASTER === "0") return false;
+  if (env.TTS_MASTER_SKIP === "1") return false;
+  if (masterDenoiseWet(env) > 0) return false;
+  return true;
 }
 
 /** The podcast chain, exactly as `masterSectionBuffer(…, "podcast")` runs it. */

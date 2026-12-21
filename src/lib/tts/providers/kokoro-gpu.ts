@@ -13,8 +13,8 @@
  * the section again.
  *
  * This module is deliberately *not* a `TtsProviderAdapter`. The L4 is never
- * the narrator of a book: it renders some of the sections between the opener
- * and the end, and the pool decides per section. A section it cannot serve
+ * the narrator of a book: it renders sections of a long book once the warm
+ * probe is ready, and the pool decides per section. A section it cannot serve
  * (busy, 5xx, cold, timeout) throws `KokoroGpuUnavailableError`, and the
  * caller renders that same section on the CPU fleet instead.
  */
@@ -87,11 +87,12 @@ export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | n
  *
  * The worker's `KOKORO_RUNTIME` does not gate this. The Contabo fleet runs
  * ONNX on Modal CPU (and the local section-0 opener), while the L4 class
- * serves the torch graph. Early sections stay on that CPU path; later
- * sections of a book over 5,000 words move to the L4 once the warm probe
- * reports ready. The L4 take is checked against the L4 contract
- * (`x-kokoro-engine: gpu`, torch runtime), not against the worker's CPU
- * runtime, so an ONNX worker can store it.
+ * serves the torch graph. A book over 5,000 words warms the L4 and, once
+ * the probe reports ready, renders every section there, including 0 and 1.
+ * A failed warm falls back to the CPU fleet and the local opener. The L4
+ * take is checked against the L4 contract (`x-kokoro-engine: gpu`, torch
+ * runtime), not against the worker's CPU runtime, so an ONNX worker can
+ * store it.
  */
 export function kokoroGpuEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.KOKORO_GPU === "0") return false;
@@ -106,17 +107,7 @@ export const KOKORO_GPU_ENGINE = "gpu" as const;
 /** Books at or under this word count stay on the CPU fleet. */
 export const KOKORO_GPU_MIN_WORDS = 5_000;
 
-/**
- * Sections that always stay on CPU: the opening and the one behind it.
- * First audio must not wait on a GPU restore.
- */
-export const KOKORO_GPU_OPENER_SECTIONS = 2;
-
-export function kokoroSectionStaysOnCpu(index: number): boolean {
-  return index < KOKORO_GPU_OPENER_SECTIONS;
-}
-
-/** True when this book is long enough to warm the L4 and hand later sections over. */
+/** True when this book is long enough to warm the L4 and render there. */
 export function kokoroGpuEligible(
   text: string,
   env: NodeJS.ProcessEnv = process.env
