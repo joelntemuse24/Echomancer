@@ -25,7 +25,14 @@ import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 import type { JobSegment } from "@/lib/tts/types";
 import { noteCpuMasterWarm, runWithMasterSlots } from "@/lib/cpu/master-slots";
-import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
+import { mapPool } from "@/lib/async-pool";
+import {
+  cpuTaskId,
+  enqueueCpuTask,
+  getCpuTask,
+  listCpuTasksForJob,
+  type CpuTaskRow,
+} from "@/lib/cpu/tasks";
 import { cpuTaskDeadlineRemainingMs, lateCpuObjectWaitMs } from "@/lib/cpu/deadlines";
 import { waitForLateCpuOutput } from "@/lib/cpu/late-output";
 import { readWhisperVerdict, runCpuTask } from "@/lib/cpu/runner";
@@ -485,30 +492,88 @@ async function masterFileFromThisAttempt(
 }
 
 /**
+ * Rolling mid-pool adopt publishes this many newly `done` masters per pass,
+ * lowest index first, so the playlist head is ready without walking every
+ * later `mastering` row. A pass that still has `done` rows left returns
+ * `more` and the poller runs again immediately.
+ */
+export const ROLLING_MASTER_ADOPT_BATCH = 32;
+
+/** Same object-read concurrency as an r2 page of staged clone takes. */
+const MASTER_ADOPT_CONCURRENCY = 8;
+
+export type AdoptLandedMastersOptions = {
+  /**
+   * Rolling mid-pool: only tasks whose row is already `done`. Claimed and
+   * queued tasks are skipped with no R2 HEAD. Recovery and the tick-end
+   * pass omit this and still use `masterFileFromThisAttempt`.
+   */
+  doneOnly?: boolean;
+  /** Cap this pass. Omit to adopt every eligible mastering row. */
+  limit?: number;
+};
+
+/**
  * A master accept timeout returns before the container writes the file.
  * The object can still land. Publish a section whose file was written
  * after this attempt started, so a leftover object is not the take.
+ *
+ * Master task rows for the job are loaded in one Turso query. Rolling
+ * mid-pool adoption (`doneOnly`) never HEADs a claimed or queued object.
  */
 export async function adoptLandedMasters(
   jobId: string,
-  segments: JobSegment[]
-): Promise<{ segments: JobSegment[]; changed: boolean }> {
-  let changed = false;
-  const next: JobSegment[] = [];
-  for (const segment of segments) {
-    if (segment.status !== "mastering") {
-      next.push(segment);
-      continue;
-    }
-    const landed = await landedMasterFor(jobId, segment);
-    if (!landed) {
-      next.push(segment);
-      continue;
-    }
-    changed = true;
-    next.push(landed);
+  segments: JobSegment[],
+  opts?: AdoptLandedMastersOptions
+): Promise<{ segments: JobSegment[]; changed: boolean; more: boolean }> {
+  const tasks = await listCpuTasksForJob(jobId, "master");
+  const byIndex = new Map<number, CpuTaskRow>();
+  for (const task of tasks) {
+    if (task.section_index == null) continue;
+    byIndex.set(task.section_index, task);
   }
-  return { segments: next, changed };
+
+  const mastering = segments
+    .filter((segment) => segment.status === "mastering")
+    .slice()
+    .sort((a, b) => a.index - b.index);
+
+  const eligible: JobSegment[] = [];
+  for (const segment of mastering) {
+    const master = byIndex.get(segment.index);
+    if (opts?.doneOnly) {
+      if (master?.status === "done") eligible.push(segment);
+      continue;
+    }
+    eligible.push(segment);
+  }
+
+  const limit =
+    opts?.limit != null && Number.isFinite(opts.limit) && opts.limit >= 1
+      ? Math.floor(opts.limit)
+      : eligible.length;
+  const batch = eligible.slice(0, limit);
+  const more = eligible.length > batch.length;
+
+  const landedRows = await mapPool(batch, MASTER_ADOPT_CONCURRENCY, (segment) =>
+    landedMasterFor(jobId, segment, byIndex.get(segment.index) ?? null, {
+      doneOnly: opts?.doneOnly === true,
+    })
+  );
+  const landedByIndex = new Map<number, JobSegment>();
+  for (let i = 0; i < batch.length; i += 1) {
+    const landed = landedRows[i];
+    if (landed) landedByIndex.set(batch[i]!.index, landed);
+  }
+
+  let changed = false;
+  const next = segments.map((segment) => {
+    const landed = landedByIndex.get(segment.index);
+    if (!landed) return segment;
+    changed = true;
+    return landed;
+  });
+  return { segments: next, changed, more };
 }
 
 /**
@@ -521,11 +586,13 @@ export async function adoptLandedMasters(
  */
 async function landedMasterFor(
   jobId: string,
-  segment: JobSegment
+  segment: JobSegment,
+  master: CpuTaskRow | null,
+  opts?: { doneOnly?: boolean }
 ): Promise<JobSegment | null> {
-  const master = await getCpuTask(cpuTaskId("master", jobId, segment.index));
   const output =
     master?.output_path || `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`;
+  if (opts?.doneOnly && master?.status !== "done") return null;
   const landed =
     master != null &&
     master.status !== "failed" &&
@@ -593,7 +660,7 @@ export async function adoptPageMastersAsTheyLand(
         waitMs: cpuTaskDeadlineRemainingMs(task?.deadline_at),
       });
       if (!stored) return;
-      const ready = await landedMasterFor(jobId, segment);
+      const ready = await landedMasterFor(jobId, segment, task);
       if (!ready) return;
       await onLanded(ready);
       landed.push(ready.index);

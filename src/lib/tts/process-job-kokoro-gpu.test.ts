@@ -308,6 +308,113 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
   });
 
+  it("holds later CPU claims to the opener lanes while the L4 is warming", async () => {
+    pinOnnx();
+    process.env.SOWELL_MAX_CONTAINERS = "16";
+    await seedKokoroJob();
+    let releaseCpu!: () => void;
+    const cpuHeld = new Promise<void>((resolve) => {
+      releaseCpu = resolve;
+    });
+    const providers = await import("@/lib/tts/providers");
+    const held = createFakeProvider(async () => {
+      await cpuHeld;
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    held.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(held);
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({ warm: true, warmDelayMs: 1_200 });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await vi.waitFor(() => {
+        expect(gpuCalls.some((call) => call.warm)).toBe(true);
+        expect(held.calls.length).toBeGreaterThan(0);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const warmingIndexes = held.calls
+        .map((call) => call.sectionIndex)
+        .filter((index): index is number => index != null);
+      expect(warmingIndexes.length).toBeLessThanOrEqual(2);
+      expect(warmingIndexes.every((index) => index < 2)).toBe(true);
+      expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+
+      await vi.waitFor(() => {
+        expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
+      }, { timeout: 8_000, interval: 25 });
+      const gpuIndexes = gpuCalls
+        .filter((call) => !call.warm)
+        .map((call) => call.sectionIndex)
+        .filter((index): index is number => index != null);
+      expect(gpuIndexes.every((index) => index >= 2)).toBe(true);
+      expect(
+        held.calls
+          .map((call) => call.sectionIndex)
+          .filter((index): index is number => index != null)
+          .every((index) => index < 2)
+      ).toBe(true);
+    } finally {
+      releaseCpu();
+      await tick;
+    }
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+  });
+
+  it("releases later CPU claims when the L4 warm fails", async () => {
+    pinOnnx();
+    process.env.SOWELL_MAX_CONTAINERS = "16";
+    await seedKokoroJob();
+    let releaseCpu!: () => void;
+    const cpuHeld = new Promise<void>((resolve) => {
+      releaseCpu = resolve;
+    });
+    const providers = await import("@/lib/tts/providers");
+    const held = createFakeProvider(async () => {
+      await cpuHeld;
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    held.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(held);
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({ warm: false, warmDelayMs: 800 });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await vi.waitFor(() => {
+        expect(gpuCalls.some((call) => call.warm)).toBe(true);
+        expect(held.calls.length).toBeGreaterThan(0);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(
+        held.calls
+          .map((call) => call.sectionIndex)
+          .filter((index): index is number => index != null)
+          .every((index) => index < 2)
+      ).toBe(true);
+
+      releaseCpu();
+      await vi.waitFor(() => {
+        const indexes = held.calls
+          .map((call) => call.sectionIndex)
+          .filter((index): index is number => index != null);
+        expect(indexes.some((index) => index >= 2)).toBe(true);
+      }, { timeout: 8_000, interval: 25 });
+      expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+    } finally {
+      releaseCpu();
+      await tick;
+    }
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+  });
+
   it("finishes entirely on CPU when the L4 warm fails", async () => {
     await seedKokoroJob();
     const cpu = await installCpuAdapter();

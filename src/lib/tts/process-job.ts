@@ -260,6 +260,7 @@ import {
   promoteFinishedSections,
   recoverOrphanRawSections,
   repairReadySectionDurations,
+  ROLLING_MASTER_ADOPT_BATCH,
 } from "@/lib/cpu/section-publish";
 import { requeueExpiredCpuTasks } from "@/lib/cpu/tasks";
 import { runInsideCpuTask } from "@/lib/cpu/task-slot";
@@ -306,6 +307,7 @@ import {
 } from "@/lib/tts/fish-slots";
 import {
   enterKokoroGpuBook,
+  KOKORO_GPU_OPENER_SECTIONS,
   kokoroGpuEligible,
   kokoroGpuLaneBudget,
   kokoroSectionStaysOnCpu,
@@ -3000,31 +3002,38 @@ async function runClaimedTick(
     });
   };
   const adoptLandedMastersLocked = async () => {
-    let snapshot: JobSegment[] | null = null;
-    await writeLock(async () => {
-      if (rollingMasterAdoptStop) return;
-      if (!segments.some((segment) => segment.status === "mastering")) return;
-      snapshot = segments.slice();
-    });
-    if (!snapshot) return;
-    const adopted = await adoptLandedMasters(jobId, snapshot);
-    if (!adopted.changed) return;
-    await writeLock(async () => {
-      if (rollingMasterAdoptStop) return;
-      const adoptedByIndex = new Map(
-        adopted.segments.map((segment) => [segment.index, segment])
-      );
-      let next = segments;
-      let changed = false;
-      for (const current of segments) {
-        if (current.status !== "mastering") continue;
-        const landed = adoptedByIndex.get(current.index);
-        if (landed?.status !== "ready") continue;
-        next = upsertSegment(next, landed);
-        changed = true;
-      }
-      if (changed) await publishMasterResults(next);
-    });
+    let more = true;
+    while (more && !rollingMasterAdoptStop && !opts?.signal?.aborted) {
+      let snapshot: JobSegment[] | null = null;
+      await writeLock(async () => {
+        if (rollingMasterAdoptStop) return;
+        if (!segments.some((segment) => segment.status === "mastering")) return;
+        snapshot = segments.slice();
+      });
+      if (!snapshot) return;
+      const adopted = await adoptLandedMasters(jobId, snapshot, {
+        doneOnly: true,
+        limit: ROLLING_MASTER_ADOPT_BATCH,
+      });
+      more = adopted.more && adopted.changed;
+      if (!adopted.changed) return;
+      await writeLock(async () => {
+        if (rollingMasterAdoptStop) return;
+        const adoptedByIndex = new Map(
+          adopted.segments.map((segment) => [segment.index, segment])
+        );
+        let next = segments;
+        let changed = false;
+        for (const current of segments) {
+          if (current.status !== "mastering") continue;
+          const landed = adoptedByIndex.get(current.index);
+          if (landed?.status !== "ready") continue;
+          next = upsertSegment(next, landed);
+          changed = true;
+        }
+        if (changed) await publishMasterResults(next);
+      });
+    }
   };
   const startRollingMasterAdopt = () => {
     if (rollingMasterAdoptLoop) return;
@@ -4787,11 +4796,12 @@ async function runClaimedTick(
        * Kokoro L4 handoff for this tick.
        *
        * Sections 0 and 1 stay on CPU. A book over 5,000 words warms the L4
-       * beside the opener; CPU keeps rendering at full speed until the probe
-       * reports ready. After that, new claims go to the L4 and the lane
-       * budget shrinks to the L4 fleet. A hard miss restores the CPU budget
-       * so the book finishes on CPU. A 429 waits for a slot rather than
-       * spilling the section back to CPU.
+       * beside the opener. While that warm is in flight the pool holds only
+       * the opener lanes, so sections 2+ stay unclaimed for the L4. After
+       * the probe reports ready, new claims go to the L4 and the lane
+       * budget is the L4 fleet. A hard miss restores the CPU budget so the
+       * book finishes on CPU. A 429 waits for a slot rather than spilling
+       * the section back to CPU.
        */
       const gpuEligible = kokoroGpuEligible(text);
       let gpuReady = false;
@@ -4897,6 +4907,9 @@ async function runClaimedTick(
             if (gpuEligible && gpuReady && !gpuGaveUp) {
               return kokoroGpuLaneBudget(maxClaim);
             }
+            if (gpuEligible && !gpuReady && !gpuGaveUp) {
+              return Math.min(KOKORO_GPU_OPENER_SECTIONS, await kokoroLaneBudget());
+            }
             return kokoroLaneBudget();
           },
           shouldStop: () =>
@@ -4906,31 +4919,57 @@ async function runClaimedTick(
             rollingMasterAdoptLeaseLost !== null ||
             Boolean(stopAt && Date.now() >= stopAt),
           claimNext: async () => {
-            if (claimsLeft <= 0) return null;
-            // Reserve before the lease read. The pool has one lane per
-            // container, and those lanes call this together; checking after
-            // an await let a 2-section tick start a whole fair share.
-            if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
-            if (await takehomeLeaseStopped(jobId, lease)) {
-              throw new LeaseLostError(jobId);
+            while (true) {
+              if (claimsLeft <= 0) return null;
+              // Reserve before the lease read. The pool has one lane per
+              // container, and those lanes call this together; checking after
+              // an await let a 2-section tick start a whole fair share.
+              if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
+              if (
+                providerCapFull ||
+                kokoroDeployHold ||
+                localOpenerError !== null ||
+                rollingMasterAdoptLeaseLost !== null ||
+                Boolean(stopAt && Date.now() >= stopAt) ||
+                Boolean(opts?.signal?.aborted)
+              ) {
+                return null;
+              }
+              if (await takehomeLeaseStopped(jobId, lease)) {
+                throw new LeaseLostError(jobId);
+              }
+              const index = nextClaimableIndex(segments, total, claimedSet);
+              if (index === null) return null;
+              // While the L4 is warming, only the opener sections may claim
+              // onto CPU. Later indexes wait so the L4 can take them first
+              // once the probe reports ready, or so CPU can take them if the
+              // warm fails.
+              if (
+                gpuEligible &&
+                !gpuReady &&
+                !gpuGaveUp &&
+                !kokoroSectionStaysOnCpu(index)
+              ) {
+                if (Number.isFinite(claimsLeft)) claimsLeft += 1;
+                await sleepMs(40);
+                continue;
+              }
+              // Reserve before any await. Later claims wait on sections.json,
+              // and two lanes that waited together would otherwise take the
+              // same index and POST that section twice.
+              claimedSet.add(index);
+              if (index !== 0) await awaitFrozenPersist();
+              if (index === 0) schedulePlaybackAfterSection0();
+              await writeWithLease(
+                jobId,
+                lease,
+                `UPDATE jobs SET next_section_index = ?, total_sections = ?,
+                   status = 'processing', updated_at = unixepoch()
+                 WHERE id = ? AND processing_lease_token = ?`,
+                [lowestUnclaimedAfter(segments, total, [...claimedSet]), total]
+              );
+              return index;
             }
-            const index = nextClaimableIndex(segments, total, claimedSet);
-            if (index === null) return null;
-            // Reserve before any await. Later claims wait on sections.json,
-            // and two lanes that waited together would otherwise take the
-            // same index and POST that section twice.
-            claimedSet.add(index);
-            if (index !== 0) await awaitFrozenPersist();
-            if (index === 0) schedulePlaybackAfterSection0();
-            await writeWithLease(
-              jobId,
-              lease,
-              `UPDATE jobs SET next_section_index = ?, total_sections = ?,
-                 status = 'processing', updated_at = unixepoch()
-               WHERE id = ? AND processing_lease_token = ?`,
-              [lowestUnclaimedAfter(segments, total, [...claimedSet]), total]
-            );
-            return index;
           },
           render: async (index) => {
             let onGpu =
