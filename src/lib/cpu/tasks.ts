@@ -172,6 +172,18 @@ export async function getCpuTask(id: string): Promise<CpuTaskRow | null> {
   return queryOne<CpuTaskRow>(`SELECT * FROM cpu_tasks WHERE id = ?`, [id]);
 }
 
+/** One read of every task of this kind for a job. Adopt uses this instead of N `getCpuTask` calls. */
+export async function listCpuTasksForJob(
+  jobId: string,
+  kind: CpuTaskKind
+): Promise<CpuTaskRow[]> {
+  await ensureCpuTaskTable();
+  return query<CpuTaskRow>(
+    `SELECT * FROM cpu_tasks WHERE job_id = ? AND kind = ?`,
+    [jobId, kind]
+  );
+}
+
 export async function claimCpuTask(
   id: string,
   ownerToken: string,
