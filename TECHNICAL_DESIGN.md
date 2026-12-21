@@ -1371,8 +1371,13 @@ suffix is the shared pronunciation lexicon (`scripts/sowell/pronounce.py`),
 checked before misaki `us_gold` on every Kokoro path. The container
 returns `x-kokoro-pronunciation` with that id. Drew, Esther, George, and
 Walter refuse the body when the header is missing or different, so an
-older image is not cached under the new key. After G2P, the spoken-text
-check compares the tokenizer's own tokens with the tokens placed in a
+older image is not cached under the new key. Drew's torch pipeline installs that same lexicon in `_load_drew_locked`,
+the same way the stock torch pipelines and the ONNX G2P already did.
+After G2P, empty word phonemes are filled from espeak-ng, or by spelling
+an alphanumeric token when espeak returns nothing. The spoken-text
+check then fails if any word token still has empty phonemes, including
+a word inside a chunk whose other tokens still produce a phoneme string.
+It also compares the tokenizer's own tokens with the tokens placed in a
 spoken chunk, using each token's whitespace. Joining stripped chunk
 graphemes with a space rejects a 510-phoneme cut inside a contraction,
 a possessive, or a letter glued to a number (`221B`), and that rejection
@@ -1391,7 +1396,11 @@ cannot store a ruled take. Walter and George never take the recipe. Unset
 the flag to roll back; the base key still finds the takes recorded before
 it. Deploy the app that returns `x-kokoro-prosody: G` before turning the
 flag on, or the worker rejects the audio instead of caching the stock take
-under the new key.
+under the new key. With the flag on and `KOKORO_RUNTIME=onnx`, Drew
+sections stay on the L4, including books of 5,000 words or fewer. A failed
+L4 warm or a hard L4 miss does not POST G to the ONNX CPU fleet, which
+answers `prosody G needs KOKORO_RUNTIME=torch`. The CPU Drew adapter
+refuses that POST with `Drew prosody G needs the L4 or KOKORO_RUNTIME=torch`.
 
 ### Fish voice cloning + live HTTP stream
 

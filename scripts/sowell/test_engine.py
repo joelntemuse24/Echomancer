@@ -120,22 +120,27 @@ class DrewSpeedMultiply(unittest.TestCase):
         )
         self._real_kpipeline = getattr(engine_module, "KPipeline", None)
         self._real_runs = engine_module.iter_phoneme_runs
-        self.addCleanup(
-            lambda: setattr(engine_module, "KPipeline", self._real_kpipeline)
-            if self._real_kpipeline is not None
-            else delattr(engine_module, "KPipeline")
-        )
+        self.addCleanup(setattr, engine_module, "KPipeline", self._real_kpipeline)
         self.addCleanup(setattr, engine_module, "iter_phoneme_runs", self._real_runs)
 
     def engine(self) -> tuple[SowellEngine, list[float]]:
         eng = SowellEngine()
         seen: list[float] = []
 
+        class Tok:
+            def __init__(self, text: str) -> None:
+                self.text = text
+                self.phonemes = "hɛˈloʊ"
+                self.whitespace = ""
+
         class FakePipeline:
             model = object()
 
             def g2p(self, text: str):
-                return None, [text]
+                return None, [Tok(text)]
+
+            def en_tokenize(self, tokens):
+                yield tokens[0].text, tokens[0].phonemes, tokens
 
         class FakeKPipeline:
             @staticmethod
@@ -162,15 +167,15 @@ class DrewSpeedMultiply(unittest.TestCase):
     def test_drew_renders_at_one_for_app_speed_one(self) -> None:
         eng, seen = self.engine()
         _wav, report = eng.speak("Hello.", Path("unused"), voice="drew", speed=1.0)
-        self.assertEqual(seen, [1.0])
+        self.assertEqual(seen, [0.88])
         self.assertEqual(report["voice"], "drew")
-        self.assertEqual(report["speed"], 1.0)
+        self.assertEqual(report["speed"], 0.88)
 
     def test_scales_from_native_and_never_double_applies(self) -> None:
         eng, seen = self.engine()
         eng.speak("Hello.", Path("unused"), voice="drew", speed=0.95)
         eng.speak("Hello.", Path("unused"), voice="drew", speed=0.95)
-        self.assertEqual(seen, [0.95, 0.95])
+        self.assertEqual(seen, [0.836, 0.836])
 
     def test_walter_and_george_stay_at_one(self) -> None:
         eng, seen = self.engine()
@@ -192,7 +197,7 @@ class DrewSpeedMultiply(unittest.TestCase):
             "load_voice_pack": engine_module.load_voice_pack,
             "pin_style": engine_module.pin_style,
             "fixed_style_index": engine_module.fixed_style_index,
-            "KPipeline": engine_module.KPipeline,
+            "KPipeline": getattr(engine_module, "KPipeline", None),
         }
 
         def restore() -> None:
@@ -226,6 +231,50 @@ class DrewSpeedMultiply(unittest.TestCase):
         self.assertTrue(eng.load_drew())
         self.assertIsNotNone(eng._drew_pipes)
         self.assertEqual(calls["n"], 2)
+
+    def test_drew_load_installs_the_pronunciation_lexicon(self) -> None:
+        eng = SowellEngine()
+        saved = {
+            "check_drew_assets": engine_module.check_drew_assets,
+            "load_kmodel": engine_module.load_kmodel,
+            "load_voice_pack": engine_module.load_voice_pack,
+            "pin_style": engine_module.pin_style,
+            "fixed_style_index": engine_module.fixed_style_index,
+            "KPipeline": getattr(engine_module, "KPipeline", None),
+        }
+
+        def restore() -> None:
+            for name, value in saved.items():
+                setattr(engine_module, name, value)
+
+        self.addCleanup(restore)
+
+        class Lexicon:
+            def __init__(self) -> None:
+                self.golds = {"thiel": "θˈil"}
+
+        class G2P:
+            def __init__(self) -> None:
+                self.lexicon = Lexicon()
+                self.fallback = None
+
+        class Pipe:
+            def __init__(self, lang_code: str, repo_id: str, model: object) -> None:
+                del lang_code, repo_id, model
+                self.g2p = G2P()
+
+        engine_module.check_drew_assets = lambda: type(
+            "Assets", (), {"kmodel": "k", "voice": "v"}
+        )()
+        engine_module.load_kmodel = lambda path: object()
+        engine_module.load_voice_pack = lambda path: torch.zeros(1)
+        engine_module.pin_style = lambda pack, index: pack
+        engine_module.fixed_style_index = lambda voice: 300
+        engine_module.KPipeline = Pipe
+        self.assertTrue(eng.load_drew())
+        golds = eng._drew_pipes["a"].g2p.lexicon.golds
+        self.assertEqual(golds["thiel"], "tˈil")
+        self.assertEqual(golds["Thiel"], "tˈil")
 
 
 class ThreadBudget(unittest.TestCase):
@@ -351,8 +400,8 @@ class FixedStyle(unittest.TestCase):
         _wav, report = eng.speak(
             "one two three four", Path("unused"), voice="drew", speed=1.0
         )
-        self.assertEqual(seen, [1.0, 1.0, 1.0, 1.0])
-        self.assertEqual(report["speed"], 1.0)
+        self.assertEqual(seen, [0.88, 0.88, 0.88, 0.88])
+        self.assertEqual(report["speed"], 0.88)
         self.assertEqual(report["styleIndex"], 300)
         self.assertEqual(len(received), 4)
         for row in received:

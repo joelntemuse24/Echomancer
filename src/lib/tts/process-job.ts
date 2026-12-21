@@ -207,6 +207,7 @@ import { GEORGE_CACHE_VARIANT } from "@/lib/tts/george-voice";
 import { HEART_CACHE_VARIANT } from "@/lib/tts/heart-voice";
 import {
   drewCacheVariant,
+  DREW_PROSODY_CPU_BLOCKED,
   isKokoroRuntimeMismatch,
   kokoroFaultBudgetSpent,
   kokoroFaultGaveUp,
@@ -308,6 +309,7 @@ import {
 import {
   enterKokoroGpuBook,
   kokoroGpuEligible,
+  kokoroGpuRequiredForDrewProsody,
   kokoroGpuLaneBudget,
   leaveKokoroGpuBook,
   probeKokoroGpu,
@@ -2661,9 +2663,16 @@ async function runClaimedTick(
    * A book over 5,000 words warms the L4 as soon as the speakable text is
    * known, overlapping studio hydrate and packing follow-up. Once the probe
    * reports ready, the pool renders sections 0, 1, 2… on the L4. A failed
-   * warm falls back to the local opener and the CPU fleet.
+   * warm falls back to the local opener and the CPU fleet, except Drew with
+   * prosody G on an ONNX CPU fleet, which stays on the L4.
    */
-  const gpuEligible = kokoroBook && kokoroGpuEligible(text);
+  const gpuEligible =
+    kokoroBook &&
+    (kokoroGpuEligible(text) ||
+      kokoroGpuRequiredForDrewProsody(providerId));
+  // ONNX CPU cannot apply Drew prosody G. When the L4 is configured, a miss
+  // stays on the L4 instead of POSTing G to a fleet that answers 400.
+  const gpuRequired = kokoroGpuRequiredForDrewProsody(providerId);
   let gpuReady = false;
   let gpuGaveUp = false;
   let gpuReadyLogged = false;
@@ -2677,7 +2686,11 @@ async function runClaimedTick(
   const logGpuWarmFailed = () => {
     if (gpuFailLogged) return;
     gpuFailLogged = true;
-    console.log(`[Job ${jobId}] Kokoro L4 warm failed; finishing on CPU`);
+    console.log(
+      gpuRequired
+        ? `[Job ${jobId}] Kokoro L4 warm failed; Drew prosody G stays off the ONNX CPU fleet`
+        : `[Job ${jobId}] Kokoro L4 warm failed; finishing on CPU`
+    );
   };
   let kokoroGpuWarmLeft = false;
   const leaveKokoroGpuWarm = () => {
@@ -3685,6 +3698,16 @@ async function runClaimedTick(
             // Busy is temporary. The pool waits for an L4 slot and tries
             // this section again rather than spilling it back to CPU.
             if (/Kokoro L4 is busy/i.test(synthesized.error)) {
+              return {
+                result: synthesized,
+                store: async () => {},
+                ...gpuMissFields(),
+              };
+            }
+            if (gpuRequired) {
+              console.warn(
+                `[Job ${jobId}] section ${index} stayed off the ONNX CPU fleet after the Kokoro L4 miss: ${synthesized.error}`
+              );
               return {
                 result: synthesized,
                 store: async () => {},
@@ -5039,7 +5062,7 @@ async function runClaimedTick(
           !(stopAt && Date.now() >= stopAt) &&
           claimsLeft > 0 &&
           nextClaimableIndex(segments, total, claimedSet) === 0 &&
-          (!gpuEligible || gpuGaveUp)
+          (!gpuEligible || (gpuGaveUp && !gpuRequired))
         ) {
           claimedSet.add(0);
           inFlightClaims.add(0);
@@ -5104,6 +5127,12 @@ async function runClaimedTick(
                 await sleepMs(40);
                 continue;
               }
+              // G on an ONNX CPU fleet cannot finish there. A failed warm
+              // leaves the section for the next tick instead of POSTing CPU.
+              if (gpuRequired && gpuGaveUp) {
+                if (Number.isFinite(claimsLeft)) claimsLeft += 1;
+                return null;
+              }
               // Reserve before any await. Later claims wait on sections.json,
               // and two lanes that waited together would otherwise take the
               // same index and POST that section twice.
@@ -5129,6 +5158,18 @@ async function runClaimedTick(
           },
           render: async (index) => {
             let onGpu = gpuEligible && gpuReady && !gpuGaveUp;
+            // A lane can claim while the L4 is ready, then start render after
+            // another lane's miss set gpuGaveUp. G on ONNX CPU must not take
+            // that claimed section.
+            if (gpuRequired && gpuEligible && !onGpu) {
+              return {
+                result: {
+                  ok: false as const,
+                  error: DREW_PROSODY_CPU_BLOCKED,
+                },
+                store: async () => {},
+              };
+            }
             let gpuSlotHeld = false;
             const releaseGpuSlot = () => {
               if (!gpuSlotHeld) return;
@@ -5140,12 +5181,32 @@ async function runClaimedTick(
                 if (await takehomeLeaseStopped(jobId, lease)) {
                   throw new LeaseLostError(jobId);
                 }
+                if (gpuRequired) {
+                  return {
+                    result: {
+                      ok: false as const,
+                      error: DREW_PROSODY_CPU_BLOCKED,
+                    },
+                    store: async () => {},
+                  };
+                }
                 onGpu = false;
               } else if (await takehomeLeaseStopped(jobId, lease)) {
                 throw new LeaseLostError(jobId);
               } else {
                 gpuSlotHeld = await waitForKokoroGpuSlot();
-                if (!gpuSlotHeld) onGpu = false;
+                if (!gpuSlotHeld) {
+                  if (gpuRequired) {
+                    return {
+                      result: {
+                        ok: false as const,
+                        error: DREW_PROSODY_CPU_BLOCKED,
+                      },
+                      store: async () => {},
+                    };
+                  }
+                  onGpu = false;
+                }
               }
             }
             const renderOnce = (useGpu: boolean) =>
@@ -5167,6 +5228,7 @@ async function runClaimedTick(
                 await sleepMs(40);
                 gpuSlotHeld = await waitForKokoroGpuSlot();
                 if (!gpuSlotHeld) {
+                  if (gpuRequired) break;
                   onGpu = false;
                   rendered = await renderOnce(false);
                   break;
@@ -5176,7 +5238,9 @@ async function runClaimedTick(
               if (onGpu && !rendered.usedGpu && rendered.gpuBusy !== true) {
                 gpuGaveUp = true;
                 console.log(
-                  `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "cpu fallback"}); remaining sections stay on CPU`
+                  gpuRequired
+                    ? `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "gpu miss"}); Drew prosody G stays off the ONNX CPU fleet`
+                    : `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "cpu fallback"}); remaining sections stay on CPU`
                 );
               }
               return rendered;
@@ -5191,7 +5255,9 @@ async function runClaimedTick(
                 ) {
                   gpuGaveUp = true;
                   console.log(
-                    `[Job ${jobId}] Kokoro L4 missed (${miss || "cpu fallback"}); remaining sections stay on CPU`
+                    gpuRequired
+                      ? `[Job ${jobId}] Kokoro L4 missed (${miss || "gpu miss"}); Drew prosody G stays off the ONNX CPU fleet`
+                      : `[Job ${jobId}] Kokoro L4 missed (${miss || "cpu fallback"}); remaining sections stay on CPU`
                   );
                 }
               }

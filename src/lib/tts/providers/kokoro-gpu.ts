@@ -30,6 +30,7 @@ import { wordCount } from "@/lib/tts/narration-pace";
 import {
   DREW_MAX_CHARS,
   DREW_PROVIDER_VOICE_ID,
+  drewProsodyCpuBlocked,
   drewProsodyField,
   drewProsodyRulesEnabled,
   drewTakeMismatch,
@@ -113,6 +114,22 @@ export function kokoroGpuEligible(
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
   return kokoroGpuEnabled(env) && wordCount(text) > KOKORO_GPU_MIN_WORDS;
+}
+
+/**
+ * Drew with prosody G on an ONNX CPU fleet can only be spoken on the L4.
+ * Short books stay GPU-eligible in that case so a CPU fallback does not
+ * POST G to a fleet that answers `prosody G needs KOKORO_RUNTIME=torch`.
+ */
+export function kokoroGpuRequiredForDrewProsody(
+  providerId: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return (
+    providerId === "drew" &&
+    kokoroGpuEnabled(env) &&
+    drewProsodyCpuBlocked(env)
+  );
 }
 
 /**

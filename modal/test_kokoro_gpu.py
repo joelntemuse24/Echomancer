@@ -170,3 +170,6 @@ def test_a_non_finite_take_is_refused_rather_than_returned() -> None:
     engine = (ROOT / "scripts" / "sowell" / "engine.py").read_text()
     # This is what made the fp16 probe unusable; it must stay a hard error.
     assert "not bool(torch.isfinite(audio).all())" in engine
+    drew_load = engine.split("def _load_drew_locked", 1)[1].split("def speak", 1)[0]
+    assert "install_pronunciations" in drew_load
+    assert "cover_empty_word_phonemes" in engine

@@ -914,6 +914,75 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(row?.status).toBe("cancelled");
   });
 
+  it("warms the L4 for a short Drew book when prosody G cannot run on ONNX CPU", async () => {
+    pinOnnx();
+    process.env.DREW_PROSODY_RULES = "1";
+    await seedKokoroJob({ text: SHORT_BOOK_TEXT });
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({
+      warm: true,
+      render: (body) =>
+        new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": body.voice ?? "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-prosody": "G",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        }),
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(gpuCalls.some((call) => call.warm)).toBe(true);
+    expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
+    expect(cpu.calls).toHaveLength(0);
+  });
+
+  it("does not POST ONNX CPU when Drew prosody G is on and the L4 warm fails", async () => {
+    pinOnnx();
+    process.env.DREW_PROSODY_RULES = "1";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({ warm: false });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    expect(gpuCalls.some((call) => call.warm)).toBe(true);
+    expect(cpu.calls).toHaveLength(0);
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).some((s) => s.status === "ready")).toBe(false);
+  });
+
+  it("does not fall back to ONNX CPU after an L4 miss when Drew prosody G is on", async () => {
+    pinOnnx();
+    process.env.DREW_PROSODY_RULES = "1";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    gpuFetch({
+      warm: true,
+      render: () =>
+        new Response(JSON.stringify({ ok: false, error: "boom" }), { status: 500 }),
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    expect(cpu.calls).toHaveLength(0);
+  });
+
   it("accepts a torch L4 Drew take with prosody G while the CPU fleet is ONNX", async () => {
     pinOnnx();
     process.env.DREW_PROSODY_RULES = "1";
