@@ -12,6 +12,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createServer, type Server } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -25,6 +26,8 @@ import {
   seedUpload,
 } from "@/test/harness";
 import { execute } from "@/lib/turso";
+import { getCpuTask } from "@/lib/cpu/tasks";
+import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
 const OTHER_JOB_ID = "dddddddd-0000-4000-8000-000000000002";
@@ -99,6 +102,12 @@ beforeEach(async () => {
   delete process.env.KOKORO_ISOLATE_IO;
   delete process.env.LIVE_JOIN_AWAIT_MS;
   delete process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY;
+  delete process.env.CPU_RUNNER;
+  delete process.env.MODAL_CPU_URL;
+  delete process.env.CPU_DISPATCH_ACCEPT_MS;
+  delete process.env.MASTER_ADOPT_POLL_MS;
+  delete process.env.TTS_SECTION_MASTER;
+  delete process.env.WORKER;
 });
 
 afterEach(() => {
@@ -111,6 +120,12 @@ afterEach(() => {
   delete process.env.TTS_LIVE_JOIN;
   delete process.env.KOKORO_ISOLATE_IO;
   delete process.env.LIVE_JOIN_AWAIT_MS;
+  delete process.env.CPU_RUNNER;
+  delete process.env.MODAL_CPU_URL;
+  delete process.env.CPU_DISPATCH_ACCEPT_MS;
+  delete process.env.MASTER_ADOPT_POLL_MS;
+  delete process.env.TTS_SECTION_MASTER;
+  delete process.env.WORKER;
 });
 
 describe("Kokoro rolling pool", () => {
@@ -1125,4 +1140,231 @@ describe("Drew section faults that must not become permanent skips", () => {
       )
     ).toBe(false);
   });
+});
+
+/** A real 16-bit mono WAV, so playNow's local master has audible samples. */
+function toneWav(seconds = 0.6, rate = 16_000): Buffer {
+  const samples = Math.floor(rate * seconds);
+  const data = Buffer.alloc(samples * 2);
+  for (let i = 0; i < samples; i += 1) {
+    const value = Math.sin((2 * Math.PI * 440 * i) / rate) * 0.2;
+    data.writeInt16LE(Math.max(-32767, Math.min(32767, value * 32767)), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
+function listenAcceptOnly(): Promise<{ server: Server; url: string }> {
+  const server = createServer((_req, res) => {
+    res.writeHead(202, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, accepted: true }));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      resolve({ server, url: `http://127.0.0.1:${port}/` });
+    });
+  });
+}
+
+async function closeServer(server: Server): Promise<void> {
+  server.closeAllConnections?.();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+async function landMaster(jobId: string, index: number): Promise<void> {
+  const name = `${String(index).padStart(4, "0")}.mp3`;
+  await uploadFile(`audiobooks/${jobId}/sections`, name, fakeMp3(2048, index + 1), "audio/mpeg");
+  await execute(`UPDATE cpu_tasks SET status = 'done' WHERE id = ?`, [
+    `master:${jobId}:${index}`,
+  ]);
+}
+
+describe("Kokoro Modal CPU masters during the rolling pool", () => {
+  it("publishes Kokoro section 0 with playNow and does not enqueue a Modal CPU master", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
+    await seedKokoroJob(JOB_ID, USER_A, "drew", "The harbor was quiet after the rain. ".repeat(20));
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    await installKokoroProvider(async () => ({
+      audio: toneWav(),
+      contentType: "audio/wav",
+    }));
+    await stubConcat();
+    const live = await listenAcceptOnly();
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    try {
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      await processTakehomeTick(JOB_ID, { sectionsPerTick: 1, deadlineMs: Date.now() + 30_000 });
+      const row = await jobRow(JOB_ID);
+      const stored = segmentsOf(row);
+      expect(stored[0]).toMatchObject({ index: 0, status: "ready" });
+      expect(stored[0]?.path).toBe(`audiobooks/${JOB_ID}/sections/0000.mp3`);
+      expect(await fileExists(`audiobooks/${JOB_ID}/sections/0000.mp3`)).toBe(true);
+      expect(await getCpuTask(`master:${JOB_ID}:0`)).toBeNull();
+      expect(row?.first_section_at).toEqual(expect.any(Number));
+    } finally {
+      await closeServer(live.server);
+    }
+  });
+
+  it("adopts a landed later master and writes live.m3u8 while the pool is still speaking", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
+    process.env.MASTER_ADOPT_POLL_MS = "100";
+    process.env.SOWELL_BOOK_LANES = "2";
+    await seedKokoroJob(
+      JOB_ID,
+      USER_A,
+      "drew",
+      "The harbor was quiet after the rain. ".repeat(80)
+    );
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    let releaseLater!: () => void;
+    const laterHeld = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    let laterStarted = 0;
+    await installKokoroProvider(async (input) => {
+      const index = input.sectionIndex ?? 0;
+      if (index >= 3) {
+        laterStarted += 1;
+        await laterHeld;
+      }
+      return { audio: toneWav(), contentType: "audio/wav" };
+    });
+    await stubConcat();
+    const live = await listenAcceptOnly();
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    let tickSettled = false;
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 }).finally(
+      () => {
+        tickSettled = true;
+      }
+    );
+    try {
+      await vi.waitFor(async () => {
+        const stored = segmentsOf(await jobRow(JOB_ID));
+        expect(stored.find((segment) => segment.index === 2)?.status).toBe("mastering");
+      }, { timeout: 15_000, interval: 50 });
+      await vi.waitFor(() => {
+        expect(laterStarted).toBeGreaterThan(0);
+      }, { timeout: 15_000, interval: 50 });
+      expect(tickSettled).toBe(false);
+      await landMaster(JOB_ID, 2);
+      await vi.waitFor(async () => {
+        const stored = segmentsOf(await jobRow(JOB_ID));
+        expect(stored.find((segment) => segment.index === 2)?.status).toBe("ready");
+      }, { timeout: 8_000, interval: 50 });
+      // The later lanes are still blocked, so this publish happened before
+      // the rolling pool returned.
+      expect(tickSettled).toBe(false);
+      expect(laterStarted).toBeGreaterThan(0);
+      const row = await jobRow(JOB_ID);
+      expect(row?.first_section_at).toEqual(expect.any(Number));
+      const { readHlsPlaylist } = await import("@/lib/player/live-playlist");
+      await vi.waitFor(async () => {
+        const playlist = readHlsPlaylist(
+          (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString("utf8")
+        );
+        expect(playlist.segments.map((segment) => segment.uri)).toEqual(
+          expect.arrayContaining(["live/0000.mp3", "live/0001.mp3", "live/0002.mp3"])
+        );
+      }, { timeout: 8_000, interval: 50 });
+    } finally {
+      releaseLater();
+      const row = await jobRow(JOB_ID);
+      const total = Number(row?.total_sections ?? 0);
+      for (let index = 2; index < Math.max(total, 3); index++) {
+        if (await getCpuTask(`master:${JOB_ID}:${index}`)) {
+          await landMaster(JOB_ID, index);
+        }
+      }
+      await tick.catch(() => undefined);
+      await closeServer(live.server);
+    }
+  }, 30_000);
+
+  it("stops the adopter cleanly when the pool exits or the lease is lost", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
+    process.env.MASTER_ADOPT_POLL_MS = "100";
+    const rejections: unknown[] = [];
+    const onReject = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on("unhandledRejection", onReject);
+    await seedKokoroJob(JOB_ID, USER_A, "drew", "The harbor was quiet after the rain. ".repeat(20));
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    let started = 0;
+    await installKokoroProvider(async () => {
+      started += 1;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return { audio: toneWav(), contentType: "audio/wav" };
+    });
+    await stubConcat();
+    const live = await listenAcceptOnly();
+    process.env.CPU_RUNNER = "modal";
+    process.env.MODAL_CPU_URL = live.url;
+    try {
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      const tick = processTakehomeTick(JOB_ID, {
+        sectionsPerTick: 2,
+        deadlineMs: Date.now() + 30_000,
+      });
+      await vi.waitFor(() => {
+        expect(started).toBeGreaterThan(0);
+      }, { timeout: 10_000, interval: 25 });
+      await execute(
+        `UPDATE jobs SET processing_lease_token = ?, lease_expires_at = unixepoch() + 90 WHERE id = ?`,
+        ["stolen-lease-token", JOB_ID]
+      );
+      const result = await tick;
+      expect(result.done).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(rejections).toEqual([]);
+
+      await resetDatabase();
+      started = 0;
+      await seedKokoroJob(JOB_ID, USER_A, "drew", "The harbor was quiet after the rain. ".repeat(8));
+      await installKokoroProvider(async () => ({
+        audio: toneWav(),
+        contentType: "audio/wav",
+      }));
+      const finished = await processTakehomeTick(JOB_ID, {
+        sectionsPerTick: 1,
+        deadlineMs: Date.now() + 30_000,
+      });
+      expect(finished.done).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onReject);
+      await closeServer(live.server);
+    }
+  }, 30_000);
 });

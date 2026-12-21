@@ -514,7 +514,13 @@ prints the production sections for a given text, voice, and target.
 The take-home tick drives those lanes with a **rolling pool**
 (`src/lib/tts/kokoro-pool.ts` → `runRollingRenderPool`): a lane claims the
 next section the moment it frees, and mastering runs on a detached promise so
-the lane starts speaking again immediately. The live playback join is not
+the lane starts speaking again immediately. Kokoro sections 0 and 1 use
+`playNow`: the worker masters them locally and publishes `ready` without
+waiting on a Modal CPU master, falling back to the raw take if local ffmpeg
+is unavailable. While that pool (and the local opener) is running, a
+serialized poller adopts landed Modal CPU masters about every 1.5 s and
+publishes `live.m3u8`, using the same `writeLock` as `storeSection`. Edge
+and Google rolling pools do the same when `CPU_RUNNER=modal`. The live playback join is not
 part of that promise: a section is ready when its audio is stored, and
 `extendLiveJoin` copy-joins up to 16 ready sections per ffmpeg pass on a
 background queue. The next sections render while that queue is behind. Before a tick

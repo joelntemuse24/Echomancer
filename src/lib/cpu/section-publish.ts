@@ -142,9 +142,9 @@ async function commitSectionAudioInner(input: {
   premastered?: Buffer;
   /**
    * Store these bytes on the section key and return ready without a CPU
-   * master. OmniVoice's solo opening sections use this so playback is
-   * not waiting on a Modal CPU placement. The final file still masters
-   * an unmastered section when the book is joined.
+   * master. OmniVoice's solo opening sections, and Kokoro sections 0 and 1,
+   * use this so playback is not waiting on a Modal CPU placement. The final
+   * file still masters an unmastered section when the book is joined.
    */
   playNow?: boolean;
 }): Promise<SectionCommit> {

@@ -2780,6 +2780,13 @@ async function runClaimedTick(
   // is what writes the pin; it starts from this same value.
   const clonePin: CloneProviderChoice | null = pinForPack;
   /**
+   * OmniVoice and Kokoro both publish the opening sections for playback
+   * before a later Modal CPU master. The live join uses the same flag.
+   */
+  const openingUnmastered = clonePin === "omnivoice" || kokoroBook;
+  const openingPlaysBeforeMaster = (index: number) =>
+    (clonePin === "omnivoice" || kokoroBook) && omnivoicePlaysBeforeMaster(index);
+  /**
    * Persist a segment list that has newly playable sections, then extend
    * the rolling playlist. Start-of-pass promotion, a master that lands
    * during the page, and the tick-end adopt all come through here, so the
@@ -2812,7 +2819,7 @@ async function runClaimedTick(
       crossfadeMs:
         typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
       liveJoinOn,
-      openingUnmastered: clonePin === "omnivoice",
+      openingUnmastered,
     });
   };
   // A crash can leave raw takes on disk with an empty segments_json, so
@@ -2950,6 +2957,84 @@ async function runClaimedTick(
   }
 
   const writeLock = createAsyncMutex();
+  /**
+   * A Modal CPU master is accepted before the container writes the file.
+   * The paged clone path adopts each page as it lands. A rolling pool
+   * (Kokoro, Edge, Google) keeps claiming for the whole tick, so this
+   * poller publishes those landed masters while speech is still running.
+   * Writes go through `writeLock` so a concurrent `storeSection` cannot
+   * clobber `segments`. Lease loss stops the pool; any other error is
+   * logged and the next poll tries again.
+   */
+  const rollingMasterAdoptPollMs = (() => {
+    const raw = Number(process.env.MASTER_ADOPT_POLL_MS);
+    if (Number.isFinite(raw) && raw >= 50) return Math.min(5_000, Math.floor(raw));
+    return 1_500;
+  })();
+  let rollingMasterAdoptStop = false;
+  let rollingMasterAdoptLeaseLost: LeaseLostError | null = null;
+  let rollingMasterAdoptLoop: Promise<void> | null = null;
+  const waitForRollingMasterAdoptTick = async () => {
+    const step = 50;
+    let waited = 0;
+    while (
+      waited < rollingMasterAdoptPollMs &&
+      !rollingMasterAdoptStop &&
+      !opts?.signal?.aborted
+    ) {
+      await new Promise<void>((resolve) => setTimeout(resolve, step));
+      waited += step;
+    }
+  };
+  const adoptLandedMastersLocked = async () => {
+    await writeLock(async () => {
+      if (rollingMasterAdoptStop) return;
+      if (!segments.some((segment) => segment.status === "mastering")) return;
+      const adopted = await adoptLandedMasters(jobId, segments);
+      if (adopted.changed) await publishMasterResults(adopted.segments);
+    });
+  };
+  const startRollingMasterAdopt = () => {
+    if (rollingMasterAdoptLoop) return;
+    rollingMasterAdoptStop = false;
+    rollingMasterAdoptLeaseLost = null;
+    rollingMasterAdoptLoop = (async () => {
+      while (!rollingMasterAdoptStop && !opts?.signal?.aborted) {
+        try {
+          if (segments.some((segment) => segment.status === "mastering")) {
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
+            await adoptLandedMastersLocked();
+          }
+        } catch (err) {
+          if (err instanceof LeaseLostError) {
+            rollingMasterAdoptLeaseLost = err;
+            rollingMasterAdoptStop = true;
+            return;
+          }
+          console.warn(
+            `[Job ${jobId}] master adopt:`,
+            err instanceof Error ? err.message : err
+          );
+        }
+        await waitForRollingMasterAdoptTick();
+      }
+    })();
+    void rollingMasterAdoptLoop.catch((err) => {
+      console.warn(
+        `[Job ${jobId}] master adopt:`,
+        err instanceof Error ? err.message : err
+      );
+    });
+  };
+  const stopRollingMasterAdopt = async () => {
+    rollingMasterAdoptStop = true;
+    const loop = rollingMasterAdoptLoop;
+    rollingMasterAdoptLoop = null;
+    if (loop) await loop.catch(() => undefined);
+    if (rollingMasterAdoptLeaseLost) throw rollingMasterAdoptLeaseLost;
+  };
   const speechRate: SpeechRate = { chars: 0, seconds: 0 };
   // Clone voices only: reference pitch profile for the per-section squeak guard.
   const squeakGuard = await resolveSqueakGuard({
@@ -3574,7 +3659,7 @@ async function runClaimedTick(
           qaDeferred: synthesized.qaDeferred === true,
           sourceText: sections[index],
           premastered: synthesized.mastered,
-          playNow: clonePin === "omnivoice" && omnivoicePlaysBeforeMaster(index),
+          playNow: openingPlaysBeforeMaster(index),
         });
         if (!stored.ready) {
           const durationSeconds = sectionDurationForStore({
@@ -3701,11 +3786,10 @@ async function runClaimedTick(
               replaceOmniVoiceSection(index, stored.path, audio, contentType, durationSec),
           });
         }
-        const openingUnmastered = clonePin === "omnivoice";
         if (
           liveJoinOn &&
           stored.path.endsWith(".mp3") &&
-          (stored.mastered || (openingUnmastered && omnivoicePlaysBeforeMaster(index)))
+          (stored.mastered || (openingUnmastered && openingPlaysBeforeMaster(index)))
         ) {
           // The section is ready once its file is stored. The rolling
           // playback file catches up on its own queue, in batches, and
@@ -3940,7 +4024,7 @@ async function runClaimedTick(
           crossfadeMs:
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
           liveJoinOn,
-          openingUnmastered: clonePin === "omnivoice",
+          openingUnmastered,
         });
       } finally {
         // The render joined the warm. Keep the slot so a restart probe
@@ -4601,41 +4685,48 @@ async function runClaimedTick(
           Number.isFinite(claimsPerTick) ? claimsPerTick : "deadline"
         }`
       );
-      await runRollingIndexPool({
-        concurrency: maxClaim,
-        gate: edgeGate,
-        shouldStop: () =>
-          providerCapFull || Boolean(stopAt && Date.now() >= stopAt),
-        claimNext: async () => {
-          if (claimsLeft <= 0) return null;
-          if (await takehomeLeaseStopped(jobId, lease)) {
-            throw new LeaseLostError(jobId);
-          }
-          const index = nextClaimableIndex(segments, total, claimedSet);
-          if (index === null) return null;
-          // Reserve the claim budget and the index before any await. A lane
-          // that finishes section 0 must not start a seventh section while
-          // later claims are still waiting on sections.json.
-          if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
-          claimedSet.add(index);
-          if (index !== 0) await awaitFrozenPersist();
-          if (index === 0) schedulePlaybackAfterSection0();
-          await writeWithLease(
-            jobId,
-            lease,
-            `UPDATE jobs SET next_section_index = ?, total_sections = ?,
-               status = 'processing', updated_at = unixepoch()
-             WHERE id = ? AND processing_lease_token = ?`,
-            [lowestUnclaimedAfter(segments, total, [...claimedSet]), total]
-          );
-          return index;
-        },
-        work: (index) =>
-          workSection(
-            index,
-            () => lowestUnclaimedAfter(segments, total, [...claimedSet])
-          ),
-      });
+      startRollingMasterAdopt();
+      try {
+        await runRollingIndexPool({
+          concurrency: maxClaim,
+          gate: edgeGate,
+          shouldStop: () =>
+            providerCapFull ||
+            rollingMasterAdoptLeaseLost !== null ||
+            Boolean(stopAt && Date.now() >= stopAt),
+          claimNext: async () => {
+            if (claimsLeft <= 0) return null;
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
+            const index = nextClaimableIndex(segments, total, claimedSet);
+            if (index === null) return null;
+            // Reserve the claim budget and the index before any await. A lane
+            // that finishes section 0 must not start a seventh section while
+            // later claims are still waiting on sections.json.
+            if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
+            claimedSet.add(index);
+            if (index !== 0) await awaitFrozenPersist();
+            if (index === 0) schedulePlaybackAfterSection0();
+            await writeWithLease(
+              jobId,
+              lease,
+              `UPDATE jobs SET next_section_index = ?, total_sections = ?,
+                 status = 'processing', updated_at = unixepoch()
+               WHERE id = ? AND processing_lease_token = ?`,
+              [lowestUnclaimedAfter(segments, total, [...claimedSet]), total]
+            );
+            return index;
+          },
+          work: (index) =>
+            workSection(
+              index,
+              () => lowestUnclaimedAfter(segments, total, [...claimedSet])
+            ),
+        });
+      } finally {
+        await stopRollingMasterAdopt();
+      }
     } else if (kokoroBook) {
       // Rolling pool for Drew / Walter / George.
       //
@@ -4731,33 +4822,34 @@ async function runClaimedTick(
       // sections 1+ must start without waiting for that opener.
       let localOpenerWork: Promise<void> | null = null;
       let localOpenerError: unknown = null;
-      if (
-        kokoroLocalOpenerConfigured() &&
-        kokoroLocalOpenerEnvSkipReason(provider.id) == null &&
-        !kokoroLocalOpenerBusy() &&
-        !(stopAt && Date.now() >= stopAt) &&
-        claimsLeft > 0 &&
-        nextClaimableIndex(segments, total, claimedSet) === 0
-      ) {
-        claimedSet.add(0);
-        if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
-        schedulePlaybackAfterSection0();
-        localOpenerWork = (async () => {
-          try {
-            const rendered = await renderSection(0, () =>
-              lowestUnclaimedAfter(segments, total, [...claimedSet])
-            );
-            await rendered.store();
-          } catch (err) {
-            if (err instanceof ProviderSlotBusyError) {
-              providerCapFull = true;
-            } else {
-              localOpenerError = err;
-            }
-          }
-        })();
-      }
       try {
+        startRollingMasterAdopt();
+        if (
+          kokoroLocalOpenerConfigured() &&
+          kokoroLocalOpenerEnvSkipReason(provider.id) == null &&
+          !kokoroLocalOpenerBusy() &&
+          !(stopAt && Date.now() >= stopAt) &&
+          claimsLeft > 0 &&
+          nextClaimableIndex(segments, total, claimedSet) === 0
+        ) {
+          claimedSet.add(0);
+          if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
+          schedulePlaybackAfterSection0();
+          localOpenerWork = (async () => {
+            try {
+              const rendered = await renderSection(0, () =>
+                lowestUnclaimedAfter(segments, total, [...claimedSet])
+              );
+              await rendered.store();
+            } catch (err) {
+              if (err instanceof ProviderSlotBusyError) {
+                providerCapFull = true;
+              } else {
+                localOpenerError = err;
+              }
+            }
+          })();
+        }
         await runRollingRenderPool({
           lanes: maxClaim,
           laneBudget: async () => {
@@ -4770,6 +4862,7 @@ async function runClaimedTick(
             providerCapFull ||
             kokoroDeployHold ||
             localOpenerError !== null ||
+            rollingMasterAdoptLeaseLost !== null ||
             Boolean(stopAt && Date.now() >= stopAt),
           claimNext: async () => {
             if (claimsLeft <= 0) return null;
@@ -4883,11 +4976,15 @@ async function runClaimedTick(
           },
         });
       } finally {
-        if (localOpenerWork) await localOpenerWork;
-        // The book finished on CPU before the L4 answered. Drop the warm
-        // POST so it does not keep the tick's fetch open.
-        if (gpuEligible && !gpuReady) gpuWarmAbort?.abort();
-        if (gpuEligible) leaveKokoroGpuBook(jobId);
+        try {
+          if (localOpenerWork) await localOpenerWork;
+          // The book finished on CPU before the L4 answered. Drop the warm
+          // POST so it does not keep the tick's fetch open.
+          if (gpuEligible && !gpuReady) gpuWarmAbort?.abort();
+          if (gpuEligible) leaveKokoroGpuBook(jobId);
+        } finally {
+          await stopRollingMasterAdopt();
+        }
       }
       if (localOpenerError !== null) throw localOpenerError;
     } else if (!modalPrefetchHandled) {
@@ -5317,7 +5414,7 @@ async function runClaimedTick(
         // `live.mp3` to finish. Do not wait for a join that is not running.
         void syncLiveSectionPlaylist(jobId, segments, {
           complete: true,
-          openingUnmastered: clonePin === "omnivoice",
+          openingUnmastered,
         }).catch(() => undefined);
       } else if (!covered) {
         supersedeLiveJoin(jobId);
