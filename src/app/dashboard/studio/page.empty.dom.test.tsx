@@ -5,7 +5,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetScreenCache } from "@/lib/nav/screen-cache";
 import { resetClientSearchForTests } from "@/lib/nav/client-search";
-import StudioIndexPage from "./page";
+import StudioIndexPage from "./studio-workspace";
 
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children?: React.ReactNode; href: string }) => (

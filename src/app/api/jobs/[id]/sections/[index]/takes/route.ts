@@ -2,11 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { handleApiError } from "@/lib/errors";
 import { requireOwnedJob } from "@/lib/auth/guard";
 import { listSectionTakes } from "@/lib/tts/studio-sections";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string; index: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const { id, index: rawIndex } = await context.params;
     await requireOwnedJob(request, id);

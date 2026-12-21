@@ -6,11 +6,14 @@ import { looksLikeAudio, MUSIC_BED_MAX_BYTES } from "@/lib/tts/studio-audio";
 import { readStudioState, writeStudioState } from "@/lib/tts/studio-sections";
 import { uploadFile } from "@/lib/storage";
 import { execute } from "@/lib/turso";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;
@@ -78,6 +81,8 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const { id } = await context.params;
     await requireOwnedJob(request, id);

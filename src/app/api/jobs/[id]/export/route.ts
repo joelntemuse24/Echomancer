@@ -3,6 +3,7 @@ import { handleApiError } from "@/lib/errors";
 import { requireOwnedJob, requireSession } from "@/lib/auth/guard";
 import { studioEntitled } from "@/lib/tts/studio-store";
 import { buildStudioExportOnHost } from "@/lib/tts/studio-audio-dispatch";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -26,6 +27,8 @@ export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;

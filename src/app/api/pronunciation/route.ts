@@ -9,8 +9,11 @@ import {
   validatePronunciationInput,
 } from "@/lib/tts/pronunciation-dict";
 import { requeueUserPhrase } from "@/lib/tts/studio-requeue";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export async function GET(request: NextRequest) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const jobId = request.nextUrl.searchParams.get("jobId");
@@ -23,6 +26,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     if (!(await studioEntitled(session.userId))) {
@@ -60,6 +65,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     if (!(await studioEntitled(session.userId))) {

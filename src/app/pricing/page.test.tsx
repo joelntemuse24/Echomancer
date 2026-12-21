@@ -77,6 +77,7 @@ describe("pricing page CTAs", () => {
     expect(html).not.toContain("Hours of narration, renewed each month.");
     expect(html).not.toContain("No subscription");
     expect(html).not.toContain("Studio features");
+    expect(html.toLowerCase()).not.toContain("studio");
     expect(html).toContain("Choose Go");
     expect(html).toContain("/sign-in?next=/pricing");
     expect(html).not.toContain("Current plan");

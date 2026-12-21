@@ -5,11 +5,14 @@ import { studioEntitled } from "@/lib/tts/studio-store";
 import { readStudioState } from "@/lib/tts/studio-sections";
 import { downloadFile } from "@/lib/storage";
 import { sniffAudioContentType } from "@/lib/tts/pcm-wav";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id } = await context.params;

@@ -9,11 +9,14 @@ import {
 } from "@/lib/tts/studio-sections";
 import { requeueStudioSections, studioJobBusyError } from "@/lib/tts/studio-requeue";
 import { remasterStudioSectionsOnHost } from "@/lib/tts/studio-audio-dispatch";
+import { studioUnavailableResponse } from "@/lib/features/studio-gate";
 
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string; index: string }> }
 ) {
+  const hidden = studioUnavailableResponse();
+  if (hidden) return hidden;
   try {
     const session = await requireSession(request);
     const { id, index: rawIndex } = await context.params;
