@@ -516,12 +516,36 @@ The take-home tick drives those lanes with a **rolling pool**
 next section the moment it frees, and mastering runs on a detached promise so
 the lane starts speaking again immediately. Kokoro sections 0 and 1 use
 `playNow`: the worker masters them locally and publishes `ready` without
-waiting on a Modal CPU master. A container-mastered MP3 is published as-is.
+waiting on a Modal CPU master. A container-mastered MP3 is published as-is,
+including when local `shouldSectionMaster` is off: `KOKORO_CONTAINER_MASTER=1`
+asks the Kokoro container to master, and `commitSectionAudio` stores that
+MP3 `ready` with `durationSeconds` and no `cpu_tasks` row. A WAV take with
+no container MP3 still enqueues the CPU master and is never published as
+`sections/NNNN.wav`. `TTS_SECTION_MASTER=0`,
+`TTS_MASTER_SKIP=1`, or a DeepFilter wet mix still keep container mastering
+off. `WORKER=1` and a local ffmpeg binary are not required.
 If local ffmpeg fails, a WAV take stays on the CPU master queue and is never
-written to `sections/NNNN.wav`. While that pool (and the local opener) is
-running, a poller snapshots `segments` under `writeLock`, adopts landed
-Modal CPU masters about every 1.5 s with the lock released, then merges
-only rows that are still `mastering` and publishes `live.m3u8`. Edge and
+written to `sections/NNNN.wav`. `storeSection` updates the in-memory
+`segments` list immediately, then coalesces `segments_json`, `current_section`,
+and `progress` Turso writes plus `repairLivePlaylist`: a flush starts at once
+when none is in flight, and sections that land during a flush share the next
+single UPDATE. While the live join is on, `first_section_at` is written
+only once section 0 is ready and `live.m3u8` exists. A retry or failure
+row updates that same snapshot, so an older flush cannot drop it. A landed
+master is merged into the current list under the same lock: a retry or
+failed row is kept, and the playlist wait and the Turso write are that
+flush, never a list captured before the wait. That flush is installed
+before the start-of-pass promotion, so a master that lands and then finds
+the CPU workspace unavailable is stored before the book is stopped.
+`next_section_index` only
+moves forward within the tick, including claim-only updates. A final flush
+runs before the pool exits. A playlist repair still copying waits out,
+up to 2s, before the tick returns, so it does not write `live.m3u8` into
+the next run; a writer stuck on a section read does not hold the tick.
+A lost lease still throws. While that pool (and the
+local opener) is running, a poller snapshots `segments` without waiting on
+those Turso writes, adopts landed Modal CPU masters about every 1.5 s, then
+merges only rows that are still `mastering` and publishes `live.m3u8`. Edge and
 Google rolling pools do the same when `CPU_RUNNER=modal`. The live playback join is not
 part of that promise: a section is ready when its audio is stored, and
 `extendLiveJoin` copy-joins up to 16 ready sections per ffmpeg pass on a
@@ -556,13 +580,13 @@ was 84-112 s on 4 of 10 measured starts. The image is the CPU fleet's
 Dockerfile built with `TORCH_INDEX=cu126 TORCH_CUDA=1`; **no CUDA wheel exists
 for the CPU fleet's torch 2.15.0**, so the GPU image pins 2.14.1, and the
 class refuses to boot when `torch.cuda.is_available()` is false rather than
-falling back to the CPU graph. So the L4 is **never on the first-audio
-path**: section 0 and section 1 always render on the CPU fleet. A book over
-5,000 words warms the L4 beside those opener sections. While that warm is
-in flight the pool holds only the two opener lanes, and sections 2+ stay
-unclaimed. Once the warm reports ready, later claims move to the L4. A
-failed warm restores the CPU lane budget. A book whose GPU is not ready
-finishes on CPU. It is its own Modal app, not a class on `echomancer-sowell`,
+falling back to the CPU graph. A book over 5,000 words warms the L4 as soon
+as the speakable text is known. While that warm is in flight the pool does
+not claim sections onto CPU or the local opener. Once the warm reports
+ready, the L4 renders sections 0, 1, 2…. A failed warm restores the CPU
+lane budget and the local opener. A book whose GPU is not ready finishes
+on CPU. Books of 5,000 words or fewer stay on the local opener and the CPU
+fleet. It is its own Modal app, not a class on `echomancer-sowell`,
 because that app is CPU-only by construction (its image has no CUDA wheels and
 `modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
 same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio
@@ -571,13 +595,13 @@ GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it
 on a torch or ONNX worker (`KOKORO_LOCAL=1` keeps every section on this
 host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
 `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`, even if the
-CPU fleet is ONNX. A book over 5,000 words warms the L4 beside section 0
-(`probeKokoroGpu` with a 120s wait, unawaited). While that probe is in
-flight `laneBudget` is the two opener lanes, and `claimNext` does not
-take section 2 or later, so those sections are free for the L4. Sections
-0 and 1 stay on CPU. After the L4 is ready, new claims go to the L4 and
-`laneBudget` is the L4 fleet cap (default 8, fair-shared across GPU
-books on this worker). A failed warm restores the CPU lane budget. A
+CPU fleet is ONNX. A book over 5,000 words warms the L4 as soon as the
+speakable text is known (`probeKokoroGpu` with a 120s wait, unawaited).
+While that probe is in flight `claimNext` does not take a section, so
+CPU and the local opener stay idle. After the L4 is ready, new claims
+including sections 0 and 1 go to the L4 and `laneBudget` is the L4 fleet
+cap (default 8, fair-shared across GPU books on this worker). A failed
+warm restores the CPU lane budget and the local opener. A
 claim that finds the fleet full waits for a slot. A 429 waits and
 retries the L4. A hard miss (5xx, timeout, network, header mismatch)
 keeps the rest of the tick on CPU and restores the CPU lane budget.

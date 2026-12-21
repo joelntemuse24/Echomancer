@@ -2766,16 +2766,12 @@ describe("a master that lands during the OmniVoice page", () => {
       return (
         sql.includes("segments_json = ?") &&
         sql.includes("current_section = ?") &&
-        !sql.includes("next_section_index") &&
         body?.includes('"status":"ready"') === true
       );
     });
     expect(landed.length).toBeGreaterThan(0);
-    // writeWithLease appends the job id and the lease. Three SET values
-    // plus those two is the whole call. Five caller values was the mismatch.
-    for (const { args } of landed) {
-      expect(args).toHaveLength(5);
-    }
+    // The landed master is one row of the coalesced snapshot, so the write
+    // also carries next_section_index. A short side UPDATE was the race.
     const { downloadFile } = await import("@/lib/storage");
     const { readHlsPlaylist } = await import("@/lib/player/live-playlist");
     const playlist = readHlsPlaylist(

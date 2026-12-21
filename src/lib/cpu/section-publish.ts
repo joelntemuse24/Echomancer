@@ -21,6 +21,7 @@ import {
   usableSectionDuration,
 } from "@/lib/tts/section-index";
 import { masterSectionBuffer, shouldSectionMaster } from "@/lib/tts/section-master";
+import { kokoroContainerMasterEnabled } from "@/lib/tts/kokoro-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 import type { JobSegment } from "@/lib/tts/types";
@@ -149,7 +150,8 @@ async function commitSectionAudioInner(input: {
   /**
    * Podcast-chain MP3 of `audio`, already mastered by the provider (the
    * Kokoro container). Published straight to the section key, with no CPU
-   * task, when mastering is on and no transcript check is pending.
+   * task, when no transcript check is pending. Local `shouldSectionMaster`
+   * does not gate this: the container already ran the podcast chain.
    */
   premastered?: Buffer;
   /**
@@ -253,7 +255,37 @@ async function commitSectionAudioInner(input: {
     }
   }
 
-  const masterOn = shouldSectionMaster();
+  if (premasteredMp3) {
+    const raw = await uploadFile(
+      `audiobooks/${input.jobId}`,
+      `raw/${padSectionIndex(input.index)}.${input.extension}`,
+      input.audio,
+      input.contentType
+    );
+    const published = await applyStudioToSectionAudio(
+      input.jobId,
+      input.index,
+      premasteredMp3
+    );
+    const uploaded = await uploadFile(
+      `audiobooks/${input.jobId}`,
+      sectionObjectName(input.index, "mp3"),
+      published,
+      "audio/mpeg"
+    );
+    return {
+      ready: true,
+      path: uploaded.path,
+      rawPath: raw.path,
+      contentType: "audio/mpeg",
+      mastered: true,
+      durationSeconds: durationOfBuffer(published),
+    };
+  }
+
+  const masterOn =
+    shouldSectionMaster() ||
+    (kokoroContainerMasterEnabled() && input.extension === "wav");
   if (!masterOn && !input.qaDeferred) {
     const published = await applyStudioToSectionAudio(
       input.jobId,
@@ -341,33 +373,6 @@ async function commitSectionAudioInner(input: {
       rawPath: raw.path,
       contentType: input.contentType,
       mastered: false,
-      durationSeconds: durationOfBuffer(published),
-    };
-  }
-
-  if (
-    input.premastered &&
-    input.chain === "podcast" &&
-    !input.qaDeferred &&
-    !isEmptyOrSilentAudio(input.premastered)
-  ) {
-    const published = await applyStudioToSectionAudio(
-      input.jobId,
-      input.index,
-      input.premastered
-    );
-    const uploaded = await uploadFile(
-      `audiobooks/${input.jobId}`,
-      sectionObjectName(input.index, "mp3"),
-      published,
-      "audio/mpeg"
-    );
-    return {
-      ready: true,
-      path: uploaded.path,
-      rawPath: raw.path,
-      contentType: "audio/mpeg",
-      mastered: true,
       durationSeconds: durationOfBuffer(published),
     };
   }
@@ -732,7 +737,12 @@ export async function promoteFinishedSections(
       continue;
     }
     let master = await getCpuTask(masterId);
-    if (!master && segment.rawPath && shouldSectionMaster()) {
+    if (
+      !master &&
+      segment.rawPath &&
+      (shouldSectionMaster() ||
+        (kokoroContainerMasterEnabled() && extensionOf(segment.rawPath) === "wav"))
+    ) {
       await enqueueCpuTask({
         id: masterId,
         kind: "master",
@@ -815,7 +825,12 @@ export async function promoteFinishedSections(
       });
       continue;
     }
-    if (!master && segment.rawPath && !shouldSectionMaster()) {
+    if (
+      !master &&
+      segment.rawPath &&
+      !shouldSectionMaster() &&
+      !(kokoroContainerMasterEnabled() && extensionOf(segment.rawPath) === "wav")
+    ) {
       const audio = await downloadFile(segment.rawPath);
       const published = await applyStudioToSectionAudio(jobId, segment.index, audio);
       const extension = extensionOf(segment.rawPath);
@@ -908,7 +923,11 @@ export async function recoverOrphanRawSections(input: {
   }
 
   const park = async (index: number, rawPath: string, hasMaster: boolean) => {
-    if (shouldSectionMaster() && !hasMaster) {
+    if (
+      (shouldSectionMaster() ||
+        (kokoroContainerMasterEnabled() && extensionOf(rawPath) === "wav")) &&
+      !hasMaster
+    ) {
       await enqueueCpuTask({
         id: cpuTaskId("master", input.jobId, index),
         kind: "master",

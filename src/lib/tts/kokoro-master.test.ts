@@ -37,6 +37,26 @@ describe("kokoro container mastering", () => {
     ).toBe(false);
   });
 
+  it("turns on with KOKORO_CONTAINER_MASTER=1 and no WORKER or local master flags", () => {
+    expect(
+      kokoroContainerMasterEnabled({
+        KOKORO_CONTAINER_MASTER: "1",
+      } as NodeJS.ProcessEnv)
+    ).toBe(true);
+    expect(
+      kokoroContainerMasterEnabled({
+        KOKORO_CONTAINER_MASTER: "1",
+        TTS_MASTER_SKIP: "1",
+      } as NodeJS.ProcessEnv)
+    ).toBe(false);
+    expect(
+      kokoroContainerMasterEnabled({
+        KOKORO_CONTAINER_MASTER: "1",
+        TTS_MASTER_DFN: "1",
+      } as NodeJS.ProcessEnv)
+    ).toBe(false);
+  });
+
   it("builds the same loudnorm string the section master uses", () => {
     const recipe = kokoroMasterRecipe();
     expect(recipe.measureAf).toContain(`${masterLoudnormAf()}:print_format=json`);
