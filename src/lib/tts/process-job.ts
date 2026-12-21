@@ -1085,13 +1085,14 @@ async function repairLivePlaylist(opts: {
   liveJoinOn: boolean;
   flush?: boolean;
   openingUnmastered?: boolean;
-}): Promise<void> {
-  if (!opts.liveJoinOn) return;
+}): Promise<boolean> {
+  if (!opts.liveJoinOn) return false;
   const first = opts.segments.find((segment) => segment.index === 0);
   if (!first || first.status !== "ready" || !first.path.endsWith(".mp3")) {
-    return;
+    return false;
   }
-  if (first.mastered !== true && opts.openingUnmastered !== true) return;
+  if (first.mastered !== true && opts.openingUnmastered !== true) return false;
+  const playlistPath = `audiobooks/${opts.jobId}/live.m3u8`;
   await syncLiveSectionPlaylist(opts.jobId, opts.segments, {
     complete: opts.flush === true,
     openingUnmastered: opts.openingUnmastered === true,
@@ -1101,7 +1102,7 @@ async function repairLivePlaylist(opts: {
       err instanceof Error ? err.message : err
     );
   });
-  if (!opts.flush && (await fileExists(`audiobooks/${opts.jobId}/live.m3u8`))) return;
+  if (!opts.flush && (await fileExists(playlistPath))) return true;
   await extendLiveJoin({
     jobId: opts.jobId,
     segments: opts.segments,
@@ -1115,6 +1116,7 @@ async function repairLivePlaylist(opts: {
       err instanceof Error ? err.message : err
     );
   });
+  return fileExists(playlistPath);
 }
 
 async function liveJoinHoldsLease(jobId: string, lease: string): Promise<boolean> {
@@ -2684,6 +2686,7 @@ async function runClaimedTick(
     if (!gpuReady) gpuWarmAbort?.abort();
     leaveKokoroGpuBook(jobId);
   };
+  try {
   if (gpuEligible && gpuWarmAbort) {
     enterKokoroGpuBook(jobId);
     const warmSignal = opts?.signal
@@ -2709,7 +2712,6 @@ async function runClaimedTick(
         logGpuWarmFailed();
       });
   }
-  try {
   const awaitFrozenPersist = async (): Promise<void> => {
     if (!frozenPersist) return;
     await frozenPersist;
@@ -2846,19 +2848,86 @@ async function runClaimedTick(
   const openingPlaysBeforeMaster = (index: number) =>
     (clonePin === "omnivoice" || kokoroBook) && omnivoicePlaysBeforeMaster(index);
   /**
+   * One snapshot writer for this tick. A direct `segments_json` UPDATE that
+   * races an in-flight snapshot can commit first and then be overwritten.
+   * Mutations bump `segmentEpoch`; a snapshot that is no longer current
+   * does not commit, and the next flush writes the newer list.
+   */
+  let segmentEpoch = 0;
+  let firstAudioPlaylistWritten = false;
+  let playlistRepairFlight: Promise<boolean> | null = null;
+  let playlistRepairWaited = false;
+  const section0Playable = (list: JobSegment[]): boolean => {
+    const first = list.find((segment) => segment.index === 0);
+    if (!first || first.status !== "ready" || !first.path.endsWith(".mp3")) return false;
+    if (first.mastered !== true && !openingUnmastered) return false;
+    return true;
+  };
+  const playlistAllowsFirstAudio = async (list: JobSegment[]): Promise<boolean> => {
+    if (!section0Playable(list)) return false;
+    if (!liveJoinOn) return true;
+    if (firstAudioPlaylistWritten) return true;
+    const playlistPath = `audiobooks/${jobId}/live.m3u8`;
+    if (await fileExists(playlistPath)) {
+      firstAudioPlaylistWritten = true;
+      return true;
+    }
+    if (!playlistRepairFlight) {
+      const attempt = repairLivePlaylist({
+        jobId,
+        lease,
+        segments: list,
+        joinKinds: packed.map((section) => section.joinKind),
+        crossfadeMs:
+          typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
+        liveJoinOn,
+        openingUnmastered,
+      });
+      const flight = attempt.finally(() => {
+        if (playlistRepairFlight === flight) playlistRepairFlight = null;
+      });
+      playlistRepairFlight = flight;
+    }
+    const flight = playlistRepairFlight;
+    if (!playlistRepairWaited && flight) {
+      playlistRepairWaited = true;
+      const wrote = await Promise.race([
+        flight,
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000)),
+      ]);
+      if (wrote) {
+        firstAudioPlaylistWritten = true;
+        return true;
+      }
+    }
+    if (await fileExists(playlistPath)) {
+      firstAudioPlaylistWritten = true;
+      return true;
+    }
+    return false;
+  };
+  /**
    * Persist a segment list that has newly playable sections, then extend
    * the rolling playlist. Start-of-pass promotion, a master that lands
    * during the page, and the tick-end adopt all come through here, so the
    * playlist grows with the row instead of waiting for the book to finish.
+   * The SQL stays the short update (segments, current section, progress).
+   * Bumping `segmentEpoch` first makes an older coalesced snapshot skip
+   * its commit and write this list on the next flush.
    */
   const publishMasterResults = async (next: JobSegment[]) => {
     const wasReady = readyIndexSet(segments);
     const nowReady = readyIndexSet(next);
     const newlyReady = [...nowReady].some((index) => !wasReady.has(index));
-    const timing = newlyReady
+    const stampFirst = newlyReady && (await playlistAllowsFirstAudio(next));
+    const timing = stampFirst
       ? `first_section_at = COALESCE(first_section_at, unixepoch()),
          last_section_at = unixepoch(),`
-      : "";
+      : newlyReady
+        ? `last_section_at = unixepoch(),`
+        : "";
+    segments = next;
+    segmentEpoch += 1;
     await writeWithLease(
       jobId,
       lease,
@@ -2868,18 +2937,6 @@ async function runClaimedTick(
        WHERE id = ? AND processing_lease_token = ?`,
       [JSON.stringify(next), nowReady.size, narrationProgressPercent(nowReady.size, total)]
     );
-    segments = next;
-    if (!newlyReady) return;
-    await repairLivePlaylist({
-      jobId,
-      lease,
-      segments,
-      joinKinds: packed.map((section) => section.joinKind),
-      crossfadeMs:
-        typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
-      liveJoinOn,
-      openingUnmastered,
-    });
   };
   // A crash can leave raw takes on disk with an empty segments_json, so
   // orphan recovery still lists storage. Promotion only has work when a
@@ -3062,7 +3119,6 @@ async function runClaimedTick(
   let segmentWriteLoop: Promise<void> | null = null;
   let segmentWriteError: unknown = null;
   let pendingNextSectionIndex: number | null = null;
-  let firstAudioPlaylistWritten = false;
   const noteNextSectionIndex = (next: number) => {
     pendingNextSectionIndex =
       pendingNextSectionIndex == null
@@ -3070,64 +3126,30 @@ async function runClaimedTick(
         : Math.max(pendingNextSectionIndex, next);
   };
   const persistSegmentSnapshot = async () => {
+    const epoch = segmentEpoch;
     const snapshot = segments.slice();
     const done = readyCount(snapshot);
     const nextIndex =
       pendingNextSectionIndex ?? lowestUnclaimedAfter(snapshot, total, []);
     const anyReady = snapshot.some((segment) => segment.status === "ready");
-    if (anyReady) {
-      const section0Ready = snapshot.some(
-        (segment) => segment.index === 0 && segment.status === "ready"
-      );
-      if (section0Ready && !firstAudioPlaylistWritten) {
-        firstAudioPlaylistWritten = true;
-        // Write the playlist before first_section_at so the player does not
-        // fetch live.m3u8 while that row is already marked started. A stuck
-        // playlist writer must not hold the section flush.
-        await Promise.race([
-          repairLivePlaylist({
-            jobId,
-            lease,
-            segments: snapshot,
-            joinKinds: packed.map((section) => section.joinKind),
-            crossfadeMs:
-              typeof ttsOptions.crossfadeMs === "number"
-                ? ttsOptions.crossfadeMs
-                : undefined,
-            liveJoinOn,
-            openingUnmastered,
-          }),
-          new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
-        ]);
-      }
-      await writeWithLease(
-        jobId,
-        lease,
-        `UPDATE jobs SET next_section_index = ?, segments_json = ?, progress = ?,
-           current_section = ?, total_sections = ?, tts_options = ?,
-           first_section_at = COALESCE(first_section_at, unixepoch()),
-           last_section_at = unixepoch(),
-           clone_wait_started_at = NULL,
-           status = 'processing', updated_at = unixepoch()
-         WHERE id = ? AND processing_lease_token = ?`,
-        [
-          nextIndex,
-          JSON.stringify(snapshot),
-          narrationProgressPercent(done, total),
-          done,
-          total,
-          JSON.stringify(ttsOptions),
-        ]
-      );
-      job.clone_wait_started_at = null;
-      schedulePlaylistRepair();
+    const stampFirst = anyReady && (await playlistAllowsFirstAudio(snapshot));
+    if (segmentEpoch !== epoch) {
+      segmentWriteDirty = true;
       return;
     }
+    const timing = stampFirst
+      ? `first_section_at = COALESCE(first_section_at, unixepoch()),
+         last_section_at = unixepoch(),`
+      : anyReady
+        ? `last_section_at = unixepoch(),`
+        : "";
     await writeWithLease(
       jobId,
       lease,
       `UPDATE jobs SET next_section_index = ?, segments_json = ?, progress = ?,
          current_section = ?, total_sections = ?, tts_options = ?,
+         ${timing}
+         ${anyReady ? "clone_wait_started_at = NULL," : ""}
          status = 'processing', updated_at = unixepoch()
        WHERE id = ? AND processing_lease_token = ?`,
       [
@@ -3139,6 +3161,9 @@ async function runClaimedTick(
         JSON.stringify(ttsOptions),
       ]
     );
+    if (stampFirst) job.clone_wait_started_at = null;
+    if (segmentEpoch !== epoch) segmentWriteDirty = true;
+    if (anyReady) schedulePlaylistRepair();
   };
   let playlistRepairDirty = false;
   let playlistRepairLoop: Promise<void> | null = null;
@@ -3219,6 +3244,7 @@ async function runClaimedTick(
           const landed = adoptedByIndex.get(current.index);
           if (landed?.status !== "ready") continue;
           segments = upsertSegment(segments, landed);
+          segmentEpoch += 1;
           changed = true;
         }
       });
@@ -3421,20 +3447,17 @@ async function runClaimedTick(
           ...current,
           ...(duration != null ? { durationSeconds: duration } : {}),
         });
-        try {
-          await writeWithLease(
-            jobId,
-            lease,
-            `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
-             WHERE id = ? AND processing_lease_token = ?`,
-            [JSON.stringify(segments)]
-          );
-          wrote = true;
-        } catch (err) {
-          if (!(err instanceof LeaseLostError)) throw err;
-        }
+        segmentEpoch += 1;
+        wrote = true;
       });
-      return wrote;
+      if (!wrote) return false;
+      try {
+        await flushSegmentWrites();
+      } catch (err) {
+        if (!(err instanceof LeaseLostError)) throw err;
+        return false;
+      }
+      return true;
     };
     /**
      * Speech for one section, up to the moment the provider returns audio.
@@ -3805,24 +3828,10 @@ async function runClaimedTick(
               status: nextStatus,
               error: synthesized.error,
             });
-            const done = readyCount(segments);
-            await writeWithLease(
-              jobId,
-              lease,
-              `UPDATE jobs SET next_section_index = ?, segments_json = ?, progress = ?,
-                 current_section = ?, total_sections = ?, tts_options = ?,
-                 status = 'processing', updated_at = unixepoch()
-               WHERE id = ? AND processing_lease_token = ?`,
-              [
-                nextWriteIndex(),
-                JSON.stringify(segments),
-                narrationProgressPercent(done, total),
-                done,
-                total,
-                JSON.stringify(ttsOptions),
-              ]
-            );
+            segmentEpoch += 1;
+            noteNextSectionIndex(nextWriteIndex());
           });
+          await flushSegmentWrites();
           console.warn(
             `[Job ${jobId}] section ${index} ${synthesized.error} — continuing`
           );
@@ -3912,6 +3921,7 @@ async function runClaimedTick(
           };
           await writeLock(async () => {
             segments = upsertSegment(segments, segment);
+            segmentEpoch += 1;
             noteNextSectionIndex(nextWriteIndex());
           });
           await flushSegmentWrites();
@@ -3939,6 +3949,7 @@ async function runClaimedTick(
 
         await writeLock(async () => {
           segments = upsertSegment(segments, segment);
+          segmentEpoch += 1;
           noteNextSectionIndex(nextWriteIndex());
         });
         await flushSegmentWrites();
@@ -4351,7 +4362,21 @@ async function runClaimedTick(
               indexes.length
             );
           };
-          const playback = listenerBufferMs(sections, segments, job.first_section_at, Date.now());
+            // `first_section_at` stays null until section 0 is playable and
+            // `live.m3u8` exists, so the library does not offer Play early.
+            // The clone page planner still has to see that audio has started,
+            // or a hole keeps every later section on a one-row first-light
+            // call and the book never reaches the incomplete-book failure.
+            const heardOpening = segments.some(
+              (segment) => segment.index === 0 && segment.status === "ready"
+            );
+            const playback = listenerBufferMs(
+              sections,
+              segments,
+              job.first_section_at ??
+                (heardOpening ? Math.floor(Date.now() / 1000) : null),
+              Date.now()
+            );
           let gpuIndexes = render;
           let yieldedGpu = false;
           // A long book keeps its own GPU under the ceiling. A short book
@@ -4569,6 +4594,7 @@ async function runClaimedTick(
                     attempts: prev?.attempts ?? 0,
                     error: CLONE_ENGINE_FAILED,
                   });
+                  segmentEpoch += 1;
                 }
                 await writeWithLease(
                   jobId,
@@ -4666,6 +4692,7 @@ async function runClaimedTick(
                     attempts: ledger.attempts,
                     error: prev?.error || "clone batch dropped this section",
                   });
+                  segmentEpoch += 1;
                 }
                 const done = readyCount(segments);
                 await writeWithLease(
@@ -4833,6 +4860,7 @@ async function runClaimedTick(
                     attempts: ledger.attempts,
                     error: prev?.error || "clone batch dropped this section",
                   });
+                  segmentEpoch += 1;
                 }
                 const done = readyCount(segments);
                 await writeWithLease(

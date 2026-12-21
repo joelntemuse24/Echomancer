@@ -529,7 +529,9 @@ written to `sections/NNNN.wav`. `storeSection` updates the in-memory
 `segments` list immediately, then coalesces `segments_json`, `current_section`,
 and `progress` Turso writes plus `repairLivePlaylist`: a flush starts at once
 when none is in flight, and sections that land during a flush share the next
-single UPDATE. A final flush runs before the pool exits, and a lost lease
+single UPDATE. While the live join is on, `first_section_at` is written
+only once section 0 is ready and `live.m3u8` exists. A retry or failure
+row updates that same snapshot, so an older flush cannot drop it. A final flush runs before the pool exits, and a lost lease
 still throws. While that pool (and the local opener) is
 running, a poller snapshots `segments` without waiting on those Turso writes,
 adopts landed Modal CPU masters about every 1.5 s, then merges

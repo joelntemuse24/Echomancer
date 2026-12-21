@@ -1174,4 +1174,113 @@ describe("Kokoro L4 handoff through the real tick", () => {
       await tick.catch(() => undefined);
     }
   }, 20_000);
+
+  it("keeps first_section_at null until section 0 is ready and live.m3u8 exists", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    let releaseSection0!: () => void;
+    const section0Held = new Promise<void>((resolve) => {
+      releaseSection0 = resolve;
+    });
+    gpuFetch({
+      warm: true,
+      render: async (body) => {
+        if ((body.sectionIndex ?? 0) === 0) await section0Held;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await vi.waitFor(async () => {
+        const stored = segmentsOf(await jobRow(JOB_ID));
+        expect(stored.some((segment) => segment.index > 0 && segment.status === "ready")).toBe(
+          true
+        );
+      }, { timeout: 15_000, interval: 50 });
+      const early = await jobRow(JOB_ID);
+      expect(early?.first_section_at).toBeNull();
+      expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(false);
+      releaseSection0();
+      await vi.waitFor(async () => {
+        expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(true);
+        expect((await jobRow(JOB_ID))?.first_section_at).toEqual(expect.any(Number));
+      }, { timeout: 15_000, interval: 50 });
+      const playlist = (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString("utf8");
+      expect(playlist).toContain("live/0000.mp3");
+    } finally {
+      releaseSection0();
+      await tick.catch(() => undefined);
+    }
+  }, 25_000);
+
+  it("keeps a retry row written while a segments_json snapshot is in flight", async () => {
+    process.env.KOKORO_GPU = "0";
+    await seedKokoroJob({ text: "The harbor was quiet after the rain. ".repeat(80) });
+    await stubConcat();
+    const providers = await import("@/lib/tts/providers");
+    const calls: number[] = [];
+    const fake = createFakeProvider(async (input) => {
+      const index = input.sectionIndex ?? 0;
+      calls.push(index);
+      if (index === 1) throw new Error("section failed");
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    fake.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(fake);
+
+    let releaseWrite!: () => void;
+    let held = false;
+    const turso = await import("@/lib/turso");
+    const realExecute = turso.execute.bind(turso);
+    vi.spyOn(turso, "execute").mockImplementation(async (sql, args) => {
+      const text = String(sql);
+      if (text.includes("UPDATE jobs SET") && text.includes("segments_json") && !held) {
+        held = true;
+        await new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+      }
+      return realExecute(sql, args);
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 4,
+      deadlineMs: Date.now() + 30_000,
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(held).toBe(true);
+        expect(calls).toContain(1);
+      }, { timeout: 15_000, interval: 20 });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      releaseWrite();
+      await tick;
+      const stored = segmentsOf(await jobRow(JOB_ID));
+      expect(stored.find((segment) => segment.index === 0)?.status).toBe("ready");
+      expect(stored.find((segment) => segment.index === 1)?.status).toMatch(/retry|failed/);
+    } finally {
+      releaseWrite?.();
+      await tick.catch(() => undefined);
+    }
+  }, 20_000);
 });
