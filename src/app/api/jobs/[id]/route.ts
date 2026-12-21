@@ -11,7 +11,6 @@ import {
   scheduleDeletedJobPurge,
   softDeleteJob,
 } from "@/lib/jobs/delete-owned-job";
-import { forgetModalCloneJob } from "@/lib/tts/providers/modal-clone";
 import { serializeJob } from "@/lib/jobs/serialize";
 import { withDirectDownloadUrl } from "@/lib/jobs/direct-download";
 import { resumeFields } from "@/lib/player/playback-position";
@@ -221,7 +220,6 @@ export async function DELETE(
     // long book can outlast this function; a retry of an already-deleted row
     // still reaches this point and purges again.
     await softDeleteJob(job.id, job.user_id);
-    forgetModalCloneJob(job.id);
     // Stop a finalize that is already in flight before its files go away. A
     // worker holds the lease and would otherwise publish (`ready`) a row the
     // user just deleted, or upload a full file long after the delete.

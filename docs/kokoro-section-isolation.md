@@ -8,9 +8,9 @@ of the Kokoro fleet. Other books slowed down on that one process.
 
 Celery, SQS, and Sidekiq keep the message small: a job id, not the audio.
 A worker pool owns one kind of work. The process that decides the next
-section does not also run ffmpeg for every section of every book. The S2
-clone path already follows that shape. The container writes each MP3 to R2
-and returns `storage_key`. The worker stores metadata.
+section does not also run ffmpeg for every section of every book. The
+container writes each MP3 to R2 and returns `storage_key`. The worker
+stores metadata.
 
 ## Two shapes
 
@@ -41,4 +41,4 @@ downloads that body. Turning the flag on does not move the bytes to R2.
 
 Deploy `echomancer-sowell` so `speak()` uploads the section and returns
 JSON only. Then point the live join at a per-book Modal CPU task. Leave
-`echomancer-s2-clone` at `min_containers` 0 and `max_containers` 1.
+`echomancer-omnivoice` at `min_containers` 0.

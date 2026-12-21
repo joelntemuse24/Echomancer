@@ -7,8 +7,7 @@
  * and a preview object first appearing on disk minutes later. The old code path
  * explained it exactly:
  *
- *   1. `POST` called `provider.synthesize` → the S2 adapter, whose cold branch
- *      waits up to `MODAL_S2_COLD_WAIT_MS` (150 s) for a snapshot restore.
+ *   1. `POST` called `provider.synthesize` and waited on a cold model start.
  *   2. Vercel kills the function at 60 s, so that wait cannot finish.
  *   3. The GPU still rendered the line, but the request was already dead, so
  *      nothing was stored under the key the client needed.
@@ -18,7 +17,7 @@
  *
  *   - a stored clip is served with **no** provider call at all;
  *   - a missing clip is baked by Fish (`reference_id` of this clone) and
- *     stored under the fish key, even when the S2 pool is cold or unprobed;
+ *     stored under the fish key, even when a clone GPU is cold;
  *   - that bake does not call a Modal host and does not start a restore;
  *   - concurrent bakes share one Fish call;
  *   - a failure is terminal until Retry, and Retry waits out the backoff.
@@ -36,11 +35,6 @@ import {
 } from "@/lib/tts/clone-preview-store";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
 import { uploadFile } from "@/lib/storage";
-import { resetModalCloneRuntimeForTests } from "@/lib/tts/providers/modal-clone";
-import {
-  resetModalCloneWarmForTests,
-  setModalCloneWarmSpawnerForTests,
-} from "@/lib/tts/providers/modal-clone-warm";
 import {
   CLONE_PREVIEW_BACKOFF_MS,
   resetClonePreviewBakeForTests,
@@ -48,8 +42,6 @@ import {
 } from "@/lib/tts/clone-preview-job";
 
 const CLONE_ID = "e552d5a5-8f2f-484d-9399-800ddacba85c";
-const BATCH_HOST = "https://acme--echomancer-s2-clone-synthesize-batch.modal.run";
-const READY_HOST = "https://acme--echomancer-s2-clone-ready.modal.run";
 
 function fakeMp3(fill: number): Buffer {
   const bytes = Buffer.alloc(4096, fill);
@@ -121,13 +113,6 @@ function fishMp3(fill = 9) {
   });
 }
 
-function configureModal() {
-  process.env.MODAL_S2_TTS_URL = BATCH_HOST;
-  process.env.MODAL_S2_READY_URL = READY_HOST;
-  process.env.MODAL_S2_TOKEN = "test-token";
-  delete process.env.MODAL_S2_SYNTHESIZE_URL;
-}
-
 function previewRequest(method: "GET" | "POST") {
   return buildRequest(`/api/tts/clones/${CLONE_ID}/preview`, {
     userId: USER_A,
@@ -143,30 +128,21 @@ async function route() {
 beforeEach(async () => {
   await resetDatabase();
   process.env.FISH_API_KEY = "test-key";
-  resetModalCloneRuntimeForTests();
-  resetModalCloneWarmForTests();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   delete process.env.FISH_API_KEY;
-  delete process.env.MODAL_S2_TTS_URL;
-  delete process.env.MODAL_S2_TOKEN;
-  delete process.env.MODAL_S2_READY_URL;
-  delete process.env.MODAL_S2_SYNTHESIZE_URL;
   delete process.env.CLONE_TTS_PROVIDER;
   delete process.env.WORKER_URL;
   delete process.env.WORKER_SECRET;
-  resetModalCloneRuntimeForTests();
-  resetModalCloneWarmForTests();
   resetClonePreviewBakeForTests();
 });
 
 describe("a stored preview is a storage read", () => {
-  it("serves the S2 take with zero outbound calls", async () => {
+  it("serves the stored s2-pro take with zero outbound calls", async () => {
     const clone = await makeClone();
-    configureModal();
     const stored = fakeMp3(11);
     await putObject(
       clonePreviewWritePath(voiceOf(clone), planFor(clone), PREVIEW_TEXT, "s2-pro")!,
@@ -199,7 +175,6 @@ describe("a stored preview is a storage read", () => {
     })!;
     const stored = fakeMp3(5);
     await putObject(legacy, stored);
-    configureModal();
     const { calls } = recordFetch(() => {
       throw new Error("legacy preview must not synthesize");
     });
@@ -212,7 +187,7 @@ describe("a stored preview is a storage read", () => {
   });
 
   it("serves a take rendered by the other legitimate engine", async () => {
-    // A clone that previously previewed on direct Fish now books on S2. The Fish
+    // A clone that previously previewed on direct Fish now books on OmniVoice. The Fish
     // take is the same voice, so it must be found rather than re-rendered.
     const clone = await makeClone();
     const fishPath = clonePreviewStoragePath(
@@ -227,7 +202,6 @@ describe("a stored preview is a storage read", () => {
     )!;
     const stored = fakeMp3(7);
     await putObject(fishPath, stored);
-    configureModal();
 
     const { GET } = await route();
     const res = await GET(await previewRequest("GET"), routeParams({ id: clone.id }));
@@ -236,7 +210,7 @@ describe("a stored preview is a storage read", () => {
   });
 });
 
-describe("a cold S2 pool does not block the Fish preview", () => {
+describe("a cold clone GPU does not block the Fish preview", () => {
   function fishKey(clone: { id: string; fish_voice_id: string; model: string }) {
     const voice = voiceOf(clone);
     const plan = planFor(clone);
@@ -245,12 +219,6 @@ describe("a cold S2 pool does not block the Fish preview", () => {
 
   it("bakes through Fish and stores only the fish key", async () => {
     const clone = await makeClone();
-    configureModal();
-    delete process.env.MODAL_S2_READY_URL;
-    const spawned: string[][] = [];
-    setModalCloneWarmSpawnerForTests((command, args) => {
-      spawned.push([command, ...args]);
-    });
     const { calls } = recordFetch((call) => {
       if (call.url.includes("modal.run")) {
         return new Response("upstream unavailable", { status: 503 });
@@ -268,7 +236,6 @@ describe("a cold S2 pool does not block the Fish preview", () => {
     expect(calls[0]!.url).toBe("https://api.fish.audio/v1/tts");
     expect((calls[0]!.body as { reference_id?: string }).reference_id).toBe("fish-ref-vdh");
     expect(JSON.stringify(calls[0]!.body)).not.toMatch(/drama/i);
-    expect(spawned).toHaveLength(0);
 
     const fishPath = fishKey(clone);
     const s2Path = clonePreviewWritePath(voiceOf(clone), planFor(clone), PREVIEW_TEXT, "s2-pro")!;
@@ -284,7 +251,6 @@ describe("a cold S2 pool does not block the Fish preview", () => {
 
   it("does not render on Play when a bake is already claimed", async () => {
     const clone = await makeClone();
-    configureModal();
     process.env.WORKER_URL = "https://worker.test";
     process.env.WORKER_SECRET = "worker-secret";
     const { calls } = recordFetch(() => new Response("{}", { status: 202 }));
@@ -301,7 +267,6 @@ describe("a cold S2 pool does not block the Fish preview", () => {
 
   it("shares one Fish call across overlapping bakes", async () => {
     const clone = await makeClone();
-    configureModal();
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -326,7 +291,6 @@ describe("a cold S2 pool does not block the Fish preview", () => {
 
   it("stops after one failure until Retry's backoff has elapsed", async () => {
     const clone = await makeClone();
-    configureModal();
     let now = 1_700_000_000_000;
     setClonePreviewNowForTests(() => now);
     let attempts = 0;
@@ -493,7 +457,6 @@ describe("a cold S2 pool does not block the Fish preview", () => {
 
   it("keeps a retry refused by the worker clock from being started again", async () => {
     const clone = await makeClone();
-    configureModal();
     process.env.WORKER_URL = "https://worker.test";
     process.env.WORKER_SECRET = "worker-secret";
     let now = 1_700_000_000_000;

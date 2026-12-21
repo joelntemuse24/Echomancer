@@ -28,7 +28,6 @@ import {
 const ENV = {
   OMNIVOICE_TTS_URL: "https://omnivoice.example.modal.run",
   OMNIVOICE_TOKEN: "ov-token",
-  MODAL_S2_TTS_URL: "https://s2.example.modal.run",
 } as NodeJS.ProcessEnv;
 
 afterEach(() => {
@@ -206,10 +205,10 @@ describe("omnivoice prewarm", () => {
     expect(row).toMatchObject({ call_id: "fc-warm", path: "warm" });
   });
 
-  it("does not retry, and does not call S2 when the endpoint is unset", async () => {
+  it("does not retry when the OmniVoice endpoint is unset", async () => {
     const fetchImpl = vi.fn();
     const result = await postOmniVoiceWarm(
-      { MODAL_S2_TTS_URL: "https://s2.example.modal.run" } as NodeJS.ProcessEnv,
+      {} as NodeJS.ProcessEnv,
       fetchImpl as typeof fetch,
       5_000
     );

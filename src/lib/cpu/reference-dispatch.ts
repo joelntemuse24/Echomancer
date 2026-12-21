@@ -18,7 +18,7 @@ import {
   type CpuTaskRow,
 } from "@/lib/cpu/tasks";
 import { deleteFile, downloadFile, uploadFile } from "@/lib/storage";
-import { ModalCloneReferenceError } from "@/lib/tts/providers/modal-clone";
+import { ModalCloneReferenceError } from "@/lib/tts/clone-reference";
 import type { OmniVoiceReferenceCut } from "@/lib/tts/omnivoice-reference";
 
 type StoredCut =

@@ -18,7 +18,6 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     vi.unstubAllGlobals();
     delete process.env.OMNIVOICE_TTS_URL;
     delete process.env.OMNIVOICE_TOKEN;
-    delete process.env.MODAL_S2_TTS_URL;
     delete process.env.WORKER_URL;
     delete process.env.WORKER_SECRET;
   });
@@ -55,7 +54,6 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     await resetDatabase();
     process.env.OMNIVOICE_TTS_URL = "https://omnivoice.example.modal.run";
     process.env.OMNIVOICE_TOKEN = "ov-token";
-    process.env.MODAL_S2_TTS_URL = "https://s2.example.modal.run";
     await execute(
       `INSERT INTO cloned_voices
          (id, user_id, fish_voice_id, title, sample_storage_path, state, model)
@@ -166,7 +164,6 @@ describe("POST /api/capacity/omnivoice-warm", () => {
     await resetDatabase();
     process.env.WORKER_URL = "https://worker.example";
     process.env.WORKER_SECRET = "worker-secret";
-    process.env.MODAL_S2_TTS_URL = "https://s2.example.modal.run";
     await execute(
       `INSERT INTO cloned_voices
          (id, user_id, fish_voice_id, title, sample_storage_path, state, model)

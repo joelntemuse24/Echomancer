@@ -2,7 +2,7 @@
  * Modal's platform answers on the deployed hostname when the workspace
  * can no longer accept work. The body says the workspace is disabled.
  * Our handlers do not write that sentence: `modal/cpu_worker.py` has no
- * 404, and the S2 app does not either.
+ * 404.
  *
  * The November 2026 stop was confirmed on the workspace budgets tab:
  * a user-set budget was fully used and Modal reported UsageStopped.

@@ -27,7 +27,6 @@ against `2525b204`; this pass corrects claims that refresh left stale.
 **Companion docs:** `AGENTS.md` (agent/ops cheat sheet), `WORKER.md`
 (VM + pm2 + Caddy), `DEPLOYMENT.md`, `TURSO_R2_SETUP.md`, `README.md`.
 Procedures live in the runbooks, which this file does not duplicate:
-[`docs/s2-gpu-staging-runbook.md`](docs/s2-gpu-staging-runbook.md) (clone GPU),
 [`docs/cpu-modal-runbook.md`](docs/cpu-modal-runbook.md) (Modal CPU tasks),
 [`docs/sowell-voice-runbook.md`](docs/sowell-voice-runbook.md),
 [`docs/drew-walter-voice-runbook.md`](docs/drew-walter-voice-runbook.md),
@@ -62,8 +61,7 @@ here is not a live-host probe. Read each claim as one of these:
 - This refresh did not render a book, run tests or lint, or call a live
   endpoint. Refreshed claims are taken from source at `3131bbc1` (#463). The
   other verification limits below are carried forward from earlier audits.
-- Which Modal image versions are deployed, whether the live S2 image already
-  carries `@modal.concurrent(max_inputs=2)`, and which `*_ENABLED` voice
+- Which Modal image versions are deployed, and which `*_ENABLED` voice
   flags are set on Vercel and the VM. Source defaults are stated; live
   values are not.
 - Snapshot coverage per GPU type. The runbook's rule is 2–3 snapshots per GPU
@@ -77,14 +75,8 @@ here is not a live-host probe. Read each claim as one of these:
 - The take-home worker runs on an always-on VM reported as Contabo. The
   worker code does not name a cloud vendor (`src/worker/takehome-server.ts`);
   "Contabo" is that report, not a string the process checks.
-- `MODAL_S2_TTS_URL`, `MODAL_S2_READY_URL`, and `MODAL_S2_SYNTHESIZE_URL` were
-  reported set on Vercel. The repo does not store those hostnames. A ready
-  URL is never derived from the batch URL.
 - The default clone app when configured is `echomancer-omnivoice`; its live
-  autoscaler settings are not verified here. The carried report for the
-  pinned-modal production `echomancer-s2-clone` autoscaler is `min_containers=0`,
-  `max_containers=1`. Any change needs explicit owner approval. Do not run
-  `scripts/s2/set-live-autoscaler.py` or runbook step 8c to raise it.
+  autoscaler settings are not verified here.
 
 **GPU guard rails that are Implemented in source:**
 
@@ -92,42 +84,17 @@ here is not a live-host probe. Read each claim as one of these:
   (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`): L4 by default,
   A10G allowed, `min_containers=0`, scaledown default 10s with
   `OMNIVOICE_SCALEDOWN_SECONDS` clamped to at most 10.
-- The already-pinned-`modal` app is `echomancer-s2-clone`
-  (`modal/s2_clone_service.py`, resolved by `s2_contract.resolve_app_name`;
-  a bare deploy targets staging unless `S2C_ALLOW_PRODUCTION=1`, see §14).
-  Code default `S2C_VERSION` is `"10"` (the snapshot/object-shape version).
-  Code default `S2C_ENGINE` is `v9` (`modal/s2_batch.py`), so a plain deploy
-  keeps the v9 decode loop. GPU defaults to `H100!` and batch width to 32
-  (`S2B_GPU`, `S2B_BATCH` in `modal/s2_batch.py`). This audit did not compute
-  a `snapshot_fingerprint`; the id quoted in the previous audit was for
-  version 9 and is stale.
-- `container_limits` in `modal/s2_contract.py`: `min_containers` is always 0,
-  `S2C_MAX_CONTAINERS` defaults to 1 (clamp 1–64), `S2C_SCALEDOWN` 300 s,
-  `S2C_BUFFER_CONTAINERS` 0. `/ready` keeps reporting the deploy-time env,
-  and a plain `modal deploy` resets an autoscaler override back to the baked
-  cap.
-- The apply path refuses `max_containers` above 1 on the production app
-  unless `S2_ALLOW_PROD_CAP_ABOVE_1=1`, and it exits before importing Modal.
-  `scripts/s2/drain-stuck-calls.py` refuses `--restore-max` above that clamp
-  before it brakes. Parsers in `scripts/s2` set `allow_abbrev=False`.
+- A stored `modal` pin is still readable. An unfinished book on that pin
+  fails with "This book's voice engine is no longer available. Make the
+  audiobook again." A ready book keeps its stored audio. New books are
+  never pinned to `modal`.
 - Pytest under `modal/` strips `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, and
   `MODAL_PROFILE`, points `MODAL_CONFIG_PATH` at an empty file, refuses DNS
   and connections to `*.modal.com` / `*.modal.run`, and makes
   `Client.from_env` raise (`modal/no_live_modal.py`, `modal/conftest.py`).
-- `@modal.concurrent(max_inputs=2)` on `S2CloneWorker` lets one
-  `render_batch` and one light input share the GPU, so a status probe cannot
-  push `render_batch` onto a second H100 (book `db7d3d90`, 2026-11-19, is the
-  incident the source comment names). With `MODAL_S2_CONTROL_URL` set the
-  worker submits through the CPU-only `s2_control` function and does not
-  POST the GPU web endpoints. A 429 is the busy-not-cold backstop.
-- `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) is the worker lease count
-  (`modal_gpu_leases`), not the container cap.
 
 There is no per-account or global character allowance on clone generation.
-`MODAL_S2_USER_DAILY_CHARS` and `MODAL_S2_GLOBAL_DAILY_CHARS` are inert.
-Usage is still written to `usage_logs` (`action: "modal_s2_clone"`), and a
-failed insert does not stop the book (`recordModalCloneUsage` in
-`src/lib/tts/providers/modal-clone-guard.ts`). There are no per-book or daily dollar or wall-time caps, and no reservation
+There are no per-book or daily dollar or wall-time caps, and no reservation
 ledger. Per-call HTTP waits and function timeouts still apply. A real provider auth, quota, or billing
 error is still an error and keeps the provider's message.
 
@@ -194,7 +161,7 @@ not a ceiling the code enforces.
 | Objects | Cloudflare R2 (`src/lib/r2-storage.ts`), local disk when R2 is unset. |
 | Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Pushes to `main` auto-deploy via `.github/workflows/deploy-contabo.yml` (waits for `inflight=0` and `extractInflight=0`, fast-forwards `main`, runs `npm ci --omit=dev` on lockfile change, restarts pm2, and verifies `/health`). Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
 | Document extract | Warm child process of the worker (`POST /extract`, `src/worker/extract-child.ts`); Cloudflare `workers/extract` when that POST fails; Vercel as the last resort (§9). |
-| Clone GPU | Default when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set: `echomancer-omnivoice` (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`), L4 by default or A10G, `min_containers=0`, scaledown default and maximum 10s. Already-pinned-`modal`: `echomancer-s2-clone` (`modal/s2_clone_service.py`), Fish S2-Pro on H100 with GPU memory snapshots, `min_containers=0`, code-default `max_containers=1`, configured by `MODAL_S2_TTS_URL`. S2 submit/poll/cancel goes through CPU-only `s2_control` at `MODAL_S2_CONTROL_URL`. |
+| Clone GPU | Default when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set: `echomancer-omnivoice` (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`), L4 by default or A10G, `min_containers=0`, scaledown default and maximum 10s. Otherwise the direct Fish API speaks the clone. A stored `modal` pin fails an unfinished book and does not change narrator. |
 | Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), George (`bm_george`), and Walter (`sowell`). `cpu=2`, `memory=6144` (torch and the measured ONNX default), `min_containers=0`, `max_containers` from `SOWELL_MAX_CONTAINERS` (containers, default 16, clamp 1–16), `scaledown_window` default 5 s. ONNX serves 4 calls per container, so the worker call cap is 48–64. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Long books can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, `KOKORO_GPU_MAX_CONTAINERS` default 8, clamp 1–16, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off) and the book is over 5,000 words. The tick warms the L4 as soon as the speakable text is known and does not claim CPU or local-opener sections while that probe is in flight. Once the probe is ready, the L4 renders sections 0, 1, 2…. A failed warm falls back to the local opener and the CPU fleet. |
 | CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, `extract`, and OmniVoice clone `reference` (cut + Cohere Transcribe 2 Nano) tasks when `CPU_RUNNER=modal`. `min_containers=0`, `CPU_MAX_CONTAINERS` default 4, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
 | Fish API | Direct Fish (`FISH_API_KEY`, `src/lib/tts/providers/fish.ts`): clone training (`POST /model`), clone synthesis when the book is pinned to `fish`, clone preview bakes, stored Clara books, Live Listen for clones. Native model id `s2.1-pro-free` (`FISH_NATIVE_FREE_MODEL`). |
@@ -215,8 +182,7 @@ not a ceiling the code enforces.
    VM with `POST $WORKER_URL/jobs` (§16, §19).
 4. **Queue, leases, admission.** The VM drain claims a lease
    (`claimTakehomeLease`), respecting per-user and global caps,
-   `takehome_fairness`, provider slots, and for clones one `modal_gpu_leases`
-   row per book. Every remote call is admitted by the remote-call layer,
+   `takehome_fairness`, and provider slots. Every remote call is admitted by the remote-call layer,
    which joins a call already in flight and refuses a stopped book
    (§19, §28, "Remote calls").
 5. **Freeze and section.** The first claim writes `speakable.txt` and
@@ -227,10 +193,10 @@ not a ceiling the code enforces.
    flight. Finalize waits for that write before it times the tree. Later ticks never re-split
    (§19 "Index invariant").
 6. **Render.** Each section index is bound to one synthesis call: Kokoro CPU,
-   Edge, Paradee, OmniVoice, S2, or Fish (§12, §14).
+   Edge, Paradee, OmniVoice, or Fish (§12, §14).
 7. **Master.** Each take is stored raw, then mastered to
    `sections/NNNN.mp3` with the voice EQ stage (`voiceEqStageAf`, the shared
-   warm curve) and loudnorm (−16 LUFS stock/Fish, −19 LUFS for the S2 chain).
+   warm curve) and loudnorm (−16 LUFS).
    A section is `ready` only once mastered (§19 "Queue hardening", §20).
 8. **Join and ready.** When every index is ready the job is `ready`; the join
    packet-copies mastered sections into `full.mp3` with crossfades and ID3
@@ -252,7 +218,7 @@ Catalog ids and the code that decides them: `src/lib/tts/standard-voice.ts`,
 | **Libby** | `libby` | Edge `en-GB-LibbyNeural` | Only while Esther is **not** ready |
 | **George** | `george` | Stock Kokoro `bm_george` | `georgeReady()` |
 | **Walter** | `sowell` | Kokoro (Walter pack) | `sowellReady()`; appended last |
-| Your clones | `clone:<uuid>` | OmniVoice by default when configured, else S2, else Fish | Owner's session |
+| Your clones | `clone:<uuid>` | OmniVoice by default when configured, else Fish | Owner's session |
 
 List order: Esther not ready → Drew, Ava, Libby, George (+ Walter). Esther
 ready → Drew, Esther, George (+ Walter). A voice whose endpoint is not ready
@@ -293,7 +259,7 @@ answers `409 PREVIEW_BAKE_FAILED` until the Retry button, which is
 `POST … { retry: true }` and still replays a stored take if one exists. Both
 methods need Fish configured. A stored preview
 is served `private, max-age=31536000, immutable`. Preview playback reads
-stored audio and does not call the S2 pool. Selecting a saved clone warms
+stored audio and does not call a clone GPU. Selecting a saved clone warms
 OmniVoice via `POST /api/capacity/omnivoice-warm`, dispatched through the
 take-home worker. A Kokoro row still warms that CPU app (§28).
 
@@ -303,10 +269,11 @@ pauses, joins, and titles. The player's listen-time `playbackRate`
 (0.8–1.5×) does not re-synthesize.
 
 A take-home clone book uses its stored `jobs.provider_pin` (`omnivoice`,
-`modal` for S2, or `fish`). A cold GPU pool parks the book for up to
-`MODAL_S2_DEFER_MS` (default 25 min). When the wait expires or is set to 0,
-the book fails. It does not switch engine. A legacy
-`drama3` pin is re-pinned before synthesis.
+`fish`, or a legacy `modal`). A cold OmniVoice pool parks the book. When
+the wait expires the book fails. It does not switch engine. An unfinished
+book still pinned to `modal` fails with "This book's voice engine is no
+longer available. Make the audiobook again." A legacy `drama3` pin is
+re-pinned to Fish before synthesis.
 
 ---
 
@@ -382,8 +349,6 @@ src/
   test/                        # harness, setup-env, acceptance/
 modal/
   omnivoice_worker.py, omnivoice_contract.py  # echomancer-omnivoice (default clone GPU when configured)
-  s2_clone_service.py          # echomancer-s2-clone (H100, snapshots, s2_control, ready)
-  s2_contract.py, s2_batch.py, s2_endpoints.py, s2_clone_warm.py, s2_compile_cache.py, …
   sowell_worker.py             # echomancer-sowell (Kokoro CPU voices)
   kokoro_gpu_worker.py         # echomancer-kokoro-gpu (Kokoro L4 GPU handoff for later sections)
   cpu_worker.py                # echomancer-cpu (master / whisper / concat / extract / reference)
@@ -637,7 +602,7 @@ Important columns on `jobs` (non-exhaustive):
 - Stream: `stream_cursor`, `stream_chars_used`, `stream_max_chars`
 - Lease: `processing_lease_token`, `lease_expires_at`, `processing_started_at`, `generation_started_at`
 - Output: `audio_storage_path`, `duration_seconds`, `price_estimate_eur`, `parent_job_id`, `error_message`, `warning`
-- Clone engine: `provider_pin` (`omnivoice` / `modal` for S2 / `fish`; a legacy `drama3` value is read and re-pinned, never synthesized), `clone_wait_started_at`
+- Clone engine: `provider_pin` (`omnivoice` / `fish`; a stored `modal` pin is still readable and an unfinished book on that pin fails; a legacy `drama3` value is read and re-pinned to Fish, never synthesized), `clone_wait_started_at`
 
 Statuses used in practice: `queued`, `waiting`, `processing`, `ready`, `failed`, `cancelled`. `waiting` is a take-home whose file is still being read. A claim that only matches `queued` and `processing` does not pick up a parked book. SQLite cannot alter a CHECK: when a live `jobs` table rejects `waiting` or `cancelled`, `ensureTtsJobColumns` copies the rows into a new table and renames it.
 
@@ -972,12 +937,10 @@ not carried across sections. The marks file is read beside packing and
 is not awaited, so a miss or a slow object does not hold first audio.
 Hosted temperature stays at the API default (0.7, 0.7).
 `FISH_S2_HOSTED_SAMPLING` is a separate switch that sends
-`MODAL_S2_SAMPLING` (default 0.9, 0.9) and
-`condition_on_previous_chunks`. 0.9 is not bundled with the tags: it
-changes variance on untagged sentences too, and fish-speech #1280 found
-higher temperatures add variability rather than making a tag stronger.
-The self-hosted container already samples at 0.9 and does not read this
-flag. While the performance flag is on, the section cache hashes the
+0.9, 0.9 and `condition_on_previous_chunks`. 0.9 is not bundled with the
+tags: it changes variance on untagged sentences too, and fish-speech
+#1280 found higher temperatures add variability rather than making a tag
+stronger. While the performance flag is on, the section cache hashes the
 spoken script and the variant gains `-perf` / `fish-performance-v1`, so
 a plain take and a tagged take do not collide. With the flag off the
 key stays the frozen section text and `fish-plain-v1`. Edge, Google,
@@ -1020,7 +983,7 @@ custom `<break>` markup (websocket 1007 "SSML is invalid"), so the same
 IR becomes punctuation breaths inside the stock speak/voice/prosody
 envelope. Rate / `speakingRate` stay unchanged.
 
-Fish whole-book, Live Listen, and Live Stream send cleaned words with no square-bracket cues. Headings are their own paragraph with ending punctuation. A book's own square brackets become parentheses before Fish synthesis. The published S2 allowlist (`fish-s2-cues.ts`) is what we drop, so a leftover tag is not spoken as a word. Edge still inserts `[break]` / `[long-break]` and strips every other square cue. The Google SSML mapper in `ssml-pauses.ts` still exists for the retired packer and its tests; Google Cloud TTS is not called. Fish section MP3s use cache variant `fish-plain-v1`. A clone on the self-hosted pool uses `s2-pro-modal-${cloneNarrationRecipeId()}` from `src/lib/tts/clone-narration-recipe.ts`, which is `s2-pro-modal-u560-m260-p220-400-960-a1` at the current constants (unit ceiling 560, paragraph merge 260, pauses 0.22/0.40/0.96, history anchor first). The old literal `s2-pro-modal-v1` is not written anymore. There is no `drama-3` variant. Edge and Google-shaped pause scripts stay `fish-cues-oneshot-v1`. Paradee uses `paradee-paragraph-v1`. An older cued take is not replayed. Picker previews speak `PREVIEW_TEXT`.
+Fish whole-book, Live Listen, and Live Stream send cleaned words with no square-bracket cues. Headings are their own paragraph with ending punctuation. A book's own square brackets become parentheses before Fish synthesis. The published S2 allowlist (`fish-s2-cues.ts`) is what we drop, so a leftover tag is not spoken as a word. Edge still inserts `[break]` / `[long-break]` and strips every other square cue. The Google SSML mapper in `ssml-pauses.ts` still exists for the retired packer and its tests; Google Cloud TTS is not called. Fish section MP3s use cache variant `fish-plain-v1`. An OmniVoice clone uses `omnivoiceCacheVariant`. A Fish clone uses `fish-plain-v1`, or `fish-performance-v1` while `FISH_S2_PERFORMANCE` is on. There is no `drama-3` variant. Edge and Google-shaped pause scripts stay `fish-cues-oneshot-v1`. Paradee uses `paradee-paragraph-v1`. An older cued take is not replayed. Picker previews speak `PREVIEW_TEXT`.
 
 The operator page at `/dashboard/player/[id]/markup` shows that Fish text for an allowlisted operator. It does not include the owner's email, name, or user id.
 
@@ -1398,48 +1361,32 @@ under the new key.
 | Piece | Role |
 |-------|------|
 | `FISH_API_KEY` | Native Fish API — create model + synthesize clones / Fish catalog |
-| `CLONE_TTS_PROVIDER` | `resolveCloneProviderPin` / `effectiveClonePin` (`src/lib/tts/process-job.ts`) use Fish for `fish` or leftover `openrouter`; `modal` uses S2 when configured, else Fish. Unset, `omnivoice`, or unknown values select OmniVoice when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set, else S2 when `MODAL_S2_TTS_URL` is set, else Fish. OmniVoice is GPU-only (Modal L4 by default, A10G allowed, `min_containers` 0, `scaledown_window` default 10s, any `OMNIVOICE_SCALEDOWN_SECONDS` override clamped to at most 10). The image bakes the weights and FlashInfer kernels and memory-snapshots the load. Opening the create page (`/`) or the voice page with a saved clone POSTs `{warm:true}` only when the viewer is signed in. That page-open hold is 60s after the container answers. A release stops the hold only when no visible tab remains, and a tab that is visible again, or an action warm, clears the stop. Selecting a clone, uploading, or Make lengthens the same warm to 2.5 minutes and does not start a second container. A signed-out page with only a saved pick does not POST. The browser skips a second visit or a second explicit post, and the route does the same for another tab. A claim younger than the worker accept is left in place when the worker says it has no slot yet. A status probe that times out or is not OK keeps the claim for the 180s window. Make audiobook does not send another: the book joins the open warm, and a second POST starts another GPU (`max_containers` is 2). A worker restart drops the in-memory slot and leaves the claim. The next request asks `POST /omnivoice-warm-status` and posts again only when that process has no slot. A joined book and a hold that already ended still have a slot, so the 3-minute claim is not dropped. An older worker answers 404 on that path. That answer is not proof the slot is gone, so the claim is kept for the 180s window and the warm is not posted again. A status that says the slot is live keeps the claim the same way. That call does not synthesize: `enter` restores the snapshot, and the handler returns. S2 is not called, and Drew and the other stock voices do not send it. One person gets one warm per 3 minutes. The class still idles after 10s, so the worker re-posts until 2.5 minutes after the container answers, and stops when that user's book is about to render so the render waits for the open warm call instead of starting a second GPU. An abandoned warm is the ~75s restore plus that 2.5 minute hold, about $0.05 at the L4 rate in `omnivoice_worker.py` ($0.80/h). A book started inside the hold pays the restore once. Scaledown after a real render stays 10s. After a batch returns, the next pending batch for that book is dispatched immediately, and that landed batch is mastered and published before the one after it is posted, so playback advances with each batch and the GPU does not idle until the next tick. A cached prefix that starts at section 0 is mastered while the GPU call for the first miss is in flight, and a hit after that miss is not mastered ahead of the hole. `live.m3u8` is written once section 0 is mastered and flushed again when the book is complete. A hung snapshot restore is killed at 90s (`STARTUP_TIMEOUT_S`) so Modal retries that container inside the same request. Each OmniVoice attempt is a `remote_calls` flight row (`provider` `omnivoice`) for rejoin and Stop. The follow-up skips the indexes that publish is mastering, so it does not render them again. A failed batch or a lost lease does not start another. A master that is aborted does not store `durationSeconds: 0`. A ready section with a missing or zero duration is measured from a header prefix, and that pass stops within a few seconds so the join is not waiting on the files. A tick that loses its lease puts the row back on the queue only when this token still matches, and only then does the wave claim again. A stolen lease is left alone. An open `remote_calls` row is closed when that flight is aborted or a later attempt for the same section succeeds. Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s when pause style is sparse) and trims the ends. The stored OmniVoice reference runs from the first transcribed word to the last sentence end within 20 s, plus the speaker's pause up to the next word (`OMNIVOICE_REFERENCE_MAX_SEC`, `OMNIVOICE_REFERENCE_VERSION` 6). Alignment is Cohere Transcribe 2 Nano. A miss uses the proportional silence trim. A take that is still long after that is kept. A take that is far too short, silent, or truncated is spoken again. After OmniVoice cannot finish, the book fails with "The voice engine didn't start. Try again." It does not move to S2 or Fish. With OmniVoice unconfigured, unset selects S2 when its URL is set, then Fish. Explicit `modal` selects S2 when configured, else Fish. `fish` is direct Fish only; a leftover `openrouter` value is read as `fish` because Drama 3 is gone. A take-home book pins its engine once (`jobs.provider_pin`). A stored `modal` pin stays on S2 after the default moves. A pinned book sets `allowFallback: false` per call. When OmniVoice fails after its retry budget the book fails and the pin stays `omnivoice`. Live listen throws that OmniVoice error and does not continue on Fish. There is no substitute voice: with no engine available the request fails visibly. |
+| `CLONE_TTS_PROVIDER` | `resolveCloneProviderPin` / `effectiveClonePin` (`src/lib/tts/clone-provider-pin.ts`) use Fish for `fish` or leftover `openrouter`. Unset, `omnivoice`, or unknown values select OmniVoice when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set, else Fish. An explicit `modal` value does not select a removed engine. OmniVoice is GPU-only (Modal L4 by default, A10G allowed, `min_containers` 0, `scaledown_window` default 10s, any `OMNIVOICE_SCALEDOWN_SECONDS` override clamped to at most 10). Opening the create page or the voice page with a saved clone posts `{warm:true}` only when the viewer is signed in. A clone book pins its engine once. A stored `modal` pin is readable; an unfinished book on that pin fails rather than changing narrator. There is no substitute voice. |
 | `POST /api/tts/clones/upload` | JSON presign `{ fileName, contentType, byteSize }` → PUT URL for `clones/<id>/sample.<ext>`. Ownership in `clone_uploads`. |
 | `POST /api/tts/clones` | JSON `{ uploadId, title?, accent?, youtube?, acceptQualityRisk? }` → download stored sample → browser-metric gate (`analyzeCloneSampleBuffer` on 16-bit WAV; fail → 422 `SAMPLE_QUALITY`, no Fish) → worker reference gate (`POST $WORKER_URL/reference-quality`; fail → 409 `SAMPLE_RISKY`, upload stays pending) → `cleanupCloneSample` → Fish `POST /model` → `cloned_voices` (same id, `accent` default `american`). `acceptQualityRisk: true` continues a risky sample; echo clips then get one DeepFilterNet pass. Optional `youtube` `{ videoId, startSec, endSec, consent: true }` stores the source URL, range, and consent time. Multipart rejected (`USE_PRESIGN`). App max **32 MB**; Vercel body is JSON-only. `REFERENCE_QUALITY_GATE=0` skips the worker check. |
 | Catalog id | `clone:<uuid>` · provider `fish` · `providerVoiceId` = Fish reference id |
-| Synth path | A book already stored as Andrew, Ava, Libby, Ryan, or Michelle → `edgeTtsProvider`. Heart → the Kokoro CPU app (`af_heart`). A book already stored as Clara → `fishTtsProvider` with curated `reference_id`. A book already stored as Randolph is played from its saved file and is not synthesized. User clones → OmniVoice when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set, then Modal S2-Pro when `MODAL_S2_TTS_URL` is set, then `fishTtsProvider` with the account `reference_id`. A stored `modal` pin skips OmniVoice. No OmniVoice URL and no S2 URL skips both. Legacy `fish-narrator`: Fish endpoint **without** `reference_id`. Never send OpenRouter catalog UUIDs as `reference_id`. The GPU class defaults to `max_containers=1` (`S2C_MAX_CONTAINERS`). Production `echomancer-s2-clone` stays `min_containers` 0 and `max_containers` 1. Raising it needs explicit owner approval. Step 8c of `docs/s2-gpu-staging-runbook.md` keeps `max_containers` at 1 after a deploy. Do not set it from `MODAL_S2_MAX_GPUS` (unset means no lease ceiling); that value is the worker lease count, not the container cap. A plain `modal deploy` resets an override back to the baked cap, and `/ready`/`status()` keep reporting the deploy-time value. `min_containers` stays 0. Source is `@modal.concurrent(max_inputs=2)`, so one render and one light input can share the GPU. Whether the live image already carries that value is not verified here. With `MODAL_S2_CONTROL_URL` set the worker does not POST the GPU web endpoints. A 429 `lane_busy` body stays `ModalCloneLaneBusyError` (busy, not cold). |
-| Clone engine pin | `jobs.provider_pin` (`omnivoice` / `modal` / `fish`) is written on the first tick that has a clone voice. A stored pin wins over the env, so an in-flight S2 book stays on S2. An OmniVoice failure fails the book. The pin stays `omnivoice`. It does not rewrite the pin to `fish` or `modal`. A client timeout does not rewrite it in that tick: the Modal class keeps the request until `CONTAINER_TIMEOUT_S` (600s), and the book is sealed until that cap so the next POST does not open a second GPU. Those timeouts fail the book once `MODAL_S2_DEFER_MS` is spent. The pin does not move to Fish. A cold S2 pool still parks (`clone_wait_started_at`, `MODAL_S2_DEFER_MS`, default 25 min) before the book fails. A legacy `drama3` row is re-pinned to `modal` or `fish` (`resolveLegacyDramaPin`) before any section renders, so Drama 3 is never called again. An S2 cold pool and a hard S2 provider fault share the defer clock (`deferForColdClonePool`, `MODAL_S2_DEFER_MS`, default 25 min) and then fails the book. It does not switch to Fish. A provider fault does not write `CLONE_PROVIDER_FAULT_WARNING`. `MODAL_S2_DEFER_MS=0` fails the book on that tick. The pin is not rewritten. |
-| Clone lanes | One book sends one HTTP batch call at a time on its own H100 (`MODAL_S2_BATCH_SIZE`, default 24, max 32). A second book queues on that same GPU. Production `max_containers` stays 1, so it never opens a second H100. `modal_gpu_leases` still counts toward `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) and `MODAL_S2_MAX_GPUS_PER_USER` (unset means no per-user lease ceiling); those counters do not raise the container cap. `MODAL_S2_SECTION_CONCURRENCY` (default 4, max 8) is only the legacy fan-out claim size (`cloneTakehomeFanoutCap`); a book wave does not take that slot and does not open a second lane. The deploy-time and production live cap stay `max_containers` 1 until the owner approves a change. **Rows per call is the throughput knob, not lanes**: a container decodes every row of a call in one batch (measured 2.9x realtime for a one-row call, 35–65x for a full one), so `planModalCloneLanes` fills a call toward `batch` before opening the next and the tick claims up to `batch` sections. The old round-robin split made 5 sections into four 1-row calls, which all landed on one container on `job db10a6d6` and ran at 2.93x (246s of audio in 84s of GPU wall) instead of ~24s. A cold call's character cap is derived from the **wait a call can actually be granted**, not from the steady-state timeout: `modalLaneCharCap` = (`MODAL_S2_COLD_WAIT_MS` − a 70s restore/prep margin) × 100 chars/s, which is **8,000** at production defaults — the same value as the operator's stopgap. That cap is the first call of a book and any call after the container has scaled away. Once the container has answered, `planModalCloneBookWave` does not pace the remainder to the listen buffer. `cloneGenerationMs` uses `MODAL_S2_NARROW_FPS` (default 60, about 2.8× / ~44 chars/s) for one row, `MODAL_S2_WIDE_FPS` (default 190, about 8.8×) at four rows, and the 24-row smoke (528 chars/s, about 33×) at 24 rows, interpolating between four and 24. Book `e745d067` measured one row at 2.7–2.9× and a 4-row call at 9.2×. The old curve that slowed every added row down toward 33 chars/s is not the planner. A remainder that fits in two proxy-safe batches (that 9-section, ~11.8k-character book) is one wide batch after section 0. A longer book sends 24 rows of 4,000 characters once `/ready` reports `audio_transport: r2` (the MP3s are objects; the JSON is keys; about 211s at the 24-row smoke rate). Until that Modal deploy the page is the inline body ceiling: the widest page that fits the body's estimated MP3 bytes. 24 × 4,000 is about 130 MiB of base64 and is not sent to a container that still returns `audio_b64`. Cold first light stays one small section. The warm HTTP wait is 400s, under the proxy's ~542s kill. `MODAL_S2_WARM_LANE_MAX_CHARS` can only lower that warm cap. The book uses one GPU; `min_containers` stays 0. `modalLaneCharCeiling` bounds even `MODAL_S2_LANE_MAX_CHARS`, so an override can only lower a lane. The wait for a given call is sized from that call's own text (`modalLaneWorkMs`), so the packer and the timeout cannot disagree. **A row must fit too**, so clone sections are packed from the book's length inside 2,500–6,000 characters after the 1,500-character opening (`MODAL_S2_SECTION_CHARS` remains the 4,000 default when there is no total): a row renders its paragraph units in sequence at ~50 chars/s, so a 7.7k section needs ~154s of generation and cannot render inside any call budget. Packing at the Fish 8,000 ceiling is what froze the four 7.7k sections on `job 7e4a8b48` (2026-11-06) that stalled for 4m03s and never returned. A clone outline frozen wider than the cap is re-packed once, only while nothing has been published. A multi-section call that misses its budget is retried **one section per call** and never classified as a cold placement; only a single-section miss fires the off-path snapshot warm. Multi-GPU in one container is not used: Modal documents GPU snapshots as generally incompatible with it. **Section 0 is rendered alone first** (`MODAL_S2_FIRST_LIGHT`, default on) because a container answers a whole batch of rows together, so a section 0 batched beside a neighbour is exactly as late as that neighbour. That call's pack abort stays `MODAL_S2_FIRST_LIGHT_WAIT_MS` (default 75s). The HTTP wait is `MODAL_S2_PLACEMENT_BUDGET_MS` (default 360s, ceiling 482s) on the same in-flight request. A container that has started is not cancelled. If section 0 cannot be placed the fan-out is skipped. A clone book also pre-warms the pool at the top of its tick (`prewarmModalCloneSnapshot`), so the restore overlaps extract, packing and the reference download; one cheap RPC, never awaited, and `min_containers=0` still leaves no GPU running. The voice list and preview Play do not start that RPC, and they do not POST `/clone-prewarm`. A clone book restores on its own tick. The worker may still call `prewarmClonePoolForUpload` when it accepts an extract; that function returns false and does not start a GPU. A container that finished restoring before section 0 is ~16–20s to first audio. One that is still booting does not take the HTTP call — Modal starts another container — so a fast click stays ~68s. Stock-only accounts never start a GPU. A book-start prewarm is keyed by job id, so a second book is not swallowed by the first book's 3-minute cooldown, and it still refuses when `modal_gpu_leases` is at `MODAL_S2_MAX_GPUS` or that user's cap. Voice-list and extract prewarms stay on the shared 3-minute cooldown and do not stack a second container on one that just started. A client timeout does not re-POST those sections in the same dispatch: the sync handler keeps rendering, and there is no Modal cancel. Warmth for a book is its own container, not `warm_containers > 0` while another book's lease is live. Section 0's publish skips transcript QA (a fresh Whisper process); later sections do not. `loadCloneReference` starts beside packing. |
-| Clone batch contract | `POST /synthesize_batch` returns `items: [{ key, audio_b64, duration_s, units, truncated_units }]`, `{ key, storage_key, audio_bytes, duration_s, units, truncated_units }` when the container uploaded the MP3, or `{ key, error, error_code }`, plus `build`, `container_id`, `seed`, `reference`, `performance`. The client reads `audio_b64` and still accepts legacy `audio_base64`. A `storage_key` is fetched only when it matches `s2-takes/<job>/<call>/<item>.mp3`. A row with neither audio nor an error fails the call rather than staging silence. `/ready` reports `audio_transport`. A missing field is the inline build. A `422` naming the reference is a non-retryable `ModalCloneReferenceError`; `502`/`503`/`504` and transport timeouts are `ModalCloneColdError`; any other `5xx` (or a body that is not MP3) is `ModalCloneProviderError` — a hard fault, retried once, then surfaced with the container's own message. It parks on the same defer clock and fails the book once that defer is spent, so a broken deploy never fails a book with `Section 0: Modal clone already retried` (`job 5f09ee0e`, 2026-11-06). |
-| Reference decode | `validate_reference_audio` measures **every** container, not just WAV: `decoded_reference_stats` reports `format: "decoded"` and a real `seconds`/`rms`/`peak` for MP3/M4A/OGG/FLAC/WebM. Decoding is `s2_contract.decode_reference_samples` — standard library for WAV, ffmpeg otherwise — and `reference_float_samples` downmixes and resamples for the codec and for Whisper. `encode_reference` and `transcribe_reference` never touch `torchaudio.load` or `av.open`: on this image those are PyAV-backed, and the PyAV under fish-speech's lockfile predates the `metadata_errors` kwarg current `faster-whisper` passes, so every non-WAV reference raised `TypeError` and answered 500 on all four lanes while a WAV probe still returned 200. `modal/test_s2_reference_decode.py` decodes real fixtures for each container and fails if either library returns to that path. |
-| Clone snapshot | `@modal.enter(snap=True)` starts a `GpuExecutor` thread, loads weights, compiles and runs a text-only **and** a referenced forward pass with a deterministic in-process WAV (`s2_contract.warm_reference_wav`), then `reset_state()` clears the KV cache and last audio so no customer speech and no dead pages enter the snapshot. All CUDA runs on that one thread; request handlers submit via `_run_on_gpu`. A restored snapshot is pinned to the thread that owned the context, and Modal serves a sync `@modal.fastapi_endpoint` on a fresh thread, where the first `cublasCreate` fails with `CUBLAS_STATUS_ALLOC_FAILED` while `.remote()` still works — that was the staging 500 on `/synthesize_batch`. `engine.selftest()` runs the same allocator paths at boot. `snap=False` publishes a heartbeat and starts a refresh timer; `@modal.exit()` removes it, so `S2C_HEARTBEAT_TTL` is 90 s (a call-triggered heartbeat alone would need hundreds of seconds and let a scaled-down container inflate `warm_containers`). `/ready` reads only live heartbeats of the current `S2C_BUILD`. `warm_containers` can still exceed `max_containers` for a moment during a replace, which is documented in the runbook. `boot` is `restored` only when the host monotonic clock went **backwards** (proof the image resumed on a different, younger worker); otherwise it is `unknown`. There is no `compiled` value: a container cannot prove it compiled, and pid equality is useless because Modal runs the app as pid 2 both before and after a restore. Modal's log line is the authoritative record, a restore duration is only measurable from outside, and `snapshot_age_s` is an age, not a duration, reported only for a proved restore. "~90 s" is a planning target in the runbook, not a duration this file has measured for every cold start. A measured restore cited for the books in this section is about 57 s. A book waits at most `MODAL_S2_COLD_WAIT_MS` (code default 150 s, hard ceiling 180 s — `modalCloneColdWaitMs` clamps anything longer, so a book cannot be configured to sit through an 8–16 min compile or the proxy's ~542 s kill). Past that budget the call is `ModalCloneColdError` with `scope: "placement"`: the HTTP wait is dropped, dispatch tries the unstaged sections once on another container, and `kickModalCloneSnapshotWarm` starts `modal run modal/s2_clone_warm.py::cover` (one RPC `status()`, detached, 20 min cooldown) when `MODAL_TOKEN_ID` or `MODAL_S2_WARM_CMD` is set. `MODAL_S2_WARM_HOOK=0` disables it. A probe miss is `scope: "pool"` and is not retried. `boot=` is not the hard rule (`placement_kind` in `s2_contract.py` classifies wall time: restore ≤ 150 s, compile ≥ 300 s). After a deploy, `scripts/s2/post-deploy-cover.sh` runs `::restore_check`: one container at a time (`max_containers` stays 1), and a compile is followed by exactly one cold restore. Startup logs `[S2C] compile_cache hit=… compile_s=…`. The artifacts live on the `echomancer-compile-cache` volume (`TORCHINDUCTOR_CACHE_DIR`, `TRITON_CACHE_DIR`, and `torch.compiler` mega-cache when that torch build has it), keyed by torch version, GPU name, compute capability, `S2C_ENGINE`, and the compiled source. A run is published (`current.json`) only after self-test. An empty, partial, or corrupt cache compiles fresh into a new run and does not delete the old one. `Volume.commit()` runs inside `@modal.enter(snap=True)` before the snapshot; `reload()` is not called. `S2C_COMPILE_CACHE=0` is the kill switch. `finish()` logs `compile_cache hit=… compile_s=…` for the build. The publish hook on a restore logs `compiled=no compile_s=na` and labels the frozen number `snapshot_compile_s`, so a restored container is not reported as a fresh compile. HTTP still cannot finish a snapshot. |
-| Clone endpoints | Each `@modal.fastapi_endpoint` is served at the root of its own hostname, so there is one absolute URL per endpoint and nothing is appended. `MODAL_S2_TTS_URL` (batch, required), `MODAL_S2_SYNTHESIZE_URL` (single, optional, falls back to the batch host), `MODAL_S2_READY_URL` (probe, optional, never derived). `modal/s2_endpoints.py` and `modal-clone.ts` both reject a URL carrying a path, and reject a ready URL equal to the batch host. A 404 on an endpoint says the configured host is wrong, not that the pool is cold. A 429 is `ModalCloneLaneBusyError` (busy, not cold). With `max_containers` 1, a second book's POST queues for that same GPU and does not open a second container. The 429 path stays as the busy backstop. |
-| Live preview | `GET/POST /api/tts/live` opens Fish HTTP first, then pipes **chunked** MP3 (`latency=balanced`). Fish 4xx before bytes → JSON, never HTML `/500`. A saved clone's preview is *not* rendered here. `GET /api/tts/clones/[id]/preview` never synthesizes. `clonePreviewLookupPaths` (`src/lib/tts/clone-preview-store.ts`) tries, in order: the fish v2 key (where a new bake is stored), then the legacy engine-free key that holds pre-S2 Fish 2.1 Pro MP3s, then an older s2-pro v2 key. Both real engines speak the reference Fish trained. A remembered `preview_storage_path` is streamed only when it is one of this clone's fish, legacy, or s2-pro keys. A 16-hex `v` token names one of those keys. The stream peeks the opening bytes and refuses a zero-filled or non-audio object; the three-key walk still refuses a silent file, and a token miss still tries the remembered key first. The picker URL is `clonePreviewMediaUrl`: HMAC-SHA256 of the object key under `echomancer-clone-preview-v1`, keyed by `getSessionSecret()` (`SESSION_SECRET`, else `INTERNAL_JOB_SECRET`; no new env var), compared with `timingSafeEqual`, path confined to `previews/clones/<id>/<hash>.mp3`. The signature has no expiry. A full read is `public, max-age=31536000, immutable` with `Vary: Range`. Any other range is `206` with `Cache-Control: private, max-age=3600`, CDN `no-store`, and `Vary: Range` (`bytes=0-` stays a 200). A 304 is CDN `no-store` and is not returned for `*` or for a partial range. Rotating the secret fails a new fetch; a cached full 200 can remain for the year. The proxy skips `Set-Cookie` on that prefix. The authenticated route stays `private` with `Vary: Range, Cookie` and CDN `no-store`. `Server-Timing` reports `open` and `total`, and `X-Echomancer-Preview-Resolve` is `stored`, `token`, or `walk`. `202` and `409` are `private, no-store`. `GET /api/tts/voices` returns that signed `previewUrl` from a remembered key and does not prewarm S2. An unknown clone is stated (at most three keys, four at a time); a miss is remembered for ten minutes. The list does not bake. Drama 3 has no key. A miss enqueues one Fish bake of `PREVIEW_TEXT` (`cloneProviderPin: "fish"`, stored only under the fish v2 key) and answers `202 PREVIEW_PREPARING`. A failed bake is `409 PREVIEW_BAKE_FAILED` until Retry. The request path does not call the S2 pool. Storage for a new bake is written only under the fish key, so a take from an unintended engine cannot be stored as this clone's preview. |
+| Synth path | A book already stored as Andrew, Ava, Libby, Ryan, or Michelle → `edgeTtsProvider`. Heart → the Kokoro CPU app (`af_heart`). A book already stored as Clara → `fishTtsProvider` with curated `reference_id`. A book already stored as Randolph is played from its saved file and is not synthesized. User clones → OmniVoice when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set, otherwise `fishTtsProvider` with the account `reference_id`. A stored `modal` pin fails an unfinished book. Legacy `fish-narrator`: Fish endpoint **without** `reference_id`. Never send OpenRouter catalog UUIDs as `reference_id`. |
+| Clone engine pin | `jobs.provider_pin` (`omnivoice` / `fish`) is written on the first tick that has a clone voice. A stored pin wins over the env. A stored `modal` pin is still parsed. An unfinished book on that pin fails with `RETIRED_CLONE_ENGINE_MESSAGE` and the pin stays `modal`. A ready book keeps its audio. An OmniVoice failure fails the book and the pin stays `omnivoice`. It does not move to Fish. A legacy `drama3` row is re-pinned to Fish (`resolveLegacyDramaPin`) before any section renders. |
+| Clone lanes | OmniVoice sends the opening sections the listener is waiting on alone, then batched calls (`OMNIVOICE_BATCH_SIZE`, default 6, max 8). Fish stays on the account cap. |
+| Live preview | `GET/POST /api/tts/live` opens Fish HTTP first, then pipes **chunked** MP3 (`latency=balanced`). Fish 4xx before bytes → JSON, never HTML `/500`. A saved clone's preview is *not* rendered here. `GET /api/tts/clones/[id]/preview` never synthesizes. `clonePreviewLookupPaths` (`src/lib/tts/clone-preview-store.ts`) tries, in order: the fish v2 key (where a new bake is stored), then the legacy engine-free key that holds pre-S2 Fish 2.1 Pro MP3s, then an older s2-pro v2 key. Both real engines speak the reference Fish trained. A remembered `preview_storage_path` is streamed only when it is one of this clone's fish, legacy, or s2-pro keys. A 16-hex `v` token names one of those keys. The stream peeks the opening bytes and refuses a zero-filled or non-audio object; the three-key walk still refuses a silent file, and a token miss still tries the remembered key first. The picker URL is `clonePreviewMediaUrl`: HMAC-SHA256 of the object key under `echomancer-clone-preview-v1`, keyed by `getSessionSecret()` (`SESSION_SECRET`, else `INTERNAL_JOB_SECRET`; no new env var), compared with `timingSafeEqual`, path confined to `previews/clones/<id>/<hash>.mp3`. The signature has no expiry. A full read is `public, max-age=31536000, immutable` with `Vary: Range`. Any other range is `206` with `Cache-Control: private, max-age=3600`, CDN `no-store`, and `Vary: Range` (`bytes=0-` stays a 200). A 304 is CDN `no-store` and is not returned for `*` or for a partial range. Rotating the secret fails a new fetch; a cached full 200 can remain for the year. The proxy skips `Set-Cookie` on that prefix. The authenticated route stays `private` with `Vary: Range, Cookie` and CDN `no-store`. `Server-Timing` reports `open` and `total`, and `X-Echomancer-Preview-Resolve` is `stored`, `token`, or `walk`. `202` and `409` are `private, no-store`. `GET /api/tts/voices` returns that signed `previewUrl` from a remembered key and does not prewarm a clone GPU. An unknown clone is stated (at most three keys, four at a time); a miss is remembered for ten minutes. The list does not bake. Drama 3 has no key. A miss enqueues one Fish bake of `PREVIEW_TEXT` (`cloneProviderPin: "fish"`, stored only under the fish v2 key) and answers `202 PREVIEW_PREPARING`. A failed bake is `409 PREVIEW_BAKE_FAILED` until Retry. The request path does not call a clone GPU. Storage for a new bake is written only under the fish key, so a take from an unintended engine cannot be stored as this clone's preview. |
 | Stream path | `synthesizeStream` yields Fish response body chunks (not a buffered unary clip) |
 | Table | `cloned_voices` (session-scoped, soft-delete, `accent` catalog label, optional YouTube `source_url` / range / `source_consented_at`). YouTube rows stay private: Fish `visibility=private`, and there is no share path. `clone_uploads` holds the pending sample. |
 | YouTube clip | Clone screen: paste a link or search. `GET /api/tts/youtube/search` requires a signed-in `user_*` (anonymous sessions are 401 `SIGN_IN_REQUIRED`) and keeps an 8-per-10-minute fail-closed limit. It calls YouTube Data API v3 with `YOUTUBE_API_KEY`: `search.list` (`part=snippet`, 100 quota units) for title, channel, and thumbnail, then `videos.list` (`part=contentDetails` only, 1 unit) for duration. Hits live in `youtube_search_cache` for 10 minutes, shared across isolates. A pasted link still opens the player when the person is signed out or the key is missing. The picker embeds the IFrame player (720p) and a 10–40s range (default 20s). The two handles sit on a scrolling timeline so they stay apart on a long video: a handle moves only its edge and stops at 10s or 40s, and the span between them moves the window without changing its length. The label and `POST /api/clips` use those whole seconds, so a nudge cannot send a window past the video. Fine tune uses the same 30-minute line as the segment actor (`CLIP_LONG_SOURCE_SEC`): at that length it stays under the timeline, and on a shorter source it appears at the first timeline gesture and then stays for the rest of that screen. It does not hide on blur, pointer-up, or a timer. Each step moves one edge by one second and stops at 10s, 40s, and the video, a held step stops when the edge cannot move, and that step is the same window the label and POST use. "Use this clip" is the server path on every layout: an allowlisted email (`YT_SERVER_CLIPS_EMAILS`) queues `POST /api/clips`. There is no tab capture, share-sheet, or microphone step. While the worker runs, the button reads "Fetching the clip" and then "Preparing the voice", with a thin bar that stays under full until the clone is ready. `completeStoredClone` high-passes at 80 Hz, always sets Fish `enhance_audio_quality`, and adds a nova-3 transcript for a YouTube clip when that call returns within 3 seconds. The worker picks the Apify actor from the source length stored at queue time (`youtube_clips.video_seconds`): sources of 30 minutes or more (`CLIP_SEGMENT_SOURCE_SEC`) run `entertained_rattlesnake/youtube-audio-segment-downloader` first with `{ videos: [url], format: "wav", startTime, endTime, transcribe: false }`; shorter ones run `utils/youtube-link` with `{ videos: [{ url, timeframe, audioQuality: "best" }] }` and the original container. The start request does not send `maxTotalChargeUsd`. A classified failure (bot check, `sabr-gapped`, timeout, empty or invalid file, wrong duration, past the 16 MiB cap) falls back to the other actor once; a 402 budget stop does not. Each attempt has its own wall clock (90s, or 180s for the link actor on a long source), is long-polled with `waitForFinish` (max 60s), and aborts its run on timeout. The segment actor reports SUCCEEDED even when the video failed: the audio and the `FAILED_<videoId>.json` detail live in the run's key-value store, not the dataset. Clip length is ffprobe on the downloaded file, because the dataset `duration` is the full video. Once the run succeeds, the file download starts without waiting for the charge to settle. Spend is read in parallel (`usageTotalUsd`, otherwise the charge events: `AUDIO_DOWNLOADED` $0.015 plus `AUDIO_LONG_EXTRA` $0.004 per 10-minute block, or `video-started` $0.05 plus `audio-minute-processed` $0.04 per started minute), with a floor of $0.015 / $0.09 on a successful download. Memory stays at the actor default. An empty dataset with no status message is classified from the run log. Age, sign-in, bot-check, and "no usable connections" are `restricted` and are not retried. `audio-download-failed` and `sabr-gapped` are `transient` and retry once. |
 | `PATCH /api/tts/clones/[id]` | Owner may set `accent` (`american` / `british` / `australian` / `irish`). The label is catalog-only (`Shauna · British` in the route test). It does not call Fish and it is not a training parameter. The Clone screen does not render a picker: new clones are stored as `american` (`DEFAULT_CLONE_ACCENT`). |
 
-### Self-hosted clone: modules and the one engine decision
+### Clone modules and the one engine decision
 
 | Module | What it decides |
 |--------|-----------------|
-| `tts/providers/modal-clone-guard.ts` | Engine pin parsing, lane/batch/cold-wait/defer knobs, the 900 chars/min truncation rule, and non-blocking `usage_logs` writes (`recordModalCloneUsage`). There is no daily character cap. The old `ensureModalCloneJobAllowed` gate is gone. |
-| `tts/providers/modal-clone-lanes.ts` | `planModalCloneLanes` fills a call toward `batch` before opening the next, because rows are decoded in one pass and a one-row call runs at about 2.9× realtime against 35–65× for a full one. Those multiples are audio-seconds per wall-second, measured, not a rate the next book is guaranteed to hit. `modalLaneCharCap` is the cold-wait generation budget (`modalCloneColdWaitMs` minus `MODAL_LANE_RESTORE_MARGIN_MS`, 70 s) times `MODAL_LANE_CHARS_PER_SECOND` (100). It is not the steady-state 60 s timeout. `modalLaneCharCeiling` bounds even `MODAL_S2_LANE_MAX_CHARS`, so an override can only lower a cold lane. `planModalCloneBookWave` is the book schedule: section 0 alone and cold-sized, except a short piece (about 1,959 characters / ~2.1 minutes) whose whole remaining book adds no generation beyond that section and so goes out as one call, then the largest proxy-safe batch while `clonePoolStillWarm` (default hold 10s) — each call after section 0 is the largest prefix that fits the warm character cap, the response body, and the 400s wait, and one cold-sized call again after that hold. It is not sized so playback at 1.5× stays ahead. Warm calls plan one row at `MODAL_S2_NARROW_FPS` (default 60), four rows at `MODAL_S2_WIDE_FPS` (default 190), and a 24-row call at the measured 528 chars/s (~33×), with the widths between four and 24 interpolated. Transfer is 12s per 43,907 characters. The wait is `modalCloneWarmWaitMs` (400s, under the 542s proxy kill). The 1.5× buffer is reported and does not choose the page. A book of 20,000 characters or less shares an already-running GPU even when the ceiling has room. The warm character cap is one batch of the widest section (24 × 6,000), then the warm wait and, while audio is inline, the 80 MiB body. Section width comes from `planCloneSectionChars`: 1,500 for section 0 (`FIRST_SECTION_CHARS`), one call for a book of 20,000 characters or less, then a 1–2 minute page, a 5–6 minute page, and even pages inside 2,500–6,000 characters. While the container returns `audio_b64` the 80 MiB body keeps a 10-hour book at 22-row pages. An `audio_transport: r2` container uploads the MP3s, so that book is 24-row pages. `simulateClonePlayback` plays a 10-hour book at 1× and is what fails if that ramp stalls. `simulateCloneFleet` gives each book that ramp until the GPU ceilings, then one overflow pair. `chooseCloneGpuTurn` is that overflow schedule: the next unstarted book gets one section once every playing listener keeps slack, then each turn is the feeding call with the least silence and the highest characters per wall second. A one-row call does not feed two 1.5× listeners. `simulateCloneListeners` replays that loop for two and three books. `planMixedCloneBatch` packs rows from several books into one call, each with its own reference; the deployed container takes one reference for the call, so `MODAL_S2_MIXED_BOOK_BATCH` stays off and the tick does not send that payload. `modalWarmLaneCharLimit` is the minimum of that batch page, the warm-wait budget at the width's realtime factor, and an 80 MiB base64 body estimate; `MODAL_S2_WARM_LANE_MAX_CHARS` can only lower it. `sectionSeedEpoch` turns a retry into a different take. |
-| `tts/providers/modal-clone-prefetch.ts` | `selectCloneRenderIndexes` fills the batch with cache misses and steps over takes already stored. `selectClonePublishBatch` walks claimable indexes in order and stops at the publish window (8), at an index still on the GPU, and at the first uncached index. |
- | `tts/providers/modal-clone-dispatch.ts` | Runs the lanes and stages every rendered section. `bookWave` forces one lane even when the caller passed a fan-out, does not take the old cap-1 `modal-clone` slot (the durable cap is `modal_gpu_leases`), and pipelines the ramp: the next call starts when the previous returns, and `publishStaged` masters that call's audio without holding the GPU. `firstLight` renders section 0 alone (or the whole short piece, when that one call is no slower), publishes it through the real per-section path, and only then starts the ramp on that same GPU. A container answers a whole batch together, so a section 0 batched beside a neighbour is exactly as late as that neighbour, and a 24-row call behind one minute of audio stalls the listener. If section 0 cannot be placed the ramp is skipped. A gateway miss on a warm call is retried as one cold section and does not kick `::cover`. A gateway miss (502/503/504) that misses the restore budget is retried once on the same GPU. Production `max_containers` stays 1, so the retry does not open a second container; a pool that is already empty is not. A client timeout (`clientAborted`) is not retried in the same dispatch: the sync handler keeps rendering those sections, and the book parks. A warm-budget call parks for the warm HTTP wait (400s). A first-light HTTP wait is `MODAL_S2_PLACEMENT_BUDGET_MS` (default 360s, capped at 482s). The 75s figure stays the pack abort only. A timeout after that budget parks for the rest of the restore plus opening generation at the narrow rate (~98s), inside the 180s scaledown. A started container is not aborted and is not cancelled. An unstarted pending call is cancelled and the job is sealed so the retry does not open a second GPU. A backoff that posted nothing parks only for the remaining 30s. A positive hold leaves the row `processing` with a lease token this process does not hold, expiring with that hold, because a claim that lists `queued` rows and does not read `sched_not_before` would take a queued park early; the VM claim waits for the same lease. That park starts `clone_wait_started_at` when unset and fails the book once `MODAL_S2_DEFER_MS` is spent. A published section clears the stored clock and the in-memory copy, so a later timeout in the same tick does not switch a book that already published. `cold` is set when nothing was staged, so the tick can park instead of switching. A missed placement kicks the off-path RPC warm only when no S2 flight is `running` or `still_live`. `committedCall` posts the indexes `chooseCloneGpuTurn` already sized, so a growth call wider than the buffer is not re-planned down to one row. |
- | `tts/providers/modal-clone-warm.ts` | `kickModalCloneSnapshotWarm` starts `modal run modal/s2_clone_warm.py::cover` after a placement misses the restore budget (20 min cooldown, off the book path, may sit through a compile). It returns false while an S2 flight that already has a function-call id is `running` or `still_live`, and while this book's own flight is in those states before an id is stored. A flight with no id does not block another book. `prewarmModalCloneSnapshot` does not spawn. Cover's `status()` is a light input; `max_inputs=2` lets it share the container with `render_batch`. The worker does not POST the GPU web endpoints while `MODAL_S2_CONTROL_URL` is set. `MODAL_S2_WARM_HOOK=0` disables the kick. |
+| `tts/clone-provider-pin.ts` | Pin parsing and the new-book engine choice. New books are `omnivoice` or `fish`. |
  | `tts/omnivoice-dispatch.ts` | The OmniVoice batch chain. `opening` is true while fewer than `OMNIVOICE_OPENING_SOLO_SECTIONS` sections have been **delivered** (rows returned, or cached rows a stage handed back), so the call the listener is waiting on renders one row. Counting GPU POSTs instead declared the follow-up a head while the previous body was still being capped, which batched a page behind an opener that was not playable yet. |
 | `tts/omnivoice-reference.ts` | One stored reference per clone: the cut, the Cohere transcript and the measured pace. `prepareCloneReferenceForUse` starts it when the clone is saved and when a take-home book is created — inline on the worker, and from Vercel only after `POST /clone-reference-prep` is accepted (202). The caller does not need `OMNIVOICE_TTS_URL`. `isCurrent` rebuilds after an `OMNIVOICE_REFERENCE_VERSION` bump with no book-side work. |
 | `cpu/section-publish.ts` | `commitSectionAudio` publishes one section. For `playNow` opening sections (OmniVoice, and Kokoro sections 0 and 1), it publishes a container-mastered MP3 as-is, otherwise runs local `masterSectionBuffer()` (same podcast chain & target LUFS as Modal CPU mastering, without the Modal round-trip) and publishes `mastered: true`. If local mastering is unavailable, an MP3 take may still be stored for playback; a WAV take falls through to the CPU master queue and is never written to `sections/NNNN.wav` (#454). `adoptPageMastersAsTheyLand` reports each of a page's masters through a callback as its own object lands, so a tick writes a playable path per section instead of holding the page until every row has been placed. A container-mastered Kokoro MP3 is published `ready` with `durationSeconds` and no CPU master task, even when local `shouldSectionMaster` is off. A WAV take with no container MP3 still enqueues the CPU master while `KOKORO_CONTAINER_MASTER=1`. The L4 book set is entered inside the tick `try` and released in `finally`. While the live join is on, `first_section_at` stays null until section 0 is ready and `repairLivePlaylist` has written `live.m3u8`. A `retry` or `failed` row bumps the same snapshot epoch, so an older `segments_json` flush cannot commit over it. `storeSection` updates in-memory `segments` immediately and coalesces `segments_json` Turso writes plus `repairLivePlaylist`. A Kokoro, Edge, or Google rolling pool snapshots `segments` without waiting on those Turso writes, polls `adoptLandedMasters` about every 1.5 s, then merges only rows that are still `mastering`, so `live.m3u8` grows before the pool exits. That poll loads the job's master `cpu_tasks` in one query, adopts only `done` rows (no R2 HEAD of claimed or queued tasks), walks lowest index first, and caps each pass at 32 so the playlist head publishes without waiting on hundreds of later sections; leftover `done` rows trigger another pass immediately. The tick-end recovery pass still adopts a claimed file written after `started_at`. In `src/lib/tts/transcript-qa.ts`, `seedSpeechRateFromReference()` seeds an empty `SpeechRate` tracker from the clone reference's measured chars/sec before section 0 (and `settleTakeWithoutTranscript()` calibrates from agreeing takes) so fast speakers do not fail `durationDrift` against the 14 chars/sec fallback (#454). |
 | `tts/providers/kokoro-gpu.ts` | The L4 endpoint. Same request/response contract as `providers/sowell.ts`, so the audio and the mastering path are identical. Not a `TtsProviderAdapter`: it renders some sections, never narrates a book. Enabled by `kokoroGpuEnabled()`: `KOKORO_GPU_URL` and a token (`KOKORO_GPU_TOKEN`, else `SOWELL_TOKEN`, else `DREW_TOKEN`), unless `KOKORO_GPU=0` or `KOKORO_LOCAL=1`. A book over `KOKORO_GPU_MIN_WORDS` (5,000) warms the L4 as soon as the speakable text is known. The CPU fleet may still be `KOKORO_RUNTIME=onnx`. The take is accepted only when `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`. While the warm is in flight the rolling pool does not claim CPU or local-opener sections. After the warm reports ready, new claims including sections 0 and 1 go to the L4 and the lane budget is the L4 fleet. A failed warm restores the CPU lane budget and the local opener. A 429 waits for a slot; a hard miss keeps the rest of the tick on CPU. Concurrent L4 POSTs are capped at the L4 fleet size across the worker. |
 | `modal/kokoro_gpu_worker.py` | The L4 class, on the CPU fleet's image. fp32 only (fp16 produced non-finite audio), one render at a time, `min_containers=0`, 5 s idle. Its own app because `echomancer-sowell` is CPU-only by construction. |
-| `tts/providers/modal-clone-pool-warm.ts` | `prewarmClonePoolForUpload` and `prewarmClonePoolForUser` return false and do not start a GPU. Extract does not call them, and the voice list does not either. A cover started before the book posts `/synthesize_batch` is a spare container. The synthesize call is the one the book uses. |
-| `tts/process-job.ts` | `admitModalCloneGpu` leases one GPU per book (`modal_gpu_leases`) and only then calls `chooseCloneGpuTurn`, when a ceiling is already full. `resolveCloneProviderPin` makes the one engine decision; `deferForColdClonePool` parks the book, arms `clone_wait_started_at`, and only after `MODAL_S2_DEFER_MS` fails the book. A Fish key does not change that. A cold section does not burn one of the section's attempts. `takehomeSectionCacheKey` is the single content-addressed key for a take — section-0 `balanced` latency plus the per-engine variant — shared by the lane prefetch and the per-section read, so a prefetched take is always found rather than paid for twice. The prefetch skips indexes that already hit that key (`selectCloneRenderIndexes`); `S2 lane staged` is only a GPU row that was just written. Already-staged indexes are mastered while the next uncached batch renders, and a tick with nothing staged still publishes one window of 8 afterwards. `narrationSpeed` is not calibrated on a Modal tick, because the batch request does not send it and a changed speed would miss the take just staged. |
-| `modal/s2_contract.py` | Reference-clip and transcript validation, sampling parsing, lane planning, snapshot fingerprint, per-call seeding, container limits, the `GpuExecutor` that owns the CUDA context, boot provenance, the **clone conditioning recipe**: `history_anchor` (anchor each unit to the row's first take), `inserted_pause_s` (clause / sentence / paragraph ladder), the `UNIT_MAX_CHARS` / `MERGE_PARA_MAX_CHARS` / pause constants, `units_summary` (the unit shape a section went out as), and **`split_long_text`** — the total unit splitter (whole paragraph → balanced sentence takes → clause → word → raw slice), which can never emit an over-long unit and therefore can never make a section fail. Stdlib only, so the GPU image gains no dependency and every rule runs in tests. |
-| Clone conditioning | `job 12534aaa` (2026-11-06) drifted inside every section — similarity to the reference 0.93 → 0.70, F0 −15–20 Hz, pitch range halved — and reset at each section boundary. That is per-row, so it is the per-row history chain: conditioning unit *n* on unit *n−1*'s generated audio walks the timbre away from the reference one step per unit. `history_anchor` now returns **only the row's first turn** (the take generated from the reference alone) for every later unit, so each one is a single hop from a clean sample. Prompt shape is unchanged; `HISTORY_ANCHOR_FIRST=False` restores upstream. Trimming takes to a short audio tail was rejected: a full paragraph of text beside 1.2 s of audio is a mismatched prompt. |
-| Unit width and pauses | Two rounds of tuning blamed the wrong thing. `job 1f0137a1` (first post-#244 book) had 7–13 gaps ≥ 0.35 s per minute against ~6.5 before, so #244 set `UNIT_TARGET_CHARS=200` and #245 moved it to 300 with a 0.22/0.40/0.96 pause ladder. Joel still reported *"it stops and starts every time"*. The cause was never the gap **width**: a unit boundary is a hard splice (each take's own trailing silence is trimmed and a fixed pause inserted), and the **target** — not the ceiling — decided how many there were, so lowering one while the other still forced sentence-sized pieces changed almost nothing audible. There is now **one** width authority, `UNIT_MAX_CHARS = 560`, and no packing target. A paragraph under the ceiling is one generation, so the model places every breath inside it; a longer one is cut into the fewest, most even sentence-aligned takes (`_balanced_pack`: greedy count for the minimum, DP to minimise *and* even out the longest unit, so a paragraph never ends in a one-sentence stub). Measured on two ~17,100-char books: 78/74 units and 68/67 splices at #244, 57/55 and 47/48 at #245, **43/40 and 33/33** now; forced mid-sentence breaks 30/13 → 8/3. The pause ladder is unchanged. The ceiling itself is set by the model: `MAX_NEW_FRAMES` (1,024) at ~21.5 frames/s caps one take at ~47.6 s, and a take that hits it is `truncated` (section retried, then failed), so 560 chars is sized to fit 43.1 s at a pessimistic 13 chars/s and a test reads the constant out of source. A row's **last** take gets no inserted pause, because the app crossfades the join and a trailing paragraph-length block was up to 0.96 s of silence in front of it. **Missing section (still pinned):** the old `_CLAUSE_END` was `(?<=[,:—])\s+`, which requires whitespace after the dash, so `dynamic—something` never split; a 318-char unit made the container answer 422 and `_section_units`' `raise` dropped the whole 1,705-char section. The clause pattern is a zero-width lookbehind over `, : ;` plus the Unicode dash family, `split_long_text` always returns legal units, and the container's guard hard-slices rather than raising: a missing section is a hole a listener hears. |
-| Clone book completeness and cache identity | `job 75944dc9` (2026-11-06, after #246) finished `ready` in 32 s with **5 of 11** sections, and Modal's own access log had **zero** requests for the failure window. Three defects hid each other. **(1) The generation allowance refused the book.** A per-account daily character cap (default 500,000) plus a global one (2,000,000) had been exceeded — 492,425 used, 17,022 requested — so an `ensureModalCloneJobAllowed` boolean refused the GPU pool, skipped the lane dispatch entirely, and every section then threw `Clone provider modal failed and this book may not switch engines`, a sentence about a call never made, three times each in about a second. The allowance has since been **removed entirely** (2026-11-07, product direction): no per-account cap and no global cap. `MODAL_S2_USER_DAILY_CHARS` and `MODAL_S2_GLOBAL_DAILY_CHARS` are not read by the running app. A stale worker `.env` does not refuse a book. Engine selection is configuration only (`resolveCloneProviderPin`), and no usage figure can pin a book to the backup engine. Only `usage_logs` accounting remains — written best-effort under action `modal_s2_clone`, never able to refuse or block — so cost stays observable. Real provider auth/quota/billing errors still surface as themselves. **(2) The cache key had no recipe in it.** `takehomeCacheVariant` returned the literal `s2-pro-modal-v1`, so #244's 300-char, #245's 400-char and #246's 560-char recipes all hashed identically; the five "ready" sections were byte-identical to S2C7/S2C8 takes, so the new runtime's narration never played. It is now `s2-pro-modal-${cloneNarrationRecipeId()}` — `u560-m260-p220-400-960-a1` — containing only inputs that change audio (unit ceiling, merge width, pause ladder, history anchor), never a deploy id or SHA. A test parses `modal/s2_contract.py` and fails on drift. **(3) "Ready" did not mean complete.** Assembly accepted `mostIndexesReady` (over half) or `doneCount > 0`, so that book was published as finished. Assembly now requires every index; a book with holes is published `failed` with `"N of M sections could not be narrated… not a complete audiobook"`, `progress < 100`, and the section files left in place. Auto-advance does not jump a hole on that `failed` row (`skipUnavailable` is only for `status === "ready"`). `job 75944dc9` itself was not regenerated. The harness disables the section cache unless `TTS_SECTION_CACHE=1`, which is why the clone **lane staging** path had no test; the completeness and acceptance suites set it to `1`. |
+| `tts/process-job.ts` | `resolveCloneProviderPin` makes the engine decision. An unfinished `modal` pin fails the book. `takehomeSectionCacheKey` is the content-addressed key for a take. OmniVoice and Fish cache variants stay separate. |
+| Clone book completeness | Assembly requires every index. A book with holes is published `failed` with the section files left in place. The harness disables the section cache unless `TTS_SECTION_CACHE=1`. |
 | Missing section in the player | `nextPlayableIndex(segments, from, { skipUnavailable })`. Advancing used to require every earlier index ready, so on a finished book with a hole the rest of the book was unreachable behind a section that would never render. The flag is true only when `job.status === "ready"`; while generating, order is preserved and nothing is skipped. |
-| `modal/s2_endpoints.py` | One absolute URL per Modal endpoint. Rejects a URL that carries a path, and a ready or control URL that points at the batch host, because each `@modal.fastapi_endpoint` is its own hostname. `MODAL_S2_CONTROL_URL` is the CPU submit/poll/cancel host. |
-| `modal/test_s2_contract.py` | Offline proof of those rules (`python3 -m pytest modal -q`). |
-| `scripts/s2/staging-smoke.mjs` | HTTP acceptance against a deployed endpoint: ready, per-lane batch rows, distinct containers, one build, scale-to-zero. Synthetic text and a generated clip only. |
-| `docs/s2-gpu-staging-runbook.md` | The GPU steps this repo cannot run: staging deploy, direct snapshot build, restore coverage, four-lane fanout, synthetic end-to-end, promotion and rollback. Production stays `min_containers` 0 and `max_containers` 1. Step 8c keeps that cap at 1 after a deploy. Raising it needs explicit owner approval. `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) is the worker lease count. `min_containers` stays 0. The code is `@modal.concurrent(max_inputs=2)` so one render and one light input share the GPU. Whether the live image already carries that value is not verified here. The worker does not POST the GPU web endpoints while `MODAL_S2_CONTROL_URL` is set, so that deploy is not required to stop a second H100. A redeploy would wipe GPU snapshots. |
 
 Fish also has a WebSocket `/v1/tts/live` for LLM token streaming; Echomancer does
 **not** proxy it — previews and listen already have full text, so HTTP chunked
@@ -1586,193 +1533,12 @@ still use `GET /api/tts/live`.
 `CatalogVoice`, `SynthesizeInput/Result`, `TtsProviderAdapter`, `JobSegment`,
 `PriceEstimate`, `JobKind`, `StockProvider`.
 
-### The clone GPU engine (`modal/`), and the `S2C_ENGINE` switch
+### The clone GPU engine (`modal/`)
 
-`S2C_ENGINE` selects which decode path a container runs, and it defaults to
-**`v9`** — the behaviour the deployed app has today. A plain `modal deploy`
-therefore changes nothing about how a book sounds; `v10` is opt-in and is what
-`scripts/s2/staging-env.sh` sets on the staging app.
-
-It is read **at import**, pinned into the container env (`_BUILD_ENV`, hence
-`S2C_BUILD`), and never re-read per request: a snapshot has to be built for the
-exact kernels it will run, so a runtime override that disagreed with the
-snapshot would hand a restored container a path it never compiled.
-
-| v10 change | v9 behaviour (`S2C_ENGINE` unset) | Switch to isolate |
-|---|---|---|
-| Active batch width bucketed to `(1,4,8,16,24,32)` from the parallel unit count | steps `S2B_BATCH` rows, dummies included | `S2B_BUCKET=0` |
-| An idle lane steals a later unit of a section whose unit 0 is done | one unit at a time per section | `S2B_WORK_STEAL=0` |
-| Four coarse, pre-warmed CUDA-graph KV buckets | 128-token rounding (32 shapes, a few warmed) | `S2B_KV_BUCKET` |
-| `_fast_step`: no mask, no `repeat_interleave`, no CPU scalar | upstream `forward_generate_fast` | `S2B_FAST_DECODE=0` |
-| `masked_fill` instead of `torch.where(…, float("-inf"), …)` | upstream `logits_to_probs` | `S2B_FAST_DECODE=0` |
-| Codec decoded per finished section during AR, then encoded and uploaded | all AR, then all codec, then all encode, then all upload | `S2B_PIPELINE_CODEC=0` |
-| `weight_norm` frozen, codec mask cached, micro-batch 16, length-sorted | parametrized convs, mask rebuilt per call, micro-batch 8 | `S2B_CODEC_TUNING=0` |
-| The opening wave's prompts prefilled in one right-padded causal pass | one serial prefill per lane | `S2B_BATCHED_PREFILL=0` |
-
-**v9 is a separate loop, not a set of flags.** `_render_legacy` is PR 283's
-decode loop transcribed: lane `r` owns `slots[r]` for the whole call, units run in
-index order, nothing is work-stolen. That pinning decides the audio — the sampler
-draws from one batched RNG stream, so a lane assignment that differs (say
-"longest remaining section first") consumes different random numbers and renders
-different tokens for any book whose sections differ in length. `_embed` and
-`_fast_step` likewise keep their deployed bodies (a scalar `torch.where`, a CUDA
-`fast_pos` slice) under `LEGACY_RENDER`, because the v10 rewrite is equal in exact
-arithmetic and not bitwise in bfloat16.
-`modal/test_s2_legacy_identity.py` imports the base branch's module out of git and
-compares embeddings, sampling and the loop's statements directly.
-
-| `EOS_CHECK_EVERY=16` | 8 | `S2B_EOS_CHECK_EVERY` |
-| Folded-GQA SDPA decode attention | handwritten compiled path | `S2B_SDPA_DECODE=1` (off by default) |
-| Top-k-block sampling | full-vocabulary sort | `S2B_TOPK_FAST_SAMPLE=1` (off by default) |
-
-**A bare `modal deploy` targets staging, and the production name is not enough.**
-A deploy invalidates every GPU snapshot for its app, so a branch under review
-must not be able to evict production's. One resolver decides the target for the
-service, `modal/s2_clone_warm.py` and `scripts/s2/check-input-queue.py`
-(`s2_contract.resolve_app_name`), with `s2_contract.heartbeat_dict_name` following
-the same name:
-
-| `S2C_APP_NAME` (or legacy `MODAL_S2_APP_NAME`) | `S2C_ALLOW_PRODUCTION` | target |
-|---|---|---|
-| `echomancer-s2-clone` | `1` | production |
-| `echomancer-s2-clone` | unset | **staging** |
-| any other name | either | that app |
-| unset | `1` | production |
-| unset | unset | staging |
-
-Spelling the production name out is **not** an opt-in: typing a name is not a
-decision about snapshots, and deploy commands get copy-pasted from docs. The
-worker's prewarm (`src/lib/tts/providers/modal-clone-warm.ts`) therefore exports
-`S2C_ALLOW_PRODUCTION=1` for its own `modal run …::cover` child, because that
-cover is the production path. `scripts/s2/cancel-unstarted-pending.py` keeps a
-production default on purpose — it cancels a pending input, and an unnamed
-invocation there means the live app.
-
-`deploy_identity` is that resolution plus the heartbeat Dict and the control
-Dict. Every function in the S2 app (the GPU class, `s2_control`, and `ready`)
-bakes those four strings into its env. A function env replaces the process
-environment, so a container that re-imports the module without them resolves
-as staging and opens `echomancer-s2-clone-staging-s2-control`. The baked names
-are what a re-import sees. Production and staging do not share those stores.
-
-Why `v9` is the default: the worker and the Modal app ship separately, and the
-app is a ~15-minute snapshot rebuild, so there is always a window where one has
-changed and the other has not. A `modal deploy` with no new env vars must
-reproduce today's audio, and `modal/test_s2_engine_switch.py` asserts it does —
-down to the 128-token KV rounding and the upstream fast-transformer call.
-
-**What is bit-identical and what is not.** Freezing `weight_norm`, caching the
-codec mask, length-sorting the codec micro-batch, `EOS_CHECK_EVERY`, the coarse
-KV buckets and the streaming order change no sample, and each has a test that
-says so (`modal/test_s2_codec_tuning.py`, `modal/test_s2_numerics.py`). The
-fast-transformer rewrite and the batched prefill are numerically equal to
-upstream's step and to the single-row prefill in fp32 —
-asserted against the pinned upstream source, which is how two real bugs were
-found: the fast loop must write fast-KV position 0 from the **slow** hidden
-state (its logits are discarded, but every later codebook step attends it), and
-each fast layer's attention reads its *normalised* input.
-
-**The step must *compile*, and that is tested.** Every earlier numeric test
-bypassed `torch.compile` (the CPU harness set `engine.step = engine._decode_step`),
-so two production boot bugs lived in that gap:
-
-- the v9 path called `globals().get("logits_to_probs")`, and
-  `torch.compile(fullgraph=True)` refuses to trace the `globals` builtin — the
-  **default** engine failed to compile before a single section could render;
-- a `float` attribute read inside the step (`self.codebook_inv_scale`, every
-  `RMSNorm.eps`) was wrapped by Dynamo as a 0-D CPU `float64` placeholder, which
-  Inductor reports as `skipping cudagraphs due to cpu device (arg10_1)`.
-
-`modal/test_s2_compile.py` now traces the **real** `_decode_step` through
-`torch.compile(fullgraph=True, dynamic=True)` for both engines (at two widths,
-against eager) **and** through `aot_autograd` + Inductor decompositions on a
-`meta` model to assert zero surviving CPU tensor placeholders (`arg10_1`). Both
-sampler names are bound inside `gpu_image.imports()` and called directly;
-`torch._dynamo.config.specialize_float` is set before compiling so every float
-attribute becomes a constant; `selftest()` reads
-`torch._dynamo.utils.counters["inductor"]["cudagraph_skips"]` and **raises** on a
-non-zero count under `v10` (`FAST_DECODE=1`), so a skip fails the boot instead of
-quietly halving throughput on every call while keeping the `v9` rollback bootable.
-
-**A CUDA graph needs three calls, not one — and consistent `inference_mode` across all 24 shapes.** Inductor's `CUDAGraphTreeManager`
-warms up on call 1 for a new `(width, kv_len)` key, records on call 2 and replays
-on call 3. `_warm_kv_buckets()` runs `WARM_STEPS_PER_SHAPE` (3) steps per shape,
-feeding the output back into the next step as `render` does, so all 24 shapes are
-recorded inside the snapshot. Every caller of `self.step` on v10
-(`_render_pipelined`, `_warm_kv_buckets`, `_replay_decode_shapes`, `selftest`)
-allocates its step tensors (`x, pos, prev, temp, topp`) inside
-`torch.inference_mode()` so `ADInplaceOrView` never toggles between step 0 and
-step 1; `setup_caches` pads `KVCache` by 8 columns (`4104` vs `MAX_SEQ_LEN=4096`)
-so `kv_len=4096` stays strided like `512/1024/2048` instead of triggering a
-`524288 != 128*kv_len` recompile; `_configure_dynamo_for_step()` raises
-`recompile_limit` / `cache_size_limit` (`>= shapes*2 + 16`, min 64) and
-`accumulated_recompile_limit` (min 512); and `selftest()` asserts
-`compiled_graphs <= len(decode_shapes())`. Bucketing is forced off when
-`S2B_FAST_DECODE=0`, because upstream's `forward_generate_fast` writes a
-`BATCH`-row KVCache that a narrower active batch cannot broadcast into.
-
-**A restore that invalidates the graphs recaptures once.** `cudaGraphExec_t`
-handles are captured before the snapshot, and `cuda-checkpoint` restoring onto a
-different Modal worker variant may invalidate them. `_verify_graphs()` therefore
-calls `engine.recompile_step()` (resetting `cudagraph_trees` and Dynamo and
-re-wrapping `_decode_step` onto a fresh `CUDAGraphTreeManager` backed by
-Inductor's warm disk cache on the `echomancer-compile-cache` volume, or
-`/opt/torchinductor` when `S2C_COMPILE_CACHE=0`) and re-runs `_warm_kv_buckets()`,
-logs `graphs=recaptured(24)` and only fails on a second failure.
-The mega-cache file is read as bytes and passed to `load_cache_artifacts`; a
-path string is not a cache. torch 2.15's loader returns None when the bytes
-do not install, and that None is a failed load. The process environment is
-pointed at the published run before that load: `cache_dir()` reads
-`TORCHINDUCTOR_CACHE_DIR` on every call, and `populate_cache` writes the
-graphs there. A corrupt mega-cache stays on the volume. Inductor and Triton
-files already in that same published run are still the cache a later worker
-uses when the torch version, GPU name, and compute capability match. A lock
-or a temp file does not count. `torch._inductor.config` and Triton's knobs
-are pointed at the same directory after import. A new run directory is
-created only when the published tree has neither a loadable mega-cache nor
-those artifact files.
-`check-cudagraphs.py` accepts zero `cudagraph_skips` plus both `ok(N)` and
-`recaptured(N)`, with `N` equal to `--expect-shapes`.
-
-**The codec's host copy is pinned, and its event is recorded after it.** A D2H
-copy into pageable memory is synchronous on the calling thread — it would stall
-the AR loop inside `submit_decode` and inflate `generate_s`. The copy therefore
-goes into `pin_memory=True` buffers with `non_blocking=True`, the event is
-recorded **after** every copy is enqueued (recording first let `query()` report
-done while the DMA was still writing, which is corrupted section audio), and
-`collect_decode` drops both the device and pinned buffers once the caller has its
-arrays.
-
-**Every decode switch is forwarded into the container.** `@app.cls(env={...})`
-replaces the container's environment rather than extending it, so a switch
-`_BUILD_ENV` omits does not reach the container - and since each is also in
-`snapshot_fingerprint`, the deploy hashed one value locally while the container
-re-hashed another. Every isolation toggle in `staging-env.sh` was a no-op on
-Modal until all of `S2B_*`, `S2C_MAX_BATCH_ITEMS` and `S2C_ENCODE_WORKERS` were
-listed, and `batched_prefill` / `cpu` / `warm_steps` were added to the
-fingerprint.
-
-**One R2 pool for the container's life.** `S2CloneWorker` builds a
-`KeepAlivePool` in `publish()` and closes it in `exit()`; `UploadPool.close()`
-closes a pool it owns. A pool per request paid a handshake per object and left
-its idle sockets to GC.
-
-**Nothing in the worker's planner changed to assume a speedup.**
-`MODAL_CLONE_FULL_BATCH_CHARS_PER_SECOND` stays at the measured 528, so a v10
-page is *over*-estimated in wall time until staging measures a real rate. The
-24-row baseline is still what a 32-row page is interpolated toward.
-
-**Rollout order for the worker.** A 32-row page needs `/ready` to report both
-`audio_transport: "r2"` and `max_batch_items >= 32`
-(`modalCloneBatchRowsForTransport`). Against the live v9 container the worker
-plans ≤ 24 inline rows, so a worker deployed first cannot collect
-`422 batch_too_large`. Its R2 reads are bounded-concurrent (`mapPool`, 8) and the
-per-object delete is not awaited, so a page does not spend the warm-hold budget
-on round trips.
-
-Staged A/B procedure, gates and cost: `docs/s2-gpu-staging-runbook.md` §9a. The
-tools are `scripts/s2/bench-ab.mjs` (record) and `scripts/s2/qa-compare.ts`
-(gate).
+OmniVoice is `modal/omnivoice_worker.py` and `modal/omnivoice_contract.py`
+(`echomancer-omnivoice`). The direct Fish API speaks a clone when that
+endpoint is unset, or when the book is pinned to `fish`. A stored `modal`
+pin fails an unfinished book.
 
 ---
 
@@ -2056,7 +1822,7 @@ client. Maps domain errors to 404 / 402 (`STREAM_BUDGET`) / 409 / 500 with
 | DNS | A record on **Vercel** (apex `echomancer.xyz` uses Vercel nameservers). Not a Cloudflare zone. |
 | Vercel | `WORKER_URL=https://worker.echomancer.xyz` + `WORKER_SECRET` (HTTPS only) |
 | Concurrency | `effectiveOrchestratorConcurrency` (`src/worker/concurrency.ts`): local CPU (default) runs one book unless `WORKER_LOCAL_MULTIBOOK=1`; with `CPU_RUNNER=modal` it is `ORCH_CONCURRENCY` (default 64, not clamped) unless `WORKER_CONCURRENCY` is set |
-| TTS | Orchestrates Kokoro (`echomancer-sowell`, optional L4 `echomancer-kokoro-gpu`), OmniVoice, the S2 clone pool, Fish, and legacy Edge/Paradee rows; CPU tasks run locally or on `echomancer-cpu` (`CPU_RUNNER`). Does **not** run a GPU and does **not** call Google Cloud TTS. |
+| TTS | Orchestrates Kokoro (`echomancer-sowell`, optional L4 `echomancer-kokoro-gpu`), OmniVoice, Fish, and legacy Edge/Paradee rows; CPU tasks run locally or on `echomancer-cpu` (`CPU_RUNNER`). Does **not** run a GPU and does **not** call Google Cloud TTS. |
 | Routes | `src/worker/takehome-http.ts`: open `GET /health` (and `/`), `GET /ready`; secret-gated (`authorizeWorkerRequest`: `WORKER_SECRET`, Bearer or `x-worker-secret`) `POST /jobs`, `/extract`, `/clone-reference-prep`, `/clone-prewarm`, `/drain`, `/clone-preview`, `/capacity-warm`, `/omnivoice-warm`, `/omnivoice-warm-stop`, `/omnivoice-warm-status`, `/kokoro-warm`, `/kokoro-warm-stop`, `/kokoro-warm-status`, `/clips/wake`, `/studio-remaster`, `/studio-export`, `/reference-quality`. `src/worker/takehome-server.ts` also proxies `POST /paradee/synthesize` for stored Echomancer Andrew books. |
 
 The Next.js app on Vercel only enqueues. Live Listen / Live Stream stay on
@@ -2142,16 +1908,9 @@ under the hard max, then `ceil(chars / (waves × fanout))`, floored at
 A short tail after a full wave of 5 is folded into the previous section when
 it is the same chapter and still under the hard max. Clone books do **not**
 even-pack. `evenFanout` is set only for `providerId === "fish"` when the
-voice is not a Modal clone. Clone section width is
-`planCloneSectionChars(rawText.length)`: section 0 stays about 1,500 characters, a short
-book puts the rest in one call, and a long book uses 2,500–6,000
-characters so the steady pages approach 24 rows and about 3.5 minutes.
-The pack ceiling is the cold-safe row (6,000). `modalCloneSectionChars`
-remains the 4,000 default when a caller has no total
-(`MODAL_S2_SECTION_CHARS`).
-A row renders its units in sequence, so a ~7,700
-character section does not fit the placement budget. That is what froze
-`job 7e4a8b48`. Edge stays on catalog character limits and
+voice is not an OmniVoice clone. An OmniVoice book packs at
+`omnivoiceSectionChars`, with a shorter opening
+(`OMNIVOICE_OPENING_SECTION_CHARS`). Edge stays on catalog character limits and
 `edgeGoogleTakehomeTargetChars` (`ceil(chars / 8)`, floor 1,500, cap the
 catalog max). Section 0 is capped near 1,500 characters for every provider except Kokoro,
 including even packing, so the first audio is about a minute (Live Listen
@@ -2206,10 +1965,8 @@ preserved and a section that is merely still rendering is not skipped.
 The first take-home claim takes up to `min(fanout, TTS_SECTIONS_PER_TICK,
 ceiling, remaining)` indexes starting at 0. Direct Fish uses the account
 fan-out (4, or 5 when idle) and ceiling 5, so `TTS_SECTIONS_PER_TICK=8` does
-not raise Fish past 5. A Modal clone's fan-out is `modalCloneLanes()` (code
-default 4, `MODAL_S2_SECTION_CONCURRENCY`, max 8). The tick claims toward
-`modalCloneBatchSize()` (code default 24), because one GPU call decodes every
-row together. Paradee uses `paradeeFanout()` (code default 3). Edge runs a
+not raise Fish past 5. An OmniVoice book claims one opening section at a
+time, then a batch. Paradee uses `paradeeFanout()` (code default 3). Edge runs a
 **rolling pool** instead of one batch per claim:
 the tick's lanes claim the next claimable index (`nextClaimableIndex`, with
 skips for in-memory claims) the moment a slot frees, so one stalled section
@@ -2253,13 +2010,13 @@ retry or failed row written during the playlist wait is not replaced, and
 before the start-of-pass promotion, so a promoted section is stored before
 a workspace-disabled master stops the book. A restarted worker
 re-claims only the unfinished ones. Direct Fish keeps the batch barrier and uses `withFishSlot`.
-Clone calls use `withCloneBatchSlot`, not the Fish account slot. An Edge 429
+An Edge 429
 or 503 halves that in-flight cap for the rest of the process and the section
 still uses the existing retry backoff. Each finished section is checked while
-the rest of the wave continues. Kokoro CPU books and S2 clone books do not
+the rest of the wave continues. Kokoro CPU books and OmniVoice clone books do not
 transcribe: no Whisper process, no whisper CPU task, and no transcript retry.
 They retry one take on silence, on a duration more than 25% short of the calibrated
-rate (a long take is kept), and (S2) on a truncated take. Edge and a Fish-pinned clone still
+rate (a long take is kept), and (OmniVoice) on a truncated take. Edge and a Fish-pinned clone still
 transcribe. Transcription for those engines defaults to self-hosted Whisper
 (`TTS_QA_PROVIDER` unset or `local`, `scripts/whisper-qa.py`, `faster-whisper`
 `base` int8 on CPU). `resolveSttProvider` maps an unrecognised value to
@@ -2277,7 +2034,7 @@ and does not stop the book. When no transcriber can run, the worker logs the
 reason once (`qa skipped: whisper sidecar missing` or
 `qa skipped: deepgram needs OPENROUTER_API_KEY`) and finishes the book. The
 old line `qa skipped: no provider` is not what the current selector logs.
-An S2 book never reaches this check. An earlier (now removed)
+An OmniVoice book never reaches this check. An earlier (now removed)
 `prioritizeZero` path claimed only `[0,1]` so the player could start after
 one Fish round-trip; that starved parallel workers and is no longer the
 default. `/health` `concurrency` is the orchestrator slot count (books in flight, `effectiveOrchestratorConcurrency`),
@@ -2297,10 +2054,9 @@ direction, then fail that section.
 
 Hash cache (`src/lib/tts/section-cache.ts`): sha256 of section text + voice +
 model + latency + speed + chunk length + variant. The variant is
-`takehomeCacheVariant` (`process-job.ts`). For a Modal clone that is
-`s2-pro-modal-` plus `cloneNarrationRecipeId()` — currently
-`u560-m260-p220-400-960-a1`. A deploy id or git SHA is deliberately not in
-the key. The harness leaves the cache off unless `TTS_SECTION_CACHE=1`.
+`takehomeCacheVariant` (`process-job.ts`). An OmniVoice clone uses
+`omnivoiceCacheVariant`. A Fish clone uses `fish-plain-v1`, or
+`fish-performance-v1` while `FISH_S2_PERFORMANCE` is on. The harness leaves the cache off unless `TTS_SECTION_CACHE=1`.
 Production leaves it on. A retry of the same text, voice, latency, and recipe
 hits. `normal` vs `balanced`, and two narration recipes, do not collide.
 Existing cache objects were not deleted when the recipe id changed, so an
@@ -2415,15 +2171,8 @@ books or doubling provider calls:
   and the ONNX CPU fleet. Books of 5,000 words or fewer keep the local
   opener.
 - **Shared permits.** `provider_slots` (`src/lib/tts/provider-slots.ts`) caps
-  Fish take-home calls at 5, Edge sections at `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`
-  (default 8), and Modal clone HTTP lanes at `MODAL_S2_SECTION_CONCURRENCY`
-  (default 4). A clone book wave does not take one of those lanes. Its cap is
-  `modal_gpu_leases` (`src/lib/tts/providers/modal-gpu-lease.ts`): one row
-  per book, `MODAL_S2_MAX_GPUS` (unset means no lease ceiling) globally and
-  `MODAL_S2_MAX_GPUS_PER_USER` (unset means no per-user lease ceiling) per user. Those counters do not
-  raise production `echomancer-s2-clone` above `max_containers` 1; a second
-  book queues on that GPU. Rows are renewed by the same
-  heartbeat and deleted on tick end, shutdown, or expiry. Slot ids on
+  Fish take-home calls at 5 and Edge sections at `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`
+  (default 8). Slot ids on
   `provider_slots` are `0 .. cap-1`, and the table refuses a cap above 64
   so the ONNX Kokoro fleet (16 × 4) fits and a Fish or Edge cap does not
   grow. Acquire steals a row only after
@@ -2547,8 +2296,8 @@ books or doubling provider calls:
   any other token is a no-op. Section children are killed at
   `CPU_FUNCTION_TIMEOUT_S` (900). Concat uses `CPU_CONCAT_TIMEOUT_S`
   (3600). The Modal function timeout is the greater of those. The app
-  name is `echomancer-cpu` (`modal/cpu_worker.py`). It is not the S2 GPU
-  app, so a CPU deploy does not reset that autoscaler. The image's
+  name is `echomancer-cpu` (`modal/cpu_worker.py`). It is not the OmniVoice
+  or Kokoro app, so a CPU deploy does not reset those autoscalers. The image's
   `python` is apt Python. Later Modal layers run `python -m pip` and, on
   builder 2024.10, `uv pip install --system`, neither of which passes a
   PEP 668 flag. `workers/cpu/Dockerfile` removes Debian's
@@ -2677,7 +2426,7 @@ does not retag.
 
 | | |
 |--|--|
-| Recipe | Two chains, chosen in `prepareSectionForStorage` (`src/lib/tts/section-master.ts`). **Stock, Kokoro (Drew, Walter, George), Fish, and Paradee**: `masterPodcastFiltersAf` — highpass 80 Hz (2 poles), wide −1.8 dB at 280 Hz, +1.6 dB at 3.4 kHz, light `deesser` (i=0.4), then `loudnorm` `I=-16` `TP=-1.5` `LRA=11` (`MASTER_LOUDNORM_*`). **Modal clone** passes `"s2"`: the container already applied `S2_SPECTRAL_CHAIN` (highpass 70 Hz, cuts at 190/430/3400/6800 Hz, +5 dB at 8 kHz, lowpass 15.5 kHz). The app then loudnorms to `I=-19` `TP=-3` `LRA=11` (`MODAL_S2_MASTERING`). Both graphs insert `voiceEqStageAf()` (`src/lib/tts/voice-eq.ts`) immediately before that loudnorm: resample to 44.1 kHz in the same graph, then lowshelf/equalizer/highshelf (63 Hz −4, 125 −2, 250 omitted, 500 +1, 1 kHz +2, 2 kHz +3, 4 kHz +1, 8 kHz −3, 16 kHz −4). `TTS_VOICE_EQ=0` omits the stage and leaves the previous chain. The join does not run it again. That is not the −16 podcast pass. The loudnorm pass is measured and applied linearly when the section is at least 3 seconds (`SHORT_SECTION_MASTER_SECONDS`). Under that, ffmpeg 5.1's linear loudnorm lands near −32 LUFS and 6.1/7.1 still sit about 2–3 LU quiet of the target, so the section runs the spectral chain and voice curve, measures `integratedLufs`, and applies one `volume` gain clamped to ±24 dB plus `alimiter=level=false` at the true-peak ceiling. A clip too short to measure, or one whose duration cannot be read, keeps one-pass loudnorm with `linear` unset. ffmpeg and ffprobe are asynchronous, and ffmpeg in flight is capped at the CPU count, so one section does not freeze the other sections' QA. Encode **44.1 kHz mono 128 kbps** MP3 (`-reservoir 0` so a later cut can land on a frame). Finish downloads the mastered sections together and packet-copies those files. The splice search stops once a frame is comfortably quiet, and those short ffmpeg calls are not held behind the section-master CPU cap. Each join re-encodes only the crossfade window (the fade plus a short lead-in, under about two seconds) and byte-appends it; the section bodies are `-c copy`. A splice is kept when its sample step stays under seven times the p99 beside it. 128 kbps mono is the clean spoken-word rate; 64 kbps smears the presence lift. A section without `mastered`, or any mix with an older section, still takes the full-book encode. If the sections were already mastered and the join fails, finish encodes the crossfade with no second loudnorm. Frame positions are read from the MP3 headers (a per-section ffprobe crowd timed out a 1,297-section book at 60s). A section under four seconds is re-encoded with the same crossfade into the next section, or into the previous section at the end of the book, and the rest of that neighbor is still packet-copied, so one heading does not send the book through the full encode. The fallback encode is capped to the decoded sample count, and a full file that already uploaded is not marked failed when the lease is gone. `TTS_SECTION_MASTER=0` forces the full encode. DeepFilter opt-in does too. |
+| Recipe | Two chains, chosen in `prepareSectionForStorage` (`src/lib/tts/section-master.ts`). **Stock, Kokoro (Drew, Walter, George), Fish, and Paradee**: `masterPodcastFiltersAf` — highpass 80 Hz (2 poles), wide −1.8 dB at 280 Hz, +1.6 dB at 3.4 kHz, light `deesser` (i=0.4), then `loudnorm` `I=-16` `TP=-1.5` `LRA=11` (`MASTER_LOUDNORM_*`). OmniVoice sections use that same podcast chain. The graph inserts `voiceEqStageAf()` (`src/lib/tts/voice-eq.ts`) immediately before that loudnorm: resample to 44.1 kHz in the same graph, then lowshelf/equalizer/highshelf (63 Hz −4, 125 −2, 250 omitted, 500 +1, 1 kHz +2, 2 kHz +3, 4 kHz +1, 8 kHz −3, 16 kHz −4). `TTS_VOICE_EQ=0` omits the stage and leaves the previous chain. The join does not run it again. The loudnorm pass is measured and applied linearly when the section is at least 3 seconds (`SHORT_SECTION_MASTER_SECONDS`). Under that, ffmpeg 5.1's linear loudnorm lands near −32 LUFS and 6.1/7.1 still sit about 2–3 LU quiet of the target, so the section runs the spectral chain and voice curve, measures `integratedLufs`, and applies one `volume` gain clamped to ±24 dB plus `alimiter=level=false` at the true-peak ceiling. A clip too short to measure, or one whose duration cannot be read, keeps one-pass loudnorm with `linear` unset. ffmpeg and ffprobe are asynchronous, and ffmpeg in flight is capped at the CPU count, so one section does not freeze the other sections' QA. Encode **44.1 kHz mono 128 kbps** MP3 (`-reservoir 0` so a later cut can land on a frame). Finish downloads the mastered sections together and packet-copies those files. The splice search stops once a frame is comfortably quiet, and those short ffmpeg calls are not held behind the section-master CPU cap. Each join re-encodes only the crossfade window (the fade plus a short lead-in, under about two seconds) and byte-appends it; the section bodies are `-c copy`. A splice is kept when its sample step stays under seven times the p99 beside it. 128 kbps mono is the clean spoken-word rate; 64 kbps smears the presence lift. A section without `mastered`, or any mix with an older section, still takes the full-book encode. If the sections were already mastered and the join fails, finish encodes the crossfade with no second loudnorm. Frame positions are read from the MP3 headers (a per-section ffprobe crowd timed out a 1,297-section book at 60s). A section under four seconds is re-encoded with the same crossfade into the next section, or into the previous section at the end of the book, and the rest of that neighbor is still packet-copied, so one heading does not send the book through the full encode. The fallback encode is capped to the decoded sample count, and a full file that already uploaded is not marked failed when the lease is gone. `TTS_SECTION_MASTER=0` forces the full encode. DeepFilter opt-in does too. |
 | DeepFilter | **Off by default.** Opt in with `TTS_MASTER_DFN=1` (wet `MASTER_BLEND_ENHANCED` 0.4) and/or `TTS_MASTER_DFN_WET>0`. Explicit `TTS_MASTER_DFN_WET=0` skips DFN even if `TTS_MASTER_DFN=1`. Missing `deep-filter` still runs the ffmpeg chain. Long books are DFN-chunked (`MASTER_DFN_CHUNK_SECONDS`) only when DFN runs. |
 | Host | Always-on VM (`WORKER=1`). `VERCEL=1` always skips. Enabled when `WORKER=1`, `TTS_MASTER_FULL_BOOK=1`, or `DEEP_FILTER_BIN` is set. |
 | Binaries | Ubuntu `ffmpeg` (required) on the take-home VM. The Modal CPU image (`workers/cpu/Dockerfile`) replaces the bookworm 5.1 `ffmpeg` and `ffprobe` binaries with the FFmpeg-Builds n8.1 GPL static build `ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz` from the month-end autobuild `autobuild-2026-11-30-12-45` (kept for two years; the floating `latest` asset and `BtbN/FFmpeg-Builds` return 404). The layer checks that release's `checksums.sha256` line for this asset against the pinned SHA-256 `3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da`, then runs `sha256sum -c`, and refuses a version below 6.1. Apt ffmpeg stays installed so PyAV keeps its libraries. Rust `deep-filter` 0.5.6 stays installed on Ampere (`aarch64-unknown-linux-gnu`, SHA-256 pinned in `install-oracle.sh`) for the opt-in path. The take-home Dockerfile keeps the same musl pin. |
@@ -3537,16 +3286,8 @@ EXTRACT_NODE_CONCURRENCY=1 # Warm VM extract children. Not a TTS slot. Default 1
 # EXTRACT_CHILD_RECYCLE_MB=1024
 # EXTRACT_CHILD_TIMEOUT_MS=600000 # Kill one hung extract and recycle the child. Stall poll owns the retry.
 # Google Cloud TTS keys are unused. Stored Randolph books play saved audio.
-# Clone generation has no character allowance. MODAL_S2_USER_DAILY_CHARS and
-# MODAL_S2_GLOBAL_DAILY_CHARS are inert if an old env file still sets them.
-# MODAL_S2_TTS_URL          # batch endpoint, required for the S2 pool. No path.
-# MODAL_S2_SYNTHESIZE_URL   # optional single-section host. Not derived.
-# MODAL_S2_READY_URL        # optional probe. Never derived from the batch URL.
-# Operator-reported as set on Vercel (2026-11-07 notes). Hostnames are not in this repo.
-# MODAL_S2_CONTROL_URL      # s2_control submit/poll/cancel endpoint used by the remote-call layer (§28, Remote calls).
-# S2C_MAX_CONTAINERS=1      # code default (clamp 1–64). A production cap above 1 needs S2_ALLOW_PROD_CAP_ABOVE_1.
-# S2C_SCALEDOWN=300         # code default. The live scaledown window is not verified by this audit.
-# min_containers is 0 in modal/s2_contract.py (container_limits); there is no env to raise it.
+# Clone generation has no character allowance.
+# OMNIVOICE_TTS_URL / OMNIVOICE_TOKEN  # default clone engine when both are set
 # TTS_QA_PROVIDER=local     # default. deepgram is opt-in. off skips QA.
 OPENROUTER_API_KEY         # leftover catalog and section transcript QA (same key on the VM)
 ECHO_OPERATOR_TOOLS=1      # production master switch for Fish markup
@@ -3593,8 +3334,7 @@ STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMI
   `/health` (#455).
 - Procedures live in `DEPLOYMENT.md` (Vercel + Turso + R2), `WORKER.md` (pm2
   worker, deploy and rollback), and `docs/*-runbook.md` (`cpu-modal`,
-  `drew-walter-voice`, `george-voice`, `heart-voice`, `s2-gpu-staging`,
-  `sowell-voice`). This doc does not duplicate them.
+  `drew-walter-voice`, `george-voice`, `heart-voice`,   `sowell-voice`). This doc does not duplicate them.
 
 ### Observability (Implemented)
 
@@ -3616,7 +3356,7 @@ OpenTelemetry). What exists:
   repairs leftover closed-`started` rows and stale joins in batches, then
   deletes terminal rows older than 14 days in bounded batches. Open calls
   stay.
-- `usage_logs`: best-effort accounting (for example `modal_s2_clone`).
+- `usage_logs`: best-effort accounting.
 - Server logs are `console.*` lines with `[takehome-worker]`, `[remote]`,
   `[section-master]`-style prefixes, read through pm2 logs on the VM and
   Vercel function logs.
@@ -3638,12 +3378,12 @@ OpenTelemetry). What exists:
 9. **OpenRouter `pricing.prompt` is untrusted** without override / plausibility window.
 10. **`/api/storage` is the only browser file path** — ownership checked every time. A playback `Range` is a same-origin 206, capped at 256 KiB when the request is open-ended or larger. A later range stays on that URL; redirecting it makes Chrome raise a network error and the player returns to 0:00. `full.mp3` playback is served after a leading ID3 tag so a seek to zero does not read the chapter tag; the stored object is unchanged. A request with no `Range`, and a named download, 302 to a presigned R2 URL. Finished-book downloads use a presigned `download_url` minted on the owned job routes.
 11. **Document bytes never enter a Vercel function body.** Browser PUTs to R2. Extract runs on the VM child first, then Cloudflare, then Vercel.
-12. **ffmpeg / torch / deep-filter stay off the Vercel hot path.** Whole-book remux / crossfade / podcast or S2 delivery chain run on the VPS worker (fail-open). DeepFilter is env opt-in. The clone GPU is Modal, not the VM and not Vercel.
+12. **ffmpeg / torch / deep-filter stay off the Vercel hot path.** Whole-book remux / crossfade / podcast delivery chain run on the VPS worker (fail-open). DeepFilter is env opt-in. The clone GPU is Modal, not the VM and not Vercel.
 13. **`WORKER_CONCURRENCY=1`** until a full book masters without the OOM killer.
 14. **`ready` means every section index.** A hole is `failed`, progress under 100, audio kept. `download_url` is ready-only.
 15. **No app character allowance on clones.** Usage accounting cannot refuse a book. Provider auth, quota, and billing errors still can.
-16. **Clone cache identity includes the narration recipe**, not a hand-bumped `s2-pro-modal-v1`.
-17. **A clone book does not change narrator.** Drama 3 is not called. Fish is a primary engine (`CLONE_TTS_PROVIDER=fish` or a stored `fish` pin), not a fallback. A cold pool parks, then the book fails after `MODAL_S2_DEFER_MS` (code default 25 min). `MODAL_S2_DEFER_MS=0` fails the book on that tick without rewriting `provider_pin`.
+16. **Clone cache identity includes the engine variant.** An OmniVoice take is not stored under a Fish key.
+17. **A clone book does not change narrator.** Drama 3 is not called. Fish is a primary engine (`CLONE_TTS_PROVIDER=fish` or a stored `fish` pin), not a fallback. An unfinished book pinned to the removed engine fails without rewriting `provider_pin`.
 
 ---
 
@@ -3660,7 +3400,7 @@ OpenTelemetry). What exists:
 | Nudge | At budget 0: library list may release expired leases; the player poll does not. Neither synthesizes. A non-zero budget is the old path that also runs a short wave. |
 | Segment | One stored take-home section in `segments_json` (map by index) |
 | Frozen script | `audiobooks/<jobId>/speakable.txt` + `sections.json` written once per take-home job |
-| Fan-out | Parallel section calls. Direct Fish is capped at 4 or 5. A Modal clone's lanes default to 4; one call still carries a batch of rows. |
+| Fan-out | Parallel section calls. Direct Fish is capped at 4 or 5. An OmniVoice book sends the opening sections alone, then a batch. |
 | Stream budget | Char/time cap for live listen |
 | HD gate | Soft block for MiniMax-class voices |
 
@@ -3670,7 +3410,7 @@ OpenTelemetry). What exists:
 
 Nothing in code keeps a container running. Every Modal app is declared with
 `min_containers: 0` (`modalAppRegistry`; `modal/omnivoice_contract.py`,
-`modal/s2_contract.py` `container_limits`, `modal/sowell_worker.py`,
+`modal/sowell_worker.py`,
 `modal/kokoro_gpu_worker.py`, `modal/cpu_worker.py`). A warm
 container exists only while a request, a book, or a short warm hold is using
 it, and then scales to zero after its scaledown window.
@@ -3680,14 +3420,12 @@ it, and then scales to zero after its scaledown window.
 | App | Min | Max | Scaledown | Notes |
 |-----|-----|-----|-----------|-------|
 | `echomancer-omnivoice` (L4 default, A10G allowed) | 0 | `OMNIVOICE_MAX_CONTAINERS`, default **2** (clamp 1–4) | `OMNIVOICE_SCALEDOWN_SECONDS`, default 10 s (clamp 2–10) | Default clone GPU when configured. Live autoscaler is not verified here. |
-| `echomancer-s2-clone` (H100 GPU) | 0 | `S2C_MAX_CONTAINERS`, default **1** (clamp 1–64) | `S2C_SCALEDOWN`, default 300 s | Already-pinned-`modal`. A production cap above 1 needs `S2_ALLOW_PROD_CAP_ABOVE_1`. The drain may brake the live max and restore the value it read; any other change is an operator running `scripts/s2/set-live-autoscaler.py`. Live value is operator-reported as max 1. |
 | `echomancer-sowell` (CPU Kokoro) | 0 | `SOWELL_MAX_CONTAINERS`, default 16 (clamp 1–16) | default 5 s (clamp 2–1200) | Drew, Walter, George, Esther (opener + CPU fleet). |
 | `echomancer-kokoro-gpu` (L4 GPU Kokoro) | 0 | `KOKORO_GPU_MAX_CONTAINERS`, default **8** (clamp 1–16) | `KOKORO_GPU_SCALEDOWN_SECONDS`, default 5 s (clamp 2–1200) | Optional L4 fp32 handoff for Kokoro books over 5,000 words when `kokoroGpuEnabled()` is true and the warm probe is ready. The L4 then renders sections 0+ (`modal/kokoro_gpu_worker.py`, #440, #452, #453). |
 | `echomancer-cpu` (CPU) | 0 | `CPU_MAX_CONTAINERS`, default 4 | 10 s | Mastering, Whisper for engines that still transcribe, join, extract, and OmniVoice clone reference cutting (`reference`, #426) when `CPU_RUNNER=modal`. The five-minute New Book warm is a worker keepalive when the worker is told this window. A fleet size, not a spend cap. |
 
-`MODAL_S2_MAX_GPUS` (unset means no lease ceiling) is a count of `modal_gpu_leases` rows the app
-will hand out (`src/lib/tts/providers/modal-gpu-lease.ts`). It does not start
-or reserve GPUs; the Modal max above is the real ceiling.
+`modal_gpu_leases` may still exist in Turso from an older deploy. Boot keeps
+the table. The running worker does not query it.
 
 ### Remote calls — `src/lib/remote/layer.ts` (Implemented)
 
@@ -3709,7 +3447,7 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   client `src/lib/capacity/client.ts`, policy `src/lib/capacity/warm.ts`).
   Requires an existing `ec_session` cookie. `poolsForWarm` maps the reason:
   a voice page with a `clone:` voice → nothing (a preview is a stored MP3;
-  `prewarmS2Clone` is not called); a Kokoro voice → `kokoro`; book
+  a clone GPU warm is not called); a Kokoro voice → `kokoro`; book
   create → `cpu` (plus `kokoro` for a Kokoro voice). A saved clone still
   posts that create warm, and a clone id on create warms only `cpu`.
   The shared pools do not warm OmniVoice. A saved clone uses
@@ -3731,7 +3469,7 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   If the book starts and this process has no live warm, it posts one and
   then joins it. It does not post a second while that one is open.
   `scaledown_window` stays at most 10s and `min_containers` stays 0.
-  S2 is not that call. A clone book does not gain an S2 warm from create.
+  A clone book does not gain a stock-voice warm from create.
   Each clone stores one aligned OmniVoice reference. It runs from the first
   transcribed word to the last sentence end (. ? !) within 20 s, plus the speaker's
   own pause up to the next word. With no sentence end in that window it ends
@@ -3843,24 +3581,16 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   the row it started (`ended_at`, `call_id`) instead of inserting a 0ms
   success sibling.
   Holds are short:
-  `cpu` 300 s, `kokoro` 25 s, `s2` 90 s, and `KOKORO_WARM_CONTAINERS` is 1.
-  The worker's `/capacity-warm` route sends a warm request for cpu/kokoro and
-  calls `prewarmS2Clone` for s2. A hold does not change `min_containers`.
+  `cpu` 300 s and `kokoro` 25 s, and `KOKORO_WARM_CONTAINERS` is 1.
+  The worker's `/capacity-warm` route sends a warm request for cpu/kokoro.
+  A hold does not change `min_containers`.
   Opening `/` or `/dashboard/voice` with a stock Kokoro voice also posts
   `/api/capacity/kokoro-warm`. The worker holds that one container for
   `KOKORO_WARM_HOLD_MS` with tab-scoped pings (`/kokoro-warm`,
   `/kokoro-warm-stop`). A clone does not use this route.
-- **S2 prewarm** — `prewarmS2Clone` (`src/lib/remote/prewarm.ts`) is itself a
-  remote call (provider `prewarm`). It joins an in-flight prewarm and does
-  not start a second container. It runs `modal run modal/s2_clone_warm.py::prewarm`
-  and reports `unconfigured` without `MODAL_TOKEN_ID` or `MODAL_S2_WARM_CMD`.
 - **Clone pool prewarm on catalog** — `/api/tts/voices` does not call
   `requestClonePoolPrewarm`. Preview Play does not either. That POST held a
   Vercel function until the worker timed out and never spoke the preview.
-- `prewarmModalCloneSnapshot` (`src/lib/tts/providers/modal-clone-warm.ts`)
-  returns false and spawns nothing. `kickModalCloneSnapshotWarm` runs the
-  snapshot cover only after a placement misses its restore budget, with a
-  20-minute cooldown, and is off when `MODAL_S2_WARM_HOOK=0`.
 
 A clone preview plays a stored Fish-baked file once it exists; it does not
 start the GPU (§1.3).
@@ -3878,9 +3608,8 @@ estimate for tests, not a gate.
 - **One take-home worker.** Whole-book generation, extract, and
   drain all run in one pm2 process (`src/worker/takehome-server.ts`). If it is
   down, books queue and no generation runs. Restart and rollback are in `WORKER.md`.
-- **Clone books share one GPU.** With the S2 cap at 1, concurrent clone books
-  wait on `modal_gpu_leases`; a cold container pays snapshot restore or
-  compile time. Snapshot coverage of the live image was not verified.
+- **OmniVoice books share the configured GPU fleet.** A cold container pays
+  snapshot restore time. Snapshot coverage of the live image was not verified.
 - **Edge TTS is unofficial.** Stored Andrew/Ava/Libby/Ryan/Michelle books use
   the Edge Read Aloud websocket (`src/lib/tts/edge-tts.ts`), which has no SLA
   and can break when Microsoft changes the handshake.
@@ -3901,106 +3630,35 @@ estimate for tests, not a gate.
 
 ## Remote calls
 
-S2, Fish, Kokoro (Drew, Esther, Walter, George), the Kokoro L4, OmniVoice,
-Modal CPU, clone previews, and the S2 prewarm all enter through
-`src/lib/remote/layer.ts`. One flight per
-provider, book, and section: a second start joins the running call or is
-refused while that call is still live. A refusal is `ModalCloneHeldError`.
-It does not kick `::cover` and it does not start the Fish clock. The S2 book path is submit-then-poll on the CPU function `s2_control`
-(`MODAL_S2_CONTROL_URL`). That function has no GPU. It spawns
-`S2CloneWorker().render_batch` (the class is instantiated; a method read
-on the Cls raises) and returns `{call_id, status:"pending"}`
-immediately. The worker writes that id on the flight before it polls. The
-same endpoint with `{call_id}` or `?call_id=` returns status via
-`FunctionCall.get(timeout=1)`, and `{call_id, cancel:true}` calls
-`.cancel(terminate_containers=True)` and then reads the status. Stop and
-the drain cancel by that HTTP call. There is no function-call listing and
-no tag match: the CLI listing does not include the request body. A timeout
-after the id is stored stays `still_live` until that id is terminal.
-`expired` is a terminal miss. NotFound on `get()` stays unknown
-(`error: not_published`): the input may still be pending, so the same id
-is polled and one resubmit uses the same idempotency key. After the render
-wait plus 30s of that miss, the flight settles like `expired` and no longer
-blocks `::cover`. The attempt does not move. A poll that is not OK, or whose
-body is not JSON, stays unknown and is polled again; it does not finish the
-flight. Startup
-and the hourly pass read the oldest-polled stored ids, eight per pass, so
-a pending prefix cannot starve the rest. A completed HTTP response, including an abort
-of Fish, Kokoro, or Modal CPU, is retryable. `still_live` is not cleared
-by Stop.
-
-The submit carries `idempotency_key` `job:sections:attempt`. The control
-function stores it in a Modal Dict for six hours and returns the existing
-call id on a repeat. `render_batch` returns the audio JSON object. A poll
-never puts response bytes into JSON.
-
-Deploy the Modal app, run `::cover`, then restart the worker with
-`MODAL_S2_CONTROL_URL`. The deploy rebuilds `S2CloneWorker` GPU snapshots,
-so `::cover` after the deploy is mandatory. A batch body uses submit-poll
-whenever that URL is set. A timeout (no HTTP status) retries the same
-idempotency key until the control deadline. The window then reads the
-Dict with `{lookup:true, idempotency_key}` and does not spawn. No id is
-`submit_unconfirmed`: the attempt stays, and the next tick posts the same
-key. Three empty lookups, or 135s, fail the section, and that last lookup
-is stored when it finds an id. A completed HTTP 5xx is the function
-answering, so nothing was spawned. Those responses retry only inside the
-45s deadline. The Dict is still read once. With no id, the section is
-`failed` and the book is `failed` with "The voice engine didn't start.
-Try again." A processing book with no section would otherwise keep
-showing "Starting the clone voice…". Reconcile and drain resolve a key that has
-no stored id the same way. The GPU post is used when the URL is unset, or
-when the control body names a different protocol. A `{text}` post stays on
-`MODAL_S2_SYNTHESIZE_URL`. A body that already contains `items` inside the
-accept window is still the finished audio.
-
-`FunctionCall.cancel(terminate_containers=True)` is followed by a status
-read. A pending read, or a thrown NotFound with no terminal status, is
-still live. `expired` and `init failure` are terminal. `not_found` is not:
-the input may still be pending, so the attempt does not move.
-The drain cancels through the HTTP endpoint. Brake, restore, and the running
-container count are the same endpoint (`{autoscaler:"read"|"brake"|"restore"|"count"}`),
-with the same bearer. The control container applies them to the app it was
-deployed as. The request does not choose an app. The worker does not run the
-Modal CLI and does not need the `modal` package. It brakes only when that
-cancel is still non-terminal and, re-checked immediately before the brake, no
-other S2 book has a live call. It waits until the extra containers are gone,
-or until that wait expires, and then restores the live max read before the
-brake. A throw after the brake restores the same max. The hourly heal restores
-a brake row only when the live max is still 0. Any other live cap is left
-alone and the row is cleared, so a later hour does not overwrite a cap set
-after the drain. `min_containers` stays 0. It does not stop a container first,
-and it does not stop the Modal app. `planDrain(0)` restores 0, not 1.
-`::cover` is blocked for every book by an S2 flight that has a function-call
-id and is `running` or `still_live`. A flight with no id yet blocks cover only
-for its own book.
+Fish, Kokoro (Drew, Esther, Walter, George), the Kokoro L4, OmniVoice,
+Modal CPU, and clone previews enter through `src/lib/remote/layer.ts`.
+One flight per provider, book, and section: a second start joins the
+running call or is refused while that call is still live. Stop and
+`DELETE /api/jobs/[id]` call `stopBookRemotely`, which refuses new remote
+calls for that book and asks the worker to drain the calls it holds.
+OmniVoice fetches are aborted in this process. Leftover `s2-clone` flight
+rows are still readable and are settled locally. The worker does not call
+a removed clone control endpoint.
 
 Startup reloads an open flight only when it started inside the existing
-per-call kill (`cpuConcatBudgetSeconds`, floored at that function's 3600s
-default, the same number as the S2 function timeout). A Kokoro or CPU row
-with no function-call id is not reloaded: that HTTP call died with the
-process. An S2 row is reloaded, including one that has not stored an id
-yet, so a restart does not spawn a second GPU. Nothing in that window
+per-call kill. A Kokoro or CPU row with no function-call id is not
+reloaded: that HTTP call died with the process. Nothing in that window
 refuses a call for spend or elapsed time. `est_cost_usd` stays on the
 table and new rows write null.
 
-The same registry (`modalAppRegistry`) describes the S2, Kokoro, and Modal
-CPU apps. Each has `min_containers: 0`. Startup and the hourly pass load
-the newest row per `flight_key`. A health check with no restore sample skips. The clone
-prewarm is one restore-only RPC that cancels itself on timeout. Apart from
-the drain's brake-and-restore above (which only restores the max it read),
-the live autoscaler is set by an operator with
-`scripts/s2/set-live-autoscaler.py` (`--max-containers`, `--scaledown-window`,
-`--brake`); see `docs/s2-gpu-staging-runbook.md`.
+The registry (`modalAppRegistry`) describes the Kokoro and Modal CPU apps.
+Each has `min_containers: 0`. Startup and the hourly pass load the newest
+row per `flight_key`.
 
 ## Related reading order (first week in the codebase)
 
 1. `src/proxy.ts` → `lib/auth/session.ts` → `lib/auth/guard.ts`
 2. `app/api/pdf/upload/route.ts` → `lib/jobs/dispatch-extract.ts` → `workers/extract`
 3. `app/api/jobs/route.ts` → `lib/jobs/takehome-dispatch.ts` → `lib/jobs/serialize.ts`
-4. `lib/tts/catalog/*` → `lib/tts/providers/{sowell,drew,george,heart,omnivoice,fish,modal-clone,edge,paradee}.ts` (Edge and Paradee are legacy)
+4. `lib/tts/catalog/*` → `lib/tts/providers/{sowell,drew,george,heart,omnivoice,fish,edge,paradee}.ts` (Edge and Paradee are legacy)
 5. `lib/tts/stream-session.ts` + `app/api/jobs/[id]/stream/route.ts`
 6. `src/worker/takehome-server.ts` + `WORKER.md` + `lib/tts/process-job.ts` (claim → frozen-script → synthesizeSection → remux)
-7. `modal/omnivoice_contract.py` for the default clone app, and `modal/s2_contract.py` + `docs/s2-gpu-staging-runbook.md` for a book pinned to S2. The runbook is the procedure. A blank checklist is not evidence the step was done.
+7. `modal/omnivoice_contract.py` for the default clone app. A stored `modal` pin fails an unfinished book.
 8. `app/dashboard/{voice,queue,player}` with `lib/ux-copy.ts` open beside them
 9. `src/test/harness.ts` + `src/test/acceptance/book-path.acceptance.test.ts`
 
@@ -4010,8 +3668,7 @@ Next.js on Vercel, Turso + R2, the pm2 take-home worker behind Caddy
 (Standard / Go / Premium), Library folders, flag-gated Studio
 (`NEXT_PUBLIC_STUDIO_ENABLED`, default off), Modal apps
 `echomancer-omnivoice` (default clone GPU when configured, min 0 / max 2 by
-default), `echomancer-s2-clone` (pinned-modal, GPU, min 0 / max 1 by default),
-`echomancer-sowell` (CPU Kokoro, min 0), `echomancer-kokoro-gpu` (L4 GPU
+default), `echomancer-sowell` (CPU Kokoro, min 0), `echomancer-kokoro-gpu` (L4 GPU
 Kokoro handoff, min 0 / max 8 by default), and `echomancer-cpu` (CPU, min 0),
 and Fish for clone previews and stored Clara books. Edge serves stored legacy
 books (and Ava/Libby until Esther is configured); Paradee serves stored

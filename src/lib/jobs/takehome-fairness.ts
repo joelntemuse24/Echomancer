@@ -105,8 +105,8 @@ export function takehomeAdmissionSql(
 export function cloneGpuWaitExcludedSql(alias: string, claimantPinSql: string): string {
   return ` AND NOT (
     ${alias}.clone_wait_started_at IS NOT NULL
-    AND ${alias}.provider_pin IN ('omnivoice', 'modal', 'fish')
-    AND ${claimantPinSql} NOT IN ('omnivoice', 'modal', 'fish')
+    AND ${alias}.provider_pin IN ('omnivoice', 'fish')
+    AND ${claimantPinSql} NOT IN ('omnivoice', 'fish')
     AND NOT EXISTS (
       SELECT 1 FROM jobs AS older_wait
       WHERE older_wait.user_id = ${alias}.user_id
@@ -116,7 +116,7 @@ export function cloneGpuWaitExcludedSql(alias: string, claimantPinSql: string): 
         AND older_wait.lease_expires_at IS NOT NULL
         AND older_wait.lease_expires_at > unixepoch()
         AND older_wait.clone_wait_started_at IS NOT NULL
-        AND older_wait.provider_pin IN ('omnivoice', 'modal', 'fish')
+        AND older_wait.provider_pin IN ('omnivoice', 'fish')
         AND older_wait.id != ${alias}.id
         AND (
           older_wait.clone_wait_started_at < ${alias}.clone_wait_started_at

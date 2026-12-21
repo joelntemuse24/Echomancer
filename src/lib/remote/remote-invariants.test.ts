@@ -131,9 +131,9 @@ describe("remote call invariants", () => {
     );
   });
 
-  it("does not drop an s2 flight that has no call id yet", () => {
+  it("releases a flight that has no call id yet", () => {
     const gpu = admitRemoteCall({
-      provider: "s2-clone",
+      provider: "omnivoice",
       path: "book",
       jobId: "book-unconfirmed",
       sections: ["0"],
@@ -142,10 +142,14 @@ describe("remote call invariants", () => {
     if (gpu.kind === "start") gpu.finish("submit_unconfirmed");
     releaseJobFlights("book-unconfirmed");
     expect(
-      remoteFlights().find(
-        (flight) => flight.jobId === "book-unconfirmed" && flight.provider === "s2-clone"
-      )?.status
-    ).toBe("submit_unconfirmed");
+      remoteFlights().some(
+        (flight) =>
+          flight.jobId === "book-unconfirmed" &&
+          (flight.status === "submit_unconfirmed" ||
+            flight.status === "still_live" ||
+            flight.status === "running")
+      )
+    ).toBe(false);
   });
 
   it("a cancelled book produces zero new calls on every provider", async () => {
@@ -213,7 +217,7 @@ describe("remote call invariants", () => {
     }
     const order: string[] = [];
     const report = await executeDrain(
-      { app: "echomancer-s2-clone", jobId: "book-3", callIds: ["fc-1"] },
+      { app: "echomancer-sowell", jobId: "book-3", callIds: ["fc-1"] },
       {
         cancel: async () => {
           order.push("cancel");
@@ -247,9 +251,9 @@ describe("remote call invariants", () => {
       });
       expect(over).toMatchObject({ action: "brake", minContainers: 0, maxContainers: 0 });
     }
-    const s2 = modalAppRegistry()[0]!;
-    expect(planHealthCheck({ app: s2, restoreMs: 20_000, graphs: "ok(24)" }).action).toBe("ok");
-    expect(planHealthCheck({ app: s2, restoreMs: 120_000 }).action).toBe("rewarm");
-    expect(planHealthCheck({ app: s2, restoreMs: null }).action).toBe("skip");
+    const kokoro = modalAppRegistry()[0]!;
+    expect(planHealthCheck({ app: kokoro, restoreMs: 20_000, graphs: "ok(24)" }).action).toBe("ok");
+    expect(planHealthCheck({ app: kokoro, restoreMs: 120_000 }).action).toBe("rewarm");
+    expect(planHealthCheck({ app: kokoro, restoreMs: null }).action).toBe("skip");
   });
 });

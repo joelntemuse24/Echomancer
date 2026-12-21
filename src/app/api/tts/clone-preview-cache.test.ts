@@ -5,7 +5,7 @@
  *   1. `GET /api/tts/clones/[id]/preview` answers from storage and never calls
  *      the provider — selecting a saved voice cannot start a GPU restore.
  *   2. The legacy engine-free key is read, so the Fish 2.1 Pro previews from
- *      before the S2 pool are reused instead of re-rendered.
+ *      written under an older key are reused instead of re-rendered.
  *   3. `POST` renders once on the clone's own engine and stores the take. A
  *      failure is reported, never answered by a different voice.
  *   4. Both routes derive the same key, so a write can always be found again.
@@ -115,8 +115,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   delete process.env.FISH_API_KEY;
-  delete process.env.MODAL_S2_TTS_URL;
-  delete process.env.MODAL_S2_TOKEN;
   delete process.env.CLONE_TTS_PROVIDER;
 });
 
@@ -412,11 +410,8 @@ describe("POST /api/tts/clones/[id]/preview", () => {
     );
   });
 
-  it("stores a Fish take while the S2 pool would answer 503", async () => {
+  it("stores a Fish take and does not call a clone GPU", async () => {
     const clone = await makeClone();
-    vi.stubEnv("MODAL_S2_TTS_URL", "https://acme--echomancer-s2-clone-synthesize-batch.modal.run");
-    vi.stubEnv("MODAL_S2_TOKEN", "test-token");
-    vi.stubEnv("MODAL_S2_READY", "0");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("modal.run")) return new Response("upstream unavailable", { status: 503 });
@@ -565,7 +560,7 @@ describe("preview key derivation", () => {
   });
 
   it("reads the other engine's take so a stored clip is never re-rendered", () => {
-    // A preview used to be rendered by direct Fish; the clone now books on S2.
+    // A preview used to be rendered by direct Fish; the clone now books on OmniVoice.
     // The Fish take is the same voice and already paid for, so it must be found
     // rather than paying a GPU restore to re-render the identical line.
     const clone = { id: CLONE_ID, fish_voice_id: "fish-ref-wolfe", model: "s2.1-pro-free" };

@@ -954,7 +954,7 @@ export default function VoiceSelectionPage() {
       if (isClonedVoice(voice)) {
         // A saved clone plays its stored MP3. A miss is one Fish bake of the
         // standard line. This screen does not stream that line, and it does
-        // not start the S2 pool.
+        // not start a clone GPU.
         const url = await clonedPreviewUrl(voice, token, { retry: retryingThis });
         if (stoppedDuringPreview()) return;
         if (!url) {

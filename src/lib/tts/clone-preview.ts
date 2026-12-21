@@ -17,10 +17,10 @@
  *
  * ## Engine
  *
- * Books may use the S2 pool. The preview bake does not. It is one Fish render
- * of `PREVIEW_TEXT` with this clone's `reference_id`, stored under the `fish`
- * key. Lookup reads that fish key, then the legacy Fish 2.1 file, then an
- * older `s2-pro` take. Drama 3 has no key.
+ * The preview bake is one Fish render of `PREVIEW_TEXT` with this clone's
+ * `reference_id`, stored under the `fish` key. Lookup reads that fish key,
+ * then the legacy Fish 2.1 file, then an older `s2-pro` take. Drama 3 has
+ * no key.
  */
 
 import { createHash } from "crypto";
@@ -41,7 +41,6 @@ import {
 import { narrationScriptForSynthesis } from "@/lib/tts/narration-script";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
-import { usesModalClone } from "@/lib/tts/providers/modal-clone";
 import {
   CLONE_PREVIEW_ABSENT_TTL_SEC,
   CLONE_PREVIEW_PATH_ABSENT,
@@ -92,12 +91,12 @@ export type ClonePreviewPlan = {
  * Which engine renders this clone, for naming the stored take.
  *
  * Read from configuration only, so the answer is stable for the lifetime of a
- * request: a preview rendered by S2 is keyed `s2-pro`, and one rendered by the
- * direct Fish API is keyed `fish`. Lookup still tries fish, then legacy, then
- * s2-pro, whatever this returns. New bakes pass `fish` explicitly.
+ * request. New bakes are keyed `fish`. Lookup still tries fish, then legacy,
+ * then an older `s2-pro` take, whatever this returns. New bakes pass `fish`
+ * explicitly.
  */
-export function clonePreviewEngine(catalogVoiceId: string): ClonePreviewEngine {
-  return usesModalClone(catalogVoiceId) ? "s2-pro" : "fish";
+export function clonePreviewEngine(_catalogVoiceId: string): ClonePreviewEngine {
+  return "fish";
 }
 
 /** The script and speed a preview request resolves to. */
@@ -214,7 +213,7 @@ export function clonePreviewReadPaths(
  * A legacy Fish 2.1 object counts: it is this voice, on the model that trained
  * the reference, and it is already paid for. Reusing it is what makes an older
  * clone preview instantly instead of paying a cold GPU restore to re-render
- * the same line on S2.
+ * the same line.
  */
 export async function findStoredClonePreview(
   voice: ClonePreviewVoice,

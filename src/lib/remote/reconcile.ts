@@ -15,23 +15,12 @@ import {
   orphanedFlights,
   planHealthCheck,
   planWatchdog,
-  noteFlightPolled,
-  noteFlightNotFound,
-  clearFlightNotFound,
   remoteFlights,
   setRemoteEventSink,
   setRemoteFlightStamp,
   settleFlightCall,
   takeDrainRequests,
 } from "@/lib/remote/layer";
-import { s2ControlOrigin, s2Fleet } from "@/lib/tts/providers/modal-clone-call";
-import {
-  isTerminalS2Status,
-  pollS2Call,
-  resolveOpenS2Keys,
-  s2PollShouldStop,
-  S2_NOT_FOUND_RECONCILE_MS,
-} from "@/lib/tts/providers/modal-clone-call";
 import {
   clearActiveBrake,
   hydrateOpenRemoteCalls,
@@ -63,21 +52,13 @@ async function restoreBrake(app: string, savedMax: number): Promise<void> {
     await brakeHealer(app, savedMax);
     return;
   }
-  if (process.env.VITEST || !s2ControlOrigin() || !process.env.MODAL_S2_TOKEN?.trim()) {
-    throw new Error("brake restore is not configured");
-  }
-  await s2Fleet("restore", savedMax);
+  throw new Error(`brake restore is not configured for ${app} (${savedMax})`);
 }
 
 async function readLiveMax(app: string): Promise<number | null> {
   if (liveMaxReader) return liveMaxReader(app);
-  if (process.env.VITEST || !s2ControlOrigin() || !process.env.MODAL_S2_TOKEN?.trim()) return null;
-  try {
-    const row = await s2Fleet("read");
-    return row.maxContainers;
-  } catch {
-    return null;
-  }
+  void app;
+  return null;
 }
 
 /**
@@ -119,65 +100,21 @@ export async function healStuckBrakes(): Promise<number> {
   return healed;
 }
 
-const STORED_ID_POLL_LIMIT = 8;
-
-function outcomeForTerminalStatus(status: string): "success" | "cancelled" | "failure" {
-  const normalized = status.trim().toLowerCase();
-  if (normalized === "success") return "success";
-  if (normalized === "cancelled" || normalized === "canceled") return "cancelled";
-  return "failure";
-}
-
 /**
- * One short read of the oldest-polled stored ids that are still open.
- *
- * Startup and the hourly pass both call this. The window moves, so an id
- * that stays pending does not keep every later id waiting another hour.
- * A transport problem stays `unknown` and the flight stays live.
- * NotFound stays live until it is older than the render wait plus a margin,
- * then it settles like `expired`. `expired` is terminal. A key with no stored
- * id is read from the Dict first, so a spawned call is not left untracked.
- * The cap is one pass, not a loop.
+ * Close leftover rows from the removed clone engine. Nothing polls that
+ * fleet, so an open row is settled instead of left blocking a restart.
  */
-export async function pollStoredS2Calls(limit = STORED_ID_POLL_LIMIT): Promise<number> {
-  await resolveOpenS2Keys().catch(() => undefined);
-  const open = remoteFlights()
-    .filter(
-      (flight) =>
-        flight.provider === "s2-clone" &&
-        (flight.status === "running" || flight.status === "still_live") &&
-        Boolean(flight.callId)
-    )
-    .sort(
-      (a, b) =>
-        (a.polledAt ?? 0) - (b.polledAt ?? 0) || a.startedAt - b.startedAt
-    );
+export async function pollStoredS2Calls(limit = 8): Promise<number> {
+  const open = remoteFlights().filter(
+    (flight) =>
+      flight.provider === "s2-clone" &&
+      (flight.status === "running" || flight.status === "still_live") &&
+      Boolean(flight.callId)
+  );
   let settled = 0;
   for (const flight of open.slice(0, Math.max(0, limit))) {
-    const callId = flight.callId;
-    if (!callId) continue;
-    noteFlightPolled(callId);
-    let status = "unknown";
-    let error = "";
-    try {
-      const read = await pollS2Call(callId);
-      status = read.status;
-      error = read.error ?? "";
-    } catch {
-      status = "unknown";
-    }
-    const notPublished = status === "not_found" || error === "not_published";
-    if (notPublished) {
-      const age = noteFlightNotFound(callId);
-      if (age >= S2_NOT_FOUND_RECONCILE_MS) {
-        settleFlightCall(callId, "failure");
-        settled += 1;
-      }
-      continue;
-    }
-    clearFlightNotFound(callId);
-    if (!isTerminalS2Status(status) && !s2PollShouldStop(status, error)) continue;
-    settleFlightCall(callId, outcomeForTerminalStatus(isTerminalS2Status(status) ? status : "failure"));
+    if (!flight.callId) continue;
+    settleFlightCall(flight.callId, "cancelled");
     settled += 1;
   }
   return settled;

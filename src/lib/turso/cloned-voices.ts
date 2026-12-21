@@ -52,7 +52,7 @@ export async function insertClonedVoice(opts: {
   sourceStartSec?: number | null;
   sourceEndSec?: number | null;
   sourceConsentedAt?: number | null;
-  /** Spoken text of the reference clip. The S2-Pro path needs it. */
+  /** Spoken text of the reference clip. OmniVoice needs it. */
   referenceTranscript?: string | null;
 }): Promise<ClonedVoiceRow> {
   await ensureTtsJobColumns();

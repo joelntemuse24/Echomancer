@@ -3,9 +3,9 @@
  *
  * GPU serverless (Modal L4, or A10G). There is no CPU backend. The default
  * clone engine is OmniVoice once `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN`
- * are set. Until then a new book stays on S2 when that endpoint exists.
- * `jobs.provider_pin` still wins: a book already pinned to `modal` stays
- * on S2 for the rest of its sections.
+ * are set. Until then a new book uses the direct Fish API.
+ * `jobs.provider_pin` still wins. A book already pinned to `modal` is
+ * failed rather than spoken on another engine.
  */
 
 import { OMNIVOICE_REFERENCE_VERSION } from "@/lib/tts/omnivoice-reference";

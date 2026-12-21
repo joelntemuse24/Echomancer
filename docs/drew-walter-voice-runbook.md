@@ -9,8 +9,8 @@ Two changes shipped together:
   still `sowell`, stored books are untouched, and the committed sample is still
   `public/voice-previews/sowell.mp3`.
 
-Both live on the existing `echomancer-sowell` Modal app next to George. The S2
-clone GPU app (`echomancer-s2-clone`) is not involved and must not be touched.
+Both live on the existing `echomancer-sowell` Modal app next to George. The
+OmniVoice clone app is not involved and must not be touched.
 
 ## Drew's weights are private and are not in the image
 
@@ -120,7 +120,7 @@ take.
 
 ```bash
 # Same app as before. This does not deploy echomancer-cpu or
-# echomancer-s2-clone.
+# echomancer-omnivoice.
 SOWELL_MAX_CONTAINERS=16 \
 SOWELL_SCALEDOWN_SECONDS=5 \
 SOWELL_TORCH_THREADS=4 \

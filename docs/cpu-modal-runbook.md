@@ -2,8 +2,8 @@
 
 Extract, section mastering, local Whisper QA, the final concat, and the
 clone reference cut are rows in `cpu_tasks`. The take-home VM orchestrates. A CPU container does
-the ffmpeg and Whisper work. The S2 GPU app is a different Modal app and
-is not changed by this deploy.
+the ffmpeg and Whisper work. OmniVoice and Kokoro are different Modal apps
+and are not changed by this deploy.
 
 The remote command below is what the executor runs after `modal deploy`.
 This change did not build the image and did not call Modal. `--local`
@@ -84,7 +84,7 @@ integer. A set cap is enforced on the claim, not only on the list.
 
 With `CPU_RUNNER=modal` and `WORKER_CONCURRENCY` unset, each VM opens
 `ORCH_CONCURRENCY` slots (default 64, not clamped). An explicit `WORKER_CONCURRENCY`
-still wins. Replicas share the database caps. The S2 GPU pool is a
+still wins. Replicas share the database caps. The OmniVoice GPU pool is a
 different app and stays scale-to-zero.
 
 ## What the offline tests prove
@@ -164,7 +164,7 @@ same object section QA constructs, so a missing import fails the image
 instead of a later book.
 
 `.pip_install("fastapi[standard]==0.115.6")` is the next image layer,
-the same pin as the S2 web image. Modal runs it as
+the same FastAPI pin as the other Modal web images. Modal runs it as
 `python -m pip install` on the apt interpreter, with no
 `--break-system-packages`. Image `im-dGus2sr59aVrvZXCXtfKyK` died there
 with Debian's PEP 668 `externally-managed-environment`. Builder 2024.10
@@ -212,9 +212,8 @@ The image installs the faster-whisper package and does not download
 weights. The first QA task on a new container fetches the `base` model.
 That fetch is part of the smoke, not of `git push`.
 
-GPU lanes stay on `echomancer-s2-clone`. Deploying this app does not
-reset that autoscaler. Do not `modal deploy` the S2 app as part of this
-rollout.
+OmniVoice and Kokoro stay on their own apps. Deploying this app does not
+reset those autoscalers.
 
 ## Deploy
 
@@ -348,4 +347,4 @@ costs nothing once the last container has scaled down. To remove it:
 modal app stop echomancer-cpu
 ```
 
-Stopping the CPU app does not stop `echomancer-s2-clone`.
+Stopping the CPU app does not stop OmniVoice or Kokoro.

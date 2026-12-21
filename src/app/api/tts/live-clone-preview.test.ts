@@ -74,8 +74,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   delete process.env.FISH_API_KEY;
-  delete process.env.MODAL_S2_TTS_URL;
-  delete process.env.MODAL_S2_TOKEN;
 });
 
 beforeEach(async () => {
@@ -114,9 +112,7 @@ describe("clone preview keys", () => {
   });
 
   it("looks up fish, then the legacy file, then s2-pro", () => {
-    // Pinned with an explicit engine so the assertion does not depend on
-    // whether this environment has `MODAL_S2_TTS_URL` set. The engine argument
-    // does not change the order.
+    // The engine argument does not change the lookup order.
     const plan = planClonePreview({
       catalogVoiceId: base.catalogVoiceId,
       text: PREVIEW_TEXT,
@@ -215,7 +211,7 @@ describe("GET /api/tts/clones/[id]/preview", () => {
     return buildRequest(`/api/tts/clones/${id}/preview`, { userId, method: "GET" });
   }
 
-  it("serves the stored S2 take and never synthesizes", async () => {
+  it("serves the stored s2-pro take and never synthesizes", async () => {
     const clone = await makeClone(USER_A);
     const plan = planClonePreview({
       catalogVoiceId: catalogIdForClone(clone.id),

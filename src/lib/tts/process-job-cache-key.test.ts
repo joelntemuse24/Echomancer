@@ -6,7 +6,7 @@
  * masters, uploads, and publishes it). They used to build that key separately,
  * and the lane copy was wrong twice over: a fixed `normal` latency for section
  * 0, whose first take is rendered with `balanced`, and a fixed
- * `s2-pro-modal-v1` variant regardless of engine. Every prefetched section 0
+ * engine variant regardless of engine. Every prefetched section 0
  * was therefore a cache miss, so publishing the first audio paid for a second
  * GPU call — which is exactly the wall clock first light exists to remove.
  */
@@ -24,12 +24,6 @@ import {
   takehomeSectionCacheKey,
 } from "@/lib/tts/process-job";
 import { readSectionCache, sectionCacheKey, writeSectionCache } from "@/lib/tts/section-cache";
-
-/** Modal configured: the default clone engine when the endpoint is set. */
-function configureModalClone() {
-  vi.stubEnv("MODAL_S2_TTS_URL", "https://acme--echomancer-s2-clone-synthesize-batch.modal.run");
-  vi.stubEnv("CLONE_TTS_PROVIDER", "modal");
-}
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -53,19 +47,14 @@ describe("takehomeCacheLatency", () => {
 });
 
 describe("takehomeCacheVariant", () => {
-  it("names the engine and the narration recipe the take came from", () => {
-    configureModalClone();
-    // The recipe is part of the identity: `s2-pro-modal-v1` was a literal, and
-    // `job 75944dc9` was assembled from takes recorded under 300- and
-    // 400-character-unit recipes that all hashed to it.
-    expect(takehomeCacheVariant("fish", base.catalogVoiceId)).toMatch(
-      /^s2-pro-modal-u\d+-m\d+-p[\d-]+-a[01]$/
+  it("names the engine the take came from", () => {
+    expect(takehomeCacheVariant("fish", base.catalogVoiceId)).toBe("fish-plain-v1");
+    expect(takehomeCacheVariant("fish", base.catalogVoiceId, "omnivoice")).toMatch(
+      /^omnivoice/
     );
-    // Drama 3 is gone, so no take may ever be stored under its variant: a take
-    // from it is a different voice, and it was served as an S2 preview once.
+    // Drama 3 is gone, so no take may ever be stored under its variant.
     vi.stubEnv("CLONE_TTS_PROVIDER", "openrouter");
     expect(takehomeCacheVariant("fish", base.catalogVoiceId)).toBe("fish-plain-v1");
-    vi.stubEnv("CLONE_TTS_PROVIDER", "modal");
     expect(takehomeCacheVariant("fish", "standard")).toBe("fish-plain-v1");
     expect(takehomeCacheVariant("paradee", "echomancer-andrew")).toBe(
       "paradee-paragraph-v1"
@@ -74,7 +63,6 @@ describe("takehomeCacheVariant", () => {
   });
 
   it("never produces a drama variant", () => {
-    configureModalClone();
     for (const provider of ["fish", "paradee", "openrouter", "edge"]) {
       for (const id of [base.catalogVoiceId, "standard", null]) {
         expect(takehomeCacheVariant(provider, id)).not.toMatch(/drama/i);
@@ -85,7 +73,6 @@ describe("takehomeCacheVariant", () => {
 
 describe("takehomeSectionCacheKey", () => {
   it("matches the key the per-section path reads for section 0", () => {
-    configureModalClone();
     // This is the regression: the lane prefetch and the per-section read must
     // produce byte-identical keys, or the first audio is paid for twice.
     // The variant is read from the helper, not typed: a literal here is what let
@@ -211,11 +198,9 @@ describe("takehomeSectionCacheKey", () => {
     ).not.toBe(dictated);
   });
 
-  it("keeps a Drama 3 take out of the S2 entry", () => {
-    configureModalClone();
-    const modal = takehomeSectionCacheKey({ ...base, index: 1 });
-    vi.stubEnv("CLONE_TTS_PROVIDER", "openrouter");
-    const drama = takehomeSectionCacheKey({ ...base, index: 1 });
-    expect(modal).not.toBe(drama);
+  it("keeps an OmniVoice take out of the Fish entry", () => {
+    const fish = takehomeSectionCacheKey({ ...base, index: 1, clonePin: "fish" });
+    const omni = takehomeSectionCacheKey({ ...base, index: 1, clonePin: "omnivoice" });
+    expect(fish).not.toBe(omni);
   });
 });

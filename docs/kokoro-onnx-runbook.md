@@ -1,6 +1,6 @@
 # Kokoro ONNX deploy
 
-CPU-only. This does not touch `echomancer-s2-clone` or a GPU. Drew's native
+CPU-only. This does not touch `echomancer-omnivoice` or a GPU. Drew's native
 Kokoro speed is **0.88**, applied once in `scripts/sowell/drew.py`
 (`DREW_NATIVE_KOKORO_SPEED`). The app still sends 1.0. On this graph 0.88
 is about 5–6% longer than 1.0 (123.1 s versus 116.4 s on a two-minute

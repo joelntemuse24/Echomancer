@@ -124,7 +124,7 @@ export async function GET(request: NextRequest) {
     let clones: EnrichedCatalogVoice[] = [];
     if (userId && isFishConfigured()) {
       const rows = await listClonedVoicesForUser(userId);
-      // The list does not warm the S2 pool. A preview is a stored MP3, and
+      // The list does not warm a clone GPU. A preview is a stored MP3, and
       // a GPU restore belongs to the tick that is about to speak a clone book.
       clones = enrichCatalogVoices(rows.map(clonedVoiceToCatalog));
       if (q) {

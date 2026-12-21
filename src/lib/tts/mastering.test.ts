@@ -17,7 +17,6 @@ import {
   masterDenoiseWet,
   masterEncodeArgs,
   masterLoudnormAf,
-  MODAL_S2_MASTERING,
   masterPodcastFiltersAf,
   masterPreLoudnormAf,
   masterProfessionalAf,
@@ -27,10 +26,6 @@ import {
   shortSectionApplyAf,
   shortSectionGainDb,
   masterProfessionalMeasureAf,
-  masterS2Af,
-  masterS2LinearAf,
-  masterS2LoudnormAf,
-  masterS2MeasureAf,
   parseLoudnormProbe,
   shouldAttemptMastering,
 } from "./mastering";
@@ -211,32 +206,6 @@ describe("mastering constants", () => {
     });
     expect(linear.indexOf(stage)).toBeLessThan(linear.indexOf("loudnorm="));
     expect(linear).toContain("linear=true");
-    const s2 = masterS2Af();
-    expect(s2.indexOf(stage)).toBeLessThan(s2.indexOf("loudnorm="));
-    expect(s2).toContain(masterS2LoudnormAf());
-    expect(masterS2Af({ TTS_VOICE_EQ: "0" })).toBe(
-      `${MODAL_S2_MASTERING.spectralAf},${masterS2LoudnormAf()}`
-    );
-    expect(masterS2MeasureAf().indexOf(stage)).toBeLessThan(
-      masterS2MeasureAf().indexOf("loudnorm=")
-    );
-    expect(
-      masterS2LinearAf({
-        input_i: -23,
-        input_tp: -4,
-        input_lra: 5,
-        input_thresh: -33,
-        target_offset: 0.2,
-      }).indexOf(stage)
-    ).toBeLessThan(
-      masterS2LinearAf({
-        input_i: -23,
-        input_tp: -4,
-        input_lra: 5,
-        input_thresh: -33,
-        target_offset: 0.2,
-      }).indexOf("loudnorm=")
-    );
     expect(masterBlendFilterComplex()).toContain(af);
   });
 

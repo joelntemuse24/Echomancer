@@ -13,12 +13,12 @@
  *
  *   1. the fish v2 key, which is where a new bake is stored,
  *   2. the legacy engine-free preview key, which holds the Fish 2.1 Pro MP3s
- *      written before the S2 pool existed,
+ *      written before the current fish key,
  *   3. an older s2-pro v2 key.
  *
  * Both are this clone's voice. When nothing is stored, Play asks the worker
  * for one Fish bake of `PREVIEW_TEXT` (the clone's own reference, never the
- * S2 pool). A bake already running answers `202 PREVIEW_PREPARING` and does
+ * clone GPU). A bake already running answers `202 PREVIEW_PREPARING` and does
  * not start another. A failed bake answers `409 PREVIEW_BAKE_FAILED` until
  * Retry. This route does not synthesize.
  *

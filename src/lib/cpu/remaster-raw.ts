@@ -155,7 +155,7 @@ export async function applyRawRemaster(input: {
       const dot = rawPath.lastIndexOf(".");
       payload.extension = dot >= 0 ? rawPath.slice(dot + 1) : "mp3";
     }
-    if (payload.chain !== "s2" && payload.chain !== "podcast") payload.chain = "podcast";
+    payload.chain = "podcast";
     await reopenCpuTaskForRaw({
       id: taskId,
       kind: "master",

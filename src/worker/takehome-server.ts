@@ -373,12 +373,7 @@ async function handle(
         });
         return accepted;
       },
-      prewarmClonePool: async (userId) => {
-        const { prewarmClonePoolForUser } = await import(
-          "@/lib/tts/providers/modal-clone-pool-warm"
-        );
-        return prewarmClonePoolForUser(userId, "voice list");
-      },
+      prewarmClonePool: async () => false,
       drainBook: async (jobId) => {
         const { drainBookCalls } = await import("@/lib/remote/drain-book");
         await drainBookCalls(jobId, "cancelled");
@@ -388,10 +383,7 @@ async function handle(
         await bakeClonePreview(catalogVoiceId, opts);
       },
       prepareCloneReference: (userId, catalogVoiceId) => {
-        const provider = resolveCloneProviderPin({
-          modalConfigured: Boolean(process.env.MODAL_S2_TTS_URL?.trim()),
-          env: process.env,
-        });
+        const provider = resolveCloneProviderPin({ env: process.env });
         if (provider !== "omnivoice") return;
         void prepareOwnedOmniVoiceReference(userId, catalogVoiceId).catch(() => {
           console.warn("[takehome-worker] OmniVoice reference preparation failed");
@@ -443,15 +435,13 @@ async function handle(
         const { postWarm } = await import("@/lib/capacity/warm");
         const results: Record<string, string> = {};
         for (const pool of pools) {
-          if (pool !== "cpu" && pool !== "kokoro" && pool !== "s2") {
+          if (pool !== "cpu" && pool !== "kokoro") {
             continue;
           }
           results[pool] =
-            pool === "s2"
-              ? await (await import("@/lib/remote/prewarm")).prewarmS2Clone()
-              : pool === "kokoro"
-                ? await beginKokoroPrewarm("shared", process.env, fetch)
-                : await postWarm(pool, process.env, fetch);
+            pool === "kokoro"
+              ? await beginKokoroPrewarm("shared", process.env, fetch)
+              : await postWarm(pool, process.env, fetch);
         }
         if (results.cpu === "ready") {
           const { startCpuWarmKeepalive } = await import("@/lib/capacity/cpu-warm-keepalive");

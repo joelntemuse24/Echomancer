@@ -3,7 +3,7 @@ import { downloadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { logUsage } from "@/lib/turso/jobs";
 import { startFishHttpStream } from "./fish";
-import { usesModalClone } from "./modal-clone";
+import { resolveCloneProviderPin } from "@/lib/tts/clone-provider-pin";
 import {
   omnivoiceBatchRows,
   omnivoiceMissLimit,
@@ -41,14 +41,15 @@ afterEach(() => {
 });
 
 describe("OmniVoice is the default clone engine", () => {
-  it("does not treat an unset provider as S2 once OmniVoice is configured", () => {
+  it("selects OmniVoice for a new book once that endpoint is configured", () => {
     vi.stubEnv("CLONE_TTS_PROVIDER", "");
-    vi.stubEnv("MODAL_S2_TTS_URL", "https://acme--echomancer-s2-clone-synthesize-batch.modal.run");
     vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
     vi.stubEnv("OMNIVOICE_TOKEN", "token");
-    expect(usesModalClone("clone:abc")).toBe(false);
+    expect(resolveCloneProviderPin({ env: process.env })).toBe("omnivoice");
     vi.stubEnv("CLONE_TTS_PROVIDER", "modal");
-    expect(usesModalClone("clone:abc")).toBe(true);
+    expect(resolveCloneProviderPin({ env: process.env })).toBe("omnivoice");
+    vi.stubEnv("CLONE_TTS_PROVIDER", "fish");
+    expect(resolveCloneProviderPin({ env: process.env })).toBe("fish");
   });
 
   it("sends six sections per later call and keeps the opening sections alone", () => {
@@ -336,7 +337,6 @@ describe("OmniVoice is the default clone engine", () => {
     vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
     vi.stubEnv("OMNIVOICE_TOKEN", "token");
     vi.stubEnv("FISH_API_KEY", "test-fish");
-    vi.stubEnv("MODAL_S2_TTS_URL", "");
     vi.mocked(queryOne).mockResolvedValue({
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
