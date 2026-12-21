@@ -27,6 +27,7 @@ describe("header new book control", () => {
     expect(showHeaderNewBook("/")).toBe(false);
     expect(showHeaderNewBook("/dashboard/queue")).toBe(true);
     expect(showHeaderNewBook("/dashboard/voice")).toBe(true);
+    expect(showHeaderNewBook("/dashboard/studio")).toBe(true);
     expect(showHeaderNewBook("/dashboard/player/abc")).toBe(true);
     expect(showHeaderNewBook(null)).toBe(false);
   });

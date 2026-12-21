@@ -243,7 +243,7 @@ export function LandingPage() {
 
   return (
     <div className="min-h-screen text-foreground font-serif flex flex-col">
-      <nav className="flex items-center justify-end gap-6 px-8 py-8 font-sans">
+      <nav className="relative z-50 flex items-center justify-end gap-6 px-8 py-8 font-sans">
         <AuthControls identity={identity} callbackUrl="/" />
       </nav>
 

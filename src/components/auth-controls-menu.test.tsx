@@ -24,7 +24,7 @@ describe("account menu", () => {
     vi.unstubAllGlobals();
   });
 
-  it("is a plain list and links plans and billing to pricing", () => {
+  it("covers the page with the background and lists Studio beside Voices", () => {
     render(
       <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
         <AuthControls
@@ -41,13 +41,24 @@ describe("account menu", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Ada", expanded: false }));
     const menu = screen.getByRole("menu");
-    expect(menu.className).toContain("bg-transparent");
-    expect(menu.className).toContain("border-0");
+    expect(menu.className).toContain("bg-background");
+    expect(menu.className).toContain("border-foreground/15");
+    expect(menu.className).toContain("z-50");
+    expect(menu.className).not.toContain("bg-transparent");
     expect(menu.className).not.toContain("bg-secondary");
     const billing = screen.getByRole("menuitem", { name: "Plans and billing" });
     expect(billing.getAttribute("href")).toBe("/pricing");
     expect(screen.getByRole("menuitem", { name: "Settings" }).getAttribute("href")).toBe(
       "/dashboard/account"
+    );
+    expect(screen.getByRole("menuitem", { name: "Voices" }).getAttribute("href")).toBe(
+      "/dashboard/voice"
+    );
+    expect(screen.getByRole("menuitem", { name: "Library" }).getAttribute("href")).toBe(
+      "/dashboard/queue"
+    );
+    expect(screen.getByRole("menuitem", { name: "Studio" }).getAttribute("href")).toBe(
+      "/dashboard/studio"
     );
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });

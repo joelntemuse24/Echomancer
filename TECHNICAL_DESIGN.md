@@ -451,7 +451,7 @@ would make every serverless isolate a different “you” and empty the library.
 | `completeGoogleSignIn()` | Upsert by `google_sub`, merge this browser's `anon_*` rows, mint `user_*` cookie |
 | `mergeAnonymousOwnership()` | Only for an `anon_*` → `user_*` pair: `UPDATE` jobs, uploads, cloned_voices, clone_uploads, bookmarks; copy `playback_positions` keeping the later `updated_at` per book, then delete the anon rows |
 | `POST /api/auth/logout` | Fresh `anon_*` cookie; previous library is no longer visible |
-| Chrome | Header “Sign in” (no provider name). Signed-in name opens a plain word list (Settings / Voices / Library / Plans and billing → `/pricing` / Dark mode / Sign out), with no panel fill or border. Sign out is not a standalone top-right control. |
+| Chrome | Header “Sign in” (no provider name). Signed-in name opens a word list (Settings / Voices / Library / Studio / Plans and billing → `/pricing` / Dark mode / Sign out) on the page background with a hairline border, so the title behind it does not show through. Sign out is not a standalone top-right control. |
 
 ### Email sign-in (`src/lib/auth/email-login.ts`)
 
@@ -2733,7 +2733,9 @@ ETA.
 
 A take-home player shows **Studio** beside Transcript. Studio opens as the
 same full-height side sheet as Chapters: no dimmed backdrop, a serif
-heading, and text tabs. Casting, section, and export choices use the
+heading, and text tabs. `/dashboard/studio` lists finished books and
+opens `/dashboard/player/[id]?studio=1` with that sheet already open.
+Casting, section, and export choices use the
 monochrome slider and an inline listbox. Premium is required to save; a
 reader without it still sees chapters and speakers, and **See plans**
 goes to `/pricing`. The panel reads
@@ -2838,7 +2840,7 @@ Landing chrome is quiet: native buttons, inputs, and a thin underline tab.
 Copy lives in `LANDING` (`src/lib/ux-copy.ts`): title, Upload / Paste,
 Text / URL, primary CTA. No hero essay, format tip, feature grid, or
 privacy blurb: the wordmark and the composer are the page, and `/privacy`
-is the one place the statement lives. Voices and Library are not in the
+is the one place the statement lives. Voices, Library, and Studio are not in the
 bar. Sign in opens a menu that lists them, and a signed-in name opens the
 same destinations. Home does not
 show a cookie or “books will move” sentence, or the plus. That plus
@@ -2902,7 +2904,7 @@ corner of the landing and dashboard footers, at low opacity.
   After a narrator is selected, **Make audiobook**
   (or **Clone voice** while a sample is pending and no book is loaded)
   is the only continue.
-  Extra bottom padding keeps it above the mobile Voices/Library tabs.
+  Extra bottom padding keeps it above the mobile Voices/Library/Studio tabs.
   No per-voice copper CTAs, no € / ETA chips on this step. No Live
   Stream / Live Listen labels, no listen-vs-full tabs, no page-level
   Preview that streams the document.
@@ -3313,17 +3315,18 @@ already holds.
 
 ### Shell
 
-`dashboard/layout.tsx`: Voice / Library in the header (and mobile tab bar).
+`dashboard/layout.tsx`: Voices / Library / Studio in the header (and mobile tab bar).
 **Privacy** is a quiet right-corner footer link on the dashboard and the
 landing page. Signed-out chrome shows **Sign in**
 (provider-agnostic), which opens a small menu: Sign in, Voices
-(`/dashboard/voice`, browsable without a book), and Library. The account
+(`/dashboard/voice`, browsable without a book), Library, and Studio
+(`/dashboard/studio`). The account
 settings page keeps a plain Sign in link. Signed-in chrome shows the
 visitor’s name; **Sign out is not a top-right control** — it lives inside
 that name menu with Settings (`/dashboard/account`), Voices, Library,
-Plans and billing (`/pricing`), and Dark mode
-(`src/components/auth-controls.tsx`). The signed-in list has no panel
-fill or border. Landing has no top-left
+Studio (`/dashboard/studio`), Plans and billing (`/pricing`), and Dark mode
+(`src/components/auth-controls.tsx`). The signed-in list sits on
+`bg-background` with a hairline border. Landing has no top-left
 wordmark and no standalone Library / Sign out links — only the centered
 formal serif logo and the account control. Other pages use that same
 Cormorant wordmark in the top left: the letter E on a phone, and the

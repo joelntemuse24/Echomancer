@@ -254,9 +254,11 @@ const PENDING_SEEK_LIMIT_MS = 12_000;
 
 function PlayerPageInner({ id }: { id: string }) {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useClientSearchParams();
   const forceStream = searchParams.get("mode") === "stream";
   const forceSegments = searchParams.get("mode") === "segments";
+  const openStudioFromQuery = searchParams.get("studio") === "1";
   /**
    * `playing` is the shared element's own state, and the page's only source for
    * the transport icon.
@@ -309,6 +311,22 @@ function PlayerPageInner({ id }: { id: string }) {
   const { preciseSeek, setPreciseSeek } = usePreciseSeek();
   const [showTranscript, setShowTranscript] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
+  const openedStudioFromQuery = useRef(false);
+  const closeStudio = useCallback(() => {
+    setStudioOpen(false);
+    if (searchParams.get("studio") !== "1") return;
+    const next = new URLSearchParams(searchParams.toString());
+    next.delete("studio");
+    const query = next.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [pathname, router, searchParams]);
+  useEffect(() => {
+    if (!openStudioFromQuery || !job) return;
+    if (job.job_kind === "stream") return;
+    if (openedStudioFromQuery.current) return;
+    openedStudioFromQuery.current = true;
+    setStudioOpen(true);
+  }, [openStudioFromQuery, job]);
   /** Read-along fills the viewport with its own slim player bar. */
   const { focus: focusTranscript, setFocus: setFocusTranscript } = useReadAlongFocus();
   const jobBookmarks = useJobBookmarks(id);
@@ -2998,7 +3016,7 @@ function PlayerPageInner({ id }: { id: string }) {
           </button>
         </div>
       )}
-      <StudioPanel jobId={job.id} open={studioOpen} onClose={() => setStudioOpen(false)} />
+      <StudioPanel jobId={job.id} open={studioOpen} onClose={closeStudio} />
     </div>
   );
 }
