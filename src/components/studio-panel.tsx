@@ -278,7 +278,6 @@ export function StudioPanel({
     window.addEventListener("keydown", onKey);
     if (!didFocus.current) {
       didFocus.current = true;
-      sheetRef.current?.querySelector<HTMLElement>("[data-sheet-close]")?.focus();
     }
     return () => {
       document.body.style.overflow = previous;
