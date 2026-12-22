@@ -68,6 +68,7 @@ class Recipe(unittest.TestCase):
         env = {"DREW_PROSODY_RULES": "1"}
         self.assertIsNone(resolve_prosody("am_sowell", "G", env))
         self.assertIsNone(resolve_prosody("bm_george", None, env))
+        self.assertEqual(resolve_prosody("arthur", "G", env), PROSODY_G)
         self.assertIsNone(resolve_prosody("drew", "", env))
         self.assertIsNone(resolve_prosody("drew", None, {}))
         self.assertEqual(resolve_prosody("drew", None, env), PROSODY_G)

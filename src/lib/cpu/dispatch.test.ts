@@ -181,6 +181,7 @@ describe("a remote refusal is not an accepted placement", () => {
     for (const file of [
       "src/lib/tts/providers/fish.ts",
       "src/lib/tts/providers/george.ts",
+      "src/lib/tts/providers/arthur.ts",
       "src/lib/tts/providers/drew.ts",
       "src/lib/tts/providers/sowell.ts",
     ]) {

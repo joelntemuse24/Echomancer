@@ -43,6 +43,14 @@ import {
   HEART_MAX_CHARS,
   HEART_PROVIDER_VOICE_ID,
 } from "@/lib/tts/heart-voice";
+import {
+  ARTHUR_MAX_CHARS,
+  ARTHUR_PROVIDER_VOICE_ID,
+  arthurProsodyCpuBlocked,
+  arthurProsodyField,
+  arthurProsodyRulesEnabled,
+  arthurTakeMismatch,
+} from "@/lib/tts/arthur-voice";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
@@ -126,11 +134,10 @@ export function kokoroGpuRequiredForDrewProsody(
   providerId: string,
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
-  return (
-    providerId === "drew" &&
-    kokoroGpuEnabled(env) &&
-    drewProsodyCpuBlocked(env)
-  );
+  if (!kokoroGpuEnabled(env)) return false;
+  if (providerId === "drew") return drewProsodyCpuBlocked(env);
+  if (providerId === "arthur") return arthurProsodyCpuBlocked(env);
+  return false;
 }
 
 /**
@@ -286,6 +293,9 @@ function kokoroGpuVoiceForProvider(
   if (providerId === "george") {
     return { voice: GEORGE_PROVIDER_VOICE_ID, maxChars: GEORGE_MAX_CHARS };
   }
+  if (providerId === "arthur") {
+    return { voice: ARTHUR_PROVIDER_VOICE_ID, maxChars: ARTHUR_MAX_CHARS };
+  }
   if (providerId === "sowell") {
     return { voice: "am_sowell", maxChars: SOWELL_MAX_CHARS };
   }
@@ -319,13 +329,18 @@ export async function synthesizeKokoroGpu(input: {
     throw new KokoroGpuUnavailableError("Kokoro L4 received empty text");
   }
   const speed =
-    input.providerId === "drew" &&
+    (input.providerId === "drew" || input.providerId === "arthur") &&
     typeof input.speed === "number" &&
     Number.isFinite(input.speed) &&
     input.speed > 0
       ? input.speed
       : 1;
-  const prosody = input.providerId === "drew" ? drewProsodyField(env) : undefined;
+  const prosody =
+    input.providerId === "drew"
+      ? drewProsodyField(env)
+      : input.providerId === "arthur"
+        ? arthurProsodyField(env)
+        : undefined;
   // A split section is joined by the caller, so only a one-call section can
   // come back mastered — the same rule the CPU adapter uses.
   const master = pieces.length === 1 && kokoroContainerMasterEnabled(env);
@@ -440,8 +455,11 @@ async function oneGpuPiece(opts: {
       `Kokoro L4 runtime was ${runtime ?? "unknown"}, not ${KOKORO_GPU_RUNTIME}`
     );
   }
-  if (opts.providerId === "drew") {
-    const ruled = drewProsodyRulesEnabled(opts.env);
+  if (opts.providerId === "drew" || opts.providerId === "arthur") {
+    const ruled =
+      opts.providerId === "drew"
+        ? drewProsodyRulesEnabled(opts.env)
+        : arthurProsodyRulesEnabled(opts.env);
     const prosody = response.headers.get("x-kokoro-prosody");
     if (ruled && prosody !== "G") {
       throw new KokoroGpuUnavailableError("Kokoro L4 did not apply prosody G");
@@ -452,14 +470,22 @@ async function oneGpuPiece(opts: {
       );
     }
     // The L4 is torch even when this worker's CPU fleet is ONNX. Checking
-    // the worker runtime here would reject every L4 Drew take and bounce
-    // the section back to CPU.
-    const mismatch = drewTakeMismatch(
-      response.headers,
-      opts.speed,
-      opts.env,
-      KOKORO_GPU_RUNTIME
-    );
+    // the worker runtime here would reject every L4 Drew or Arthur take and
+    // bounce the section back to CPU.
+    const mismatch =
+      opts.providerId === "drew"
+        ? drewTakeMismatch(
+            response.headers,
+            opts.speed,
+            opts.env,
+            KOKORO_GPU_RUNTIME
+          )
+        : arthurTakeMismatch(
+            response.headers,
+            opts.speed,
+            opts.env,
+            KOKORO_GPU_RUNTIME
+          );
     if (mismatch) throw new KokoroGpuUnavailableError(mismatch);
   } else {
     const pronunciation = kokoroPronunciationMismatch(response.headers);

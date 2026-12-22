@@ -93,6 +93,30 @@ describe("L4 eligibility and lane budget", () => {
     ).toBe(false);
   });
 
+  it("requires the L4 for Arthur when prosody G is on and the CPU fleet is ONNX", () => {
+    expect(
+      kokoroGpuRequiredForDrewProsody("arthur", {
+        ...BASE,
+        ARTHUR_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
+    ).toBe(true);
+    expect(
+      kokoroGpuRequiredForDrewProsody("arthur", {
+        ...BASE,
+        ARTHUR_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "torch",
+      })
+    ).toBe(false);
+    expect(
+      kokoroGpuRequiredForDrewProsody("george", {
+        ...BASE,
+        ARTHUR_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
+    ).toBe(false);
+  });
+
   it("lets each GPU book use its own claim width", () => {
     const env = { KOKORO_GPU_MAX_CONTAINERS: "8" } as NodeJS.ProcessEnv;
     enterKokoroGpuBook("book-a");

@@ -34,6 +34,8 @@ SOWELL_VOICE_ID = "am_sowell"
 SOWELL_FIXED_STYLE_INDEX: int | None = None
 # Drew is its own fine-tuned kmodel, not a pack on stock Kokoro. See drew.py.
 DREW_VOICE_ID = "drew"
+# Arthur is its own fine-tuned kmodel, British phonemes. See arthur.py.
+ARTHUR_VOICE_ID = "arthur"
 _VOICE_ALIASES = {
     "sowell": SOWELL_VOICE_ID,
     "walter": SOWELL_VOICE_ID,
@@ -43,9 +45,16 @@ _VOICE_ALIASES = {
     "af_heart": HEART_VOICE_ID,
     "andrew": DREW_VOICE_ID,
     "drew": DREW_VOICE_ID,
+    "arthur": ARTHUR_VOICE_ID,
 }
 #: Voices the container will speak. A name outside this set is refused.
-VOICE_ALLOWLIST = (SOWELL_VOICE_ID, GEORGE_VOICE_ID, HEART_VOICE_ID, DREW_VOICE_ID)
+VOICE_ALLOWLIST = (
+    SOWELL_VOICE_ID,
+    GEORGE_VOICE_ID,
+    HEART_VOICE_ID,
+    DREW_VOICE_ID,
+    ARTHUR_VOICE_ID,
+)
 
 
 class PackError(Exception):

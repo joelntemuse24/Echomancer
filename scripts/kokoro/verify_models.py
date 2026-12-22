@@ -3,7 +3,8 @@
 
     python3 scripts/kokoro/verify_models.py \\
       --stock /opt/echomancer/models/kokoro \\
-      --drew /opt/echomancer/models/drew
+      --drew /opt/echomancer/models/drew \\
+      --arthur /opt/echomancer/models/arthur
 
 Checks every SHA-256 in each `manifest.json` with the same `read_manifest` the
 server uses at startup, and reports which voices are present. A missing Drew
@@ -53,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--stock", required=True, help="KOKORO_ONNX_DIR")
     parser.add_argument("--drew", default=None, help="DREW_ONNX_DIR")
+    parser.add_argument("--arthur", default=None, help="ARTHUR_ONNX_DIR")
     args = parser.parse_args(argv)
 
     failures = 0
@@ -66,6 +68,10 @@ def main(argv: list[str] | None = None) -> int:
         if not drew_ok:
             # Not fatal: Drew answers 503 until his export exists.
             print("      Drew is absent; his requests will answer 503 DREW_UNAVAILABLE")
+    if args.arthur:
+        arthur_ok, _ = check(Path(args.arthur), "arthur")
+        if not arthur_ok:
+            print("      Arthur is absent; his requests will answer 503 ARTHUR_UNAVAILABLE")
     return 1 if failures else 0
 
 

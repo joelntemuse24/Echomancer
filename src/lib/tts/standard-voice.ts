@@ -3,7 +3,8 @@
  *
  *   Drew      → fine-tuned Kokoro-82M, own kmodel (catalog id `drew`, default)
  *   Esther    → Kokoro `af_heart` (catalog id `heart`) when that endpoint is set
- *   George    → Kokoro `bm_george` when that endpoint is set
+ *   Arthur    → fine-tuned British male Kokoro when that endpoint is set
+ *   George    → Kokoro `bm_george` until Arthur is configured
  *
  * **Andrew is retired.** Catalog id `standard` was Edge
  * `en-US-AndrewNeural`. Drew replaced him: it is the default for new books
@@ -19,8 +20,15 @@
  * and is never rewritten or re-spoken. A new request or saved pick that
  * names it lands on Drew. The Paradee adapter stays for those stored rows.
  *
- * Ryan is unlisted for the same reason and a new request that names him uses
- * George.
+ * Ryan is unlisted for the same reason. A new request that names him uses
+ * Arthur once that endpoint is set, and George until then.
+ *
+ * **George stays listed until Arthur is configured.** Catalog id `george`
+ * (Kokoro `bm_george`) remains on the picker, and a new request that names
+ * him stays on George, until `ARTHUR_ENABLED`, `ARTHUR_URL`, and
+ * `ARTHUR_TOKEN` are set. After that he is unlisted and a new request or
+ * saved pick lands on Arthur. A book already stored as George still
+ * resolves, plays, and is never rewritten or re-spoken.
  *
  * **Ava and Libby stay listed until Esther is configured.** Catalog ids
  * `ava` (Edge `en-US-AvaNeural`) and `libby` (Edge `en-GB-LibbyNeural`)
@@ -46,6 +54,7 @@ import {
 } from "@/lib/tts/curated-fish-stock";
 import { HEART_DISPLAY_NAME } from "@/lib/tts/heart-voice";
 import {
+  ARTHUR_VOICE_ID,
   DREW_VOICE_ID,
   KOKORO_GEORGE_VOICE_ID,
   KOKORO_HEART_VOICE_ID,
@@ -99,14 +108,17 @@ export const UNSHIPPED_STOCK_LABELS = ["Helen"] as const;
 
 /**
  * Picker order for every id the voices API might send. The server omits
- * the ones that are not live. Esther off: Drew, Ava, Libby, George.
- * Esther on: Drew, Esther (`heart`), George. Walter is appended when listed.
+ * the ones that are not live. Esther off: Drew, Ava, Libby, Arthur or
+ * George. Esther on: Drew, Esther (`heart`), Arthur or George. Walter is
+ * appended when listed. George stays in this order so a list that still
+ * sends him can place the card; once Arthur is listed, George is omitted.
  */
 export const SLIM_STOCK_VOICE_IDS = [
   DREW_CATALOG_VOICE_ID,
   AVA_CATALOG_VOICE_ID,
   LIBBY_CATALOG_VOICE_ID,
   KOKORO_HEART_VOICE_ID,
+  ARTHUR_VOICE_ID,
   "george",
 ] as const;
 
@@ -153,6 +165,7 @@ export const STOCK_DISPLAY_NAMES = {
   /** Internal id kept for stored books; the listed name is Walter. */
   sowell: "Walter",
   [KOKORO_GEORGE_VOICE_ID]: "George",
+  [ARTHUR_VOICE_ID]: "Arthur",
 } as const;
 
 export type SlimStockVoiceId = (typeof SLIM_STOCK_VOICE_IDS)[number];
@@ -193,6 +206,11 @@ export function isWalterVoice(voice: VoiceHint): boolean {
 export function isGeorgeVoice(voice: VoiceHint): boolean {
   if (voice.id === KOKORO_GEORGE_VOICE_ID) return true;
   return (voice.provider || "").toLowerCase() === "george";
+}
+
+export function isArthurVoice(voice: VoiceHint): boolean {
+  if (voice.id === ARTHUR_VOICE_ID) return true;
+  return (voice.provider || "").toLowerCase() === "arthur";
 }
 
 export function isHeartVoice(voice: VoiceHint): boolean {
@@ -282,6 +300,7 @@ export function isEdgeStockVoice(voice: VoiceHint): boolean {
   if (voice.provider === "fish") return false;
   if (voice.provider === "sowell" || voice.id === "sowell") return false;
   if (voice.provider === "george" || voice.id === "george") return false;
+  if (voice.provider === "arthur" || voice.id === ARTHUR_VOICE_ID) return false;
   if (voice.provider === "heart" || voice.id === KOKORO_HEART_VOICE_ID) return false;
   if (voice.provider === "drew" || voice.id === DREW_CATALOG_VOICE_ID) return false;
   if (isEchomancerAndrewVoice(voice)) return false;
@@ -378,6 +397,7 @@ const PLAIN_ID_ALIASES: Record<string, string> = {
   af_heart: KOKORO_HEART_VOICE_ID,
   ryan: "george",
   george: "george",
+  arthur: ARTHUR_VOICE_ID,
   sowell: "sowell",
   walter: "sowell",
   randolph: DREW_CATALOG_VOICE_ID,
@@ -388,14 +408,17 @@ const PLAIN_ID_ALIASES: Record<string, string> = {
  * Saved picks and new job requests that still name an Expressive variant
  * land on the matching plain stock id. A bare "expressive" is Drew.
  * A request that still says Andrew, Echomancer Andrew, or Randolph uses
- * Drew. One that says Ryan uses George. Ava, Libby, Clara, and Michelle
- * stay on their Edge (Clara on Libby) until `heart` is set, and then use
- * Esther. A stored book is not coerced: this runs before insert and on a
- * saved pick, never on a row.
+ * Drew. One that says Ryan uses George until Arthur is set, and Arthur
+ * after that. Ava, Libby, Clara, and Michelle stay on their Edge (Clara
+ * on Libby) until `heart` is set, and then use Esther. George stays
+ * George until `arthur` is set. A stored book is not coerced: this runs
+ * before insert and on a saved pick, never on a row.
  */
 export type CoerceCatalogOptions = {
   /** Move Ava, Libby, Clara, and Michelle onto Esther. Off until she is listed. */
   heart?: boolean;
+  /** Move George and Ryan onto Arthur. Off until he is listed. */
+  arthur?: boolean;
 };
 
 const ESTHER_SUCCESSOR_KEYS = new Set([
@@ -406,6 +429,8 @@ const ESTHER_SUCCESSOR_KEYS = new Set([
   "heart",
   "af_heart",
 ]);
+
+const ARTHUR_SUCCESSOR_KEYS = new Set(["george", "ryan", "arthur", "bm_george"]);
 
 export function coercePlainCatalogVoiceId(
   raw: string,
@@ -418,6 +443,9 @@ export function coercePlainCatalogVoiceId(
   const key = stripped.toLowerCase();
   if (options?.heart && ESTHER_SUCCESSOR_KEYS.has(key)) {
     return KOKORO_HEART_VOICE_ID;
+  }
+  if (options?.arthur && ARTHUR_SUCCESSOR_KEYS.has(key)) {
+    return ARTHUR_VOICE_ID;
   }
   return PLAIN_ID_ALIASES[key] ?? stripped;
 }
@@ -437,6 +465,7 @@ export function isBaselineStockCatalogId(id?: string | null): boolean {
     id === LIBBY_CATALOG_VOICE_ID ||
     id === RYAN_CATALOG_VOICE_ID ||
     id === "george" ||
+    id === ARTHUR_VOICE_ID ||
     id === KOKORO_HEART_VOICE_ID ||
     id === "sowell" ||
     id === MICHELLE_CATALOG_VOICE_ID ||

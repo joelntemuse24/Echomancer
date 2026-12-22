@@ -31,6 +31,12 @@ import {
 } from "@/lib/tts/drew-voice";
 import { drewSpeedForRequest as drewAppSpeed } from "@/lib/tts/narration-pace";
 import { GEORGE_MAX_CHARS, GEORGE_PROVIDER_VOICE_ID } from "@/lib/tts/george-voice";
+import {
+  ARTHUR_MAX_CHARS,
+  ARTHUR_PROVIDER_VOICE_ID,
+  arthurProsodyRulesEnabled,
+  arthurTakeMismatch,
+} from "@/lib/tts/arthur-voice";
 import { HEART_MAX_CHARS, HEART_PROVIDER_VOICE_ID } from "@/lib/tts/heart-voice";
 import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
@@ -38,9 +44,10 @@ import { KOKORO_SLOT_WAIT_MS } from "@/lib/tts/provider-slots";
 import { isKokoroCpuProvider } from "@/lib/tts/section-size";
 import type { SynthesizeInput, SynthesizeResult } from "@/lib/tts/types";
 
-/** Pack names `/health` reports. Drew is the separate `drew` flag. */
+/** Pack names `/health` reports. Drew and Arthur are separate flags. */
 export const KOKORO_LOCAL_OPENER_PACK: Record<string, string> = {
   drew: "drew",
+  arthur: "arthur",
   heart: HEART_PROVIDER_VOICE_ID,
   george: GEORGE_PROVIDER_VOICE_ID,
   sowell: "am_sowell",
@@ -51,6 +58,7 @@ export type KokoroLocalHealth = {
   runtime?: unknown;
   voices?: unknown;
   drew?: unknown;
+  arthur?: unknown;
 };
 
 let openerBusy = false;
@@ -97,6 +105,7 @@ function openerToken(providerId: string, env: NodeJS.ProcessEnv): string {
   const local = env.KOKORO_TOKEN?.trim();
   if (local) return local;
   if (providerId === "drew") return env.DREW_TOKEN?.trim() || "";
+  if (providerId === "arthur") return env.ARTHUR_TOKEN?.trim() || "";
   if (providerId === "heart") return env.HEART_TOKEN?.trim() || "";
   if (providerId === "george") return env.GEORGE_TOKEN?.trim() || "";
   if (providerId === "sowell") return env.SOWELL_TOKEN?.trim() || "";
@@ -105,6 +114,7 @@ function openerToken(providerId: string, env: NodeJS.ProcessEnv): string {
 
 function maxChars(providerId: string): number {
   if (providerId === "drew") return DREW_MAX_CHARS;
+  if (providerId === "arthur") return ARTHUR_MAX_CHARS;
   if (providerId === "heart") return HEART_MAX_CHARS;
   if (providerId === "george") return GEORGE_MAX_CHARS;
   return SOWELL_MAX_CHARS;
@@ -112,6 +122,7 @@ function maxChars(providerId: string): number {
 
 function spokenVoice(providerId: string): string | null {
   if (providerId === "drew") return DREW_PROVIDER_VOICE_ID;
+  if (providerId === "arthur") return ARTHUR_PROVIDER_VOICE_ID;
   if (providerId === "heart") return HEART_PROVIDER_VOICE_ID;
   if (providerId === "george") return GEORGE_PROVIDER_VOICE_ID;
   return null;
@@ -128,6 +139,7 @@ export function kokoroLocalOpenerEnvSkipReason(
   if (!isKokoroCpuProvider(providerId)) return "not-kokoro";
   if (drewRuntimeLabel(env) !== "onnx") return "runtime";
   if (providerId === "drew" && drewProsodyRulesEnabled(env)) return "prosody";
+  if (providerId === "arthur" && arthurProsodyRulesEnabled(env)) return "prosody";
   return null;
 }
 
@@ -146,6 +158,9 @@ export function kokoroLocalOpenerSkipReason(
   if (health.runtime !== "onnx") return "runtime";
   if (providerId === "drew") {
     return health.drew === true ? null : "drew-missing";
+  }
+  if (providerId === "arthur") {
+    return health.arthur === true ? null : "arthur-missing";
   }
   const pack = KOKORO_LOCAL_OPENER_PACK[providerId];
   const voices = Array.isArray(health.voices) ? health.voices : [];
@@ -194,7 +209,12 @@ async function oneLocalPiece(
   const speed =
     providerId === "drew"
       ? drewAppSpeed(input.speed)
-      : 1;
+      : providerId === "arthur" &&
+          typeof input.speed === "number" &&
+          Number.isFinite(input.speed) &&
+          input.speed > 0
+        ? input.speed
+        : 1;
   const voice = spokenVoice(providerId);
   const response = await fetchImpl(url, {
     method: "POST",
@@ -229,6 +249,9 @@ async function oneLocalPiece(
   }
   if (providerId === "drew") {
     const mismatch = drewTakeMismatch(response.headers, speed, env);
+    if (mismatch) throw new Error(mismatch);
+  } else if (providerId === "arthur") {
+    const mismatch = arthurTakeMismatch(response.headers, speed, env);
     if (mismatch) throw new Error(mismatch);
   } else {
     const pronunciation = kokoroPronunciationMismatch(response.headers);

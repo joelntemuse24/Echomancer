@@ -45,7 +45,14 @@ describe("standard voice identity", () => {
     expect(isStandardCatalogId(FISH_NARRATOR_VOICE_ID)).toBe(false);
     expect(AVA_NEURAL_VOICE_ID).toBe("en-US-AvaNeural");
     expect(LIBBY_NEURAL_VOICE_ID).toBe("en-GB-LibbyNeural");
-    expect(SLIM_STOCK_VOICE_IDS).toEqual(["drew", "ava", "libby", "heart", "george"]);
+    expect(SLIM_STOCK_VOICE_IDS).toEqual([
+      "drew",
+      "ava",
+      "libby",
+      "heart",
+      "arthur",
+      "george",
+    ]);
     expect(SLIM_STOCK_VOICE_IDS).not.toContain("echomancer-andrew");
   });
 
@@ -215,6 +222,9 @@ describe("standard voice identity", () => {
     expect(coercePlainCatalogVoiceId("drew")).toBe("drew");
     expect(coercePlainCatalogVoiceId("ryan")).toBe("george");
     expect(coercePlainCatalogVoiceId("george")).toBe("george");
+    expect(coercePlainCatalogVoiceId("arthur")).toBe("arthur");
+    expect(coercePlainCatalogVoiceId("ryan", { arthur: true })).toBe("arthur");
+    expect(coercePlainCatalogVoiceId("george", { arthur: true })).toBe("arthur");
     expect(coercePlainCatalogVoiceId("expressive")).toBe("drew");
     expect(coercePlainCatalogVoiceId("walter")).toBe("sowell");
     expect(coercePlainCatalogVoiceId("sowell")).toBe("sowell");

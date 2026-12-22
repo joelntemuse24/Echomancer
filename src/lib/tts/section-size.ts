@@ -69,7 +69,13 @@ export const KOKORO_CPU_SECOND_SECTION_CHARS = 550;
 /** True for the catalog ids served by the Kokoro CPU fleet. */
 export function isKokoroCpuProvider(provider?: string | null): boolean {
   const id = provider?.toLowerCase() || "";
-  return id === "sowell" || id === "drew" || id === "george" || id === "heart";
+  return (
+    id === "sowell" ||
+    id === "drew" ||
+    id === "george" ||
+    id === "heart" ||
+    id === "arthur"
+  );
 }
 
 /**
@@ -219,7 +225,8 @@ export function hardMaxCharsForModel(opts: {
     provider === "sowell" ||
     provider === "george" ||
     provider === "heart" ||
-    provider === "drew"
+    provider === "drew" ||
+    provider === "arthur"
   ) {
     return Math.min(target, 2000);
   }
@@ -252,7 +259,8 @@ export function maxCharsForModel(opts: {
     opts.provider === "sowell" ||
     opts.provider === "george" ||
     opts.provider === "heart" ||
-    opts.provider === "drew"
+    opts.provider === "drew" ||
+    opts.provider === "arthur"
   ) {
     return 2000;
   }

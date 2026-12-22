@@ -42,6 +42,7 @@ describe("voicesForPath", () => {
     { id: "ava", provider: "edge" as const, tags: [] },
     { id: "heart", provider: "heart" as const, tags: ["stock"] },
     { id: "george", provider: "george" as const, tags: ["stock"] },
+    { id: "arthur", provider: "arthur" as const, tags: ["stock"] },
     { id: "gemini-kore", provider: "gemini" as const, tags: [] },
   ];
 
@@ -61,18 +62,19 @@ describe("voicesForPath", () => {
   it("drops a Kokoro id that arrived on the wrong provider", () => {
     const wrongDrew = { id: "drew", provider: "edge" as const, tags: [] };
     const wrongGeorge = { id: "george", provider: "edge" as const, tags: [] };
+    const wrongArthur = { id: "arthur", provider: "edge" as const, tags: [] };
     // A lone wrong-provider row is the only source for that id here, so the
     // card must be absent rather than served by something that cannot speak it.
     expect(
-      voicesForPath([wrongDrew, wrongGeorge], "standard").map((v) => v.id)
+      voicesForPath([wrongDrew, wrongGeorge, wrongArthur], "standard").map((v) => v.id)
     ).toEqual([]);
     // The right-provider rows still list, wherever the stray rows sit: a row
     // with a duplicated id cannot mask the card the server actually sent.
     expect(
-      voicesForPath([...voices, wrongDrew, wrongGeorge], "standard").map((v) => v.id)
+      voicesForPath([...voices, wrongDrew, wrongGeorge, wrongArthur], "standard").map((v) => v.id)
     ).toEqual([...SLIM_STOCK_VOICE_IDS]);
     expect(
-      voicesForPath([wrongDrew, wrongGeorge, ...voices], "standard").map((v) => v.id)
+      voicesForPath([wrongDrew, wrongGeorge, wrongArthur, ...voices], "standard").map((v) => v.id)
     ).toEqual([...SLIM_STOCK_VOICE_IDS]);
   });
 

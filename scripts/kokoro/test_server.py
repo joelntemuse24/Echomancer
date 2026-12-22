@@ -38,9 +38,11 @@ ENV = {
 
 
 class FakeEngine:
-    def __init__(self, drew: bool = True) -> None:
+    def __init__(self, drew: bool = True, arthur: bool = True) -> None:
         self.drew = drew
+        self.arthur = arthur
         self.drew_error = None if drew else "no export"
+        self.arthur_error = None if arthur else "no export"
         self.speaks: list[tuple[str, str, float]] = []
         # `health` reads these; the real OnnxEngine sets them at load.
         self._stock = object()
@@ -49,9 +51,16 @@ class FakeEngine:
     def ensure_drew(self) -> bool:
         return self.drew
 
+    def ensure_arthur(self) -> bool:
+        return self.arthur
+
     @property
     def drew_loaded(self) -> bool:
         return self.drew
+
+    @property
+    def arthur_loaded(self) -> bool:
+        return self.arthur
 
     def speak(self, text: str, voice: str, speed: float):
         self.speaks.append((text, voice, speed))
@@ -154,6 +163,7 @@ def test_health_reports_the_lane_plan(client: TestClient) -> None:
     assert body["workers"] == 1
     assert body["threads"] == 1
     assert body["drew"] is True
+    assert body["arthur"] is True
     # The voice list is what the operator checks against setup-models.sh.
     assert body["voices"] == ["af_heart", "bm_george"]
 

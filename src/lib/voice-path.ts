@@ -1,6 +1,7 @@
 import { resolveStockSelection } from "@/lib/stock-voice-pick";
 import { isCuratedFishStockVoice } from "@/lib/tts/curated-fish-stock";
 import { GEORGE_CATALOG_VOICE_ID } from "@/lib/tts/george-voice";
+import { ARTHUR_CATALOG_VOICE_ID } from "@/lib/tts/arthur-voice";
 import { HEART_CATALOG_VOICE_ID } from "@/lib/tts/heart-voice";
 import { DREW_CATALOG_VOICE_ID } from "@/lib/tts/drew-voice";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
@@ -55,6 +56,11 @@ export function isListedGeorgeVoice(voice: PathVoice): boolean {
   return voice.id === GEORGE_CATALOG_VOICE_ID && voice.provider === "george";
 }
 
+/** Arthur is listed as one of the slim ids, but only when the server sent it. */
+export function isListedArthurVoice(voice: PathVoice): boolean {
+  return voice.id === ARTHUR_CATALOG_VOICE_ID && voice.provider === "arthur";
+}
+
 /** Heart is listed as one of the slim ids, but only when the server sent it. */
 export function isListedHeartVoice(voice: PathVoice): boolean {
   return voice.id === HEART_CATALOG_VOICE_ID && voice.provider === "heart";
@@ -69,7 +75,8 @@ export function isPersistableStandardVoiceId(id?: string | null): boolean {
   return (
     isSlimStockVoiceId(id) ||
     id === SOWELL_CATALOG_VOICE_ID ||
-    id === GEORGE_CATALOG_VOICE_ID
+    id === GEORGE_CATALOG_VOICE_ID ||
+    id === ARTHUR_CATALOG_VOICE_ID
   );
 }
 
@@ -99,6 +106,7 @@ export function voicesForPath<T extends PathVoice>(
   if (path === "standard") {
     const trusted = voices.filter((voice) => {
       if (voice.id === GEORGE_CATALOG_VOICE_ID) return isListedGeorgeVoice(voice);
+      if (voice.id === ARTHUR_CATALOG_VOICE_ID) return isListedArthurVoice(voice);
       if (voice.id === HEART_CATALOG_VOICE_ID) return isListedHeartVoice(voice);
       if (voice.id === DREW_CATALOG_VOICE_ID) return isListedDrewVoice(voice);
       if (voice.id === SOWELL_CATALOG_VOICE_ID) return isListedWalterVoice(voice);

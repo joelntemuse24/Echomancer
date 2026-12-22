@@ -1,6 +1,7 @@
 /**
- * Stock TTS types — slim catalog (Drew / Heart / George, plus Walter
- * when configured) + Fish clones + optional OpenRouter / direct adapters.
+ * Stock TTS types — slim catalog (Drew / Heart / Arthur, plus Walter
+ * when configured; George stays resolvable for stored books) + Fish clones
+ * + optional OpenRouter / direct adapters.
  * Echomancer Andrew (`echomancer-andrew`, Paradee) is an unlisted legacy id.
  * Premium HD models stay gated.
  */
@@ -35,9 +36,15 @@ export type StockProvider =
   | "drew"
   /**
    * George, Kokoro-82M bm_george on the same Modal CPU app as Drew and Walter.
-   * British phonemes. Not OpenRouter and not the Walter pack.
+   * British phonemes. Not OpenRouter and not the Walter pack. Unlisted once
+   * Arthur is configured; a stored George book still speaks here.
    */
   | "george"
+  /**
+   * Arthur, a fine-tuned Kokoro-82M with its own kmodel. British phonemes,
+   * length-bucketed voice pack, speed 1.0. Successor to George.
+   */
+  | "arthur"
   /**
    * Heart, Kokoro-82M af_heart on the same Modal CPU app. American phonemes,
    * stock base model. Not Drew's fine-tune and not the Walter pack.

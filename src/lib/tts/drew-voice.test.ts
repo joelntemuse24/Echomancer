@@ -488,14 +488,14 @@ describe("Drew on the Modal CPU app", () => {
     expect(worker).toContain('"andrew-distill"');
     expect(worker).toContain("min_containers=0");
     expect(worker).not.toContain("max_containers=");
-    // ONNX memory is measured. Torch stays at 6144, one call per container.
+    // ONNX memory is measured. Torch stays at 8192, one call per container.
     expect(worker).toContain("memory=memory_mb()");
-    expect(worker).toContain("TORCH_MEMORY_MB = 6144");
+    expect(worker).toContain("TORCH_MEMORY_MB = 8192");
     expect(worker).toContain("@modal.concurrent(max_inputs=STREAMS)");
     expect(worker).toContain("load_assets()");
     expect(worker).toContain("open_sessions()");
     expect(worker).toContain("ensure_drew()");
-    expect(worker).toContain("ONNX_MEMORY_MB_DEFAULT = 6144");
+    expect(worker).toContain("ONNX_MEMORY_MB_DEFAULT = 8192");
     expect(worker).toContain("load_drew()");
     expect(worker).toContain("DREW_UNAVAILABLE");
     expect(worker).toContain('raw_prosody == "G"');

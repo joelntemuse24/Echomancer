@@ -70,7 +70,8 @@ export function isAllowedCatalogVoice(voice: {
     voice.provider === "sowell" ||
     voice.provider === "george" ||
     voice.provider === "heart" ||
-    voice.provider === "drew"
+    voice.provider === "drew" ||
+    voice.provider === "arthur"
   ) {
     return true;
   }

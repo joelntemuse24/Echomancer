@@ -19,6 +19,7 @@ import {
 } from "@/lib/tts/kokoro-local";
 import { drewEndpoint, drewReady } from "@/lib/tts/drew-voice";
 import { georgeEndpoint } from "@/lib/tts/george-voice";
+import { arthurEndpoint } from "@/lib/tts/arthur-voice";
 import { heartEndpoint } from "@/lib/tts/heart-voice";
 import { sowellBookLanes, sowellCallCap, sowellEndpoint } from "@/lib/tts/sowell-voice";
 
@@ -38,6 +39,9 @@ const voiceEnv: NodeJS.ProcessEnv = {
   HEART_ENABLED: "1",
   HEART_URL: LOCAL,
   HEART_TOKEN: "local-token",
+  ARTHUR_ENABLED: "1",
+  ARTHUR_URL: LOCAL,
+  ARTHUR_TOKEN: "local-token",
 };
 
 function withLocal(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -68,6 +72,9 @@ afterEach(() => {
     "HEART_ENABLED",
     "HEART_URL",
     "HEART_TOKEN",
+    "ARTHUR_ENABLED",
+    "ARTHUR_URL",
+    "ARTHUR_TOKEN",
     "SOWELL_MAX_CONTAINERS",
     "KOKORO_STREAMS_PER_CONTAINER",
   ]) {
@@ -85,6 +92,7 @@ describe("Kokoro on this host", () => {
     expect(() => sowellEndpoint(voiceEnv)).toThrow(/take-home VM/);
     expect(() => georgeEndpoint(voiceEnv)).toThrow(/take-home VM/);
     expect(() => heartEndpoint(voiceEnv)).toThrow(/take-home VM/);
+    expect(() => arthurEndpoint(voiceEnv)).toThrow(/take-home VM/);
   });
 
   it("allows the loopback endpoint for all four voices when KOKORO_LOCAL=1", () => {
@@ -93,6 +101,7 @@ describe("Kokoro on this host", () => {
     expect(sowellEndpoint(env)).toBe(LOCAL);
     expect(georgeEndpoint(env)).toBe(LOCAL);
     expect(heartEndpoint(env)).toBe(LOCAL);
+    expect(arthurEndpoint(env)).toBe(LOCAL);
     expect(drewReady(env)).toBe(true);
   });
 

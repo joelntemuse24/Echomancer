@@ -19,6 +19,7 @@
 
 import { execute, queryOne } from "@/lib/turso";
 import { georgeEndpoint, georgeReady } from "@/lib/tts/george-voice";
+import { arthurEndpoint, arthurReady } from "@/lib/tts/arthur-voice";
 import { heartEndpoint, heartReady } from "@/lib/tts/heart-voice";
 import { sowellEndpoint, sowellReady } from "@/lib/tts/sowell-voice";
 import { drewEndpoint, drewReady } from "@/lib/tts/drew-voice";
@@ -151,6 +152,13 @@ function kokoroTarget(env: NodeJS.ProcessEnv): { url: string; token: string } | 
   try {
     if (heartReady(env)) {
       return { url: heartEndpoint(env), token: env.HEART_TOKEN?.trim() || "" };
+    }
+  } catch {
+    /* Arthur's endpoint is the same app when Heart is unset. */
+  }
+  try {
+    if (arthurReady(env)) {
+      return { url: arthurEndpoint(env), token: env.ARTHUR_TOKEN?.trim() || "" };
     }
   } catch {
     return null;

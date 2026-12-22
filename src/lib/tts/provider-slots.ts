@@ -375,7 +375,8 @@ export async function holdListenerSlot(
     providerId === "drew" ||
     providerId === "sowell" ||
     providerId === "george" ||
-    providerId === "heart"
+    providerId === "heart" ||
+    providerId === "arthur"
   ) {
     const cap = sowellCallCap();
     if (!Number.isFinite(cap)) return null;

@@ -11,7 +11,7 @@ forward hands that tensor to the decoder. Duration, noise, and the
 decoder each run once. With no recipe, the caller does not install the
 hooks, so the forward is the stock ``KPipeline.infer`` call.
 
-Drew is the only voice that opts in. The HTTP server applies a recipe
+Drew and Arthur opt in. The HTTP server applies a recipe
 only when the request body says ``prosody: "G"`` — the same flag that
 moves the take-home cache key. A container environment variable cannot
 turn it on for a request that omitted the field, because that request
@@ -124,22 +124,36 @@ def drew_prosody_enabled(env: Mapping[str, str] | None = None) -> bool:
     return str(source.get("DREW_PROSODY_RULES", "")).strip().lower() in _ON
 
 
+def arthur_prosody_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Arthur's G flag. ``ARTHUR_PROSODY_RULES`` wins; Drew's flag is the fallback."""
+    source = os.environ if env is None else env
+    raw = str(source.get("ARTHUR_PROSODY_RULES", "")).strip().lower()
+    if raw:
+        return raw in _ON
+    return drew_prosody_enabled(env)
+
+
 def resolve_prosody(voice: str, requested: str | None, env: Mapping[str, str] | None = None) -> ProsodyRecipe | None:
     """The recipe for this call, or None to leave the forward untouched.
 
     ``requested`` is the HTTP field. ``""`` forces the stock forward even
-    when ``DREW_PROSODY_RULES`` is set, which is how a request that did not
+    when the voice's prosody flag is set, which is how a request that did not
     ask for G stays bit-identical. ``None`` is the CLI: it reads the env.
-    Walter and George never take a recipe.
+    Walter, George, and Heart never take a recipe.
     """
+    from arthur import ARTHUR_VOICE_ID
     from drew import DREW_VOICE_ID
 
-    if voice != DREW_VOICE_ID:
+    if voice == DREW_VOICE_ID:
+        enabled = drew_prosody_enabled(env)
+    elif voice == ARTHUR_VOICE_ID:
+        enabled = arthur_prosody_enabled(env)
+    else:
         return None
     if requested == "":
         return None
     if requested is None:
-        return PROSODY_G if drew_prosody_enabled(env) else None
+        return PROSODY_G if enabled else None
     recipe = _RECIPES.get(requested)
     if recipe is None:
         raise ValueError(f"unknown prosody {requested!r}")

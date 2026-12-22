@@ -160,7 +160,7 @@ def test_the_engine_moves_the_model_and_packs_to_the_device() -> None:
     assert 'self._device = "cpu"' in engine
     assert "self._device = device or \"cpu\"" in engine
     # Both the stock kmodel and Drew's kmodel move once, at load, in fp32.
-    assert engine.count("model = model.to(device=self._device, dtype=torch.float32)") == 2
+    assert engine.count("model = model.to(device=self._device, dtype=torch.float32)") == 3
     # Packs move with it, so a render does not copy per call.
     assert ".to(self._device)" in engine
 

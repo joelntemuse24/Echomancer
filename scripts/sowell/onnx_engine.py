@@ -40,6 +40,7 @@ SOWELL_VOICE_ID = "am_sowell"
 GEORGE_VOICE_ID = "bm_george"
 HEART_VOICE_ID = "af_heart"
 DREW_VOICE_ID = "drew"
+ARTHUR_VOICE_ID = "arthur"
 STOCK_VOICES = (SOWELL_VOICE_ID, GEORGE_VOICE_ID, HEART_VOICE_ID)
 
 STOCK_DIR = Path(os.environ.get("KOKORO_ONNX_DIR", "/opt/sowell/onnx"))
@@ -66,6 +67,17 @@ def drew_onnx_dir(env: dict | None = None) -> Path:
         return Path(explicit)
     mount = env.get("DREW_VOLUME_MOUNT", "/andrew-distill")
     rel = env.get("DREW_ONNX_RELATIVE_DIR", "/kokoro/retrain_v3/stageA/onnx")
+    return Path(mount + rel)
+
+
+def arthur_onnx_dir(env: dict | None = None) -> Path:
+    """Arthur's export lives on the volume, next to his checkpoint."""
+    env = env if env is not None else os.environ
+    explicit = env.get("ARTHUR_ONNX_DIR")
+    if explicit:
+        return Path(explicit)
+    mount = env.get("ARTHUR_VOLUME_MOUNT", env.get("DREW_VOLUME_MOUNT", "/andrew-distill"))
+    rel = env.get("ARTHUR_ONNX_RELATIVE_DIR", "/kokoro/arthur/onnx")
     return Path(mount + rel)
 
 
@@ -146,6 +158,12 @@ def drew_speed(requested: object) -> float:
     return mapped(requested)
 
 
+def arthur_speed(requested: object) -> float:
+    from arthur import arthur_speed as mapped
+
+    return mapped(requested)
+
+
 class OnnxEngine:
     def __init__(self) -> None:
         # Locks and ORT sessions are created in ``open_sessions``, after a
@@ -158,8 +176,10 @@ class OnnxEngine:
         self._stock = None
         self._stock_onnx: Path | None = None
         self._drew = None
+        self._arthur = None
         self._packs: dict[str, np.ndarray] = {}
         self._drew_error: str | None = None
+        self._arthur_error: str | None = None
         self.init_count = 0
 
     def _ensure_locks(self) -> None:
@@ -265,6 +285,36 @@ class OnnxEngine:
     def drew_error(self) -> str | None:
         return self._drew_error
 
+    def load_arthur(self, folder: Path | None = None, verify: bool = True) -> bool:
+        return self.ensure_arthur(folder, verify=verify)
+
+    def ensure_arthur(self, folder: Path | None = None, verify: bool = True) -> bool:
+        """Load Arthur's session. A miss is retried on the next call."""
+        self._ensure_locks()
+        assert self._load_lock is not None
+        with self._load_lock:
+            if self._arthur is not None:
+                return True
+            try:
+                folder = folder or arthur_onnx_dir()
+                read_manifest(folder, verify=verify)
+                self._packs[ARTHUR_VOICE_ID] = np.load(folder / "arthur.npy")
+                self._arthur = _session(folder / "arthur.onnx")
+                self._arthur_error = None
+                return True
+            except Exception as err:
+                self._arthur = None
+                self._arthur_error = str(err)
+                return False
+
+    @property
+    def arthur_loaded(self) -> bool:
+        return self._arthur is not None
+
+    @property
+    def arthur_error(self) -> str | None:
+        return self._arthur_error
+
     # ---- speech ----------------------------------------------------------
     def phoneme_runs(self, text: str, lang: str) -> list[tuple[str, str]]:
         self._ensure_locks()
@@ -298,6 +348,10 @@ class OnnxEngine:
             if not self.ensure_drew():
                 raise OnnxEngineError(self._drew_error or "Drew ONNX export is not loaded")
             session, kokoro_speed, lang = self._drew, drew_speed(speed), "a"
+        elif voice == ARTHUR_VOICE_ID:
+            if not self.ensure_arthur():
+                raise OnnxEngineError(self._arthur_error or "Arthur ONNX export is not loaded")
+            session, kokoro_speed, lang = self._arthur, arthur_speed(speed), "b"
         elif voice in STOCK_VOICES:
             session, kokoro_speed = self._stock, 1.0
             lang = "b" if voice == GEORGE_VOICE_ID else "a"

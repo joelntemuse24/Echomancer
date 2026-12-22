@@ -4,6 +4,7 @@
  */
 
 import { GEORGE_CATALOG_VOICE_ID } from "@/lib/tts/george-voice";
+import { ARTHUR_CATALOG_VOICE_ID } from "@/lib/tts/arthur-voice";
 import { HEART_CATALOG_VOICE_ID } from "@/lib/tts/heart-voice";
 import { DREW_CATALOG_VOICE_ID } from "@/lib/tts/drew-voice";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
@@ -108,6 +109,12 @@ export function listedCatalogVoiceId(
   if (ESTHER_PREDECESSOR_IDS.has(id) && available.has(HEART_CATALOG_VOICE_ID)) {
     return HEART_CATALOG_VOICE_ID;
   }
+  if (
+    (id === GEORGE_CATALOG_VOICE_ID || id === "ryan") &&
+    available.has(ARTHUR_CATALOG_VOICE_ID)
+  ) {
+    return ARTHUR_CATALOG_VOICE_ID;
+  }
   if (id === "clara" && available.has("libby")) return "libby";
   if (
     (id === HEART_CATALOG_VOICE_ID ||
@@ -139,6 +146,7 @@ export function resolveStockSelection(input: {
   if (
     explicitId === SOWELL_CATALOG_VOICE_ID ||
     explicitId === GEORGE_CATALOG_VOICE_ID ||
+    explicitId === ARTHUR_CATALOG_VOICE_ID ||
     explicitId === HEART_CATALOG_VOICE_ID ||
     explicitId === DREW_CATALOG_VOICE_ID
   ) {

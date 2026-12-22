@@ -37,6 +37,7 @@ OPSET = 17
 EXPORT_FORMAT = 1
 STOCK_MODEL_FILE = "kokoro-v1_0.onnx"
 DREW_MODEL_FILE = "drew.onnx"
+ARTHUR_MODEL_FILE = "arthur.onnx"
 
 
 def sha256(path: Path) -> str:
@@ -236,6 +237,30 @@ def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Pa
     )
 
 
+def export_arthur(out_dir: Path) -> Path:
+    """Arthur's checkpoint and pack from the mounted volume.
+
+    The pack is written length-bucketed (`pin_style` with index None), so
+    ONNX indexes `pack[phoneme_count - 1]` the same way the torch engine does.
+    """
+    from arthur import check_arthur_assets, load_voice_pack
+
+    assets = check_arthur_assets()
+    pack = load_voice_pack(assets.voice)
+    write_pack(pack, None, out_dir / "arthur.npy")
+    export_kmodel(str(assets.kmodel), out_dir / ARTHUR_MODEL_FILE, pack[0])
+    return write_manifest(
+        out_dir,
+        [ARTHUR_MODEL_FILE, "arthur.npy"],
+        {
+            "kind": "arthur",
+            "kmodelSha256": sha256(assets.kmodel),
+            "voiceSha256": sha256(assets.voice),
+            "styleIndex": None,
+        },
+    )
+
+
 def export_drew(out_dir: Path) -> Path:
     """Drew's checkpoint and pack from the mounted volume."""
     from drew import DREW_FIXED_STYLE_INDEX, check_drew_assets, load_voice_pack
@@ -258,7 +283,7 @@ def export_drew(out_dir: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("kind", choices=("stock", "drew", "local"))
+    parser.add_argument("kind", choices=("stock", "drew", "arthur", "local"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--pack", default=os.environ.get("SOWELL_PACK", "/opt/sowell/voices/am_sowell_avg.pt"))
     parser.add_argument("--manifest", default=os.environ.get("SOWELL_MANIFEST", "/opt/sowell/voices/manifest.json"))
@@ -274,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
             pack if pack.is_file() else None,
             Path(args.manifest) if pack.is_file() else None,
         )
+    elif args.kind == "arthur":
+        path = export_arthur(out)
     else:
         path = export_drew(out)
     print(path.read_text())

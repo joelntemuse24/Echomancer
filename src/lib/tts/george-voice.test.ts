@@ -37,6 +37,33 @@ describe("george voice", () => {
     expect(listed).not.toContain("echomancer-andrew");
   });
 
+  it("leaves the list when Arthur is configured, and still resolves a stored George book", async () => {
+    Object.assign(process.env, readyEnv, {
+      ARTHUR_ENABLED: "1",
+      ARTHUR_URL: "https://example.modal.run",
+      ARTHUR_TOKEN: "token",
+      DREW_ENABLED: "1",
+      DREW_URL: "https://example.modal.run",
+      DREW_TOKEN: "token",
+    });
+    try {
+      const listed = (await listCatalogVoices()).map((voice) => voice.id);
+      expect(listed).not.toContain("george");
+      expect(listed).toContain("arthur");
+      expect(await getCatalogVoice("george")).toMatchObject({
+        id: "george",
+        provider: "george",
+      });
+    } finally {
+      delete process.env.ARTHUR_ENABLED;
+      delete process.env.ARTHUR_URL;
+      delete process.env.ARTHUR_TOKEN;
+      delete process.env.DREW_ENABLED;
+      delete process.env.DREW_URL;
+      delete process.env.DREW_TOKEN;
+    }
+  });
+
   it("lists George on the Kokoro CPU adapter and does not call OpenRouter", async () => {
     Object.assign(process.env, readyEnv);
     const voice = await getCatalogVoice("george");

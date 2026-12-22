@@ -366,6 +366,7 @@ class FixedStyle(unittest.TestCase):
         self.assertIsNone(fixed_style_index("am_sowell"))
         self.assertIsNone(fixed_style_index("bm_george"))
         self.assertIsNone(fixed_style_index("af_heart"))
+        self.assertIsNone(fixed_style_index("arthur"))
 
     def test_render_sees_one_vector_and_the_same_speed(self) -> None:
         eng, seen = DrewSpeedMultiply.engine(self)  # type: ignore[arg-type]

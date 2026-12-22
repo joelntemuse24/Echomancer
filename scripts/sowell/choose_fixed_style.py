@@ -7,6 +7,11 @@ is not: Drew's timbre half (the first 128 of the 256-d row, the decoder
 half) has cosine 0.78 between rows 150 and 450. A section that Kokoro
 splits into a long chunk and a short one then changes voice in the middle.
 
+Arthur's pack is the same `(510, 1, 256)` shape and stays on that length
+index. This script is the measurement that decided Drew's pin. It does
+not pin Arthur, and a production Arthur take is never rendered from one
+fixed row.
+
 This script:
 
 * prints timbre and prosody cosine across rows 100..510 against

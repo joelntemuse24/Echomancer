@@ -27,6 +27,8 @@ Runtime. ONNX Runtime fp32 only, no torch in the serving process
                       af_heart.npy, vocab.json, manifest.json
     DREW_ONNX_DIR     /opt/echomancer/models/drew
                       drew.onnx, drew.npy, manifest.json
+    ARTHUR_ONNX_DIR   /opt/echomancer/models/arthur
+                      arthur.onnx, arthur.npy, manifest.json
 
 Concurrency. One process, one `InferenceSession` per model, shared by every
 request. ORT releases the GIL and one session may be run from several threads,
@@ -83,6 +85,11 @@ def load_engine():
             "[kokoro-local] Drew is unavailable: " + str(engine.drew_error),
             flush=True,
         )
+    if not engine.ensure_arthur():
+        print(
+            "[kokoro-local] Arthur is unavailable: " + str(engine.arthur_error),
+            flush=True,
+        )
     return engine
 
 
@@ -113,7 +120,8 @@ def create_app(engine=None, *, env: dict | None = None):
             "[kokoro-local] "
             f"cores={os.cpu_count()} threads={threads} workers={workers} "
             f"load_s={time.perf_counter() - started:.2f} "
-            f"drew={bool(getattr(state['engine'], 'drew_loaded', False))}",
+            f"drew={bool(getattr(state['engine'], 'drew_loaded', False))} "
+            f"arthur={bool(getattr(state['engine'], 'arthur_loaded', False))}",
             flush=True,
         )
         yield
@@ -152,6 +160,8 @@ def create_app(engine=None, *, env: dict | None = None):
         current = state["engine"]
         drew = current is not None and bool(getattr(current, "drew_loaded", False))
         drew_error = getattr(current, "drew_error", None) if current is not None else None
+        arthur = current is not None and bool(getattr(current, "arthur_loaded", False))
+        arthur_error = getattr(current, "arthur_error", None) if current is not None else None
         packs = getattr(current, "_packs", {}) if current is not None else {}
         return {
             # Ready means the models are resident and a request can be served.
@@ -159,9 +169,11 @@ def create_app(engine=None, *, env: dict | None = None):
             "runtime": "onnx",
             "threads": threads,
             "workers": workers,
-            "voices": sorted(name for name in packs if name != "drew"),
+            "voices": sorted(name for name in packs if name not in ("drew", "arthur")),
             "drew": drew,
             "drewError": None if drew else drew_error,
+            "arthur": arthur,
+            "arthurError": None if arthur else arthur_error,
             "rssMb": round(process_high_water_mb(), 1),
         }
 

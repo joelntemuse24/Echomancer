@@ -695,4 +695,82 @@ describe("plain stock job create", () => {
     expect(parent?.catalog_voice_id).toBe("ava");
     expect(parent?.tts_provider).toBe("edge");
   });
+
+  it("fails closed when a request names Arthur and he is not configured", async () => {
+    Object.assign(process.env, DREW_ENV);
+    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const response = await POST(
+      await buildRequest("/api/jobs", {
+        userId: USER_A,
+        body: {
+          mode: "stock",
+          jobKind: "takehome",
+          pdfStoragePath: upload.body.storagePath,
+          catalogVoiceId: "arthur",
+        },
+      })
+    );
+    expect(response.status).toBe(503);
+    const body = (await response.json()) as { code?: string };
+    expect(body.code).toBe("ARTHUR_NOT_CONFIGURED");
+  });
+
+  it("stores Arthur when an old client still names George", async () => {
+    Object.assign(process.env, DREW_ENV, {
+      ARTHUR_ENABLED: "1",
+      ARTHUR_URL: "https://example.modal.run",
+      ARTHUR_TOKEN: "token",
+    });
+    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const response = await POST(
+      await buildRequest("/api/jobs", {
+        userId: USER_A,
+        body: {
+          mode: "stock",
+          jobKind: "takehome",
+          pdfStoragePath: upload.body.storagePath,
+          catalogVoiceId: "george",
+          voiceName: "George",
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    const row = await jobRow(body.jobId as string);
+    expect(row?.tts_provider).toBe("arthur");
+    expect(row?.provider_voice_id).toBe("arthur");
+    expect(row?.catalog_voice_id).toBe("arthur");
+    expect(row?.voice_name).toBe("Arthur");
+    delete process.env.ARTHUR_ENABLED;
+    delete process.env.ARTHUR_URL;
+    delete process.env.ARTHUR_TOKEN;
+  });
+
+  it("leaves an existing George row exactly as it was stored", async () => {
+    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const { execute } = await import("@/lib/turso");
+    await execute(
+      `INSERT INTO jobs (
+         id, user_id, book_title, voice_name, status, progress, pdf_storage_path,
+         generation_mode, job_kind, tts_provider, provider_voice_id,
+         catalog_voice_id, tts_options, char_count, next_section_index, total_sections
+       ) VALUES (?, ?, ?, ?, 'ready', 100, ?, 'stock', 'takehome',
+         'george', 'bm_george', 'george', ?, ?, 0, 1)`,
+      [
+        "job-george-stored",
+        USER_A,
+        "Old book",
+        "George",
+        upload.body.storagePath,
+        JSON.stringify({ model: "kokoro/bm_george" }),
+        BOOK.length,
+      ]
+    );
+    const row = await jobRow("job-george-stored");
+    expect(row?.tts_provider).toBe("george");
+    expect(row?.provider_voice_id).toBe("bm_george");
+    expect(row?.catalog_voice_id).toBe("george");
+    expect(row?.voice_name).toBe("George");
+    expect(row?.status).toBe("ready");
+  });
 });

@@ -11,6 +11,7 @@ import { userFriendlyError } from "@/lib/errors-ui";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
 import { readStockPreview } from "@/lib/tts/stock-preview-file";
 import { heartReady } from "@/lib/tts/heart-voice";
+import { arthurReady } from "@/lib/tts/arthur-voice";
 import {
   coercePlainCatalogVoiceId,
   DREW_CATALOG_VOICE_ID,
@@ -78,6 +79,7 @@ export async function POST(request: NextRequest) {
 
     const coercedId = coercePlainCatalogVoiceId(requestedId, {
       heart: heartReady(),
+      arthur: arthurReady(),
     });
     const recorded = await readStockPreview(coercedId);
     if (recorded) {

@@ -163,6 +163,10 @@ import {
   kokoroFaultGaveUp,
   KOKORO_RUNTIME_MISMATCH_HOLD_SEC,
 } from "@/lib/tts/drew-voice";
+import {
+  arthurCacheVariant,
+  ARTHUR_PROSODY_CPU_BLOCKED,
+} from "@/lib/tts/arthur-voice";
 import { releaseJobFlights, RemoteCallRefused } from "@/lib/remote/layer";
 import {
   SOWELL_CACHE_VARIANT,
@@ -623,6 +627,7 @@ export function takehomeCacheVariant(
   if (providerId === "paradee") return "paradee-paragraph-v1";
   if (providerId === "sowell") return SOWELL_CACHE_VARIANT;
   if (providerId === "george") return GEORGE_CACHE_VARIANT;
+  if (providerId === "arthur") return arthurCacheVariant();
   if (providerId === "heart") return HEART_CACHE_VARIANT;
   if (providerId === "drew") return drewCacheVariant();
   return usesNarrationPauseScript(providerId) ? "fish-cues-oneshot-v1" : "";
@@ -912,7 +917,7 @@ export async function countOtherKokoroBooks(jobId: string): Promise<number> {
     const row = await queryOne<{ n: number }>(
       `SELECT COUNT(*) AS n FROM jobs
        WHERE deleted_at IS NULL AND job_kind = 'takehome' AND id != ?
-         AND tts_provider IN ('sowell', 'drew', 'george', 'heart')
+         AND tts_provider IN ('sowell', 'drew', 'george', 'arthur', 'heart')
          AND status IN ('queued', 'processing')
          AND (sched_not_before IS NULL OR sched_not_before <= unixepoch())`,
       [jobId]
@@ -940,7 +945,7 @@ export async function kokoroFairnessRank(
     const row = await queryOne<{ n: number | null }>(
       `SELECT COUNT(*) AS n FROM jobs
        WHERE deleted_at IS NULL AND job_kind = 'takehome' AND id != ?
-         AND tts_provider IN ('sowell', 'drew', 'george', 'heart')
+         AND tts_provider IN ('sowell', 'drew', 'george', 'arthur', 'heart')
          AND status IN ('queued', 'processing')
          AND (sched_not_before IS NULL OR sched_not_before <= unixepoch())
          AND (COALESCE(created_at, 0) < ?
@@ -4085,7 +4090,10 @@ async function runClaimedTick(
               return {
                 result: {
                   ok: false as const,
-                  error: DREW_PROSODY_CPU_BLOCKED,
+                  error:
+                    providerId === "arthur"
+                      ? ARTHUR_PROSODY_CPU_BLOCKED
+                      : DREW_PROSODY_CPU_BLOCKED,
                 },
                 store: async () => {},
               };
@@ -4105,7 +4113,10 @@ async function runClaimedTick(
                   return {
                     result: {
                       ok: false as const,
-                      error: DREW_PROSODY_CPU_BLOCKED,
+                      error:
+                    providerId === "arthur"
+                      ? ARTHUR_PROSODY_CPU_BLOCKED
+                      : DREW_PROSODY_CPU_BLOCKED,
                     },
                     store: async () => {},
                   };
@@ -4120,7 +4131,10 @@ async function runClaimedTick(
                     return {
                       result: {
                         ok: false as const,
-                        error: DREW_PROSODY_CPU_BLOCKED,
+                        error:
+                    providerId === "arthur"
+                      ? ARTHUR_PROSODY_CPU_BLOCKED
+                      : DREW_PROSODY_CPU_BLOCKED,
                       },
                       store: async () => {},
                     };

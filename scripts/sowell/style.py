@@ -22,8 +22,10 @@ def fixed_style_index(voice: str) -> int | None:
 
     Drew's index lives next to the checkpoint path. Walter's is None until
     a measurement says the Sowell pack moves with length the way Drew's
-    does. George and Heart are stock Kokoro packs and stay indexed.
+    does. George, Heart, and Arthur stay length-indexed: Arthur's pack is
+    `(510, 1, 256)` and Kokoro reads `pack[phoneme_count - 1]`.
     """
+    from arthur import ARTHUR_VOICE_ID
     from drew import DREW_FIXED_STYLE_INDEX, DREW_VOICE_ID
     from pack import SOWELL_FIXED_STYLE_INDEX
 
@@ -31,7 +33,7 @@ def fixed_style_index(voice: str) -> int | None:
         return DREW_FIXED_STYLE_INDEX
     if voice == SOWELL_VOICE_ID:
         return SOWELL_FIXED_STYLE_INDEX
-    if voice == GEORGE_VOICE_ID or voice == HEART_VOICE_ID:
+    if voice == GEORGE_VOICE_ID or voice == HEART_VOICE_ID or voice == ARTHUR_VOICE_ID:
         return None
     return None
 

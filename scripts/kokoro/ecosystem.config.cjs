@@ -50,8 +50,9 @@ module.exports = {
         KOKORO_ONNX_DIR:
           process.env.KOKORO_ONNX_DIR || "/opt/echomancer/models/kokoro",
         DREW_ONNX_DIR: process.env.DREW_ONNX_DIR || "/opt/echomancer/models/drew",
+        ARTHUR_ONNX_DIR: process.env.ARTHUR_ONNX_DIR || "/opt/echomancer/models/arthur",
         // Shared bearer token. The worker sends it as DREW_TOKEN,
-        // SOWELL_TOKEN, GEORGE_TOKEN, and HEART_TOKEN.
+        // ARTHUR_TOKEN, SOWELL_TOKEN, GEORGE_TOKEN, and HEART_TOKEN.
         KOKORO_TOKEN: process.env.KOKORO_TOKEN || "",
         FFMPEG_BIN: process.env.FFMPEG_BIN || "/usr/bin/ffmpeg",
         // espeak-ng ships its own data; HF_HOME only matters for a stray

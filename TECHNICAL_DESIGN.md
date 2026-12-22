@@ -164,7 +164,7 @@ not a ceiling the code enforces.
 | Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Pushes to `main` auto-deploy via `.github/workflows/deploy-contabo.yml` (waits for `inflight=0` and `extractInflight=0`, fast-forwards `main`, runs `npm ci --omit=dev` on lockfile change, restarts pm2, and verifies `/health`). Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
 | Document extract | Warm child process of the worker (`POST /extract`, `src/worker/extract-child.ts`); Cloudflare `workers/extract` when that POST fails; Vercel as the last resort (§9). |
 | Clone GPU | Default when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set: `echomancer-omnivoice` (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`), L4 by default or A10G, `min_containers=0`, scaledown default and maximum 10s. Otherwise the direct Fish API speaks the clone. A stored `modal` pin remasters a section that still has its stored take, fails an unfinished book only when a section has no stored audio left, and does not change narrator. |
-| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), George (`bm_george`), and Walter (`sowell`). `cpu=2`, `memory=6144` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Long books can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off) and the book is over 5,000 words. The tick warms the L4 as soon as the speakable text is known and does not claim CPU or local-opener sections while that probe is in flight. Once the probe is ready, the L4 renders sections 0, 1, 2…. A failed warm falls back to the local opener and the CPU fleet. |
+| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew and Arthur (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), George (`bm_george`), and Walter (`sowell`). `cpu=2`, `memory=8192` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Long books can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off) and the book is over 5,000 words. The tick warms the L4 as soon as the speakable text is known and does not claim CPU or local-opener sections while that probe is in flight. Once the probe is ready, the L4 renders sections 0, 1, 2…. A failed warm falls back to the local opener and the CPU fleet. |
 | CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, `extract`, and OmniVoice clone `reference` (cut + Cohere Transcribe 2 Nano) tasks when `CPU_RUNNER=modal`. `min_containers=0`, no `max_containers` ceiling, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
 | Fish API | Direct Fish (`FISH_API_KEY`, `src/lib/tts/providers/fish.ts`): clone training (`POST /model`), clone synthesis when the book is pinned to `fish`, clone preview bakes, stored Clara books, Live Listen for clones. Native model id `s2.1-pro-free` (`FISH_NATIVE_FREE_MODEL`). |
 | Edge TTS (legacy) | Microsoft Edge Read Aloud websocket (`src/lib/tts/edge-tts.ts`): stored Andrew/Ava/Libby/Ryan/Michelle books, and new Ava/Libby/Michelle requests until Esther is configured. |
@@ -218,14 +218,16 @@ Catalog ids and the code that decides them: `src/lib/tts/standard-voice.ts`,
 | **Esther** | `heart` | Stock Kokoro `af_heart` (`HEART_DISPLAY_NAME = "Esther"`, `src/lib/tts/heart-voice.ts`) | `heartReady()`: `HEART_ENABLED=1`, `HEART_URL` (host, no path), `HEART_TOKEN` |
 | **Ava** | `ava` | Edge `en-US-AvaNeural` | Only while Esther is **not** ready |
 | **Libby** | `libby` | Edge `en-GB-LibbyNeural` | Only while Esther is **not** ready |
-| **George** | `george` | Stock Kokoro `bm_george` | `georgeReady()` |
+| **Arthur** | `arthur` | Fine-tuned Kokoro-82M, British, length-bucketed pack, speed 1.0 | `arthurReady()` (`ARTHUR_ENABLED=1`, `ARTHUR_URL`, `ARTHUR_TOKEN`) |
+| **George** | `george` | Stock Kokoro `bm_george` | `georgeReady()` until Arthur is ready; then unlisted. Stored George books still resolve |
 | **Walter** | `sowell` | Kokoro (Walter pack) | `sowellReady()`; appended last |
 | Your clones | `clone:<uuid>` | OmniVoice by default when configured, else Fish | Owner's session |
 
-List order: Esther not ready → Drew, Ava, Libby, George (+ Walter). Esther
-ready → Drew, Esther, George (+ Walter). A voice whose endpoint is not ready
-is dropped from the list. A request with no voice uses Drew and is 503
-`DREW_NOT_CONFIGURED` when Drew is not ready.
+List order: Esther not ready → Drew, Ava, Libby, and the British male
+(+ Walter). Esther ready → Drew, Esther, and the British male (+ Walter).
+The British male is Arthur when `arthurReady()`, otherwise George. A voice
+whose endpoint is not ready is dropped from the list. A request with no
+voice uses Drew and is 503 `DREW_NOT_CONFIGURED` when Drew is not ready.
 
 **Coercions** (`coercePlainCatalogVoiceId`, run on a new request in
 `POST /api/jobs` and on a saved pick, never on a stored row; `{ heart }` is
@@ -234,7 +236,8 @@ is dropped from the list. A request with no voice uses Drew and is 503
 | Requested | Esther not ready | Esther ready |
 |-----------|------------------|--------------|
 | `andrew`, `standard`, `echomancer-andrew`, `randolph`, bare `expressive` | Drew | Drew |
-| `ryan` | George | George |
+| `ryan` | George until Arthur is ready | Arthur once Arthur is ready |
+| `george` | George | Arthur once Arthur is ready |
 | `ava` / `libby` | stays Ava / Libby (Edge) | Esther |
 | `clara` | Libby | Esther |
 | `michelle` | stays Michelle (Edge) | Esther |
@@ -1320,7 +1323,7 @@ for that one recovery.
 
 | Function | Role |
 |----------|------|
-| `listCatalogVoices(filters)` | Slim catalog. Until Esther's endpoint is set: Drew (`drew`), Ava, Libby, George, then Walter (`sowell`) when its endpoint is set. After that: Drew, Esther (`heart`), George, then Walter. Clones are merged in the voices API. Echomancer Andrew (`echomancer-andrew`), Andrew (`standard`), and Ryan stay unlisted and still resolve for stored books. A new request that names Ava or Libby uses Esther only once that endpoint is set, and stays on Edge until then. A new request that names Echomancer Andrew uses Drew |
+| `listCatalogVoices(filters)` | Slim catalog. Until Esther's endpoint is set: Drew (`drew`), Ava, Libby, and the British male (Arthur when ready, otherwise George), then Walter (`sowell`) when its endpoint is set. After that: Drew, Esther (`heart`), and that British male, then Walter. Clones are merged in the voices API. Echomancer Andrew (`echomancer-andrew`), Andrew (`standard`), Ryan, and George (once Arthur is ready) stay unlisted and still resolve for stored books. A new request that names Ava or Libby uses Esther only once that endpoint is set, and stays on Edge until then. A new request that names George or Ryan uses Arthur only once that endpoint is set. A new request that names Echomancer Andrew uses Drew |
 | `getCatalogVoice(id)` | Static / `clone:…` (user-scoped) / live `or:…` / legacy `fish-narrator` |
 | `getDefaultCatalogVoice()` | Drew (`drew`). A no-voice request is 503 `DREW_NOT_CONFIGURED` when that endpoint is unset |
 | `isVoiceAvailable(voice, hdEnabled)` | Hide HD unless gate allows (fish clones always listed) |
@@ -1334,7 +1337,7 @@ when `KOKORO_RUNTIME=onnx`). The provider accepts the take only when
 `x-kokoro-speed` and `x-kokoro-runtime` match that key. The `g2plex1`
 suffix is the shared pronunciation lexicon (`scripts/sowell/pronounce.py`),
 checked before misaki `us_gold` on every Kokoro path. The container
-returns `x-kokoro-pronunciation` with that id. Drew, Esther, George, and
+returns `x-kokoro-pronunciation` with that id. Drew, Esther, George, Arthur, and
 Walter refuse the body when the header is missing or different, so an
 older image is not cached under the new key. Drew's torch pipeline installs that same lexicon in `_load_drew_locked`,
 the same way the stock torch pipelines and the ONNX G2P already did.
@@ -1407,7 +1410,7 @@ streaming is enough and fits serverless.
 
 Returns `{ voices, listenVoices, source, openRouterConfigured, researchPreview, slimCatalog, … }`
 with optional price/ETA when `charCount` is passed. App ships a slim catalog
-(Drew, Heart, George, plus Walter when configured, plus session clones).
+(Drew, Heart, Arthur or George, plus Walter when configured, plus session clones).
 Echomancer Andrew, Andrew (`standard`), Ryan, Clara, Randolph, and Michelle
 are not listed. A stored Echomancer Andrew book still resolves. A new request
 that names that id uses Drew.
@@ -2707,7 +2710,7 @@ corner of the landing and dashboard footers, at low opacity.
 
 ### Voice — `src/app/dashboard/voice/page.tsx`
 
-- The Voices tab lists Drew, Ava, Libby, and George until Esther is configured, and Drew, Esther, and George after that, plus Walter when that endpoint is set; a voice whose endpoint is not ready is dropped. The heading is
+- The Voices tab lists Drew, Ava, Libby, and the British male (Arthur when configured, otherwise George) until Esther is configured, and Drew, Esther, and that British male after that, plus Walter when that endpoint is set; a voice whose endpoint is not ready is dropped. The heading is
   **Voice**. Each row’s preview plays with one tap, with or without an upload.
   A tap, or **Make audiobook** with no book, writes `ec_stock_voice_pick`,
   including a `clone:` id. After upload or paste that id stays selected when
@@ -2726,7 +2729,7 @@ corner of the landing and dashboard footers, at low opacity.
 - When extract finishes the Standard list shows immediately. There is no
   suggestion call, no waiting line, and no `narrator.json`: the person picks a
   voice, and the list stays whatever they last chose.
-- Standard: slim stock only. Until Esther is configured the list is Drew, Ava, and Libby, plus George and Walter when those endpoints are set. After that it is Drew, Esther, and George, plus Walter. Drew is catalog id `drew`. Esther is Kokoro `af_heart` (catalog id `heart`, customer name `HEART_DISPLAY_NAME`). George is Kokoro `bm_george`. Walter's id is still `sowell`. Echomancer Andrew (`echomancer-andrew`, Paradee), Andrew (`standard`), Ryan, Clara, Randolph, and Michelle are not listed. A stored Ava or Libby book still resolves on Edge; a new request or saved pick that names either uses Esther only once that endpoint is set. A stored Echomancer Andrew book still resolves; a new request or saved pick that names that id uses Drew. Each listed name is one tappable preview. Narration delivery prefs are not shown here.
+- Standard: slim stock only. Until Esther is configured the list is Drew, Ava, and Libby, plus the British male (Arthur when configured, otherwise George) and Walter when those endpoints are set. After that it is Drew, Esther, and that British male, plus Walter. Drew is catalog id `drew`. Esther is Kokoro `af_heart` (catalog id `heart`, customer name `HEART_DISPLAY_NAME`). Arthur is a fine-tuned British Kokoro (`arthur`). George is Kokoro `bm_george` and stays listed only until Arthur is configured. Walter's id is still `sowell`. Echomancer Andrew (`echomancer-andrew`, Paradee), Andrew (`standard`), Ryan, Clara, Randolph, and Michelle are not listed. A stored Ava or Libby book still resolves on Edge; a new request or saved pick that names either uses Esther only once that endpoint is set. A stored George book still resolves; a new request or saved pick that names George or Ryan uses Arthur only once that endpoint is set. A stored Echomancer Andrew book still resolves; a new request or saved pick that names that id uses Drew. Each listed name is one tappable preview. Narration delivery prefs are not shown here.
 - Clone: name, accent (American / British / Australian / Irish; default
   American), and sample. Quality-gate *errors* stay (fail blocks
   **Make audiobook**; warn does not).
@@ -3425,7 +3428,7 @@ it, and then scales to zero after its scaledown window.
 | App | Min | Max | Scaledown | Notes |
 |-----|-----|-----|-----------|-------|
 | `echomancer-omnivoice` (L4 default, A10G allowed) | 0 | workspace account limit | `OMNIVOICE_SCALEDOWN_SECONDS`, default 10 s (clamp 2–10) | Default clone GPU when configured. Live autoscaler is not verified here. |
-| `echomancer-sowell` (CPU Kokoro) | 0 | workspace account limit | default 5 s (clamp 2–1200) | Drew, Walter, George, Esther (opener + CPU fleet). |
+| `echomancer-sowell` (CPU Kokoro) | 0 | workspace account limit | default 5 s (clamp 2–1200) | Drew, Arthur, Walter, George, Esther (opener + CPU fleet). |
 | `echomancer-kokoro-gpu` (L4 GPU Kokoro) | 0 | workspace account limit | `KOKORO_GPU_SCALEDOWN_SECONDS`, default 5 s (clamp 2–1200) | Optional L4 fp32 handoff for Kokoro books over 5,000 words when `kokoroGpuEnabled()` is true and the warm probe is ready. The L4 then renders sections 0+ (`modal/kokoro_gpu_worker.py`, #440, #452, #453). |
 | `echomancer-cpu` (CPU) | 0 | workspace account limit | 10 s | Mastering, Whisper for engines that still transcribe, join, extract, and OmniVoice clone reference cutting (`reference`, #426) when `CPU_RUNNER=modal`. The five-minute New Book warm is a worker keepalive when the worker is told this window. |
 

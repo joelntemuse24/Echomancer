@@ -181,7 +181,7 @@ drew_volume = modal.Volume.from_name(DREW_VOLUME_NAME, create_if_missing=True)
 def _authorized(request: Request) -> bool:
     """The same bearer check the CPU fleet uses. Same token, same secret."""
     presented = request.headers.get("authorization", "")
-    for name in ("SOWELL_TOKEN", "DREW_TOKEN", "KOKORO_GPU_TOKEN"):
+    for name in ("SOWELL_TOKEN", "DREW_TOKEN", "ARTHUR_TOKEN", "KOKORO_GPU_TOKEN"):
         expected = os.environ.get(name, "")
         if expected and presented == f"Bearer {expected}":
             return True
@@ -246,6 +246,13 @@ class GpuSpeaker:
                 "[drew] weights unavailable at boot; the next Drew request loads them",
                 flush=True,
             )
+        # Arthur is captured in the same GPU snapshot as Drew, so a restore
+        # does not pay his disk read on the first British section.
+        if not self.engine.load_arthur():
+            print(
+                "[arthur] weights unavailable at boot; the next Arthur request loads them",
+                flush=True,
+            )
 
     @modal.enter()
     def open_gate(self) -> None:
@@ -294,6 +301,7 @@ class GpuSpeaker:
             voice = canonical_kokoro_voice(str(item.get("voice") or "am_sowell"))
         except PackError:
             return JSONResponse({"ok": False, "error": "voice is not allowed"}, status_code=400)
+        from arthur import ARTHUR_VOICE_ID
         from drew import DREW_VOICE_ID
 
         raw_prosody = item.get("prosody", None)
@@ -319,7 +327,9 @@ class GpuSpeaker:
                 # Drew's lazy load and the forward both touch CUDA, so they
                 # stay on the snapshot thread with the rest of the model.
                 if voice == DREW_VOICE_ID and not self.engine.load_drew():
-                    return None
+                    return "drew"
+                if voice == ARTHUR_VOICE_ID and not self.engine.load_arthur():
+                    return "arthur"
                 return self.engine.speak(
                     text,
                     Path(PACK),
@@ -330,9 +340,14 @@ class GpuSpeaker:
                 )
 
             spoken = self._gpu.submit(_speak, timeout=170)
-            if spoken is None:
+            if spoken == "drew":
                 return JSONResponse(
                     {"ok": False, "error": "Drew weights are not mounted", "code": "DREW_UNAVAILABLE"},
+                    status_code=503,
+                )
+            if spoken == "arthur":
+                return JSONResponse(
+                    {"ok": False, "error": "Arthur weights are not mounted", "code": "ARTHUR_UNAVAILABLE"},
                     status_code=503,
                 )
             wav, report = spoken
