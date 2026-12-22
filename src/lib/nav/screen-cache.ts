@@ -16,7 +16,7 @@ export const SCREEN_VOICES = "voices";
 /** A warmup inside this window does not start another request. */
 export const SCREEN_FRESH_MS = 20_000;
 
-const JOBS_URL = "/api/jobs";
+const JOBS_URL = "/api/jobs?folderId=unfiled";
 const VOICES_URL = "/api/tts/voices";
 
 type Entry = { value: unknown; at: number };

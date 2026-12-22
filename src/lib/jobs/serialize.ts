@@ -103,9 +103,42 @@ export const JOB_LIST_COLUMNS = [
   "updated_at",
 ] as const;
 
-export const JOB_LIST_SELECT_SQL = `SELECT ${JOB_LIST_COLUMNS.join(", ")} FROM jobs
- WHERE user_id = ? AND deleted_at IS NULL
+/** Sentinel `folderId` for the Library root: titles that are not in a folder. */
+export const JOB_LIST_UNFILED = "unfiled";
+
+export type JobListScope =
+  | { kind: "all" }
+  | { kind: "unfiled" }
+  | { kind: "folder"; folderId: string };
+
+export function jobListWhere(scope: JobListScope): { sql: string; extraArgs: string[] } {
+  switch (scope.kind) {
+    case "all":
+      return { sql: "user_id = ? AND deleted_at IS NULL", extraArgs: [] };
+    case "unfiled":
+      return {
+        sql: "user_id = ? AND deleted_at IS NULL AND library_folder_id IS NULL",
+        extraArgs: [],
+      };
+    case "folder":
+      return {
+        sql: "user_id = ? AND deleted_at IS NULL AND library_folder_id = ?",
+        extraArgs: [scope.folderId],
+      };
+  }
+}
+
+export function jobListCountSql(scope: JobListScope): string {
+  return `SELECT COUNT(*) as count FROM jobs WHERE ${jobListWhere(scope).sql}`;
+}
+
+export function jobListSelectSql(scope: JobListScope): string {
+  return `SELECT ${JOB_LIST_COLUMNS.join(", ")} FROM jobs
+ WHERE ${jobListWhere(scope).sql}
  ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+}
+
+export const JOB_LIST_SELECT_SQL = jobListSelectSql({ kind: "all" });
 
 export function serializeJob(job: Record<string, unknown>): SerializedJob {
   let segments: unknown = null;

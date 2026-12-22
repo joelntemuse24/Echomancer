@@ -196,5 +196,14 @@ describe("harmless index plans", () => {
       await plan(`SELECT COUNT(*) AS n FROM youtube_clips WHERE created_at >= ?`, [1]),
       "youtube_clips"
     );
+
+    const folderPlan = await plan(
+      `SELECT id FROM jobs
+       WHERE user_id = ? AND deleted_at IS NULL AND library_folder_id = ?
+       ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+      ["user-a", "folder-a", 20, 0]
+    );
+    expectNoScan(folderPlan, "jobs");
+    expect(folderPlan).toMatch(/idx_jobs_user_folder_created|idx_jobs_user_created|idx_jobs_user_id/);
   });
 });

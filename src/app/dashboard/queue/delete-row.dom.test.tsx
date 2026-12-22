@@ -5,9 +5,36 @@
  * book (it started before the row was soft-deleted) must not put it back.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetScreenCache } from "@/lib/nav/screen-cache";
 import QueuePage from "./page";
+
+const nav = vi.hoisted(() => ({
+  search: "",
+  listeners: new Set<() => void>(),
+}));
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard/queue",
+  useSearchParams: () => {
+    const [, setTick] = useState(0);
+    useEffect(() => {
+      const listener = () => setTick((n) => n + 1);
+      nav.listeners.add(listener);
+      return () => {
+        nav.listeners.delete(listener);
+      };
+    }, []);
+    return new URLSearchParams(nav.search);
+  },
+  useRouter: () => ({
+    replace: (href: string) => {
+      nav.search = href.includes("?") ? href.slice(href.indexOf("?") + 1) : "";
+      nav.listeners.forEach((listener) => listener());
+    },
+  }),
+}));
 
 const FOLDER_ID = "afb1ce6c-53e2-477e-9161-4e81bc303dcd";
 const JOB_ID = "7c1bcf22-0000-4000-8000-000000000293";
@@ -38,12 +65,19 @@ function json(body: unknown, status = 200): Response {
 
 describe("library delete", () => {
   let listed: ReturnType<typeof book>[];
+  let folderJobs: ReturnType<typeof book>[];
+  let moved: boolean;
   let deleteStatus: number;
+  let listPagination: { total: number; totalPages: number } | undefined;
 
   beforeEach(() => {
     resetScreenCache();
+    nav.search = "";
     listed = [book()];
+    folderJobs = [];
+    moved = false;
     deleteStatus = 200;
+    listPagination = undefined;
     vi.spyOn(window, "confirm").mockReturnValue(true);
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -55,13 +89,20 @@ describe("library delete", () => {
         const url = String(input);
         if (init?.method === "DELETE") return json({ success: true, message: "Job deleted" }, deleteStatus);
         if (url === "/api/library/folders") {
-          const moved = init?.method === "POST";
+          if (init?.method === "POST") {
+            moved = true;
+            folderJobs = listed;
+          }
           return json({
             folders: [{ id: FOLDER_ID, name: "Coastal reading" }],
             assignments: moved ? [{ id: JOB_ID, folder_id: FOLDER_ID }] : [],
           });
         }
-        if (url.includes("/api/jobs")) return json({ jobs: listed });
+        if (url.includes("/api/jobs")) {
+          const folderId = new URL(url, "http://localhost").searchParams.get("folderId");
+          const jobs = folderId === FOLDER_ID ? folderJobs : moved ? [] : listed;
+          return json({ jobs, pagination: listPagination });
+        }
         return json({});
       })
     );
@@ -113,7 +154,7 @@ describe("library delete", () => {
     await waitFor(() => expect(screen.queryByRole("link", { name: "Harbor Lights" })).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Coastal reading" }));
     expect(screen.getByRole("heading", { name: "Coastal reading" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Harbor Lights" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Harbor Lights" })).toBeTruthy();
     expect(screen.queryByText("Rename folder")).toBeNull();
     expect(screen.queryByText("Delete folder")).toBeNull();
     expect(screen.queryByText("New folder")).toBeNull();
@@ -160,5 +201,20 @@ describe("library delete", () => {
       "Couldn't delete. Try again."
     );
     expect(screen.getByRole("button", { name: "Delete Harbor Lights" })).toBeTruthy();
+  });
+
+  it("opens a folder whose titles sit behind the newest library page", async () => {
+    listed = Array.from({ length: 20 }, (_, index) => ({
+      ...book(),
+      id: `7c1bcf22-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      book_title: `Newer ${index}`,
+    }));
+    folderJobs = [{ ...book(), book_title: "Breakneck" }];
+    listPagination = { total: 21, totalPages: 2 };
+    render(<QueuePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Coastal reading" }));
+    expect(await screen.findByRole("link", { name: "Breakneck" })).toBeTruthy();
+    expect(screen.queryByText("This folder is empty.")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Newer 0" })).toBeNull();
   });
 });
