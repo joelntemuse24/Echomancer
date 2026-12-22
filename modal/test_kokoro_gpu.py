@@ -11,8 +11,14 @@ The tests read the app source. They do not import Modal, torch, or kokoro.
 
 from __future__ import annotations
 
+import hashlib
+import os
+import re
+import tempfile
 import threading
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -218,6 +224,67 @@ def test_the_l4_image_is_built_with_a_cuda_torch() -> None:
     # 2.14.1. The torch version is not in an audio cache key, so a take is
     # interchangeable between the fleets.
     assert 'CUDA_TORCH_VERSION = os.environ.get("KOKORO_GPU_TORCH_VERSION", "2.14.1")' in text
+    # Modal 1.6.1 hashes dockerfile_commands, not build_args, so the L4
+    # image is built from the rendered CUDA Dockerfile rather than the CPU
+    # file plus --build-arg.
+    assert "_cuda_dockerfile_path()" in text
+    assert "modal.Image.from_dockerfile(\n    _cuda_dockerfile_path()," in text
+
+
+def _load_cuda_dockerfile_helpers():
+    """Load the CUDA Dockerfile helpers without importing Modal or FastAPI."""
+    text = worker()
+    start = text.index("def _render_cuda_dockerfile(")
+    end = text.index("\nimage = modal.Image.from_dockerfile(", start)
+    namespace: dict = {
+        "hashlib": hashlib,
+        "os": os,
+        "re": re,
+        "tempfile": tempfile,
+        "Path": Path,
+        "CUDA_TORCH_VERSION": "2.14.1",
+        "CUDA_TORCH_INDEX": "cu126",
+        "_ROOT": ROOT,
+        "_SOWELL_DOCKERFILE": ROOT / "workers" / "sowell" / "Dockerfile",
+        "_CUDA_DOCKERFILE_ARGS": ("TORCH_VERSION", "TORCH_INDEX", "TORCH_CUDA"),
+    }
+    exec(text[start:end], namespace)
+    return namespace["_render_cuda_dockerfile"], namespace["_cuda_dockerfile_path"]
+
+
+def test_rendered_cuda_dockerfile_differs_from_the_cpu_file() -> None:
+    render, dockerfile_path = _load_cuda_dockerfile_helpers()
+    cpu = (ROOT / "workers" / "sowell" / "Dockerfile").read_text(encoding="utf-8")
+    rendered = render(cpu)
+    assert rendered != cpu
+    assert "ARG TORCH_VERSION=2.14.1" in rendered
+    assert "ARG TORCH_INDEX=cu126" in rendered
+    assert "ARG TORCH_CUDA=1" in rendered
+    assert "ARG TORCH_VERSION=2.15.0" not in rendered
+    assert "ARG TORCH_INDEX=cpu" not in rendered
+    assert "ARG TORCH_CUDA=0" not in rendered
+    path = dockerfile_path()
+    assert path.parent == Path(tempfile.gettempdir())
+    assert path.read_text(encoding="utf-8") == rendered
+    digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()[:16]
+    assert digest in path.name
+    assert dockerfile_path() == path
+
+
+@pytest.mark.parametrize(
+    "missing",
+    (
+        "ARG TORCH_VERSION=2.15.0\n",
+        "ARG TORCH_INDEX=cpu\n",
+        "ARG TORCH_CUDA=0\n",
+    ),
+)
+def test_missing_cuda_arg_line_raises(missing: str) -> None:
+    render, _dockerfile_path = _load_cuda_dockerfile_helpers()
+    cpu = (ROOT / "workers" / "sowell" / "Dockerfile").read_text(encoding="utf-8")
+    assert missing in cpu
+    with pytest.raises(ValueError):
+        render(cpu.replace(missing, "", 1))
 
 
 def test_the_dockerfile_installs_cuda_torch_only_when_asked() -> None:
