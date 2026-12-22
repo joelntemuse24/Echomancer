@@ -8,7 +8,9 @@ import {
   nextClaimableIndex,
   nextPlayableIndex,
   orderedReadyIndexes,
+  modalPinNeedsSynthesis,
   reopenFailedSegments,
+  restoreModalStoredTakes,
   runIndexBoundFanout,
   runRollingIndexPool,
   sectionObjectName,
@@ -252,5 +254,39 @@ describe("advancing past a permanent hole on a finished book", () => {
     const segments = [ready(0), ready(1), ready(2)];
     expect(nextPlayableIndex(segments, 0, { skipUnavailable: true })).toBe(1);
     expect(nextPlayableIndex(segments, 0, { skipUnavailable: false })).toBe(1);
+  });
+});
+
+describe("removed modal pin stored takes", () => {
+  it("does not need synthesis when a retry or failure still has its raw take", () => {
+    const segments: JobSegment[] = [
+      {
+        index: 0,
+        path: "",
+        status: "retry",
+        rawPath: "audiobooks/job/raw/0000.mp3",
+      },
+    ];
+    expect(modalPinNeedsSynthesis(segments, 1)).toBe(false);
+    expect(restoreModalStoredTakes(segments)).toEqual({
+      changed: true,
+      segments: [
+        {
+          index: 0,
+          path: "",
+          status: "mastering",
+          rawPath: "audiobooks/job/raw/0000.mp3",
+        },
+      ],
+    });
+  });
+
+  it("still needs synthesis when a failed section has no stored audio", () => {
+    expect(
+      modalPinNeedsSynthesis(
+        [{ index: 0, path: "", status: "failed" }],
+        1
+      )
+    ).toBe(true);
   });
 });

@@ -227,6 +227,7 @@ import {
 import {
   allIndexesReady,
   modalPinNeedsSynthesis,
+  restoreModalStoredTakes,
   claimIndexSet,
   claimableIndexes,
   retryableHoleIndexes,
@@ -2614,6 +2615,21 @@ async function runClaimedTick(
        WHERE id = ? AND processing_lease_token = ?`,
       [JSON.stringify(segments)]
     );
+  }
+  // A retry or failure that still has its take is remastered. Claiming it
+  // would ask the removed modal engine to speak the section again.
+  if (pinForPack === "modal") {
+    const restored = restoreModalStoredTakes(segments);
+    if (restored.changed) {
+      segments = restored.segments;
+      await writeWithLease(
+        jobId,
+        lease,
+        `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
+         WHERE id = ? AND processing_lease_token = ?`,
+        [JSON.stringify(segments)]
+      );
+    }
   }
   const promoted =
     segments.length === 0

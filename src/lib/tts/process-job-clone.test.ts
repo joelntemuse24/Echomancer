@@ -11,13 +11,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   UPLOAD_ID_A,
   USER_A,
+  buildRequest,
   createFakeProvider,
   fakeMp3,
   jobRow,
   resetDatabase,
+  routeParams,
   seedJob,
   seedUpload,
 } from "@/test/harness";
+import { PATCH } from "@/app/api/jobs/[id]/route";
 import { execute } from "@/lib/turso";
 import { CLONE_ENGINE_FAILED } from "@/lib/ux-copy";
 import * as omniPrewarm from "@/lib/tts/omnivoice-prewarm";
@@ -819,6 +822,127 @@ describe("clone provider pinning", () => {
     expect(row?.status).toBe("ready");
     expect(row?.provider_pin).toBe("modal");
     expect(row?.error_message ?? null).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  async function storeModalTakes(status: "failed" | "retry") {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.TTS_SECTION_QA_ENABLED = "0";
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      throw new Error(`unexpected ${String(url)}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const text = "A sentence. ".repeat(40);
+    await seedCloneJob(text);
+    await fakeAdapter();
+    const pdfPath = String((await jobRow(JOB_ID))?.pdf_storage_path ?? "");
+    const frozen = await buildAndPersistFrozenScript(JOB_ID, {
+      pdfStoragePath: pdfPath,
+      rawText: text,
+      maxChars: 4000,
+    });
+    const segments = [];
+    for (let index = 0; index < frozen.sections.length; index += 1) {
+      const name = `${String(index).padStart(4, "0")}.mp3`;
+      const path = `audiobooks/${JOB_ID}/sections/${name}`;
+      const rawPath = `audiobooks/${JOB_ID}/raw/${name}`;
+      await uploadTestFile(
+        `audiobooks/${JOB_ID}/raw`,
+        name,
+        fakeMp3(4096, index + 1),
+        "audio/mpeg"
+      );
+      await uploadTestFile(
+        `audiobooks/${JOB_ID}/sections`,
+        name,
+        fakeMp3(4096, index + 1),
+        "audio/mpeg"
+      );
+      const id = cpuTaskId("master", JOB_ID, index);
+      await enqueueCpuTask({
+        id,
+        kind: "master",
+        jobId: JOB_ID,
+        sectionIndex: index,
+        inputPath: rawPath,
+        outputPath: path,
+      });
+      await execute(`UPDATE cpu_tasks SET status = 'done' WHERE id = ?`, [id]);
+      segments.push({
+        index,
+        path: "",
+        status,
+        rawPath,
+        attempts: 1,
+        error: "mastering did not finish",
+      });
+    }
+    await execute(
+      `UPDATE jobs SET provider_pin = 'modal', status = ?, segments_json = ?,
+         total_sections = ?, next_section_index = 0, error_message = ? WHERE id = ?`,
+      [
+        status === "failed" ? "failed" : "queued",
+        JSON.stringify(segments),
+        frozen.sections.length,
+        status === "failed" ? "mastering did not finish" : null,
+        JOB_ID,
+      ]
+    );
+    return fetchMock;
+  }
+
+  it("retries a removed-engine book whose failed section still has its raw take", async () => {
+    const fetchMock = await storeModalTakes("failed");
+    const response = await PATCH(
+      await buildRequest(`/api/jobs/${JOB_ID}`, {
+        userId: USER_A,
+        method: "PATCH",
+        body: { action: "retry" },
+      }),
+      routeParams({ id: JOB_ID })
+    );
+    expect(response.status).toBe(200);
+    const reopened = JSON.parse(
+      String((await jobRow(JOB_ID))?.segments_json)
+    ) as Array<{ status: string; rawPath?: string }>;
+    expect(reopened.every((segment) => segment.status === "retry")).toBe(true);
+    expect(reopened.every((segment) => Boolean(segment.rawPath))).toBe(true);
+
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(result.done).toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("ready");
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.error_message ?? null).toBeNull();
+    const finished = JSON.parse(String(row?.segments_json)) as Array<{
+      status: string;
+      rawPath?: string;
+    }>;
+    expect(finished.every((segment) => segment.status === "ready")).toBe(true);
+    expect(finished.every((segment) => Boolean(segment.rawPath))).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("remasters a removed-engine retry that still has its raw take", async () => {
+    const fetchMock = await storeModalTakes("retry");
+
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(result.done).toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("ready");
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.error_message ?? null).toBeNull();
+    const finished = JSON.parse(String(row?.segments_json)) as Array<{
+      status: string;
+      rawPath?: string;
+    }>;
+    expect(finished.every((segment) => segment.status === "ready")).toBe(true);
+    expect(finished.every((segment) => Boolean(segment.rawPath))).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

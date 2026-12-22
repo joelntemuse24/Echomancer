@@ -178,6 +178,41 @@ export function modalPinNeedsSynthesis(
 }
 
 /**
+ * A removed modal pin cannot speak a retry or a failure again. A stored
+ * take goes back to mastering, or to ready when the section file is
+ * already the stored audio, so the tick finishes it without a new take.
+ */
+export function restoreModalStoredTakes(segments: JobSegment[]): {
+  segments: JobSegment[];
+  changed: boolean;
+} {
+  let changed = false;
+  const next = segments.map((segment) => {
+    if (segment.status !== "retry" && segment.status !== "failed") {
+      return segment;
+    }
+    if (segment.rawPath) {
+      changed = true;
+      return {
+        ...segment,
+        status: "mastering" as const,
+        error: undefined,
+      };
+    }
+    if (segment.path) {
+      changed = true;
+      return {
+        ...segment,
+        status: "ready" as const,
+        error: undefined,
+      };
+    }
+    return segment;
+  });
+  return { segments: next, changed };
+}
+
+/**
  * Absolute claim ceiling. Fish callers pass at most 5. Edge and Google
  * may pass 6–8. A larger request is clipped here.
  */

@@ -33,10 +33,12 @@
 > never a substitute voice. No webhooks.
 > A take-home book pins its clone engine once (`jobs.provider_pin`) and keeps it.
 > A stored `modal` pin is still readable. A book on that pin whose sections
-> are all stored still assembles. A book that still needs a section spoken
+> are all stored still assembles. A retry or failed section that still has
+> its stored take (`rawPath` or `path`) is remastered; that section is not
+> claimed for the removed engine. A book that still needs a section spoken
 > fails with "This book's voice engine is no longer available. Make the
-> audiobook again." Retry of that unfinished book is refused. A ready book
-> keeps its stored audio. Fish hosted model names such as
+> audiobook again." Retry of that unfinished book is refused on the same
+> rule. A ready book keeps its stored audio. Fish hosted model names such as
 > `s2.1-pro-free` and the `FISH_S2_PERFORMANCE` tags are the Fish API, not a
 > self-hosted clone engine.
 
@@ -855,7 +857,8 @@ A new book is never pinned to `modal`. The pin helpers live in
   long after that is kept. A take that is far too short, silent, or
   truncated is spoken again. `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
-  pinned `modal` whose sections are all stored still assembles. A book on
+  pinned `modal` whose sections are all stored still assembles. A retry or
+  failed section that still has its stored take is remastered. A book on
   that pin that still needs a section spoken is failed rather than spoken
   on another engine. An OmniVoice
   failure fails the book with
@@ -873,7 +876,8 @@ A new book is never pinned to `modal`. The pin helpers live in
 - **There is no substitute voice.** OmniVoice speaks a book pinned to
   OmniVoice, and direct Fish speaks a book pinned to Fish or requested with
   `CLONE_TTS_PROVIDER=fish`. Neither is a fallback for the other. A stored
-  `modal` pin fails a book that still needs a section spoken. A book whose
+  `modal` pin remasters a retry or failed section that still has its stored
+  take, and fails a book that still needs a section spoken. A book whose
   sections are all stored still assembles. It is never handed to a different
   voice. `src/lib/tts/providers/openrouter-clone.ts` is deleted, and
   `takehomeCacheVariant` has no `drama-3` branch.
