@@ -300,4 +300,51 @@ describe("PATCH retry reopens failed sections", () => {
     expect(row?.status).toBe("failed");
     expect(row?.provider_pin).toBe("modal");
   });
+
+  it("requeues a removed-engine book whose takes are already mastering", async () => {
+    const pdfPath = await seedUpload({
+      id: JOB_ID,
+      userId: USER_A,
+      text: "Both sections were spoken and are waiting on the master.",
+    });
+    await seedJob({
+      id: JOB_ID,
+      userId: USER_A,
+      pdfStoragePath: pdfPath,
+      status: "failed",
+      ttsProvider: "fish",
+      catalogVoiceId: "clone:96a74157-aaaa-4bbb-8ccc-ddddeeeeffff",
+      providerVoiceId: "clone-ref",
+      model: "s2.1-pro-base",
+      totalSections: 2,
+      segments: [
+        {
+          index: 0,
+          path: "",
+          status: "mastering",
+          rawPath: `audiobooks/${JOB_ID}/raw/0000.mp3`,
+        },
+        {
+          index: 1,
+          path: "",
+          status: "mastering",
+          rawPath: `audiobooks/${JOB_ID}/raw/0001.mp3`,
+        },
+      ],
+    });
+    await execute(`UPDATE jobs SET provider_pin = 'modal' WHERE id = ?`, [JOB_ID]);
+
+    const response = await PATCH(
+      await buildRequest(`/api/jobs/${JOB_ID}`, {
+        userId: USER_A,
+        method: "PATCH",
+        body: { action: "retry" },
+      }),
+      routeParams({ id: JOB_ID })
+    );
+    expect(response.status).toBe(200);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("queued");
+    expect(row?.provider_pin).toBe("modal");
+  });
 });

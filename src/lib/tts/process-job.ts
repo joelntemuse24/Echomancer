@@ -226,6 +226,7 @@ import {
 } from "@/lib/tts/section-size";
 import {
   allIndexesReady,
+  modalPinNeedsSynthesis,
   claimIndexSet,
   claimableIndexes,
   retryableHoleIndexes,
@@ -2358,16 +2359,6 @@ async function runClaimedTick(
   }
 
   let segments = parseSegments(job.segments_json);
-  // A stored modal pin cannot speak a missing section. Sections already
-  // stored stay, and a book whose sections are all ready still assembles.
-  if (pinForPack === "modal" && !allIndexesReady(segments, total)) {
-    await failJob(jobId, lease, RETIRED_CLONE_ENGINE_MESSAGE);
-    return {
-      done: true,
-      nextIndex: job.next_section_index ?? 0,
-      total,
-    };
-  }
   const readyAtTickStart = readyIndexSet(segments);
   const liveJoinOn =
     (!process.env.VITEST || process.env.TTS_LIVE_JOIN === "1") &&
@@ -2641,6 +2632,24 @@ async function runClaimedTick(
     };
   }
   let cpuBacklog = promoted.waiting;
+  // Stored takes are recovered, promoted, and adopted before a removed
+  // modal pin can fail the book. Mastering does not need that engine.
+  if (pinForPack === "modal") {
+    if (segments.some((segment) => segment.status === "mastering")) {
+      const adopted = await adoptLandedMasters(jobId, segments);
+      if (adopted.changed) {
+        await publishMasterResults(adopted.segments);
+      }
+    }
+    if (modalPinNeedsSynthesis(segments, total)) {
+      await failJob(jobId, lease, RETIRED_CLONE_ENGINE_MESSAGE);
+      return {
+        done: true,
+        nextIndex: job.next_section_index ?? 0,
+        total,
+      };
+    }
+  }
   if (liveJoinOn) resumeLiveJoin(jobId);
 
   if (segments.some((segment) => segment.index === 0 && segment.status === "ready")) {

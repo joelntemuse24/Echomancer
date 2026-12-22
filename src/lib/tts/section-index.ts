@@ -158,6 +158,26 @@ export function allIndexesReady(
 }
 
 /**
+ * A stored take can still be mastered or assembled. A missing, retry, or
+ * failed section with no audio still needs the narrator to speak it.
+ */
+export function modalPinNeedsSynthesis(
+  segments: JobSegment[],
+  total: number
+): boolean {
+  if (total <= 0) return true;
+  const byIndex = segmentByIndex(segments);
+  for (let i = 0; i < total; i++) {
+    const segment = byIndex.get(i);
+    if (!segment) return true;
+    if (segment.status === "ready" || segment.status === "mastering") continue;
+    if (segment.rawPath || segment.path) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
  * Absolute claim ceiling. Fish callers pass at most 5. Edge and Google
  * may pass 6–8. A larger request is clipped here.
  */

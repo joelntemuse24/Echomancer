@@ -27,6 +27,7 @@ import * as sectionPublish from "@/lib/cpu/section-publish";
 import { processTakehomeTick } from "@/lib/tts/process-job";
 import * as omniSilence from "@/lib/tts/omnivoice-silence";
 import { uploadFile as uploadTestFile } from "@/lib/storage";
+import { cpuTaskId, enqueueCpuTask } from "@/lib/cpu/tasks";
 import { buildAndPersistFrozenScript, loadFrozenScript } from "@/lib/tts/frozen-script";
 import {
   OMNIVOICE_BATCH_DEFAULT,
@@ -750,6 +751,67 @@ describe("clone provider pinning", () => {
     );
 
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(result.done).toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("ready");
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.error_message ?? null).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("finishes mastering for a removed-engine book whose takes are already on disk", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.TTS_SECTION_QA_ENABLED = "0";
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      throw new Error(`unexpected ${String(url)}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const text = "A sentence. ".repeat(40);
+    await seedCloneJob(text);
+    await fakeAdapter();
+    const pdfPath = String((await jobRow(JOB_ID))?.pdf_storage_path ?? "");
+    const frozen = await buildAndPersistFrozenScript(JOB_ID, {
+      pdfStoragePath: pdfPath,
+      rawText: text,
+      maxChars: 4000,
+    });
+    const segments = [];
+    for (let index = 0; index < frozen.sections.length; index += 1) {
+      const name = `${String(index).padStart(4, "0")}.mp3`;
+      const path = `audiobooks/${JOB_ID}/sections/${name}`;
+      await uploadTestFile(
+        `audiobooks/${JOB_ID}/sections`,
+        name,
+        fakeMp3(4096, index + 1),
+        "audio/mpeg"
+      );
+      const id = cpuTaskId("master", JOB_ID, index);
+      await enqueueCpuTask({
+        id,
+        kind: "master",
+        jobId: JOB_ID,
+        sectionIndex: index,
+        outputPath: path,
+      });
+      await execute(`UPDATE cpu_tasks SET status = 'done' WHERE id = ?`, [id]);
+      segments.push({
+        index,
+        path: "",
+        status: "mastering",
+        rawPath: `audiobooks/${JOB_ID}/raw/${name}`,
+      });
+    }
+    await execute(
+      `UPDATE jobs SET provider_pin = 'modal', segments_json = ?, total_sections = ?,
+         next_section_index = ? WHERE id = ?`,
+      [JSON.stringify(segments), frozen.sections.length, 0, JOB_ID]
+    );
+
     const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
     expect(result.done).toBe(true);

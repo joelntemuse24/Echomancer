@@ -34,8 +34,8 @@ import { releaseJobFlights } from "@/lib/remote/layer";
 import { advanceStuckExtract } from "@/lib/jobs/dispatch-extract";
 import { getUploadByStoragePath, uploadStatus } from "@/lib/turso/uploads";
 import {
-  allIndexesReady,
   lowestUnreadyIndex,
+  modalPinNeedsSynthesis,
   parseSegmentMap,
   readyCount,
   reopenFailedSegments,
@@ -303,7 +303,7 @@ export async function PATCH(
         typeof job.total_sections === "number" && job.total_sections > 0
           ? job.total_sections
           : stored.length;
-      if (!allIndexesReady(stored, storedTotal)) {
+      if (modalPinNeedsSynthesis(stored, storedTotal)) {
         return NextResponse.json(
           { error: RETIRED_CLONE_ENGINE_MESSAGE },
           { status: 409 }
