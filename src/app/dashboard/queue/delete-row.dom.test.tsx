@@ -66,18 +66,24 @@ function json(body: unknown, status = 200): Response {
 describe("library delete", () => {
   let listed: ReturnType<typeof book>[];
   let folderJobs: ReturnType<typeof book>[];
+  let folderOlderJobs: ReturnType<typeof book>[];
+  let filed: boolean;
   let moved: boolean;
   let deleteStatus: number;
   let listPagination: { total: number; totalPages: number } | undefined;
+  let folderPagination: { total: number; totalPages: number } | undefined;
 
   beforeEach(() => {
     resetScreenCache();
     nav.search = "";
     listed = [book()];
     folderJobs = [];
+    folderOlderJobs = [];
+    filed = false;
     moved = false;
     deleteStatus = 200;
     listPagination = undefined;
+    folderPagination = undefined;
     vi.spyOn(window, "confirm").mockReturnValue(true);
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -95,13 +101,18 @@ describe("library delete", () => {
           }
           return json({
             folders: [{ id: FOLDER_ID, name: "Coastal reading" }],
-            assignments: moved ? [{ id: JOB_ID, folder_id: FOLDER_ID }] : [],
+            assignments: moved || filed ? [{ id: JOB_ID, folder_id: FOLDER_ID }] : [],
           });
         }
         if (url.includes("/api/jobs")) {
-          const folderId = new URL(url, "http://localhost").searchParams.get("folderId");
-          const jobs = folderId === FOLDER_ID ? folderJobs : moved ? [] : listed;
-          return json({ jobs, pagination: listPagination });
+          const parsed = new URL(url, "http://localhost");
+          const folderId = parsed.searchParams.get("folderId");
+          const page = Number(parsed.searchParams.get("page") || "1");
+          if (folderId === FOLDER_ID) {
+            const jobs = page > 1 ? folderOlderJobs : folderJobs;
+            return json({ jobs, pagination: folderPagination ?? listPagination });
+          }
+          return json({ jobs: moved || filed ? [] : listed, pagination: listPagination });
         }
         return json({});
       })
@@ -216,5 +227,44 @@ describe("library delete", () => {
     expect(await screen.findByRole("link", { name: "Breakneck" })).toBeTruthy();
     expect(screen.queryByText("This folder is empty.")).toBeNull();
     expect(screen.queryByRole("link", { name: "Newer 0" })).toBeNull();
+  });
+
+  it("says every title is filed instead of calling the library empty", async () => {
+    listed = [];
+    folderJobs = [book()];
+    filed = true;
+    render(<QueuePage />);
+    expect(await screen.findByRole("button", { name: "Coastal reading" })).toBeTruthy();
+    expect(await screen.findByText("All titles are in folders.")).toBeTruthy();
+    expect(screen.queryByText("No audiobooks yet")).toBeNull();
+  });
+
+  it("says every title is filed after the last unfiled book moves into a folder", async () => {
+    render(<QueuePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Details for Harbor Lights" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Move to" }), { target: { value: FOLDER_ID } });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Harbor Lights" })).toBeNull());
+    expect(await screen.findByText("All titles are in folders.")).toBeTruthy();
+    expect(screen.queryByText("No audiobooks yet")).toBeNull();
+  });
+
+  it("loads older titles inside a folder", async () => {
+    folderJobs = Array.from({ length: 20 }, (_, index) => ({
+      ...book(),
+      id: `7c1bcf22-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      book_title: `Folder ${index}`,
+    }));
+    folderOlderJobs = [{ ...book(), book_title: "Breakneck" }];
+    folderPagination = { total: 21, totalPages: 2 };
+    listed = [];
+    filed = true;
+    render(<QueuePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Coastal reading" }));
+    expect(await screen.findByRole("link", { name: "Folder 0" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Breakneck" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load more titles" }));
+    expect(await screen.findByRole("link", { name: "Breakneck" })).toBeTruthy();
+    const folderPages = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(folderPages.some((url) => url.includes(`folderId=${FOLDER_ID}`) && url.includes("page=2"))).toBe(true);
   });
 });

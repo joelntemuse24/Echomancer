@@ -27,7 +27,11 @@ import {
   rememberJobsList,
 } from "@/lib/nav/screen-cache";
 import { libraryCardCanOpen, libraryCardCanPlay } from "@/lib/library/card-play";
-import { libraryFolderShowsEmpty, libraryRootShowsEmptyCopy } from "@/lib/library/empty-state";
+import {
+  libraryFolderShowsEmpty,
+  libraryRootShowsEmptyCopy,
+  libraryRootShowsNoBooks,
+} from "@/lib/library/empty-state";
 import { libraryFolderScreenKey, libraryJobsListUrl } from "@/lib/library/jobs-list-url";
 import { omitRemovedJobs } from "@/lib/library/omit-removed-jobs";
 import { libraryResumeLabel } from "@/lib/player/playback-position";
@@ -127,11 +131,7 @@ function listCacheKey(folderId: string | null): string {
 }
 
 async function loadJobsPage(folderId: string | null): Promise<JobsPage> {
-  const url = libraryJobsListUrl(folderId);
-  if (!folderId) return loadScreen<JobsPage>(SCREEN_JOBS, url);
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(String(response.status));
-  return response.json();
+  return loadScreen<JobsPage>(listCacheKey(folderId), libraryJobsListUrl(folderId));
 }
 
 function QueuePage() {
@@ -242,8 +242,8 @@ function QueuePage() {
   // Keep the painted list in step with rename, delete, and polls.
   // This does not count as a fetch, so the next visit still revalidates.
   useEffect(() => {
-    if (isLoading || folderId) return;
-    rememberJobsList({ jobs, pagination });
+    if (isLoading) return;
+    rememberJobsList({ jobs, pagination }, { listKey: listCacheKey(folderId) });
   }, [jobs, pagination, isLoading, folderId]);
 
   useEffect(() => {
@@ -758,7 +758,9 @@ function QueuePage() {
         {libraryRootShowsEmptyCopy({
           inFolder: Boolean(folderId),
           visibleCount: visibleJobs.length,
-          jobCount: jobs.length,
+          foldersReady: folders.ready,
+          filedCount: folders.assignments.length,
+          hasOlder,
         }) ? (
           <p className="py-10 text-center text-sm text-muted-foreground">
             {hasOlder ? "No titles in this view yet." : "All titles are in folders."}
@@ -772,7 +774,13 @@ function QueuePage() {
             </button>
           </div>
         ) : null}
-        {jobs.length === 0 && !folderId && !isLoading && (
+        {libraryRootShowsNoBooks({
+          inFolder: Boolean(folderId),
+          unfiledCount: jobs.length,
+          loading: isLoading,
+          foldersReady: folders.ready,
+          filedCount: folders.assignments.length,
+        }) && (
           <div className="flex flex-col items-center gap-3 px-5 py-12 text-center">
             <h2 className="font-serif text-2xl">No audiobooks yet</h2>
             <Link

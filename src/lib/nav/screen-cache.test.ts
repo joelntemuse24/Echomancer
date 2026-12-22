@@ -7,6 +7,7 @@ import {
   invalidateScreen,
   loadScreen,
   peekJob,
+  peekScreen,
   putScreen,
   rememberJobDetail,
   rememberJobsList,
@@ -81,15 +82,36 @@ describe("screen cache", () => {
     expect(next.jobs[0]?.id).toBe("created");
   });
 
-  it("drops a book that a fresh list no longer contains", async () => {
-    rememberJobDetail("gone", { job: { id: "gone", book_title: "Old" } });
+  it("keeps a filed book's player payload when the unfiled list refreshes", async () => {
+    rememberJobDetail("filed", {
+      job: { id: "filed", book_title: "Breakneck", chapters: [{ title: "One" }] },
+    });
     const fetchMock = vi.fn(async () => jsonResponse({ jobs: [{ id: "kept" }] }));
     vi.stubGlobal("fetch", fetchMock);
-    await loadScreen(SCREEN_JOBS, "/api/jobs");
-    expect(peekJob("gone")).toBeNull();
+    await loadScreen(SCREEN_JOBS, "/api/jobs?folderId=unfiled");
+    expect(peekJob("filed")).toEqual({
+      id: "filed",
+      book_title: "Breakneck",
+      chapters: [{ title: "One" }],
+    });
     expect(peekJob("kept")).toEqual({ id: "kept" });
     forgetJob("kept");
     expect(peekJob("kept")).toBeNull();
+  });
+
+  it("caches a folder page and seeds peekJob without replacing the unfiled list", async () => {
+    putScreen(SCREEN_JOBS, { jobs: [{ id: "unfiled" }] }, 1_000);
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ jobs: [{ id: "filed", book_title: "Breakneck" }] })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await loadScreen("jobs:folder:folder-a", "/api/jobs?folderId=folder-a");
+    expect(peekJob("filed")).toEqual({ id: "filed", book_title: "Breakneck" });
+    expect(peekJob("unfiled")).toBeNull();
+    expect(peekScreen(SCREEN_JOBS)).toEqual({ jobs: [{ id: "unfiled" }] });
+    expect(peekScreen("jobs:folder:folder-a")).toEqual({
+      jobs: [{ id: "filed", book_title: "Breakneck" }],
+    });
   });
 
   it("keeps a player payload that already has chapters", () => {

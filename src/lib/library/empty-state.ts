@@ -15,7 +15,28 @@ export function libraryFolderShowsEmpty(opts: {
 export function libraryRootShowsEmptyCopy(opts: {
   inFolder: boolean;
   visibleCount: number;
-  jobCount: number;
+  foldersReady: boolean;
+  filedCount: number;
+  hasOlder: boolean;
 }): boolean {
-  return !opts.inFolder && opts.visibleCount === 0 && opts.jobCount > 0;
+  if (opts.inFolder || opts.visibleCount > 0) return false;
+  if (opts.hasOlder) return true;
+  return opts.foldersReady && opts.filedCount > 0;
+}
+
+/** True empty library: unfiled is empty and no folder holds a book. */
+export function libraryRootShowsNoBooks(opts: {
+  inFolder: boolean;
+  unfiledCount: number;
+  loading: boolean;
+  foldersReady: boolean;
+  filedCount: number;
+}): boolean {
+  return (
+    !opts.inFolder &&
+    !opts.loading &&
+    opts.unfiledCount === 0 &&
+    opts.foldersReady &&
+    opts.filedCount === 0
+  );
 }

@@ -81,16 +81,19 @@ type JobSummary = { id?: string; chapters?: unknown };
  * can paint the title from the row the list already fetched.
  * A detail payload that already carries chapters wins over a later summary.
  * Local edits pass `stamp: false` so they do not pretend a fetch just happened.
- * A network list passes `prune: true` and drops books that are gone.
+ * An unfiled or folder page is not the whole library, so a network list
+ * must not prune `job:` entries that belong to another view. Deletes call
+ * `forgetJob` for the removed id.
  */
 export function rememberJobsList<T extends { jobs?: JobSummary[] | null }>(
   body: T,
-  opts?: { stamp?: boolean; prune?: boolean }
+  opts?: { stamp?: boolean; prune?: boolean; listKey?: string }
 ): void {
   if (serverRender()) return;
-  const existing = store.get(SCREEN_JOBS);
+  const listKey = opts?.listKey ?? SCREEN_JOBS;
+  const existing = store.get(listKey);
   const at = opts?.stamp ? Date.now() : (existing?.at ?? 0);
-  store.set(SCREEN_JOBS, { value: body, at });
+  store.set(listKey, { value: body, at });
   const ids = new Set<string>();
   for (const job of body.jobs ?? []) {
     if (!job || typeof job.id !== "string" || !job.id) continue;
@@ -132,8 +135,12 @@ export function loadScreen<T>(
       const data = (await response.json()) as T;
       if (generation !== gen) return loadScreen<T>(key, url);
       if (serverRender()) return data;
-      if (key === SCREEN_JOBS) {
-        rememberJobsList(data as { jobs?: JobSummary[] }, { stamp: true, prune: true });
+      if (key === SCREEN_JOBS || key.startsWith("jobs:folder:")) {
+        rememberJobsList(data as { jobs?: JobSummary[] }, {
+          stamp: true,
+          prune: false,
+          listKey: key,
+        });
       } else {
         putScreen(key, data);
       }

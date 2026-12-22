@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { libraryFolderShowsEmpty, libraryRootShowsEmptyCopy } from "./empty-state";
+import {
+  libraryFolderShowsEmpty,
+  libraryRootShowsEmptyCopy,
+  libraryRootShowsNoBooks,
+} from "./empty-state";
 
 describe("library folder empty state", () => {
   it("does not call a folder empty while titles are loading or older pages remain", () => {
@@ -45,15 +49,58 @@ describe("library folder empty state", () => {
       libraryRootShowsEmptyCopy({
         inFolder: false,
         visibleCount: 0,
-        jobCount: 3,
+        foldersReady: true,
+        filedCount: 0,
+        hasOlder: true,
       })
     ).toBe(true);
     expect(
       libraryRootShowsEmptyCopy({
         inFolder: true,
         visibleCount: 0,
-        jobCount: 0,
+        foldersReady: true,
+        filedCount: 0,
+        hasOlder: false,
       })
     ).toBe(false);
+  });
+
+  it("treats an all-filed library as folders, not an empty library", () => {
+    expect(
+      libraryRootShowsEmptyCopy({
+        inFolder: false,
+        visibleCount: 0,
+        foldersReady: true,
+        filedCount: 2,
+        hasOlder: false,
+      })
+    ).toBe(true);
+    expect(
+      libraryRootShowsNoBooks({
+        inFolder: false,
+        unfiledCount: 0,
+        loading: false,
+        foldersReady: true,
+        filedCount: 2,
+      })
+    ).toBe(false);
+    expect(
+      libraryRootShowsNoBooks({
+        inFolder: false,
+        unfiledCount: 0,
+        loading: false,
+        foldersReady: false,
+        filedCount: 0,
+      })
+    ).toBe(false);
+    expect(
+      libraryRootShowsNoBooks({
+        inFolder: false,
+        unfiledCount: 0,
+        loading: false,
+        foldersReady: true,
+        filedCount: 0,
+      })
+    ).toBe(true);
   });
 });

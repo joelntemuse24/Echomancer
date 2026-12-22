@@ -115,6 +115,51 @@ describe("GET /api/jobs folderId", () => {
     const unfiledBody = await unfiled.json();
     expect(unfiledBody.pagination.total).toBe(21);
     expect(unfiledBody.jobs.every((job: { book_title: string }) => job.book_title.startsWith("Newer"))).toBe(true);
+
+    const unfiledOlder = await GET(
+      await buildRequest("/api/jobs?folderId=unfiled&limit=20&page=2", { userId: USER_A })
+    );
+    const unfiledOlderBody = await unfiledOlder.json();
+    expect(unfiledOlderBody.jobs).toHaveLength(1);
+    expect(unfiledOlderBody.jobs[0].book_title.startsWith("Newer")).toBe(true);
+    expect(unfiledOlderBody.pagination).toMatchObject({ page: 2, total: 21, totalPages: 2 });
+  });
+
+  it("excludes a deleted title from a folder page and its total", async () => {
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: USER_A,
+      text: "Chapter one. ".repeat(8),
+    });
+    await seedFolder(FOLDER_A, USER_A, "Older reading");
+    await seedTitledJob({
+      id: OLD_FOLDER_JOB,
+      userId: USER_A,
+      pdfStoragePath: pdfPath,
+      title: "Breakneck",
+      createdAt: 1,
+      folderId: FOLDER_A,
+    });
+    await seedTitledJob({
+      id: "eeeeeeee-0000-4000-8000-0000000000e1",
+      userId: USER_A,
+      pdfStoragePath: pdfPath,
+      title: "Folder neighbour",
+      createdAt: 50,
+      folderId: FOLDER_A,
+    });
+    await execute(`UPDATE jobs SET deleted_at = 1 WHERE id = ?`, [OLD_FOLDER_JOB]);
+
+    const { GET } = await import("./route");
+    const folderPage = await GET(
+      await buildRequest(`/api/jobs?folderId=${FOLDER_A}`, { userId: USER_A })
+    );
+    expect(folderPage.status).toBe(200);
+    const body = await folderPage.json();
+    expect(body.jobs.map((job: { id: string }) => job.id)).toEqual([
+      "eeeeeeee-0000-4000-8000-0000000000e1",
+    ]);
+    expect(body.pagination.total).toBe(1);
   });
 
   it("hides another user's folder and rejects a malformed folder id", async () => {
