@@ -538,29 +538,29 @@ describe("kokoro book lanes", () => {
 });
 
 describe("Kokoro opening lane budget", () => {
-  it("holds one lane until section 0 is claimed, then two until section 1 follows", () => {
+  it("holds one lane until section 0 has started, then two until section 1 follows", () => {
     expect(
       kokoroOpeningLaneBudget({
         full: 17,
         section0Settled: false,
-        section0Claimed: false,
-        section1Claimed: false,
+        section0Started: false,
+        section1Started: false,
       })
     ).toBe(1);
     expect(
       kokoroOpeningLaneBudget({
         full: 17,
         section0Settled: false,
-        section0Claimed: true,
-        section1Claimed: false,
+        section0Started: true,
+        section1Started: false,
       })
     ).toBe(2);
     expect(
       kokoroOpeningLaneBudget({
         full: 17,
         section0Settled: false,
-        section0Claimed: true,
-        section1Claimed: true,
+        section0Started: true,
+        section1Started: true,
       })
     ).toBe(17);
   });
@@ -570,8 +570,8 @@ describe("Kokoro opening lane budget", () => {
       kokoroOpeningLaneBudget({
         full: 17,
         section0Settled: true,
-        section0Claimed: false,
-        section1Claimed: false,
+        section0Started: false,
+        section1Started: false,
       })
     ).toBe(17);
   });

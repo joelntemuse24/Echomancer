@@ -3937,9 +3937,11 @@ async function runClaimedTick(
       // section of its pair finished — more than three of nine minutes on the
       // measured book. Here a lane claims the next section the moment it
       // frees, exactly like the Edge pool above. Section 0 is claimed first
-      // (ascending claimable order). Until that opener is claimed the pool
-      // holds one lane, then two so section 1 follows, then the full share
-      // so later sections cannot 429-starve section 0 on a single L4.
+      // (ascending claimable order). Until that opener's render has started
+      // the pool holds one lane, then two so section 1 follows, then the
+      // full share so later sections cannot 429-starve section 0 on a
+      // single L4. A claim is not enough: the lease write sits between
+      // `claimedSet.add` and the POST.
       //
       // Mastering is detached: `renderSection` releases the container permit
       // and returns a `store` step, which the pool runs on its own promise.
@@ -3977,6 +3979,8 @@ async function runClaimedTick(
       let localOpenerError: unknown = null;
       let kokoroPoolFailed = false;
       let kokoroPoolError: unknown;
+      let section0Started = false;
+      let section1Started = false;
       try {
         startRollingMasterAdopt();
         if (
@@ -3994,6 +3998,7 @@ async function runClaimedTick(
           schedulePlaybackAfterSection0();
           localOpenerWork = (async () => {
             try {
+              section0Started = true;
               const rendered = await renderSection(0, () =>
                 lowestUnclaimedAfter(segments, total, [...claimedSet])
               );
@@ -4026,10 +4031,8 @@ async function runClaimedTick(
             return kokoroOpeningLaneBudget({
               full,
               section0Settled: settled(first),
-              section0Claimed:
-                claimedSet.has(0) || inFlightClaims.has(0) || settled(first),
-              section1Claimed:
-                claimedSet.has(1) || inFlightClaims.has(1) || settled(second),
+              section0Started: section0Started || settled(first),
+              section1Started: section1Started || settled(second),
             });
           },
           shouldStop: () =>
@@ -4098,6 +4101,10 @@ async function runClaimedTick(
             }
           },
           render: async (index) => {
+            // Mark the opener on the wire before any GPU wait or POST, so
+            // parked lanes do not treat the earlier claim as a start.
+            if (index === 0) section0Started = true;
+            if (index === 1) section1Started = true;
             let onGpu = gpuEligible && gpuReady && !gpuGaveUp;
             // A lane can claim while the L4 is ready, then start render after
             // another lane's miss set gpuGaveUp. G on ONNX CPU must not take
