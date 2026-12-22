@@ -599,6 +599,98 @@ describe("Kokoro rolling pool", () => {
     expect(fake.calls[0]!.sectionIndex).toBe(0);
   });
 
+  it("does not POST later sections while section 0's claim write is still in flight", async () => {
+    await seedKokoroJob();
+    const posted: number[] = [];
+    let releaseOpeners!: () => void;
+    const openersHeld = new Promise<void>((resolve) => {
+      releaseOpeners = resolve;
+    });
+    const fake = await installKokoroProvider(async (input) => {
+      const index = input.sectionIndex ?? 0;
+      posted.push(index);
+      if (index <= 1) await openersHeld;
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    await stubConcat();
+
+    const turso = await import("@/lib/turso");
+    const realExecute = turso.execute.bind(turso);
+    let delayedClaim = false;
+    vi.spyOn(turso, "execute").mockImplementation(async (sql, args) => {
+      const text = String(sql);
+      const claimWrite =
+        text.includes("UPDATE jobs SET next_section_index") &&
+        text.includes("total_sections") &&
+        !text.includes("segments_json");
+      if (claimWrite && !delayedClaim && posted.length === 0) {
+        delayedClaim = true;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        // Parked lanes used to wake during this write and POST 1, 2+.
+        expect(posted).toEqual([]);
+      }
+      return realExecute(sql, args);
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await vi.waitFor(() => {
+        expect(delayedClaim).toBe(true);
+      }, { timeout: 15_000, interval: 20 });
+      await vi.waitFor(() => {
+        expect(posted).toContain(0);
+        expect(posted).toContain(1);
+      }, { timeout: 15_000, interval: 20 });
+      expect(posted[0]).toBe(0);
+      await vi.waitFor(() => {
+        expect(posted.some((index) => index > 1)).toBe(true);
+      }, { timeout: 15_000, interval: 20 });
+      releaseOpeners();
+      await tick;
+      expect(fake.calls[0]!.sectionIndex).toBe(0);
+    } finally {
+      releaseOpeners();
+      await tick.catch(() => undefined);
+    }
+  }, 30_000);
+
+  it("does not start later sections until section 0 and then section 1 are in flight", async () => {
+    await seedKokoroJob();
+    const started: number[] = [];
+    let laterBeforeOpeners = false;
+    let releaseOpeners!: () => void;
+    const openersHeld = new Promise<void>((resolve) => {
+      releaseOpeners = resolve;
+    });
+    const fake = await installKokoroProvider(async (input) => {
+      const index = input.sectionIndex ?? 0;
+      if (index > 0 && !started.includes(0)) laterBeforeOpeners = true;
+      if (index > 1 && !started.includes(1)) laterBeforeOpeners = true;
+      started.push(index);
+      if (index <= 1) await openersHeld;
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    await stubConcat();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await vi.waitFor(() => {
+        expect(started).toContain(0);
+        expect(started).toContain(1);
+      }, { timeout: 15_000, interval: 20 });
+      expect(started[0]).toBe(0);
+      expect(laterBeforeOpeners).toBe(false);
+      releaseOpeners();
+      await tick;
+      expect(fake.calls[0]!.sectionIndex).toBe(0);
+      expect(laterBeforeOpeners).toBe(false);
+    } finally {
+      releaseOpeners();
+      await tick.catch(() => undefined);
+    }
+  }, 30_000);
+
   it("preserves section order in the stored map and object names", async () => {
     await seedKokoroJob();
     await installKokoroProvider(async (input) => {

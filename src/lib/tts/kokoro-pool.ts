@@ -17,6 +17,11 @@
  *
  * Ordering is unchanged: a section is bound to its index before it starts,
  * results are keyed by index, and the final join still walks `0..N-1`.
+ *
+ * Until section 0 is playable the pool does not open every lane at once.
+ * Section 0 goes first, section 1 follows once section 0's render has
+ * started, and the remaining lanes open after section 1 has started so
+ * later sections cannot 429-starve the opener on a single L4.
  */
 
 export type KokoroPoolEvent =
@@ -270,4 +275,29 @@ export function planKokoroBookLanes(input: {
   const sections = Math.max(0, Math.floor(input.remainingSections) || 0);
   if (sections < 1) return 1;
   return lanesForSameWaves(sections, kokoroFairQuota(input));
+}
+
+/**
+ * Lane width while the book still has no playable section 0.
+ *
+ * One lane until section 0's render has started, two until section 1's
+ * render has started, then the book's full share. A claim is not enough:
+ * `claimedSet` flips before the lease write, and parked lanes would
+ * otherwise POST later sections before the opener is on the wire. A retry
+ * whose section 0 is already stored keeps the full share: first audio is
+ * already published.
+ */
+export function kokoroOpeningLaneBudget(input: {
+  full: number;
+  section0Settled: boolean;
+  section0Started: boolean;
+  section1Started: boolean;
+}): number {
+  const full = Number.isFinite(input.full)
+    ? Math.max(1, Math.floor(input.full) || 1)
+    : 1;
+  if (input.section0Settled) return full;
+  if (!input.section0Started) return 1;
+  if (!input.section1Started) return Math.min(2, full);
+  return full;
 }

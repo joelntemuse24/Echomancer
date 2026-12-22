@@ -588,8 +588,13 @@ CPU fleet is ONNX. A book over 5,000 words warms the L4 as soon as the
 speakable text is known (`probeKokoroGpu` with a 120s wait, unawaited).
 While that probe is in flight `claimNext` does not take a section, so
 CPU and the local opener stay idle. After the L4 is ready, new claims
-including sections 0 and 1 go to the L4 and `laneBudget` is the book's
-own claim width. A failed
+including sections 0 and 1 go to the L4. Until section 0's render has
+started the pool holds one lane, then two so section 1 follows, then the
+book's own claim width, so a 17-lane burst cannot 429-starve the opener.
+A claim is not a start: the lease write sits between the claim and the POST.
+The L4 keeps `max_inputs=2` so a warm probe can share a container; a second
+speak waits on the gate (45 s) instead of returning 429 at once, which
+keeps the input slot busy and lets Modal start another L4. A failed
 warm restores the CPU lane budget and the local opener. A 429 waits and
 retries the L4. A hard miss (5xx, timeout, network, header mismatch)
 keeps the rest of the tick on CPU and restores the CPU lane budget.
