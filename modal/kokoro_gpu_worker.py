@@ -34,7 +34,8 @@ Deploy:
 It stays `min_containers=0` with a short `scaledown_window`, so a book that
 does not end up using it leaves nothing running. One render at a time per
 container; a probe may share the container, which is what `max_inputs=2` is
-for. `KOKORO_GPU_MAX_CONTAINERS` caps the fleet (default 8, clamped 1..16).
+for. Modal scales the L4 fleet to the workspace account limit. There is no
+`max_containers` ceiling.
 
 The image is the CPU fleet's Dockerfile built with `--build-arg
 TORCH_INDEX=cu126 --build-arg TORCH_CUDA=1 --build-arg TORCH_VERSION=2.14.1`,
@@ -106,39 +107,11 @@ KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle"
 #: the model is not reentrant, and the gate below serialises it.
 GPU_MAX_INPUTS = 2
 
-#: Modal's ceiling for the class. The worker sends at most this many calls,
-#: and a book never holds more than its own fair share of it.
-#:
-#: Eight, not four, because the CPU fleet is sixteen lanes wide. A GPU that
-#: only ran four sections at once would barely beat a book that already
-#: renders sixteen in parallel (measured: 1.1x at four lanes, 1.2x at eight
-#: for a 15.7k book), and the handoff would almost never clear its own
-#: restore. Eight is the point where the parallel advantage is real without
-#: asking Modal for a large always-cold roster.
-MAX_CONTAINERS_DEFAULT = 8
-MAX_CONTAINERS_CEILING = 16
-
 #: Modal's allowed `scaledown_window` range, in seconds.
 SCALEDOWN_MIN = 2
 SCALEDOWN_MAX = 1200
 #: 5 s of idle. An unused GPU is the cost this feature must not create.
 SCALEDOWN_DEFAULT = 5
-
-
-def max_containers(env: dict | None = None) -> int:
-    """Deploy-time `max_containers`. Default 8, clamped 1..16.
-
-    The floor of one is a real deployment: a single L4 still helps a long
-    book, it just wins less. The ceiling is the CPU fleet's own lane count,
-    because a GPU fleet wider than the CPU one it replaces is paying for
-    parallelism no book can use.
-    """
-    raw = str((env or os.environ).get("KOKORO_GPU_MAX_CONTAINERS", "")).strip()
-    try:
-        n = int(raw)
-    except (TypeError, ValueError):
-        n = MAX_CONTAINERS_DEFAULT
-    return max(1, min(MAX_CONTAINERS_CEILING, n))
 
 
 class _GpuLane:
@@ -222,7 +195,6 @@ def _authorized(request: Request) -> bool:
     memory=8192,
     timeout=180,
     min_containers=0,
-    max_containers=max_containers(),
     scaledown_window=scaledown_seconds(),
     # The model load is the cold start. The worker warms this class beside
     # the opener sections and keeps CPU rendering until the restore answers.

@@ -213,25 +213,22 @@ export function restoreModalStoredTakes(segments: JobSegment[]): {
 }
 
 /**
- * Absolute claim ceiling. Fish callers pass at most 5. Edge and Google
- * may pass 6–8. A larger request is clipped here.
- */
-export const SECTION_FANOUT_HARD_MAX = 8;
-
-/**
- * Claim the next set of indexes, up to `min(fanout, 8, remaining)`.
+ * Claim the next set of indexes, up to `min(fanout, remaining)`.
  *
  * The first tick of a new job claims `[0, 1, …]` so those sections start
- * together. Concat and playback still walk `0..N-1`.
+ * together. Concat and playback still walk `0..N-1`. Fish still passes its
+ * account fan-out. There is no invented ceiling above the caller's fan-out.
  */
 export function claimIndexSet(opts: {
   segments: JobSegment[];
   total: number;
   fanout: number;
 }): number[] {
-  const fanout = Math.max(1, Math.min(opts.fanout, SECTION_FANOUT_HARD_MAX));
   const pending = claimableIndexes(opts.segments, opts.total);
   if (pending.length === 0) return [];
+  const fanout = Number.isFinite(opts.fanout)
+    ? Math.max(1, Math.floor(opts.fanout) || 1)
+    : pending.length;
   return pending.slice(0, fanout);
 }
 
@@ -262,10 +259,10 @@ export async function runIndexBoundFanout<T>(
   const results = new Map<number, T>();
   if (indexes.length === 0) return results;
 
-  const cap = Math.max(
-    1,
-    Math.min(concurrency, SECTION_FANOUT_HARD_MAX, indexes.length)
-  );
+  const requested = Number.isFinite(concurrency)
+    ? Math.max(1, Math.floor(concurrency) || 1)
+    : indexes.length;
+  const cap = Math.max(1, Math.min(requested, indexes.length));
   let cursor = 0;
 
   async function worker() {
@@ -324,7 +321,9 @@ export async function runRollingIndexPool<T>(opts: {
   shouldStop?: () => boolean;
 }): Promise<Map<number, T>> {
   const results = new Map<number, T>();
-  const cap = Math.max(1, Math.floor(opts.concurrency) || 1);
+  const cap = Number.isFinite(opts.concurrency)
+    ? Math.max(1, Math.floor(opts.concurrency) || 1)
+    : 1;
   let stopping = false;
 
   async function worker() {

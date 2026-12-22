@@ -14,6 +14,7 @@ import {
   kokoroLocalConcurrency,
   kokoroLocalLoopbackAllowed,
 } from "@/lib/tts/kokoro-local";
+import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
 
 export { SOWELL_CATALOG_VOICE_ID };
@@ -36,52 +37,8 @@ export const SOWELL_MAX_CHARS = 2000;
  * take lane capacity from the sections behind it.
  */
 export const SOWELL_PIECE_IN_FLIGHT = 2;
-/**
- * Default lanes for one book. Matches the deployed `max_containers` of the
- * `echomancer-sowell` app (`SOWELL_MAX_CONTAINERS`, also 16).
- *
- * This is the cap on **one** book. The Modal fleet holds 16 containers, and
- * the `kokoro` provider-slot rows are the cross-process share of them, so
- * several books from different users cannot open more than sixteen concurrent
- * Kokoro calls between them on torch. ONNX multiplies that by the streams
- * in each container ({@link sowellCallCap}). `SOWELL_BOOK_LANES` overrides
- * this per process.
- */
-export const SOWELL_IN_FLIGHT = 16;
-/**
- * Most calls one book may ask for on the torch fleet. One call is one
- * container. ONNX serves four calls in each container, so its ceiling is
- * {@link SOWELL_ONNX_CALL_CEILING}.
- */
-export const SOWELL_LANE_HARD_CEILING = 16;
 /** Calls one ONNX container serves when `KOKORO_STREAMS` is unset. */
 export const SOWELL_ONNX_STREAMS_DEFAULT = 4;
-/**
- * Concurrent Kokoro calls on a full ONNX fleet: 16 containers × 4 streams.
- * Twelve containers are 48. Torch stays at one call per container.
- */
-export const SOWELL_ONNX_CALL_CEILING = 64;
-/**
- * Fleet-wide ceiling on concurrent Kokoro calls, shared by every worker
- * process. It is the deployed `max_containers`, so the fleet is not
- * over-subscribed. `SOWELL_MAX_CONTAINERS` is the same knob the Modal class
- * reads; this is the worker's copy of it. A 429 from a busy container is
- * still handled, so a mis-set value degrades rather than fails.
- */
-export const SOWELL_FLEET_CONTAINERS_DEFAULT = 16;
-export const SOWELL_FLEET_CONTAINERS_CEILING = 16;
-
-/** Deployed container count. Clamped to 1..{@link SOWELL_FLEET_CONTAINERS_CEILING}. */
-export function sowellFleetContainers(
-  env: NodeJS.ProcessEnv = process.env
-): number {
-  const raw = env.SOWELL_MAX_CONTAINERS?.trim();
-  const parsed = raw ? Number(raw) : SOWELL_FLEET_CONTAINERS_DEFAULT;
-  const n = Number.isFinite(parsed)
-    ? Math.floor(parsed)
-    : SOWELL_FLEET_CONTAINERS_DEFAULT;
-  return Math.min(SOWELL_FLEET_CONTAINERS_CEILING, Math.max(1, n));
-}
 
 /** True when this worker is pointed at the ONNX image. Unset is torch. */
 export function kokoroRuntimeIsOnnx(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -91,6 +48,7 @@ export function kokoroRuntimeIsOnnx(env: NodeJS.ProcessEnv = process.env): boole
 /**
  * Calls one container serves. Torch is 1. ONNX is 4 unless
  * `KOKORO_STREAMS_PER_CONTAINER` names another count in 1..8.
+ * The 8 ceiling is the per-container stream hardware limit, not a fleet cap.
  */
 export function sowellStreamsPerContainer(env: NodeJS.ProcessEnv = process.env): number {
   if (!kokoroRuntimeIsOnnx(env)) return 1;
@@ -102,47 +60,39 @@ export function sowellStreamsPerContainer(env: NodeJS.ProcessEnv = process.env):
 }
 
 /**
- * Concurrent Kokoro calls the fleet can serve.
+ * Concurrent Kokoro calls this process may open.
  *
- * Torch: one call per container, so the cap is the container count (16).
- * ONNX: containers × streams, 48 at 12 containers and 64 at 16.
+ * A local server is bounded by its lane count. Modal has no
+ * `max_containers` ceiling; this process still caps in-flight WAVs from
+ * host RAM (`kokoroHostInFlightCap`).
  */
 export function sowellCallCap(env: NodeJS.ProcessEnv = process.env): number {
-  // A local server has lanes, not containers: the cap is its concurrency.
   const local = kokoroLocalConcurrency(env);
   if (local != null) return local;
-  const containers = sowellFleetContainers(env);
-  if (!kokoroRuntimeIsOnnx(env)) return containers;
-  return Math.min(
-    SOWELL_ONNX_CALL_CEILING,
-    containers * sowellStreamsPerContainer(env)
-  );
+  return kokoroHostInFlightCap(env);
 }
 
 /**
- * Unset per-book ceiling. Torch stays at one call per container
- * ({@link SOWELL_IN_FLIGHT}); ONNX may use the whole call cap. An explicit
- * `SOWELL_BOOK_LANES` still overrides, clamped to the call cap.
+ * Unset per-book ceiling. Local stays at the host lane count. Modal uses
+ * the Contabo in-flight cap unless `SOWELL_BOOK_LANES` is set.
  */
 export function defaultSowellBookLanes(
   env: NodeJS.ProcessEnv = process.env,
   cap = sowellCallCap(env)
 ): number {
-  const calls = Math.max(1, Math.floor(cap) || 1);
-  if (!kokoroRuntimeIsOnnx(env)) return Math.min(SOWELL_IN_FLIGHT, calls);
-  return calls;
+  return Math.max(1, Math.floor(cap) || 1);
 }
 
 /**
- * Configured book lanes, clamped to the call cap. Torch never asks for more
- * than one call per container unless `SOWELL_BOOK_LANES` says so, and even
- * then the call cap binds. ONNX does not default to every stream.
+ * Configured book lanes. A local server still clamps to its lane count.
+ * Modal honours `SOWELL_BOOK_LANES` when set, clamped to the host cap.
  */
 export function sowellBookLanes(env: NodeJS.ProcessEnv = process.env): number {
   const cap = sowellCallCap(env);
   const raw = env.SOWELL_BOOK_LANES?.trim();
   const fallback = defaultSowellBookLanes(env, cap);
-  const parsed = raw ? Number(raw) : fallback;
+  if (!raw) return fallback;
+  const parsed = Number(raw);
   const n = Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
   return Math.min(cap, Math.max(1, n));
 }

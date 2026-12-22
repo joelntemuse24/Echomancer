@@ -36,10 +36,10 @@ one cap. A full cap leaves the raw take queued and the section not ready.
 `TAKEHOME_GLOBAL_ACTIVE` and
 `TAKEHOME_MAX_INFLIGHT_PER_USER` only when those are positive integers. A book waiting on a
 container drops its lease for `CPU_YIELD_SEC` (default 3) so another
-book can synthesize. `CPU_MAX_CONTAINERS` (default 4) is how many CPU
-containers may exist. It is not a dollar cap. Cold start, idle
-`CPU_SCALEDOWN_SECONDS`, and burst up to the cap are the cost. The app
-is not deployed by a worker restart. See `docs/cpu-modal-runbook.md`.
+book can synthesize. Modal scales `echomancer-cpu` to the workspace account
+limit. Cold start, idle `CPU_SCALEDOWN_SECONDS`, and a burst of containers
+are the cost. The app is not deployed by a worker restart. See
+`docs/cpu-modal-runbook.md`.
 
 DeepFilterNet3 is **opt-in**
 (`TTS_MASTER_DFN=1` / `TTS_MASTER_DFN_WET>0`); default remaster is
@@ -236,8 +236,9 @@ See `env.worker.example`. Same Turso + R2 + TTS keys as Vercel, plus:
 |----------|---------|---------|
 | `WORKER_SECRET` | — | Shared with Vercel. Required unless `INTERNAL_JOB_SECRET` is set. |
 | `WORKER_CONCURRENCY` | **1** | Whole books in flight, not sections. `2` only after a mastered book fits in RAM. |
-| `TTS_SECTIONS_PER_TICK` | **8** | Edge/Google claim budget. Kokoro lanes ignore it (they use `SOWELL_BOOK_LANES`, unset ONNX is a quarter of the call cap). Fish and clones stay capped at 5 (4 while a live Fish request is in flight). |
-| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | **8** | Edge and Google sections in flight for one book (1–16). A 429 or 503 halves this for the process. Fish and clones ignore it. |
+| `TTS_SECTIONS_PER_TICK` | 8 | Edge/Google claim budget. Kokoro lanes ignore it (they use `SOWELL_BOOK_LANES`, unset is the Contabo host in-flight cap on Modal). Fish and clones stay capped at 5 (4 while a live Fish request is in flight). |
+| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | 8 | Edge and Google sections in flight for one book. Clamp 1–16. A 429 or 503 halves this for the process. Fish and clones ignore it. |
+| `KOKORO_WORKER_INFLIGHT` | RAM/WAV budget | Caps in-flight Kokoro calls in this process. Modal `max_containers` stays unset. |
 | `PARADEE_URL` | `http://127.0.0.1:8791` | Local Paradee sidecar base URL. Unset on Vercel so previews go through `/paradee/synthesize`. |
 | `PARADEE_SECRET` | unset | Bearer token for the sidecar when it sets the same env. |
 | `TTS_PARADEE_FANOUT` | **3** | Paradee sections in flight for one book. |
@@ -363,7 +364,7 @@ Sections already written stay on the book. A section whose master is still
 queued is `mastering`, not `ready`, and its provider audio lives under
 `raw/`. `WORKER_CONCURRENCY` stays the number of books in flight on this
 VM. CPU for master, Whisper, concat, and extract is a separate bound
-(`cpu_tasks`, and `CPU_MAX_CONTAINERS` once the Modal CPU app is deployed).
+(`cpu_tasks` once the Modal CPU app is deployed).
 Two workers cannot synthesize the same section — lease tokens already
 gate every progress write. Fish take-home calls, live Fish, Edge sections,
 Paradee sections, other stock sections, Modal clone lanes, per-section Modal

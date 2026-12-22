@@ -316,8 +316,8 @@ other one is queued. Cap 1 still yields so the single slot rotates.
 
 An Edge edge-tts whole book section is split into ~1,000–1,500-char chunks at
 paragraph / sentence boundaries before synthesis: up to 4 chunk sockets per
-section run in parallel (`EDGE_CHUNK_CONCURRENCY`, under a process-wide
-32-socket cap), each with its own 22s inactivity clock and a 45s–240s total
+section run in parallel (`EDGE_CHUNK_CONCURRENCY`; process-wide sockets are
+`TTS_EDGE_SOCKET_CONCURRENCY`, default 32, max 64), each with its own 22s inactivity clock and a 45s–240s total
 cap, up to 3 attempts with ≤2s backoff; the MP3 turns are concatenated in
 order and inner ID3 tags are stripped. A chunk socket that stays quiet for 22s
 after it has opened, or past its cap, closes and throws `Edge TTS stalled`.
@@ -342,7 +342,7 @@ container releases its lease (`sched_not_before`) and another book can
 synthesize. `TAKEHOME_GLOBAL_ACTIVE` and
 `TAKEHOME_MAX_INFLIGHT_PER_USER` bound leases only when set to a
 positive integer; unset means no per-user or cluster ceiling.
-`CPU_MAX_CONTAINERS` bounds containers, not dollars.
+Modal CPU containers scale to the workspace account limit.
 
 ## Empty audio
 
@@ -453,40 +453,38 @@ Modal hosts and `KOKORO_LOCAL` unset.
 
 **Kokoro CPU lanes (Drew, Esther, Walter, George) on Modal:** all four narrators come from one
 Modal app, `echomancer-sowell` (`modal/sowell_worker.py`, image
-`workers/sowell/Dockerfile`). The fleet is `SOWELL_MAX_CONTAINERS` (default 16,
-clamped 1..16 at deploy) containers at 2 CPU and 6 GB each,
-`min_containers=0`, idle `SOWELL_SCALEDOWN_SECONDS` (default 5, clamped to
-Modal's 2..1200). One book asks for `SOWELL_BOOK_LANES` lanes. Unset, torch asks for 16
-and ONNX asks for the whole call cap (64 at 16×4, 48
-at 12 containers). The fair quota below is what stops one book holding
-every stream. A local server (`KOKORO_LOCAL=1`) reports its lane count as the call cap, including when `KOKORO_RUNTIME`
-is still `onnx`. An explicit value is clamped to that cap. `TTS_SECTIONS_PER_TICK` is the
-Edge wave size and does not cap these lanes. `planKokoroBookLanes` divides the fleet
-**exactly** among the running Kokoro books, oldest first, then the per-book
-cap binds: alone, a torch book gets all 16 and an ONNX book gets all 64; two torch books get 8+8; two ONNX books each get 32 and the
-rest of the streams are free. Three torch books get 6+5+5, so
-the fair shares sum to the fleet when the cap is not lower. Each book then uses the fewest of those
-lanes that keep the same wave count (`lanesForSameWaves`): 22 sections on
-a quota of 16 is two waves at 11 lanes, and the containers that would have
-spoken once and idled are not started. A long book that already fills every
-wave keeps the whole share. Every book keeps at least one lane, so one long
-book cannot starve another user. Heart counts in that census with Drew,
-Walter, and George. The class loads Kokoro inside `@modal.enter(snap=True)`
-with `enable_memory_snapshot=True`. The gate lock is created on the plain
-enter after restore. A snapshot's cold-start saving is not measured until
-the app is redeployed. The budget is re-read
-before every claim (`laneBudget`), so a book that starts mid-wave takes lanes
-as another book's sections finish, and a running book shrinks to its new
-share. The `kokoro` provider-slot rows are the hard cross-process cap. On torch
-that cap is `SOWELL_MAX_CONTAINERS` (one call per container). On ONNX
-(`KOKORO_RUNTIME=onnx`) each container serves 4 calls, so the cap is
-containers × 4: 48 at 12 containers and 64 at 16. The `provider_slots` table
-admits that full cap (`PROVIDER_SLOT_CAP_CEILING`, 64). A free slot is shared across the jobs waiting on that provider:
-the job holding more than its share yields, and a job that has not
-started its first two sections on that provider is served before a job
-that already has a backlog. One job alone still uses the whole cap.
-The ffmpeg gate uses the same order. A 429 from a busy container is retried with backoff,
-never failed. The 16-lane / 5 s-idle default keeps the idle tail short. A Kokoro warm is held for 25 s
+`workers/sowell/Dockerfile`). Modal scales the fleet to the workspace account
+limit. There is no `max_containers` ceiling and no `SOWELL_MAX_CONTAINERS`
+knob. Containers stay 2 CPU and 6 GB each, `min_containers=0`, idle
+`SOWELL_SCALEDOWN_SECONDS` (default 5, clamped to Modal's 2..1200). One book
+asks for `SOWELL_BOOK_LANES` lanes. Unset, a Modal book asks for this
+process's host in-flight cap (`kokoroHostInFlightCap`: 25% of
+`os.totalmem()` divided by a 180 s WAV × 4 copies, override
+`KOKORO_WORKER_INFLIGHT`). The live width starts modest and ramps as takes
+succeed, and halves on a 429. A local server (`KOKORO_LOCAL=1`) reports its lane count as
+the call cap, including when `KOKORO_RUNTIME` is still `onnx`. An explicit
+value is clamped to that local cap. `TTS_SECTIONS_PER_TICK` is the Edge wave
+size and does not cap these lanes. `planKokoroBookLanes`
+divides the host cap **exactly** among the running Kokoro books, oldest
+first. Each book then uses the fewest of those lanes that keep the same wave
+count (`lanesForSameWaves`): 22 sections on a quota of 16 is two waves at 11
+lanes, and the containers that would have spoken once and idled are not
+started. A long book that already fills every wave keeps the whole share.
+Every book keeps at least one lane, so one long book cannot starve another
+user. Heart counts in that census with Drew, Walter, and George. The class
+loads Kokoro inside `@modal.enter(snap=True)` with
+`enable_memory_snapshot=True`. The gate lock is created on the plain enter
+after restore. A snapshot's cold-start saving is not measured until the app
+is redeployed. The budget is re-read before every claim (`laneBudget`), so a
+book that starts mid-wave takes lanes as another book's sections finish, and
+a running book shrinks to its new share. `kokoro` provider-slot rows
+are the host in-flight cap. A 429 from a busy Modal container waits with
+backoff across a ~30 s cold start, then yields without spending the
+section's attempts. A free local slot is shared across the
+jobs waiting on that provider: the job holding more than its share yields,
+and a job that has not started its first two sections on that provider is
+served before a job that already has a backlog. One job alone still uses the
+whole local cap. The ffmpeg gate uses the same order. A Kokoro warm is held for 25 s
 (`KOKORO_WARM_HOLD_MS`), about a 20 s boot plus the 5 s idle.
 Opening `/` or the voice page with a stock Kokoro voice (Drew when nothing
 is saved) posts one `{warm:true}` through `/api/capacity/kokoro-warm`. That
@@ -590,10 +588,9 @@ CPU fleet is ONNX. A book over 5,000 words warms the L4 as soon as the
 speakable text is known (`probeKokoroGpu` with a 120s wait, unawaited).
 While that probe is in flight `claimNext` does not take a section, so
 CPU and the local opener stay idle. After the L4 is ready, new claims
-including sections 0 and 1 go to the L4 and `laneBudget` is the L4 fleet
-cap (default 8, fair-shared across GPU books on this worker). A failed
-warm restores the CPU lane budget and the local opener. A
-claim that finds the fleet full waits for a slot. A 429 waits and
+including sections 0 and 1 go to the L4 and `laneBudget` is the book's
+own claim width. A failed
+warm restores the CPU lane budget and the local opener. A 429 waits and
 retries the L4. A hard miss (5xx, timeout, network, header mismatch)
 keeps the rest of the tick on CPU and restores the CPU lane budget.
 Rolling master adoption loads that job's master `cpu_tasks` in one
@@ -728,7 +725,8 @@ A new book is never pinned to `modal`. The pin helpers live in
 - **One narrator per book.** OmniVoice is the default clone engine when
   `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set (GPU serverless, L4 or
   A10G, `min_containers` 0, idle `scaledown_window` default 10s and clamped
-  to at most 10, `max_containers` default 2). The image bakes the weights
+  to at most 10). Modal scales the GPU fleet to the workspace account limit.
+  The image bakes the weights
   and the FlashInfer kernels, and the class memory-snapshots that load
   (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). Opening the create
   page or the voice page with a saved clone posts one `{warm:true}` only
@@ -1024,9 +1022,9 @@ A model whose name contains `minimax`, `speech-01`, or `speech-02`, or a voice t
 ## Job flow (take-home)
 
 1. `POST /api/jobs` `{ mode: "stock", jobKind: "takehome", catalogVoiceId, pdfStoragePath }` → `queued` when the text is ready, or `waiting` while the upload is still `uploaded` or `extracting`. The path is owner-checked with `getOwnedUploadByPath` (`pending` and streams stay `TEXT_NOT_READY`). A second tap for the same book and voice returns that live job, including one parked `waiting`. The reservation is `takehome_create_keys` (one statement). Historical duplicate rows are kept. The oldest live row is the one returned. A failed or cancelled book can be created again. Make audiobook opens the player, which shows "Reading your book" and calls `advanceStuckExtract` while it waits. The worker claims `waiting`, returns `deferred` on the first tick (the TTS slot is released, the drain cadence picks it up again), and adopts the upload's failure message if the read failed. `waiting` is not `queued` or `processing`, so a claim that only matches those two statuses does not pick it up. When a read finishes — the VM extract hook, Vercel `extractUploadedDocument`, a stall fail, and the Cloudflare Worker — that upload's `waiting` take-homes become `queued`, or `failed` with the upload's message, and the drain is woken. On the worker the extract child wakes it directly; on Vercel and Cloudflare the same hook now POSTs the worker's `POST /drain` (a body with no `jobId` drains, rather than targeting one book) after it queues the book, so a book does not wait out the 15s poll with its text already stored. The wake is best-effort: a missing or failed worker call leaves the book to the poll. A `waiting` job whose file is already `ready` or `failed` also counts as runnable, so a book created while its file was still being read gets a turn at the next wave even if that handoff was missed. The drain already claims `waiting`.
-2. Worker claims the lease and synthesizes a batch per tick, many ticks per invocation. Edge and Google pack toward `ceil(chars / 8)` per section (floor 1,500, cap the voice max — 4,000 for Standard), breaking on a paragraph or sentence. The first section is about 1,500 characters for every provider except Kokoro, including Fish, and it ends on a sentence. Kokoro keeps its shorter opening because a Kokoro section is already under that. A longer opening was past the clone first-light wall. A heading does not close a section until it holds about 1,500 characters; a shorter chapter stays a marker inside the section, and finalize times it from that text offset. Edge and Google run a rolling pool: the tick claims the next claimable index whenever a lane frees instead of waiting on the slowest claim in one batch (`TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`, default 8, up to 16; with a tick deadline the pool keeps claiming until that deadline, and with no deadline a no-deadline tick keeps the fan-out-sized claim budget). Claims are in-memory and every finished section writes `segments_json`, so a restarted worker re-claims only unfinished sections. Fish and clones stay on the account cap (4, or 5 when nothing live is in flight) even when the tick is 8. A Fish book whose pack leaves a short tail after a multiple of 5 folds that tail into the previous section when it is the same chapter and still under the hard max. A 429 or 503 from Edge or Google halves how many of those sections stay in flight; the section still retries with `TTS_RETRY_BACKOFF_MS`. Each finished section is checked while the rest of the wave continues. Transcription is **self-hosted Whisper by default** (`TTS_QA_PROVIDER=local`, `scripts/whisper-qa.py`, `faster-whisper` `base` int8 on CPU): no API key, no per-minute bill, about 5% WER at RTF ~0.02. Kokoro CPU books and OmniVoice clone books do not transcribe: no Whisper process, no whisper CPU task, and no transcript retry. They still retry one take on silence, on a duration more than 25% short of the calibrated characters-per-second rate (a long take is kept), and (clones) on a truncated take. Whisper keeps up with full-book generation and checks whole-book sections from index 2 onward. Indexes 0 and 1 still get duration and silence checks. Hosted Nova-3 QA still covers the opening sections when enabled. `TTS_QA_PROVIDER=deepgram` selects the older hosted `deepgram/nova-3` path through `OPENROUTER_API_KEY` (5s wall cap, worker thread), and `TTS_QA_PROVIDER=off` or `TTS_SECTION_QA_ENABLED=0` skips the check. An unrecognised provider value falls back to `local`, never to the paid endpoint. Local transcription is capped at `audioSeconds x 0.4` wall (10s floor, 180s ceiling) via `TTS_QA_WHISPER_BUDGET_MS`. Duration is read from the MP3 or WAV bytes in process. A repeated or missing run of 6+ words, word error over 15%, or duration more than 25% off the calibrated characters-per-second rate regenerates that section once, then splits at the nearest sentence and keeps the lower-error take. A transcript error, or a wait past the cap, keeps the audio and does not stop the book. When no transcriber can run, the worker logs the reason once (`qa skipped: whisper sidecar missing` or `qa skipped: deepgram needs OPENROUTER_API_KEY`) and finishes the book. One log line per checked section.
+2. Worker claims the lease and synthesizes a batch per tick, many ticks per invocation. Edge and Google pack toward `ceil(chars / 8)` per section (floor 1,500, cap the voice max — 4,000 for Standard), breaking on a paragraph or sentence. The first section is about 1,500 characters for every provider except Kokoro, including Fish, and it ends on a sentence. Kokoro keeps its shorter opening because a Kokoro section is already under that. A longer opening was past the clone first-light wall. A heading does not close a section until it holds about 1,500 characters; a shorter chapter stays a marker inside the section, and finalize times it from that text offset. Edge and Google run a rolling pool: the tick claims the next claimable index whenever a lane frees instead of waiting on the slowest claim in one batch (`TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`, default 8, clamp 1–16; with a tick deadline the pool keeps claiming until that deadline, and with no deadline a no-deadline tick keeps the fan-out-sized claim budget). Claims are in-memory and every finished section writes `segments_json`, so a restarted worker re-claims only unfinished sections. Fish and clones stay on the account cap (4, or 5 when nothing live is in flight) even when the tick is 8. A Fish book whose pack leaves a short tail after a multiple of 5 folds that tail into the previous section when it is the same chapter and still under the hard max. A 429 or 503 from Edge or Google halves how many of those sections stay in flight; the section still retries with `TTS_RETRY_BACKOFF_MS`. Each finished section is checked while the rest of the wave continues. Transcription is **self-hosted Whisper by default** (`TTS_QA_PROVIDER=local`, `scripts/whisper-qa.py`, `faster-whisper` `base` int8 on CPU): no API key, no per-minute bill, about 5% WER at RTF ~0.02. Kokoro CPU books and OmniVoice clone books do not transcribe: no Whisper process, no whisper CPU task, and no transcript retry. They still retry one take on silence, on a duration more than 25% short of the calibrated characters-per-second rate (a long take is kept), and (clones) on a truncated take. Whisper keeps up with full-book generation and checks whole-book sections from index 2 onward. Indexes 0 and 1 still get duration and silence checks. Hosted Nova-3 QA still covers the opening sections when enabled. `TTS_QA_PROVIDER=deepgram` selects the older hosted `deepgram/nova-3` path through `OPENROUTER_API_KEY` (5s wall cap, worker thread), and `TTS_QA_PROVIDER=off` or `TTS_SECTION_QA_ENABLED=0` skips the check. An unrecognised provider value falls back to `local`, never to the paid endpoint. Local transcription is capped at `audioSeconds x 0.4` wall (10s floor, 180s ceiling) via `TTS_QA_WHISPER_BUDGET_MS`. Duration is read from the MP3 or WAV bytes in process. A repeated or missing run of 6+ words, word error over 15%, or duration more than 25% off the calibrated characters-per-second rate regenerates that section once, then splits at the nearest sentence and keeps the lower-error take. A transcript error, or a wait past the cap, keeps the audio and does not stop the book. When no transcriber can run, the worker logs the reason once (`qa skipped: whisper sidecar missing` or `qa skipped: deepgram needs OPENROUTER_API_KEY`) and finishes the book. One log line per checked section.
 3. Progress lands in `segments_json` / `next_section_index`; the job returns to `queued` between waves
-4. Each section is mastered as soon as it is synthesized. Ready sections of one book master together, up to that book's fair share of the CPU fleet (default 4, the same fair-slot rule as provider slots). A section is published when its master finishes, and playback stays in index order. Stock, Kokoro (Drew, Heart, Walter, George), Fish, and Paradee use the podcast chain: high-pass, low-mid cut, presence, light de-ess, loudnorm −16 LUFS / −1.5 dBTP, 44.1 kHz mono 128 kbps. OmniVoice sections use the same podcast chain. The graph inserts the shared voice curve (`src/lib/tts/voice-eq.ts`, `TTS_VOICE_EQ=0` turns it off) immediately before loudnorm, in that same ffmpeg pass. Loudnorm is measured, then applied. ffmpeg and ffprobe for that pass are asynchronous, and ffmpeg in flight is capped at the CPU count, so one section's master does not freeze the other sections' QA. True peak at −1.5 keeps a short, peaky take a little under −16; it is not run through loudnorm again. Finish downloads the mastered sections together and packet-copies them. The splice search stops once a frame is comfortably quiet. The mix slice starts on a frame run the indexer accepted: a two-header coincidence inside the first frame is not a cut, and ffmpeg 8 rejects that file (exit 183, invalid data). A candidate that still fails to decode is skipped. When the rolling `full.mp3` already covers every section, finish does not place the Modal concat (and does not wait out `CPU_DISPATCH_ACCEPT_MS`). Those short ffmpeg calls are not held behind the section-master CPU cap. The crossfade is a short re-encode of the join window (under about two seconds), not a second pass over the book. The splice is kept when its sample step matches the audio beside it. A consonant in the window is not a click. A bad frame is skipped. A section that skipped the pass, or a mix with older unmastered sections, still uses the full-book encode. If every section was already mastered and the join still fails, finish crossfades and encodes without running loudnorm again. Frame positions come from the MP3 headers, so a long book does not start one ffprobe per section. A section under four seconds is re-encoded with the same crossfade into its neighbor (the rest of that neighbor stays a packet copy), so one heading does not send the book through the full encode. The fallback encode is limited to the decoded audio, and an upload that already landed is not marked failed when the lease has moved on. DeepFilter opt-in stays on the full encode (`TTS_SECTION_MASTER=0` forces it).
+4. Each section is mastered as soon as it is synthesized. Ready sections of one book master together, up to the host core count (`CPU_MASTER_CONCURRENCY` overrides). A section is published when its master finishes, and playback stays in index order. Stock, Kokoro (Drew, Heart, Walter, George), Fish, and Paradee use the podcast chain: high-pass, low-mid cut, presence, light de-ess, loudnorm −16 LUFS / −1.5 dBTP, 44.1 kHz mono 128 kbps. OmniVoice sections use the same podcast chain. The graph inserts the shared voice curve (`src/lib/tts/voice-eq.ts`, `TTS_VOICE_EQ=0` turns it off) immediately before loudnorm, in that same ffmpeg pass. Loudnorm is measured, then applied. ffmpeg and ffprobe for that pass are asynchronous, and ffmpeg in flight is capped at the CPU count, so one section's master does not freeze the other sections' QA. True peak at −1.5 keeps a short, peaky take a little under −16; it is not run through loudnorm again. Finish downloads the mastered sections together and packet-copies them. The splice search stops once a frame is comfortably quiet. The mix slice starts on a frame run the indexer accepted: a two-header coincidence inside the first frame is not a cut, and ffmpeg 8 rejects that file (exit 183, invalid data). A candidate that still fails to decode is skipped. When the rolling `full.mp3` already covers every section, finish does not place the Modal concat (and does not wait out `CPU_DISPATCH_ACCEPT_MS`). Those short ffmpeg calls are not held behind the section-master CPU cap. The crossfade is a short re-encode of the join window (under about two seconds), not a second pass over the book. The splice is kept when its sample step matches the audio beside it. A consonant in the window is not a click. A bad frame is skipped. A section that skipped the pass, or a mix with older unmastered sections, still uses the full-book encode. If every section was already mastered and the join still fails, finish crossfades and encodes without running loudnorm again. Frame positions come from the MP3 headers, so a long book does not start one ffprobe per section. A section under four seconds is re-encoded with the same crossfade into its neighbor (the rest of that neighbor stays a packet copy), so one heading does not send the book through the full encode. The fallback encode is limited to the decoded audio, and an upload that already landed is not marked failed when the lease has moved on. DeepFilter opt-in stays on the full encode (`TTS_SECTION_MASTER=0` forces it).
 5. Frontend polls and can play ready sections early. When the last section is
    mastered, the job is marked `ready` with `audio_storage_path` still null
    and the lease kept, then `materializeFullAudiobook` runs in that same
@@ -1386,8 +1384,9 @@ XAI_TTS_URL=https://api.x.ai/v1/tts
 # ── Workers ────────────────────────────────────────────
 INTERNAL_JOB_SECRET=... # Required — protects /api/jobs/[id]/process
 CRON_SECRET=... # Required — protects /api/cron/process-jobs
-TTS_SECTIONS_PER_TICK=8 # Edge/Google claim budget. Kokoro lanes ignore it. Fish stays at 5.
-TTS_EDGE_GOOGLE_SECTION_CONCURRENCY=8 # Edge/Google sections in flight. 1–16. Fish ignores this.
+# TTS_SECTIONS_PER_TICK=8 # Edge/Google claim budget. Kokoro lanes ignore it. Fish stays at 5.
+# TTS_EDGE_GOOGLE_SECTION_CONCURRENCY=8 # Edge/Google sections in flight. Clamp 1–16. A 429 or 503 halves this. Fish ignores this.
+# KOKORO_WORKER_INFLIGHT= # Unset: Contabo RAM / WAV budget. Caps in-flight Kokoro calls in this process.
 # TTS_QA_PROVIDER=local # local (self-hosted Whisper, default) | deepgram (Nova-3 via OPENROUTER_API_KEY) | off
 # TTS_QA_WHISPER_MODEL=base # base | small. int8 CPU. ~5% WER at RTF 0.02
 # TTS_SECTION_QA_ENABLED=0 # skips section transcript QA entirely (`qa skipped: disabled`)
@@ -1405,7 +1404,7 @@ WORKER_URL=https://worker.echomancer.xyz # Vercel → Caddy on the VPS
 WORKER_SECRET=... # Shared with the VM (falls back to INTERNAL_JOB_SECRET)
 EXTRACT_WORKER_URL=https://echomancer-extract.<account>.workers.dev # Fallback only, when WORKER_URL is down
 EXTRACT_WORKER_SECRET=... # Bearer shared with the Worker; falls back to INTERNAL_JOB_SECRET
-# EXTRACT_NODE_CONCURRENCY=1 # Warm extract children on the VM. Separate from WORKER_CONCURRENCY. 1–4.
+# EXTRACT_NODE_CONCURRENCY=1 # Warm extract children on the VM. Separate from WORKER_CONCURRENCY. Default 1.
 # EXTRACT_NODE_HANDOFF_SECONDS=75 # Cloudflare fallback with no content → Node if it has not already had two attempts, else Vercel
 # EXTRACT_CF_RESEND_SECONDS=45 # One Cloudflare re-send before that handoff
 # EXTRACT_NODE_HEARTBEAT_STALE_SECONDS=180 # No Node heartbeat → retry once, then Cloudflare, then Vercel

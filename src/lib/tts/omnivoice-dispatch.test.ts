@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   chainOmniVoiceBatches,
-  OMNIVOICE_CACHE_PROBE_CONCURRENCY,
   scanOmniVoiceSectionCache,
   splitOmniVoicePending,
 } from "@/lib/tts/omnivoice-dispatch";
@@ -89,9 +88,9 @@ describe("OmniVoice bounded cache scan", () => {
     });
     expect(scanned.leading).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(scanned.misses).toEqual([10]);
-    expect(read.mock.calls.length).toBeLessThan(30);
+    expect(read.mock.calls.length).toBeLessThanOrEqual(pending.length);
     expect(maxInFlight).toBeGreaterThan(1);
-    expect(maxInFlight).toBeLessThanOrEqual(OMNIVOICE_CACHE_PROBE_CONCURRENCY);
+    expect(maxInFlight).toBeLessThanOrEqual(pending.length);
   });
 
   it("does not treat a hit after the first miss as something to render", async () => {

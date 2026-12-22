@@ -44,6 +44,7 @@ import {
   HEART_PROVIDER_VOICE_ID,
 } from "@/lib/tts/heart-voice";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
+import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
@@ -133,19 +134,13 @@ export function kokoroGpuRequiredForDrewProsody(
 }
 
 /**
- * Measured L4 lanes, which is the deployed class cap.
- *
- * After the cutover this is the book's lane budget, and it is *not* the CPU
- * fleet's per-book ceiling: an L4 fleet of eight renders eight sections at
- * once. `KOKORO_GPU_MAX_CONTAINERS` is the same number
- * `modal/kokoro_gpu_worker.py` reads at deploy.
+ * L4 lanes this process may open. Modal has no `max_containers` ceiling.
+ * This process still caps in-flight WAVs from host RAM.
  */
-export function kokoroGpuFleetLanes(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.KOKORO_GPU_MAX_CONTAINERS?.trim();
-  const n = raw ? Number(raw) : NaN;
-  if (Number.isFinite(n) && n >= 1) return Math.min(16, Math.floor(n));
-  // The class default, from `MAX_CONTAINERS_DEFAULT` in the worker module.
-  return 8;
+export function kokoroGpuFleetLanes(
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  return kokoroHostInFlightCap(env);
 }
 
 /**
@@ -170,24 +165,22 @@ export function resetKokoroGpuBooksForTests(): void {
 }
 
 /**
- * Lanes this book may hold after the L4 is ready. The fleet is split across
- * the GPU books on this worker, and never exceeds `maxClaim`.
+ * Lanes this book may hold after the L4 is ready. The budget is the book's
+ * claim width, capped by this process's host in-flight bound.
  */
 export function kokoroGpuLaneBudget(
   maxClaim: number,
   env: NodeJS.ProcessEnv = process.env
 ): number {
-  const fleet = Math.max(1, kokoroGpuFleetLanes(env));
-  const books = Math.max(1, kokoroGpuBooks.size);
-  const share = Math.max(1, Math.floor(fleet / books));
-  return Math.max(1, Math.min(Math.max(1, Math.floor(maxClaim) || 1), share));
+  const claim = Math.max(1, Math.floor(maxClaim) || 1);
+  return Math.max(1, Math.min(claim, kokoroGpuFleetLanes(env)));
 }
 
 export function tryAcquireKokoroGpuFleetSlot(
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
-  const cap = Math.max(1, kokoroGpuFleetLanes(env));
-  if (kokoroGpuFleetInFlight >= cap) return false;
+  const cap = kokoroGpuFleetLanes(env);
+  if (Number.isFinite(cap) && kokoroGpuFleetInFlight >= cap) return false;
   kokoroGpuFleetInFlight += 1;
   return true;
 }

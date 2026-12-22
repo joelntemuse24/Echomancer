@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  CLONE_PREVIEW_PRELOAD_CAP,
   clonePreviewPreloadMode,
   planClonePreviewPreload,
 } from "@/lib/tts/clone-preview-preload";
@@ -47,7 +46,7 @@ describe("clone preview preload", () => {
     });
   });
 
-  it("preloads the selected clip first and caps the visible list", () => {
+  it("preloads the selected clip first and then every visible clone", () => {
     const voices = Array.from({ length: 12 }, (_, index) => clip(`clone:${index}`));
     voices.push({ id: "drew", previewUrl: "/voice-previews/drew.mp3" });
     const plan = planClonePreviewPreload({
@@ -55,7 +54,7 @@ describe("clone preview preload", () => {
       selectedId: "clone:10",
       mode: { list: "metadata", selected: "auto" },
     });
-    expect(plan).toHaveLength(CLONE_PREVIEW_PRELOAD_CAP);
+    expect(plan).toHaveLength(12);
     expect(plan[0]).toEqual({ url: "/api/tts/clone-preview/clone:10", preload: "auto" });
     expect(plan.slice(1).every((item) => item.preload === "metadata")).toBe(true);
     expect(plan.some((item) => item.url.includes("drew"))).toBe(false);

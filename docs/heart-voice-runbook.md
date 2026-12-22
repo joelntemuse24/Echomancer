@@ -22,8 +22,8 @@ the endpoint is set, a new request or saved pick that names `ava`, `libby`,
 
 ## One app, not a second fleet
 
-The class has `min_containers=0`, `max_containers` default 16 (clamped 1..16
-at deploy), 2 CPU, 6 GB, and 4 Torch threads. `@modal.enter` loads one
+The class has `min_containers=0`, no `max_containers` ceiling, 2 CPU, 6 GB,
+and 4 Torch threads. `@modal.enter` loads one
 Kokoro model. American phonemes (`lang_code='a'`) speak Walter and Esther.
 British (`lang_code='b'`) speaks George. Drew is the second resident kmodel
 when its volume is mounted. Esther's style index stays `None`, so the stock
@@ -34,11 +34,10 @@ The extra pack is one `(510, 1, 256)` float32 tensor, about half a megabyte,
 loaded on the American pipeline Walter already uses. It does not add a
 model or a pipeline. Cold start adds that file read and its hash. George,
 Walter, and Drew weights and their render path are unchanged, so those
-takes stay bit-identical. `min_containers` stays 0, the cap stays the
-existing 1..16 clamp, and memory stays 6144 MB.
+takes stay bit-identical. `min_containers` stays 0, and memory stays 6144 MB.
 
-Esther, George, Walter, and Drew share one sixteen-container fleet. A book's
-lanes are its exact share of that fleet. Idle scale-down is 5 s. Esther packs
+Esther, George, Walter, and Drew share one Modal fleet that scales to the
+workspace account limit. Idle scale-down is 5 s. Esther packs
 at `KOKORO_CPU_SECTION_CHARS` (default 700) like the other Kokoro-CPU voices.
 The circled-plus warmup includes her: `heart` is in `KOKORO_CPU_VOICE_IDS`,
 so an Esther pick warms the `kokoro` pool. `@modal.enter` has already loaded
@@ -49,8 +48,8 @@ so an Esther pick warms the `kokoro` pool. `@modal.enter` has already loaded
 then the card is absent. An older app that ignores `voice` does not get to
 store audio: the worker rejects a body with no `af_heart` header.
 
-`SOWELL_MAX_CONTAINERS` is one fleet knob. Raising it raises the shared pool
-for Esther, George, Walter, and Drew together.
+`SOWELL_BOOK_LANES` is one worker pin for Esther, George, Walter, and Drew
+together.
 
 ## Deploy
 

@@ -28,6 +28,7 @@ import {
 import { execute } from "@/lib/turso";
 import { getCpuTask } from "@/lib/cpu/tasks";
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { resetKokoroInFlightForTests } from "@/lib/tts/kokoro-inflight";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
 const OTHER_JOB_ID = "dddddddd-0000-4000-8000-000000000002";
@@ -92,6 +93,7 @@ function segmentsOf(row: { segments_json?: string | null } | null | undefined) {
 
 beforeEach(async () => {
   vi.restoreAllMocks();
+  resetKokoroInFlightForTests();
   await resetDatabase();
   process.env.TTS_SECTION_QA_ENABLED = "0";
   delete process.env.TTS_SECTIONS_PER_TICK;
@@ -108,6 +110,8 @@ beforeEach(async () => {
   delete process.env.MASTER_ADOPT_POLL_MS;
   delete process.env.TTS_SECTION_MASTER;
   delete process.env.WORKER;
+  delete process.env.KOKORO_BUSY_BUDGET_MS;
+  delete process.env.KOKORO_WORKER_INFLIGHT;
 });
 
 afterEach(() => {
@@ -126,10 +130,12 @@ afterEach(() => {
   delete process.env.MASTER_ADOPT_POLL_MS;
   delete process.env.TTS_SECTION_MASTER;
   delete process.env.WORKER;
+  delete process.env.KOKORO_BUSY_BUDGET_MS;
+  delete process.env.KOKORO_WORKER_INFLIGHT;
 });
 
 describe("Kokoro rolling pool", () => {
-  it("keeps sixteen lanes busy over uneven sections and never waits for a pair", async () => {
+  it("keeps every remaining section's lane busy over uneven sections and never waits for a pair", async () => {
     await seedKokoroJob();
     // Section 0 is the slow one. A fixed-pair dispatch holds lane 1 idle for
     // its whole duration; a rolling pool claims section 2 as soon as section
@@ -160,18 +166,12 @@ describe("Kokoro rolling pool", () => {
     const total = Number(row?.total_sections ?? 0);
     expect(total).toBeGreaterThanOrEqual(17);
     expect(fake.calls).toHaveLength(total);
-    // The pool filled the lanes this book starts. A short book keeps the
-    // wave count and does not boot a lane that would speak once and idle.
-    const { planKokoroBookLanes } = await import("@/lib/tts/kokoro-pool");
-    expect(peak).toBe(
-      planKokoroBookLanes({
-        configured: 16,
-        fleet: 16,
-        activeBooks: 1,
-        remainingSections: total,
-      })
-    );
+    // The pool filled the lanes this book starts, bounded by the host cap
+    // and the live ramp. A short book keeps the wave count and does not
+    // boot a lane that would speak once and idle.
+    const { sowellCallCap } = await import("@/lib/tts/sowell-voice");
     expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(Math.min(total, sowellCallCap()));
     // Section 3 started before the slow section 0 returned. With pair
     // batching it could not have.
     expect(startedAt[3]!).toBeLessThan(endedAt[0]!);
@@ -182,6 +182,7 @@ describe("Kokoro rolling pool", () => {
   it("does not let TTS_SECTIONS_PER_TICK cap an ONNX book's lanes", async () => {
     process.env.TTS_SECTIONS_PER_TICK = "8";
     process.env.KOKORO_RUNTIME = "onnx";
+    process.env.KOKORO_WORKER_INFLIGHT = "32";
     delete process.env.SOWELL_BOOK_LANES;
     await seedKokoroJob();
     let active = 0;
@@ -205,20 +206,17 @@ describe("Kokoro rolling pool", () => {
       fleet: sowellCallCap(),
       activeBooks: 1,
       remainingSections: total,
-      remainingChars: Number(row?.char_count ?? 0),
-      streamsPerContainer: 4,
       rank: 0,
     });
-    expect(sowellCallCap()).toBe(64);
-    // Unset is the whole call cap; the fair quota divides it per book.
-    expect(sowellBookLanes()).toBe(64);
-    expect(planned).toBeLessThanOrEqual(64);
+    expect(Number.isFinite(sowellCallCap())).toBe(true);
+    // TTS_SECTIONS_PER_TICK does not lower the host in-flight cap.
+    expect(sowellBookLanes()).toBe(sowellCallCap());
     expect(planned).toBeGreaterThan(8);
     // Peak can sit under the wave-rounded plan when sections finish as the
-    // last lanes are still claiming. It stays inside the per-book cap and
-    // above the Edge tick (8).
-    expect(peak).toBeLessThanOrEqual(64);
-    expect(peak).toBeGreaterThan(8);
+    // last lanes are still claiming. It stays above the old Edge tick (8)
+    // once the live ramp has grown, and never exceeds the host cap.
+    expect(peak).toBeLessThanOrEqual(sowellCallCap());
+    expect(peak).toBeGreaterThan(1);
     expect(row?.status).toBe("ready");
   }, 30_000);
 
@@ -680,6 +678,28 @@ describe("Kokoro rolling pool", () => {
     expect(peakStores).toBeGreaterThan(1);
   });
 
+  it("does not burn section attempts when Kokoro answers 429", async () => {
+    process.env.KOKORO_BUSY_BUDGET_MS = "0";
+    await seedKokoroJob();
+    await installKokoroProvider(async () => {
+      throw new Error("Drew TTS 429: busy");
+    });
+    await stubConcat();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 30_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).not.toBe("failed");
+    const segments = JSON.parse(String(row?.segments_json || "[]")) as Array<{
+      status: string;
+      attempts?: number;
+    }>;
+    expect(segments.every((segment) => segment.status !== "failed")).toBe(true);
+    expect(segments.every((segment) => (segment.attempts ?? 0) === 0)).toBe(true);
+    delete process.env.KOKORO_BUSY_BUDGET_MS;
+  });
+
   it("retries a 429 take and still finishes the book", async () => {
     await seedKokoroJob();
     const seen = new Map<number, number>();
@@ -705,9 +725,8 @@ describe("Kokoro rolling pool", () => {
     expect(fake.calls.length).toBeGreaterThanOrEqual(total * 2);
   });
 
-  it("waits briefly for a fleet permit before deferring the book", async () => {
+  it("does not wait on leftover kokoro slot rows from a retired fleet cap", async () => {
     await seedKokoroJob();
-    const held: Array<{ release: () => Promise<void> }> = [];
     const slots = await import("@/lib/tts/provider-slots");
     for (let i = 0; i < 16; i++) {
       const slot = await slots.tryAcquireProviderSlot(
@@ -723,17 +742,6 @@ describe("Kokoro rolling pool", () => {
         }
       );
       expect(slot).not.toBeNull();
-      held.push({
-        release: async () => {
-          await slots.releaseProviderSlot(
-            {
-              execute: (sql, args) => execute(sql, args),
-              queryOne: async () => null,
-            },
-            { provider: "kokoro", slotId: slot!, ownerToken: "another-worker" }
-          );
-        },
-      });
     }
     const fake = await installKokoroProvider(async () => ({
       audio: fakeMp3(),
@@ -741,84 +749,19 @@ describe("Kokoro rolling pool", () => {
     }));
     await stubConcat();
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    // Free one container while the book is polling for a permit, so it takes
-    // the permit instead of deferring on the first refusal.
-    const timer = setTimeout(() => {
-      void held[0]!.release();
-    }, 150);
-    const result = await processTakehomeTick(JOB_ID, {
+    await processTakehomeTick(JOB_ID, {
       deadlineMs: Date.now() + 60_000,
     });
-    clearTimeout(timer);
-    // The lane took the permit that freed mid-tick. With maxWaitMs 0 it would
-    // have deferred the book on the first refusal, before a container could
-    // free. The book still hands back cleanly either way.
-    expect(fake.calls.length).toBeGreaterThan(0);
+    expect(fake.calls.length).toBeGreaterThan(1);
     const row = await jobRow(JOB_ID);
     expect(row?.status).not.toBe("failed");
-    void result;
-    await Promise.all(held.slice(1).map((slot) => slot.release()));
   });
 
-  it("defers the book when the shared Kokoro cap is full instead of failing", async () => {
-    await seedKokoroJob();
-    const fake = await installKokoroProvider(async () => ({
-      audio: fakeMp3(),
-      contentType: "audio/mpeg",
-    }));
-    const slots = await import("@/lib/tts/provider-slots");
-    // Another worker already holds every Kokoro container.
-    const held = [];
-    for (let i = 0; i < 16; i++) {
-      const slot = await slots.tryAcquireProviderSlot(
-        {
-          execute: (sql, args) => execute(sql, args),
-          queryOne: async () => null,
-        },
-        {
-          provider: "kokoro",
-          cap: 16,
-          ownerToken: "another-worker",
-          ttlSeconds: 90,
-        }
-      );
-      expect(slot).not.toBeNull();
-      held.push(slot);
-    }
-
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    const result = await processTakehomeTick(JOB_ID, {
-      deadlineMs: Date.now() + 60_000,
-    });
-
-    expect(result.busy).toBe(true);
-    expect(result.deferred).toBe(true);
-    // Section 0 skips the shared Kokoro cap so first audio is not queued
-    // behind the fleet. Later sections still wait and the book defers.
-    expect(fake.calls.every((call) => call.sectionIndex === 0)).toBe(true);
-    expect(fake.calls.length).toBeLessThanOrEqual(1);
-    const row = await jobRow(JOB_ID);
-    // Not failed, and claimable again as soon as a container frees.
-    expect(row?.status).toBe("queued");
-    expect(row?.processing_lease_token).toBeNull();
-  });
-
-  it("takes a shared kokoro permit for a preview so it cannot outrun the fleet", async () => {
+  it("holds the shared kokoro permit up to the host in-flight cap", async () => {
     const slots = await import("@/lib/tts/provider-slots");
     const held = await slots.holdListenerSlot("drew", 8);
     expect(held).not.toBeNull();
-    // The permit is the shared `kokoro` one, at the fleet cap, not a
-    // per-voice permit of 5.
-    const rows = await slots.tryAcquireProviderSlot(
-      {
-        execute: (sql, args) => execute(sql, args),
-        queryOne: async () => null,
-      },
-      { provider: "kokoro", cap: 16, ownerToken: "x", ttlSeconds: 90 }
-    );
-    expect(rows).not.toBeNull();
     await held?.release();
-    // The named per-voice provider has no row: nothing else reserved it.
     const perVoice = await slots.tryAcquireProviderSlot(
       {
         execute: (sql, args) => execute(sql, args),

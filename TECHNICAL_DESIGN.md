@@ -164,8 +164,8 @@ not a ceiling the code enforces.
 | Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Pushes to `main` auto-deploy via `.github/workflows/deploy-contabo.yml` (waits for `inflight=0` and `extractInflight=0`, fast-forwards `main`, runs `npm ci --omit=dev` on lockfile change, restarts pm2, and verifies `/health`). Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
 | Document extract | Warm child process of the worker (`POST /extract`, `src/worker/extract-child.ts`); Cloudflare `workers/extract` when that POST fails; Vercel as the last resort (§9). |
 | Clone GPU | Default when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set: `echomancer-omnivoice` (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`), L4 by default or A10G, `min_containers=0`, scaledown default and maximum 10s. Otherwise the direct Fish API speaks the clone. A stored `modal` pin remasters a section that still has its stored take, fails an unfinished book only when a section has no stored audio left, and does not change narrator. |
-| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), George (`bm_george`), and Walter (`sowell`). `cpu=2`, `memory=6144` (torch and the measured ONNX default), `min_containers=0`, `max_containers` from `SOWELL_MAX_CONTAINERS` (containers, default 16, clamp 1–16), `scaledown_window` default 5 s. ONNX serves 4 calls per container, so the worker call cap is 48–64. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Long books can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, `KOKORO_GPU_MAX_CONTAINERS` default 8, clamp 1–16, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off) and the book is over 5,000 words. The tick warms the L4 as soon as the speakable text is known and does not claim CPU or local-opener sections while that probe is in flight. Once the probe is ready, the L4 renders sections 0, 1, 2…. A failed warm falls back to the local opener and the CPU fleet. |
-| CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, `extract`, and OmniVoice clone `reference` (cut + Cohere Transcribe 2 Nano) tasks when `CPU_RUNNER=modal`. `min_containers=0`, `CPU_MAX_CONTAINERS` default 4, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
+| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), George (`bm_george`), and Walter (`sowell`). `cpu=2`, `memory=6144` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Long books can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off) and the book is over 5,000 words. The tick warms the L4 as soon as the speakable text is known and does not claim CPU or local-opener sections while that probe is in flight. Once the probe is ready, the L4 renders sections 0, 1, 2…. A failed warm falls back to the local opener and the CPU fleet. |
+| CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, `extract`, and OmniVoice clone `reference` (cut + Cohere Transcribe 2 Nano) tasks when `CPU_RUNNER=modal`. `min_containers=0`, no `max_containers` ceiling, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
 | Fish API | Direct Fish (`FISH_API_KEY`, `src/lib/tts/providers/fish.ts`): clone training (`POST /model`), clone synthesis when the book is pinned to `fish`, clone preview bakes, stored Clara books, Live Listen for clones. Native model id `s2.1-pro-free` (`FISH_NATIVE_FREE_MODEL`). |
 | Edge TTS (legacy) | Microsoft Edge Read Aloud websocket (`src/lib/tts/edge-tts.ts`): stored Andrew/Ava/Libby/Ryan/Michelle books, and new Ava/Libby/Michelle requests until Esther is configured. |
 | Paradee (legacy) | `src/lib/tts/providers/paradee.ts`: only a book already stored as Echomancer Andrew (`echomancer-andrew`). A new request that names that id is coerced to Drew. |
@@ -1065,7 +1065,7 @@ Voice selection is unblocked while extract runs in the background.
    does not sit until the 15s timer.
    The Cloudflare Worker calls the same `runUploadExtract`. A second
    finisher sees `ready` and does not clobber it. The child is outside
-   `WORKER_CONCURRENCY` (`EXTRACT_NODE_CONCURRENCY`, default 1, max 4).
+   `WORKER_CONCURRENCY` (`EXTRACT_NODE_CONCURRENCY`, default 1).
 5. Voice step polls **`GET /api/pdf/upload/[id]`** in the background (landing
    does not wait). The player job poll calls the same `advanceStuckExtract`.
    One `extract_attempts` counter covers Node, Cloudflare, and Vercel.
@@ -1495,7 +1495,7 @@ into ~1,000–1,500-character chunks at paragraph (then sentence, then
 whitespace) boundaries before synthesis (`splitEdgeText`; `chunks.join("")`
 reproduces the trimmed input). Up to `EDGE_CHUNK_CONCURRENCY` (4) chunk
 sockets per section speak in parallel under a shared `edgeSocketSlot()` gate
-(`TTS_EDGE_SOCKET_CONCURRENCY`, default 32 process-wide). Each chunk has its
+(`TTS_EDGE_SOCKET_CONCURRENCY`, default 32, max 64). Each chunk has its
 own inactivity clock (22s) and total cap (`edgeChunkBudgetMs`, 45s–240s), and
 up to 3 attempts with ≤2s backoff — a stalled or failed chunk re-speaks only
 itself, not the section. Turn MP3s are concatenated in claim order; each
@@ -1982,20 +1982,18 @@ time, then a batch. Paradee uses `paradeeFanout()` (code default 3). Edge runs a
 the tick's lanes claim the next claimable index (`nextClaimableIndex`, with
 skips for in-memory claims) the moment a slot frees, so one stalled section
 no longer parks the lanes behind it. Concurrency is
-`TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` (default 8, max 16). With a tick
+`TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` (default 8, clamp 1–16). A 429 or 503
+halves the in-flight count. With a tick
 deadline the pool keeps claiming until the deadline (`shouldStop`); with no
 deadline the per-tick claim budget stays at the provider fan-out so a
 deadline-less worker cannot run away. Kokoro's pool width is
-`sowellBookLanes()` (unset: 16 on torch, the whole ONNX call cap
-otherwise — 64 at 16 containers × 4 streams; a local server keeps its
-lane count, including when `KOKORO_RUNTIME` is still `onnx`). The fair
-quota splits that cap among the books running now, so one book cannot
-hold the fleet. `SOWELL_BOOK_LANES` still lowers that ceiling to an
-explicit value. `TTS_SECTIONS_PER_TICK` does not size
-it. Fair share and the audio cap still do. The shared `kokoro` permit uses
-the same call cap. `provider_slots` clamps a requested cap at 64
-(`PROVIDER_SLOT_CAP_CEILING`), not 32: 32 calls is 8 of the 16 containers,
-which is what book `604b9f1d` actually ran. A section store does not wait
+`sowellBookLanes()` (unset: the Contabo host in-flight cap on Modal; a
+local server keeps its lane count, including when `KOKORO_RUNTIME` is
+still `onnx`). The fair quota splits that cap among the
+books running now. `SOWELL_BOOK_LANES` still lowers a Modal book to an
+explicit value, clamped to the host cap. `TTS_SECTIONS_PER_TICK` does not size
+it. The shared `kokoro` permit uses that host cap. Live width ramps from a
+modest start and halves on a 429. A section store does not wait
 for the live join. `extendLiveJoin` coalesces ready sections into one
 copy-join of up to 16 files. `KOKORO_ISOLATE_IO` is off unless set to `1`. When it is on, `kokoroSkipsWorkerLiveJoin` skips that shared-worker rolling join for Kokoro books; section files still publish here and the end concat still runs. The default keeps the rolling join on the worker. Before the tick clears the lease,
 `sealLiveJoinUploads` waits for a `full.mp3` PUT that has already started
@@ -2080,8 +2078,9 @@ Env knobs (defaults):
 | Env | Default | Meaning |
 |-----|---------|---------|
 | `TTS_LEASE_TTL_SECONDS` | 90 | Lease lifetime |
-| `TTS_SECTIONS_PER_TICK` | fan-out | Edge/Google claim budget. Kokoro lanes ignore it. With a tick deadline the Edge/Google pool keeps claiming until the deadline (no deadline keeps this budget) |
-| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | 8 | Edge/Google sections in flight (1–16). Fish ignores it. Halves on 429/503. |
+| `TTS_SECTIONS_PER_TICK` | 8 | Edge/Google claim budget. Kokoro lanes ignore it. With a tick deadline the Edge/Google pool keeps claiming until the deadline |
+| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | 8 | Edge/Google sections in flight. Clamp 1–16. Fish ignores it. Halves on 429/503. |
+| `KOKORO_WORKER_INFLIGHT` | RAM/WAV budget | Caps in-flight Kokoro calls in this process. Modal `max_containers` stays unset. |
 | `TTS_WORKER_WAVE_BUDGET_MS` | 240000 | Vercel fallback wave clock |
 | `TTS_VM_WAVE_BUDGET_MS` | 900000 | Always-on VM wave clock |
 | `TTS_TAKEHOME_FANOUT` | 4 or 5 | Fish/clone pin; else 4 if live in flight. Does not raise Edge/Google. |
@@ -2155,9 +2154,9 @@ books or doubling provider calls:
   status codes, `x-kokoro-*` / `x-sowell-*` headers, the mastered bundle, and
   the 429 `deferred` when a lane is busy. Speech is
   `onnx_engine.OnnxEngine.speak`, so the forward and the cache key do not
-  change. `planKokoroBookLanes` is called with `streamsPerContainer: 0` in
-  local mode, because lanes are not containers and the audio cap would
-  otherwise shrink a five-lane book to one.   `scripts/kokoro/test_contract.py`
+  change. `planKokoroBookLanes` splits the host in-flight cap. There is no
+  audio-sized lane cap.
+  `scripts/kokoro/test_contract.py`
   and `test_server.py` pin the contract offline against a fake engine;
   `src/lib/tts/kokoro-local.test.ts` pins the URL guard and the cap. See
   `docs/kokoro-local-runbook.md`.
@@ -2182,11 +2181,14 @@ books or doubling provider calls:
   and the ONNX CPU fleet. Books of 5,000 words or fewer keep the local
   opener.
 - **Shared permits.** `provider_slots` (`src/lib/tts/provider-slots.ts`) caps
-  Fish take-home calls at 5 and Edge sections at `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`
-  (default 8). Slot ids on
-  `provider_slots` are `0 .. cap-1`, and the table refuses a cap above 64
-  so the ONNX Kokoro fleet (16 × 4) fits and a Fish or Edge cap does not
-  grow. Acquire steals a row only after
+  Fish take-home calls at 5. Edge sections use `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`
+  (default 8, clamp 1–16), and a 429 or 503
+  halves the in-flight count. A Modal Kokoro call cap is this process's
+  host in-flight budget, so the `kokoro` permit uses that number. A busy
+  container answers 429, which waits and then yields without spending a
+  section attempt. A local Kokoro server
+  still caps the `kokoro` permit at its lane count. Slot ids on
+  `provider_slots` are `0 .. cap-1`. Acquire steals a row only after
   `expires_at`. When more than one job is waiting on a provider, the job
   that already holds more live slots leaves the next free one, and a job
   that has not yet taken its first two slots on that provider is served
@@ -2312,11 +2314,11 @@ books or doubling provider calls:
   `CPU_RUNNER=modal` on the VM: one synthetic `cpusmoke…` job, two short
   tones, remote master, caller disconnect, single-flight, and concat.
   It deletes only that job's rows and `audiobooks/<id>/` keys.
-  `min_containers=0`. `CPU_MAX_CONTAINERS` (default 4),
+  `min_containers=0`. There is no `CPU_MAX_CONTAINERS` ceiling.
   `CPU_FUNCTION_CPU` (default 2), `CPU_FUNCTION_MEMORY_MB` (default 4096),
-  and `CPU_SCALEDOWN_SECONDS` (default 10) are the knobs. The container
-  cap is not a dollar cap. Cold start, idle before scaledown, and a burst
-  up to the cap are the spend. No dollar figure is recorded here.
+  and `CPU_SCALEDOWN_SECONDS` (default 10) are the knobs. Cold start, idle
+  before scaledown, and a burst of containers are the spend. No dollar
+  figure is recorded here.
 - **Unmastered audio is not a ready section.** When mastering is on, the
   provider take is stored at `audiobooks/<jobId>/raw/NNNN.<ext>` and the
   section stays `mastering` until the master task writes
@@ -2327,8 +2329,9 @@ books or doubling provider calls:
   `cpu-host:<CPU_HOST_ID>:<kind>` (`src/lib/cpu/task-slot.ts`). Processes
   on one machine share that host's cap. Another machine has its own.
   ffmpeg and concat use the CPU count (`CPU_HOST_CONCURRENCY` overrides).
-  Whisper, for engines that still transcribe, uses the Edge fan-out (default 8). Extract uses
-  `EXTRACT_NODE_CONCURRENCY` (default 1, max 4). A missing permit table
+  Whisper, for engines that still transcribe, uses the host core count
+  (`TTS_QA_WHISPER_CONCURRENCY` overrides). Extract uses
+  `EXTRACT_NODE_CONCURRENCY` (default 1). A missing permit table
   still runs the work. A full Whisper cap defers the section instead of
   skipping the check and marking it ready. A transcript error or a
   missing sidecar still keeps the take. Provider account caps stay on
@@ -2745,7 +2748,7 @@ corner of the landing and dashboard footers, at low opacity.
   Stream / Live Listen labels, no listen-vs-full tabs, no page-level
   Preview that streams the document.
 - `GET /api/tts/voices?charCount=`
-- Play control: short sample. The five slim voices play `public/voice-previews/<id>.mp3` (preloaded). Fish / clones use `GET /api/tts/live`. A saved clone with `previewUrl` plays that signed URL the way a stock voice plays its file. The selected clone preloads as metadata. On 4G that card may use `preload=auto` and up to 8 visible cards preload as metadata. Save-data, 2G, 3G, and a browser with no network hint (mobile Safari) do not preload the list. Selecting a clone does not POST `/api/capacity/warm`. The list remembers that key, or a ten-minute miss, so the next list does not stat storage. Otherwise it asks `GET /api/tts/clones/[id]/preview`, which streams a remembered key and walks fish v2, then the legacy engine-free key, then an older s2-pro take only when that key is missing. "Preparing preview…" is shown only after `202`. Drama 3 has no key, so its takes can never be found. A miss enqueues one Fish bake of the standard line on the worker and answers `202 PREVIEW_PREPARING`. The picker polls storage and does not enqueue again. A failure is `409 PREVIEW_BAKE_FAILED`; the row shows Try again, and Retry waits out a backoff before one more Fish call. The bake uses this clone's Fish `reference_id` and writes only the fish v2 key. It does not call `synthesizeModalClonePreview` and does not care whether the S2 pool is warm. Creating a clone enqueues the same bake. An older clone with no stored preview bakes on the first Play, one clone at a time. Re-playing a saved voice is a storage read. `src/lib/preview-audio.ts` owns the audio element: one element for every row, and a `play()` rejected by our own `pause()` resolves as `"interrupted"` rather than a toast, which is what produced the `AbortError` message "The play() request was interrupted by a call to pause()".
+- Play control: short sample. The five slim voices play `public/voice-previews/<id>.mp3` (preloaded). Fish / clones use `GET /api/tts/live`. A saved clone with `previewUrl` plays that signed URL the way a stock voice plays its file. The selected clone preloads as metadata. On 4G that card may use `preload=auto` and every visible clone card preloads as metadata. Save-data, 2G, 3G, and a browser with no network hint (mobile Safari) do not preload the list. Selecting a clone does not POST `/api/capacity/warm`. The list remembers that key, or a ten-minute miss, so the next list does not stat storage. Otherwise it asks `GET /api/tts/clones/[id]/preview`, which streams a remembered key and walks fish v2, then the legacy engine-free key, then an older s2-pro take only when that key is missing. "Preparing preview…" is shown only after `202`. Drama 3 has no key, so its takes can never be found. A miss enqueues one Fish bake of the standard line on the worker and answers `202 PREVIEW_PREPARING`. The picker polls storage and does not enqueue again. A failure is `409 PREVIEW_BAKE_FAILED`; the row shows Try again, and Retry waits out a backoff before one more Fish call. The bake uses this clone's Fish `reference_id` and writes only the fish v2 key. It does not call `synthesizeModalClonePreview` and does not care whether the S2 pool is warm. Creating a clone enqueues the same bake. An older clone with no stored preview bakes on the first Play, one clone at a time. Re-playing a saved voice is a storage read. `src/lib/preview-audio.ts` owns the audio element: one element for every row, and a `play()` rejected by our own `pause()` resolves as `"interrupted"` rather than a toast, which is what produced the `AbortError` message "The play() request was interrupted by a call to pause()".
 - Clone sample: `uploadCloneVoice` (presign JSON → PUT R2 → `POST /api/tts/clones`)
 - Next (**Make audiobook**): pending clone sample → `uploadCloneVoice`, then
   `startStockBook` (`src/lib/stock-job-create.ts`) — one `POST /api/jobs`
@@ -3278,7 +3281,7 @@ EXTRACT_WORKER_URL / EXTRACT_WORKER_SECRET  # Cloudflare extract fallback when t
 
 ```
 FISH_API_KEY               # Clara, clones, leftover fish-narrator
-EXTRACT_NODE_CONCURRENCY=1 # Warm VM extract children. Not a TTS slot. Default 1, max 4.
+EXTRACT_NODE_CONCURRENCY=1 # Warm VM extract children. Not a TTS slot. Default 1.
 # EXTRACT_NODE_HANDOFF_SECONDS=75
 # EXTRACT_CF_RESEND_SECONDS=45
 # EXTRACT_NODE_HEARTBEAT_STALE_SECONDS=180
@@ -3315,7 +3318,7 @@ TTS_VM_WAVE_BUDGET_MS / TTS_TAKEHOME_FANOUT
 TTS_* worker knobs (see §19)
 TTS_PRICE_* / STREAM_MAX_AUDIO_SECONDS
 NEXT_PUBLIC_STUDIO_ENABLED   # "true" enables Studio UI and APIs; unset/false keeps it hidden
-KOKORO_GPU_URL / KOKORO_GPU_TOKEN / KOKORO_GPU_MAX_CONTAINERS / KOKORO_GPU_SCALEDOWN_SECONDS
+KOKORO_GPU_URL / KOKORO_GPU_TOKEN / KOKORO_GPU_SCALEDOWN_SECONDS
 KOKORO_GPU=0                 # Rollback: keep every Kokoro section on the CPU path
 KOKORO_LOCAL_OPENER_URL      # Optional local ONNX daemon URL for Kokoro section 0 opener
 KOKORO_TOKEN                 # Opener bearer when set; otherwise that voice's Modal token
@@ -3421,10 +3424,10 @@ it, and then scales to zero after its scaledown window.
 
 | App | Min | Max | Scaledown | Notes |
 |-----|-----|-----|-----------|-------|
-| `echomancer-omnivoice` (L4 default, A10G allowed) | 0 | `OMNIVOICE_MAX_CONTAINERS`, default **2** (clamp 1–4) | `OMNIVOICE_SCALEDOWN_SECONDS`, default 10 s (clamp 2–10) | Default clone GPU when configured. Live autoscaler is not verified here. |
-| `echomancer-sowell` (CPU Kokoro) | 0 | `SOWELL_MAX_CONTAINERS`, default 16 (clamp 1–16) | default 5 s (clamp 2–1200) | Drew, Walter, George, Esther (opener + CPU fleet). |
-| `echomancer-kokoro-gpu` (L4 GPU Kokoro) | 0 | `KOKORO_GPU_MAX_CONTAINERS`, default **8** (clamp 1–16) | `KOKORO_GPU_SCALEDOWN_SECONDS`, default 5 s (clamp 2–1200) | Optional L4 fp32 handoff for Kokoro books over 5,000 words when `kokoroGpuEnabled()` is true and the warm probe is ready. The L4 then renders sections 0+ (`modal/kokoro_gpu_worker.py`, #440, #452, #453). |
-| `echomancer-cpu` (CPU) | 0 | `CPU_MAX_CONTAINERS`, default 4 | 10 s | Mastering, Whisper for engines that still transcribe, join, extract, and OmniVoice clone reference cutting (`reference`, #426) when `CPU_RUNNER=modal`. The five-minute New Book warm is a worker keepalive when the worker is told this window. A fleet size, not a spend cap. |
+| `echomancer-omnivoice` (L4 default, A10G allowed) | 0 | workspace account limit | `OMNIVOICE_SCALEDOWN_SECONDS`, default 10 s (clamp 2–10) | Default clone GPU when configured. Live autoscaler is not verified here. |
+| `echomancer-sowell` (CPU Kokoro) | 0 | workspace account limit | default 5 s (clamp 2–1200) | Drew, Walter, George, Esther (opener + CPU fleet). |
+| `echomancer-kokoro-gpu` (L4 GPU Kokoro) | 0 | workspace account limit | `KOKORO_GPU_SCALEDOWN_SECONDS`, default 5 s (clamp 2–1200) | Optional L4 fp32 handoff for Kokoro books over 5,000 words when `kokoroGpuEnabled()` is true and the warm probe is ready. The L4 then renders sections 0+ (`modal/kokoro_gpu_worker.py`, #440, #452, #453). |
+| `echomancer-cpu` (CPU) | 0 | workspace account limit | 10 s | Mastering, Whisper for engines that still transcribe, join, extract, and OmniVoice clone reference cutting (`reference`, #426) when `CPU_RUNNER=modal`. The five-minute New Book warm is a worker keepalive when the worker is told this window. |
 
 `modal_gpu_leases` may still exist in Turso from an older deploy. Boot keeps
 the table. The running worker does not query it.

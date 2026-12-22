@@ -11,8 +11,9 @@ The container runs `src/worker/cpu-once.ts`, which claims the `cpu_tasks`
 row and reads and writes object storage. It does not share a temp
 directory with the take-home VM.
 
-Scale to zero: `min_containers` is 0. `CPU_MAX_CONTAINERS` (default 4)
-is the fleet cap. `CPU_FUNCTION_CPU` and `CPU_FUNCTION_MEMORY_MB` are the
+Scale to zero: `min_containers` is 0. Modal scales the fleet to the
+workspace account limit. There is no container-count ceiling.
+`CPU_FUNCTION_CPU` and `CPU_FUNCTION_MEMORY_MB` are the
 per-container billing dimensions. `CPU_SCALEDOWN_SECONDS` (default 10,
 clamped to Modal's 2..1200) is how long an idle container stays up. Idle
 cost is zero once the container is gone. A create-flow warm that must
@@ -77,7 +78,6 @@ MEMORY_MB = int(os.environ.get("CPU_FUNCTION_MEMORY_MB", "4096"))
 # Section work (master, whisper, extract). Concat has its own longer budget.
 TIMEOUT_S = int(os.environ.get("CPU_FUNCTION_TIMEOUT_S", "900"))
 CONCAT_TIMEOUT_S = int(os.environ.get("CPU_CONCAT_TIMEOUT_S", "3600"))
-MAX_CONTAINERS = int(os.environ.get("CPU_MAX_CONTAINERS", "4"))
 # Modal's allowed scaledown_window, in seconds. 10s is the idle tail after
 # real work. The 5-minute New Book warm is a keepalive on the worker, not a
 # longer window on every extract, master, and concat container.
@@ -117,7 +117,6 @@ app = modal.App(APP_NAME)
 
 # The web function returns 202 and spawns `work`. The stitch runs on
 # that input, so cancelling the HTTP call does not stop it.
-# CPU_MAX_CONTAINERS is a fleet size, not a monetary spend cap.
 def _child_budget(task_id: str) -> int:
     if task_id.startswith("concat:"):
         return CONCAT_TIMEOUT_S
@@ -138,7 +137,6 @@ _FUNCTION = dict(
     memory=MEMORY_MB,
     timeout=FUNCTION_TIMEOUT_S,
     min_containers=0,
-    max_containers=MAX_CONTAINERS,
     scaledown_window=SCALEDOWN_S,
     secrets=[modal.Secret.from_name("echomancer-cpu")],
 )

@@ -29,8 +29,10 @@ export function splitOmniVoicePending(
   return { leading, misses };
 }
 
-/** Parallel storage reads for one OmniVoice cache round. */
-export const OMNIVOICE_CACHE_PROBE_CONCURRENCY = 8;
+/** Parallel storage reads follow the pending list. There is no invented cap. */
+export function omniVoiceCacheProbeConcurrency(pendingCount: number): number {
+  return Math.max(1, Math.floor(pendingCount) || 1);
+}
 
 /**
  * The unresolved indexes this round has to read.
@@ -53,7 +55,10 @@ export function nextOmniVoiceCacheProbe(opts: {
   widen: boolean;
   concurrency?: number;
 }): number[] {
-  const concurrency = Math.max(1, opts.concurrency ?? OMNIVOICE_CACHE_PROBE_CONCURRENCY);
+  const concurrency = Math.max(
+    1,
+    opts.concurrency ?? omniVoiceCacheProbeConcurrency(opts.pending.length)
+  );
   const probe: number[] = [];
   let confirmed = 0;
   for (const index of opts.pending) {
@@ -87,7 +92,8 @@ export async function scanOmniVoiceSectionCache(opts: {
   concurrency?: number;
 }): Promise<{ leading: number[]; misses: number[]; reads: number }> {
   const retry = opts.retry ?? (() => false);
-  const concurrency = opts.concurrency ?? OMNIVOICE_CACHE_PROBE_CONCURRENCY;
+  const concurrency =
+    opts.concurrency ?? omniVoiceCacheProbeConcurrency(opts.pending.length);
   const isHit = (index: number) => opts.knownHit.has(index) && !retry(index);
   let widen = false;
   let reads = 0;

@@ -61,6 +61,8 @@ delete process.env.DREW_PROSODY_RULES;
 // Polling paths must not synthesize during tests; workers are driven explicitly.
 process.env.TTS_POLL_NUDGE_BUDGET_MS = "0";
 process.env.TTS_RETRY_BACKOFF_MS = "0";
+// Kokoro 429 backoff is real in production. Tests retry immediately.
+process.env.KOKORO_BUSY_BACKOFF_MS = "0";
 // Whole-book mastering is VM-only. Tests must not inherit a host flag.
 delete process.env.VERCEL;
 delete process.env.WORKER;

@@ -35,16 +35,15 @@ runtime until idle scale-down. ``min_containers`` is 0. One request at a
 time per container, because the model is not reentrant. A second request
 gets 429 so the caller can use another container in the fleet.
 
-Fleet. ``SOWELL_MAX_CONTAINERS`` (default 16, clamped to 1..16) is the cap.
-The worker's ``SOWELL_BOOK_LANES`` (unset: 16 on torch, a quarter of the
-ONNX call cap otherwise, clamped to that cap) is how many calls one book
-may hold. The worker does not apply ``TTS_SECTIONS_PER_TICK`` to that count.
-The ``kokoro`` provider-slot rows are the cross-process share, so several
-books cannot open more calls than the fleet. A torch book alone can hold
-every container. An ONNX book alone holds a quarter of the streams unless
-``SOWELL_BOOK_LANES`` is set. Concurrent books split the fleet, and a new
-book takes lanes as other books' sections finish. Containers keep ``memory=6144`` each: lanes are containers, not extra
-memory.
+Fleet. Modal scales this app to the workspace account limit. There is no
+``max_containers`` ceiling. The
+worker's ``SOWELL_BOOK_LANES`` (unset: one lane per remaining section) is
+how many calls one book may hold. The worker does not apply
+``TTS_SECTIONS_PER_TICK`` to that count. A local server
+(``KOKORO_LOCAL=1``) still caps lanes at that host's concurrency.
+Containers keep ``memory=6144`` each: lanes are containers, not extra
+memory. Per-container stream limits stay: torch is one call, ONNX is
+``KOKORO_STREAMS``.
 
 Sections. The worker packs a Kokoro-CPU book at ``KOKORO_CPU_SECTION_CHARS``
 (default 700, clamped 300..2000), with a shorter first section so first audio
@@ -176,35 +175,12 @@ TORCH_THREADS = os.environ.get("SOWELL_TORCH_THREADS", "4")
 PACK = os.environ.get("SOWELL_PACK", "/opt/sowell/voices/am_sowell_avg.pt")
 MANIFEST = os.environ.get("SOWELL_MANIFEST", "/opt/sowell/voices/manifest.json")
 
-#: Fleet ceiling. `SOWELL_MAX_CONTAINERS` is read at deploy time, clamped to
-#: 1..16 so a typo cannot ask Modal for a roster this app was not sized for.
-#: The worker's `SOWELL_FLEET_CONTAINERS_CEILING` is the same number.
-MAX_CONTAINERS_CEILING = 16
-MAX_CONTAINERS_DEFAULT = 16
-
 #: Modal's allowed `scaledown_window` range, in seconds.
 SCALEDOWN_MIN = 2
 SCALEDOWN_MAX = 1200
 #: 5 s of idle. The measured book left the idle tail as the dominant cost, so
 #: a container that is done should go away instead of holding a lane.
 SCALEDOWN_DEFAULT = 5
-
-
-def max_containers(env: dict | None = None) -> int:
-    """Deploy-time `max_containers`. Default 16, clamped to 1..16.
-
-    The number is containers, on both runtimes. ONNX serves
-    ``KOKORO_STREAMS`` (4) calls in each one, so 12 containers are 48 calls
-    and 16 containers are 64. Dividing the call cap by the stream count
-    left ONNX at 4 containers, which was slower than today's torch fleet.
-    """
-    env = env or os.environ
-    raw = env.get("SOWELL_MAX_CONTAINERS", "")
-    try:
-        n = int(str(raw).strip())
-    except (TypeError, ValueError):
-        n = MAX_CONTAINERS_DEFAULT
-    return max(1, min(MAX_CONTAINERS_CEILING, n))
 
 
 def scaledown_seconds(env: dict | None = None) -> int:
@@ -284,7 +260,6 @@ def _authorized(request: Request) -> bool:
     memory=memory_mb(),
     timeout=180,
     min_containers=0,
-    max_containers=max_containers(),
     scaledown_window=scaledown_seconds(),
     # The model load is the cold start. A memory snapshot restores it instead
     # of reading the checkpoint again. The gate lock is created after restore:

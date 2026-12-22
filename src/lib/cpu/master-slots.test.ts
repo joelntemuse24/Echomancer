@@ -5,16 +5,28 @@ import { resetSlotFairnessForTests } from "@/lib/tts/slot-fairness";
 import { holdProviderSlot } from "@/lib/tts/provider-slots";
 import {
   CPU_MASTER_SLOT,
+  masterSlotCap,
   noteCpuMasterWarm,
   resetCpuMasterWarmForTests,
   runWithMasterSlots,
 } from "@/lib/cpu/master-slots";
+import { availableParallelism } from "node:os";
 
 describe("parallel section masters", () => {
   afterEach(async () => {
+    delete process.env.CPU_MASTER_CONCURRENCY;
+    delete process.env.CPU_RUNNER;
     resetCpuMasterWarmForTests();
     resetSlotFairnessForTests();
     await resetDatabase();
+  });
+
+  it("bounds Modal mastering dispatch to the host core count", () => {
+    process.env.CPU_RUNNER = "modal";
+    expect(masterSlotCap()).toBe(Math.max(1, availableParallelism()));
+    expect(Number.isFinite(masterSlotCap())).toBe(true);
+    process.env.CPU_MASTER_CONCURRENCY = "6";
+    expect(masterSlotCap()).toBe(6);
   });
 
   it("masters one section at a time until a master has finished", async () => {
@@ -105,6 +117,30 @@ describe("parallel section masters", () => {
     await big;
     expect(started.indexOf("fresh")).toBeGreaterThanOrEqual(0);
     expect(started.indexOf("fresh")).toBeLessThan(started.indexOf("big-2"));
+  });
+
+  it("does not start more masters than the host cap", async () => {
+    noteCpuMasterWarm();
+    const started: number[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const indexes = Array.from({ length: 12 }, (_, index) => index);
+    const running = runWithMasterSlots(
+      "wide",
+      indexes,
+      async (index) => {
+        started.push(index);
+        await gate;
+      },
+      4
+    );
+    await vi.waitFor(() => expect(started).toHaveLength(4));
+    expect(started).toHaveLength(4);
+    release();
+    await running;
+    expect(started).toHaveLength(12);
   });
 
   it("does not start a master when the fleet cap is already taken", async () => {

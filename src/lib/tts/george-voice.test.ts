@@ -181,8 +181,8 @@ describe("george voice", () => {
     expect(worker).toContain("x-kokoro-voice");
     expect(worker).toContain("x-kokoro-pronunciation");
     expect(worker).toContain("PRONUNCIATION_ID");
-    expect(worker).toContain("max_containers=max_containers()");
-    expect(worker).toContain("MAX_CONTAINERS_CEILING = 16");
+    expect(worker).not.toContain("max_containers=");
+    expect(worker).not.toContain("SOWELL_MAX_CONTAINERS=");
     // The allowlist itself runs in the GPU image, which imports torch. Without
     // it there is nothing to run: skipping says so, where a failure used to
     // report a broken allowlist that was never exercised.

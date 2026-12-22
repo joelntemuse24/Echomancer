@@ -40,7 +40,7 @@ export type WarmPostResult = "ready" | "unreachable" | "unconfigured";
  *
  * A click warms the next section's container, not the book's whole lane plan.
  * A book that later runs at 16 lanes lets Modal place the rest on the first
- * real call (the app's `max_containers` is the ceiling), so `min_containers`
+ * real call (Modal places the rest of the fleet), so `min_containers`
  * stays 0 and a stray page view cannot stand up a whole fleet.
  */
 export const KOKORO_WARM_CONTAINERS = 1;

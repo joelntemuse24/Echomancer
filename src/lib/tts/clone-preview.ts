@@ -74,8 +74,7 @@ export const CLONE_PREVIEW_STATUS_CACHE = "private, no-store";
  */
 export const CLONE_PREVIEW_CDN_CACHE = "no-store";
 
-/** How many unknown clones a voices request may stat at once. */
-export const CLONE_PREVIEW_PROBE_CONCURRENCY = 4;
+/** Unknown-clone stats follow the pending list. There is no invented cap. */
 
 /** Same ceiling the live route applies to any sample text. */
 export const MAX_PREVIEW_CHARS = 2_000;
@@ -489,7 +488,7 @@ export async function attachClonePreviewUrls<T extends ClonePreviewVoice>(
     pending.push({ voice, index, row });
   });
 
-  await mapPool(pending, CLONE_PREVIEW_PROBE_CONCURRENCY, async ({ voice, index, row }) => {
+  await mapPool(pending, Math.max(1, pending.length), async ({ voice, index, row }) => {
     const plan = planClonePreview({ catalogVoiceId: voice.id, text: PREVIEW_TEXT });
     const located = await locateClonePreview(keyInputFor(voice, plan));
     if (located === "error") return;

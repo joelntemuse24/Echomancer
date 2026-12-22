@@ -113,11 +113,9 @@ def test_worker_applies_threads_before_loading_a_model() -> None:
 
 def test_worker_fleet_and_idle_defaults() -> None:
     worker = (ROOT / "modal" / "sowell_worker.py").read_text()
-    # Sixteen containers by default, matching the worker's sixteen book lanes.
-    assert "MAX_CONTAINERS_DEFAULT = 16" in worker
-    # The deploy knob is clamped to 1..16, so a typo cannot oversize the app.
-    assert "MAX_CONTAINERS_CEILING = 16" in worker
-    assert "max_containers=max_containers()" in worker
+    # Modal scales to the account limit. There is no fleet ceiling.
+    assert "max_containers=" not in worker
+    assert "SOWELL_MAX_CONTAINERS" not in worker
     # Five seconds of idle. The measured book's idle tail dominated its cost.
     assert "SCALEDOWN_DEFAULT = 5" in worker
     assert "scaledown_window=scaledown_seconds()" in worker
@@ -217,15 +215,14 @@ def _load_worker_with_fake_modal(monkeypatch):
 
 
 def test_worker_class_resolves_with_the_declared_fleet(monkeypatch) -> None:
-    monkeypatch.delenv("SOWELL_MAX_CONTAINERS", raising=False)
     monkeypatch.delenv("SOWELL_SCALEDOWN_SECONDS", raising=False)
     worker = _load_worker_with_fake_modal(monkeypatch)
 
     assert worker.APP_NAME == "echomancer-sowell"
     kwargs = worker.app.cls_kwargs
-    # Plain deploy is torch: 16 containers, one call each, 6144 MB.
+    # Plain deploy is torch: one call each, 6144 MB. No container ceiling.
     # ONNX is opt-in and uses ONNX_MEMORY_MB_DEFAULT until it is measured.
-    assert kwargs["max_containers"] == 16
+    assert "max_containers" not in kwargs
     assert kwargs["scaledown_window"] == 5
     assert kwargs["min_containers"] == 0
     assert kwargs["memory"] == worker.TORCH_MEMORY_MB
@@ -237,46 +234,13 @@ def test_worker_class_resolves_with_the_declared_fleet(monkeypatch) -> None:
     assert worker.TORCH_THREADS == "4"
 
 
-def test_max_containers_env_is_honoured_up_to_sixteen(monkeypatch) -> None:
-    """The ceiling is containers. ONNX 16 is 16 containers, 64 calls."""
-    monkeypatch.setenv("KOKORO_RUNTIME", "onnx")
-    monkeypatch.setenv("SOWELL_MAX_CONTAINERS", "16")
-    worker = _load_worker_with_fake_modal(monkeypatch)
-    assert worker.app.cls_kwargs["max_containers"] == 16
-    assert worker.kokoro_streams() == 4
-
-
-def test_max_containers_env_clamps_above_sixteen(monkeypatch) -> None:
-    monkeypatch.setenv("KOKORO_RUNTIME", "onnx")
-    monkeypatch.setenv("SOWELL_MAX_CONTAINERS", "64")
-    worker = _load_worker_with_fake_modal(monkeypatch)
-    assert worker.app.cls_kwargs["max_containers"] == 16
-
-
-def test_max_containers_env_floors_and_ignores_junk(monkeypatch) -> None:
-    monkeypatch.setenv("KOKORO_RUNTIME", "onnx")
-    for value, expected in (("0", 1), ("-3", 1), ("abc", 16), ("", 16)):
-        monkeypatch.setenv("SOWELL_MAX_CONTAINERS", value)
-        worker = _load_worker_with_fake_modal(monkeypatch)
-        assert worker.app.cls_kwargs["max_containers"] == expected, value
-
-
-def test_max_containers_reads_a_respected_fleet_between_one_and_sixteen(monkeypatch) -> None:
-    monkeypatch.setenv("KOKORO_RUNTIME", "onnx")
-    for n in (1, 6, 12, 15, 16):
-        monkeypatch.setenv("SOWELL_MAX_CONTAINERS", str(n))
-        worker = _load_worker_with_fake_modal(monkeypatch)
-        assert worker.app.cls_kwargs["max_containers"] == n
-
-
 def test_onnx_runtime_uses_four_streams_and_6144_mb(monkeypatch) -> None:
     monkeypatch.setenv("KOKORO_RUNTIME", "onnx")
     monkeypatch.delenv("ONNX_MEMORY_MB", raising=False)
-    monkeypatch.delenv("SOWELL_MAX_CONTAINERS", raising=False)
     worker = _load_worker_with_fake_modal(monkeypatch)
     assert worker.kokoro_streams() == 4
     assert worker.memory_mb() == 6144
-    assert worker.app.cls_kwargs["max_containers"] == 16
+    assert "max_containers" not in worker.app.cls_kwargs
     assert worker.app.cls_kwargs["memory"] == 6144
     text = (ROOT / "modal" / "sowell_worker.py").read_text()
     snap = text.split("def load", 1)[1].split("def open_gate", 1)[0]
@@ -306,11 +270,10 @@ def test_onnx_runtime_uses_four_streams_and_6144_mb(monkeypatch) -> None:
 
 def test_torch_runtime_keeps_one_call_and_6144_mb(monkeypatch) -> None:
     monkeypatch.setenv("KOKORO_RUNTIME", "torch")
-    monkeypatch.delenv("SOWELL_MAX_CONTAINERS", raising=False)
     worker = _load_worker_with_fake_modal(monkeypatch)
     assert worker.kokoro_streams() == 1
     assert worker.memory_mb() == 6144
-    assert worker.app.cls_kwargs["max_containers"] == 16
+    assert "max_containers" not in worker.app.cls_kwargs
     assert worker.app.cls_kwargs["memory"] == 6144
 
 

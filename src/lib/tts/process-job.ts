@@ -170,11 +170,19 @@ import {
   sowellCallCap,
 } from "@/lib/tts/sowell-voice";
 import {
-  kokoroStreamsPerContainer,
+  isKokoroBusyError,
+  KOKORO_BUSY_HOLD_SEC,
+  waitKokoroBusyRetry,
+} from "@/lib/tts/kokoro-busy";
+import {
+  kokoroLiveInFlightLimit,
+  noteKokoroBusy,
+  noteKokoroTakeOk,
+} from "@/lib/tts/kokoro-inflight";
+import {
   planKokoroBookLanes,
   runRollingRenderPool,
 } from "@/lib/tts/kokoro-pool";
-import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import {
   claimKokoroLocalOpenerSlot,
   kokoroLocalOpenerBusy,
@@ -891,7 +899,8 @@ function takehomeMayOverlap(): boolean {
  * this process or another worker) is what lets one book take its fair share of
  * the fleet instead of all of it. A read failure is not a reason
  * to fail a book: it just means this book sees itself alone, and the shared
- * `kokoro` provider-slot rows still cap the fleet.
+ * local `kokoro` provider-slot rows still cap a host fleet. Modal has no
+ * fleet ceiling.
  *
  * A book parked `waiting` (its upload is still being extracted) holds no
  * container, so it is not counted: otherwise one un-read file would halve a
@@ -2066,16 +2075,14 @@ async function runClaimedTick(
   /** Kokoro CPU voices share one Modal fleet. Two numbers matter and they are
    * different:
    *
-   * - `kokoroFleetCap` is the call cap: `SOWELL_MAX_CONTAINERS` on torch (16),
-   *   and containers × streams on ONNX (48 at 12 containers, 64 at 16). The
-   *   `kokoro` provider-slot rows use the same number.
+   * - `kokoroFleetCap` is the call cap. A local server is its lane count.
+   *   Modal has no `max_containers` ceiling; this process still caps
+   *   in-flight WAVs from host RAM. `kokoro` provider-slot rows use that
+   *   number.
    * - `sowellCap` is what **one** book may ask for (`SOWELL_BOOK_LANES`).
    *
-   * A book's lanes are then its fair share of the fleet among the Kokoro
-   * books running right now, so one long book cannot hold every container for
-   * its whole wave while another user's book waits. Because the budget is
-   * re-read before every claim, a book that starts mid-wave takes lanes as
-   * another book's sections finish.
+   * A local book still takes a fair share of that host. A Modal book uses
+   * the host in-flight cap, and Modal scales the fleet.
    */
   const kokoroFleetCap = kokoroBook ? sowellCallCap() : 0;
   const sowellCap = kokoroBook ? sowellBookLanes() : 0;
@@ -2296,25 +2303,20 @@ async function runClaimedTick(
    * claim so a book that starts mid-wave gets lanes as another book's
    * sections finish.
    */
-  const kokoroBookChars = sections.reduce((sum, section) => sum + section.length, 0);
   let kokoroOthersReady = false;
   const kokoroLaneBudget = async (): Promise<number> => {
     const others = kokoroOthersReady
       ? await countOtherKokoroBooks(jobId)
       : await othersPromise;
     kokoroOthersReady = true;
-    return planKokoroBookLanes({
+    const planned = planKokoroBookLanes({
       configured: sowellCap,
       fleet: kokoroFleetCap,
       activeBooks: others + 1,
       remainingSections: total,
       rank: kokoroRank,
-      // One container per ~80 s of audio when the ONNX image serves several
-      // calls per container. A 16-minute book is 12 containers. A local
-      // server has no containers, so its lanes are not audio-capped.
-      remainingChars: kokoroBookChars,
-      streamsPerContainer: kokoroLocalEnabled() ? 0 : kokoroStreamsPerContainer(),
     });
+    return Math.max(1, Math.min(planned, kokoroLiveInFlightLimit()));
   };
   if (kokoroBook) {
     // Lanes for this book: the configured per-book cap, its fair share of the
@@ -2739,8 +2741,8 @@ async function runClaimedTick(
         ? edgeGoogleInFlightLimit()
         : FISH_ACCOUNT_CONCURRENCY;
   const maxClaim = kokoroBook
-      ? Math.min(claimRequest, sowellCap, Math.max(1, total))
-      : Math.min(claimRequest, fanout, claimCeiling);
+      ? Math.min(claimRequest, sowellCap, kokoroFleetCap, Math.max(1, total))
+      : Math.min(claimRequest, fanout, claimCeiling, Math.max(1, total));
   const stopAt = opts?.deadlineMs
     ? opts.deadlineMs - tickWriteHeadroomMs(opts.deadlineMs - Date.now())
     : undefined;
@@ -3457,6 +3459,7 @@ async function runClaimedTick(
         // Speech is finished. The container permit goes back **now**, so the
         // next section can speak while this one is mastered. Mastering and
         // the final join are separate CPU placements.
+        if (kokoroBook) noteKokoroTakeOk();
         await releaseSlot();
         life.mastering();
         handedOff = true;
@@ -5495,6 +5498,8 @@ async function synthesizeSection(args: {
     args.localOpenerOnly || args.kokoroGpuOnly
       ? 1
       : (args.maxAttempts ?? SECTION_ATTEMPTS);
+  const kokoroBusyStartedAt = Date.now();
+  let kokoroBusyAttempt = 0;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (args.deadlineMs != null && Date.now() >= args.deadlineMs) break;
     if (attempt > 0) {
@@ -5734,6 +5739,30 @@ async function synthesizeSection(args: {
           return { ok: false, error: lastError, kokoroGpuMiss: true };
         }
         if (err instanceof ProviderSlotBusyError) throw err;
+        if (isKokoroBusyError(err)) {
+          noteKokoroBusy();
+          lastError = err instanceof Error ? err.message : String(err);
+          const again = await waitKokoroBusyRetry({
+            attempt: kokoroBusyAttempt,
+            startedAt: kokoroBusyStartedAt,
+            signal: args.abortSignal,
+          });
+          kokoroBusyAttempt += 1;
+          if (again) {
+            attempt -= 1;
+            continue;
+          }
+          console.warn(
+            `[Job ${args.jobId}] section ${args.index} Kokoro 429 — holding without spending an attempt`
+          );
+          return {
+            ok: false,
+            error: lastError,
+            held: true,
+            queued: true,
+            holdSec: KOKORO_BUSY_HOLD_SEC,
+          };
+        }
         const spared = refusalWithoutAttempt(err, args.jobId, args.index);
         if (spared) return spared;
         if (err instanceof FishRateLimitError) {
@@ -5801,6 +5830,30 @@ async function synthesizeSection(args: {
       if (args.kokoroGpuOnly) {
         lastError = err instanceof Error ? err.message : String(err);
         return { ok: false, error: lastError, kokoroGpuMiss: true };
+      }
+      if (isKokoroBusyError(err)) {
+        noteKokoroBusy();
+        lastError = err instanceof Error ? err.message : String(err);
+        const again = await waitKokoroBusyRetry({
+          attempt: kokoroBusyAttempt,
+          startedAt: kokoroBusyStartedAt,
+          signal: args.abortSignal,
+        });
+        kokoroBusyAttempt += 1;
+        if (again) {
+          attempt -= 1;
+          continue;
+        }
+        console.warn(
+          `[Job ${args.jobId}] section ${args.index} Kokoro 429 — holding without spending an attempt`
+        );
+        return {
+          ok: false,
+          error: lastError,
+          held: true,
+          queued: true,
+          holdSec: KOKORO_BUSY_HOLD_SEC,
+        };
       }
       const spared = refusalWithoutAttempt(err, args.jobId, args.index);
       if (spared) return spared;
