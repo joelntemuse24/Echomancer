@@ -39,11 +39,15 @@ the occupied input slot makes Modal start another L4 rather than bouncing
 the burst. Modal scales the L4 fleet to the workspace account limit. There
 is no `max_containers` ceiling.
 
-The image is the CPU fleet's Dockerfile built with `--build-arg
-TORCH_INDEX=cu126 --build-arg TORCH_CUDA=1 --build-arg TORCH_VERSION=2.14.1`,
+The image is the CPU fleet's Dockerfile with the three torch `ARG` defaults
+rewritten to `TORCH_VERSION=2.14.1`, `TORCH_INDEX=cu126`, and `TORCH_CUDA=1`,
 so `torch.cuda.is_available()` is true and the Dockerfile asserts the CUDA
-wheel is present. The class refuses to boot without CUDA rather than falling
-back to the CPU graph.
+wheel is present. Modal 1.6.1 hashes `dockerfile_commands` and the context
+mount, and it does not include `build_args` in that cache key, so passing the
+CPU Dockerfile unchanged would hand this app the cached CPU image. The
+rendered file keeps `workers/sowell/Dockerfile` as the single source of truth
+and still sends `build_args` as well. The class refuses to boot without CUDA
+rather than falling back to the CPU graph.
 
 **The GPU image runs torch 2.14.1, not the CPU fleet's 2.15.0.** No CUDA
 build of 2.15.0 exists on any PyTorch index (2.14.1 is the newest CUDA
@@ -58,10 +62,13 @@ bearer check).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import queue
+import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -83,8 +90,98 @@ CUDA_TORCH_INDEX = os.environ.get("KOKORO_GPU_TORCH_INDEX", "cu126")
 #: wheel on any index. The torch version is not part of an audio cache key, so
 #: the two fleets' takes are interchangeable.
 CUDA_TORCH_VERSION = os.environ.get("KOKORO_GPU_TORCH_VERSION", "2.14.1")
+_SOWELL_DOCKERFILE = _ROOT / "workers" / "sowell" / "Dockerfile"
+_CUDA_DOCKERFILE_ARGS = ("TORCH_VERSION", "TORCH_INDEX", "TORCH_CUDA")
+
+
+def _arg_default_pattern(name: str) -> re.Pattern[str]:
+    return re.compile(rf"^ARG[ \t]+{re.escape(name)}=.*$", re.MULTILINE)
+
+
+def _render_cuda_dockerfile(
+    source: str,
+    *,
+    torch_version: str = CUDA_TORCH_VERSION,
+    torch_index: str = CUDA_TORCH_INDEX,
+    torch_cuda: str = "1",
+) -> str:
+    """Rewrite the CPU Dockerfile's torch ARG defaults for the L4 image.
+
+    Modal 1.6.1 keys `ImageGetOrCreate` on `dockerfile_commands` and the
+    context mount. `build_args` are not in that key, so the CUDA values have
+    to be the ARG defaults themselves. A missing ARG line is a hard error:
+    a silent skip would rebuild the CPU image under this app.
+    """
+    values = {
+        "TORCH_VERSION": torch_version,
+        "TORCH_INDEX": torch_index,
+        "TORCH_CUDA": torch_cuda,
+    }
+    rendered = source
+    for name in _CUDA_DOCKERFILE_ARGS:
+        pattern = _arg_default_pattern(name)
+        matches = pattern.findall(rendered)
+        if len(matches) != 1:
+            raise ValueError(
+                f"workers/sowell/Dockerfile must contain exactly one "
+                f"'ARG {name}=...' default line, found {len(matches)}"
+            )
+        rendered = pattern.sub(f"ARG {name}={values[name]}", rendered, count=1)
+    return rendered
+
+
+def _write_atomic(path: Path, content: str) -> None:
+    """Write `content` to `path` via a sibling temp file and replace."""
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _cuda_dockerfile_path(
+    *,
+    source_path: Path | None = None,
+    torch_version: str = CUDA_TORCH_VERSION,
+    torch_index: str = CUDA_TORCH_INDEX,
+    torch_cuda: str = "1",
+) -> Path:
+    """Render the CUDA Dockerfile into a deterministic temp path.
+
+    The filename is a short sha256 of the rendered text, so two imports of
+    the same source share one file and a changed ARG default writes a new
+    one. The write is temp-plus-replace so a parallel import never reads a
+    half-written Dockerfile.
+    """
+    source = (source_path or _SOWELL_DOCKERFILE).read_text(encoding="utf-8")
+    rendered = _render_cuda_dockerfile(
+        source,
+        torch_version=torch_version,
+        torch_index=torch_index,
+        torch_cuda=torch_cuda,
+    )
+    digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()[:16]
+    dest = Path(tempfile.gettempdir()) / f"kokoro-gpu-cuda-{digest}.Dockerfile"
+    if dest.is_file() and dest.read_text(encoding="utf-8") == rendered:
+        return dest
+    _write_atomic(dest, rendered)
+    return dest
+
+
 image = modal.Image.from_dockerfile(
-    _ROOT / "workers" / "sowell" / "Dockerfile",
+    _cuda_dockerfile_path(),
     context_dir=_ROOT,
     build_args={
         "TORCH_INDEX": CUDA_TORCH_INDEX,
