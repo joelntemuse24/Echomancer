@@ -45,6 +45,7 @@ from pack import (
     manifest_path,
 )
 from pronounce import install_pronunciations, prepare_kokoro_text
+from oov_phonemes import cover_empty_word_phonemes, ensure_espeak_fallback
 from drew import (
     DREW_VOICE_ID,
     DrewPackError,
@@ -215,9 +216,12 @@ class SowellEngine:
             pipeline_cls = kpipeline()
 
             # Drew speaks American English, like the Andrew it succeeds.
-            self._drew_pipes = {
-                "a": pipeline_cls(lang_code="a", repo_id=PINNED_REPO, model=model),
-            }
+            drew_pipeline = pipeline_cls(lang_code="a", repo_id=PINNED_REPO, model=model)
+            drew_g2p = getattr(drew_pipeline, "g2p", None)
+            if drew_g2p is not None:
+                install_pronunciations(drew_g2p)
+                ensure_espeak_fallback(drew_g2p, british=False)
+            self._drew_pipes = {"a": drew_pipeline}
             # One row, copied across the pack at load. Infer still indexes
             # with the phoneme count and still receives drew_speed(speed).
             self._drew_pack = pin_style(pack, fixed_style_index(DREW_VOICE_ID)).to(
@@ -309,8 +313,9 @@ class SowellEngine:
             "a": KPipeline(lang_code="a", repo_id=PINNED_REPO, model=model),
             "b": KPipeline(lang_code="b", repo_id=PINNED_REPO, model=model),
         }
-        for pipeline in self._pipelines.values():
+        for lang, pipeline in self._pipelines.items():
             install_pronunciations(pipeline.g2p)
+            ensure_espeak_fallback(pipeline.g2p, british=(lang == "b"))
         self._packs = {
             SOWELL_VOICE_ID: pin_style(pack, fixed_style_index(SOWELL_VOICE_ID)).to(
                 self._device
@@ -385,6 +390,11 @@ class SowellEngine:
         pipeline_cls = kpipeline()
 
         _, tokens = pipeline.g2p(cleaned)
+        cover_empty_word_phonemes(
+            tokens,
+            getattr(pipeline, "g2p", None),
+            british=(voice != DREW_VOICE_ID and canonical_kokoro_voice(voice) == GEORGE_VOICE_ID),
+        )
         # Materialise the chunks before the forward. Planning a sentence
         # that crosses a 510-phoneme cut is string work, not a model pass.
         # With no recipe this list is what the loop below already walked.

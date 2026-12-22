@@ -25,6 +25,8 @@ import {
   DREW_MAX_CHARS,
   DREW_PROVIDER_VOICE_ID,
   drewEndpoint,
+  DREW_PROSODY_CPU_BLOCKED,
+  drewProsodyCpuBlocked,
   drewProsodyField,
   drewProsodyRulesEnabled,
   drewTakeMismatch,
@@ -39,6 +41,9 @@ async function onePiece(
   master = false
 ): Promise<KokoroTake> {
   const token = process.env.DREW_TOKEN?.trim() || "";
+  if (drewProsodyCpuBlocked()) {
+    throw new Error(DREW_PROSODY_CPU_BLOCKED);
+  }
   // App speed. 1 is natural pace. The container multiplies by 0.88 once.
   const speed =
     typeof input.speed === "number" && Number.isFinite(input.speed) && input.speed > 0

@@ -31,6 +31,7 @@ import numpy as np
 
 from phoneme_runs import PHONEME_CAP, Tokenizer, iter_phoneme_runs, spoken_words_match, words
 from pronounce import install_pronunciations, prepare_kokoro_text
+from oov_phonemes import cover_empty_word_phonemes, ensure_espeak_fallback
 
 MAX_CHARS = 2000
 SAMPLE_RATE = 24_000
@@ -208,6 +209,7 @@ class OnnxEngine:
                 fallback = None
             g2p = en.G2P(trf=False, british=british, fallback=fallback, unk="")
             install_pronunciations(g2p)
+            ensure_espeak_fallback(g2p, british=british)
             self._g2p[lang] = g2p
         self._manifest = manifest
 
@@ -269,6 +271,7 @@ class OnnxEngine:
         assert self._g2p_lock is not None
         with self._g2p_lock:
             _, tokens = self._g2p[lang](text)
+            cover_empty_word_phonemes(tokens, self._g2p[lang], british=(lang == "b"))
         runs = []
         for graphemes, phonemes in iter_phoneme_runs(Tokenizer, tokens):
             if not phonemes:

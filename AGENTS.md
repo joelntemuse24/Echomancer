@@ -597,9 +597,12 @@ query, publishes only `done` rows while the pool is speaking, and walks
 the lowest indexes first in passes of 32. Claimed tasks are not HEADed
 on that poll; the tick-end recovery pass still adopts a file written
 after `started_at`.
-Drew `DREW_PROSODY_RULES` still needs a torch CPU fleet for the sections
-that stay on CPU: Modal ONNX refuses G, and the local opener skips Drew
-while G is on. The L4 can apply G.
+Drew `DREW_PROSODY_RULES` still needs a torch path: Modal ONNX refuses G,
+and the local opener skips Drew while G is on. The L4 can apply G. With
+the flag on and `KOKORO_RUNTIME=onnx`, a configured L4 takes every Drew
+book, including one of 5,000 words or fewer. A failed warm or a hard L4
+miss does not fall back to the ONNX CPU fleet. The CPU Drew adapter
+refuses to POST G there.
 
 **Drew speed:** Drew renders at Kokoro speed **0.88**. The app sends 1.0
 for natural pace and the container applies 0.88 **once**

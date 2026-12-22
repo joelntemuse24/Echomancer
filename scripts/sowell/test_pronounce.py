@@ -116,6 +116,10 @@ class EnginesCallTheSharedPrep(unittest.TestCase):
             source = (root / name).read_text(encoding="utf-8")
             self.assertIn("prepare_kokoro_text", source)
             self.assertIn("install_pronunciations", source)
+        torch = (root / "engine.py").read_text(encoding="utf-8")
+        drew_load = torch.split("def _load_drew_locked", 1)[1].split("def speak", 1)[0]
+        self.assertIn("install_pronunciations", drew_load)
+        self.assertIn("ensure_espeak_fallback", drew_load)
 
 
 if __name__ == "__main__":

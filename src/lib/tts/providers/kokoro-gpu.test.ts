@@ -3,6 +3,7 @@ import {
   enterKokoroGpuBook,
   kokoroGpuEligible,
   kokoroGpuEnabled,
+  kokoroGpuRequiredForDrewProsody,
   kokoroGpuLaneBudget,
   KOKORO_GPU_MIN_WORDS,
   leaveKokoroGpuBook,
@@ -65,6 +66,30 @@ describe("L4 eligibility and lane budget", () => {
     expect(kokoroGpuEligible(long, { ...BASE })).toBe(true);
     expect(kokoroGpuEligible(short, { ...BASE })).toBe(false);
     expect(kokoroGpuEligible(long, { ...BASE, KOKORO_GPU: "0" })).toBe(false);
+  });
+
+  it("requires the L4 for Drew when prosody G is on and the CPU fleet is ONNX", () => {
+    expect(
+      kokoroGpuRequiredForDrewProsody("drew", {
+        ...BASE,
+        DREW_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
+    ).toBe(true);
+    expect(
+      kokoroGpuRequiredForDrewProsody("drew", {
+        ...BASE,
+        DREW_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "torch",
+      })
+    ).toBe(false);
+    expect(
+      kokoroGpuRequiredForDrewProsody("heart", {
+        ...BASE,
+        DREW_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
+    ).toBe(false);
   });
 
   it("fair-shares the L4 fleet across GPU books on this worker", () => {

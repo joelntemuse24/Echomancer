@@ -97,6 +97,19 @@ export function drewProsodyRulesEnabled(env: KokoroEnv = process.env): boolean {
 }
 
 /**
+ * True when this worker's CPU fleet cannot apply Drew prosody G.
+ * Modal ONNX and the local opener refuse G; the L4 is torch and can apply it.
+ * A CPU fallback in this state would 400 with `prosody G needs KOKORO_RUNTIME=torch`.
+ */
+export function drewProsodyCpuBlocked(env: KokoroEnv = process.env): boolean {
+  return drewProsodyRulesEnabled(env) && drewRuntimeLabel(env) === "onnx";
+}
+
+/** Error the CPU Drew adapter raises instead of POSTing G to an ONNX fleet. */
+export const DREW_PROSODY_CPU_BLOCKED =
+  "Drew prosody G needs the L4 or KOKORO_RUNTIME=torch";
+
+/**
  * The take-home cache identity. The suffix is present only while the flag
  * is on, so turning the flag off finds the takes recorded before it.
  */
