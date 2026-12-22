@@ -6,25 +6,22 @@
  * start, idle tail and object round trip per book. With
  * `KOKORO_CONTAINER_MASTER=1` the Kokoro request carries the recipe below and
  * the container returns a delivery MP3 next to the raw WAV
- * (`scripts/sowell/master.py`). The MP3 is a peak-safe encode of the raw
- * take, not a loudnorm pass. The section is then published without a CPU
+ * (`scripts/sowell/master.py`). The MP3 is a loudness-matched encode of the
+ * raw take, not a loudnorm pass. The section is then published without a CPU
  * task. The section join is unchanged.
  *
  * If the container does not encode (an old deploy, a failed pass, a split
  * section), the WAV is encoded on this worker the same way.
  */
 import {
-  ARTHUR_MASTER_LOUDNORM_TP,
   MASTER_LOUDNORM_TP,
   MASTER_OUTPUT_MP3_BITRATE,
   MASTER_OUTPUT_SAMPLE_RATE,
   masterDenoiseWet,
-  parseMasterChain,
-  type MasterChain,
 } from "@/lib/tts/mastering";
 
 export const KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle";
-/** Container header value for a peak-safe MP3, not a loudnorm pass. */
+/** Container header value for a loudness-matched MP3, not a loudnorm pass. */
 export const KOKORO_FAST_ENCODE_PLAN = "fast-encode";
 /** Bumped so a loudnormed Kokoro take is not replayed as a fast encode. */
 export const KOKORO_FAST_MP3_CACHE_SUFFIX = "-fastMp3";
@@ -53,18 +50,18 @@ export function kokoroContainerMasterEnabled(env: NodeJS.ProcessEnv = process.en
 }
 
 /**
- * Peak-safe MP3 encode. Arthur keeps his −1.0 dBTP ceiling; every other
- * Kokoro voice uses −1.5 dBTP. No loudnorm graphs are sent.
+ * Loudness-matched MP3 encode. Every Kokoro voice, Arthur included, uses the
+ * −1.5 dBTP ceiling. No loudnorm graphs are sent.
  */
 export function kokoroMasterRecipe(
   env: NodeJS.ProcessEnv = process.env,
-  chain: MasterChain | string = "podcast"
+  chain: string = "podcast"
 ): KokoroMasterRecipe {
   void env;
-  const masterChain = parseMasterChain(chain);
+  void chain;
   return {
     encode: "fast",
-    targetTp: masterChain === "arthur" ? ARTHUR_MASTER_LOUDNORM_TP : MASTER_LOUDNORM_TP,
+    targetTp: MASTER_LOUDNORM_TP,
     sampleRate: MASTER_OUTPUT_SAMPLE_RATE,
     bitrate: MASTER_OUTPUT_MP3_BITRATE,
   };

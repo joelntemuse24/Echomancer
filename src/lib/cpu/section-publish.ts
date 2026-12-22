@@ -166,7 +166,7 @@ async function commitSectionAudioInner(input: {
    */
   playNow?: boolean;
   /**
-   * Kokoro book: encode the WAV with the fast peak-safe MP3 path instead of
+   * Kokoro book: encode the WAV with the fast loudness-matched MP3 path instead of
    * the loudnorm chain, so the opening is not held behind two-pass mastering.
    */
   kokoroFastEncode?: boolean;

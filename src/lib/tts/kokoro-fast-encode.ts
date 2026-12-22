@@ -2,53 +2,103 @@
  * Fast Kokoro delivery encode.
  *
  * Kokoro takes used to run a two-pass loudnorm (container, playNow, or a
- * Modal CPU master). That pass sat on the opening-audio path. This encode
- * writes the same 44.1 kHz mono 128 kbps MP3 the join already packet-copies,
- * with a peak-safe gain only when the WAV sits above the true-peak ceiling.
- * Every Kokoro section uses this path so section 0 and section 1 match.
+ * Modal CPU master). That pass sat on the opening-audio path. Live raw WAVs
+ * sit around −24 to −26 LUFS, so a peak-only gain left the book about 8 LU
+ * quieter than the rest of the catalog. This encode measures gated
+ * integrated loudness from the PCM, applies the gain that lands the take
+ * near −16.7 LUFS, and limits true peak to −1.5 dBTP in the same single
+ * ffmpeg pass. Every Kokoro section uses this path so section 0 and
+ * section 1 match.
  */
 
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { integratedLufs } from "@/lib/tts/clone-sample-prepare";
 import {
-  ARTHUR_MASTER_LOUDNORM_TP,
   MASTER_LOUDNORM_TP,
   MASTER_OUTPUT_MP3_BITRATE,
   MASTER_OUTPUT_SAMPLE_RATE,
   type MasterChain,
 } from "@/lib/tts/mastering";
 
-export function kokoroFastEncodeTargetTp(chain: MasterChain | string = "podcast"): number {
-  return chain === "arthur" ? ARTHUR_MASTER_LOUDNORM_TP : MASTER_LOUDNORM_TP;
+/**
+ * Gain target before the limiter. Live Arthur and Drew takes lose about
+ * 0.7 LU in the −1.5 dBTP limiter and the MP3 encode, so −16.0 lands the
+ * delivery file around −16.7 LUFS.
+ */
+export const KOKORO_FAST_TARGET_LUFS = -16.0;
+/** Near-silence is not lifted past this. Live takes need about +7 to +10 dB. */
+export const KOKORO_FAST_GAIN_CLAMP_DB = 12;
+
+export function kokoroFastEncodeTargetTp(): number {
+  return MASTER_LOUDNORM_TP;
+}
+
+type WavPcm = { samples: Float32Array; sampleRate: number };
+
+/** 16-bit PCM, mixed to mono. Null when the WAV is unreadable. */
+export function wavPcmMono(wav: Buffer): WavPcm | null {
+  if (wav.length < 44 || wav.toString("ascii", 0, 4) !== "RIFF" || wav.toString("ascii", 8, 12) !== "WAVE") {
+    return null;
+  }
+  const fmtAt = wav.indexOf("fmt ");
+  const dataAt = wav.indexOf("data");
+  if (fmtAt < 0 || fmtAt + 24 > wav.length || dataAt < 0 || dataAt + 8 > wav.length) return null;
+  const format = wav.readUInt16LE(fmtAt + 8);
+  const channels = wav.readUInt16LE(fmtAt + 10);
+  const sampleRate = wav.readUInt32LE(fmtAt + 12);
+  const bits = wav.readUInt16LE(fmtAt + 22);
+  if (format !== 1 || bits !== 16 || channels < 1 || sampleRate < 1000) return null;
+  const size = wav.readUInt32LE(dataAt + 4);
+  const start = dataAt + 8;
+  const end = Math.min(wav.length, start + size);
+  const frames = Math.floor((end - start) / (2 * channels));
+  if (frames < 1) return null;
+  const samples = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < channels; ch++) {
+      sum += wav.readInt16LE(start + (i * channels + ch) * 2);
+    }
+    samples[i] = sum / channels / 32768;
+  }
+  return { samples, sampleRate };
 }
 
 /** Peak of 16-bit PCM as a 0..1 linear amplitude. 0 when the WAV is unreadable. */
 export function wavPeakLinear(wav: Buffer): number {
-  if (wav.length < 44 || wav.toString("ascii", 0, 4) !== "RIFF" || wav.toString("ascii", 8, 12) !== "WAVE") {
-    return 0;
-  }
-  const dataAt = wav.indexOf("data");
-  if (dataAt < 0 || dataAt + 8 > wav.length) return 0;
-  const size = wav.readUInt32LE(dataAt + 4);
-  const start = dataAt + 8;
-  const end = Math.min(wav.length, start + size);
+  const pcm = wavPcmMono(wav);
+  if (!pcm) return 0;
   let peak = 0;
-  for (let i = start; i + 1 < end; i += 2) {
-    const sample = Math.abs(wav.readInt16LE(i));
+  for (let i = 0; i < pcm.samples.length; i++) {
+    const sample = Math.abs(pcm.samples[i]!);
     if (sample > peak) peak = sample;
   }
-  return peak / 32768;
+  return peak;
 }
 
-/** Attenuate only when the WAV peak sits above the true-peak ceiling. */
-export function peakSafeGainDb(wav: Buffer, targetTp: number): number {
-  const peak = wavPeakLinear(wav);
-  if (!(peak > 0)) return 0;
-  const ceiling = 10 ** (targetTp / 20);
-  if (peak <= ceiling) return 0;
-  return 20 * Math.log10(ceiling / peak);
+/**
+ * Gain that moves gated loudness toward {@link KOKORO_FAST_TARGET_LUFS}.
+ * Positive on a quiet take, negative on a hot one, clamped so near-silence
+ * is not blown up. 0 when loudness cannot be measured.
+ */
+export function loudnessGainDb(wav: Buffer, targetLufs = KOKORO_FAST_TARGET_LUFS): number {
+  const pcm = wavPcmMono(wav);
+  if (!pcm) return 0;
+  const measured = integratedLufs(pcm.samples, pcm.sampleRate);
+  if (measured == null || !Number.isFinite(measured)) return 0;
+  const gain = targetLufs - measured;
+  if (gain > KOKORO_FAST_GAIN_CLAMP_DB) return KOKORO_FAST_GAIN_CLAMP_DB;
+  if (gain < -KOKORO_FAST_GAIN_CLAMP_DB) return -KOKORO_FAST_GAIN_CLAMP_DB;
+  return gain;
+}
+
+/** Single-pass gain plus a true-peak limiter. `alimiter` limit is linear, not dB. */
+export function kokoroFastEncodeAf(gainDb: number, targetTp: number): string {
+  const limit = 10 ** (targetTp / 20);
+  return `volume=${gainDb.toFixed(3)}dB,alimiter=limit=${limit.toFixed(5)}:attack=5:release=50:level=false`;
 }
 
 function ffmpegBin(env: NodeJS.ProcessEnv = process.env): string {
@@ -91,15 +141,20 @@ export async function encodeKokoroWavFast(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<Buffer | null> {
   if (wav.length < 44) return null;
+  void chain;
   const dir = await mkdtemp(path.join(tmpdir(), "kokoro-fast-"));
   const src = path.join(dir, "in.wav");
   const out = path.join(dir, "out.mp3");
   try {
     await writeFile(src, wav);
-    const gainDb = peakSafeGainDb(wav, kokoroFastEncodeTargetTp(chain));
-    const args = ["-i", src, "-ac", "1"];
-    if (gainDb < -0.01) args.push("-af", `volume=${gainDb.toFixed(3)}dB`);
-    args.push(
+    const gainDb = loudnessGainDb(wav);
+    const args = [
+      "-i",
+      src,
+      "-ac",
+      "1",
+      "-af",
+      kokoroFastEncodeAf(gainDb, kokoroFastEncodeTargetTp()),
       "-ar",
       String(MASTER_OUTPUT_SAMPLE_RATE),
       "-c:a",
@@ -110,8 +165,8 @@ export async function encodeKokoroWavFast(
       "0",
       "-write_xing",
       "0",
-      out
-    );
+      out,
+    ];
     await runFfmpeg(args, 30_000, env);
     const mp3 = await readFile(out);
     return mp3.length >= 1000 ? mp3 : null;

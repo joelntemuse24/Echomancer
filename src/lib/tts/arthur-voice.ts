@@ -63,7 +63,7 @@ export function arthurRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torc
  * G is on: G stays on stock infer, so {@link arthurCacheVariant} omits
  * `-t8` and appends `-prosodyG`.
  */
-/** Fast peak-safe MP3 encode. Bumped so loudnormed takes are not replayed. */
+/** Fast loudness-matched MP3 encode. Bumped so loudnormed takes are not replayed. */
 export const ARTHUR_MASTER_CACHE_SUFFIX = KOKORO_FAST_MP3_CACHE_SUFFIX;
 /** Track 8 duration and F0/N shaping. Pre-Track-8 takes must not replay. */
 export const ARTHUR_PROSODY_CACHE_SUFFIX = "-t8";

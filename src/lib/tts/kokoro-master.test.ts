@@ -57,7 +57,7 @@ describe("kokoro container mastering", () => {
     ).toBe(false);
   });
 
-  it("asks the container for a fast peak-safe encode, not a loudnorm graph", () => {
+  it("asks the container for a fast loudness-matched encode, not a loudnorm graph", () => {
     const recipe = kokoroMasterRecipe();
     expect(recipe.encode).toBe("fast");
     expect(recipe.sampleRate).toBe(44100);
@@ -67,10 +67,10 @@ describe("kokoro container mastering", () => {
     expect(recipe).not.toHaveProperty("measureAf");
   });
 
-  it("sends Arthur the −1.0 dBTP ceiling and leaves Drew on −1.5", () => {
+  it("sends Arthur and Drew the same −1.5 dBTP ceiling", () => {
     const arthur = kokoroMasterRecipe(process.env, "arthur");
     expect(arthur.encode).toBe("fast");
-    expect(arthur.targetTp).toBe(-1);
+    expect(arthur.targetTp).toBe(-1.5);
     const drew = kokoroMasterRecipe();
     expect(drew.targetTp).toBe(-1.5);
   });
