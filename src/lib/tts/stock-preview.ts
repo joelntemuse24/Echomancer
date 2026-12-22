@@ -32,9 +32,8 @@ export const COMMITTED_PREVIEW_IDS: readonly string[] = [
  * plays `ava.mp3` and Libby's plays `libby.mp3` while those cards are
  * listed. The preview API serves Esther's file for those ids only once
  * her endpoint is set. Walter resolves through its unchanged `sowell` id.
- * Esther, George, and Arthur each have their own committed take. A request
- * that names George or Ryan is served Arthur's sample once his endpoint is
- * set. George's file stays on disk for books that already use him.
+ * Esther and Arthur each have their own committed take. A request
+ * that names Ryan is served Arthur's sample.
  * Safe to import from client components. The file reader lives in
  * `stock-preview-file.ts`.
  */

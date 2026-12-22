@@ -12,10 +12,6 @@
       "sha256": "496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4"
     },
     {
-      "name": "voices/bm_george.pt",
-      "sha256": "f1bc812213dc59774769e5c80004b13eeb79bd78130b11b2d7f934542dab811b"
-    },
-    {
       "name": "voices/af_heart.pt",
       "sha256": "0ab5709b8ffab19bfd849cd11d98f75b60af7733253ad0d67b12382a102cb4ff"
     }

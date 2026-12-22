@@ -1,7 +1,7 @@
 /**
  * Kokoro served on this host instead of the Modal fleet.
  *
- * `KOKORO_LOCAL=1` means Drew, Walter, George, Heart, and Arthur come from a
+ * `KOKORO_LOCAL=1` means Drew, Walter, Heart, and Arthur come from a
  * process on this box (`scripts/kokoro/server.py`, bound to 127.0.0.1).
  * That changes exactly two things:
  *

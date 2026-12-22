@@ -1,6 +1,6 @@
 /**
  * Shared cold-start for the general CPU app and the Kokoro CPU app that
- * serves Drew, Walter, George, and Heart.
+ * serves Drew, Walter, Arthur, and Heart.
  *
  * One row per pool, not per person. A click inside the hold does not extend
  * it and does not send another request, so it cannot keep a container up or
@@ -18,7 +18,6 @@
  */
 
 import { execute, queryOne } from "@/lib/turso";
-import { georgeEndpoint, georgeReady } from "@/lib/tts/george-voice";
 import { arthurEndpoint, arthurReady } from "@/lib/tts/arthur-voice";
 import { heartEndpoint, heartReady } from "@/lib/tts/heart-voice";
 import { sowellEndpoint, sowellReady } from "@/lib/tts/sowell-voice";
@@ -140,14 +139,7 @@ function kokoroTarget(env: NodeJS.ProcessEnv): { url: string; token: string } | 
       return { url: sowellEndpoint(env), token: env.SOWELL_TOKEN?.trim() || "" };
     }
   } catch {
-    /* George's endpoint is the same app when Sowell is unset. */
-  }
-  try {
-    if (georgeReady(env)) {
-      return { url: georgeEndpoint(env), token: env.GEORGE_TOKEN?.trim() || "" };
-    }
-  } catch {
-    /* Heart's endpoint is the same app when George is unset. */
+    /* Heart's endpoint is the same app when Sowell is unset. */
   }
   try {
     if (heartReady(env)) {

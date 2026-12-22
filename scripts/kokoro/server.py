@@ -1,4 +1,4 @@
-"""Drew, Walter, George, and Heart on this host, over the same HTTP contract.
+"""Drew, Walter, Arthur, and Heart on this host, over the same HTTP contract.
 
 This is the self-hosted twin of the `echomancer-sowell` Modal class
 (`modal/sowell_worker.py`). It speaks the **same** request and response
@@ -23,7 +23,7 @@ Runtime. ONNX Runtime fp32 only, no torch in the serving process
 (`block_torch_import`). Models are read once at startup and stay resident:
 
     KOKORO_ONNX_DIR   /opt/echomancer/models/kokoro
-                      kokoro-v1_0.onnx, am_sowell.npy, bm_george.npy,
+                      kokoro-v1_0.onnx, am_sowell.npy,
                       af_heart.npy, vocab.json, manifest.json
     DREW_ONNX_DIR     /opt/echomancer/models/drew
                       drew.onnx, drew.npy, manifest.json
@@ -75,7 +75,7 @@ def load_engine():
     from onnx_engine import OnnxEngine
 
     engine = OnnxEngine()
-    # A host without Walter's private pack still serves Drew, George, and
+    # A host without Walter's private pack still serves Drew, Arthur, and
     # Heart. A voice whose pack is absent answers a named error instead of
     # stopping the boot.
     engine.load_assets(require_all=False)

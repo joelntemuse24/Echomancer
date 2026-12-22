@@ -1,7 +1,7 @@
 /**
  * Drew is a fine-tuned Kokoro-82M (StyleTTS2) model with its own full
  * kmodel weights and its own voice pack. It is not the Sowell/Walter pack,
- * not stock Kokoro `bm_george`, and not Edge `en-US-AndrewNeural`.
+ * not stock Kokoro, and not Edge `en-US-AndrewNeural`.
  *
  * The weights are private and are not in this repository. The Modal CPU app
  * reads them from the `andrew-distill` volume (see `modal/drew_worker.py`).

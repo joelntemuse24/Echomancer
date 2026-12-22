@@ -22,7 +22,6 @@ import {
   isDrewVoice,
   isEchomancerAndrewVoice,
   isEdgeStockVoice,
-  isGeorgeVoice,
   isHeartVoice,
   isMichelleVoice,
   isRandolphVoice,
@@ -51,7 +50,6 @@ describe("standard voice identity", () => {
       "libby",
       "heart",
       "arthur",
-      "george",
     ]);
     expect(SLIM_STOCK_VOICE_IDS).not.toContain("echomancer-andrew");
   });
@@ -74,7 +72,6 @@ describe("standard voice identity", () => {
   it("identifies Drew and Walter by their own providers", () => {
     expect(isDrewVoice({ id: "drew", provider: "drew" })).toBe(true);
     expect(isWalterVoice({ id: "sowell", provider: "sowell" })).toBe(true);
-    expect(isGeorgeVoice({ id: "george", provider: "george" })).toBe(true);
     expect(isHeartVoice({ id: "heart", provider: "heart" })).toBe(true);
     // A stored Andrew row is not Drew, and Drew is never Edge.
     expect(isDrewVoice({ id: "standard", provider: "edge" })).toBe(false);
@@ -220,13 +217,8 @@ describe("standard voice identity", () => {
     expect(coercePlainCatalogVoiceId("Echomancer Andrew")).toBe("drew");
     expect(coercePlainCatalogVoiceId("randolph-expressive")).toBe("drew");
     expect(coercePlainCatalogVoiceId("drew")).toBe("drew");
-    expect(coercePlainCatalogVoiceId("ryan")).toBe("george");
-    expect(coercePlainCatalogVoiceId("george")).toBe("george");
-    expect(coercePlainCatalogVoiceId("bm_george")).toBe("george");
+    expect(coercePlainCatalogVoiceId("ryan")).toBe("arthur");
     expect(coercePlainCatalogVoiceId("arthur")).toBe("arthur");
-    expect(coercePlainCatalogVoiceId("ryan", { arthur: true })).toBe("arthur");
-    expect(coercePlainCatalogVoiceId("george", { arthur: true })).toBe("arthur");
-    expect(coercePlainCatalogVoiceId("bm_george", { arthur: true })).toBe("arthur");
     expect(coercePlainCatalogVoiceId("expressive")).toBe("drew");
     expect(coercePlainCatalogVoiceId("walter")).toBe("sowell");
     expect(coercePlainCatalogVoiceId("sowell")).toBe("sowell");

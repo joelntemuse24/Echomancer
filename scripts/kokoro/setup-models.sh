@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Fetch and verify the Kokoro models the self-hosted server reads.
 #
-#   bash scripts/kokoro/setup-models.sh            # stock Kokoro, George, Heart
+#   bash scripts/kokoro/setup-models.sh            # stock Kokoro, Heart
 #   bash scripts/kokoro/setup-models.sh --drew     # also export Drew
 #   bash scripts/kokoro/setup-models.sh --arthur   # also export Arthur
 #
 # Writes, under $KOKORO_MODELS_DIR (default /opt/echomancer/models):
 #
-#   kokoro/  kokoro-v1_0.onnx  bm_george.npy  af_heart.npy  vocab.json
+#   kokoro/  kokoro-v1_0.onnx  af_heart.npy  vocab.json
 #            manifest.json                  (+ am_sowell.npy when the pack is here)
 #   drew/    drew.onnx  drew.npy  manifest.json   (only with --drew)
 #   arthur/  arthur.onnx  arthur.npy  manifest.json   (only with --arthur)

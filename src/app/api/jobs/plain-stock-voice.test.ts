@@ -715,7 +715,7 @@ describe("plain stock job create", () => {
     expect(body.code).toBe("ARTHUR_NOT_CONFIGURED");
   });
 
-  it("stores Arthur when an old client still names George", async () => {
+  it("stores Arthur when a request names Ryan", async () => {
     Object.assign(process.env, DREW_ENV, {
       ARTHUR_ENABLED: "1",
       ARTHUR_URL: "https://example.modal.run",
@@ -729,8 +729,8 @@ describe("plain stock job create", () => {
           mode: "stock",
           jobKind: "takehome",
           pdfStoragePath: upload.body.storagePath,
-          catalogVoiceId: "george",
-          voiceName: "George",
+          catalogVoiceId: "ryan",
+          voiceName: "Ryan",
         },
       })
     );
@@ -746,7 +746,7 @@ describe("plain stock job create", () => {
     delete process.env.ARTHUR_TOKEN;
   });
 
-  it("stores Arthur when a request names bm_george and no catalog id", async () => {
+  it("rejects a catalog id that is not in the voice list", async () => {
     Object.assign(process.env, DREW_ENV, {
       ARTHUR_ENABLED: "1",
       ARTHUR_URL: "https://example.modal.run",
@@ -760,24 +760,17 @@ describe("plain stock job create", () => {
           mode: "stock",
           jobKind: "takehome",
           pdfStoragePath: upload.body.storagePath,
-          providerVoiceId: "bm_george",
-          voiceName: "George",
+          catalogVoiceId: "not-a-listed-voice",
         },
       })
     );
-    expect(response.status).toBe(200);
-    const body = await response.json();
-    const row = await jobRow(body.jobId as string);
-    expect(row?.tts_provider).toBe("arthur");
-    expect(row?.provider_voice_id).toBe("arthur");
-    expect(row?.catalog_voice_id).toBe("arthur");
-    expect(row?.voice_name).toBe("Arthur");
+    expect(response.status).toBe(400);
     delete process.env.ARTHUR_ENABLED;
     delete process.env.ARTHUR_URL;
     delete process.env.ARTHUR_TOKEN;
   });
 
-  it("leaves an existing George row exactly as it was stored", async () => {
+  it("leaves a ready stored row exactly as it was stored", async () => {
     const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
     const { execute } = await import("@/lib/turso");
     await execute(
@@ -786,22 +779,22 @@ describe("plain stock job create", () => {
          generation_mode, job_kind, tts_provider, provider_voice_id,
          catalog_voice_id, tts_options, char_count, next_section_index, total_sections
        ) VALUES (?, ?, ?, ?, 'ready', 100, ?, 'stock', 'takehome',
-         'george', 'bm_george', 'george', ?, ?, 0, 1)`,
+         'arthur', 'arthur', 'arthur', ?, ?, 0, 1)`,
       [
-        "job-george-stored",
+        "job-arthur-stored",
         USER_A,
         "Old book",
-        "George",
+        "Arthur",
         upload.body.storagePath,
-        JSON.stringify({ model: "kokoro/bm_george" }),
+        JSON.stringify({ model: "kokoro/arthur" }),
         BOOK.length,
       ]
     );
-    const row = await jobRow("job-george-stored");
-    expect(row?.tts_provider).toBe("george");
-    expect(row?.provider_voice_id).toBe("bm_george");
-    expect(row?.catalog_voice_id).toBe("george");
-    expect(row?.voice_name).toBe("George");
+    const row = await jobRow("job-arthur-stored");
+    expect(row?.tts_provider).toBe("arthur");
+    expect(row?.provider_voice_id).toBe("arthur");
+    expect(row?.catalog_voice_id).toBe("arthur");
+    expect(row?.voice_name).toBe("Arthur");
     expect(row?.status).toBe("ready");
   });
 });

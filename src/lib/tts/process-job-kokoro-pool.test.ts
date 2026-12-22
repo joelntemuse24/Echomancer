@@ -1,5 +1,5 @@
 /**
- * The Kokoro CPU voices (Drew, Walter, George) on the take-home worker.
+ * The Kokoro CPU voices (Drew, Walter, Arthur) on the take-home worker.
  *
  * The measured book (16,940 characters, 11 sections, Drew) took 9 minutes for
  * 17 minutes of audio. Only two lanes ran, each pair waited for its slower
@@ -41,7 +41,7 @@ const BOOK_TEXT = Array.from({ length: 5 }, (_, i) =>
 async function seedKokoroJob(
   id = JOB_ID,
   userId = USER_A,
-  provider: "drew" | "sowell" | "george" = "drew",
+  provider: "drew" | "sowell" | "arthur" = "drew",
   text = BOOK_TEXT
 ) {
   const pdfPath = await seedUpload({
@@ -62,7 +62,7 @@ async function seedKokoroJob(
 
 async function installKokoroProvider(
   respond?: Parameters<typeof createFakeProvider>[0],
-  id: "drew" | "sowell" | "george" = "drew"
+  id: "drew" | "sowell" | "arthur" = "drew"
 ) {
   const providers = await import("@/lib/tts/providers");
   const fake = createFakeProvider(respond);
@@ -774,7 +774,7 @@ describe("Kokoro rolling pool", () => {
 
   it("shares the fleet between two books instead of starving one", async () => {
     await seedKokoroJob();
-    await seedKokoroJob(OTHER_JOB_ID, USER_B, "george");
+    await seedKokoroJob(OTHER_JOB_ID, USER_B, "arthur");
     const fake = await installKokoroProvider(async () => {
       await new Promise((resolve) => setTimeout(resolve, 5));
       return { audio: fakeMp3(), contentType: "audio/mpeg" };
@@ -788,7 +788,7 @@ describe("Kokoro rolling pool", () => {
 
   it("ranks the older book first so an uneven split never favours a newcomer", async () => {
     await seedKokoroJob();
-    await seedKokoroJob(OTHER_JOB_ID, USER_B, "george");
+    await seedKokoroJob(OTHER_JOB_ID, USER_B, "arthur");
     // Make the ordering explicit and stable, then confirm the rank query
     // reads it: the older row ranks 0, the newer one 1.
     await execute(`UPDATE jobs SET created_at = ? WHERE id = ?`, [1_000, JOB_ID]);
@@ -872,7 +872,7 @@ describe("Kokoro CPU section sizing", () => {
     return texts.map((text) => text.length);
   }
 
-  async function sectionsFor(provider: "drew" | "sowell" | "george") {
+  async function sectionsFor(provider: "drew" | "sowell" | "arthur") {
     await seedKokoroJob(SIZING_JOB, USER_A, provider);
     const fake = await installKokoroProvider(async () => ({
       audio: fakeMp3(),
@@ -915,7 +915,7 @@ describe("Kokoro CPU section sizing", () => {
   it("honours KOKORO_CPU_SECTION_CHARS for a Kokoro book", async () => {
     process.env.KOKORO_CPU_SECTION_CHARS = "1200";
     try {
-      const { sections } = await sectionsFor("george");
+      const { sections } = await sectionsFor("arthur");
       const lengths = charsPerSection(sections.map((section) => section.text));
       const steady = lengths.slice(2);
       const avg = steady.reduce((a, b) => a + b, 0) / steady.length;

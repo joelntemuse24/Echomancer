@@ -2,7 +2,7 @@
 
 Esther replaces Ava and Libby in the picker once she is configured. The
 voice is Kokoro-82M `af_heart` (American female) on the same Modal CPU app
-as George and Walter (`echomancer-sowell`). It uses the stock Kokoro-82M
+as Arthur and Walter (`echomancer-sowell`). It uses the stock Kokoro-82M
 base model and the `af_heart` voice pack. It is not Drew's fine-tune, not
 an OpenRouter voice, and not the Sowell pack. There is no GPU.
 
@@ -25,18 +25,18 @@ the endpoint is set, a new request or saved pick that names `ava`, `libby`,
 The class has `min_containers=0`, no `max_containers` ceiling, 2 CPU, 6 GB,
 and 4 Torch threads. `@modal.enter` loads one
 Kokoro model. American phonemes (`lang_code='a'`) speak Walter and Esther.
-British (`lang_code='b'`) speaks George. Drew is the second resident kmodel
+British (`lang_code='b'`) speaks Arthur. Drew is the second resident kmodel
 when its volume is mounted. Esther's style index stays `None`, so the stock
 pack stays length-indexed. Drew's pinned row 300 and Drew's prosody rules
 are not applied.
 
 The extra pack is one `(510, 1, 256)` float32 tensor, about half a megabyte,
 loaded on the American pipeline Walter already uses. It does not add a
-model or a pipeline. Cold start adds that file read and its hash. George,
+model or a pipeline. Cold start adds that file read and its hash. Arthur,
 Walter, and Drew weights and their render path are unchanged, so those
 takes stay bit-identical. `min_containers` stays 0, and memory stays 6144 MB.
 
-Esther, George, Walter, and Drew share one Modal fleet that scales to the
+Esther, Arthur, Walter, and Drew share one Modal fleet that scales to the
 workspace account limit. Idle scale-down is 5 s. Esther packs
 at `KOKORO_CPU_SECTION_CHARS` (default 700) like the other Kokoro-CPU voices.
 The circled-plus warmup includes her: `heart` is in `KOKORO_CPU_VOICE_IDS`,
@@ -48,7 +48,7 @@ so an Esther pick warms the `kokoro` pool. `@modal.enter` has already loaded
 then the card is absent. An older app that ignores `voice` does not get to
 store audio: the worker rejects a body with no `af_heart` header.
 
-`SOWELL_BOOK_LANES` is one worker pin for Esther, George, Walter, and Drew
+`SOWELL_BOOK_LANES` is one worker pin for Esther, Arthur, Walter, and Drew
 together.
 
 ## Deploy
@@ -78,10 +78,10 @@ HEART_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
 HEART_TOKEN=<the same SOWELL_TOKEN value>
 ```
 
-Host only, no path. `HEART_URL` is the same host as `GEORGE_URL` and
+Host only, no path. `HEART_URL` is the same host as `ARTHUR_URL` and
 `SOWELL_URL` when Modal prints one `speak` endpoint. Restart the worker
 with `--update-env` so pm2 picks up the three variables. Then set the same
-three on Vercel so the voices API lists the card. Sowell's, George's, and
+three on Vercel so the voices API lists the card. Sowell's, Arthur's, and
 Drew's variables stay as they are.
 
 Until `HEART_ENABLED=1` plus a host and token are set, Esther is absent
@@ -99,8 +99,8 @@ plays on Edge. Do not point Esther at OpenRouter.
 
 ## Cache
 
-Esther's sections use `kokoro82m-a-af_heart-f3ff3571791e-g2plex1`. George's key is
-`kokoro82m-b-bm_george-f3ff3571791e-g2plex1`. Drew's key is the fine-tune id
+Esther's sections use `kokoro82m-a-af_heart-f3ff3571791e-g2plex1`. Arthur's key is
+the fine-tune id `arthur-kokoro82m-ft-…`. Drew's key is the fine-tune id
 `drew-kokoro82m-ft-…`. Ava's and Libby's Edge takes stay under the Edge
 key. They are not replayed as Esther.
 
@@ -109,16 +109,13 @@ key. They are not replayed as Esther.
 Measured on one CPU host, stock Kokoro-82M, 4 Torch threads, after a
 one-line warmup. The text is the harbor paragraph from
 `modal/sowell_bench.py` (720 characters). This is not a Modal container
-(`cpu=2`); it is the same process speaking both packs, so the comparison
-is the speed of `af_heart` against `bm_george`.
+(`cpu=2`); it is the same process speaking the stock pack.
 
 | Voice | Wall | Audio | RTF | Chars/s |
 | --- | --- | --- | --- | --- |
 | `af_heart` | 8.04 s | 41.12 s | 5.12 | 89.6 |
-| `bm_george` | 7.90 s | 41.10 s | 5.20 | 91.1 |
 
-Esther's wall time is within 2% of George's on the same text. The audio
-length matches. Esther does not add a pass and does not use Drew's weights.
+Esther does not add a pass and does not use Drew's weights.
 
 ## Preview
 

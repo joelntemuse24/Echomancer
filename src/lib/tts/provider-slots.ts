@@ -361,7 +361,7 @@ export async function holdEdgeSectionSlot(cap: number): Promise<HeldProviderSlot
  * inside the Fish HTTP call so a take-home that already took one does not
  * take a second. Returns null for Fish.
  *
- * Drew, Walter, George, and Heart all come from the one `echomancer-sowell` fleet,
+ * Drew, Walter, Arthur, and Heart all come from the one `echomancer-sowell` fleet,
  * so they take a **`kokoro`** permit. A local server caps that permit at its
  * lane count. Modal has no `max_containers` ceiling; the permit uses this
  * process's host in-flight cap.
@@ -374,7 +374,6 @@ export async function holdListenerSlot(
   if (
     providerId === "drew" ||
     providerId === "sowell" ||
-    providerId === "george" ||
     providerId === "heart" ||
     providerId === "arthur"
   ) {

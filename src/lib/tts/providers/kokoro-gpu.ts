@@ -36,10 +36,6 @@ import {
   drewTakeMismatch,
 } from "@/lib/tts/drew-voice";
 import {
-  GEORGE_MAX_CHARS,
-  GEORGE_PROVIDER_VOICE_ID,
-} from "@/lib/tts/george-voice";
-import {
   HEART_MAX_CHARS,
   HEART_PROVIDER_VOICE_ID,
 } from "@/lib/tts/heart-voice";
@@ -289,9 +285,6 @@ function kokoroGpuVoiceForProvider(
   }
   if (providerId === "heart") {
     return { voice: HEART_PROVIDER_VOICE_ID, maxChars: HEART_MAX_CHARS };
-  }
-  if (providerId === "george") {
-    return { voice: GEORGE_PROVIDER_VOICE_ID, maxChars: GEORGE_MAX_CHARS };
   }
   if (providerId === "arthur") {
     return { voice: ARTHUR_PROVIDER_VOICE_ID, maxChars: ARTHUR_MAX_CHARS };

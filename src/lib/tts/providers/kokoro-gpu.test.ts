@@ -109,7 +109,7 @@ describe("L4 eligibility and lane budget", () => {
       })
     ).toBe(false);
     expect(
-      kokoroGpuRequiredForDrewProsody("george", {
+      kokoroGpuRequiredForDrewProsody("sowell", {
         ...BASE,
         ARTHUR_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",

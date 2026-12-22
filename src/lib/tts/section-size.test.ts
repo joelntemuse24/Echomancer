@@ -238,7 +238,7 @@ describe("Kokoro CPU section sizing", () => {
   it("identifies only the Kokoro CPU providers", () => {
     expect(isKokoroCpuProvider("drew")).toBe(true);
     expect(isKokoroCpuProvider("sowell")).toBe(true);
-    expect(isKokoroCpuProvider("george")).toBe(true);
+    expect(isKokoroCpuProvider("arthur")).toBe(true);
     expect(isKokoroCpuProvider("arthur")).toBe(true);
     expect(isKokoroCpuProvider("heart")).toBe(true);
     expect(isKokoroCpuProvider("DREW")).toBe(true);
@@ -259,6 +259,6 @@ describe("Kokoro CPU section sizing", () => {
     expect(maxCharsForModel({ provider: "drew" })).toBe(2000);
     expect(hardMaxCharsForModel({ provider: "drew" })).toBe(2000);
     expect(hardMaxCharsForModel({ provider: "sowell" })).toBe(2000);
-    expect(hardMaxCharsForModel({ provider: "george" })).toBe(2000);
+    expect(hardMaxCharsForModel({ provider: "arthur" })).toBe(2000);
   });
 });

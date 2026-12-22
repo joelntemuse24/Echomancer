@@ -130,26 +130,7 @@
     "maxCharsPerRequest": 4000,
     "usdPerMillionChars": 0,
     "accentHint": "british",
-    "qualityNotes": "UK male stock narrator. Edge online TTS (en-GB-RyanNeural). Kept for books already stored as Ryan. New books use Arthur once that endpoint is set, and George until then."
-  },
-  {
-    "id": "george",
-    "provider": "george",
-    "providerVoiceId": "bm_george",
-    "displayName": "George",
-    "language": "English",
-    "locale": "en-GB",
-    "gender": "male",
-    "style": "narration",
-    "tags": ["legacy", "kokoro", "self-hosted", "audiobook", "british", "male"],
-    "latencyClass": "balanced",
-    "model": "kokoro/bm_george",
-    "recommendedForLongForm": true,
-    "supportsNativeStream": false,
-    "maxCharsPerRequest": 2000,
-    "usdPerMillionChars": 0,
-    "accentHint": "british",
-    "qualityNotes": "George, Kokoro-82M bm_george on the Modal CPU app. British phonemes. Listed until Arthur is configured. After that he is unlisted: books already made with George keep playing and downloading this audio and are never re-spoken. A new request that names George uses Arthur. A book already stored as Ryan keeps its Edge audio."
+    "qualityNotes": "UK male stock narrator. Edge online TTS (en-GB-RyanNeural). Kept for books already stored as Ryan. New books use Arthur."
   },
   {
     "id": "arthur",
@@ -168,7 +149,7 @@
     "maxCharsPerRequest": 2000,
     "usdPerMillionChars": 0,
     "accentHint": "british",
-    "qualityNotes": "Arthur, a fine-tuned Kokoro-82M narrated on our own CPU app. British phonemes, length-bucketed voice pack, speed 1.0. Listed only when that endpoint is configured. Successor to George."
+    "qualityNotes": "Arthur, a fine-tuned Kokoro-82M narrated on our own CPU app. British phonemes, length-bucketed voice pack, speed 1.0. Listed only when that endpoint is configured."
   },
   {
     "id": "sowell",
@@ -187,7 +168,7 @@
     "maxCharsPerRequest": 2000,
     "usdPerMillionChars": 0,
     "accentHint": "american",
-    "qualityNotes": "Walter, a separate Kokoro-82M voice pack. Listed only when the Modal endpoint is configured. It does not replace Drew, Heart, George, or a clone. The internal id is `sowell` so books already made with it keep playing."
+    "qualityNotes": "Walter, a separate Kokoro-82M voice pack. Listed only when the Modal endpoint is configured. It does not replace Drew, Heart, Arthur, or a clone. The internal id is `sowell` so books already made with it keep playing."
   },
   {
     "id": "clara",

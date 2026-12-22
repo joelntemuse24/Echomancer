@@ -3,7 +3,7 @@
 Two callers:
 
 * the image build (`workers/sowell/Dockerfile`) exports the stock
-  `kokoro-v1_0.pth` and writes Walter's, George's and Heart's packs;
+  `kokoro-v1_0.pth` and writes Walter's and Heart's packs;
 * `modal run modal/sowell_worker.py::export_drew_onnx` exports Drew's private
   checkpoint from the `andrew-distill` volume into that same volume. Drew's
   weights never enter the image.
@@ -115,16 +115,15 @@ def write_manifest(out_dir: Path, files: list[str], extra: dict) -> Path:
 
 
 def export_stock(out_dir: Path, pack_path: Path, manifest_file: Path) -> Path:
-    """Stock model + Walter (private pack), George and Heart. Vocab too."""
+    """Stock model + Walter (private pack) and Heart. Vocab too."""
     from engine import SowellEngine
-    from pack import GEORGE_VOICE_ID, HEART_VOICE_ID, SOWELL_VOICE_ID
+    from pack import HEART_VOICE_ID, SOWELL_VOICE_ID
     from style import fixed_style_index
 
     engine = SowellEngine()
     engine.load(pack_path, manifest_file)
     raw = {
         SOWELL_VOICE_ID: engine._packs[SOWELL_VOICE_ID],
-        GEORGE_VOICE_ID: engine._packs[GEORGE_VOICE_ID],
         HEART_VOICE_ID: engine._packs[HEART_VOICE_ID],
     }
     files = [STOCK_MODEL_FILE]
@@ -147,14 +146,12 @@ def _load_stock_pack(voice: str):
     private pack is the one voice that must come from a file.
     """
     from pack import (
-        GEORGE_VOICE_FILE,
-        GEORGE_VOICE_ID,
         HEART_VOICE_FILE,
         HEART_VOICE_ID,
         PINNED_REPO,
         PINNED_REVISION,
         SOWELL_VOICE_ID,
-        check_george_voice,
+        PackError,
         check_heart_voice,
     )
 
@@ -162,12 +159,12 @@ def _load_stock_pack(voice: str):
         raise NotImplementedError(
             "Walter's pack is private; pass --pack with the am_sowell_avg.pt file"
         )
-    is_george = voice == GEORGE_VOICE_ID
-    relative = GEORGE_VOICE_FILE if is_george else HEART_VOICE_FILE
+    if voice != HEART_VOICE_ID:
+        raise PackError(f"voice {voice!r} is not a stock pack")
     baked = Path(
         os.environ.get(
-            "GEORGE_VOICE" if is_george else "HEART_VOICE",
-            "/opt/sowell/voices/" + relative.split("/")[-1],
+            "HEART_VOICE",
+            "/opt/sowell/voices/" + HEART_VOICE_FILE.split("/")[-1],
         )
     )
     path = baked
@@ -176,10 +173,10 @@ def _load_stock_pack(voice: str):
 
         path = Path(
             hf_hub_download(
-                repo_id=PINNED_REPO, filename=relative, revision=PINNED_REVISION
+                repo_id=PINNED_REPO, filename=HEART_VOICE_FILE, revision=PINNED_REVISION
             )
         )
-    return check_george_voice(path) if is_george else check_heart_voice(path)
+    return check_heart_voice(path)
 
 
 def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Path | None = None) -> Path:
@@ -187,13 +184,12 @@ def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Pa
 
     This is the export `scripts/kokoro/setup-models.sh` runs for a server on
     this host. `kokoro-v1_0.onnx` and `vocab.json` always come from the pinned
-    revision; George and Heart come from the pinned voice files; Walter is
+    revision; Heart comes from the pinned voice file; Walter is
     exported only when `pack_path` names his private pack, because that file
     is not in the repository. A voice with no `.npy` is absent from the
     manifest, and the server refuses it instead of speaking something else.
     """
     from pack import (
-        GEORGE_VOICE_ID,
         HEART_VOICE_ID,
         PINNED_REPO,
         PINNED_REVISION,
@@ -207,7 +203,7 @@ def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Pa
         from pack import check_pack, load_manifest
 
         packs[SOWELL_VOICE_ID] = check_pack(pack_path, load_manifest(manifest_file))
-    for voice in (GEORGE_VOICE_ID, HEART_VOICE_ID):
+    for voice in (HEART_VOICE_ID,):
         packs[voice] = _load_stock_pack(voice)
 
     files = [STOCK_MODEL_FILE]

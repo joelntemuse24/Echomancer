@@ -24,14 +24,14 @@ describe("studio turn casting", () => {
     const turns = castSectionTurns({
       text: TEXT,
       section: { chapterIndex: 0, speaker: "Mara" },
-      assignment: { byChapter: { 0: "drew" }, bySpeaker: { Mara: "heart", Hale: "george" } },
+      assignment: { byChapter: { 0: "drew" }, bySpeaker: { Mara: "heart", Hale: "arthur" } },
       defaultVoiceId: "drew",
     });
     expect(sectionNeedsMultiVoice(turns)).toBe(true);
     expect(turns.filter((turn) => turn.speaker === "Mara").every((turn) => turn.voiceId === "heart")).toBe(
       true
     );
-    expect(turns.filter((turn) => turn.speaker === "Hale").every((turn) => turn.voiceId === "george")).toBe(
+    expect(turns.filter((turn) => turn.speaker === "Hale").every((turn) => turn.voiceId === "arthur")).toBe(
       true
     );
   });

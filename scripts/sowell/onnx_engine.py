@@ -37,11 +37,10 @@ MAX_CHARS = 2000
 SAMPLE_RATE = 24_000
 
 SOWELL_VOICE_ID = "am_sowell"
-GEORGE_VOICE_ID = "bm_george"
 HEART_VOICE_ID = "af_heart"
 DREW_VOICE_ID = "drew"
 ARTHUR_VOICE_ID = "arthur"
-STOCK_VOICES = (SOWELL_VOICE_ID, GEORGE_VOICE_ID, HEART_VOICE_ID)
+STOCK_VOICES = (SOWELL_VOICE_ID, HEART_VOICE_ID)
 
 STOCK_DIR = Path(os.environ.get("KOKORO_ONNX_DIR", "/opt/sowell/onnx"))
 
@@ -199,7 +198,7 @@ class OnnxEngine:
         ``require_all`` is the image's rule: every stock voice must be in the
         directory, because the deployed app promises all of them. The
         self-hosted server passes ``False`` so a host without Walter's private
-        pack still serves Drew, George, and Heart instead of refusing to boot;
+        pack still serves Drew, Arthur, and Heart instead of refusing to boot;
         a voice whose pack is absent answers a clear error rather than a
         KeyError.
         """
@@ -354,7 +353,7 @@ class OnnxEngine:
             session, kokoro_speed, lang = self._arthur, arthur_speed(speed), "b"
         elif voice in STOCK_VOICES:
             session, kokoro_speed = self._stock, 1.0
-            lang = "b" if voice == GEORGE_VOICE_ID else "a"
+            lang = "a"
         else:
             raise OnnxEngineError(f"voice {voice!r} is not allowed")
         pack = self._packs.get(voice)

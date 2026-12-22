@@ -30,7 +30,6 @@ import {
   drewTakeMismatch,
 } from "@/lib/tts/drew-voice";
 import { drewSpeedForRequest as drewAppSpeed } from "@/lib/tts/narration-pace";
-import { GEORGE_MAX_CHARS, GEORGE_PROVIDER_VOICE_ID } from "@/lib/tts/george-voice";
 import {
   ARTHUR_MAX_CHARS,
   ARTHUR_PROVIDER_VOICE_ID,
@@ -49,7 +48,6 @@ export const KOKORO_LOCAL_OPENER_PACK: Record<string, string> = {
   drew: "drew",
   arthur: "arthur",
   heart: HEART_PROVIDER_VOICE_ID,
-  george: GEORGE_PROVIDER_VOICE_ID,
   sowell: "am_sowell",
 };
 
@@ -107,7 +105,6 @@ function openerToken(providerId: string, env: NodeJS.ProcessEnv): string {
   if (providerId === "drew") return env.DREW_TOKEN?.trim() || "";
   if (providerId === "arthur") return env.ARTHUR_TOKEN?.trim() || "";
   if (providerId === "heart") return env.HEART_TOKEN?.trim() || "";
-  if (providerId === "george") return env.GEORGE_TOKEN?.trim() || "";
   if (providerId === "sowell") return env.SOWELL_TOKEN?.trim() || "";
   return "";
 }
@@ -116,7 +113,6 @@ function maxChars(providerId: string): number {
   if (providerId === "drew") return DREW_MAX_CHARS;
   if (providerId === "arthur") return ARTHUR_MAX_CHARS;
   if (providerId === "heart") return HEART_MAX_CHARS;
-  if (providerId === "george") return GEORGE_MAX_CHARS;
   return SOWELL_MAX_CHARS;
 }
 
@@ -124,7 +120,6 @@ function spokenVoice(providerId: string): string | null {
   if (providerId === "drew") return DREW_PROVIDER_VOICE_ID;
   if (providerId === "arthur") return ARTHUR_PROVIDER_VOICE_ID;
   if (providerId === "heart") return HEART_PROVIDER_VOICE_ID;
-  if (providerId === "george") return GEORGE_PROVIDER_VOICE_ID;
   return null;
 }
 

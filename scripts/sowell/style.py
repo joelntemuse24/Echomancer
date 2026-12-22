@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import torch
 
-from pack import GEORGE_VOICE_ID, HEART_VOICE_ID, SOWELL_VOICE_ID, PackError
+from pack import HEART_VOICE_ID, SOWELL_VOICE_ID, PackError
 
 
 def fixed_style_index(voice: str) -> int | None:
@@ -22,7 +22,7 @@ def fixed_style_index(voice: str) -> int | None:
 
     Drew's index lives next to the checkpoint path. Walter's is None until
     a measurement says the Sowell pack moves with length the way Drew's
-    does. George, Heart, and Arthur stay length-indexed: Arthur's pack is
+    does. Heart and Arthur stay length-indexed: Arthur's pack is
     `(510, 1, 256)` and Kokoro reads `pack[phoneme_count - 1]`.
     """
     from arthur import ARTHUR_VOICE_ID
@@ -33,7 +33,7 @@ def fixed_style_index(voice: str) -> int | None:
         return DREW_FIXED_STYLE_INDEX
     if voice == SOWELL_VOICE_ID:
         return SOWELL_FIXED_STYLE_INDEX
-    if voice == GEORGE_VOICE_ID or voice == HEART_VOICE_ID or voice == ARTHUR_VOICE_ID:
+    if voice == HEART_VOICE_ID or voice == ARTHUR_VOICE_ID:
         return None
     return None
 

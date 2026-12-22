@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "sowell"))
 from onnx_engine import OnnxEngineError, read_manifest  # noqa: E402
 
 #: Voice ids a stock export can carry, mapped to their `.npy` file.
-STOCK_VOICES = ("am_sowell", "bm_george", "af_heart")
+STOCK_VOICES = ("am_sowell", "af_heart")
 
 
 def check(folder: Path, label: str) -> tuple[bool, list[str]]:

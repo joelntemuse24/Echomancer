@@ -67,11 +67,11 @@ class ArthurPaths(unittest.TestCase):
 class ArthurStyle(unittest.TestCase):
     def test_keeps_length_bucketed_lookup(self) -> None:
         # style.py imports torch. The pin itself is the source: Arthur is
-        # named with George and Heart, and that branch returns None.
+        # named with Heart, and that branch returns None.
         style = (Path(__file__).resolve().parent / "style.py").read_text()
         self.assertIn("ARTHUR_VOICE_ID", style)
         self.assertIn(
-            "if voice == GEORGE_VOICE_ID or voice == HEART_VOICE_ID or voice == ARTHUR_VOICE_ID:",
+            "if voice == HEART_VOICE_ID or voice == ARTHUR_VOICE_ID:",
             style,
         )
         self.assertIn("return None", style)

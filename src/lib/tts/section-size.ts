@@ -38,7 +38,7 @@ export const FIRST_SECTION_CHARS = 1500;
 export const MIN_SECTION_CHARS = 1500;
 
 /**
- * Section target for the Kokoro CPU voices (Drew, Walter, George).
+ * Section target for the Kokoro CPU voices (Drew, Walter, Arthur).
  *
  * Each section is one HTTP call to one container on the `echomancer-sowell`
  * fleet, so section length sets both the tail and the per-call latency. At
@@ -72,7 +72,6 @@ export function isKokoroCpuProvider(provider?: string | null): boolean {
   return (
     id === "sowell" ||
     id === "drew" ||
-    id === "george" ||
     id === "heart" ||
     id === "arthur"
   );
@@ -223,7 +222,6 @@ export function hardMaxCharsForModel(opts: {
   }
   if (
     provider === "sowell" ||
-    provider === "george" ||
     provider === "heart" ||
     provider === "drew" ||
     provider === "arthur"
@@ -257,7 +255,6 @@ export function maxCharsForModel(opts: {
 }): number {
   if (
     opts.provider === "sowell" ||
-    opts.provider === "george" ||
     opts.provider === "heart" ||
     opts.provider === "drew" ||
     opts.provider === "arthur"

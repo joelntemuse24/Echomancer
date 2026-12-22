@@ -1,4 +1,4 @@
-"""Drew, Walter, George, and Heart on Modal CPU.
+"""Drew, Walter, Arthur, and Heart on Modal CPU.
 
 Runtime (Nov 2026). ``KOKORO_RUNTIME`` is read at deploy time:
 
@@ -23,9 +23,9 @@ the worker masters it as before.
 The text below describes the torch runtime where it differs.
 
 A separate app from echomancer-cpu and echomancer-omnivoice. It is the same
-`echomancer-sowell` app the Walter/George voices already ship from: Renaming
+`echomancer-sowell` app the Walter voice already ships from: Renaming
 Walter is a copy change, Drew is a second resident model on that app, and
-Heart is the stock `af_heart` pack on the same base model as George. None
+Heart is the stock `af_heart` pack on the same base model as Walter. None
 of them is a separate fleet.
 
     modal deploy modal/sowell_worker.py
@@ -58,7 +58,7 @@ is bigger and a container's work is shorter. That leaves a 5 s idle keeping
 the cost about equal while the next section of a book still arrives in
 seconds.
 
-Memory. Walter and George share one stock kmodel (~330 MB). Drew and
+Memory. Walter and Heart share one stock kmodel (~330 MB). Drew and
 Arthur are each a different kmodel of their own (~330 MB), so the ceiling
 is 8 GB. That is per container and does not grow with the lane count:
 sixteen lanes are sixteen containers of the same size.
@@ -88,7 +88,7 @@ weights live on the same volume:
     /kokoro/arthur/arthur_voice.pt
 
 A container that has not been given the volume still serves Walter and
-George; Drew answers 503 ``DREW_UNAVAILABLE`` and Arthur answers 503
+Heart; Drew answers 503 ``DREW_UNAVAILABLE`` and Arthur answers 503
 ``ARTHUR_UNAVAILABLE``. That is what keeps a missing upload from taking
 the other narrators down with it.
 
@@ -302,7 +302,7 @@ class Speaker:
         self.engine.load(Path(PACK), Path(MANIFEST))
         # Drew is the default narrator, so load it here too when its volume is
         # present: the first Drew section must not pay a disk read. A missing
-        # volume is reported and left alone — Walter and George still work.
+        # volume is reported and left alone — Walter and Heart still work.
         if not self.engine.load_drew():
             print(
                 "[drew] weights unavailable at boot; the next Drew request loads them",

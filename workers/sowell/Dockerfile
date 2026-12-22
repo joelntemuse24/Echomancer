@@ -1,4 +1,4 @@
-# Kokoro CPU image for Drew, Walter, George, and Heart. CPU-only: no CUDA
+# Kokoro CPU image for Drew, Walter, Arthur, and Heart. CPU-only: no CUDA
 # torch, ONNX Runtime by default (`KOKORO_RUNTIME=onnx`), torch kept for the
 # fallback runtime (`KOKORO_RUNTIME=torch`) and for the ONNX exporter.
 # Provider-agnostic: nothing here is Modal-specific; `modal/sowell_worker.py`
@@ -19,7 +19,7 @@
 #     `spacy.cli.download` on first use when the package is missing. That was
 #     a network fetch in the middle of the first section of a book.
 #   * `hexgrad/Kokoro-82M` `config.json` and `kokoro-v1_0.pth` at the pinned
-#     revision, plus the `bm_george.pt` and `af_heart.pt` voices. `engine.py`
+#     revision, plus the `af_heart.pt` voice. `engine.py`
 #     asks `hf_hub_download` for these, which would otherwise touch the Hub.
 #   * `HF_HOME` is set **before** those fetches so the runtime reads the same
 #     cache directory the build filled.
@@ -100,8 +100,8 @@ RUN python -c "import spacy; v=spacy.__version__.split('.'); assert (v[0], v[1])
     "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-${SPACY_MODEL_VERSION}/en_core_web_sm-${SPACY_MODEL_VERSION}-py3-none-any.whl" \
   && python -c "import en_core_web_sm, spacy; nlp=spacy.load('en_core_web_sm'); assert nlp('The harbor was quiet.').text"
 
-# Kokoro's config and weights, and the pinned British and American stock
-# voices. The same revision `scripts/sowell/pack.py` checks. These land in
+# Kokoro's config and weights, and the pinned American stock
+# voice. The same revision `scripts/sowell/pack.py` checks. These land in
 # $HF_HOME, so `engine.py`'s `hf_hub_download` calls are cache hits on a
 # cold container.
 ENV KOKORO_REVISION=f3ff3571791e39611d31c381e3a41a3af07b4987
@@ -110,12 +110,6 @@ RUN python -c "from huggingface_hub import hf_hub_download; [hf_hub_download(rep
 COPY scripts/sowell /opt/sowell/scripts
 COPY voices/sowell/manifest.json /opt/sowell/voices/manifest.json
 COPY voices/sowell/am_sowell_avg.pt /opt/sowell/voices/am_sowell_avg.pt
-
-# Official bm_george at the pinned Kokoro revision. The hash is the file
-# from that revision, not a trained pack. A mismatch fails the image.
-ENV GEORGE_VOICE=/opt/sowell/voices/bm_george.pt
-ENV GEORGE_VOICE_SHA256=f1bc812213dc59774769e5c80004b13eeb79bd78130b11b2d7f934542dab811b
-RUN python -c "import hashlib,os,shutil; from pathlib import Path; from huggingface_hub import hf_hub_download; p=Path(hf_hub_download(repo_id='hexgrad/Kokoro-82M', filename='voices/bm_george.pt', revision='f3ff3571791e39611d31c381e3a41a3af07b4987')); d=hashlib.sha256(p.read_bytes()).hexdigest(); assert d==os.environ['GEORGE_VOICE_SHA256'], d; shutil.copy(p, os.environ['GEORGE_VOICE'])"
 
 # Official af_heart at the same pinned Kokoro revision. Stock pack on the
 # base model, not Drew's fine-tune. A mismatch fails the image.

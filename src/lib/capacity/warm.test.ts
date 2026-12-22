@@ -25,9 +25,9 @@ const ENV_KEYS = [
   "SOWELL_ENABLED",
   "SOWELL_URL",
   "SOWELL_TOKEN",
-  "GEORGE_ENABLED",
-  "GEORGE_URL",
-  "GEORGE_TOKEN",
+  "ARTHUR_ENABLED",
+  "ARTHUR_URL",
+  "ARTHUR_TOKEN",
   "DREW_ENABLED",
   "DREW_URL",
   "DREW_TOKEN",
@@ -57,7 +57,7 @@ describe("shared capacity warm", () => {  const prior = new Map<string, string |
     else process.env[key] = value;
   }
 
-  it("warms general CPU for an Edge voice and adds Kokoro for Drew, Walter, or George", () => {
+  it("warms general CPU for an Edge voice and adds Kokoro for Drew, Walter, or Arthur", () => {
     expect(poolsForWarm({ reason: "create", voiceId: "ava" })).toEqual(["cpu"]);
     expect(poolsForWarm({ reason: "create", voiceId: "libby" })).toEqual(["cpu"]);
     expect(poolsForWarm({ reason: "create", voiceId: "clone:abc" })).toEqual(["cpu"]);
@@ -72,7 +72,7 @@ describe("shared capacity warm", () => {  const prior = new Map<string, string |
       "cpu",
       "kokoro",
     ]);
-    expect(poolsForWarm({ reason: "create", voiceId: "george" })).toEqual([
+    expect(poolsForWarm({ reason: "create", voiceId: "arthur" })).toEqual([
       "cpu",
       "kokoro",
     ]);
@@ -335,7 +335,7 @@ describe("shared capacity warm", () => {  const prior = new Map<string, string |
     });
     await warmSharedCapacity({
       reason: "create",
-      voiceId: "george",
+      voiceId: "arthur",
       now: 40,
       fetchImpl: fetchImpl as typeof fetch,
     });

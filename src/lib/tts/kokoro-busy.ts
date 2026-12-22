@@ -20,7 +20,7 @@ export class KokoroBusyError extends Error {
 }
 
 const KOKORO_BUSY_MESSAGE =
-  /^(?:Drew|George|Heart|Esther|Sowell|Walter|Kokoro) TTS 429\b/;
+  /^(?:Drew|Arthur|Heart|Esther|Sowell|Walter|Kokoro) TTS 429\b/;
 
 export function isKokoroBusyError(err: unknown): boolean {
   if (err instanceof KokoroBusyError) return true;

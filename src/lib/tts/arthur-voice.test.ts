@@ -9,7 +9,6 @@ import { hardMaxCharsForModel } from "@/lib/tts/section-size";
 import { coercePlainCatalogVoiceId } from "@/lib/tts/standard-voice";
 import { KOKORO_PRONUNCIATION_ID } from "@/lib/tts/kokoro-pronunciation";
 import { DREW_NATIVE_KOKORO_SPEED } from "@/lib/tts/drew-voice";
-import { GEORGE_CACHE_VARIANT } from "@/lib/tts/george-voice";
 import {
   ARTHUR_CACHE_VARIANT,
   ARTHUR_KOKORO_SPEED,
@@ -25,12 +24,6 @@ const readyEnv = {
   ARTHUR_ENABLED: "1",
   ARTHUR_URL: "https://example.modal.run",
   ARTHUR_TOKEN: "token",
-} as NodeJS.ProcessEnv;
-
-const georgeEnv = {
-  GEORGE_ENABLED: "1",
-  GEORGE_URL: "https://example.modal.run",
-  GEORGE_TOKEN: "token",
 } as NodeJS.ProcessEnv;
 
 const drewEnv = {
@@ -49,9 +42,6 @@ afterEach(() => {
   delete process.env.ARTHUR_ENABLED;
   delete process.env.ARTHUR_URL;
   delete process.env.ARTHUR_TOKEN;
-  delete process.env.GEORGE_ENABLED;
-  delete process.env.GEORGE_URL;
-  delete process.env.GEORGE_TOKEN;
   delete process.env.DREW_ENABLED;
   delete process.env.DREW_URL;
   delete process.env.DREW_TOKEN;
@@ -70,8 +60,8 @@ describe("arthur voice", () => {
     expect(listed).not.toContain("arthur");
   });
 
-  it("lists Arthur between Esther and the end, and unlists George", async () => {
-    Object.assign(process.env, readyEnv, drewEnv, heartEnv, georgeEnv);
+  it("lists Arthur between Esther and the end", async () => {
+    Object.assign(process.env, readyEnv, drewEnv, heartEnv);
     const voice = await getCatalogVoice("arthur");
     expect(voice?.provider).toBe("arthur");
     expect(voice?.providerVoiceId).toBe("arthur");
@@ -80,29 +70,19 @@ describe("arthur voice", () => {
     expect(voice?.accentHint).toBe("british");
     const listed = (await listCatalogVoices()).map((item) => item.id);
     expect(listed).toEqual(["drew", "heart", "arthur"]);
-    expect(listed).not.toContain("george");
     expect(listed).not.toContain("ryan");
-    // Stored George still resolves while his endpoint is set.
-    expect(await getCatalogVoice("george")).toMatchObject({
-      id: "george",
-      provider: "george",
-      providerVoiceId: "bm_george",
-    });
   });
 
-  it("keeps George listed until Arthur is configured", async () => {
-    Object.assign(process.env, drewEnv, heartEnv, georgeEnv);
+  it("does not list a British male until Arthur is configured", async () => {
+    Object.assign(process.env, drewEnv, heartEnv);
     const listed = (await listCatalogVoices()).map((item) => item.id);
-    expect(listed).toEqual(["drew", "heart", "george"]);
-    expect(coercePlainCatalogVoiceId("ryan")).toBe("george");
-    expect(coercePlainCatalogVoiceId("george")).toBe("george");
+    expect(listed).toEqual(["drew", "heart"]);
+    expect(coercePlainCatalogVoiceId("ryan")).toBe("arthur");
   });
 
-  it("routes a new George or Ryan request onto Arthur once he is listed", () => {
-    expect(coercePlainCatalogVoiceId("ryan", { arthur: true })).toBe("arthur");
-    expect(coercePlainCatalogVoiceId("george", { arthur: true })).toBe("arthur");
-    expect(coercePlainCatalogVoiceId("bm_george", { arthur: true })).toBe("arthur");
-    expect(coercePlainCatalogVoiceId("arthur", { arthur: true })).toBe("arthur");
+  it("routes a new Ryan request onto Arthur", () => {
+    expect(coercePlainCatalogVoiceId("ryan")).toBe("arthur");
+    expect(coercePlainCatalogVoiceId("arthur")).toBe("arthur");
   });
 
   it("keeps a cache key at speed 1.0 with no pinned style row", () => {
@@ -118,8 +98,6 @@ describe("arthur voice", () => {
       "-onnx-speed1.000-g2plex1"
     );
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(ARTHUR_CACHE_VARIANT);
-    expect(takehomeCacheVariant("george", "george")).toBe(GEORGE_CACHE_VARIANT);
-    expect(takehomeCacheVariant("arthur", "arthur")).not.toBe(GEORGE_CACHE_VARIANT);
     expect(hardMaxCharsForModel({ provider: "arthur", model: "kokoro/arthur" })).toBe(
       2000
     );
@@ -195,14 +173,7 @@ describe("arthur voice", () => {
     }
   });
 
-  it("keeps a stored George book on the George adapter", () => {
-    expect(
-      resolveStockAdapter({
-        provider: "george",
-        catalogVoiceId: "george",
-        model: "kokoro/bm_george",
-      }).id
-    ).toBe("george");
+  it("keeps a stored Ryan book on the Edge adapter", () => {
     expect(
       resolveStockAdapter({
         provider: "edge",

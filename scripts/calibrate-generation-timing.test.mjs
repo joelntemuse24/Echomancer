@@ -47,7 +47,7 @@ test("reports aggregate milestones and outcomes from an unchanged SQLite fixture
       // kind, status, deleted, provider, catalog, pin, chars, created, start, first, last, done, total
       ["takehome", "ready", null, "drew", "drew", null, 10_000, created, created+10, created+30, created+100, 3, 3],
       ["takehome", "ready", null, "heart", "heart", null, 15_000, created, created+20, created+40, created+150, 4, 4],
-      ["takehome", "ready", null, "george", "george", null, 15_000, created, created+30, created+50, created+200, 2, 2],
+      ["takehome", "ready", null, "arthur", "arthur", null, 15_000, created, created+30, created+50, created+200, 2, 2],
       ["takehome", "failed", null, "drew", "drew", null, 10_000, created, created+40, created+65, created+160, 1, 3],
       [null, "processing", null, "drew", "drew", null, 10_000, created, created+20, null, null, 0, 3],
       ["takehome", "ready", null, "fish", "clone:private-reference", "modal", 20_000, created, created+2, created+9, created+9, 1, 1],

@@ -30,7 +30,7 @@ class ResidentRuntime(unittest.TestCase):
         def load(pack, manifest) -> None:
             del pack, manifest
             eng._pipelines = {"a": object(), "b": object()}
-            eng._packs = {"am_sowell": torch.zeros(1), "bm_george": torch.zeros(1)}
+            eng._packs = {"am_sowell": torch.zeros(1), "af_heart": torch.zeros(1)}
             eng.init_count += 1
 
         def render(text: str, voice: str = "am_sowell", speed: float = 1.0, prosody: str | None = None):
@@ -158,7 +158,7 @@ class DrewSpeedMultiply(unittest.TestCase):
         eng._pipelines = {"a": FakePipeline(), "b": FakePipeline()}
         eng._packs = {
             "am_sowell": torch.zeros(1),
-            "bm_george": torch.zeros(1),
+            "af_heart": torch.zeros(1),
         }
         engine_module.KPipeline = FakeKPipeline
         engine_module.iter_phoneme_runs = fake_runs
@@ -177,15 +177,15 @@ class DrewSpeedMultiply(unittest.TestCase):
         eng.speak("Hello.", Path("unused"), voice="drew", speed=0.95)
         self.assertEqual(seen, [0.836, 0.836])
 
-    def test_walter_and_george_stay_at_one(self) -> None:
+    def test_walter_and_heart_stay_at_one(self) -> None:
         eng, seen = self.engine()
         _wav, walter = eng.speak("Hello.", Path("unused"), voice="sowell", speed=0.9)
-        _wav, george = eng.speak("Hello.", Path("unused"), voice="george", speed=0.9)
+        _wav, heart = eng.speak("Hello.", Path("unused"), voice="heart", speed=0.9)
         self.assertEqual(seen, [1.0, 1.0])
         self.assertEqual(walter["speed"], 1.0)
-        self.assertEqual(george["speed"], 1.0)
+        self.assertEqual(heart["speed"], 1.0)
         self.assertIsNone(walter["styleIndex"])
-        self.assertIsNone(george["styleIndex"])
+        self.assertIsNone(heart["styleIndex"])
 
     def test_a_failed_drew_load_is_retried(self) -> None:
         eng = SowellEngine()
@@ -364,7 +364,6 @@ class FixedStyle(unittest.TestCase):
         self.assertIsNone(SOWELL_FIXED_STYLE_INDEX)
         self.assertEqual(fixed_style_index("drew"), 300)
         self.assertIsNone(fixed_style_index("am_sowell"))
-        self.assertIsNone(fixed_style_index("bm_george"))
         self.assertIsNone(fixed_style_index("af_heart"))
         self.assertIsNone(fixed_style_index("arthur"))
 

@@ -1,5 +1,5 @@
 /**
- * Rolling pool for the Kokoro CPU voices (Drew, Walter, George).
+ * Rolling pool for the Kokoro CPU voices (Drew, Walter, Arthur).
  *
  * One lane is one HTTP call to the `echomancer-sowell` Modal app, and Modal
  * starts one container per concurrent call. The old dispatch claimed sections

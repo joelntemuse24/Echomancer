@@ -4,8 +4,7 @@ Unlike Walter (a voice pack on stock Kokoro) this is a **different model**,
 the same shape as Drew. The container keeps Arthur's kmodel next to the
 stock checkpoint and Drew's:
 
-* stock `kokoro-v1_0.pth` for Walter (`am_sowell`), George (`bm_george`),
-  and Heart (`af_heart`)
+* stock `kokoro-v1_0.pth` for Walter (`am_sowell`) and Heart (`af_heart`)
 * the Drew checkpoint for Drew
 * the Arthur checkpoint for Arthur
 

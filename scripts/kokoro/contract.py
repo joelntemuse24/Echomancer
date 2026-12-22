@@ -43,7 +43,6 @@ TOKEN_ENV_NAMES = (
     "SOWELL_TOKEN",
     "DREW_TOKEN",
     "ARTHUR_TOKEN",
-    "GEORGE_TOKEN",
     "HEART_TOKEN",
 )
 #: Lanes when `KOKORO_LOCAL_CONCURRENCY` is unset.

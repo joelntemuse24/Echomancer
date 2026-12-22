@@ -12,7 +12,7 @@ afterEach(() => {
 const OPTIONS = [
   { value: "drew", label: "Drew" },
   { value: "heart", label: "Esther" },
-  { value: "george", label: "George" },
+  { value: "arthur", label: "Arthur" },
 ];
 
 describe("InlineSelect", () => {

@@ -6,8 +6,8 @@ WAV bytes. There is no shared temporary file.
 
 Three kmodels stay resident:
 
-* stock `kokoro-v1_0.pth`, which speaks Walter (`am_sowell`), George
-  (`bm_george`), and Heart (`af_heart`)
+* stock `kokoro-v1_0.pth`, which speaks Walter (`am_sowell`) and Heart
+  (`af_heart`)
 * the Drew checkpoint, which speaks Drew only (see `drew.py`)
 * the Arthur checkpoint, which speaks Arthur only (see `arthur.py`)
 
@@ -29,8 +29,6 @@ from pathlib import Path
 import torch
 
 from pack import (
-    GEORGE_VOICE_FILE,
-    GEORGE_VOICE_ID,
     HEART_VOICE_FILE,
     HEART_VOICE_ID,
     PINNED_REPO,
@@ -39,7 +37,6 @@ from pack import (
     SOWELL_VOICE_ID,
     PackError,
     canonical_kokoro_voice,
-    check_george_voice,
     check_heart_voice,
     check_pack,
     load_manifest,
@@ -212,7 +209,7 @@ class SowellEngine:
 
         The app calls this once from `@modal.enter` so the first Drew request
         is not the one that pays ~2s of disk. A missing volume is not fatal:
-        Walter and George must still serve from a deployment that has not had
+        Walter and Heart must still serve from a deployment that has not had
         the upload yet.
         """
         with self._lock:
@@ -264,7 +261,7 @@ class SowellEngine:
             pack = load_arthur_voice_pack(assets.voice)
             pipeline_cls = kpipeline()
 
-            # Arthur speaks British English, like the George he succeeds.
+            # Arthur speaks British English.
             arthur_pipeline = pipeline_cls(
                 lang_code=ARTHUR_LANG_CODE, repo_id=PINNED_REPO, model=model
             )
@@ -371,10 +368,10 @@ class SowellEngine:
             # fp32 only. fp16 on this model produced non-finite audio.
             model = model.to(device=self._device, dtype=torch.float32)
         self._threads = apply_thread_budget()
-        # One model. American phonemes for Walter and Heart, British for George.
+        # One model. American phonemes for Walter and Heart. Arthur has his
+        # own British pipeline on the fine-tuned checkpoint.
         self._pipelines = {
             "a": KPipeline(lang_code="a", repo_id=PINNED_REPO, model=model),
-            "b": KPipeline(lang_code="b", repo_id=PINNED_REPO, model=model),
         }
         for lang, pipeline in self._pipelines.items():
             install_pronunciations(pipeline.g2p)
@@ -383,29 +380,11 @@ class SowellEngine:
             SOWELL_VOICE_ID: pin_style(pack, fixed_style_index(SOWELL_VOICE_ID)).to(
                 self._device
             ),
-            GEORGE_VOICE_ID: pin_style(
-                self._load_george_voice(), fixed_style_index(GEORGE_VOICE_ID)
-            ).to(self._device),
             HEART_VOICE_ID: pin_style(
                 self._load_heart_voice(), fixed_style_index(HEART_VOICE_ID)
             ).to(self._device),
         }
         self.init_count += 1
-
-    def _load_george_voice(self) -> torch.Tensor:
-        baked = Path(os.environ.get("GEORGE_VOICE", "/opt/sowell/voices/bm_george.pt"))
-        if baked.is_file():
-            return check_george_voice(baked)
-        from huggingface_hub import hf_hub_download
-
-        downloaded = Path(
-            hf_hub_download(
-                repo_id=PINNED_REPO,
-                filename=GEORGE_VOICE_FILE,
-                revision=PINNED_REVISION,
-            )
-        )
-        return check_george_voice(downloaded)
 
     def _load_heart_voice(self) -> torch.Tensor:
         baked = Path(os.environ.get("HEART_VOICE", "/opt/sowell/voices/af_heart.pt"))
@@ -444,8 +423,7 @@ class SowellEngine:
             kokoro_speed = arthur_speed(speed)
         else:
             voice_id = canonical_kokoro_voice(voice)
-            lang = "b" if voice_id == GEORGE_VOICE_ID else "a"
-            pipeline = self._pipelines.get(lang)
+            pipeline = self._pipelines.get("a")
             pack = self._packs.get(voice_id)
             kokoro_speed = 1.0
         if pipeline is None or pack is None:
@@ -460,13 +438,7 @@ class SowellEngine:
         cover_empty_word_phonemes(
             tokens,
             getattr(pipeline, "g2p", None),
-            british=(
-                voice == ARTHUR_VOICE_ID
-                or (
-                    voice != DREW_VOICE_ID
-                    and canonical_kokoro_voice(voice) == GEORGE_VOICE_ID
-                )
-            ),
+            british=(voice == ARTHUR_VOICE_ID),
         )
         # Materialise the chunks before the forward. Planning a sentence
         # that crosses a 510-phoneme cut is string work, not a model pass.

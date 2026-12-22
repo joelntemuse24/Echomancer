@@ -48,9 +48,9 @@ describe("Standard slim catalog", () => {
     delete process.env.SOWELL_ENABLED;
     delete process.env.SOWELL_URL;
     delete process.env.SOWELL_TOKEN;
-    delete process.env.GEORGE_ENABLED;
-    delete process.env.GEORGE_URL;
-    delete process.env.GEORGE_TOKEN;
+    delete process.env.ARTHUR_ENABLED;
+    delete process.env.ARTHUR_URL;
+    delete process.env.ARTHUR_TOKEN;
   });
 
   afterEach(() => {
@@ -73,7 +73,7 @@ describe("Standard slim catalog", () => {
     expect(voices.map((v) => v.id)).toContain("libby");
     expect(voices.map((v) => v.id)).not.toContain("heart");
     expect(voices.map((v) => v.id)).not.toContain("ryan");
-    expect(voices.map((v) => v.id)).not.toContain("george");
+    expect(voices.map((v) => v.id)).not.toContain("arthur");
     expect(voices.map((v) => v.id)).not.toContain("standard");
     // Drew replaces both retired US males. Neither name is on the list.
     expect(voices.map((v) => v.displayName)).toContain("Drew");

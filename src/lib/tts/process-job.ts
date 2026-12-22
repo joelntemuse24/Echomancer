@@ -153,7 +153,6 @@ import {
   pronunciationCacheSuffix,
   type PronunciationEntry,
 } from "@/lib/tts/pronunciation-dict";
-import { GEORGE_CACHE_VARIANT } from "@/lib/tts/george-voice";
 import { HEART_CACHE_VARIANT } from "@/lib/tts/heart-voice";
 import {
   drewCacheVariant,
@@ -626,7 +625,6 @@ export function takehomeCacheVariant(
   // per-sentence pipeline are never replayed.
   if (providerId === "paradee") return "paradee-paragraph-v1";
   if (providerId === "sowell") return SOWELL_CACHE_VARIANT;
-  if (providerId === "george") return GEORGE_CACHE_VARIANT;
   if (providerId === "arthur") return arthurCacheVariant();
   if (providerId === "heart") return HEART_CACHE_VARIANT;
   if (providerId === "drew") return drewCacheVariant();
@@ -900,7 +898,7 @@ function takehomeMayOverlap(): boolean {
 /**
  * How many other take-home books are speaking on the Kokoro CPU fleet now.
  *
- * One fleet serves Drew, Heart, Walter, and George. Counting the other books (in
+ * One fleet serves Drew, Heart, Walter, and Arthur. Counting the other books (in
  * this process or another worker) is what lets one book take its fair share of
  * the fleet instead of all of it. A read failure is not a reason
  * to fail a book: it just means this book sees itself alone, and the shared
@@ -917,7 +915,7 @@ export async function countOtherKokoroBooks(jobId: string): Promise<number> {
     const row = await queryOne<{ n: number }>(
       `SELECT COUNT(*) AS n FROM jobs
        WHERE deleted_at IS NULL AND job_kind = 'takehome' AND id != ?
-         AND tts_provider IN ('sowell', 'drew', 'george', 'arthur', 'heart')
+         AND tts_provider IN ('sowell', 'drew', 'arthur', 'heart')
          AND status IN ('queued', 'processing')
          AND (sched_not_before IS NULL OR sched_not_before <= unixepoch())`,
       [jobId]
@@ -945,7 +943,7 @@ export async function kokoroFairnessRank(
     const row = await queryOne<{ n: number | null }>(
       `SELECT COUNT(*) AS n FROM jobs
        WHERE deleted_at IS NULL AND job_kind = 'takehome' AND id != ?
-         AND tts_provider IN ('sowell', 'drew', 'george', 'arthur', 'heart')
+         AND tts_provider IN ('sowell', 'drew', 'arthur', 'heart')
          AND status IN ('queued', 'processing')
          AND (sched_not_before IS NULL OR sched_not_before <= unixepoch())
          AND (COALESCE(created_at, 0) < ?
@@ -3933,7 +3931,7 @@ async function runClaimedTick(
         throwIfAdoptLostLease(edgePoolFailed);
       }
     } else if (kokoroBook) {
-      // Rolling pool for Drew / Walter / George.
+      // Rolling pool for Drew / Walter / Arthur.
       //
       // The old dispatch claimed sections in fixed pairs and waited for both
       // before claiming the next pair, so a lane sat idle while the slower

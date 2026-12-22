@@ -11,7 +11,7 @@ const rows: Array<{ id: string; kind: VoiceRowKind }> = [
   { id: "ava", kind: "stock" },
   { id: "libby", kind: "stock" },
   { id: "drew", kind: "kokoro" },
-  { id: "george", kind: "kokoro" },
+  { id: "arthur", kind: "kokoro" },
   { id: "sowell", kind: "kokoro" },
   { id: "clone:abc", kind: "clone" },
 ];
@@ -47,7 +47,7 @@ describe("voice row selection", () => {
   });
 
   it("presses Drew on a fresh load, and keeps Walter pressed after it was explicitly selected", () => {
-    const ids = ["drew", "ava", "libby", "george", "sowell"];
+    const ids = ["drew", "ava", "libby", "arthur", "sowell"];
     const fresh = resolveStockSelection({
       availableIds: ids,
       explicitId: null,

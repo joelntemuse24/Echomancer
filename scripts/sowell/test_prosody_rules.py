@@ -67,7 +67,7 @@ class Recipe(unittest.TestCase):
     def test_only_drew_takes_the_recipe(self) -> None:
         env = {"DREW_PROSODY_RULES": "1"}
         self.assertIsNone(resolve_prosody("am_sowell", "G", env))
-        self.assertIsNone(resolve_prosody("bm_george", None, env))
+        self.assertIsNone(resolve_prosody("af_heart", None, env))
         self.assertEqual(resolve_prosody("arthur", "G", env), PROSODY_G)
         self.assertIsNone(resolve_prosody("drew", "", env))
         self.assertIsNone(resolve_prosody("drew", None, {}))
@@ -575,7 +575,7 @@ class OneForward(unittest.TestCase):
                 return type("Out", (), {"audio": self.torch.zeros(SAMPLE_RATE)})()
 
         walter._pipelines = {"a": Pipeline(), "b": Pipeline()}
-        walter._packs = {"am_sowell": self.torch.zeros(1), "bm_george": self.torch.zeros(1)}
+        walter._packs = {"am_sowell": self.torch.zeros(1), "af_heart": self.torch.zeros(1)}
         previous = engine_module.KPipeline
         previous_runs = engine_module.iter_phoneme_runs
         engine_module.KPipeline = KPipeline

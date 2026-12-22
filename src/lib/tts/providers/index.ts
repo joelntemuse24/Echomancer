@@ -15,11 +15,9 @@ import { isFishCloneVoice } from "@/lib/tts/fish-clone";
 import { edgeTtsProvider } from "./edge";
 import { paradeeTtsProvider } from "./paradee";
 import { sowellTtsProvider } from "./sowell";
-import { georgeTtsProvider } from "./george";
 import { arthurTtsProvider } from "./arthur";
 import { heartTtsProvider } from "./heart";
 import { drewTtsProvider } from "./drew";
-import { GEORGE_CATALOG_VOICE_ID } from "@/lib/tts/george-voice";
 import { ARTHUR_CATALOG_VOICE_ID } from "@/lib/tts/arthur-voice";
 import { HEART_CATALOG_VOICE_ID } from "@/lib/tts/heart-voice";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-voice";
@@ -38,7 +36,6 @@ const providers: Record<Exclude<StockProvider, "google">, TtsProviderAdapter> = 
   edge: edgeTtsProvider,
   paradee: paradeeTtsProvider,
   sowell: sowellTtsProvider,
-  george: georgeTtsProvider,
   arthur: arthurTtsProvider,
   heart: heartTtsProvider,
   drew: drewTtsProvider,
@@ -63,9 +60,6 @@ export function getTtsProvider(id: StockProvider): TtsProviderAdapter {
   }
   if (id === "sowell") {
     return sowellTtsProvider;
-  }
-  if (id === "george") {
-    return georgeTtsProvider;
   }
   if (id === "arthur") {
     return arthurTtsProvider;
@@ -126,11 +120,9 @@ export function resolveStockAdapter(opts: {
   ) {
     throw new RetiredGoogleVoiceError();
   }
-  // Drew, Walter, George, Arthur, and Heart match their own id or provider. A stored
+  // Drew, Walter, Arthur, and Heart match their own id or provider. A stored
   // Paradee row matches none of these, so it is not re-spoken as Drew. A
   // stored Ava or Libby row matches none of these either, so it stays Edge.
-  // A stored George row stays on George; a new request that named him is
-  // coerced to Arthur before insert.
   if (
     opts.catalogVoiceId === DREW_CATALOG_VOICE_ID ||
     opts.provider === "drew"
@@ -142,12 +134,6 @@ export function resolveStockAdapter(opts: {
     opts.provider === "sowell"
   ) {
     return sowellTtsProvider;
-  }
-  if (
-    opts.catalogVoiceId === GEORGE_CATALOG_VOICE_ID ||
-    opts.provider === "george"
-  ) {
-    return georgeTtsProvider;
   }
   if (
     opts.catalogVoiceId === ARTHUR_CATALOG_VOICE_ID ||
@@ -206,7 +192,6 @@ export function isStockProvider(id: string): id is StockProvider {
     id === "edge" ||
     id === "paradee" ||
     id === "sowell" ||
-    id === "george" ||
     id === "arthur" ||
     id === "heart" ||
     id === "drew"

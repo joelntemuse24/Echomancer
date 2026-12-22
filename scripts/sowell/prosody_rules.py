@@ -139,7 +139,7 @@ def resolve_prosody(voice: str, requested: str | None, env: Mapping[str, str] | 
     ``requested`` is the HTTP field. ``""`` forces the stock forward even
     when the voice's prosody flag is set, which is how a request that did not
     ask for G stays bit-identical. ``None`` is the CLI: it reads the env.
-    Walter, George, and Heart never take a recipe.
+    Walter and Heart never take a recipe. Arthur takes G only when asked.
     """
     from arthur import ARTHUR_VOICE_ID
     from drew import DREW_VOICE_ID

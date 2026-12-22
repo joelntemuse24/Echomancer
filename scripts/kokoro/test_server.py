@@ -46,7 +46,7 @@ class FakeEngine:
         self.speaks: list[tuple[str, str, float]] = []
         # `health` reads these; the real OnnxEngine sets them at load.
         self._stock = object()
-        self._packs = {"bm_george": object(), "af_heart": object()}
+        self._packs = {"af_heart": object()}
 
     def ensure_drew(self) -> bool:
         return self.drew
@@ -165,7 +165,7 @@ def test_health_reports_the_lane_plan(client: TestClient) -> None:
     assert body["drew"] is True
     assert body["arthur"] is True
     # The voice list is what the operator checks against setup-models.sh.
-    assert body["voices"] == ["af_heart", "bm_george"]
+    assert body["voices"] == ["af_heart"]
 
 
 def test_a_mastered_take_is_the_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
