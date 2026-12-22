@@ -114,10 +114,13 @@ describe("Kokoro on this host", () => {
     expect(sowellCallCap(withLocal({ KOKORO_RUNTIME: "onnx" }))).toBe(
       KOKORO_LOCAL_CONCURRENCY_DEFAULT
     );
-    // The Modal path has no fleet ceiling.
-    expect(
-      sowellCallCap({ KOKORO_RUNTIME: "onnx", SOWELL_MAX_CONTAINERS: "16" })
-    ).toBe(Number.POSITIVE_INFINITY);
+    // The Modal path is capped by this host's in-flight WAV budget.
+    const modalCap = sowellCallCap({
+      KOKORO_RUNTIME: "onnx",
+      SOWELL_MAX_CONTAINERS: "16",
+    });
+    expect(Number.isFinite(modalCap)).toBe(true);
+    expect(modalCap).toBeGreaterThanOrEqual(1);
   });
 
   it("keeps every local lane when the worker still says ONNX", () => {
@@ -129,9 +132,9 @@ describe("Kokoro on this host", () => {
     expect(
       sowellBookLanes(withLocal({ KOKORO_RUNTIME: "onnx", KOKORO_LOCAL_CONCURRENCY: "2" }))
     ).toBe(2);
-    expect(sowellBookLanes({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toBe(
-      Number.POSITIVE_INFINITY
-    );
+    expect(
+      Number.isFinite(sowellBookLanes({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv))
+    ).toBe(true);
   });
 
   it("clamps an explicit lane count to the local ceiling", () => {

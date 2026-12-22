@@ -51,7 +51,7 @@ Modal scales the fleet to the workspace account limit. There is no
 `max_containers` ceiling. Each container stays 2 CPU and 6 GB.
 
 `SOWELL_BOOK_LANES` is how many calls one book may use. Unset, a Modal
-book asks for one lane per remaining section. A local server still clamps
+book asks for the Contabo host in-flight cap. A local server still clamps
 to its host lanes. The Edge knob `TTS_SECTIONS_PER_TICK` does not lower it.
 
 Idle scale-down is **5 s** (`SOWELL_SCALEDOWN_SECONDS`, default 5, clamped
@@ -102,9 +102,9 @@ divides the fleet **exactly**, oldest book first (`planKokoroBookLanes`):
 The budget is re-read before every claim, not once per tick: a book that
 starts mid-wave gets lanes as another book's sections finish, and a running
 book shrinks to its new share instead of holding the fleet for its whole
-book. Local `kokoro` provider-slot rows cap a host fleet. Modal skips that
-table. A 429 from a busy container is retried in place with backoff, never
-failed.
+book. `kokoro` provider-slot rows use the host in-flight cap. A 429 from a
+busy container waits with backoff across a cold start, then yields without
+spending the section's attempts.
 
 The warm path starts **one** container (`KOKORO_WARM_CONTAINERS`), never the
 whole lane plan; `min_containers` stays 0. `kokoroWarmLimit` caps a warm loop

@@ -33,6 +33,8 @@ import {
 } from "@/lib/tts/drew-voice";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
+import { fetchKokoroUntilReady } from "@/lib/tts/kokoro-busy";
+import { noteKokoroBusy, noteKokoroTakeOk } from "@/lib/tts/kokoro-inflight";
 
 async function onePiece(
   input: SynthesizeInput,
@@ -49,10 +51,14 @@ async function onePiece(
     typeof input.speed === "number" && Number.isFinite(input.speed) && input.speed > 0
       ? input.speed
       : 1;
-  let last = "";
   const prosody = drewProsodyField();
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const res = await remoteFetch({
+  const res = await fetchKokoroUntilReady({
+    label: "Drew",
+    signal: input.signal,
+    onBusy: () => noteKokoroBusy(),
+    onOk: () => noteKokoroTakeOk(),
+    post: () =>
+      remoteFetch({
         provider: "kokoro",
         jobId: input.jobId,
         section: remoteSectionKey(input.sectionIndex, text),
@@ -78,43 +84,38 @@ async function onePiece(
           }),
           signal: input.signal,
         },
-      });
-    if (res.status === 429 && attempt < 3) {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      continue;
-    }
-    if (!res.ok) {
-      last = await res.text().catch(() => "");
-      throw new Error(`Drew TTS ${res.status}: ${last.slice(0, 300)}`);
-    }
-    const spoken = res.headers.get("x-kokoro-voice");
-    if (spoken !== DREW_PROVIDER_VOICE_ID) {
-      throw new Error(
-        "Drew endpoint did not confirm the Drew voice. The audio was not stored."
-      );
-    }
-    // The cache key already moved. Audio from a container that ignored the
-    // field would be stored as G and replayed after the real rules ship.
-    if (drewProsodyRulesEnabled() && res.headers.get("x-kokoro-prosody") !== "G") {
-      throw new Error(
-        "Drew endpoint did not apply prosody G. The audio was not stored."
-      );
-    }
-    // The cache key names this worker's runtime, Kokoro speed, and
-    // pronunciation. A container on another speed, the other graph, or an
-    // older lexicon must not be stored under it. A Studio audition is not
-    // stored, so a Vercel function whose KOKORO_RUNTIME is unset can still
-    // play an ONNX take.
-    if (!input.audition) {
-      const mismatch = drewTakeMismatch(res.headers, speed);
-      if (mismatch) throw new Error(mismatch);
-    }
-    const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
-    const audio = take.wav;
-    if (audio.length < 44) throw new Error("Drew returned empty audio");
-    return take;
+      }),
+  });
+  if (!res.ok) {
+    const last = await res.text().catch(() => "");
+    throw new Error(`Drew TTS ${res.status}: ${last.slice(0, 300)}`);
   }
-  throw new Error(`Drew TTS 429: ${last}`);
+  const spoken = res.headers.get("x-kokoro-voice");
+  if (spoken !== DREW_PROVIDER_VOICE_ID) {
+    throw new Error(
+      "Drew endpoint did not confirm the Drew voice. The audio was not stored."
+    );
+  }
+  // The cache key already moved. Audio from a container that ignored the
+  // field would be stored as G and replayed after the real rules ship.
+  if (drewProsodyRulesEnabled() && res.headers.get("x-kokoro-prosody") !== "G") {
+    throw new Error(
+      "Drew endpoint did not apply prosody G. The audio was not stored."
+    );
+  }
+  // The cache key names this worker's runtime, Kokoro speed, and
+  // pronunciation. A container on another speed, the other graph, or an
+  // older lexicon must not be stored under it. A Studio audition is not
+  // stored, so a Vercel function whose KOKORO_RUNTIME is unset can still
+  // play an ONNX take.
+  if (!input.audition) {
+    const mismatch = drewTakeMismatch(res.headers, speed);
+    if (mismatch) throw new Error(mismatch);
+  }
+  const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
+  const audio = take.wav;
+  if (audio.length < 44) throw new Error("Drew returned empty audio");
+  return take;
 }
 
 async function synthesizeDrew(input: SynthesizeInput): Promise<SynthesizeResult> {

@@ -5,17 +5,19 @@ import {
   sowellBookLanes,
   sowellCallCap,
 } from "./sowell-voice";
+import { kokoroHostInFlightCap } from "./kokoro-inflight";
 
 describe("sowell lanes", () => {
-  it("leaves a Modal book uncapped unless SOWELL_BOOK_LANES is set", () => {
-    expect(sowellCallCap({} as NodeJS.ProcessEnv)).toBe(Number.POSITIVE_INFINITY);
-    expect(sowellBookLanes({} as NodeJS.ProcessEnv)).toBe(Number.POSITIVE_INFINITY);
+  it("caps a Modal book at the Contabo host in-flight budget", () => {
+    const cap = kokoroHostInFlightCap({} as NodeJS.ProcessEnv);
+    expect(sowellCallCap({} as NodeJS.ProcessEnv)).toBe(cap);
+    expect(sowellBookLanes({} as NodeJS.ProcessEnv)).toBe(cap);
     expect(sowellBookLanes({ SOWELL_BOOK_LANES: "4" } as NodeJS.ProcessEnv)).toBe(4);
-    expect(sowellBookLanes({ SOWELL_BOOK_LANES: "100" } as NodeJS.ProcessEnv)).toBe(100);
+    expect(
+      sowellBookLanes({ SOWELL_BOOK_LANES: "10000" } as NodeJS.ProcessEnv)
+    ).toBe(cap);
     expect(sowellBookLanes({ SOWELL_BOOK_LANES: "0" } as NodeJS.ProcessEnv)).toBe(1);
-    expect(sowellBookLanes({ SOWELL_BOOK_LANES: "abc" } as NodeJS.ProcessEnv)).toBe(
-      Number.POSITIVE_INFINITY
-    );
+    expect(sowellBookLanes({ SOWELL_BOOK_LANES: "abc" } as NodeJS.ProcessEnv)).toBe(cap);
   });
 
   it("does not clamp Modal lanes to a retired fleet size", () => {
@@ -25,27 +27,29 @@ describe("sowell lanes", () => {
         SOWELL_MAX_CONTAINERS: "3",
       } as NodeJS.ProcessEnv)
     ).toBe(8);
+    const cap = kokoroHostInFlightCap({
+      SOWELL_BOOK_LANES: "100",
+      SOWELL_MAX_CONTAINERS: "20",
+    } as NodeJS.ProcessEnv);
     expect(
       sowellBookLanes({
         SOWELL_BOOK_LANES: "100",
         SOWELL_MAX_CONTAINERS: "20",
       } as NodeJS.ProcessEnv)
-    ).toBe(100);
+    ).toBe(Math.min(100, cap));
   });
 
-  it("leaves ONNX Modal lanes uncapped and still honours an explicit pin", () => {
+  it("caps ONNX Modal lanes at the host budget and still honours an explicit pin", () => {
     const onnx = { KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv;
-    expect(sowellCallCap(onnx)).toBe(Number.POSITIVE_INFINITY);
-    expect(defaultSowellBookLanes(onnx)).toBe(Number.POSITIVE_INFINITY);
-    expect(sowellBookLanes(onnx)).toBe(Number.POSITIVE_INFINITY);
-    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "abc" })).toBe(
-      Number.POSITIVE_INFINITY
-    );
-    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "64" })).toBe(64);
-    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "16" })).toBe(16);
+    const cap = kokoroHostInFlightCap(onnx);
+    expect(sowellCallCap(onnx)).toBe(cap);
+    expect(defaultSowellBookLanes(onnx)).toBe(cap);
+    expect(sowellBookLanes(onnx)).toBe(cap);
+    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "abc" })).toBe(cap);
+    expect(sowellBookLanes({ ...onnx, SOWELL_BOOK_LANES: "16" })).toBe(Math.min(16, cap));
     expect(
       sowellCallCap({ KOKORO_RUNTIME: "onnx", SOWELL_MAX_CONTAINERS: "12" } as NodeJS.ProcessEnv)
-    ).toBe(Number.POSITIVE_INFINITY);
+    ).toBe(cap);
   });
 });
 

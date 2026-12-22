@@ -2,9 +2,10 @@
  * How many section masters may run at once.
  *
  * A clone book used to master each ready section only after the previous
- * master returned, so a 10-section book paid 15–20s ten times. With
- * `CPU_RUNNER=modal` the fleet has no container ceiling, so this process
- * does not invent one. Local CPU stays at the host core count. Fairness is
+ * master returned, so a 10-section book paid 15–20s ten times. Modal may
+ * scale the CPU fleet without a `max_containers` ceiling. This process
+ * still bounds mastering POSTs to the host core count.
+ * `CPU_MASTER_CONCURRENCY` overrides that bound. Fairness is
  * the same rule as provider slots: a new book's first sections jump a
  * backlog, and one book alone uses the whole cap.
  */
@@ -39,7 +40,6 @@ export function masterSlotCap(env: NodeJS.ProcessEnv = process.env): number {
     const n = Number(raw);
     if (Number.isFinite(n) && n >= 1) return Math.floor(n);
   }
-  if ((env.CPU_RUNNER ?? "").trim() === "modal") return Number.POSITIVE_INFINITY;
   return Math.max(1, availableParallelism());
 }
 
@@ -63,7 +63,7 @@ export async function runWithMasterSlots<T>(
   if (indexes.length === 0) return skipped;
   // A cold CPU pool times out every master that starts together. One
   // section brings a container up; the rest wait for that.
-  const finiteCap = Number.isFinite(cap) ? cap : indexes.length;
+  const finiteCap = Number.isFinite(cap) ? Math.max(1, Math.floor(cap) || 1) : 1;
   const limit = Math.min(cpuMasterCold() ? 1 : finiteCap, indexes.length);
   await runIndexBoundFanout(
     indexes,

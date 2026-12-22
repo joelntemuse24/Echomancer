@@ -72,7 +72,7 @@ MAX_UPLOAD_MB=512
 NEXT_PUBLIC_MAX_UPLOAD_MB=512
 
 # Workers
-# TTS_SECTIONS_PER_TICK=         # Unset: Edge/Google claim the remaining sections. Kokoro lanes ignore it.
+# TTS_SECTIONS_PER_TICK=8        # Edge/Google claim budget. Kokoro lanes ignore it.
 TTS_WORKER_WAVE_BUDGET_MS=240000
 TTS_VM_WAVE_BUDGET_MS=900000
 TTS_CRON_JOBS_PER_RUN=3

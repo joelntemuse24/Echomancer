@@ -203,8 +203,8 @@ export async function runRollingRenderPool<T>(
  * Lanes one Kokoro book may use, given how many Kokoro books are running.
  *
  * `fleet` is the shared budget. A local host uses its lane count. Modal
- * has no fleet ceiling, so the caller passes the book's remaining sections.
- * The `kokoro` provider-slot rows cap a local host; Modal skips that table.
+ * has no `max_containers` ceiling; the caller passes this process's host
+ * in-flight cap. The `kokoro` provider-slot rows use that same number.
  *
  * A finite fleet is divided **exactly**, oldest book first:
  *

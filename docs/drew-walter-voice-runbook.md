@@ -98,18 +98,20 @@ One Modal fleet serves all three narrators. These numbers decide concurrency:
 
 | Env | Default | Meaning |
 |--|--|--|
-| `SOWELL_BOOK_LANES` | remaining sections | Lanes one Modal book may ask for. Unset is one lane per remaining section. A local server still clamps to its host lanes. `TTS_SECTIONS_PER_TICK` does not lower it. |
+| `SOWELL_BOOK_LANES` | host in-flight cap | Lanes one Modal book may ask for. Unset is the Contabo RAM/WAV budget. A local server still clamps to its host lanes. `TTS_SECTIONS_PER_TICK` does not lower it. |
+| `KOKORO_WORKER_INFLIGHT` | RAM/WAV budget | Caps in-flight Kokoro calls in this process. |
 | `KOKORO_CPU_SECTION_CHARS` | 700 | Section target for the three Kokoro-CPU voices, clamped 300..2000. Read by the worker, so no redeploy. |
 | `SOWELL_SCALEDOWN_SECONDS` | 5 | Idle time before a container goes away, clamped to Modal's 2..1200. |
 | `SOWELL_TORCH_THREADS` | 4 | Torch intra-op threads, applied in `@modal.enter`. Benchmarked ~1.5× faster than 2 on cpu=2. |
 | `SOWELL_TORCH_INTEROP_THREADS` | 1 | Torch inter-op threads, same place. |
 
-On a local host a book's lanes are its exact share of the host among the
-Kokoro books running right now (`planKokoroBookLanes`). Modal has no fleet
-ceiling, so a Modal book uses its remaining sections unless
-`SOWELL_BOOK_LANES` is set. The budget is re-read before every claim.
-Local `kokoro` provider-slot rows cap the host. A 429 from a busy Modal
-container is retried with backoff, never a failed take.
+A book's lanes are its exact share of the host in-flight cap among the
+Kokoro books running right now (`planKokoroBookLanes`). Modal has no
+`max_containers` ceiling. This process still caps in-flight WAVs from host
+RAM unless `KOKORO_WORKER_INFLIGHT` or `SOWELL_BOOK_LANES` is set. The
+budget is re-read before every claim. `kokoro` provider-slot rows use that
+cap. A 429 from a busy Modal container waits with backoff across a cold
+start, then yields without spending the section's attempts.
 
 ## Deploy
 

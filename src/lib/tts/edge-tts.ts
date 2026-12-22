@@ -124,14 +124,17 @@ export function edgeSectionBudgetMs(text: string): number {
   );
 }
 
-/**
- * Websockets this process may hold open across every Edge section.
- * Unset means no invented ceiling. A 429 still halves section fan-out.
- */
+/** Websockets this process may hold open across every Edge section. */
+export const EDGE_SOCKET_CONCURRENCY_DEFAULT = 32;
+export const EDGE_SOCKET_CONCURRENCY_MAX = 64;
+
 export function edgeSocketConcurrency(): number {
   const raw = Number(process.env.TTS_EDGE_SOCKET_CONCURRENCY);
-  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
-  return Number.POSITIVE_INFINITY;
+  const chosen =
+    Number.isFinite(raw) && raw > 0
+      ? Math.floor(raw)
+      : EDGE_SOCKET_CONCURRENCY_DEFAULT;
+  return Math.max(1, Math.min(EDGE_SOCKET_CONCURRENCY_MAX, chosen));
 }
 
 let edgeSocketGate: ReturnType<typeof createInFlightGate> | null = null;

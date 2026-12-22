@@ -1495,7 +1495,7 @@ into ~1,000–1,500-character chunks at paragraph (then sentence, then
 whitespace) boundaries before synthesis (`splitEdgeText`; `chunks.join("")`
 reproduces the trimmed input). Up to `EDGE_CHUNK_CONCURRENCY` (4) chunk
 sockets per section speak in parallel under a shared `edgeSocketSlot()` gate
-(`TTS_EDGE_SOCKET_CONCURRENCY`; unset means no invented process-wide ceiling). Each chunk has its
+(`TTS_EDGE_SOCKET_CONCURRENCY`, default 32, max 64). Each chunk has its
 own inactivity clock (22s) and total cap (`edgeChunkBudgetMs`, 45s–240s), and
 up to 3 attempts with ≤2s backoff — a stalled or failed chunk re-speaks only
 itself, not the section. Turn MP3s are concatenated in claim order; each
@@ -1982,18 +1982,18 @@ time, then a batch. Paradee uses `paradeeFanout()` (code default 3). Edge runs a
 the tick's lanes claim the next claimable index (`nextClaimableIndex`, with
 skips for in-memory claims) the moment a slot frees, so one stalled section
 no longer parks the lanes behind it. Concurrency is
-`TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` when set; unset means the remaining
-sections, and a 429 or 503 halves the in-flight count. With a tick
+`TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` (default 8, clamp 1–16). A 429 or 503
+halves the in-flight count. With a tick
 deadline the pool keeps claiming until the deadline (`shouldStop`); with no
 deadline the per-tick claim budget stays at the provider fan-out so a
 deadline-less worker cannot run away. Kokoro's pool width is
-`sowellBookLanes()` (unset: one lane per remaining section on Modal; a
+`sowellBookLanes()` (unset: the Contabo host in-flight cap on Modal; a
 local server keeps its lane count, including when `KOKORO_RUNTIME` is
-still `onnx`). On a local host the fair quota splits that cap among the
+still `onnx`). The fair quota splits that cap among the
 books running now. `SOWELL_BOOK_LANES` still lowers a Modal book to an
-explicit value. `TTS_SECTIONS_PER_TICK` does not size
-it. The shared `kokoro` permit is used only for a finite local cap.
-Modal skips that table. A section store does not wait
+explicit value, clamped to the host cap. `TTS_SECTIONS_PER_TICK` does not size
+it. The shared `kokoro` permit uses that host cap. Live width ramps from a
+modest start and halves on a 429. A section store does not wait
 for the live join. `extendLiveJoin` coalesces ready sections into one
 copy-join of up to 16 files. `KOKORO_ISOLATE_IO` is off unless set to `1`. When it is on, `kokoroSkipsWorkerLiveJoin` skips that shared-worker rolling join for Kokoro books; section files still publish here and the end concat still runs. The default keeps the rolling join on the worker. Before the tick clears the lease,
 `sealLiveJoinUploads` waits for a `full.mp3` PUT that has already started
@@ -2078,8 +2078,9 @@ Env knobs (defaults):
 | Env | Default | Meaning |
 |-----|---------|---------|
 | `TTS_LEASE_TTL_SECONDS` | 90 | Lease lifetime |
-| `TTS_SECTIONS_PER_TICK` | remaining sections | Edge/Google claim budget when set. Kokoro lanes ignore it. With a tick deadline the Edge/Google pool keeps claiming until the deadline |
-| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | unset | Edge/Google sections in flight. Unset means no invented ceiling. Fish ignores it. Halves on 429/503. |
+| `TTS_SECTIONS_PER_TICK` | 8 | Edge/Google claim budget. Kokoro lanes ignore it. With a tick deadline the Edge/Google pool keeps claiming until the deadline |
+| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | 8 | Edge/Google sections in flight. Clamp 1–16. Fish ignores it. Halves on 429/503. |
+| `KOKORO_WORKER_INFLIGHT` | RAM/WAV budget | Caps in-flight Kokoro calls in this process. Modal `max_containers` stays unset. |
 | `TTS_WORKER_WAVE_BUDGET_MS` | 240000 | Vercel fallback wave clock |
 | `TTS_VM_WAVE_BUDGET_MS` | 900000 | Always-on VM wave clock |
 | `TTS_TAKEHOME_FANOUT` | 4 or 5 | Fish/clone pin; else 4 if live in flight. Does not raise Edge/Google. |
@@ -2153,8 +2154,8 @@ books or doubling provider calls:
   status codes, `x-kokoro-*` / `x-sowell-*` headers, the mastered bundle, and
   the 429 `deferred` when a lane is busy. Speech is
   `onnx_engine.OnnxEngine.speak`, so the forward and the cache key do not
-  change. `planKokoroBookLanes` splits a finite local fleet and otherwise
-  uses the remaining sections. There is no audio-sized lane cap.
+  change. `planKokoroBookLanes` splits the host in-flight cap. There is no
+  audio-sized lane cap.
   `scripts/kokoro/test_contract.py`
   and `test_server.py` pin the contract offline against a fake engine;
   `src/lib/tts/kokoro-local.test.ts` pins the URL guard and the cap. See
@@ -2181,9 +2182,11 @@ books or doubling provider calls:
   opener.
 - **Shared permits.** `provider_slots` (`src/lib/tts/provider-slots.ts`) caps
   Fish take-home calls at 5. Edge sections use `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY`
-  when that pin is set; unset means no invented ceiling, and a 429 or 503
-  halves the in-flight count. A Modal Kokoro call cap is unbounded, so that
-  hold is a no-op and a busy container answers 429. A local Kokoro server
+  (default 8, clamp 1–16), and a 429 or 503
+  halves the in-flight count. A Modal Kokoro call cap is this process's
+  host in-flight budget, so the `kokoro` permit uses that number. A busy
+  container answers 429, which waits and then yields without spending a
+  section attempt. A local Kokoro server
   still caps the `kokoro` permit at its lane count. Slot ids on
   `provider_slots` are `0 .. cap-1`. Acquire steals a row only after
   `expires_at`. When more than one job is waiting on a provider, the job

@@ -4,6 +4,7 @@ import {
   kokoroGpuEligible,
   kokoroGpuEnabled,
   kokoroGpuRequiredForDrewProsody,
+  kokoroGpuFleetLanes,
   kokoroGpuLaneBudget,
   KOKORO_GPU_MIN_WORDS,
   leaveKokoroGpuBook,
@@ -95,10 +96,10 @@ describe("L4 eligibility and lane budget", () => {
   it("lets each GPU book use its own claim width", () => {
     const env = { KOKORO_GPU_MAX_CONTAINERS: "8" } as NodeJS.ProcessEnv;
     enterKokoroGpuBook("book-a");
-    expect(kokoroGpuLaneBudget(64, env)).toBe(64);
+    expect(kokoroGpuLaneBudget(64, env)).toBe(Math.min(64, kokoroGpuFleetLanes(env)));
     enterKokoroGpuBook("book-b");
-    expect(kokoroGpuLaneBudget(64, env)).toBe(64);
+    expect(kokoroGpuLaneBudget(64, env)).toBe(Math.min(64, kokoroGpuFleetLanes(env)));
     leaveKokoroGpuBook("book-a");
-    expect(kokoroGpuLaneBudget(64, env)).toBe(64);
+    expect(kokoroGpuLaneBudget(64, env)).toBe(Math.min(64, kokoroGpuFleetLanes(env)));
   });
 });

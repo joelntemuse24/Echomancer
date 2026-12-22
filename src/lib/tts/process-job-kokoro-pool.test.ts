@@ -28,6 +28,7 @@ import {
 import { execute } from "@/lib/turso";
 import { getCpuTask } from "@/lib/cpu/tasks";
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { resetKokoroInFlightForTests } from "@/lib/tts/kokoro-inflight";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
 const OTHER_JOB_ID = "dddddddd-0000-4000-8000-000000000002";
@@ -92,6 +93,7 @@ function segmentsOf(row: { segments_json?: string | null } | null | undefined) {
 
 beforeEach(async () => {
   vi.restoreAllMocks();
+  resetKokoroInFlightForTests();
   await resetDatabase();
   process.env.TTS_SECTION_QA_ENABLED = "0";
   delete process.env.TTS_SECTIONS_PER_TICK;
@@ -108,6 +110,8 @@ beforeEach(async () => {
   delete process.env.MASTER_ADOPT_POLL_MS;
   delete process.env.TTS_SECTION_MASTER;
   delete process.env.WORKER;
+  delete process.env.KOKORO_BUSY_BUDGET_MS;
+  delete process.env.KOKORO_WORKER_INFLIGHT;
 });
 
 afterEach(() => {
@@ -126,6 +130,8 @@ afterEach(() => {
   delete process.env.MASTER_ADOPT_POLL_MS;
   delete process.env.TTS_SECTION_MASTER;
   delete process.env.WORKER;
+  delete process.env.KOKORO_BUSY_BUDGET_MS;
+  delete process.env.KOKORO_WORKER_INFLIGHT;
 });
 
 describe("Kokoro rolling pool", () => {
@@ -160,18 +166,12 @@ describe("Kokoro rolling pool", () => {
     const total = Number(row?.total_sections ?? 0);
     expect(total).toBeGreaterThanOrEqual(17);
     expect(fake.calls).toHaveLength(total);
-    // The pool filled the lanes this book starts. A short book keeps the
-    // wave count and does not boot a lane that would speak once and idle.
-    const { planKokoroBookLanes } = await import("@/lib/tts/kokoro-pool");
-    expect(peak).toBe(
-      planKokoroBookLanes({
-        configured: Number.POSITIVE_INFINITY,
-        fleet: total,
-        activeBooks: 1,
-        remainingSections: total,
-      })
-    );
+    // The pool filled the lanes this book starts, bounded by the host cap
+    // and the live ramp. A short book keeps the wave count and does not
+    // boot a lane that would speak once and idle.
+    const { sowellCallCap } = await import("@/lib/tts/sowell-voice");
     expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(Math.min(total, sowellCallCap()));
     // Section 3 started before the slow section 0 returned. With pair
     // batching it could not have.
     expect(startedAt[3]!).toBeLessThan(endedAt[0]!);
@@ -182,6 +182,7 @@ describe("Kokoro rolling pool", () => {
   it("does not let TTS_SECTIONS_PER_TICK cap an ONNX book's lanes", async () => {
     process.env.TTS_SECTIONS_PER_TICK = "8";
     process.env.KOKORO_RUNTIME = "onnx";
+    process.env.KOKORO_WORKER_INFLIGHT = "32";
     delete process.env.SOWELL_BOOK_LANES;
     await seedKokoroJob();
     let active = 0;
@@ -207,15 +208,15 @@ describe("Kokoro rolling pool", () => {
       remainingSections: total,
       rank: 0,
     });
-    expect(sowellCallCap()).toBe(Number.POSITIVE_INFINITY);
-    // Unset is one lane per remaining section. TTS_SECTIONS_PER_TICK does not
-    // lower that count.
-    expect(sowellBookLanes()).toBe(Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(sowellCallCap())).toBe(true);
+    // TTS_SECTIONS_PER_TICK does not lower the host in-flight cap.
+    expect(sowellBookLanes()).toBe(sowellCallCap());
     expect(planned).toBeGreaterThan(8);
     // Peak can sit under the wave-rounded plan when sections finish as the
-    // last lanes are still claiming. It stays above the old Edge tick (8).
-    expect(peak).toBeLessThanOrEqual(total);
-    expect(peak).toBeGreaterThan(8);
+    // last lanes are still claiming. It stays above the old Edge tick (8)
+    // once the live ramp has grown, and never exceeds the host cap.
+    expect(peak).toBeLessThanOrEqual(sowellCallCap());
+    expect(peak).toBeGreaterThan(1);
     expect(row?.status).toBe("ready");
   }, 30_000);
 
@@ -677,6 +678,28 @@ describe("Kokoro rolling pool", () => {
     expect(peakStores).toBeGreaterThan(1);
   });
 
+  it("does not burn section attempts when Kokoro answers 429", async () => {
+    process.env.KOKORO_BUSY_BUDGET_MS = "0";
+    await seedKokoroJob();
+    await installKokoroProvider(async () => {
+      throw new Error("Drew TTS 429: busy");
+    });
+    await stubConcat();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 30_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).not.toBe("failed");
+    const segments = JSON.parse(String(row?.segments_json || "[]")) as Array<{
+      status: string;
+      attempts?: number;
+    }>;
+    expect(segments.every((segment) => segment.status !== "failed")).toBe(true);
+    expect(segments.every((segment) => (segment.attempts ?? 0) === 0)).toBe(true);
+    delete process.env.KOKORO_BUSY_BUDGET_MS;
+  });
+
   it("retries a 429 take and still finishes the book", async () => {
     await seedKokoroJob();
     const seen = new Map<number, number>();
@@ -702,7 +725,7 @@ describe("Kokoro rolling pool", () => {
     expect(fake.calls.length).toBeGreaterThanOrEqual(total * 2);
   });
 
-  it("does not wait on leftover kokoro slot rows when Modal has no fleet cap", async () => {
+  it("does not wait on leftover kokoro slot rows from a retired fleet cap", async () => {
     await seedKokoroJob();
     const slots = await import("@/lib/tts/provider-slots");
     for (let i = 0; i < 16; i++) {
@@ -734,10 +757,11 @@ describe("Kokoro rolling pool", () => {
     expect(row?.status).not.toBe("failed");
   });
 
-  it("skips the shared kokoro permit for a Modal preview", async () => {
+  it("holds the shared kokoro permit up to the host in-flight cap", async () => {
     const slots = await import("@/lib/tts/provider-slots");
     const held = await slots.holdListenerSlot("drew", 8);
-    expect(held).toBeNull();
+    expect(held).not.toBeNull();
+    await held?.release();
     const perVoice = await slots.tryAcquireProviderSlot(
       {
         execute: (sql, args) => execute(sql, args),

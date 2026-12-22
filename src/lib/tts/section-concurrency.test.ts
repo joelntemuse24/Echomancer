@@ -16,21 +16,21 @@ describe("edgeGoogleSectionConcurrency", () => {
     resetEdgeGoogleThrottle();
   });
 
-  it("defaults to no invented ceiling and treats Edge and Google as the fast path", () => {
-    expect(edgeGoogleSectionConcurrency()).toBe(Number.POSITIVE_INFINITY);
+  it("defaults to 8 and treats Edge and Google as the fast path", () => {
+    expect(edgeGoogleSectionConcurrency()).toBe(8);
     expect(isEdgeOrGoogleProvider("edge")).toBe(true);
     expect(isEdgeOrGoogleProvider("google")).toBe(true);
     expect(isEdgeOrGoogleProvider("fish")).toBe(false);
     expect(isEdgeOrGoogleProvider("openrouter")).toBe(false);
   });
 
-  it("honours an explicit worker pin and ignores junk", () => {
+  it("honours an explicit worker pin, clamps to 16, and ignores junk", () => {
     process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY = "16";
     expect(edgeGoogleSectionConcurrency()).toBe(16);
     process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY = "99";
-    expect(edgeGoogleSectionConcurrency()).toBe(99);
+    expect(edgeGoogleSectionConcurrency()).toBe(16);
     process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY = "0";
-    expect(edgeGoogleSectionConcurrency()).toBe(Number.POSITIVE_INFINITY);
+    expect(edgeGoogleSectionConcurrency()).toBe(8);
   });
 
   it("halves Edge/Google in flight after a 429 or 503", async () => {

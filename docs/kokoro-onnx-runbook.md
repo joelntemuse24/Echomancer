@@ -17,7 +17,7 @@ stays off.
 A plain `modal deploy` is **torch**: one call per container, `memory=6144`.
 `KOKORO_RUNTIME=onnx` is the opt-in. There is no `max_containers` ceiling
 on either runtime. ONNX serves 4 calls in each container. A Modal book
-asks for one lane per remaining section, and its sections default to
+asks for the Contabo host in-flight cap, and its sections default to
 about 350 characters (`KOKORO_RUNTIME=onnx`). Torch keeps 700-character
 sections and one call per container when `KOKORO_RUNTIME` is unset.
 

@@ -14,6 +14,7 @@ import {
   kokoroLocalConcurrency,
   kokoroLocalLoopbackAllowed,
 } from "@/lib/tts/kokoro-local";
+import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
 
 export { SOWELL_CATALOG_VOICE_ID };
@@ -61,30 +62,30 @@ export function sowellStreamsPerContainer(env: NodeJS.ProcessEnv = process.env):
 /**
  * Concurrent Kokoro calls this process may open.
  *
- * A local server is bounded by its lane count. Modal has no fleet ceiling:
- * the return is infinite and a 429 from a busy container is retried.
+ * A local server is bounded by its lane count. Modal has no
+ * `max_containers` ceiling; this process still caps in-flight WAVs from
+ * host RAM (`kokoroHostInFlightCap`).
  */
 export function sowellCallCap(env: NodeJS.ProcessEnv = process.env): number {
   const local = kokoroLocalConcurrency(env);
   if (local != null) return local;
-  return Number.POSITIVE_INFINITY;
+  return kokoroHostInFlightCap(env);
 }
 
 /**
- * Unset per-book ceiling. Local stays at the host lane count. Modal asks
- * for one lane per remaining section unless `SOWELL_BOOK_LANES` is set.
+ * Unset per-book ceiling. Local stays at the host lane count. Modal uses
+ * the Contabo in-flight cap unless `SOWELL_BOOK_LANES` is set.
  */
 export function defaultSowellBookLanes(
   env: NodeJS.ProcessEnv = process.env,
   cap = sowellCallCap(env)
 ): number {
-  if (Number.isFinite(cap)) return Math.max(1, Math.floor(cap) || 1);
-  return Number.POSITIVE_INFINITY;
+  return Math.max(1, Math.floor(cap) || 1);
 }
 
 /**
  * Configured book lanes. A local server still clamps to its lane count.
- * Modal honours `SOWELL_BOOK_LANES` when set; unset means no per-book cap.
+ * Modal honours `SOWELL_BOOK_LANES` when set, clamped to the host cap.
  */
 export function sowellBookLanes(env: NodeJS.ProcessEnv = process.env): number {
   const cap = sowellCallCap(env);
@@ -93,7 +94,6 @@ export function sowellBookLanes(env: NodeJS.ProcessEnv = process.env): number {
   if (!raw) return fallback;
   const parsed = Number(raw);
   const n = Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
-  if (!Number.isFinite(cap)) return Math.max(1, n);
   return Math.min(cap, Math.max(1, n));
 }
 

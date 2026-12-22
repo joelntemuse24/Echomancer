@@ -14,20 +14,25 @@ import {
   writeProviderThrottle,
 } from "@/lib/tts/provider-slots";
 
+export const EDGE_GOOGLE_SECTION_CONCURRENCY_DEFAULT = 8;
+export const EDGE_GOOGLE_SECTION_CONCURRENCY_MAX = 16;
+
 export function isEdgeOrGoogleProvider(provider?: string | null): boolean {
   const id = provider?.toLowerCase() || "";
   return id === "edge" || id === "google";
 }
 
 /**
- * Parallel sections for one Edge or Google book. Unset means no invented
- * ceiling: a 429 or 503 halves the in-flight count, which is the real
- * upstream limit. An explicit pin still applies.
+ * Parallel sections for one Edge or Google book. Default 8, clamped 1–16.
+ * A 429 or 503 halves the in-flight count from this starting width.
  */
 export function edgeGoogleSectionConcurrency(): number {
   const raw = Number(process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY);
-  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
-  return Number.POSITIVE_INFINITY;
+  const chosen =
+    Number.isFinite(raw) && raw > 0
+      ? Math.floor(raw)
+      : EDGE_GOOGLE_SECTION_CONCURRENCY_DEFAULT;
+  return Math.max(1, Math.min(EDGE_GOOGLE_SECTION_CONCURRENCY_MAX, chosen));
 }
 
 export function isUpstreamThrottle(message: string): boolean {
@@ -88,8 +93,7 @@ export function edgeGoogleInFlightLimit(): number {
 
 export function noteEdgeGoogleThrottle(): number {
   const current = edgeGoogleInFlightLimit();
-  const basis = Number.isFinite(current) ? current : 16;
-  const next = Math.max(1, Math.floor(basis / 2));
+  const next = Math.max(1, Math.floor(current / 2));
   throttledCap = next;
   liveGate?.shrinkTo(next);
   void writeProviderThrottle("edge", next, EDGE_THROTTLE_TTL_SECONDS).catch(

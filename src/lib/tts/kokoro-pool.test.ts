@@ -537,12 +537,13 @@ describe("kokoro book lanes", () => {
 });
 
 describe("Modal Kokoro lanes", () => {
-  it("gives a lone Modal book one lane per remaining section", () => {
+  it("caps a 2505-section book at the host in-flight budget", () => {
     const env = { KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv;
     const configured = sowellBookLanes(env);
     const fleet = sowellCallCap(env);
-    expect(fleet).toBe(Number.POSITIVE_INFINITY);
-    expect(configured).toBe(Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(fleet)).toBe(true);
+    expect(fleet).toBeLessThan(2505);
+    expect(configured).toBe(fleet);
     expect(
       planKokoroBookLanes({
         configured,
@@ -551,17 +552,27 @@ describe("Modal Kokoro lanes", () => {
         remainingSections: 2505,
         rank: 0,
       })
-    ).toBe(2505);
-  });
-
-  it("does not shrink a 16-minute book to an audio-sized lane count", () => {
+    ).toBeLessThanOrEqual(fleet);
     expect(
       planKokoroBookLanes({
-        configured: Number.POSITIVE_INFINITY,
-        fleet: Number.POSITIVE_INFINITY,
+        configured,
+        fleet,
+        activeBooks: 1,
+        remainingSections: 2505,
+        rank: 0,
+      })
+    ).toBeGreaterThan(1);
+  });
+
+  it("does not shrink a 16-minute book below the host cap when sections remain", () => {
+    const fleet = sowellCallCap({} as NodeJS.ProcessEnv);
+    expect(
+      planKokoroBookLanes({
+        configured: fleet,
+        fleet,
         activeBooks: 1,
         remainingSections: 48,
       })
-    ).toBe(48);
+    ).toBe(Math.min(48, fleet));
   });
 });

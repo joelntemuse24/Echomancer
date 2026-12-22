@@ -362,9 +362,9 @@ export async function holdEdgeSectionSlot(cap: number): Promise<HeldProviderSlot
  * take a second. Returns null for Fish.
  *
  * Drew, Walter, George, and Heart all come from the one `echomancer-sowell` fleet,
- * so they take a **`kokoro`** permit. A local server still caps that permit
- * at its lane count. Modal has no fleet ceiling, so the hold is a no-op and
- * a busy container answers 429.
+ * so they take a **`kokoro`** permit. A local server caps that permit at its
+ * lane count. Modal has no `max_containers` ceiling; the permit uses this
+ * process's host in-flight cap.
  */
 export async function holdListenerSlot(
   providerId: string,

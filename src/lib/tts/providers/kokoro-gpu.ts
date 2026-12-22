@@ -44,6 +44,7 @@ import {
   HEART_PROVIDER_VOICE_ID,
 } from "@/lib/tts/heart-voice";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
+import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
@@ -133,14 +134,13 @@ export function kokoroGpuRequiredForDrewProsody(
 }
 
 /**
- * L4 lanes this process may open. Modal has no fleet ceiling, so the
- * return is infinite. One render at a time per GPU stays a container limit.
+ * L4 lanes this process may open. Modal has no `max_containers` ceiling.
+ * This process still caps in-flight WAVs from host RAM.
  */
 export function kokoroGpuFleetLanes(
   env: NodeJS.ProcessEnv = process.env
 ): number {
-  void env;
-  return Number.POSITIVE_INFINITY;
+  return kokoroHostInFlightCap(env);
 }
 
 /**
@@ -165,15 +165,15 @@ export function resetKokoroGpuBooksForTests(): void {
 }
 
 /**
- * Lanes this book may hold after the L4 is ready. Modal scales the fleet,
- * so the budget is the book's own claim width.
+ * Lanes this book may hold after the L4 is ready. The budget is the book's
+ * claim width, capped by this process's host in-flight bound.
  */
 export function kokoroGpuLaneBudget(
   maxClaim: number,
   env: NodeJS.ProcessEnv = process.env
 ): number {
-  void env;
-  return Math.max(1, Math.floor(maxClaim) || 1);
+  const claim = Math.max(1, Math.floor(maxClaim) || 1);
+  return Math.max(1, Math.min(claim, kokoroGpuFleetLanes(env)));
 }
 
 export function tryAcquireKokoroGpuFleetSlot(

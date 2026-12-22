@@ -236,8 +236,9 @@ See `env.worker.example`. Same Turso + R2 + TTS keys as Vercel, plus:
 |----------|---------|---------|
 | `WORKER_SECRET` | — | Shared with Vercel. Required unless `INTERNAL_JOB_SECRET` is set. |
 | `WORKER_CONCURRENCY` | **1** | Whole books in flight, not sections. `2` only after a mastered book fits in RAM. |
-| `TTS_SECTIONS_PER_TICK` | remaining sections | Edge/Google claim budget when set. Kokoro lanes ignore it (they use `SOWELL_BOOK_LANES`, unset is one lane per remaining section on Modal). Fish and clones stay capped at 5 (4 while a live Fish request is in flight). |
-| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | unset | Edge and Google sections in flight for one book. Unset means no invented ceiling. A 429 or 503 halves this for the process. Fish and clones ignore it. |
+| `TTS_SECTIONS_PER_TICK` | 8 | Edge/Google claim budget. Kokoro lanes ignore it (they use `SOWELL_BOOK_LANES`, unset is the Contabo host in-flight cap on Modal). Fish and clones stay capped at 5 (4 while a live Fish request is in flight). |
+| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | 8 | Edge and Google sections in flight for one book. Clamp 1–16. A 429 or 503 halves this for the process. Fish and clones ignore it. |
+| `KOKORO_WORKER_INFLIGHT` | RAM/WAV budget | Caps in-flight Kokoro calls in this process. Modal `max_containers` stays unset. |
 | `PARADEE_URL` | `http://127.0.0.1:8791` | Local Paradee sidecar base URL. Unset on Vercel so previews go through `/paradee/synthesize`. |
 | `PARADEE_SECRET` | unset | Bearer token for the sidecar when it sets the same env. |
 | `TTS_PARADEE_FANOUT` | **3** | Paradee sections in flight for one book. |
