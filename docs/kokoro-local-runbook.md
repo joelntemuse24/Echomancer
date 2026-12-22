@@ -39,14 +39,18 @@ the worker never sends it.
 
 | Knob | Default | Where |
 |---|---|---|
-| `KOKORO_LOCAL_CONCURRENCY` | **5** | Both the server and the worker. Lanes served at once. |
-| `KOKORO_ONNX_THREADS` | **1** | The server. ORT intra-op threads per session. |
+| `KOKORO_LOCAL_CONCURRENCY` | **5** with `KOKORO_LOCAL=1`; **1** in opener mode | Both the server and the worker. Lanes served at once. |
+| `KOKORO_ONNX_THREADS` | **1** with `KOKORO_LOCAL=1`; **4** in opener mode | The server. ORT intra-op threads per session. |
 | Ceiling | 8 lanes, and never more than `cores - 1` | Both sides clamp. |
 
-Five lanes × one thread = five busy cores of the six, which leaves one for the
-worker's own ffmpeg mastering and Node. The server clamps itself to
-`cores - 1`, so a value of 8 on the six-core box still serves 5; the extra
-request gets the 429 the worker already retries.
+Local-fleet mode (`KOKORO_LOCAL=1`) is five lanes × one thread = five busy
+cores of the six, which leaves one for the worker's own ffmpeg mastering and
+Node. Opener mode (Modal stays the fleet, `KOKORO_LOCAL_OPENER_URL` only)
+defaults to one lane × four threads: the worker sends one section-0 request,
+so those cores speed that forward. Explicit env overrides still win. The
+server clamps itself to `cores - 1`, so a value of 8 on the six-core box
+still serves 5 in local-fleet mode; the extra request gets the 429 the
+worker already retries.
 
 This is the measured shape on this box: one ORT thread per lane, three lanes
 ran three 6.8 s sections in 2.8 s wall (about 2.4× realtime each) with peak RSS
@@ -142,8 +146,10 @@ curl -s -H "Authorization: Bearer $KOKORO_TOKEN" http://127.0.0.1:8794/health
  "drewError": null, "arthurError": null, "rssMb": 1900}
 ```
 
-`ok` means the graph sessions are open and calls can be served. `workers` is
-the lane count — make the worker's `KOKORO_LOCAL_CONCURRENCY` the same number.
+That payload is local-fleet mode (`KOKORO_LOCAL=1`). Opener mode reports
+`"threads": 4, "workers": 1`. `ok` means the graph sessions are open and
+calls can be served. In local-fleet mode, `workers` is the lane count — make
+the worker's `KOKORO_LOCAL_CONCURRENCY` the same number.
 
 A boot writes one line with the load time and the plan:
 

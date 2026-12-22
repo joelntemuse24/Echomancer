@@ -708,6 +708,32 @@ describe("per-section live parts", () => {
     vi.restoreAllMocks();
   });
 
+  it("publishes section 0 without a dest HEAD after the copy", async () => {
+    const jobId = "live-section-first-publish-heads";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    const heads: string[] = [];
+    const originalStat = storage.readObjectStat;
+    vi.spyOn(storage, "readObjectStat").mockImplementation(async (key) => {
+      heads.push(key);
+      return originalStat(key);
+    });
+    await syncLiveSectionPlaylist(jobId, [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ]);
+    expect(heads.filter((key) => key.endsWith("/live/0000.mp3"))).toHaveLength(1);
+    expect((await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")).toContain(
+      "live/0000.mp3"
+    );
+    vi.restoreAllMocks();
+  });
+
   it("reads live/0000.mp3 only when a legacy row has no durationSeconds", async () => {
     const jobId = "live-section-legacy-duration";
     const root = await mkdtemp(path.join(tmpdir(), "live-join-legacy-"));

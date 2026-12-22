@@ -2454,13 +2454,10 @@ async function runClaimedTick(
     }
     const flight = playlistRepairFlight;
     if (flight) {
-      // Wait for this repair, capped so a stuck copy cannot hold the tick.
-      // Later persists wait too: a first miss must not leave first_section_at
-      // unset until some later section happens to flush.
-      const wrote = await Promise.race([
-        flight,
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000)),
-      ]);
+      // Wait for the playlist itself. A 2s cap used to let `segments_json`
+      // advertise section 0 while `live.m3u8` was still missing, and the
+      // player then fetched a 404.
+      const wrote = await flight;
       if (wrote) {
         firstAudioPlaylistWritten = true;
         return true;
@@ -2475,7 +2472,6 @@ async function runClaimedTick(
   const persistSegmentSnapshot = async () => {
     const epoch = segmentEpoch;
     const snapshot = segments.slice();
-    const done = readyCount(snapshot);
     const anyReady = snapshot.some((segment) => segment.status === "ready");
     const newlyReady = snapshot.some(
       (segment) =>
@@ -2483,7 +2479,18 @@ async function runClaimedTick(
         Boolean(segment.path) &&
         !readyAtTickStart.has(segment.index)
     );
-    const stampFirst = newlyReady && (await playlistAllowsFirstAudio(snapshot));
+    const playlistReady = newlyReady ? await playlistAllowsFirstAudio(snapshot) : true;
+    const stampFirst = newlyReady && playlistReady;
+    // Keep section 0 off the player-facing row until `live.m3u8` exists.
+    const published =
+      liveJoinOn && section0Playable(snapshot) && !playlistReady
+        ? snapshot.map((segment) =>
+            segment.index === 0 && segment.status === "ready"
+              ? { ...segment, status: "mastering" as const }
+              : segment
+          )
+        : snapshot;
+    const done = readyCount(published);
     if (segmentEpoch !== epoch) {
       segmentWriteDirty = true;
       return;
@@ -2509,7 +2516,7 @@ async function runClaimedTick(
        WHERE id = ? AND processing_lease_token = ?`,
       [
         nextIndex,
-        JSON.stringify(snapshot),
+        JSON.stringify(published),
         narrationProgressPercent(done, total),
         done,
         total,

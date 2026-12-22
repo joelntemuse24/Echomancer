@@ -41,11 +41,17 @@ module.exports = {
         // Loopback only. server.py exits non-zero on anything else.
         KOKORO_HOST: "127.0.0.1",
         KOKORO_PORT: process.env.KOKORO_PORT || "8794",
-        // Five lanes, one ORT thread each: six cores minus one for the
-        // worker's ffmpeg and Node. Keep the worker's KOKORO_LOCAL_CONCURRENCY
-        // equal to this number.
-        KOKORO_LOCAL_CONCURRENCY: process.env.KOKORO_LOCAL_CONCURRENCY || "5",
-        KOKORO_ONNX_THREADS: process.env.KOKORO_ONNX_THREADS || "1",
+        // Opener mode (Modal stays the fleet): one lane, four ORT threads.
+        // The worker only ever sends one section-0 request, so the spare
+        // cores speed that forward. `KOKORO_LOCAL=1` is the whole-book
+        // fleet: five one-thread lanes, matching the worker default.
+        // Explicit env overrides always win.
+        KOKORO_LOCAL_CONCURRENCY:
+          process.env.KOKORO_LOCAL_CONCURRENCY ||
+          (process.env.KOKORO_LOCAL === "1" ? "5" : "1"),
+        KOKORO_ONNX_THREADS:
+          process.env.KOKORO_ONNX_THREADS ||
+          (process.env.KOKORO_LOCAL === "1" ? "1" : "4"),
         // Model directories. See docs/kokoro-local-runbook.md.
         KOKORO_ONNX_DIR:
           process.env.KOKORO_ONNX_DIR || "/opt/echomancer/models/kokoro",

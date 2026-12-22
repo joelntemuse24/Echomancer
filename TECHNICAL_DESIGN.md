@@ -2181,7 +2181,9 @@ books or doubling provider calls:
   `af_heart` / `arthur` / `am_sowell`). The opener bearer is
   `KOKORO_TOKEN` when set; otherwise it uses that voice's Modal token.
   Only section 0 is spoken there, and it does not take a `kokoro` provider
-  slot. Sections 1+ start on Modal immediately. A down daemon, a timeout,
+  slot. In that opener mode the Contabo daemon defaults to one lane and four
+  ORT threads (`KOKORO_LOCAL_CONCURRENCY=1`, `KOKORO_ONNX_THREADS=4`).
+  Sections 1+ start on Modal immediately. A down daemon, a timeout,
   a non-200, a 429, a missing pack, or a second book already holding the
   opener slot falls back to Modal. Cache keys, speed, pronunciation,
   runtime headers, and the optional container master recipe are the same

@@ -34,6 +34,7 @@ from contract import (  # noqa: E402
     KOKORO_BUNDLE_CONTENT_TYPE,
     Result,
     authorized,
+    apply_thread_env,
     effective_workers,
     handle_speak,
     handle_warm,
@@ -242,28 +243,53 @@ def test_a_broken_engine_answer_is_a_500_with_the_message() -> None:
     assert result.json() == {"ok": False, "error": "Kokoro returned no audio"}
 
 
-def test_five_lanes_on_six_cores_leave_one_for_the_worker() -> None:
-    # The chosen shape: one ORT thread per lane, five lanes, one core spare.
-    assert effective_workers({}, cores=6) == 5
-    assert onnx_threads({}) == 1
+def test_opener_mode_defaults_to_one_lane_and_four_threads() -> None:
+    # Modal stays the fleet: the worker sends one section-0 request, so the
+    # spare cores go to that forward.
+    assert onnx_threads({}) == 4
+    assert effective_workers({}, cores=6) == 1
+    # Five threads still fit the five-core budget and stay one lane.
+    assert effective_workers({"KOKORO_ONNX_THREADS": "5"}, cores=6) == 1
+    # An explicit multi-worker override is kept when the thread budget allows.
+    assert effective_workers(
+        {"KOKORO_ONNX_THREADS": "1", "KOKORO_LOCAL_CONCURRENCY": "5"}, cores=6
+    ) == 5
+    env: dict[str, str] = {}
+    assert apply_thread_env(env) == 4
+    assert env["KOKORO_ONNX_THREADS"] == "4"
+    assert env["OMP_NUM_THREADS"] == "4"
+    assert env["OPENBLAS_NUM_THREADS"] == "4"
+    assert env["MKL_NUM_THREADS"] == "4"
+    kept = {"KOKORO_ONNX_THREADS": "2", "OMP_NUM_THREADS": "3"}
+    assert apply_thread_env(kept) == 2
+    assert kept["KOKORO_ONNX_THREADS"] == "2"
+    assert kept["OMP_NUM_THREADS"] == "3"
+
+
+def test_local_fleet_keeps_five_one_thread_lanes() -> None:
+    fleet = {"KOKORO_LOCAL": "1"}
+    assert onnx_threads(fleet) == 1
+    assert effective_workers(fleet, cores=6) == 5
     # Two threads per lane on the same host is two lanes, not five.
-    assert effective_workers({"KOKORO_ONNX_THREADS": "2"}, cores=6) == 2
+    assert effective_workers({**fleet, "KOKORO_ONNX_THREADS": "2"}, cores=6) == 2
     # An explicit count is clamped to the budget, never above it.
-    assert effective_workers({"KOKORO_LOCAL_CONCURRENCY": "8"}, cores=6) == 5
-    assert effective_workers({"KOKORO_LOCAL_CONCURRENCY": "2"}, cores=6) == 2
+    assert effective_workers({**fleet, "KOKORO_LOCAL_CONCURRENCY": "8"}, cores=6) == 5
+    assert effective_workers({**fleet, "KOKORO_LOCAL_CONCURRENCY": "2"}, cores=6) == 2
     # A tiny host still serves one lane.
-    assert effective_workers({"KOKORO_LOCAL_CONCURRENCY": "8"}, cores=2) == 1
+    assert effective_workers({**fleet, "KOKORO_LOCAL_CONCURRENCY": "8"}, cores=2) == 1
     # A bigger host may ask for more, up to the ceiling.
-    assert effective_workers({"KOKORO_LOCAL_CONCURRENCY": "6"}, cores=12) == 6
+    assert effective_workers({**fleet, "KOKORO_LOCAL_CONCURRENCY": "6"}, cores=12) == 6
 
 
 def test_the_worker_and_server_agree_on_the_lane_count() -> None:
-    """The TS planner and this module must name the same default."""
+    """The TS planner and this module must name the same local-fleet default."""
     source = (ROOT / "src" / "lib" / "tts" / "kokoro-local.ts").read_text()
     assert "KOKORO_LOCAL_CONCURRENCY_DEFAULT = 5" in source
     assert "KOKORO_LOCAL_CONCURRENCY_CEILING = 8" in source
     assert contract.WORKERS_DEFAULT == 5
     assert contract.WORKERS_CEILING == 8
+    assert contract.OPENER_WORKERS_DEFAULT == 1
+    assert contract.OPENER_THREADS_DEFAULT == 4
     assert "KOKORO_LOCAL_CONCURRENCY" in source
 
 

@@ -35,7 +35,9 @@ Runtime. ONNX Runtime fp32 only, no torch in the serving process
 Concurrency. One process, one `InferenceSession` per model, shared by every
 request. ORT releases the GIL and one session may be run from several threads,
 so `KOKORO_LOCAL_CONCURRENCY` requests run at once with `KOKORO_ONNX_THREADS`
-(default 1) each. `contract.effective_workers` never exceeds `cores - 1`,
+each. Opener mode (Modal stays the fleet) defaults to one lane and four
+threads: the worker sends one section-0 request. `KOKORO_LOCAL=1` keeps five
+lanes of one thread. `contract.effective_workers` never exceeds `cores - 1`,
 which leaves a core for the worker's own ffmpeg mastering and for Node. A
 request that finds every lane busy answers 429 `{"ok": false, "deferred":
 true}`, exactly like a saturated container.
@@ -56,6 +58,7 @@ from contract import (  # noqa: E402
     DEFAULT_HOST,
     DEFAULT_PORT,
     Result,
+    apply_thread_env,
     authorized,
     effective_workers,
     env_int,
@@ -66,6 +69,9 @@ from contract import (  # noqa: E402
     process_high_water_mb,
     token_configured,
 )
+
+# Pin BLAS/OpenMP before numpy and ONNX Runtime load with the engine.
+apply_thread_env()
 
 SCRIPTS_DIR = HERE.parent / "sowell"
 if str(SCRIPTS_DIR) not in sys.path:

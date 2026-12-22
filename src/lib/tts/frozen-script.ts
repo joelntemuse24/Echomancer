@@ -299,18 +299,22 @@ export async function persistFrozenScript(
   script: Pick<FrozenScript, "speakable" | "sections">
 ): Promise<void> {
   const prefix = frozenScriptPrefix(jobId);
-  await uploadFile(
-    prefix,
-    FROZEN_SPEAKABLE_NAME,
-    Buffer.from(script.speakable, "utf8"),
-    "text/plain; charset=utf-8"
-  );
-  await uploadFile(
-    prefix,
-    FROZEN_SECTIONS_NAME,
-    Buffer.from(JSON.stringify(script.sections), "utf8"),
-    "application/json"
-  );
+  // Independent objects. Section 0 synthesis already overlaps this persist;
+  // uploading both at once cuts the wait before later sections may start.
+  await Promise.all([
+    uploadFile(
+      prefix,
+      FROZEN_SPEAKABLE_NAME,
+      Buffer.from(script.speakable, "utf8"),
+      "text/plain; charset=utf-8"
+    ),
+    uploadFile(
+      prefix,
+      FROZEN_SECTIONS_NAME,
+      Buffer.from(JSON.stringify(script.sections), "utf8"),
+      "application/json"
+    ),
+  ]);
 }
 
 /** Rewrite `sections.json` without touching `speakable.txt`. */
