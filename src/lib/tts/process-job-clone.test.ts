@@ -30,7 +30,7 @@ import * as sectionPublish from "@/lib/cpu/section-publish";
 import { processTakehomeTick } from "@/lib/tts/process-job";
 import * as omniSilence from "@/lib/tts/omnivoice-silence";
 import { uploadFile as uploadTestFile } from "@/lib/storage";
-import { cpuTaskId, enqueueCpuTask } from "@/lib/cpu/tasks";
+import { cpuTaskId, enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { buildAndPersistFrozenScript, loadFrozenScript } from "@/lib/tts/frozen-script";
 import {
   OMNIVOICE_BATCH_DEFAULT,
@@ -825,7 +825,10 @@ describe("clone provider pinning", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  async function storeModalTakes(status: "failed" | "retry") {
+  async function storeModalTakes(
+    status: "failed" | "retry",
+    masterStatus: "done" | "failed" = "done"
+  ) {
     process.env.OMNIVOICE_TTS_URL =
       "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
     process.env.OMNIVOICE_TOKEN = "omni-token";
@@ -870,7 +873,14 @@ describe("clone provider pinning", () => {
         inputPath: rawPath,
         outputPath: path,
       });
-      await execute(`UPDATE cpu_tasks SET status = 'done' WHERE id = ?`, [id]);
+      await execute(
+        `UPDATE cpu_tasks SET status = ?, error_message = ? WHERE id = ?`,
+        [
+          masterStatus,
+          masterStatus === "failed" ? "mastering did not finish" : null,
+          id,
+        ]
+      );
       segments.push({
         index,
         path: "",
@@ -943,6 +953,63 @@ describe("clone provider pinning", () => {
     }>;
     expect(finished.every((segment) => segment.status === "ready")).toBe(true);
     expect(finished.every((segment) => Boolean(segment.rawPath))).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reopens a failed master when retrying a removed-engine section that still has its raw take", async () => {
+    const fetchMock = await storeModalTakes("failed", "failed");
+    const response = await PATCH(
+      await buildRequest(`/api/jobs/${JOB_ID}`, {
+        userId: USER_A,
+        method: "PATCH",
+        body: { action: "retry" },
+      }),
+      routeParams({ id: JOB_ID })
+    );
+    expect(response.status).toBe(200);
+
+    const runner = await import("@/lib/cpu/runner");
+    const runCpuTask = runner.runCpuTask.bind(runner);
+    vi.spyOn(runner, "runCpuTask").mockImplementation(async (id, opts) => {
+      if (!id.startsWith("master:")) return runCpuTask(id, opts);
+      const task = await getCpuTask(id);
+      expect(task?.status).not.toBe("failed");
+      const index = Number(id.slice(id.lastIndexOf(":") + 1));
+      const name = `${String(index).padStart(4, "0")}.mp3`;
+      await uploadTestFile(
+        `audiobooks/${JOB_ID}/sections`,
+        name,
+        fakeMp3(4096, index + 1),
+        "audio/mpeg"
+      );
+      await execute(
+        `UPDATE cpu_tasks SET status = 'done', error_message = NULL WHERE id = ?`,
+        [id]
+      );
+      return "done";
+    });
+
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(result.done).toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("ready");
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.error_message ?? null).toBeNull();
+    const finished = JSON.parse(String(row?.segments_json)) as Array<{
+      status: string;
+      rawPath?: string;
+      error?: string;
+    }>;
+    expect(finished.every((segment) => segment.status === "ready")).toBe(true);
+    expect(finished.every((segment) => Boolean(segment.rawPath))).toBe(true);
+    expect(
+      finished.every((segment) => segment.error !== "mastering did not finish")
+    ).toBe(true);
+    const masters = await Promise.all(
+      finished.map((_, index) => getCpuTask(cpuTaskId("master", JOB_ID, index)))
+    );
+    expect(masters.every((task) => task?.status === "done")).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

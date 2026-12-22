@@ -213,7 +213,12 @@ import {
   repairReadySectionDurations,
   ROLLING_MASTER_ADOPT_BATCH,
 } from "@/lib/cpu/section-publish";
-import { requeueExpiredCpuTasks } from "@/lib/cpu/tasks";
+import {
+  cpuTaskId,
+  getCpuTask,
+  reopenCpuTaskForRaw,
+  requeueExpiredCpuTasks,
+} from "@/lib/cpu/tasks";
 import { runInsideCpuTask } from "@/lib/cpu/task-slot";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import {
@@ -240,6 +245,7 @@ import {
   readyCount,
   readyIndexSet,
   sectionDurationForStore,
+  sectionObjectName,
   runIndexBoundFanout,
   runRollingIndexPool,
   upsertSegment,
@@ -2629,6 +2635,29 @@ async function runClaimedTick(
          WHERE id = ? AND processing_lease_token = ?`,
         [JSON.stringify(segments)]
       );
+    }
+    // A failed master stays failed through enqueue. Reopen it so promote
+    // can run the stored take again instead of marking the section failed.
+    for (const segment of segments) {
+      if (segment.status !== "mastering" || !segment.rawPath) continue;
+      const masterId = cpuTaskId("master", jobId, segment.index);
+      const master = await getCpuTask(masterId);
+      if (master?.status !== "failed") continue;
+      const dot = segment.rawPath.lastIndexOf(".");
+      await reopenCpuTaskForRaw({
+        id: masterId,
+        kind: "master",
+        jobId,
+        sectionIndex: segment.index,
+        inputPath: segment.rawPath,
+        outputPath:
+          master.output_path ||
+          `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`,
+        payload: {
+          chain: "podcast",
+          extension: dot >= 0 ? segment.rawPath.slice(dot + 1) || "mp3" : "mp3",
+        },
+      });
     }
   }
   const promoted =
