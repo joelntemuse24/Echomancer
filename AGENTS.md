@@ -682,8 +682,9 @@ window clicks a clean splice.
 
 **Drew prosody G:** sentence-type F0 rules (`scripts/sowell/prosody_rules.py`,
 variant `G_rules_phrase`) are off unless `DREW_PROSODY_RULES` is set on the
-take-home worker. Arthur uses the same recipe when `ARTHUR_PROSODY_RULES`
-is set, and falls back to `DREW_PROSODY_RULES` when Arthur's flag is unset.
+take-home worker. Arthur uses the same recipe only when `ARTHUR_PROSODY_RULES`
+is set. Unset, empty, and `0` leave him on Track 8, even when
+`DREW_PROSODY_RULES` is on.
 Walter and Heart ignore it. Arthur's G path stays on stock `KPipeline.infer`
 because Track 8 reshapes duration after G captures it. It
 does not add a model pass: the same `KPipeline.infer` runs, and the rules

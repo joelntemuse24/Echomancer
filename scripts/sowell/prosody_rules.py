@@ -125,12 +125,9 @@ def drew_prosody_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 
 def arthur_prosody_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Arthur's G flag. ``ARTHUR_PROSODY_RULES`` wins; Drew's flag is the fallback."""
+    """Arthur's G flag. Only ``ARTHUR_PROSODY_RULES``; Drew's flag is separate."""
     source = os.environ if env is None else env
-    raw = str(source.get("ARTHUR_PROSODY_RULES", "")).strip().lower()
-    if raw:
-        return raw in _ON
-    return drew_prosody_enabled(env)
+    return str(source.get("ARTHUR_PROSODY_RULES", "")).strip().lower() in _ON
 
 
 def resolve_prosody(voice: str, requested: str | None, env: Mapping[str, str] | None = None) -> ProsodyRecipe | None:

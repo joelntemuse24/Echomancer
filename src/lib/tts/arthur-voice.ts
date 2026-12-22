@@ -49,7 +49,6 @@ export const ARTHUR_WEIGHTS_ID = "screwtape-ep6";
 type KokoroEnv = NodeJS.ProcessEnv | {
   KOKORO_RUNTIME?: string;
   ARTHUR_PROSODY_RULES?: string;
-  DREW_PROSODY_RULES?: string;
 };
 
 export function arthurRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torch" {
@@ -78,11 +77,13 @@ export function arthurCacheIdentity(env: KokoroEnv = process.env): string {
 export const ARTHUR_CACHE_VARIANT = arthurCacheIdentity({});
 export const ARTHUR_PROSODY_G_SUFFIX = "-prosodyG";
 
-/** Explicit on-values only. Unset, empty, and `0` leave Arthur's forward stock. */
+/**
+ * Explicit on-values only. Unset, empty, and `0` leave Arthur on Track 8.
+ * Drew's `DREW_PROSODY_RULES` does not apply: that flag is on in production
+ * for Drew, and inheriting it would force every Arthur job onto stock G.
+ */
 export function arthurProsodyRulesEnabled(env: KokoroEnv = process.env): boolean {
-  const raw = (env.ARTHUR_PROSODY_RULES ?? env.DREW_PROSODY_RULES ?? "")
-    .trim()
-    .toLowerCase();
+  const raw = (env.ARTHUR_PROSODY_RULES ?? "").trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
 }
 
