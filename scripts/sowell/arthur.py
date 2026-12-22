@@ -37,6 +37,34 @@ ARTHUR_SPEED = 1.0
 ARTHUR_LANG_CODE = "b"
 PACK_SHAPE = (510, 1, 256)
 
+# Track 8: zero-retrain duration and F0/N shaping. The HTTP contract still
+# reports `x-kokoro-speed` as the requested Kokoro pace (`ARTHUR_SPEED` /
+# `arthur_speed`). The 1.06 multiply lives only inside the forward so a
+# user speed such as 1.2 still scales proportionally.
+ARTHUR_TRACK8_PROSODY = "track8"
+#: Proof header. A take stored under `-t8` must carry this value, so a
+#: container still running the pre-Track-8 graph cannot poison that key.
+ARTHUR_TRACK8_HEADER = "x-kokoro-arthur-prosody"
+ARTHUR_TRACK8_SPEED_SCALE = 1.06
+ARTHUR_TRACK8_PUNCT_IDS = (1, 2, 3, 4, 5, 6, 9)  # ; : , . ! ? —
+ARTHUR_TRACK8_PUNCT_BOOST = 1.40
+ARTHUR_TRACK8_SPACE_ID = 16
+ARTHUR_TRACK8_PAD_ID = 0
+ARTHUR_TRACK8_CONTENT_DUR_THRESHOLD = 6.0
+ARTHUR_TRACK8_CONTENT_DAMP = 0.90
+ARTHUR_TRACK8_VOICED_F0 = 50.0
+ARTHUR_TRACK8_F0_TARGET_STD = 47.0
+ARTHUR_TRACK8_F0_SCALE_MIN = 1.18
+ARTHUR_TRACK8_F0_SCALE_MAX = 1.52
+ARTHUR_TRACK8_F0_ASYM_DOWN = 1.08
+ARTHUR_TRACK8_F0_ASYM_UP = 0.94
+ARTHUR_TRACK8_F0_MIN = 65.0
+ARTHUR_TRACK8_F0_MAX = 400.0
+ARTHUR_TRACK8_N_EXPAND = 1.35
+ARTHUR_TRACK8_N_MIN = -2.0
+ARTHUR_TRACK8_N_MAX = 10.0
+ARTHUR_TRACK8_VAR_EPS = 1e-6
+
 DEFAULT_VOLUME_MOUNT = "/andrew-distill"
 ARTHUR_VOLUME_MOUNT = DEFAULT_VOLUME_MOUNT
 ARTHUR_KMODEL_PATH = "/kokoro/arthur/arthur_kmodel.pth"
@@ -130,3 +158,130 @@ def load_kmodel(path: Path):
     except Exception as err:
         raise ArthurPackError(f"Arthur kmodel refused: {err}") from err
     return model.eval()
+
+
+def arthur_phoneme_input_ids(model, phonemes: str):
+    """`[1, T]` token ids with Kokoro's leading and trailing pad, matching `KModel.forward`."""
+    import torch
+
+    vocab = model.vocab
+    ids = [idx for idx in (vocab.get(p) for p in phonemes) if idx is not None]
+    device = getattr(model, "device", None)
+    tensor = torch.tensor([[ARTHUR_TRACK8_PAD_ID, *ids, ARTHUR_TRACK8_PAD_ID]], dtype=torch.long)
+    if device is not None:
+        tensor = tensor.to(device)
+    return tensor
+
+
+def arthur_style_row(pack, phonemes: str):
+    """Length-bucketed `pack[len(phonemes) - 1]`, shaped `[1, 256]`."""
+    ref_s = pack[len(phonemes) - 1]
+    if getattr(ref_s, "dim", lambda: 1)() == 1:
+        ref_s = ref_s.unsqueeze(0)
+    elif getattr(ref_s, "dim", lambda: 2)() == 3:
+        ref_s = ref_s.reshape(1, -1)
+    return ref_s
+
+
+def arthur_track8_forward(kmodel, input_ids, ref_s, speed):
+    """Kokoro `forward_with_tokens` with Track 8 duration and F0/N shaping.
+
+    Static-graph tensor ops only: `torch.where` and masked reductions, so the
+    same function traces for ONNX opset 17 and runs on the L4 PyTorch graph.
+    Returns `(audio, pred_dur)` like `KModel.forward_with_tokens`.
+    """
+    import torch
+
+    speed_t = torch.as_tensor(speed, dtype=torch.float32, device=input_ids.device).reshape(-1)
+    effective_speed = speed_t * ARTHUR_TRACK8_SPEED_SCALE
+
+    input_lengths = torch.full(
+        (input_ids.shape[0],),
+        input_ids.shape[-1],
+        device=input_ids.device,
+        dtype=torch.long,
+    )
+    text_mask = (
+        torch.arange(input_lengths.max(), device=input_ids.device)
+        .unsqueeze(0)
+        .expand(input_lengths.shape[0], -1)
+        .type_as(input_lengths)
+    )
+    text_mask = torch.gt(text_mask + 1, input_lengths.unsqueeze(1)).to(kmodel.device)
+    bert_dur = kmodel.bert(input_ids, attention_mask=(~text_mask).int())
+    d_en = kmodel.bert_encoder(bert_dur).transpose(-1, -2)
+    style = ref_s[:, 128:]
+    encoded = kmodel.predictor.text_encoder(d_en, style, input_lengths, text_mask)
+    hidden, _ = kmodel.predictor.lstm(encoded)
+    duration = kmodel.predictor.duration_proj(hidden)
+    duration = torch.sigmoid(duration).sum(axis=-1) / effective_speed
+
+    is_punct = input_ids == ARTHUR_TRACK8_PUNCT_IDS[0]
+    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[1])
+    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[2])
+    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[3])
+    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[4])
+    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[5])
+    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[6])
+    duration = torch.where(is_punct, duration * ARTHUR_TRACK8_PUNCT_BOOST, duration)
+
+    space_id = ARTHUR_TRACK8_SPACE_ID
+    vocab = getattr(kmodel, "vocab", None)
+    if isinstance(vocab, dict):
+        space_id = int(vocab.get(" ", ARTHUR_TRACK8_SPACE_ID))
+    is_content = (~is_punct) & (input_ids != ARTHUR_TRACK8_PAD_ID) & (input_ids != space_id)
+    duration = torch.where(
+        is_content & (duration > ARTHUR_TRACK8_CONTENT_DUR_THRESHOLD),
+        ARTHUR_TRACK8_CONTENT_DUR_THRESHOLD
+        + (duration - ARTHUR_TRACK8_CONTENT_DUR_THRESHOLD) * ARTHUR_TRACK8_CONTENT_DAMP,
+        duration,
+    )
+
+    pred_dur = torch.round(duration).clamp(min=1).long().squeeze(0)
+    indices = torch.repeat_interleave(
+        torch.arange(input_ids.shape[1], device=kmodel.device), pred_dur
+    )
+    pred_aln_trg = torch.zeros(
+        (input_ids.shape[1], indices.shape[0]), device=kmodel.device
+    )
+    pred_aln_trg[indices, torch.arange(indices.shape[0], device=kmodel.device)] = 1
+    pred_aln_trg = pred_aln_trg.unsqueeze(0).to(kmodel.device)
+    aligned = encoded.transpose(-1, -2) @ pred_aln_trg
+    f0_pred, n_pred = kmodel.predictor.F0Ntrain(aligned, style)
+    f0_raw = f0_pred
+
+    voiced = (f0_pred > ARTHUR_TRACK8_VOICED_F0).to(f0_pred.dtype)
+    voiced_count = voiced.sum(dim=-1, keepdim=True).clamp(min=1.0)
+    f0_mean = (f0_pred * voiced).sum(dim=-1, keepdim=True) / voiced_count
+    f0_var = (((f0_pred - f0_mean) ** 2) * voiced).sum(dim=-1, keepdim=True) / voiced_count
+    f0_std = torch.sqrt(f0_var + ARTHUR_TRACK8_VAR_EPS)
+    scale = torch.clamp(
+        ARTHUR_TRACK8_F0_TARGET_STD / (f0_std + ARTHUR_TRACK8_VAR_EPS),
+        min=ARTHUR_TRACK8_F0_SCALE_MIN,
+        max=ARTHUR_TRACK8_F0_SCALE_MAX,
+    )
+    diff = f0_pred - f0_mean
+    asym_scale = torch.where(
+        diff < 0.0,
+        scale * ARTHUR_TRACK8_F0_ASYM_DOWN,
+        scale * ARTHUR_TRACK8_F0_ASYM_UP,
+    )
+    f0_scaled = torch.clamp(
+        f0_mean + diff * asym_scale,
+        min=ARTHUR_TRACK8_F0_MIN,
+        max=ARTHUR_TRACK8_F0_MAX,
+    )
+    f0_pred = torch.where(f0_pred > ARTHUR_TRACK8_VOICED_F0, f0_scaled, f0_pred)
+
+    n_mean = (n_pred * voiced).sum(dim=-1, keepdim=True) / voiced_count
+    n_scaled = torch.clamp(
+        n_mean + ARTHUR_TRACK8_N_EXPAND * (n_pred - n_mean),
+        min=ARTHUR_TRACK8_N_MIN,
+        max=ARTHUR_TRACK8_N_MAX,
+    )
+    n_pred = torch.where(f0_raw > ARTHUR_TRACK8_VOICED_F0, n_scaled, n_pred)
+
+    t_en = kmodel.text_encoder(input_ids, input_lengths, text_mask)
+    asr = t_en @ pred_aln_trg
+    audio = kmodel.decoder(asr, f0_pred, n_pred, ref_s[:, :128]).squeeze()
+    return audio, pred_dur

@@ -13,6 +13,8 @@ graph from token ids, a 256-d style row and a speed scalar to the waveform.
 ``disable_complex=True`` swaps the complex STFT for Kokoro's real-valued
 ``CustomSTFT`` so the export has no complex tensors. This is the export the
 A/B samples were made with (Nov 2026); it does not carry prosody G.
+Arthur's export uses ``ArthurTrack8ForONNX``, which calls
+``arthur_track8_forward`` so the ONNX graph matches the L4 PyTorch path.
 
 Packs are written as ``.npy`` in their *pinned* form (``style.pin_style``), so
 the ONNX process indexes them exactly as ``KPipeline.infer`` indexes the torch
@@ -48,7 +50,7 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def export_kmodel(model_path: str | None, out: Path, style_row) -> None:
+def export_kmodel(model_path: str | None, out: Path, style_row, wrapper_cls=None) -> None:
     """`model_path=None` is the pinned stock checkpoint."""
     import torch
     from kokoro import KModel
@@ -78,7 +80,7 @@ def export_kmodel(model_path: str | None, out: Path, style_row) -> None:
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp")
-    wrapper = KModelForONNX(kmodel).eval()
+    wrapper = (wrapper_cls or KModelForONNX)(kmodel).eval()
     with torch.no_grad():
         try:
             torch.onnx.export(wrapper, (ids, style, torch.tensor([1.0])), str(tmp), dynamo=False, **kw)
@@ -233,18 +235,45 @@ def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Pa
     )
 
 
+def _arthur_track8_wrapper():
+    """ONNX module whose forward is `arthur_track8_forward`. Built at export."""
+    import torch
+
+    from arthur import arthur_track8_forward
+
+    class ArthurTrack8ForONNX(torch.nn.Module):
+        def __init__(self, kmodel):
+            super().__init__()
+            self.kmodel = kmodel
+
+        def forward(self, input_ids, ref_s, speed):
+            waveform, duration = arthur_track8_forward(
+                self.kmodel, input_ids, ref_s, speed
+            )
+            return waveform, duration
+
+    return ArthurTrack8ForONNX
+
+
 def export_arthur(out_dir: Path) -> Path:
     """Arthur's checkpoint and pack from the mounted volume.
 
     The pack is written length-bucketed (`pin_style` with index None), so
     ONNX indexes `pack[phoneme_count - 1]` the same way the torch engine does.
+    The graph is Track 8 (`arthur_track8_forward`), not stock
+    `KModel.forward_with_tokens`.
     """
-    from arthur import check_arthur_assets, load_voice_pack
+    from arthur import ARTHUR_TRACK8_PROSODY, check_arthur_assets, load_voice_pack
 
     assets = check_arthur_assets()
     pack = load_voice_pack(assets.voice)
     write_pack(pack, None, out_dir / "arthur.npy")
-    export_kmodel(str(assets.kmodel), out_dir / ARTHUR_MODEL_FILE, pack[0])
+    export_kmodel(
+        str(assets.kmodel),
+        out_dir / ARTHUR_MODEL_FILE,
+        pack[0],
+        wrapper_cls=_arthur_track8_wrapper(),
+    )
     return write_manifest(
         out_dir,
         [ARTHUR_MODEL_FILE, "arthur.npy"],
@@ -253,6 +282,7 @@ def export_arthur(out_dir: Path) -> Path:
             "kmodelSha256": sha256(assets.kmodel),
             "voiceSha256": sha256(assets.voice),
             "styleIndex": None,
+            "prosody": ARTHUR_TRACK8_PROSODY,
         },
     )
 

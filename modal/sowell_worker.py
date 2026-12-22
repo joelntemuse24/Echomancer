@@ -442,6 +442,12 @@ class Speaker:
             headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID
             if report.get("prosody"):
                 headers["x-kokoro-prosody"] = str(report["prosody"])
+            # Track 8 proof. ONNX reads it from Arthur's manifest; torch
+            # reports it only when `arthur_track8_forward` ran. A missing
+            # header is a stale container, and the worker must not store
+            # that audio under the `-t8` cache key.
+            if report.get("arthurProsody"):
+                headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])
             # Id, section, and voice only. The text and the token are not logged.
             job_id = str(item.get("jobId") or "")[:80]
             section = item.get("sectionIndex")

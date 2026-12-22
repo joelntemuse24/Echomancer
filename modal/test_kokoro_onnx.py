@@ -102,7 +102,36 @@ def test_ensure_drew_retries_after_a_missing_export(tmp_path: Path, monkeypatch)
     assert opened == ["drew.onnx"]
 
 
-def test_python_lufs_reads_the_shared_fixture() -> None:
+def test_arthur_manifest_prosody_is_the_track8_proof(tmp_path: Path, monkeypatch) -> None:
+    import hashlib
+
+    import numpy as np
+
+    import onnx_engine as mod
+
+    engine = mod.OnnxEngine()
+    monkeypatch.setattr(mod, "arthur_onnx_dir", lambda: tmp_path)
+    monkeypatch.setattr(mod, "_session", lambda path: {"name": path.name})
+    npy = tmp_path / "arthur.npy"
+    np.save(npy, np.zeros((2, 1, 4), dtype=np.float32))
+    graph = tmp_path / "arthur.onnx"
+    graph.write_bytes(b"not-a-graph")
+    files = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (npy, graph)
+    }
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"files": files, "prosody": "track8"})
+    )
+    assert engine.ensure_arthur() is True
+    assert engine.voice_prosody("arthur") == "track8"
+    assert engine.arthur_prosody == "track8"
+    assert engine.voice_prosody("drew") is None
+
+    stale = mod.OnnxEngine()
+    (tmp_path / "manifest.json").write_text(json.dumps({"files": files}))
+    assert stale.ensure_arthur() is True
+    assert stale.voice_prosody("arthur") is None
     import numpy as np
 
     from master import integrated_lufs

@@ -176,6 +176,7 @@ class OnnxEngine:
         self._stock_onnx: Path | None = None
         self._drew = None
         self._arthur = None
+        self._arthur_manifest: dict | None = None
         self._packs: dict[str, np.ndarray] = {}
         self._drew_error: str | None = None
         self._arthur_error: str | None = None
@@ -296,13 +297,15 @@ class OnnxEngine:
                 return True
             try:
                 folder = folder or arthur_onnx_dir()
-                read_manifest(folder, verify=verify)
+                manifest = read_manifest(folder, verify=verify)
                 self._packs[ARTHUR_VOICE_ID] = np.load(folder / "arthur.npy")
                 self._arthur = _session(folder / "arthur.onnx")
+                self._arthur_manifest = manifest
                 self._arthur_error = None
                 return True
             except Exception as err:
                 self._arthur = None
+                self._arthur_manifest = None
                 self._arthur_error = str(err)
                 return False
 
@@ -313,6 +316,25 @@ class OnnxEngine:
     @property
     def arthur_error(self) -> str | None:
         return self._arthur_error
+
+    def voice_prosody(self, voice: str) -> str | None:
+        """Arthur's loaded ONNX manifest `prosody`, or None for other voices.
+
+        A Track 8 export records `"prosody": "track8"`. An older export omits
+        the field, and the HTTP layer then omits `x-kokoro-arthur-prosody`,
+        so the worker refuses to store that take under the `-t8` cache key.
+        """
+        if voice != ARTHUR_VOICE_ID:
+            return None
+        manifest = self._arthur_manifest or {}
+        raw = manifest.get("prosody")
+        if raw is None or raw == "":
+            return None
+        return str(raw)
+
+    @property
+    def arthur_prosody(self) -> str | None:
+        return self.voice_prosody(ARTHUR_VOICE_ID)
 
     # ---- speech ----------------------------------------------------------
     def phoneme_runs(self, text: str, lang: str) -> list[tuple[str, str]]:
@@ -411,6 +433,9 @@ class OnnxEngine:
             "styleIndex": None,
             # G is a torch hook; this runtime speaks the stock forward.
             "prosody": None,
+            # Track 8 proof comes from the loaded Arthur manifest, not from
+            # this process's env. An older export omits it.
+            "arthurProsody": self.voice_prosody(voice),
             "runtime": "onnx",
             "chunkSeconds": chunk_seconds,
         }
