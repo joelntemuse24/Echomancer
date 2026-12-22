@@ -37,7 +37,7 @@ import {
   isIosDownload,
   startAudiobookDownload,
 } from "@/lib/download-client";
-import { JOB_POLL_MIN_MS, nextJobPollDelay, shouldPollJob } from "@/lib/player/poll-schedule";
+import { JOB_POLL_FIRST_AUDIO_MS, JOB_POLL_MIN_MS, nextJobPollDelay, shouldPollJob } from "@/lib/player/poll-schedule";
 import { advanceAfterSection, continuePastPublishedPrefix, readySnapshotHandoff } from "@/lib/player/section-advance";
 import { growingFileDuration } from "@/lib/player/growing-file";
 import { chooseLivePart, liveAttachResumeAt, liveChapterSeek, liveEdgeSeconds, liveReadyTransition, restoreLiveEdge, seekTargetIfCovered } from "@/lib/player/live-playlist";
@@ -969,7 +969,7 @@ function PlayerPageInner({ id }: { id: string }) {
     // playable, then backs off while nothing changes. A hidden tab does not
     // poll unless audio is playing or the next section has not arrived yet,
     // and it polls on return.
-    let delay = isStream ? STREAM_POLL_MS : JOB_POLL_MIN_MS;
+    let delay = isStream ? STREAM_POLL_MS : JOB_POLL_FIRST_AUDIO_MS;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
 
@@ -1026,7 +1026,11 @@ function PlayerPageInner({ id }: { id: string }) {
 
     const onVisible = () => {
       if (document.visibilityState === "visible") {
-        delay = isStream ? STREAM_POLL_MS : JOB_POLL_MIN_MS;
+        delay = isStream
+          ? STREAM_POLL_MS
+          : hasPlayableAudio(jobRef.current)
+            ? JOB_POLL_MIN_MS
+            : JOB_POLL_FIRST_AUDIO_MS;
         void tick();
       }
     };

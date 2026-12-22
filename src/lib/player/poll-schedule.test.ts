@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  JOB_POLL_FIRST_AUDIO_MS,
   JOB_POLL_MAX_MS,
   JOB_POLL_MIN_MS,
   nextJobPollDelay,
@@ -30,15 +31,16 @@ describe("shouldPollJob", () => {
 });
 
 describe("nextJobPollDelay", () => {
-  it("uses a two second first interval", () => {
+  it("uses a two second interval once audio is playable", () => {
     expect(JOB_POLL_MIN_MS).toBe(2_000);
+    expect(JOB_POLL_FIRST_AUDIO_MS).toBe(750);
   });
 
-  it("stays at the minimum until audio is playable, however long it waits", () => {
-    let delay = JOB_POLL_MIN_MS;
+  it("polls faster until audio is playable, however long it waits", () => {
+    let delay = JOB_POLL_FIRST_AUDIO_MS;
     for (let i = 0; i < 6; i++) {
       delay = nextJobPollDelay({ delay, changed: false, hasPlayableAudio: false });
-      expect(delay).toBe(JOB_POLL_MIN_MS);
+      expect(delay).toBe(JOB_POLL_FIRST_AUDIO_MS);
     }
   });
 
@@ -57,7 +59,7 @@ describe("nextJobPollDelay", () => {
     ).toBe(JOB_POLL_MIN_MS);
     expect(
       nextJobPollDelay({ delay: 13_500, changed: true, hasPlayableAudio: false })
-    ).toBe(JOB_POLL_MIN_MS);
+    ).toBe(JOB_POLL_FIRST_AUDIO_MS);
   });
 
   it("stays at the minimum while playback is waiting at a gap", () => {

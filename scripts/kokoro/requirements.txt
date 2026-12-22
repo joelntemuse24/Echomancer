@@ -39,3 +39,5 @@ en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_
 # and confirm a boot prints `[kokoro-local] ... load_s=...` with RSS well
 # under 2 GB rather than several.
 numpy==1.26.4
+# Fast BS.1770 K-weighting when a speak request asks for the delivery MP3.
+scipy==1.14.1

@@ -198,7 +198,7 @@ def create_app(engine=None, *, env: dict | None = None):
             # so the worker retries on another lane instead of stacking calls.
             return answer(handle_speak(engine_now(), item, lane_free=False))
         # `handle_speak` hands the lane back after speech, before ffmpeg, so
-        # a loudnorm pass never idles one of the five lanes. `hand_back` is
+        # the MP3 encode never idles one of the five lanes. `hand_back` is
         # idempotent because the same release also runs in the finally here.
         handed_back = False
 

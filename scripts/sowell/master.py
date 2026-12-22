@@ -1,25 +1,17 @@
-"""Section mastering inside the Kokoro container.
+"""Fast MP3 encode inside the Kokoro container.
 
-The worker used to send every Kokoro take to a second app (`echomancer-cpu`)
-for the podcast chain: one more cold start, idle tail and upload per book.
-Now the request can carry ``master`` and the container answers with the
-mastered MP3 next to the raw WAV.
+The worker used to send every Kokoro take through a two-pass ``loudnorm``
+chain (container recipe, local playNow master, or a Modal CPU master task).
+That pass cost several seconds on the opening section. Live raw WAVs sit
+around −24 to −26 LUFS, so a peak-only gain left the book about 8 LU
+quieter than the rest of the catalog. This module measures gated integrated
+loudness from the PCM, applies the gain that lands the take near −16.7 LUFS,
+and limits true peak to −1.5 dBTP in the same single ffmpeg pass. Section 0
+and later sections share that loudness and one packet-copyable encode.
 
-The filter graphs are not re-implemented here. The worker builds them with
-the same functions `src/lib/tts/section-master.ts` uses
-(`src/lib/tts/kokoro-master.ts` → ``kokoroMasterRecipe``) and sends the
-strings; this module only runs ffmpeg the way ``masterSectionBuffer`` does:
-
-* ≥ ``shortSeconds``: loudnorm measure pass, then the same chain with the
-  measured values and ``linear=true`` (the measure graph with its
-  ``print_format=json`` loudnorm swapped for the linear one). A probe that
-  does not parse uses the one-pass ``fallbackAf``.
-* < ``shortSeconds``: the pre-loudnorm chain to float PCM, BS.1770
-  integrated loudness (a port of ``integratedLufs`` in
-  `clone-sample-prepare.ts`), one clamped gain and a true-peak limiter.
-
-Output: mono MP3 at the recipe's rate and bitrate, no bit reservoir and no
-Xing frame, so the book join can packet-copy it.
+A leftover loudnorm recipe from an older worker is accepted and encoded the
+same way. Output: mono MP3 at the recipe's rate and bitrate, no bit
+reservoir and no Xing frame, so the book join can packet-copy it.
 """
 
 from __future__ import annotations
@@ -45,15 +37,47 @@ REQUIRED = (
     "sampleRate",
     "bitrate",
 )
+FAST_ENCODE_PLAN = "fast-encode"
+DEFAULT_SAMPLE_RATE = 44100
+DEFAULT_BITRATE = "128k"
+DEFAULT_TARGET_TP = -1.5
+# Pre-limiter gain target. Live takes lose about 0.7 LU in the limiter and
+# the MP3 encode, so −16.0 lands the delivery file around −16.7 LUFS.
+FAST_TARGET_LUFS = -16.0
+# Near-silence is not lifted past this. Live takes need about +7 to +10 dB.
+FAST_GAIN_CLAMP_DB = 12.0
 
 
 class MasterError(RuntimeError):
     pass
 
 
+def _finite_number(recipe: dict, key: str) -> float:
+    value = recipe[key]
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise MasterError(f"master recipe {key} is not a number")
+    return float(value)
+
+
+def _bitrate(recipe: dict) -> str:
+    value = recipe.get("bitrate", DEFAULT_BITRATE)
+    if not isinstance(value, str) or not value or len(value) > 16 or "\n" in value:
+        raise MasterError("master recipe bitrate is not a filter string")
+    return value
+
+
 def check_recipe(recipe: object) -> dict:
     if not isinstance(recipe, dict):
         raise MasterError("master recipe is not an object")
+    # New workers send a compact fast-encode recipe. An older worker still
+    # sends the loudnorm graphs; those strings are accepted and ignored.
+    if recipe.get("encode") == "fast" or "measureAf" not in recipe:
+        if "sampleRate" in recipe:
+            _finite_number(recipe, "sampleRate")
+        if "targetTp" in recipe:
+            _finite_number(recipe, "targetTp")
+        _bitrate(recipe)
+        return recipe
     missing = [k for k in REQUIRED if k not in recipe]
     if missing:
         raise MasterError("master recipe is missing " + ", ".join(missing))
@@ -62,8 +86,7 @@ def check_recipe(recipe: object) -> dict:
         if not isinstance(value, str) or not value or len(value) > 4000 or "\n" in value:
             raise MasterError(f"master recipe {key} is not a filter string")
     for key in ("targetI", "targetTp", "gainClampDb", "shortSeconds", "sampleRate"):
-        if not isinstance(recipe[key], (int, float)) or not math.isfinite(recipe[key]):
-            raise MasterError(f"master recipe {key} is not a number")
+        _finite_number(recipe, key)
     if f"{recipe['loudnorm']}:print_format=json" not in recipe["measureAf"]:
         raise MasterError("master recipe measureAf does not print its loudnorm")
     return recipe
@@ -113,13 +136,15 @@ def _biquad(x: np.ndarray, b0: float, b1: float, b2: float, a1: float, a2: float
 
         return lfilter([b0, b1, b2], [1.0, a1, a2], x).astype(np.float32)
     except ImportError:
-        out = np.empty_like(x, dtype=np.float32)
+        # The Kokoro image has numpy and no scipy. A plain list loop is the
+        # fast fallback; writing each sample back into a numpy array is slower.
         x1 = x2 = y1 = y2 = 0.0
-        for i, x0 in enumerate(x.tolist()):
+        out = [0.0] * int(x.size)
+        for i, x0 in enumerate(x.astype(np.float64, copy=False).tolist()):
             y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
             out[i] = y0
             x2, x1, y2, y1 = x1, x0, y1, y0
-        return out
+        return np.asarray(out, dtype=np.float32)
 
 
 def _k_weight(samples: np.ndarray, rate: int) -> np.ndarray:
@@ -142,11 +167,46 @@ def _k_weight(samples: np.ndarray, rate: int) -> np.ndarray:
     return _biquad(shelved, 1 / a0, -2 / a0, 1 / a0, 2 * (k * k - 1) / a0, (1 - k / hp_q + k * k) / a0)
 
 
+def _k_weight_lists(samples: np.ndarray, rate: int) -> np.ndarray:
+    """Same K-weighting as ``_k_weight``, one Python pass when scipy is absent."""
+    shelf_f, shelf_g, shelf_q = 1681.974450955533, 3.999843853973347, 0.7071752369554196
+    k = math.tan(math.pi * shelf_f / rate)
+    vh = 10 ** (shelf_g / 20)
+    vb = vh**0.4996667741545416
+    a0 = 1 + k / shelf_q + k * k
+    sb0 = (vh + vb * k / shelf_q + k * k) / a0
+    sb1 = 2 * (k * k - vh) / a0
+    sb2 = (vh - vb * k / shelf_q + k * k) / a0
+    sa1 = 2 * (k * k - 1) / a0
+    sa2 = (1 - k / shelf_q + k * k) / a0
+    hp_f, hp_q = 38.13547087602444, 0.5003270373238773
+    k = math.tan(math.pi * hp_f / rate)
+    a0 = 1 + k / hp_q + k * k
+    hb0, hb1, hb2 = 1 / a0, -2 / a0, 1 / a0
+    ha1 = 2 * (k * k - 1) / a0
+    ha2 = (1 - k / hp_q + k * k) / a0
+    sx1 = sx2 = sy1 = sy2 = 0.0
+    hx1 = hx2 = hy1 = hy2 = 0.0
+    out = [0.0] * int(samples.size)
+    for i, x0 in enumerate(samples.astype(np.float64, copy=False).tolist()):
+        shelf = sb0 * x0 + sb1 * sx1 + sb2 * sx2 - sa1 * sy1 - sa2 * sy2
+        sx2, sx1, sy2, sy1 = sx1, x0, sy1, shelf
+        y0 = hb0 * shelf + hb1 * hx1 + hb2 * hx2 - ha1 * hy1 - ha2 * hy2
+        hx2, hx1, hy2, hy1 = hx1, shelf, hy1, y0
+        out[i] = y0
+    return np.asarray(out, dtype=np.float32)
+
+
 def integrated_lufs(samples: np.ndarray, rate: int) -> float | None:
     """Port of ``integratedLufs``: 400 ms blocks, 100 ms hop, −70 / −10 gates."""
     if samples.size < rate * 0.4 or rate < 1000:
         return None
-    weighted = _k_weight(samples.astype(np.float32), rate).astype(np.float64)
+    try:
+        import scipy.signal  # noqa: F401  # type: ignore
+
+        weighted = _k_weight(samples.astype(np.float32), rate).astype(np.float64)
+    except ImportError:
+        weighted = _k_weight_lists(samples.astype(np.float32), rate).astype(np.float64)
     block, hop = round(0.4 * rate), round(0.1 * rate)
     sq = np.concatenate([[0.0], np.cumsum(weighted * weighted)])
     starts = np.arange(0, weighted.size - block + 1, hop)
@@ -185,36 +245,104 @@ def _checked(args: list[str], timeout: float) -> None:
         raise MasterError(f"ffmpeg exit {run.returncode}: {run.stderr[-400:]}")
 
 
+def wav_pcm_mono(wav: bytes) -> tuple[np.ndarray, int] | None:
+    """16-bit PCM mixed to mono, and the sample rate. None when unreadable."""
+    if len(wav) < 44 or wav[0:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        return None
+    fmt_at = wav.find(b"fmt ")
+    data_at = wav.find(b"data")
+    if fmt_at < 0 or fmt_at + 24 > len(wav) or data_at < 0 or data_at + 8 > len(wav):
+        return None
+    audio_format = int.from_bytes(wav[fmt_at + 8 : fmt_at + 10], "little")
+    channels = int.from_bytes(wav[fmt_at + 10 : fmt_at + 12], "little")
+    rate = int.from_bytes(wav[fmt_at + 12 : fmt_at + 16], "little")
+    bits = int.from_bytes(wav[fmt_at + 22 : fmt_at + 24], "little")
+    if audio_format != 1 or bits != 16 or channels < 1 or rate < 1000:
+        return None
+    size = int.from_bytes(wav[data_at + 4 : data_at + 8], "little")
+    pcm = wav[data_at + 8 : data_at + 8 + size]
+    frame = 2 * channels
+    usable = len(pcm) - (len(pcm) % frame)
+    if usable < frame:
+        return None
+    samples = np.frombuffer(pcm[:usable], dtype="<i2").astype(np.float32)
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+    return samples / 32768.0, rate
+
+
+def wav_peak_linear(wav: bytes) -> float:
+    """Peak of 16-bit PCM as a 0..1 linear amplitude. 0 when the WAV is unreadable."""
+    decoded = wav_pcm_mono(wav)
+    if decoded is None:
+        return 0.0
+    samples, _rate = decoded
+    if samples.size == 0:
+        return 0.0
+    return float(np.max(np.abs(samples)))
+
+
+def loudness_gain_db(wav: bytes, target_lufs: float = FAST_TARGET_LUFS) -> float:
+    """Gain toward the pre-limiter loudness target, clamped so silence is not blown up."""
+    decoded = wav_pcm_mono(wav)
+    if decoded is None:
+        return 0.0
+    samples, rate = decoded
+    measured = integrated_lufs(samples, rate)
+    if measured is None or not math.isfinite(measured):
+        return 0.0
+    gain = float(target_lufs) - measured
+    if gain > FAST_GAIN_CLAMP_DB:
+        return FAST_GAIN_CLAMP_DB
+    if gain < -FAST_GAIN_CLAMP_DB:
+        return -FAST_GAIN_CLAMP_DB
+    return gain
+
+
+def fast_encode_af(gain_db: float, true_peak_db: float) -> str:
+    """Single-pass gain plus a true-peak limiter. ``alimiter`` limit is linear."""
+    limit = 10 ** (float(true_peak_db) / 20)
+    return (
+        f"volume={gain_db:.3f}dB,"
+        f"alimiter=limit={limit:.5f}:attack=5:release=50:level=false"
+    )
+
+
 def master_wav(wav: bytes, seconds: float, recipe: dict, timeout: float = 120.0) -> tuple[bytes, dict]:
-    """Mastered MP3 bytes and a small report. Raises MasterError."""
+    """Delivery MP3 bytes and a small report. Raises MasterError.
+
+    ``seconds`` is unused: the encode is one ffmpeg pass for every length.
+    """
+    del seconds
     recipe = check_recipe(recipe)
-    rate = str(int(recipe["sampleRate"]))
+    rate = str(int(recipe.get("sampleRate") or DEFAULT_SAMPLE_RATE))
+    bitrate = _bitrate(recipe)
+    target_tp = float(recipe.get("targetTp") if recipe.get("targetTp") is not None else DEFAULT_TARGET_TP)
+    gain_db = loudness_gain_db(wav)
     with tempfile.TemporaryDirectory(prefix="kokoro-master-") as tmp:
         src, out = Path(tmp) / "in.wav", Path(tmp) / "out.mp3"
         src.write_bytes(wav)
-        mp3 = ["-ar", rate, "-c:a", "libmp3lame", "-b:a", recipe["bitrate"], "-reservoir", "0", "-write_xing", "0", str(out)]
-        if 0 < seconds < float(recipe["shortSeconds"]):
-            pre = Path(tmp) / "pre.f32"
-            _checked(["-i", str(src), "-ac", "1", "-af", recipe["preAf"], "-ar", rate, "-f", "f32le", str(pre)], timeout)
-            measured = integrated_lufs(np.fromfile(pre, dtype="<f4"), int(recipe["sampleRate"]))
-            if measured is None:
-                plan, args = "short-onepass", ["-i", str(src), "-ac", "1", "-af", recipe["fallbackAf"], *mp3]
-            else:
-                clamp = float(recipe["gainClampDb"])
-                gain = max(-clamp, min(clamp, float(recipe["targetI"]) - measured))
-                plan = "short-gain"
-                args = [
-                    "-f", "f32le", "-ar", rate, "-ac", "1", "-i", str(pre),
-                    "-af", short_apply_af(gain, float(recipe["targetTp"])), *mp3,
-                ]
-        else:
-            probe_run = _ffmpeg(["-i", str(src), "-ac", "1", "-af", recipe["measureAf"], "-f", "null", "-"], timeout)
-            probe = parse_loudnorm_probe(probe_run.stderr or "") if probe_run.returncode == 0 else None
-            plan = "two-pass" if probe else "one-pass"
-            af = linear_af(recipe, probe) if probe else recipe["fallbackAf"]
-            args = ["-i", str(src), "-ac", "1", "-af", af, *mp3]
+        args = [
+            "-i",
+            str(src),
+            "-ac",
+            "1",
+            "-af",
+            fast_encode_af(gain_db, target_tp),
+            "-ar",
+            rate,
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            bitrate,
+            "-reservoir",
+            "0",
+            "-write_xing",
+            "0",
+            str(out),
+        ]
         _checked(args, timeout)
         data = out.read_bytes()
     if len(data) < 1000:
         raise MasterError("mastered audio is empty")
-    return data, {"plan": plan}
+    return data, {"plan": FAST_ENCODE_PLAN, "gainDb": round(gain_db, 3)}

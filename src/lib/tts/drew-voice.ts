@@ -18,6 +18,7 @@ import {
   kokoroPronunciationMismatch,
 } from "@/lib/tts/kokoro-pronunciation";
 import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
+import { KOKORO_FAST_MP3_CACHE_SUFFIX } from "@/lib/tts/kokoro-master";
 
 export const DREW_CATALOG_VOICE_ID = "drew";
 /** Provider-native id. The worker allowlists this one name only. */
@@ -78,7 +79,7 @@ export function drewRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torch"
  * Prosody G, when on, is appended by {@link drewCacheVariant}.
  */
 export function drewCacheIdentity(env: KokoroEnv = process.env): string {
-  return `drew-kokoro82m-ft-${DREW_WEIGHTS_ID}-style${DREW_FIXED_STYLE_INDEX}-${drewRuntimeLabel(env)}-speed${DREW_NATIVE_KOKORO_SPEED.toFixed(3)}${KOKORO_PRONUNCIATION_SUFFIX}`;
+  return `drew-kokoro82m-ft-${DREW_WEIGHTS_ID}-style${DREW_FIXED_STYLE_INDEX}-${drewRuntimeLabel(env)}-speed${DREW_NATIVE_KOKORO_SPEED.toFixed(3)}${KOKORO_PRONUNCIATION_SUFFIX}${KOKORO_FAST_MP3_CACHE_SUFFIX}`;
 }
 
 /** Default key: torch, Kokoro speed 0.880, pronunciation lexicon. Tests and docs import this. */

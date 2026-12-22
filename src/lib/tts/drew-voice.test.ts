@@ -140,12 +140,12 @@ describe("Drew identity", () => {
     ).toBe(DREW_MAX_CHARS);
     expect(DREW_IN_FLIGHT).toBe(2);
     expect(DREW_CACHE_VARIANT).toBe(
-      `drew-kokoro82m-ft-${DREW_WEIGHTS_ID}-style${DREW_FIXED_STYLE_INDEX}-torch-speed0.880-g2plex1`
+      `drew-kokoro82m-ft-${DREW_WEIGHTS_ID}-style${DREW_FIXED_STYLE_INDEX}-torch-speed0.880-g2plex1-fastMp3`
     );
     expect(drewRuntimeLabel({})).toBe("torch");
     expect(drewRuntimeLabel({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toBe("onnx");
     expect(drewCacheIdentity({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toContain(
-      "-onnx-speed0.880-g2plex1"
+      "-onnx-speed0.880-g2plex1-fastMp3"
     );
     expect(drewCacheIdentity({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).not.toBe(
       DREW_CACHE_VARIANT

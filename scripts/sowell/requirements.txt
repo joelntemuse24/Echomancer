@@ -6,3 +6,6 @@ onnxruntime==1.20.1
 # The exporter (onnx_export.py). Not imported by the runtime.
 onnx==1.17.0
 huggingface_hub==0.36.2
+# Fast BS.1770 K-weighting for the Kokoro loudness encode. master.py still
+# runs without it; the pure-Python fallback is several times slower.
+scipy==1.14.1

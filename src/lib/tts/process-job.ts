@@ -3536,6 +3536,7 @@ async function runClaimedTick(
           sourceText: sections[index],
           premastered: synthesized.mastered,
           playNow: openingPlaysBeforeMaster(index),
+          kokoroFastEncode: kokoroBook,
         });
         if (!stored.ready) {
           const durationSeconds = sectionDurationForStore({

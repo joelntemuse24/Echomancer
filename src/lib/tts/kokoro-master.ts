@@ -1,46 +1,34 @@
 /**
- * Mastering inside the Kokoro container.
+ * Fast encode inside the Kokoro container.
  *
  * A Kokoro take used to go provider → `raw/` → an `echomancer-cpu` task for
  * the podcast chain → `sections/NNNN.mp3`. That second app is one more cold
  * start, idle tail and object round trip per book. With
  * `KOKORO_CONTAINER_MASTER=1` the Kokoro request carries the recipe below and
- * the container returns the mastered MP3 next to the raw WAV
- * (`scripts/sowell/master.py`). The section is then published without a CPU
+ * the container returns a delivery MP3 next to the raw WAV
+ * (`scripts/sowell/master.py`). The MP3 is a loudness-matched encode of the
+ * raw take, not a loudnorm pass. The section is then published without a CPU
  * task. The section join is unchanged.
  *
- * The filter graphs are built here, by the same functions
- * `masterSectionBuffer` uses, so the two paths cannot drift: the container
- * only runs ffmpeg with these strings. If the container does not master (an
- * old deploy, a failed pass, a split section), the WAV goes through the CPU
- * task exactly as before.
+ * If the container does not encode (an old deploy, a failed pass, a split
+ * section), the WAV is encoded on this worker the same way.
  */
 import {
+  MASTER_LOUDNORM_TP,
   MASTER_OUTPUT_MP3_BITRATE,
   MASTER_OUTPUT_SAMPLE_RATE,
-  SHORT_SECTION_GAIN_CLAMP_DB,
-  SHORT_SECTION_MASTER_SECONDS,
   masterDenoiseWet,
-  masterDeliveryAf,
-  masterDeliveryLoudnormAf,
-  masterDeliveryMeasureAf,
-  masterPreLoudnormAf,
-  parseMasterChain,
-  sectionLoudnessTarget,
-  type MasterChain,
 } from "@/lib/tts/mastering";
 
 export const KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle";
+/** Container header value for a loudness-matched MP3, not a loudnorm pass. */
+export const KOKORO_FAST_ENCODE_PLAN = "fast-encode";
+/** Bumped so a loudnormed Kokoro take is not replayed as a fast encode. */
+export const KOKORO_FAST_MP3_CACHE_SUFFIX = "-fastMp3";
 
 export type KokoroMasterRecipe = {
-  measureAf: string;
-  loudnorm: string;
-  fallbackAf: string;
-  preAf: string;
-  targetI: number;
+  encode: "fast";
   targetTp: number;
-  gainClampDb: number;
-  shortSeconds: number;
   sampleRate: number;
   bitrate: string;
 };
@@ -62,24 +50,18 @@ export function kokoroContainerMasterEnabled(env: NodeJS.ProcessEnv = process.en
 }
 
 /**
- * The same chain `masterSectionBuffer` runs. Arthur gets gentle loudnorm
- * only; every other Kokoro voice keeps the podcast graph.
+ * Loudness-matched MP3 encode. Every Kokoro voice, Arthur included, uses the
+ * −1.5 dBTP ceiling. No loudnorm graphs are sent.
  */
 export function kokoroMasterRecipe(
   env: NodeJS.ProcessEnv = process.env,
-  chain: MasterChain | string = "podcast"
+  chain: string = "podcast"
 ): KokoroMasterRecipe {
-  const masterChain = parseMasterChain(chain);
-  const target = sectionLoudnessTarget(masterChain);
+  void env;
+  void chain;
   return {
-    measureAf: masterDeliveryMeasureAf(masterChain, env),
-    loudnorm: masterDeliveryLoudnormAf(masterChain),
-    fallbackAf: masterDeliveryAf(masterChain, env),
-    preAf: masterPreLoudnormAf(masterChain, env),
-    targetI: target.i,
-    targetTp: target.tp,
-    gainClampDb: SHORT_SECTION_GAIN_CLAMP_DB,
-    shortSeconds: SHORT_SECTION_MASTER_SECONDS,
+    encode: "fast",
+    targetTp: MASTER_LOUDNORM_TP,
     sampleRate: MASTER_OUTPUT_SAMPLE_RATE,
     bitrate: MASTER_OUTPUT_MP3_BITRATE,
   };
@@ -96,9 +78,11 @@ export function kokoroMasterRecipeForProvider(
 export type KokoroTake = { wav: Buffer; mastered?: Buffer };
 
 /**
- * A plain `audio/wav` body, or the bundle: mastered MP3 then raw WAV, with
+ * A plain `audio/wav` body, or the bundle: delivery MP3 then raw WAV, with
  * their lengths in `x-kokoro-mp3-bytes` / `x-kokoro-wav-bytes`. A bundle that
- * does not add up is an error, not a guess.
+ * does not add up is an error, not a guess. An older container that still
+ * ran loudnorm is ignored: the WAV is kept and this worker encodes it, so
+ * section 0 and later sections stay on the same loudness.
  */
 export function parseKokoroBody(body: Buffer, headers: Headers): KokoroTake {
   const type = (headers.get("content-type") || "").split(";")[0]!.trim();
@@ -114,8 +98,10 @@ export function parseKokoroBody(body: Buffer, headers: Headers): KokoroTake {
   ) {
     throw new Error("Kokoro bundle lengths do not match its body");
   }
+  const plan = (headers.get("x-kokoro-master") || "").trim();
+  const acceptMp3 = mp3 > 0 && plan === KOKORO_FAST_ENCODE_PLAN;
   return {
     wav: body.subarray(mp3),
-    ...(mp3 > 0 ? { mastered: body.subarray(0, mp3) } : {}),
+    ...(acceptMp3 ? { mastered: body.subarray(0, mp3) } : {}),
   };
 }

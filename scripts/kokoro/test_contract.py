@@ -199,7 +199,7 @@ def test_the_mastered_bundle_is_mp3_then_wav_with_matching_lengths(
 
     mp3 = b"ID3" + b"m" * 500
     monkeypatch.setattr(
-        master, "master_wav", lambda wav, seconds, recipe: (mp3, {"plan": "two-pass"})
+        master, "master_wav", lambda wav, seconds, recipe: (mp3, {"plan": "fast-encode"})
     )
     engine = FakeEngine()
     released: list[int] = []
@@ -208,7 +208,7 @@ def test_the_mastered_bundle_is_mp3_then_wav_with_matching_lengths(
         {
             "text": "The harbor was quiet.",
             "voice": "am_sowell",
-            "master": {"loudnorm": "loudnorm=I=-16:print_format=json", "measureAf": "x"},
+            "master": {"encode": "fast", "sampleRate": 44100, "bitrate": "128k", "targetTp": -1.5},
         },
         release_lane=lambda: released.append(1),
     )

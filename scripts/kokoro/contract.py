@@ -269,8 +269,8 @@ def handle_speak(
 ) -> Result:
     """One synthesis request. `lane_free` is the caller's concurrency gate.
 
-    `release_lane` is called after speech and before ffmpeg mastering, the
-    same point the container frees its semaphore, so a loudnorm pass does not
+    `release_lane` is called after speech and before the MP3 encode, the
+    same point the container frees its semaphore, so that encode does not
     idle one of the five lanes.
     """
     text = str(item.get("text") or "")
