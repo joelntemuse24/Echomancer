@@ -11,8 +11,14 @@ The tests read the app source. They do not import Modal, torch, or kokoro.
 
 from __future__ import annotations
 
+import hashlib
+import os
+import re
+import tempfile
 import threading
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -218,6 +224,11 @@ def test_the_l4_image_is_built_with_a_cuda_torch() -> None:
     # 2.14.1. The torch version is not in an audio cache key, so a take is
     # interchangeable between the fleets.
     assert 'CUDA_TORCH_VERSION = os.environ.get("KOKORO_GPU_TORCH_VERSION", "2.14.1")' in text
+    # Modal 1.6.1 does not hash build_args, so the GPU app builds from a
+    # rendered Dockerfile whose ARG defaults are the CUDA values.
+    assert "_cuda_dockerfile_path()" in text
+    assert "def _render_cuda_dockerfile(" in text
+    assert "def _cuda_dockerfile_path(" in text
 
 
 def test_the_dockerfile_installs_cuda_torch_only_when_asked() -> None:
@@ -230,6 +241,63 @@ def test_the_dockerfile_installs_cuda_torch_only_when_asked() -> None:
     assert "torch.version.cuda" in dockerfile
     # And the CPU branch keeps its own invariant.
     assert "assert not torch.cuda.is_available()" in dockerfile
+
+
+def _load_cuda_dockerfile_helpers() -> dict:
+    """Load the CUDA Dockerfile helpers without importing Modal or FastAPI."""
+    text = worker()
+    start = text.index("def _arg_default_pattern(")
+    end = text.index("\nimage = modal.Image.from_dockerfile(", start)
+    namespace: dict = {
+        "hashlib": hashlib,
+        "os": os,
+        "re": re,
+        "tempfile": tempfile,
+        "Path": Path,
+        "_ROOT": ROOT,
+        "_SOWELL_DOCKERFILE": ROOT / "workers" / "sowell" / "Dockerfile",
+        "_CUDA_DOCKERFILE_ARGS": ("TORCH_VERSION", "TORCH_INDEX", "TORCH_CUDA"),
+        "CUDA_TORCH_INDEX": "cu126",
+        "CUDA_TORCH_VERSION": "2.14.1",
+    }
+    exec(text[start:end], namespace)
+    return namespace
+
+
+def test_the_rendered_cuda_dockerfile_differs_from_the_cpu_source() -> None:
+    helpers = _load_cuda_dockerfile_helpers()
+    cpu = (ROOT / "workers" / "sowell" / "Dockerfile").read_text()
+    rendered_path = helpers["_cuda_dockerfile_path"]()
+    rendered = rendered_path.read_text()
+    assert rendered != cpu
+    assert "ARG TORCH_VERSION=2.14.1" in rendered
+    assert "ARG TORCH_INDEX=cu126" in rendered
+    assert "ARG TORCH_CUDA=1" in rendered
+    assert "ARG TORCH_VERSION=2.15.0" not in rendered
+    assert "ARG TORCH_INDEX=cpu" not in rendered
+    assert "ARG TORCH_CUDA=0" not in rendered
+    # The CPU source stays the single file in git.
+    assert "ARG TORCH_VERSION=2.15.0" in cpu
+    assert "ARG TORCH_INDEX=cpu" in cpu
+    assert "ARG TORCH_CUDA=0" in cpu
+    digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()[:16]
+    assert rendered_path.name == f"kokoro-gpu-cuda-{digest}.Dockerfile"
+    assert rendered_path.parent == Path(tempfile.gettempdir())
+    # A second render hits the same path, so parallel deploys share one file.
+    assert helpers["_cuda_dockerfile_path"]() == rendered_path
+
+
+@pytest.mark.parametrize("missing", ["TORCH_VERSION", "TORCH_INDEX", "TORCH_CUDA"])
+def test_a_missing_torch_arg_line_fails_loudly(missing: str) -> None:
+    helpers = _load_cuda_dockerfile_helpers()
+    cpu = (ROOT / "workers" / "sowell" / "Dockerfile").read_text()
+    stripped = "\n".join(
+        line
+        for line in cpu.splitlines()
+        if not line.startswith(f"ARG {missing}=")
+    )
+    with pytest.raises(ValueError, match=rf"ARG {missing}="):
+        helpers["_render_cuda_dockerfile"](stripped)
 
 
 def test_the_engine_moves_the_model_and_packs_to_the_device() -> None:

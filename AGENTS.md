@@ -573,10 +573,13 @@ same CPU-only image.
 section measured **0.525 s** on an L4 (RTF 76, af_heart, fp32, torch
 2.14.1+cu126) against ~18-21 s on CPU, but a cold start is a median 27 s and
 was 84-112 s on 4 of 10 measured starts. The image is the CPU fleet's
-Dockerfile built with `TORCH_INDEX=cu126 TORCH_CUDA=1`; **no CUDA wheel exists
-for the CPU fleet's torch 2.15.0**, so the GPU image pins 2.14.1, and the
-class refuses to boot when `torch.cuda.is_available()` is false rather than
-falling back to the CPU graph. A book over 5,000 words warms the L4 as soon
+Dockerfile with the three torch `ARG` defaults rewritten to
+`TORCH_VERSION=2.14.1`, `TORCH_INDEX=cu126`, and `TORCH_CUDA=1` in a temp
+file (`_cuda_dockerfile_path`); Modal 1.6.1 does not hash `build_args`, so
+passing the CPU Dockerfile unchanged would reuse the cached CPU image.
+**No CUDA wheel exists for the CPU fleet's torch 2.15.0**, so the GPU image
+pins 2.14.1, and the class refuses to boot when `torch.cuda.is_available()`
+is false rather than falling back to the CPU graph. A book over 5,000 words warms the L4 as soon
 as the speakable text is known. While that warm is in flight the pool does
 not claim sections onto CPU or the local opener. Once the warm reports
 ready, the L4 renders sections 0, 1, 2…. A failed warm restores the CPU
