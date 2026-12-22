@@ -521,7 +521,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpu.calls).toHaveLength(0);
   });
 
-  it("cuts a production-width ONNX pool from the CPU fleet down to the L4 cap", async () => {
+  it("hands a production-width ONNX pool to the L4 without an invented GPU cap", async () => {
     pinOnnx();
     process.env.SOWELL_MAX_CONTAINERS = "16";
     process.env.KOKORO_GPU_MAX_CONTAINERS = "8";
@@ -566,14 +566,12 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const row = await jobRow(JOB_ID);
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
     expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(8);
     expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
   });
 
-  it("waits for a free L4 slot instead of spilling overflow claims to CPU", async () => {
+  it("keeps overflow L4 claims on the GPU instead of spilling them to CPU", async () => {
     pinOnnx();
     process.env.SOWELL_BOOK_LANES = "4";
-    process.env.KOKORO_GPU_MAX_CONTAINERS = "2";
     await seedKokoroJob();
     const cpu = await installCpuAdapter();
     await stubConcat();
@@ -607,7 +605,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const row = await jobRow(JOB_ID);
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
     expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(2);
+    expect(peak).toBeLessThanOrEqual(4);
     const gpuSections = gpuCalls
       .filter((call) => !call.warm)
       .map((call) => call.sectionIndex)
@@ -1128,7 +1126,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     });
     expect((warmCall?.[1] as RequestInit | undefined)?.signal?.aborted).toBe(true);
     enterKokoroGpuBook("probe-after-lease-loss");
-    expect(kokoroGpuLaneBudget(64)).toBe(8);
+    expect(kokoroGpuLaneBudget(64)).toBe(64);
     leaveKokoroGpuBook("probe-after-lease-loss");
   });
 
@@ -1155,7 +1153,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
     expect(gpuCalls.some((call) => call.warm)).toBe(true);
     enterKokoroGpuBook("probe-after-flush-throw");
-    expect(kokoroGpuLaneBudget(64)).toBe(8);
+    expect(kokoroGpuLaneBudget(64)).toBe(64);
     leaveKokoroGpuBook("probe-after-flush-throw");
   });
 

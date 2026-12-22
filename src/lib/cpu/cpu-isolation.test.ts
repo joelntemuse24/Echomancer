@@ -116,7 +116,8 @@ describe("modal cpu contract", () => {
     expect(source).toContain('modal.App(APP_NAME)');
     expect(source).not.toMatch(/modal\.App\(\s*["']echomancer-s2/);
     expect(source).toContain("min_containers=0");
-    expect(source).toContain("max_containers=MAX_CONTAINERS");
+    expect(source).not.toContain("max_containers=");
+    expect(source).not.toContain("CPU_MAX_CONTAINERS=");
     expect(source).toContain("scaledown_window=SCALEDOWN_S");
     expect(source).not.toMatch(/\bgpu\s*=/);
     expect(source).toContain("cpu-once.ts");

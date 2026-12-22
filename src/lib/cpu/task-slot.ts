@@ -37,22 +37,22 @@ export function insideCpuTask(): boolean {
 export function ffmpegCpuCap(): number {
   const override = Number(process.env.CPU_HOST_CONCURRENCY || "");
   if (Number.isFinite(override) && override >= 1) {
-    return Math.min(32, Math.floor(override));
+    return Math.floor(override);
   }
   return Math.max(1, availableParallelism());
 }
 
-/** Matches the Edge section fan-out so one worker's QA can still get a permit. */
+/** Local Whisper is CPU work. The host core count is the hardware limit. */
 export function whisperCpuCap(): number {
-  const raw = Number(process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY || "8");
-  const chosen = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 8;
-  return Math.max(1, Math.min(16, chosen));
+  const raw = Number(process.env.TTS_QA_WHISPER_CONCURRENCY || "");
+  if (Number.isFinite(raw) && raw >= 1) return Math.floor(raw);
+  return Math.max(1, availableParallelism());
 }
 
 export function extractCpuCap(): number {
   const raw = Number(process.env.EXTRACT_NODE_CONCURRENCY || "1");
   if (!Number.isFinite(raw) || raw < 1) return 1;
-  return Math.min(4, Math.floor(raw));
+  return Math.floor(raw);
 }
 
 export type LocalCpuKind = "ffmpeg" | "whisper" | "extract";

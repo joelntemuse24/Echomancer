@@ -98,13 +98,12 @@ def test_the_l4_is_never_kept_warm() -> None:
     assert "scaledown_window=scaledown_seconds()" in decorators
 
 
-def test_l4_fleet_is_small_and_clamped() -> None:
+def test_l4_fleet_has_no_container_ceiling() -> None:
     text = worker()
-    assert "MAX_CONTAINERS_DEFAULT = 8" in text
-    assert "MAX_CONTAINERS_CEILING = 16" in text
-    # A typo cannot ask Modal for a roster this class was not sized for.
-    assert "return max(1, min(MAX_CONTAINERS_CEILING, n))" in text
-    # And the idle window is inside Modal's own bounds.
+    assert "max_containers=" not in text
+    assert "KOKORO_GPU_MAX_CONTAINERS" not in text
+    assert "MAX_CONTAINERS_DEFAULT" not in text
+    # The idle window is inside Modal's own bounds.
     assert "return max(SCALEDOWN_MIN, min(SCALEDOWN_MAX, n))" in text
 
 

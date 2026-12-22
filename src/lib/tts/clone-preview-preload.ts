@@ -7,7 +7,6 @@
  * the list.
  */
 
-export const CLONE_PREVIEW_PRELOAD_CAP = 8;
 
 export type ClonePreviewPreloadMode = {
   list: "none" | "metadata";
@@ -67,7 +66,6 @@ export function planClonePreviewPreload(input: {
   }
   if (input.mode.list === "none") return out;
   for (const voice of input.voices) {
-    if (out.length >= CLONE_PREVIEW_PRELOAD_CAP) break;
     if (!voice.id.startsWith("clone:") || !voice.previewUrl) continue;
     push(voice.previewUrl, "metadata");
   }

@@ -25,7 +25,7 @@ import {
   fairClaimAllowed,
   resetSlotFairnessForTests,
 } from "@/lib/tts/slot-fairness";
-import { SOWELL_ONNX_CALL_CEILING, sowellCallCap } from "@/lib/tts/sowell-voice";
+import { sowellCallCap } from "@/lib/tts/sowell-voice";
 
 export const PROVIDER_SLOT_PROVIDERS = ["fish", "edge"] as const;
 export type ProviderSlotName = (typeof PROVIDER_SLOT_PROVIDERS)[number];
@@ -89,17 +89,9 @@ export function resetProviderSlotTableCache(): void {
   resetSlotFairnessForTests();
 }
 
-/**
- * Most rows one provider may hold. Kokoro ONNX is 16 containers × 4 streams
- * ({@link SOWELL_ONNX_CALL_CEILING}). A ceiling of 32 admitted 32 calls, which
- * is 8 containers, so a book that planned 64 lanes still cold-started 8.
- * Fish, Edge, and clone caps are smaller than this and are unchanged.
- */
-export const PROVIDER_SLOT_CAP_CEILING = SOWELL_ONNX_CALL_CEILING;
-
 function clampCap(cap: number): number {
   if (!Number.isFinite(cap) || cap < 1) return 1;
-  return Math.min(PROVIDER_SLOT_CAP_CEILING, Math.floor(cap));
+  return Math.floor(cap);
 }
 
 function clampTtl(ttlSeconds: number): number {
@@ -225,6 +217,12 @@ export async function holdProviderSlot(
   sleep: (ms: number) => Promise<void> = (ms) =>
     new Promise((resolve) => setTimeout(resolve, ms))
 ): Promise<HeldProviderSlot | null> {
+  if (!Number.isFinite(opts.cap)) {
+    return {
+      slotId: -1,
+      release: async () => undefined,
+    };
+  }
   const deadline = Date.now() + Math.max(0, opts.maxWaitMs);
   const jobId = opts.jobId ?? null;
   const endWait = jobId ? beginSlotWait(opts.provider, jobId) : () => {};
@@ -364,10 +362,9 @@ export async function holdEdgeSectionSlot(cap: number): Promise<HeldProviderSlot
  * take a second. Returns null for Fish.
  *
  * Drew, Walter, George, and Heart all come from the one `echomancer-sowell` fleet,
- * so they take a **`kokoro`** permit with the fleet cap, not a per-voice
- * permit. A preview during a book therefore shares the fleet the book is
- * using instead of opening a call beyond `SOWELL_MAX_CONTAINERS` that would
- * only 429.
+ * so they take a **`kokoro`** permit. A local server still caps that permit
+ * at its lane count. Modal has no fleet ceiling, so the hold is a no-op and
+ * a busy container answers 429.
  */
 export async function holdListenerSlot(
   providerId: string,
@@ -380,7 +377,9 @@ export async function holdListenerSlot(
     providerId === "george" ||
     providerId === "heart"
   ) {
-    return holdNamedProviderSlot("kokoro", sowellCallCap());
+    const cap = sowellCallCap();
+    if (!Number.isFinite(cap)) return null;
+    return holdNamedProviderSlot("kokoro", cap);
   }
   if (providerId === "edge" || providerId === "google") {
     return holdEdgeSectionSlot(edgeCap);
@@ -398,7 +397,7 @@ export async function writeProviderThrottle(
   ttlSeconds: number
 ): Promise<void> {
   await ensureProviderSlotTable();
-  const next = Math.max(1, Math.min(32, Math.floor(cap)));
+  const next = Math.max(1, Math.floor(cap));
   const ttl = Math.max(5, Math.min(600, Math.floor(ttlSeconds)));
   await execute(
     `INSERT INTO provider_throttle (provider, cap, expires_at)

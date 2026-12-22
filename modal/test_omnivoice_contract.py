@@ -18,7 +18,6 @@ from omnivoice_contract import (
     PIECE_TARGET_S,
     STARTUP_TIMEOUT_S,
     GPU_DEFAULT,
-    MAX_CONTAINERS_DEFAULT,
     NUM_STEP_DEFAULT,
     SCALEDOWN_DEFAULT_S,
     SCALEDOWN_MAX_S,
@@ -28,7 +27,6 @@ from omnivoice_contract import (
     crossfade_gains,
     crossfade_samples,
     gpu_name,
-    max_containers,
     num_step,
     is_pace_request,
     is_warm_request,
@@ -64,8 +62,8 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert gpu_name({}) == GPU_DEFAULT == "L4"
     assert gpu_name({"OMNIVOICE_GPU": "H100"}) == "L4"
     assert gpu_name({"OMNIVOICE_GPU": "A10G"}) == "A10G"
-    assert max_containers({}) == MAX_CONTAINERS_DEFAULT == 2
-    assert max_containers({"OMNIVOICE_MAX_CONTAINERS": "99"}) == 4
+    assert "max_containers=" not in worker
+    assert "OMNIVOICE_MAX_CONTAINERS" not in worker
     assert scaledown_seconds({}) == SCALEDOWN_DEFAULT_S == 10
     assert SCALEDOWN_MAX_S == 10
     assert scaledown_seconds({"OMNIVOICE_SCALEDOWN_SECONDS": "180"}) == 10

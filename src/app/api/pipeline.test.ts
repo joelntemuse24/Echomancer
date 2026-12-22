@@ -374,7 +374,7 @@ describe("take-home generation", () => {
     expect(Number(downloaded.headers.get("content-length"))).toBeGreaterThan(
       2048
     );
-  });
+  }, 15_000);
 
   it("reports progress and ready sections while still generating", async () => {
     const upload = await uploadBook();

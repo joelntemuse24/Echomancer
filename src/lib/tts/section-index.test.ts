@@ -39,7 +39,7 @@ describe("claimIndexSet", () => {
     ).toEqual([0, 1, 2, 3, 4, 5]);
     expect(
       claimIndexSet({ segments: [], total: 12, fanout: 12 })
-    ).toHaveLength(8);
+    ).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     expect(
       claimIndexSet({
         segments: [ready(0), ready(1), ready(2)],
@@ -104,6 +104,25 @@ describe("playlist order", () => {
 });
 
 describe("index-bound fan-out", () => {
+  it("runs more than eight indexes when the caller asks for that width", async () => {
+    const indexes = Array.from({ length: 12 }, (_, index) => index);
+    let peak = 0;
+    let active = 0;
+    const byIndex = await runIndexBoundFanout(
+      indexes,
+      async (index) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        active -= 1;
+        return index;
+      },
+      12
+    );
+    expect(peak).toBe(12);
+    expect([...byIndex.keys()].sort((a, b) => a - b)).toEqual(indexes);
+  });
+
   it("five dummy synths with random sleeps concat as 0,1,2,3,4", async () => {
     const delays = [40, 25, 10, 35, 5];
     const finishOrder: number[] = [];

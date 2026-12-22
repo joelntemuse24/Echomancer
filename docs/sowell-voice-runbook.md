@@ -47,17 +47,12 @@ holds a lock, and `@modal.concurrent(max_inputs=1)` plus a 429 keeps a
 second request off that container. Audio is WAV bytes in memory. There
 is no shared `/tmp/sowell.wav`.
 
-The fleet is **16 containers** by default, 2 CPU, 6 GB each
-(`SOWELL_MAX_CONTAINERS`, default 16, clamped to 1..16 at deploy). The
-integer `cpu` and `memory=6144` do not change with the lane count; 16
-containers is 16 containers of the same size.
+Modal scales the fleet to the workspace account limit. There is no
+`max_containers` ceiling. Each container stays 2 CPU and 6 GB.
 
-`SOWELL_BOOK_LANES` is how many calls one book may use. Unset, torch
-asks for 16 and ONNX asks for a quarter of the call cap (16 at the
-16-container fleet, not 64). An explicit value is clamped to that cap. The Edge
-knob `TTS_SECTIONS_PER_TICK` does not lower it. A book uses one lane per
-section still to speak and no more than that cap. A production deploy can
-lower `SOWELL_MAX_CONTAINERS` for a smaller fleet; the code default stays 16.
+`SOWELL_BOOK_LANES` is how many calls one book may use. Unset, a Modal
+book asks for one lane per remaining section. A local server still clamps
+to its host lanes. The Edge knob `TTS_SECTIONS_PER_TICK` does not lower it.
 
 Idle scale-down is **5 s** (`SOWELL_SCALEDOWN_SECONDS`, default 5, clamped
 to Modal's 2..1200). The measured book was 15.7k characters: 16 lanes ×
@@ -107,10 +102,9 @@ divides the fleet **exactly**, oldest book first (`planKokoroBookLanes`):
 The budget is re-read before every claim, not once per tick: a book that
 starts mid-wave gets lanes as another book's sections finish, and a running
 book shrinks to its new share instead of holding the fleet for its whole
-book. The `kokoro` provider-slot rows remain the hard cross-process cap, so
-the total concurrent Kokoro calls across books never exceeds
-`SOWELL_MAX_CONTAINERS` even if a budget read is stale or fails. A 429 from a
-busy container is retried in place with backoff, never failed.
+book. Local `kokoro` provider-slot rows cap a host fleet. Modal skips that
+table. A 429 from a busy container is retried in place with backoff, never
+failed.
 
 The warm path starts **one** container (`KOKORO_WARM_CONTAINERS`), never the
 whole lane plan; `min_containers` stays 0. `kokoroWarmLimit` caps a warm loop
@@ -191,7 +185,6 @@ sha256sum voices/sowell/am_sowell_avg.pt
 Create Modal secret `echomancer-sowell` with `SOWELL_TOKEN`. Then:
 
 ```bash
-SOWELL_MAX_CONTAINERS=16 \
 SOWELL_SCALEDOWN_SECONDS=5 \
 SOWELL_TORCH_THREADS=4 \
 KOKORO_CPU_SECTION_CHARS=700 \
@@ -199,11 +192,9 @@ modal deploy modal/sowell_worker.py
 ```
 
 These are the code defaults, so a redeploy without them keeps the same shape.
-`SOWELL_MAX_CONTAINERS` is read by the Modal class at deploy time and by the
-worker as its shared cap; `SOWELL_BOOK_LANES` matches it. Lower either one
-for a smaller fleet; both are clamped at 16. `KOKORO_CPU_SECTION_CHARS` is
-read by the worker, not by the container, so it needs no redeploy — set it on
-Vercel and the VM worker.
+`SOWELL_BOOK_LANES` is a worker pin, not a Modal fleet cap.
+`KOKORO_CPU_SECTION_CHARS` is read by the worker, not by the container, so it
+needs no redeploy — set it on Vercel and the VM worker.
 
 Threads: `SOWELL_TORCH_THREADS` (default **4**) is applied by
 `torch.set_num_threads` in `@modal.enter`, before the first model load.

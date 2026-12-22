@@ -15,13 +15,11 @@ of caching it, and a torch rollback does not replay an ONNX take. Prosody G
 stays off.
 
 A plain `modal deploy` is **torch**: one call per container, `memory=6144`.
-`KOKORO_RUNTIME=onnx` is the opt-in. `max_containers` is a container count
-on both runtimes (default 16, clamp 1..16). ONNX serves 4 calls in each
-container, so 12 containers are 48 calls and 16 are 64. The worker's call
-ceiling matches that. A 16-minute book is sized at one container per 80 s
-of audio, which is 12 containers, and its sections default to about 350
-characters (`KOKORO_RUNTIME=onnx`). Torch keeps 700-character sections and
-one call per container when `KOKORO_RUNTIME` is unset.
+`KOKORO_RUNTIME=onnx` is the opt-in. There is no `max_containers` ceiling
+on either runtime. ONNX serves 4 calls in each container. A Modal book
+asks for one lane per remaining section, and its sections default to
+about 350 characters (`KOKORO_RUNTIME=onnx`). Torch keeps 700-character
+sections and one call per container when `KOKORO_RUNTIME` is unset.
 
 ONNX memory defaults to **6144** MB. Four concurrent Drew sections peaked
 at 5.9 GB, and at 5.0 GB with `enable_mem_pattern=False` and arena
@@ -88,13 +86,10 @@ modal deploy modal/sowell_worker.py
 ```
 
 `KOKORO_RUNTIME` is read at deploy and baked into the image env. A later
-shell export does not change a running container. `SOWELL_MAX_CONTAINERS`
-is the container count, not the call count. The ONNX opt-in is 16
-containers by default, each `cpu=2`, `memory=6144`, and 4 calls
-(`@modal.concurrent(max_inputs=4)` plus a semaphore): 64 calls. Set
-`SOWELL_MAX_CONTAINERS=12` for the measured 16-minute book (48 calls).
-Omit `KOKORO_RUNTIME` and the deploy stays torch: 16 containers, one call
-each.
+shell export does not change a running container. The ONNX opt-in serves
+4 calls per container (`@modal.concurrent(max_inputs=4)` plus a semaphore),
+each `cpu=2` and `memory=6144`. Omit `KOKORO_RUNTIME` and the deploy stays
+torch: one call per container.
 
 ORT sessions, their thread pools, and the engine locks are created in the
 plain `@modal.enter`, after a memory snapshot restores. The snap enter
@@ -116,8 +111,8 @@ KOKORO_CONTAINER_MASTER=1
 is part of Drew's cache key. Leave it unset while the deploy is still torch.
 
 `KOKORO_STREAMS_PER_CONTAINER` must match the deploy. Unset with
-`KOKORO_RUNTIME=onnx` is still 4. Unset with the torch image is the old
-lane plan (no audio cap, 700-character sections). Container mastering publishes a
+`KOKORO_RUNTIME=onnx` is still 4. Unset with the torch image is one call
+per container and 700-character sections. Container mastering publishes a
 one-call section's MP3 from the Kokoro response. A split section and a
 cache hit still master on the CPU app. The book join stays there too.
 A Kokoro book fires the existing CPU warm at the start of the tick, on the
@@ -131,8 +126,8 @@ timer.
 ## 5. Rollback
 
 Redeploy with `KOKORO_RUNTIME` unset (or `torch`). That forces one stream,
-`memory=6144`, and one call per container. `max_containers` stays the
-container count. Unset
+`memory=6144`, and one call per container. Modal still scales to the
+workspace account limit. Unset
 `KOKORO_RUNTIME`, `KOKORO_STREAMS_PER_CONTAINER`, and
 `KOKORO_CONTAINER_MASTER` on the worker and restart it. Torch reads the
 checkpoint from the volume; it does not need the ONNX export. Drew's cache

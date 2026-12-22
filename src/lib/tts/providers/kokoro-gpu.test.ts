@@ -45,11 +45,11 @@ describe("L4 fleet slots", () => {
     resetKokoroGpuFleetSlotsForTests();
   });
 
-  it("caps concurrent POSTs at the fleet size and frees a slot on release", () => {
+  it("does not cap concurrent L4 POSTs at an invented fleet size", () => {
     const env = { KOKORO_GPU_MAX_CONTAINERS: "2" } as NodeJS.ProcessEnv;
     expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(true);
     expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(true);
-    expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(false);
+    expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(true);
     releaseKokoroGpuFleetSlot();
     expect(tryAcquireKokoroGpuFleetSlot(env)).toBe(true);
   });
@@ -92,13 +92,13 @@ describe("L4 eligibility and lane budget", () => {
     ).toBe(false);
   });
 
-  it("fair-shares the L4 fleet across GPU books on this worker", () => {
+  it("lets each GPU book use its own claim width", () => {
     const env = { KOKORO_GPU_MAX_CONTAINERS: "8" } as NodeJS.ProcessEnv;
     enterKokoroGpuBook("book-a");
-    expect(kokoroGpuLaneBudget(64, env)).toBe(8);
+    expect(kokoroGpuLaneBudget(64, env)).toBe(64);
     enterKokoroGpuBook("book-b");
-    expect(kokoroGpuLaneBudget(64, env)).toBe(4);
+    expect(kokoroGpuLaneBudget(64, env)).toBe(64);
     leaveKokoroGpuBook("book-a");
-    expect(kokoroGpuLaneBudget(64, env)).toBe(8);
+    expect(kokoroGpuLaneBudget(64, env)).toBe(64);
   });
 });

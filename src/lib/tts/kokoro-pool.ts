@@ -80,7 +80,9 @@ export interface RollingRenderPoolResult<T> {
 export async function runRollingRenderPool<T>(
   opts: RollingRenderPoolOptions<T>
 ): Promise<RollingRenderPoolResult<T>> {
-  const lanes = Math.max(1, Math.floor(opts.lanes) || 1);
+  const lanes = Number.isFinite(opts.lanes)
+    ? Math.max(1, Math.floor(opts.lanes) || 1)
+    : 1;
   const now = opts.now ?? (() => Date.now());
   const emit = opts.onEvent ?? (() => {});
   const results = new Map<number, T>();
@@ -200,15 +202,15 @@ export async function runRollingRenderPool<T>(
 /**
  * Lanes one Kokoro book may use, given how many Kokoro books are running.
  *
- * `fleet` is the shared budget: the deployed `max_containers`. The `kokoro`
- * provider-slot rows are the hard cross-process cap; this split is what keeps
- * one book from holding every container for the whole of its wave.
+ * `fleet` is the shared budget. A local host uses its lane count. Modal
+ * has no fleet ceiling, so the caller passes the book's remaining sections.
+ * The `kokoro` provider-slot rows cap a local host; Modal skips that table.
  *
- * The fleet is divided **exactly**, oldest book first:
+ * A finite fleet is divided **exactly**, oldest book first:
  *
- *   1 book  → 16 lanes         (alone, a book gets everything)
- *   2 books → 8 + 8
- *   3 books → 6 + 5 + 5        (the remainder goes to the older books)
+ *   1 book  → the whole fleet
+ *   2 books → half each
+ *   3 books → remainder to the older books
  *
  * Those fair shares sum to `fleet`. A book then keeps the smallest share
  * that does not add a wave (`lanesForSameWaves`): 22 sections on a quota of
@@ -224,14 +226,22 @@ export function kokoroFairQuota(input: {
   /** Zero-based rank among the active books, oldest first. Defaults to 0. */
   rank?: number;
 }): number {
-  const configured = Math.max(1, Math.floor(input.configured) || 1);
-  const fleet = Math.max(1, Math.floor(input.fleet) || 1);
+  const configured = Number.isFinite(input.configured)
+    ? Math.max(1, Math.floor(input.configured) || 1)
+    : Number.POSITIVE_INFINITY;
+  const fleet = Number.isFinite(input.fleet)
+    ? Math.max(1, Math.floor(input.fleet) || 1)
+    : Number.POSITIVE_INFINITY;
   const books = Math.max(1, Math.floor(input.activeBooks) || 1);
   const rank = Math.max(0, Math.floor(input.rank ?? 0) || 0);
+  if (!Number.isFinite(fleet)) {
+    return Number.isFinite(configured) ? configured : Number.POSITIVE_INFINITY;
+  }
   const base = Math.floor(fleet / books);
   const remainder = fleet % books;
   const quota = base + (rank < remainder ? 1 : 0);
-  return Math.max(1, Math.min(configured, quota || 1));
+  const capped = Number.isFinite(configured) ? Math.min(configured, quota || 1) : quota || 1;
+  return Math.max(1, capped);
 }
 
 /**
@@ -242,46 +252,11 @@ export function kokoroFairQuota(input: {
  */
 export function lanesForSameWaves(sections: number, quota: number): number {
   const count = Math.max(0, Math.floor(sections) || 0);
-  const cap = Math.max(1, Math.min(Math.floor(quota) || 1, count || 1));
+  const width = Number.isFinite(quota) ? Math.floor(quota) || 1 : count || 1;
+  const cap = Math.max(1, Math.min(width, count || 1));
   if (count < 1) return 1;
   const waves = Math.ceil(count / cap);
   return Math.max(1, Math.min(cap, Math.ceil(count / waves)));
-}
-
-/**
- * Audio one ONNX container is sized for. A 16-minute book is 12 containers
- * (960 s / 80 s). The old 5-minute size left that book on 4 containers.
- */
-export const KOKORO_AUDIO_SECONDS_PER_CONTAINER = 80;
-/** Characters of book text per minute of Kokoro audio (Drew ≈ 170-180 wpm). */
-export const KOKORO_CHARS_PER_AUDIO_MINUTE = 1000;
-
-/**
- * Concurrent calls one Kokoro container serves (`KOKORO_STREAMS` on the
- * ONNX image: 4 calls x 1 thread on cpu=2). Unset or 0 means "not sized by
- * audio", the torch-era behaviour. Clamped to 1..8.
- */
-export function kokoroStreamsPerContainer(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.KOKORO_STREAMS_PER_CONTAINER?.trim();
-  if (raw && raw !== "0") {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed >= 1) return Math.min(8, Math.floor(parsed));
-  }
-  // ONNX is 4 streams even when the worker env only sets KOKORO_RUNTIME.
-  // Unset runtime stays the torch plan: no audio cap.
-  if ((env.KOKORO_RUNTIME ?? "").trim().toLowerCase() === "onnx") return 4;
-  return 0;
-}
-
-/**
- * Calls for `chars` of text: one container per
- * {@link KOKORO_AUDIO_SECONDS_PER_CONTAINER} of audio, times the calls each
- * container serves. 16 min of audio → 12 containers → 48 calls at 4 streams.
- */
-export function kokoroAudioLaneCap(chars: number, streams: number): number {
-  const seconds = (Math.max(0, chars) / KOKORO_CHARS_PER_AUDIO_MINUTE) * 60;
-  const containers = Math.max(1, Math.ceil(seconds / KOKORO_AUDIO_SECONDS_PER_CONTAINER));
-  return containers * Math.max(1, Math.floor(streams));
 }
 
 export function planKokoroBookLanes(input: {
@@ -291,17 +266,8 @@ export function planKokoroBookLanes(input: {
   remainingSections: number;
   /** Zero-based rank among the active books, oldest first. Defaults to 0. */
   rank?: number;
-  /** Characters left to speak. With `streamsPerContainer`, caps lanes by audio. */
-  remainingChars?: number;
-  /** {@link kokoroStreamsPerContainer}. 0 / absent: no audio cap. */
-  streamsPerContainer?: number;
 }): number {
   const sections = Math.max(0, Math.floor(input.remainingSections) || 0);
   if (sections < 1) return 1;
-  let quota = kokoroFairQuota(input);
-  const streams = Math.floor(input.streamsPerContainer ?? 0);
-  if (streams > 0 && input.remainingChars != null && Number.isFinite(input.remainingChars)) {
-    quota = Math.max(1, Math.min(quota, kokoroAudioLaneCap(input.remainingChars, streams)));
-  }
-  return lanesForSameWaves(sections, quota);
+  return lanesForSameWaves(sections, kokoroFairQuota(input));
 }

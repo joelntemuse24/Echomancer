@@ -170,11 +170,9 @@ import {
   sowellCallCap,
 } from "@/lib/tts/sowell-voice";
 import {
-  kokoroStreamsPerContainer,
   planKokoroBookLanes,
   runRollingRenderPool,
 } from "@/lib/tts/kokoro-pool";
-import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import {
   claimKokoroLocalOpenerSlot,
   kokoroLocalOpenerBusy,
@@ -891,7 +889,8 @@ function takehomeMayOverlap(): boolean {
  * this process or another worker) is what lets one book take its fair share of
  * the fleet instead of all of it. A read failure is not a reason
  * to fail a book: it just means this book sees itself alone, and the shared
- * `kokoro` provider-slot rows still cap the fleet.
+ * local `kokoro` provider-slot rows still cap a host fleet. Modal has no
+ * fleet ceiling.
  *
  * A book parked `waiting` (its upload is still being extracted) holds no
  * container, so it is not counted: otherwise one un-read file would halve a
@@ -2066,16 +2065,12 @@ async function runClaimedTick(
   /** Kokoro CPU voices share one Modal fleet. Two numbers matter and they are
    * different:
    *
-   * - `kokoroFleetCap` is the call cap: `SOWELL_MAX_CONTAINERS` on torch (16),
-   *   and containers × streams on ONNX (48 at 12 containers, 64 at 16). The
-   *   `kokoro` provider-slot rows use the same number.
+   * - `kokoroFleetCap` is the call cap. Modal is unbounded; a local server
+   *   is its lane count. Local `kokoro` provider-slot rows use that number.
    * - `sowellCap` is what **one** book may ask for (`SOWELL_BOOK_LANES`).
    *
-   * A book's lanes are then its fair share of the fleet among the Kokoro
-   * books running right now, so one long book cannot hold every container for
-   * its whole wave while another user's book waits. Because the budget is
-   * re-read before every claim, a book that starts mid-wave takes lanes as
-   * another book's sections finish.
+   * A local book still takes a fair share of that host. A Modal book uses
+   * its remaining sections, and Modal scales the fleet.
    */
   const kokoroFleetCap = kokoroBook ? sowellCallCap() : 0;
   const sowellCap = kokoroBook ? sowellBookLanes() : 0;
@@ -2296,24 +2291,19 @@ async function runClaimedTick(
    * claim so a book that starts mid-wave gets lanes as another book's
    * sections finish.
    */
-  const kokoroBookChars = sections.reduce((sum, section) => sum + section.length, 0);
   let kokoroOthersReady = false;
   const kokoroLaneBudget = async (): Promise<number> => {
     const others = kokoroOthersReady
       ? await countOtherKokoroBooks(jobId)
       : await othersPromise;
     kokoroOthersReady = true;
+    const localFleet = Number.isFinite(kokoroFleetCap);
     return planKokoroBookLanes({
       configured: sowellCap,
-      fleet: kokoroFleetCap,
-      activeBooks: others + 1,
+      fleet: localFleet ? kokoroFleetCap : Math.max(1, total),
+      activeBooks: localFleet ? others + 1 : 1,
       remainingSections: total,
-      rank: kokoroRank,
-      // One container per ~80 s of audio when the ONNX image serves several
-      // calls per container. A 16-minute book is 12 containers. A local
-      // server has no containers, so its lanes are not audio-capped.
-      remainingChars: kokoroBookChars,
-      streamsPerContainer: kokoroLocalEnabled() ? 0 : kokoroStreamsPerContainer(),
+      rank: localFleet ? kokoroRank : 0,
     });
   };
   if (kokoroBook) {
@@ -2740,7 +2730,7 @@ async function runClaimedTick(
         : FISH_ACCOUNT_CONCURRENCY;
   const maxClaim = kokoroBook
       ? Math.min(claimRequest, sowellCap, Math.max(1, total))
-      : Math.min(claimRequest, fanout, claimCeiling);
+      : Math.min(claimRequest, fanout, claimCeiling, Math.max(1, total));
   const stopAt = opts?.deadlineMs
     ? opts.deadlineMs - tickWriteHeadroomMs(opts.deadlineMs - Date.now())
     : undefined;

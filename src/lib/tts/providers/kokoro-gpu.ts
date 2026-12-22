@@ -133,19 +133,14 @@ export function kokoroGpuRequiredForDrewProsody(
 }
 
 /**
- * Measured L4 lanes, which is the deployed class cap.
- *
- * After the cutover this is the book's lane budget, and it is *not* the CPU
- * fleet's per-book ceiling: an L4 fleet of eight renders eight sections at
- * once. `KOKORO_GPU_MAX_CONTAINERS` is the same number
- * `modal/kokoro_gpu_worker.py` reads at deploy.
+ * L4 lanes this process may open. Modal has no fleet ceiling, so the
+ * return is infinite. One render at a time per GPU stays a container limit.
  */
-export function kokoroGpuFleetLanes(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.KOKORO_GPU_MAX_CONTAINERS?.trim();
-  const n = raw ? Number(raw) : NaN;
-  if (Number.isFinite(n) && n >= 1) return Math.min(16, Math.floor(n));
-  // The class default, from `MAX_CONTAINERS_DEFAULT` in the worker module.
-  return 8;
+export function kokoroGpuFleetLanes(
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  void env;
+  return Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -170,24 +165,22 @@ export function resetKokoroGpuBooksForTests(): void {
 }
 
 /**
- * Lanes this book may hold after the L4 is ready. The fleet is split across
- * the GPU books on this worker, and never exceeds `maxClaim`.
+ * Lanes this book may hold after the L4 is ready. Modal scales the fleet,
+ * so the budget is the book's own claim width.
  */
 export function kokoroGpuLaneBudget(
   maxClaim: number,
   env: NodeJS.ProcessEnv = process.env
 ): number {
-  const fleet = Math.max(1, kokoroGpuFleetLanes(env));
-  const books = Math.max(1, kokoroGpuBooks.size);
-  const share = Math.max(1, Math.floor(fleet / books));
-  return Math.max(1, Math.min(Math.max(1, Math.floor(maxClaim) || 1), share));
+  void env;
+  return Math.max(1, Math.floor(maxClaim) || 1);
 }
 
 export function tryAcquireKokoroGpuFleetSlot(
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
-  const cap = Math.max(1, kokoroGpuFleetLanes(env));
-  if (kokoroGpuFleetInFlight >= cap) return false;
+  const cap = kokoroGpuFleetLanes(env);
+  if (Number.isFinite(cap) && kokoroGpuFleetInFlight >= cap) return false;
   kokoroGpuFleetInFlight += 1;
   return true;
 }

@@ -31,12 +31,6 @@ UPSTREAM_COMMIT = "4d5ed0f0621507e8aebd4560bde316549e85c553"
 GPU_CHOICES = ("L4", "A10G")
 GPU_DEFAULT = "L4"
 
-# Modest fleet. A plain deploy must not open a large pool. min_containers
-# stays 0 in the class decorator; this number is only the ceiling.
-MAX_CONTAINERS_DEFAULT = 2
-MAX_CONTAINERS_MIN = 1
-MAX_CONTAINERS_MAX = 4
-
 # The GPU is off at most 10s after the last call. Modal's own floor is 2s;
 # an env override cannot sit above 10.
 SCALEDOWN_DEFAULT_S = 10
@@ -369,18 +363,6 @@ def crossfade_gains(count: int) -> tuple[list[float], list[float]]:
     outgoing = [math.cos(step * i) for i in range(count)]
     incoming = [math.sin(step * i) for i in range(count)]
     return outgoing, incoming
-
-
-def max_containers(env: dict[str, str] | None = None) -> int:
-    import os
-
-    source = env if env is not None else os.environ
-    return _clamp_int(
-        _maybe_int(source.get("OMNIVOICE_MAX_CONTAINERS")),
-        MAX_CONTAINERS_DEFAULT,
-        MAX_CONTAINERS_MIN,
-        MAX_CONTAINERS_MAX,
-    )
 
 
 def scaledown_seconds(env: dict[str, str] | None = None) -> int:

@@ -14,25 +14,20 @@ import {
   writeProviderThrottle,
 } from "@/lib/tts/provider-slots";
 
-export const EDGE_GOOGLE_SECTION_CONCURRENCY_DEFAULT = 8;
-export const EDGE_GOOGLE_SECTION_CONCURRENCY_MAX = 16;
-
 export function isEdgeOrGoogleProvider(provider?: string | null): boolean {
   const id = provider?.toLowerCase() || "";
   return id === "edge" || id === "google";
 }
 
-/** Parallel sections for one Edge or Google book. Clamped to 1–16. Default 8. */
+/**
+ * Parallel sections for one Edge or Google book. Unset means no invented
+ * ceiling: a 429 or 503 halves the in-flight count, which is the real
+ * upstream limit. An explicit pin still applies.
+ */
 export function edgeGoogleSectionConcurrency(): number {
   const raw = Number(process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY);
-  const chosen =
-    Number.isFinite(raw) && raw > 0
-      ? Math.floor(raw)
-      : EDGE_GOOGLE_SECTION_CONCURRENCY_DEFAULT;
-  return Math.max(
-    1,
-    Math.min(EDGE_GOOGLE_SECTION_CONCURRENCY_MAX, chosen)
-  );
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  return Number.POSITIVE_INFINITY;
 }
 
 export function isUpstreamThrottle(message: string): boolean {
@@ -47,7 +42,7 @@ export type InFlightGate = {
 
 /** Caps how many section requests run at once. `shrinkTo` applies to the next acquire. */
 export function createInFlightGate(limit: number): InFlightGate {
-  let cap = Math.max(1, Math.floor(limit) || 1);
+  let cap = Number.isFinite(limit) ? Math.max(1, Math.floor(limit) || 1) : Number.POSITIVE_INFINITY;
   let active = 0;
   const waiters: Array<() => void> = [];
   const pump = () => {
@@ -92,7 +87,9 @@ export function edgeGoogleInFlightLimit(): number {
 }
 
 export function noteEdgeGoogleThrottle(): number {
-  const next = Math.max(1, Math.floor(edgeGoogleInFlightLimit() / 2));
+  const current = edgeGoogleInFlightLimit();
+  const basis = Number.isFinite(current) ? current : 16;
+  const next = Math.max(1, Math.floor(basis / 2));
   throttledCap = next;
   liveGate?.shrinkTo(next);
   void writeProviderThrottle("edge", next, EDGE_THROTTLE_TTL_SECONDS).catch(

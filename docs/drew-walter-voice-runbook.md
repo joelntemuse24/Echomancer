@@ -71,13 +71,12 @@ not change with the lane count: sixteen lanes are sixteen containers of the
 same size. CPU (2), `min_containers` (0) and `@modal.concurrent(max_inputs=1)`
 are unchanged.
 
-`max_containers` is **16** by default and `scaledown_window` is **5 s**
+There is no `max_containers` ceiling. `scaledown_window` is **5 s**
 (clamped to Modal's 2..1200). The measured book was 15.7k characters: 16
 lanes × 700-char sections finished it in 47 s against 74 s for 6 lanes ×
 1.4k. The idle tail then dominated the cost, so a short idle keeps the total
-about equal while the book finishes sooner. `SOWELL_MAX_CONTAINERS` is read
-at deploy time and clamped to 1..16, so a production deploy can lower it for
-a smaller fleet.
+about equal while the book finishes sooner. Modal scales the fleet to the
+workspace account limit.
 
 ## Sections
 
@@ -99,29 +98,24 @@ One Modal fleet serves all three narrators. These numbers decide concurrency:
 
 | Env | Default | Meaning |
 |--|--|--|
-| `SOWELL_MAX_CONTAINERS` | 16 | Fleet cap, clamped 1..16 at deploy. Also read by the worker as its cross-process cap, so several books cannot open more concurrent Kokoro calls than the fleet. |
-| `SOWELL_BOOK_LANES` | quarter of the call cap on ONNX, 16 on torch | Lanes one book may ask for. Unset ONNX is 16 of 64 (12 of 48 at 12 containers), so one book does not take the fleet. Set it to the call cap to restore that. Clamped to the cap. `TTS_SECTIONS_PER_TICK` does not lower it. |
+| `SOWELL_BOOK_LANES` | remaining sections | Lanes one Modal book may ask for. Unset is one lane per remaining section. A local server still clamps to its host lanes. `TTS_SECTIONS_PER_TICK` does not lower it. |
 | `KOKORO_CPU_SECTION_CHARS` | 700 | Section target for the three Kokoro-CPU voices, clamped 300..2000. Read by the worker, so no redeploy. |
 | `SOWELL_SCALEDOWN_SECONDS` | 5 | Idle time before a container goes away, clamped to Modal's 2..1200. |
 | `SOWELL_TORCH_THREADS` | 4 | Torch intra-op threads, applied in `@modal.enter`. Benchmarked ~1.5× faster than 2 on cpu=2. |
 | `SOWELL_TORCH_INTEROP_THREADS` | 1 | Torch inter-op threads, same place. |
 
-A book's lanes are its exact share of the fleet among the Kokoro books
-running right now (`planKokoroBookLanes`): one book alone gets all 16, two
-books get 8 + 8, three books get 6 + 5 + 5.
-The quotas sum to the fleet, so a container never sits idle while a book
-waits, and every book keeps at least one lane. The budget is re-read before
-every claim, so a book that starts mid-wave takes lanes as another book's
-sections finish. The `kokoro` provider-slot rows are the hard cross-process
-cap; a 429 from a busy container is retried with backoff, never a failed
-take.
+On a local host a book's lanes are its exact share of the host among the
+Kokoro books running right now (`planKokoroBookLanes`). Modal has no fleet
+ceiling, so a Modal book uses its remaining sections unless
+`SOWELL_BOOK_LANES` is set. The budget is re-read before every claim.
+Local `kokoro` provider-slot rows cap the host. A 429 from a busy Modal
+container is retried with backoff, never a failed take.
 
 ## Deploy
 
 ```bash
 # Same app as before. This does not deploy echomancer-cpu or
 # echomancer-omnivoice.
-SOWELL_MAX_CONTAINERS=16 \
 SOWELL_SCALEDOWN_SECONDS=5 \
 SOWELL_TORCH_THREADS=4 \
 KOKORO_CPU_SECTION_CHARS=700 \

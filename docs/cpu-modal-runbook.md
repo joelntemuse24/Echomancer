@@ -198,7 +198,7 @@ figure for it.
 | `CPU_FUNCTION_MEMORY_MB` | 4096 | Memory per container |
 | `CPU_FUNCTION_TIMEOUT_S` | 900 | Master, whisper, extract. The child is killed at timeout−30s. |
 | `CPU_CONCAT_TIMEOUT_S` | 3600 | Concat only. The function timeout is `max` of this and the section budget. |
-| `CPU_MAX_CONTAINERS` | 4 | How many containers may exist. Not a dollar cap. |
+| `CPU_MAX_CONTAINERS` | retired | Modal scales to the workspace account limit. |
 | `CPU_SCALEDOWN_SECONDS` | 10 | How long an idle container stays up. That idle time is billed. Clamped to 2..1200. |
 | `CPU_DISPATCH_ACCEPT_MS` | 20000 | Orchestrator HTTP wait. Set on the VM, not on this image. |
 | `CPU_PLACEMENT_LEASE_S` | 180 | VM lease covering cold start until the child heartbeats. |
@@ -227,7 +227,6 @@ can keep serving the VM during this schema step.
 From the repo root, with the Modal CLI logged in and the secret saved:
 
 ```bash
-CPU_MAX_CONTAINERS=4 \
 CPU_FUNCTION_CPU=2 \
 CPU_FUNCTION_MEMORY_MB=4096 \
 CPU_SCALEDOWN_SECONDS=10 \

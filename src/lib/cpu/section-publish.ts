@@ -504,9 +504,6 @@ async function masterFileFromThisAttempt(
  */
 export const ROLLING_MASTER_ADOPT_BATCH = 32;
 
-/** Same object-read concurrency as an r2 page of staged clone takes. */
-const MASTER_ADOPT_CONCURRENCY = 8;
-
 export type AdoptLandedMastersOptions = {
   /**
    * Rolling mid-pool: only tasks whose row is already `done`. Claimed and
@@ -560,7 +557,7 @@ export async function adoptLandedMasters(
   const batch = eligible.slice(0, limit);
   const more = eligible.length > batch.length;
 
-  const landedRows = await mapPool(batch, MASTER_ADOPT_CONCURRENCY, (segment) =>
+  const landedRows = await mapPool(batch, Math.max(1, batch.length), (segment) =>
     landedMasterFor(jobId, segment, byIndex.get(segment.index) ?? null, {
       doneOnly: opts?.doneOnly === true,
     })

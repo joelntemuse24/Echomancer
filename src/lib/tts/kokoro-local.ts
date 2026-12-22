@@ -9,9 +9,9 @@
  *    refuses a loopback URL, because the only Kokoro endpoint used to be a
  *    remote app and a local one meant a misconfigured deploy.
  * 2. The fleet is one process with `KOKORO_LOCAL_CONCURRENCY` lanes, not
- *    `SOWELL_MAX_CONTAINERS` containers of `KOKORO_STREAMS`. The lane count
- *    and the `kokoro` provider-slot cap both use that number, so the worker
- *    cannot ask for more calls than the server has lanes.
+ *    a Modal fleet. The lane count and the `kokoro` provider-slot cap both
+ *    use that number, so the worker cannot ask for more calls than the
+ *    server has lanes.
  *
  * The server reads the same two names, so one pair of values keeps the two
  * sides in step. Nothing here changes the audio: the server runs the same

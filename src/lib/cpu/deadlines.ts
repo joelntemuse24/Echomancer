@@ -4,7 +4,7 @@
  * The orchestrator only waits for the container to accept. The container's
  * own deadline is longer, and concat is longer than a section. A placement
  * lease covers cold start until the child heartbeats. None of these is a
- * dollar cap: `CPU_MAX_CONTAINERS` is how many containers may exist.
+ * dollar cap. Modal scales `echomancer-cpu` to the workspace account limit.
  */
 
 function clamp(raw: string | undefined, fallback: number, min: number, max: number): number {

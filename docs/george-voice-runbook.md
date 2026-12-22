@@ -7,20 +7,18 @@ Ryan stays on Edge and is not spoken again. A custom clone is untouched.
 
 ## One app, not a second fleet
 
-The class has `min_containers=0`, `max_containers` default 16 (clamped 1..16
-at deploy), 2 CPU, 6 GB, and 4 Torch threads (`SOWELL_TORCH_THREADS`;
+The class has `min_containers=0`, no `max_containers` ceiling, 2 CPU, 6 GB,
+and 4 Torch threads (`SOWELL_TORCH_THREADS`;
 benchmarked ~1.5x faster than 2 on cpu=2 — see
 `docs/sowell-voice-runbook.md`). `@modal.enter` loads one Kokoro model
 and two phonemizers: American for the Sowell pack, British (`lang_code='b'`)
 for `bm_george`. Drew is the second resident kmodel when its volume is
 mounted.
 
-George, Heart, Walter, and Drew share one sixteen-container fleet. A book's lanes
-are its exact share of that fleet among the Kokoro books running now
-(`planKokoroBookLanes`; quotas sum to the fleet and are re-read on every
-claim), and the `kokoro` provider-slot rows are the hard cross-process cap,
-so a George book and a Sowell book do not open thirty-two containers between
-them. Idle scale-down is 5 s. George packs at `KOKORO_CPU_SECTION_CHARS`
+George, Heart, Walter, and Drew share one Modal fleet that scales to the
+workspace account limit. A local host still fair-shares its lanes
+(`planKokoroBookLanes`) and uses `kokoro` provider-slot rows. Idle
+scale-down is 5 s. George packs at `KOKORO_CPU_SECTION_CHARS`
 (default 700) like the other two Kokoro-CPU voices.
 
 `GEORGE_URL` is a separate host from `SOWELL_URL` only if Modal prints
@@ -30,10 +28,8 @@ two. On this app both methods are the same `speak` endpoint. Set
 An older app that ignores `voice` does not get to store audio: the
 worker rejects a body with no `bm_george` header.
 
-`SOWELL_MAX_CONTAINERS` is one fleet knob for all four narrators. Raising it
-raises the shared pool for George, Heart, Walter, and Drew together; it is not a
-per-voice setting. It defaults to 16, and the worker clamps a book's
-`SOWELL_BOOK_LANES` to it.
+`SOWELL_BOOK_LANES` is one worker pin for all four narrators. It is not a
+per-voice setting.
 
 ## Deploy
 

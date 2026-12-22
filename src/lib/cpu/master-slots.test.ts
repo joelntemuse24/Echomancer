@@ -107,6 +107,28 @@ describe("parallel section masters", () => {
     expect(started.indexOf("fresh")).toBeLessThan(started.indexOf("big-2"));
   });
 
+  it("starts every ready master when the Modal cap is unbounded", async () => {
+    noteCpuMasterWarm();
+    const started: number[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const indexes = Array.from({ length: 12 }, (_, index) => index);
+    const running = runWithMasterSlots(
+      "wide",
+      indexes,
+      async (index) => {
+        started.push(index);
+        await gate;
+      },
+      Number.POSITIVE_INFINITY
+    );
+    await vi.waitFor(() => expect(started).toHaveLength(12));
+    release();
+    await running;
+  });
+
   it("does not start a master when the fleet cap is already taken", async () => {
     noteCpuMasterWarm();
     const held = await Promise.all(

@@ -126,7 +126,7 @@ export function omnivoiceWorkerTarget(env: NodeJS.ProcessEnv = process.env): {
 
 /**
  * One POST. No retry: a second POST while the first is still restoring
- * opens another GPU (`max_containers` is 2). 422 is an image that has
+ * opens another GPU. 422 is an image that has
  * not been redeployed with the warm branch; the container still booted.
  */
 export async function postOmniVoiceWarm(

@@ -9,9 +9,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  kokoroAudioLaneCap,
   kokoroFairQuota,
-  kokoroStreamsPerContainer,
   lanesForSameWaves,
   planKokoroBookLanes,
   runRollingRenderPool,
@@ -538,106 +536,32 @@ describe("kokoro book lanes", () => {
   });
 });
 
-describe("audio-sized Kokoro lanes", () => {
-  it("leaves the torch fleet alone when streams are unset", () => {
-    expect(kokoroStreamsPerContainer({} as NodeJS.ProcessEnv)).toBe(0);
-    expect(kokoroStreamsPerContainer({ KOKORO_STREAMS_PER_CONTAINER: "0" } as NodeJS.ProcessEnv)).toBe(0);
-    expect(kokoroStreamsPerContainer({ KOKORO_STREAMS_PER_CONTAINER: "4" } as NodeJS.ProcessEnv)).toBe(4);
-    expect(kokoroStreamsPerContainer({ KOKORO_STREAMS_PER_CONTAINER: "99" } as NodeJS.ProcessEnv)).toBe(8);
-  });
-
-  it("caps a lone 2505-section ONNX book and still gives the next book lanes", () => {
+describe("Modal Kokoro lanes", () => {
+  it("gives a lone Modal book one lane per remaining section", () => {
     const env = { KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv;
     const configured = sowellBookLanes(env);
     const fleet = sowellCallCap(env);
-    expect(fleet).toBe(64);
-    // Unset is the whole call cap; the fair quota divides it per book.
-    expect(configured).toBe(64);
-    const lone = planKokoroBookLanes({
-      configured,
-      fleet,
-      activeBooks: 1,
-      remainingSections: 2505,
-      remainingChars: 2505 * 350,
-      streamsPerContainer: 4,
-      rank: 0,
-    });
-    expect(lone).toBeLessThanOrEqual(64);
-    expect(lone).toBeGreaterThan(1);
-    const second = planKokoroBookLanes({
-      configured,
-      fleet,
-      activeBooks: 2,
-      remainingSections: 2505,
-      remainingChars: 2505 * 350,
-      streamsPerContainer: 4,
-      rank: 1,
-    });
-    expect(second).toBeGreaterThan(0);
-    expect(second).toBeLessThanOrEqual(32);
-    // `lone` and `second` model different book counts, so they are not
-    // additive. What matters is that each stays inside the fleet.
-    expect(lone).toBeLessThanOrEqual(fleet);
-    expect(second).toBeLessThanOrEqual(fleet);
-  });
-
-  it("gives one 256-section ONNX book every call in a 16-container fleet", () => {
-    // 92.5k characters is about 97 minutes. The audio cap is far above 64,
-    // and 256 sections fill four waves at 64 lanes, so the book keeps the
-    // whole fleet: 16 containers × 4 streams.
+    expect(fleet).toBe(Number.POSITIVE_INFINITY);
+    expect(configured).toBe(Number.POSITIVE_INFINITY);
     expect(
       planKokoroBookLanes({
-        configured: 64,
-        fleet: 64,
+        configured,
+        fleet,
         activeBooks: 1,
-        remainingSections: 256,
-        remainingChars: 92_500,
-        streamsPerContainer: 4,
+        remainingSections: 2505,
         rank: 0,
       })
-    ).toBe(64);
+    ).toBe(2505);
   });
 
-  it("sizes a 16-minute book at 12 containers and 48 calls", () => {
-    // 16 minutes is 960 s. One container per 80 s is 12 containers, 48 calls.
-    expect(kokoroAudioLaneCap(16_000, 4)).toBe(48);
-    expect(kokoroAudioLaneCap(16_000, 1)).toBe(12);
-    expect(kokoroStreamsPerContainer({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)).toBe(4);
+  it("does not shrink a 16-minute book to an audio-sized lane count", () => {
     expect(
       planKokoroBookLanes({
-        configured: 64,
-        fleet: 64,
+        configured: Number.POSITIVE_INFINITY,
+        fleet: Number.POSITIVE_INFINITY,
         activeBooks: 1,
         remainingSections: 48,
-        remainingChars: 16_000,
-        streamsPerContainer: 4,
       })
     ).toBe(48);
-  });
-
-  it("drops idle ONNX lanes when the section count is past the audio cap", () => {
-    expect(
-      planKokoroBookLanes({
-        configured: 64,
-        fleet: 64,
-        activeBooks: 1,
-        remainingSections: 200,
-        remainingChars: 16_000,
-        streamsPerContainer: 4,
-      })
-    ).toBe(40);
-  });
-
-  it("does not cap lanes when the torch path leaves streams unset", () => {
-    expect(
-      planKokoroBookLanes({
-        configured: 16,
-        fleet: 16,
-        activeBooks: 1,
-        remainingSections: 22,
-        remainingChars: 15_700,
-        streamsPerContainer: 0,
-      })
-    ).toBe(11);
   });
 });

@@ -129,7 +129,7 @@ afterEach(() => {
 });
 
 describe("Kokoro rolling pool", () => {
-  it("keeps sixteen lanes busy over uneven sections and never waits for a pair", async () => {
+  it("keeps every remaining section's lane busy over uneven sections and never waits for a pair", async () => {
     await seedKokoroJob();
     // Section 0 is the slow one. A fixed-pair dispatch holds lane 1 idle for
     // its whole duration; a rolling pool claims section 2 as soon as section
@@ -165,8 +165,8 @@ describe("Kokoro rolling pool", () => {
     const { planKokoroBookLanes } = await import("@/lib/tts/kokoro-pool");
     expect(peak).toBe(
       planKokoroBookLanes({
-        configured: 16,
-        fleet: 16,
+        configured: Number.POSITIVE_INFINITY,
+        fleet: total,
         activeBooks: 1,
         remainingSections: total,
       })
@@ -205,19 +205,16 @@ describe("Kokoro rolling pool", () => {
       fleet: sowellCallCap(),
       activeBooks: 1,
       remainingSections: total,
-      remainingChars: Number(row?.char_count ?? 0),
-      streamsPerContainer: 4,
       rank: 0,
     });
-    expect(sowellCallCap()).toBe(64);
-    // Unset is the whole call cap; the fair quota divides it per book.
-    expect(sowellBookLanes()).toBe(64);
-    expect(planned).toBeLessThanOrEqual(64);
+    expect(sowellCallCap()).toBe(Number.POSITIVE_INFINITY);
+    // Unset is one lane per remaining section. TTS_SECTIONS_PER_TICK does not
+    // lower that count.
+    expect(sowellBookLanes()).toBe(Number.POSITIVE_INFINITY);
     expect(planned).toBeGreaterThan(8);
     // Peak can sit under the wave-rounded plan when sections finish as the
-    // last lanes are still claiming. It stays inside the per-book cap and
-    // above the Edge tick (8).
-    expect(peak).toBeLessThanOrEqual(64);
+    // last lanes are still claiming. It stays above the old Edge tick (8).
+    expect(peak).toBeLessThanOrEqual(total);
     expect(peak).toBeGreaterThan(8);
     expect(row?.status).toBe("ready");
   }, 30_000);
@@ -705,9 +702,8 @@ describe("Kokoro rolling pool", () => {
     expect(fake.calls.length).toBeGreaterThanOrEqual(total * 2);
   });
 
-  it("waits briefly for a fleet permit before deferring the book", async () => {
+  it("does not wait on leftover kokoro slot rows when Modal has no fleet cap", async () => {
     await seedKokoroJob();
-    const held: Array<{ release: () => Promise<void> }> = [];
     const slots = await import("@/lib/tts/provider-slots");
     for (let i = 0; i < 16; i++) {
       const slot = await slots.tryAcquireProviderSlot(
@@ -723,17 +719,6 @@ describe("Kokoro rolling pool", () => {
         }
       );
       expect(slot).not.toBeNull();
-      held.push({
-        release: async () => {
-          await slots.releaseProviderSlot(
-            {
-              execute: (sql, args) => execute(sql, args),
-              queryOne: async () => null,
-            },
-            { provider: "kokoro", slotId: slot!, ownerToken: "another-worker" }
-          );
-        },
-      });
     }
     const fake = await installKokoroProvider(async () => ({
       audio: fakeMp3(),
@@ -741,84 +726,18 @@ describe("Kokoro rolling pool", () => {
     }));
     await stubConcat();
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    // Free one container while the book is polling for a permit, so it takes
-    // the permit instead of deferring on the first refusal.
-    const timer = setTimeout(() => {
-      void held[0]!.release();
-    }, 150);
-    const result = await processTakehomeTick(JOB_ID, {
+    await processTakehomeTick(JOB_ID, {
       deadlineMs: Date.now() + 60_000,
     });
-    clearTimeout(timer);
-    // The lane took the permit that freed mid-tick. With maxWaitMs 0 it would
-    // have deferred the book on the first refusal, before a container could
-    // free. The book still hands back cleanly either way.
-    expect(fake.calls.length).toBeGreaterThan(0);
+    expect(fake.calls.length).toBeGreaterThan(1);
     const row = await jobRow(JOB_ID);
     expect(row?.status).not.toBe("failed");
-    void result;
-    await Promise.all(held.slice(1).map((slot) => slot.release()));
   });
 
-  it("defers the book when the shared Kokoro cap is full instead of failing", async () => {
-    await seedKokoroJob();
-    const fake = await installKokoroProvider(async () => ({
-      audio: fakeMp3(),
-      contentType: "audio/mpeg",
-    }));
-    const slots = await import("@/lib/tts/provider-slots");
-    // Another worker already holds every Kokoro container.
-    const held = [];
-    for (let i = 0; i < 16; i++) {
-      const slot = await slots.tryAcquireProviderSlot(
-        {
-          execute: (sql, args) => execute(sql, args),
-          queryOne: async () => null,
-        },
-        {
-          provider: "kokoro",
-          cap: 16,
-          ownerToken: "another-worker",
-          ttlSeconds: 90,
-        }
-      );
-      expect(slot).not.toBeNull();
-      held.push(slot);
-    }
-
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    const result = await processTakehomeTick(JOB_ID, {
-      deadlineMs: Date.now() + 60_000,
-    });
-
-    expect(result.busy).toBe(true);
-    expect(result.deferred).toBe(true);
-    // Section 0 skips the shared Kokoro cap so first audio is not queued
-    // behind the fleet. Later sections still wait and the book defers.
-    expect(fake.calls.every((call) => call.sectionIndex === 0)).toBe(true);
-    expect(fake.calls.length).toBeLessThanOrEqual(1);
-    const row = await jobRow(JOB_ID);
-    // Not failed, and claimable again as soon as a container frees.
-    expect(row?.status).toBe("queued");
-    expect(row?.processing_lease_token).toBeNull();
-  });
-
-  it("takes a shared kokoro permit for a preview so it cannot outrun the fleet", async () => {
+  it("skips the shared kokoro permit for a Modal preview", async () => {
     const slots = await import("@/lib/tts/provider-slots");
     const held = await slots.holdListenerSlot("drew", 8);
-    expect(held).not.toBeNull();
-    // The permit is the shared `kokoro` one, at the fleet cap, not a
-    // per-voice permit of 5.
-    const rows = await slots.tryAcquireProviderSlot(
-      {
-        execute: (sql, args) => execute(sql, args),
-        queryOne: async () => null,
-      },
-      { provider: "kokoro", cap: 16, ownerToken: "x", ttlSeconds: 90 }
-    );
-    expect(rows).not.toBeNull();
-    await held?.release();
-    // The named per-voice provider has no row: nothing else reserved it.
+    expect(held).toBeNull();
     const perVoice = await slots.tryAcquireProviderSlot(
       {
         execute: (sql, args) => execute(sql, args),

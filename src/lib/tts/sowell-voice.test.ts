@@ -14,7 +14,6 @@ import { takehomeCacheVariant } from "@/lib/tts/process-job";
 import { hardMaxCharsForModel } from "@/lib/tts/section-size";
 import {
   SOWELL_CACHE_VARIANT,
-  SOWELL_IN_FLIGHT,
   SOWELL_PIECE_IN_FLIGHT,
   SOWELL_MAX_CHARS,
   SowellNotConfiguredError,
@@ -103,7 +102,6 @@ describe("sowell voice", () => {
     expect(takehomeCacheVariant("edge", "standard")).not.toBe(SOWELL_CACHE_VARIANT);
     expect(takehomeCacheVariant("paradee", "echomancer-andrew")).toBe("paradee-paragraph-v1");
     expect(hardMaxCharsForModel({ provider: "sowell", catalogMax: 4000 })).toBe(SOWELL_MAX_CHARS);
-    expect(SOWELL_IN_FLIGHT).toBe(16);
     expect(SOWELL_MAX_CHARS).toBe(2000);
     const { isTakehomeFriendly } = await import("@/lib/tts/voice-persona");
     expect(isTakehomeFriendly(voice!)).toBe(true);
@@ -330,9 +328,8 @@ describe("sowell voice", () => {
     expect(source).toContain("min_containers=0");
     // Sixteen containers by default: the fleet the worker's book lanes share.
     // Idle scale down is 5s so the idle tail does not dominate a book's cost.
-    expect(source).toContain("max_containers=max_containers()");
-    expect(source).toContain("MAX_CONTAINERS_CEILING = 16");
-    expect(source).toContain("MAX_CONTAINERS_DEFAULT = 16");
+    expect(source).not.toContain("max_containers=");
+    expect(source).not.toContain("SOWELL_MAX_CONTAINERS=");
     expect(source).toContain("scaledown_window=scaledown_seconds()");
     expect(source).toContain('"SOWELL_SCALEDOWN_SECONDS"');
     // Threads are a redeploy-time knob, applied before the model load.

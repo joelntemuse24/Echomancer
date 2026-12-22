@@ -7,7 +7,7 @@ Branch `cursor/kokoro-onnx-lean`. It holds work in progress and has **not** been
 - ONNX fp32, with 4 concurrent calls × 1 thread per container (cpu=2).
 - Memory sized to the measured peak.
 - Mastering inside the Kokoro container, so there is no `echomancer-cpu` hop for Kokoro sections. The book join stays where it is.
-- Lanes sized at about 1 container per 80 seconds of audio on ONNX.
+- Modal Kokoro lanes follow remaining sections. There is no audio-sized lane cap.
 - Keep the torch fallback flag. The image is provider-agnostic.
 - Quality gate: WER not worse, no artifacts or clipping, and it must match the ONNX Drew sample Joel approved (`drew_onnx32_4x1_s1`: a single-file export with **no prosody G**). Joel said that sample sounded better than prod. **Do not** do the two-graph split to restore G.
 - Drew's native Kokoro speed is **1.0** (Joel, by ear). Style row 300 stays.
@@ -29,12 +29,12 @@ Branch `cursor/kokoro-onnx-lean`. It holds work in progress and has **not** been
 - Providers `sowell`, `drew`, `george` and `heart` send `master` only for one-call sections and return `SynthesizeResult.mastered`.
   - `process-job.ts` passes `premastered` to `commitSectionAudio`.
   - `section-publish.ts` publishes it straight to `sections/NNNN.mp3` (the raw WAV is still kept under `raw/`) when the chain is podcast, no QA is deferred, and the audio isn't silent. Otherwise the old CPU task runs.
-- `kokoro-pool.ts`: `kokoroStreamsPerContainer()` (`KOKORO_STREAMS_PER_CONTAINER`, unset and not ONNX = old behaviour) and `kokoroAudioLaneCap()`. ONNX lanes are one container per 80 s of audio, so the 16-minute book gets 12 containers and 48 calls. `planKokoroBookLanes` takes `remainingChars` and `streamsPerContainer`.
+- `kokoro-pool.ts`: `planKokoroBookLanes` splits a finite local fleet and otherwise uses the remaining sections. Per-container ONNX streams stay in `sowellStreamsPerContainer`.
 - `modal/sowell_worker.py`:
   - `KOKORO_RUNTIME` (deploy-time `torch` default | `onnx` opt-in, baked into the container env).
   - `@modal.concurrent(max_inputs=KOKORO_STREAMS)` with a `BoundedSemaphore` gate.
   - `memory_mb()` (ONNX default 6144, measured 5.0–5.9 GB; torch stays at 6144). A plain deploy is torch. Modal `memory=` is a request, not an OOM guard.
-  - `max_containers` counts containers (default 16). ONNX is 4 calls each, so 48–64 calls.
+  - There is no `max_containers` ceiling. Modal scales to the workspace account limit. ONNX is 4 calls per container.
   - Prosody G is refused on ONNX with a 400. The prod worker default `DREW_PROSODY_RULES` is off, so prod doesn't send G.
   - Optional `master` gives a bundle response; if mastering fails, it returns a plain WAV with `x-kokoro-master-error`.
   - A new `export_drew_onnx` function (`modal run modal/sowell_worker.py::export_drew_onnx`) writes into the andrew-distill volume. It has **not been run against the prod volume**.
@@ -54,7 +54,7 @@ Branch `cursor/kokoro-onnx-lean`. It holds work in progress and has **not** been
    - The concat still runs on the CPU app.
    - Measure wall time, billed cost (Modal billing per app and hour) and modelled cost against today: post-331 prod, CPU_SCALEDOWN 10.
 4. Quality gate: WER (faster-whisper small.en) against torch prod on the same passage for Drew, Walter, George and Heart, and check for clipping (peak/NaN). A/B samples of the same 30 s passage (prod vs new) go to `samples/`.
-5. Tests: add vitest for `kokoro-master.ts` (bundle parse, recipe), `kokoro-pool` audio cap, `section-publish` premastered path and the providers' bundle handling. Add pytest for `master.py` (js_number, probe parse, linear_af), `onnx_engine` (manifest hash, torch block) and `sowell_worker` helpers (`kokoro_runtime`, `kokoro_streams`, `memory_mb`, `max_containers`). Existing tests that assert `max_inputs=1`, `memory=6144`, the gate Lock and the Dockerfile text may need updating. Run `npm run typecheck` (passed locally), lint and vitest, plus the modal/ pytest suite and CI.
+5. Tests: add vitest for `kokoro-master.ts` (bundle parse, recipe), `kokoro-pool` lane plan, `section-publish` premastered path and the providers' bundle handling. Add pytest for `master.py` (js_number, probe parse, linear_af), `onnx_engine` (manifest hash, torch block) and `sowell_worker` helpers (`kokoro_runtime`, `kokoro_streams`, `memory_mb`). Existing tests that assert `max_inputs=1`, `memory=6144`, the gate Lock and the Dockerfile text may need updating. Run `npm run typecheck` (passed locally), lint and vitest, plus the modal/ pytest suite and CI.
 6. Rebase conflicts with main after the 331 merge, if any.
 7. Runbook for Joel:
    - Run `export_drew_onnx` once (it writes `/andrew-distill/kokoro/retrain_v3/stageA/onnx`).

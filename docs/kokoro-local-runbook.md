@@ -185,13 +185,12 @@ HEART_TOKEN=<the KOKORO_TOKEN value>
 
 `KOKORO_LOCAL=1` is what makes a loopback URL valid: the worker otherwise
 refuses one under `WORKER=1`. It also makes the lane count come from
-`KOKORO_LOCAL_CONCURRENCY` instead of `SOWELL_MAX_CONTAINERS` ×
-`KOKORO_STREAMS_PER_CONTAINER`, so the `kokoro` provider-slot cap is five and
-the worker cannot ask for more calls than the server has lanes.
+`KOKORO_LOCAL_CONCURRENCY` instead of the Modal fleet, so the `kokoro`
+provider-slot cap is five and the worker cannot ask for more calls than the
+server has lanes.
 
 **Leave alone:**
-`KOKORO_STREAMS_PER_CONTAINER`, `SOWELL_MAX_CONTAINERS` (Modal-only now),
-`SOWELL_BOOK_LANES`, `DREW_PROSODY_RULES`.
+`KOKORO_STREAMS_PER_CONTAINER`, `SOWELL_BOOK_LANES`, `DREW_PROSODY_RULES`.
 
 The section cache is unchanged. A section is keyed by the voice variant and
 the `x-kokoro-runtime` the server reports (`onnx`), which is what the worker

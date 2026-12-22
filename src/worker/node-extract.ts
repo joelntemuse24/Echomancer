@@ -55,7 +55,7 @@ export function extractInflightCount(): number {
 function extractConcurrency(): number {
   const raw = Number(process.env.EXTRACT_NODE_CONCURRENCY || "1");
   if (!Number.isFinite(raw) || raw < 1) return 1;
-  return Math.min(4, Math.floor(raw));
+  return Math.floor(raw);
 }
 
 function recycleHeapMb(): number {

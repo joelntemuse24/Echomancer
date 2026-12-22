@@ -487,7 +487,7 @@ describe("Drew on the Modal CPU app", () => {
     expect(worker).toContain("modal.Volume.from_name");
     expect(worker).toContain('"andrew-distill"');
     expect(worker).toContain("min_containers=0");
-    expect(worker).toContain("max_containers=max_containers()");
+    expect(worker).not.toContain("max_containers=");
     // ONNX memory is measured. Torch stays at 6144, one call per container.
     expect(worker).toContain("memory=memory_mb()");
     expect(worker).toContain("TORCH_MEMORY_MB = 6144");

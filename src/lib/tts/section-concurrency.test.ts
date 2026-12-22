@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  EDGE_GOOGLE_SECTION_CONCURRENCY_DEFAULT,
   bindEdgeGoogleGate,
   createInFlightGate,
   edgeGoogleInFlightLimit,
@@ -17,28 +16,28 @@ describe("edgeGoogleSectionConcurrency", () => {
     resetEdgeGoogleThrottle();
   });
 
-  it("defaults to 8 and treats Edge and Google as the fast path", () => {
-    expect(EDGE_GOOGLE_SECTION_CONCURRENCY_DEFAULT).toBe(8);
-    expect(edgeGoogleSectionConcurrency()).toBe(8);
+  it("defaults to no invented ceiling and treats Edge and Google as the fast path", () => {
+    expect(edgeGoogleSectionConcurrency()).toBe(Number.POSITIVE_INFINITY);
     expect(isEdgeOrGoogleProvider("edge")).toBe(true);
     expect(isEdgeOrGoogleProvider("google")).toBe(true);
     expect(isEdgeOrGoogleProvider("fish")).toBe(false);
     expect(isEdgeOrGoogleProvider("openrouter")).toBe(false);
   });
 
-  it("clamps the worker pin to 1–16", () => {
+  it("honours an explicit worker pin and ignores junk", () => {
     process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY = "16";
     expect(edgeGoogleSectionConcurrency()).toBe(16);
     process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY = "99";
-    expect(edgeGoogleSectionConcurrency()).toBe(16);
+    expect(edgeGoogleSectionConcurrency()).toBe(99);
     process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY = "0";
-    expect(edgeGoogleSectionConcurrency()).toBe(8);
+    expect(edgeGoogleSectionConcurrency()).toBe(Number.POSITIVE_INFINITY);
   });
 
   it("halves Edge/Google in flight after a 429 or 503", async () => {
     expect(isUpstreamThrottle("Unexpected server response: 429")).toBe(true);
     expect(isUpstreamThrottle("Google TTS 503: unavailable")).toBe(true);
     expect(isUpstreamThrottle("Google TTS 500: boom")).toBe(false);
+    process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY = "8";
     const gate = createInFlightGate(8);
     bindEdgeGoogleGate(gate);
     let running = 0;
