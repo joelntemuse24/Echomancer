@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { FishRateLimitError } from "./providers/fish";
 import { resetKokoroInFlightForTests } from "./kokoro-inflight";
 import {
   fetchKokoroUntilReady,
@@ -67,8 +68,24 @@ describe("Kokoro 429 backpressure", () => {
         })
       ).rejects.toBeInstanceOf(KokoroBusyError);
       expect(isKokoroBusyError(new Error("Drew TTS 429: busy"))).toBe(true);
+      expect(isKokoroBusyError(new KokoroBusyError("Drew TTS 429: busy"))).toBe(
+        true
+      );
     } finally {
       delete process.env.KOKORO_BUSY_BUDGET_MS;
     }
+  });
+
+  it("does not treat a Fish 429 as Kokoro backpressure", () => {
+    const fish = new FishRateLimitError(
+      1500,
+      "Fish TTS 429 (model=s2.1-pro-free, voice=clone:abc): slow down"
+    );
+    expect(isKokoroBusyError(fish)).toBe(false);
+    expect(
+      isKokoroBusyError(
+        new Error("Fish TTS 429 (model=s2.1-pro-free, voice=clone:abc): slow down")
+      )
+    ).toBe(false);
   });
 });

@@ -19,10 +19,18 @@ export class KokoroBusyError extends Error {
   }
 }
 
+const KOKORO_BUSY_MESSAGE =
+  /^(?:Drew|George|Heart|Esther|Sowell|Walter|Kokoro) TTS 429\b/;
+
 export function isKokoroBusyError(err: unknown): boolean {
   if (err instanceof KokoroBusyError) return true;
+  if (err instanceof Error && err.name === "KokoroBusyError") return true;
+  // Fish 429 is a rate limit with its own retry-after path. Matching any
+  // "TTS 429" would steal FishRateLimitError ("Fish TTS 429 (...)").
+  if (err instanceof Error && err.name === "FishRateLimitError") return false;
   const message = err instanceof Error ? err.message : String(err);
-  return /\bTTS 429\b/.test(message);
+  if (/^Fish TTS 429\b/.test(message)) return false;
+  return KOKORO_BUSY_MESSAGE.test(message);
 }
 
 export function kokoroBusyBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
