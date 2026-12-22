@@ -617,6 +617,53 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpuIndexes).toHaveLength(0);
   });
 
+  it("does not let later L4 sections 429-starve section 0", async () => {
+    pinOnnx();
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    let inFlight = 0;
+    const started: number[] = [];
+    const finished: number[] = [];
+    gpuFetch({
+      warm: true,
+      render: async (body) => {
+        const index = body.sectionIndex ?? 0;
+        if (inFlight >= 1) {
+          return new Response(JSON.stringify({ ok: false, deferred: true }), {
+            status: 429,
+          });
+        }
+        inFlight += 1;
+        started.push(index);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        inFlight -= 1;
+        finished.push(index);
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(started[0]).toBe(0);
+    expect(finished[0]).toBe(0);
+    expect(cpu.calls).toHaveLength(0);
+  }, 30_000);
+
   it("retries a 429 on the L4 and keeps later claims on the GPU", async () => {
     pinOnnx();
     process.env.KOKORO_GPU_MAX_CONTAINERS = "1";

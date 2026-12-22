@@ -34,8 +34,10 @@ Deploy:
 It stays `min_containers=0` with a short `scaledown_window`, so a book that
 does not end up using it leaves nothing running. One render at a time per
 container; a probe may share the container, which is what `max_inputs=2` is
-for. Modal scales the L4 fleet to the workspace account limit. There is no
-`max_containers` ceiling.
+for. A second speak waits on the gate instead of returning 429 at once, so
+the occupied input slot makes Modal start another L4 rather than bouncing
+the burst. Modal scales the L4 fleet to the workspace account limit. There
+is no `max_containers` ceiling.
 
 The image is the CPU fleet's Dockerfile built with `--build-arg
 TORCH_INDEX=cu126 --build-arg TORCH_CUDA=1 --build-arg TORCH_VERSION=2.14.1`,
@@ -106,6 +108,10 @@ KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle"
 #: One probe and one render may share a container. A second render may not:
 #: the model is not reentrant, and the gate below serialises it.
 GPU_MAX_INPUTS = 2
+#: A second speak waits this long for the in-flight render. Returning 429
+#: immediately freed the input slot in ~100 ms, so Modal barely autoscaled
+#: and a 17-lane burst 429-thrashed section 0. Waiting keeps the slot busy.
+GPU_GATE_WAIT_SECONDS = 45
 
 #: Modal's allowed `scaledown_window` range, in seconds.
 SCALEDOWN_MIN = 2
@@ -251,6 +257,7 @@ class GpuSpeaker:
     def open_gate(self) -> None:
         # One render at a time. A probe may share the container, which is what
         # `max_inputs=2` is for, but it must not start a second model pass.
+        # A second speak waits on this gate so the input stays in flight.
         snap = getattr(self, "_snap_mono", None)
         now = time.monotonic()
         self.boot = "restored" if isinstance(snap, float) and now + 0.5 < snap else "unknown"
@@ -309,9 +316,9 @@ class GpuSpeaker:
         recipe = item.get("master")
         if recipe is not None and not isinstance(recipe, dict):
             return JSONResponse({"ok": False, "error": "master is not an object"}, status_code=400)
-        if not self.gate.acquire(blocking=False):
-            # Busy is not cold. The worker waits for a slot and retries this
-            # section on the L4 rather than spilling it back to CPU.
+        if not self.gate.acquire(timeout=GPU_GATE_WAIT_SECONDS):
+            # Still busy after the wait. The worker retries this section on
+            # the L4 rather than spilling it back to CPU.
             return JSONResponse({"ok": False, "deferred": True}, status_code=429)
         holding = True
         try:

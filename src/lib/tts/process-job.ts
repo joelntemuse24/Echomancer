@@ -180,6 +180,7 @@ import {
   noteKokoroTakeOk,
 } from "@/lib/tts/kokoro-inflight";
 import {
+  kokoroOpeningLaneBudget,
   planKokoroBookLanes,
   runRollingRenderPool,
 } from "@/lib/tts/kokoro-pool";
@@ -2409,7 +2410,6 @@ async function runClaimedTick(
   };
   let firstAudioPlaylistWritten = false;
   let playlistRepairFlight: Promise<boolean> | null = null;
-  let playlistRepairWaited = false;
   const section0Playable = (list: JobSegment[]): boolean => {
     const first = list.find((segment) => segment.index === 0);
     if (!first || first.status !== "ready" || !first.path.endsWith(".mp3")) return false;
@@ -2442,8 +2442,10 @@ async function runClaimedTick(
       playlistRepairFlight = flight;
     }
     const flight = playlistRepairFlight;
-    if (!playlistRepairWaited && flight) {
-      playlistRepairWaited = true;
+    if (flight) {
+      // Wait for this repair, capped so a stuck copy cannot hold the tick.
+      // Later persists wait too: a first miss must not leave first_section_at
+      // unset until some later section happens to flush.
       const wrote = await Promise.race([
         flight,
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000)),
@@ -3935,7 +3937,9 @@ async function runClaimedTick(
       // section of its pair finished — more than three of nine minutes on the
       // measured book. Here a lane claims the next section the moment it
       // frees, exactly like the Edge pool above. Section 0 is claimed first
-      // (ascending claimable order), so first audio is still early.
+      // (ascending claimable order). Until that opener is claimed the pool
+      // holds one lane, then two so section 1 follows, then the full share
+      // so later sections cannot 429-starve section 0 on a single L4.
       //
       // Mastering is detached: `renderSection` releases the container permit
       // and returns a `store` step, which the pool runs on its own promise.
@@ -4006,10 +4010,27 @@ async function runClaimedTick(
         await runRollingRenderPool({
           lanes: maxClaim,
           laneBudget: async () => {
-            if (gpuEligible && gpuReady && !gpuGaveUp) {
-              return kokoroGpuLaneBudget(maxClaim);
-            }
-            return kokoroLaneBudget();
+            const full =
+              gpuEligible && gpuReady && !gpuGaveUp
+                ? kokoroGpuLaneBudget(maxClaim)
+                : await kokoroLaneBudget();
+            const first = segments.find((segment) => segment.index === 0);
+            const second = segments.find((segment) => segment.index === 1);
+            const settled = (segment: JobSegment | undefined) =>
+              Boolean(
+                segment &&
+                  (segment.status === "ready" ||
+                    segment.status === "mastering" ||
+                    Boolean(segment.path))
+              );
+            return kokoroOpeningLaneBudget({
+              full,
+              section0Settled: settled(first),
+              section0Claimed:
+                claimedSet.has(0) || inFlightClaims.has(0) || settled(first),
+              section1Claimed:
+                claimedSet.has(1) || inFlightClaims.has(1) || settled(second),
+            });
           },
           shouldStop: () =>
             providerCapFull ||

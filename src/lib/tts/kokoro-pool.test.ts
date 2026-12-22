@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   kokoroFairQuota,
   lanesForSameWaves,
+  kokoroOpeningLaneBudget,
   planKokoroBookLanes,
   runRollingRenderPool,
   type KokoroPoolEvent,
@@ -533,6 +534,46 @@ describe("kokoro book lanes", () => {
     // A broken counter does not stall the book; the shared permit is still
     // the hard cap.
     expect(renders).toBe(9);
+  });
+});
+
+describe("Kokoro opening lane budget", () => {
+  it("holds one lane until section 0 is claimed, then two until section 1 follows", () => {
+    expect(
+      kokoroOpeningLaneBudget({
+        full: 17,
+        section0Settled: false,
+        section0Claimed: false,
+        section1Claimed: false,
+      })
+    ).toBe(1);
+    expect(
+      kokoroOpeningLaneBudget({
+        full: 17,
+        section0Settled: false,
+        section0Claimed: true,
+        section1Claimed: false,
+      })
+    ).toBe(2);
+    expect(
+      kokoroOpeningLaneBudget({
+        full: 17,
+        section0Settled: false,
+        section0Claimed: true,
+        section1Claimed: true,
+      })
+    ).toBe(17);
+  });
+
+  it("keeps the full share once section 0 is already stored", () => {
+    expect(
+      kokoroOpeningLaneBudget({
+        full: 17,
+        section0Settled: true,
+        section0Claimed: false,
+        section1Claimed: false,
+      })
+    ).toBe(17);
   });
 });
 

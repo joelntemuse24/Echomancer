@@ -11,7 +11,7 @@ The tests read the app source. They do not import Modal, torch, or kokoro.
 
 from __future__ import annotations
 
-import re
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,12 +108,44 @@ def test_l4_fleet_has_no_container_ceiling() -> None:
 
 
 def test_one_render_at_a_time_on_the_gpu() -> None:
+    text = worker()
     block = gpu_class_block()
     # A probe may share the container; a second model pass may not.
+    assert "GPU_MAX_INPUTS = 2" in text
+    assert "@modal.concurrent(max_inputs=GPU_MAX_INPUTS)" in text
     assert "threading.BoundedSemaphore(1)" in block
-    assert "if not self.gate.acquire(blocking=False):" in block
-    # Busy is not cold: the worker falls back to CPU for that section.
+    # Immediate 429 freed the input in ~100 ms, so a burst never scaled the
+    # fleet and section 0 lost the race. Speak waits on the gate instead.
+    assert "if not self.gate.acquire(blocking=False):" not in block
+    assert "self.gate.acquire(timeout=GPU_GATE_WAIT_SECONDS)" in block
+    assert "GPU_GATE_WAIT_SECONDS = 45" in text
+    # Still busy after the wait: the worker retries the L4.
     assert '"deferred": True' in block
+
+
+def test_a_waiting_speak_does_not_429_while_the_gate_is_held() -> None:
+    """A second speak queues on the semaphore instead of bouncing at once."""
+    gate = threading.BoundedSemaphore(1)
+    assert gate.acquire(blocking=False) is True
+    released = threading.Event()
+
+    def hold_then_release() -> None:
+        released.wait(timeout=2)
+        gate.release()
+
+    holder = threading.Thread(target=hold_then_release)
+    holder.start()
+    try:
+        # The production wait is 45 s; this stand-in uses the same acquire
+        # shape with a short timeout so the test stays fast.
+        timer = threading.Timer(0.05, released.set)
+        timer.start()
+        assert gate.acquire(timeout=1) is True
+        gate.release()
+        timer.cancel()
+    finally:
+        released.set()
+        holder.join(timeout=2)
 
 
 def test_the_l4_refuses_to_boot_without_cuda() -> None:
