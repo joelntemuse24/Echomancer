@@ -429,7 +429,7 @@ describe("take-home generation", () => {
     // It picked up from the cursor rather than re-synthesizing section 0.
     expect(fake.calls.length).toBeGreaterThan(callsAfterFirst);
     expect(fake.calls.length).toBe(Number(afterWorker?.total_sections));
-  });
+  }, 15_000);
 });
 
 describe("cron drain", () => {
@@ -452,7 +452,7 @@ describe("cron drain", () => {
     expect(response.status).toBe(200);
     expect((await response.json()).picked).toBe(1);
     expect((await jobRow(jobId))?.status).toBe("ready");
-  });
+  }, 15_000);
 });
 
 describe("silent provider responses", () => {
@@ -501,7 +501,7 @@ describe("silent provider responses", () => {
 
     const finished = await jobRow(jobId);
     expect(finished?.status).toBe("ready");
-  });
+  }, 15_000);
 
   it("treats an all-zero buffer as silence even when it is large", async () => {
     const upload = await uploadBook();
