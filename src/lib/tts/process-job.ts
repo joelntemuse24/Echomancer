@@ -36,22 +36,11 @@ import { logUsage } from "@/lib/turso/jobs";
 import { getCatalogVoice } from "@/lib/tts/catalog";
 import { isStockProvider, resolveStockAdapter } from "@/lib/tts/providers";
 import {
-  loadCloneReference,
-  modalCloneBatchSize,
-  ModalCloneColdError,
-  ModalCloneHeldError,
-  ModalCloneProviderError,
+  cloneTakeIsTruncated,
   ModalCloneReferenceError,
-  forgetModalCloneJob,
-  modalCloneBookContainerWarm,
-  modalCloneBookHasSpareContainer,
-  modalCloneJobBackoffRemainingMs,
-  modalCloneLiveLeases,
-  renderModalCloneBatch,
-  modalClonePoolReady,
-  usesModalClone,
-} from "@/lib/tts/providers/modal-clone";
-import { cloneTakeIsTruncated } from "@/lib/tts/providers/modal-clone-guard";
+  cloneAudioMs,
+  clonePlanningBufferMs,
+} from "@/lib/tts/clone-reference";
 import {
   CpuProviderUnavailableError,
   MASTERING_UNFINISHED_MESSAGE,
@@ -59,24 +48,6 @@ import {
   ModalWorkspaceDisabledError,
 } from "@/lib/modal/workspace-disabled";
 import { incompleteAudiobookMessage, userFriendlyError } from "@/lib/errors-ui";
-import {
-  chooseCloneGpuTurn,
-  cloneAudioMs,
-  clonePlanningBufferMs,
-  modalCloneColdSafeRowChars,
-  modalCloneNextSectionChars,
-  modalCloneSecondCallChars,
-  modalCloneSecondCallCharsFor,
-  modalCloneThirdCallChars,
-  modalCloneThirdCallCharsFor,
-  modalCloneSectionChars,
-  planCloneSectionChars,
-  MODAL_CLONE_OPENING_SECTION_CHARS,
-  MODAL_CLONE_SECTION_CHARS_MAX,
-  MODAL_CLONE_ROW_CHARS_PER_SECOND,
-  modalLaneCharLimit,
-} from "@/lib/tts/providers/modal-clone-lanes";
-import { cloneNarrationRecipeId } from "@/lib/tts/clone-narration-recipe";
 import { omnivoiceSectionCacheText } from "@/lib/tts/omnivoice-silence";
 import { omnivoiceSpeechSpeed } from "@/lib/tts/omnivoice-align";
 import {
@@ -114,49 +85,28 @@ import {
   omnivoiceSeed,
   synthesizeOmniVoiceBatch,
 } from "@/lib/tts/providers/omnivoice";
-import {
-  modalCloneColdWaitMs,
-  modalCloneFirstLightWaitMs,
-  modalCloneWarmWaitMs,
-} from "@/lib/tts/providers/modal-clone-guard";
-import { prewarmModalCloneSnapshot } from "@/lib/tts/providers/modal-clone-warm";
 import { warmCpuForBookJoin } from "@/lib/capacity/warm";
 import {
-  shouldPrewarmBeforeOutline,
-  shouldPrewarmModalNarration,
-} from "@/lib/tts/modal-narration-warm";
-import { dispatchModalCloneLanes } from "@/lib/tts/providers/modal-clone-dispatch";
-import {
-  admitModalCloneGpu,
-  releaseModalGpuLease,
-  releaseModalGpuLeasesForOwner,
-  renewModalGpuLeases,
-} from "@/lib/tts/providers/modal-gpu-lease";
-import {
-  selectClonePublishBatch,
-  selectCloneRenderIndexes,
-} from "@/lib/tts/providers/modal-clone-prefetch";
-import {
-  modalCloneDeferMs,
-  modalCloneFirstLightEnabled,
+  effectiveClonePin,
   parseCloneProviderPin,
-  resolveLegacyDramaPin,
+  RETIRED_CLONE_ENGINE_MESSAGE,
   type CloneProviderChoice,
-} from "@/lib/tts/providers/modal-clone-guard";
+} from "@/lib/tts/clone-provider-pin";
 import { CLONE_ENGINE_FAILED } from "@/lib/ux-copy";
-import { withCloneBatchSlot } from "@/lib/tts/fish-slots";
+export {
+  effectiveClonePin,
+  parseCloneProviderPin,
+  resolveCloneProviderPin,
+  type CloneProviderChoice,
+} from "@/lib/tts/clone-provider-pin";
 import {
   loadFrozenScript,
-  loadFrozenSectionOutline,
   buildAndPersistFrozenScript,
-  persistFrozenSections,
-  repackFrozenTail,
   ensurePlaybackChapters,
   uploadIdFromContentPath,
 } from "@/lib/tts/frozen-script";
 import { readUploadChapters } from "@/lib/uploads/chapters-store";
 import {
-  fishSpokenSection,
   narrationScriptForSynthesis,
   omnivoiceSpokenSection,
   usesNarrationPauseScript,
@@ -263,7 +213,12 @@ import {
   repairReadySectionDurations,
   ROLLING_MASTER_ADOPT_BATCH,
 } from "@/lib/cpu/section-publish";
-import { requeueExpiredCpuTasks } from "@/lib/cpu/tasks";
+import {
+  cpuTaskId,
+  getCpuTask,
+  reopenCpuTaskForRaw,
+  requeueExpiredCpuTasks,
+} from "@/lib/cpu/tasks";
 import { runInsideCpuTask } from "@/lib/cpu/task-slot";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import {
@@ -276,11 +231,12 @@ import {
 } from "@/lib/tts/section-size";
 import {
   allIndexesReady,
+  modalPinNeedsSynthesis,
+  restoreModalStoredTakes,
   claimIndexSet,
   claimableIndexes,
   retryableHoleIndexes,
   unattemptedIndexes,
-  SECTION_FANOUT_HARD_MAX,
   createAsyncMutex,
   lowestUnclaimedAfter,
   lowestUnreadyIndex,
@@ -289,6 +245,7 @@ import {
   readyCount,
   readyIndexSet,
   sectionDurationForStore,
+  sectionObjectName,
   runIndexBoundFanout,
   runRollingIndexPool,
   upsertSegment,
@@ -302,7 +259,6 @@ import {
 } from "@/lib/tts/section-cache";
 import {
   FISH_ACCOUNT_CONCURRENCY,
-  cloneTakehomeFanoutCap,
   takehomeFanoutCap,
   withFishSlot,
 } from "@/lib/tts/fish-slots";
@@ -600,9 +556,6 @@ export async function releaseInFlightTakehomeLeases(): Promise<number> {
     await releaseProviderSlotsForOwner(token).catch((err) => {
       console.error(`[Job ${jobId}] slot release failed`, err);
     });
-    await releaseModalGpuLeasesForOwner(token).catch((err) => {
-      console.error(`[Job ${jobId}] gpu lease release failed`, err);
-    });
     await releaseLease(jobId, token, { status: "queued" });
     dropInFlightTakehomeLease(jobId, token);
   }
@@ -653,23 +606,6 @@ export function takehomeCacheVariant(
     if (clonePin === "omnivoice") {
       return omnivoiceCacheVariant(process.env, omnivoiceSpeed);
     }
-    // A stored S2 pin keeps the S2 recipe even when the env default is
-    // OmniVoice. An unpinned call still follows `usesModalClone`.
-    if (clonePin === "modal" || (clonePin == null && usesModalClone(catalogVoiceId))) {
-      // The **recipe** is part of the identity, not just the engine.
-      //
-      // `s2-pro-modal-v1` named the engine and a hand-maintained version, so
-      // #244's 300-char units, #245's 400-char units and #246's 560-char units
-      // all hashed the same. `job 75944dc9` was assembled from takes recorded
-      // under the two older recipes while its own runtime rendered nothing, so
-      // the new narration never played and the book looked like a speed change.
-      // See `clone-narration-recipe.ts` for what is (and is not) included.
-      const recipe = `s2-pro-modal-${cloneNarrationRecipeId()}`;
-      // A performance take is a different script. The recipe id itself
-      // stays the unit/pause identity; `-perf` only moves when the flag
-      // is on, so a plain take is not replayed as a tagged one.
-      return fishPerformanceEnabled() ? `${recipe}-perf` : recipe;
-    }
     // No drama-3 variant exists any more: a take from that engine is a
     // different voice, so it must never be found under a clone's key.
     return fishPerformanceEnabled() ? "fish-performance-v1" : "fish-plain-v1";
@@ -689,8 +625,8 @@ export function takehomeCacheVariant(
  *
  * The per-section path and the clone lane prefetch both go through this. They
  * used to build it separately, and the lane copy was wrong in two ways at once
- * (a fixed `normal` latency for section 0, and a fixed `s2-pro-modal-v1`
- * variant regardless of engine), which turned every prefetched section into a
+ * (a fixed `normal` latency for section 0, and a fixed engine variant
+ * regardless of engine), which turned every prefetched section into a
  * cache miss for the path that publishes it.
  */
 export function takehomeSectionCacheKey(opts: {
@@ -1249,12 +1185,6 @@ function startLeaseHeartbeat(
             err instanceof Error ? err.message : err
           );
         });
-        await renewModalGpuLeases(token, LEASE_TTL_SECONDS).catch((err) => {
-          console.warn(
-            `[lease] gpu-lease renew skipped for ${jobId}`,
-            err instanceof Error ? err.message : err
-          );
-        });
       })
       .catch((err) => {
         if (!isWorkerLoopFatal(err)) {
@@ -1284,70 +1214,13 @@ export const UNJOINED_BOOK_WARNING =
   "This book could not be joined into one file, so it plays section by section. Retry to rebuild the full download.";
 
 /**
- * Which clone engine a brand-new book is committed to.
- *
- * This is the deliberate provider-selection boundary: after it runs once the
- * answer is stored. Order is OmniVoice when that endpoint is configured,
- * otherwise self-hosted S2-Pro, otherwise direct Fish. An explicit
- * `CLONE_TTS_PROVIDER=modal` stays on S2. Drama 3 is never chosen.
- *
- * A stored pin is not this function. `effectiveClonePin` keeps an in-flight
- * S2 book on S2 after the default moves to OmniVoice. An OmniVoice failure
- * fails the book. It does not rewrite the pin to Fish or S2.
- *
- * There is **no allowance** in this decision. Until 2026-11-07 a per-account
- * daily character budget could pin a book to Fish before it rendered a section;
- * that is what refused `job 75944dc9` at 492,425 characters used and reported
- * itself as a provider fault. The engine is chosen by configuration only.
- */
-export function resolveCloneProviderPin(opts: {
-  modalConfigured: boolean;
-  env: NodeJS.ProcessEnv;
-}): CloneProviderChoice {
-  const explicit = (opts.env.CLONE_TTS_PROVIDER || "").trim().toLowerCase();
-  if (explicit === "fish") return "fish";
-  // `openrouter` used to mean "Drama 3 only". Drama 3 is gone, so the honest
-  // reading of that leftover value is "do not use the GPU pool".
-  if (explicit === "openrouter") return "fish";
-  if (explicit === "modal") return opts.modalConfigured ? "modal" : "fish";
-  // Unset, `omnivoice`, or an unknown value. OmniVoice is the default
-  // only when its endpoint exists, so a worker that has not been given
-  // the URL keeps pinning new books to S2.
-  if (omnivoiceConfigured(opts.env)) return "omnivoice";
-  return opts.modalConfigured ? "modal" : "fish";
-}
-
-/**
- * The engine this book will actually use.
- *
- * A stored pin wins, including `modal` after the default has moved to
- * OmniVoice. `drama3` is rewritten to S2 or Fish and is never spoken.
- * A row with no pin uses {@link resolveCloneProviderPin}.
- */
-export function effectiveClonePin(
-  stored: unknown,
-  opts: { modalConfigured: boolean; env: NodeJS.ProcessEnv }
-): CloneProviderChoice {
-  const parsed = parseCloneProviderPin(stored);
-  if (parsed === "drama3") {
-    return resolveLegacyDramaPin({ modalConfigured: opts.modalConfigured });
-  }
-  if (parsed) return parsed;
-  return resolveCloneProviderPin(opts);
-}
-
-/**
- * S2 sections already passed through the container's spectral chain.
- * They keep the S2 loudnorm. OmniVoice and Fish use the podcast chain.
- * `usesModalClone` is false once OmniVoice is configured, so the pin is
- * what decides this — a stored `modal` book must not be mastered as podcast.
+ * Section mastering chain. OmniVoice, Fish, Kokoro, Edge, and Paradee
+ * use the podcast chain.
  */
 export function sectionMasterChain(
-  clonePin: CloneProviderChoice | null,
-  catalogVoiceId?: string | null
-): "s2" | "podcast" {
-  if (clonePin === "modal") return "s2";
-  if (clonePin == null && usesModalClone(catalogVoiceId)) return "s2";
+  _clonePin: CloneProviderChoice | null,
+  _catalogVoiceId?: string | null
+): "podcast" {
   return "podcast";
 }
 
@@ -1360,7 +1233,6 @@ export function narrationSpeedStaysPut(
   providerId: string
 ): boolean {
   return (
-    clonePin === "modal" ||
     clonePin === "omnivoice" ||
     providerId === "paradee" ||
     providerId === "drew"
@@ -1671,7 +1543,7 @@ async function renderOmniVoiceMisses(
     }
     const started = Number(opts.waitStartedAt ?? 0);
     const waitedMs = started > 0 ? Date.now() - started * 1000 : 0;
-    const budget = timedOut ? modalCloneDeferMs() : OMNIVOICE_COLD_RETRY_BUDGET_MS;
+    const budget = OMNIVOICE_COLD_RETRY_BUDGET_MS;
     const spent = !retryable || budget <= 0 || waitedMs >= budget;
     if (spent) {
       console.warn(`[Job ${opts.jobId}] OmniVoice failed — ${message}`);
@@ -1689,7 +1561,7 @@ async function renderOmniVoiceMisses(
   }
 }
 
-/** Stop an OmniVoice book. The pin stays, and the book is not spoken on Fish or S2. */
+/** Stop an OmniVoice book. The pin stays, and the book is not spoken on Fish. */
 async function moveOmniVoiceBook(
   jobId: string,
   lease: string,
@@ -1838,261 +1710,6 @@ export function unpublishedSectionLengths(
   return [open[0]?.text.length ?? fallback[0], open[1]?.text.length ?? fallback[1]];
 }
 
-/**
- * Ramp caps for this outline. Section 0 often closes a sentence short of
- * 1,000 characters, and the cap for a full opening does not fit that audio.
- */
-export function cloneRampLimits(sections: { index: number; text: string }[]): {
-  opening: number;
-  second: number;
-  third: number;
-  coldSafe: number;
-} {
-  const openingText =
-    sections.find((section) => section.index === 0)?.text.length ??
-    MODAL_CLONE_OPENING_SECTION_CHARS;
-  const second = Math.min(
-    modalCloneSecondCallChars(),
-    modalCloneSecondCallCharsFor(openingText)
-  );
-  const secondText = sections.find((section) => section.index === 1)?.text.length;
-  const third = Math.min(
-    modalCloneThirdCallChars(),
-    modalCloneThirdCallCharsFor(openingText, secondText != null ? Math.min(secondText, second) : second)
-  );
-  return {
-    opening: MODAL_CLONE_OPENING_SECTION_CHARS,
-    second,
-    third,
-    coldSafe: modalCloneColdSafeRowChars(),
-  };
-}
-
-/**
- * `rebuild` replaces the whole outline, and only while nothing is published.
- * `tail` splits unpublished rows that a cold abort or the second-call cap
- * cannot finish. Published sections are left alone.
- */
-export function cloneOutlineRepackKind(
-  sections: { index: number; text: string }[],
-  published: ReadonlySet<number>,
-  limits: { opening: number; second: number; third: number; coldSafe: number }
-): "rebuild" | "tail" | null {
-  if (sections.length === 0) return null;
-  const unpublished = sections.filter((section) => !published.has(section.index));
-  if (unpublished.length === 0) return null;
-  const over = (text: string, cap: number) => text.length > cap;
-  const ordered = [...sections].sort((a, b) => a.index - b.index);
-  const tooWide = (rows: { index: number; text: string }[], priorStart: number[]) => {
-    const prior = [...priorStart];
-    for (const section of rows) {
-      const cap =
-        prior.length === 0
-          ? limits.opening + 80
-          : limits.coldSafe;
-      if (over(section.text, cap)) return true;
-      prior.push(section.text.length);
-    }
-    return false;
-  };
-  if (published.size === 0) {
-    return tooWide(ordered, []) ? "rebuild" : null;
-  }
-  const lastPublished = ordered.reduce(
-    (max, section) => (published.has(section.index) ? Math.max(max, section.index) : max),
-    -1
-  );
-  const prior = ordered
-    .filter((section) => section.index <= lastPublished)
-    .map((section) => section.text.length);
-  const suffix = ordered.filter((section) => section.index > lastPublished);
-  if (tooWide(suffix, prior)) return "tail";
-  return null;
-}
-
-/**
- * Park a book whose GPU pool has nothing warm.
- *
- * Nothing in the browser is waiting on this book, so the correct answer to a
- * cold pool is "not yet": the row goes back to `queued`, the lease is released,
- * and the drain retries with the defer clock. When the clock runs out, or
- * deferral is off, the book fails. It is not spoken on Fish.
- */
-/**
- * How long to leave a clone book unclaimed after this tick.
- *
- * A backoff with no aborted rows posted nothing. That wait is the
- * remaining 30s, so a cold probe during prewarm does not hold first
- * audio for the warm HTTP budget. A first-light timeout waits out the
- * rest of the restore budget plus the opening section, which is still
- * inside the container's scaledown. A later warm call waits the warm
- * HTTP budget, because that handler can keep rendering until the proxy
- * kills it.
- */
-export function cloneParkSeconds(input: {
-  abortedCount: number;
-  firstLightMiss: boolean;
-  warmAbort: boolean;
-  backoffRemainingMs: number;
-}): number {
-  const backoffSec = Math.max(1, Math.ceil(Math.max(0, input.backoffRemainingMs) / 1000));
-  if (input.abortedCount <= 0) return backoffSec;
-  if (input.warmAbort && !input.firstLightMiss) {
-    return Math.max(Math.ceil(modalCloneWarmWaitMs() / 1000), backoffSec);
-  }
-  const remainingRestoreMs = Math.max(
-    0,
-    modalCloneColdWaitMs() - modalCloneFirstLightWaitMs()
-  );
-  const workMs = Math.round(
-    (MODAL_CLONE_OPENING_SECTION_CHARS / MODAL_CLONE_ROW_CHARS_PER_SECOND) * 1000
-  );
-  return Math.max(backoffSec, Math.ceil((remainingRestoreMs + workMs) / 1000));
-}
-
-async function deferForColdClonePool(opts: {
-  jobId: string;
-  lease: string;
-  job: StockJobRow;
-  stagedCount: number;
-  /**
-   * Why the book is waiting. Kept as a parameter because a hard Modal provider
-   * fault parks here too: the clock is the same, and the log line names the cause.
-   */
-  reason?: "cold" | "provider-fault" | "timeout";
-  lastError?: string | null;
-  /**
-   * Seconds before the drain may claim the book again. A warm-budget
-   * timeout passes the warm HTTP wait. A first-light timeout passes the
-   * rest of that call. A backoff that posted nothing passes only the
-   * remaining backoff. 0 leaves the book claimable at once.
-   */
-  notBeforeSec?: number;
-  /** Drop the processing lease. A waiting clone must not keep the per-user slot. */
-  releaseQueued?: boolean;
-}): Promise<{ park: true }> {
-  const { jobId, lease, job, stagedCount } = opts;
-  const providerFault = opts.reason === "provider-fault";
-  const label =
-    opts.reason === "timeout"
-      ? "clone call timed out"
-      : providerFault
-        ? "Modal provider fault"
-        : "GPU pool cold";
-  const budget = modalCloneDeferMs();
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (budget <= 0) {
-    console.warn(
-      `[Job ${jobId}] ${label} and MODAL_S2_DEFER_MS=0 — stopping the book`
-    );
-    await stopBook(jobId, lease, CLONE_ENGINE_FAILED, null);
-    return { park: true };
-  }
-  const rawHold =
-    opts.notBeforeSec && opts.notBeforeSec > 0 ? Math.floor(opts.notBeforeSec) : 0;
-  const holdSec = opts.releaseQueued ? Math.min(rawHold || 60, 90) : rawHold;
-  const started = Number(job.clone_wait_started_at ?? 0);
-  if (!started) {
-    // First cold answer, provider fault, or client timeout: start the
-    // clock and park. COALESCE keeps a clock another writer already set.
-    await execute(
-      `UPDATE jobs SET clone_wait_started_at = COALESCE(clone_wait_started_at, ?),
-         updated_at = unixepoch()
-       WHERE id = ? AND processing_lease_token = ?`,
-      [nowSec, jobId, lease]
-    ).catch(() => undefined);
-    job.clone_wait_started_at = nowSec;
-    console.log(
-      `[Job ${jobId}] ${label} after ${stagedCount} staged — parking` +
-        (opts.lastError ? ` (${opts.lastError.slice(0, 200)})` : "")
-    );
-    await releaseLease(jobId, lease, {
-      status: "queued",
-      notBeforeSec: holdSec,
-      sealLease: opts.releaseQueued ? false : holdSec > 0,
-    }).catch(() => {});
-    return { park: true };
-  }
-  const waitedMs = (nowSec - started) * 1000;
-  if (waitedMs < budget) {
-    console.log(
-      `[Job ${jobId}] ${label} after ${Math.round(waitedMs / 1000)}s ` +
-        `of ${Math.round(budget / 1000)}s — parking again`
-    );
-    await releaseLease(jobId, lease, {
-      status: "queued",
-      notBeforeSec: holdSec,
-      sealLease: opts.releaseQueued ? false : holdSec > 0,
-    }).catch(() => {});
-    return { park: true };
-  }
-  console.warn(
-    `[Job ${jobId}] ${label} for ${Math.round(waitedMs / 1000)}s — stopping the book` +
-      (opts.lastError ? `: ${opts.lastError.slice(0, 200)}` : "")
-  );
-  await stopBook(jobId, lease, CLONE_ENGINE_FAILED, null);
-  return { park: true };
-}
-
-/**
- * Park a book whose Modal engine answered with a **hard** fault.
- *
- * Distinct from a cold pool in what it means, identical in what it does: the
- * provider is reachable but broken (`job 5f09ee0e` returned
- * `500 TypeError: open() got an unexpected keyword argument 'metadata_errors'`
- * on every lane). The book keeps its narrator while the deploy is fixed, and
- * fails the book once the defer budget is spent.
- */
-async function deferForProviderFault(opts: {
-  jobId: string;
-  lease: string;
-  job: StockJobRow;
-  message: string;
-}): Promise<{ park: true }> {
-  return deferForColdClonePool({
-    jobId: opts.jobId,
-    lease: opts.lease,
-    job: opts.job,
-    stagedCount: 0,
-    reason: "provider-fault",
-    lastError: opts.message,
-  });
-}
-
-async function writeWithLease(
-  jobId: string,
-  token: string,
-  sql: string,
-  args: (string | number | null)[]
-): Promise<void> {
-  const guarded = /\bdeleted_at\b/.test(sql) ? sql : `${sql} AND deleted_at IS NULL`;
-  const result = await execute(guarded, [...args, jobId, token]);
-  if (result.rowsAffected === 0) throw new LeaseLostError(jobId);
-}
-
-/**
- * Kept so a tick can ask. A side cover is not started: the synthesize
- * call is the container, and a cover beside it is a spare H100.
- */
-async function prewarmCloneBook(
-  jobId: string,
-  userId: string,
-  reason: string
-): Promise<void> {
-  if (modalCloneBookContainerWarm(jobId)) return;
-  if (modalCloneJobBackoffRemainingMs(jobId) > 0) return;
-  let leases: Awaited<ReturnType<typeof modalCloneLiveLeases>> | undefined;
-  try {
-    leases = await modalCloneLiveLeases();
-  } catch (err) {
-    console.warn(
-      `[Job ${jobId}] GPU lease ledger unreadable; prewarm cap skipped`,
-      err instanceof Error ? err.message : err
-    );
-  }
-  prewarmModalCloneSnapshot(reason, Date.now(), { jobId, userId, leases });
-}
-
 export async function processTakehomeTick(
   jobId: string,
   opts?: { deadlineMs?: number; sectionsPerTick?: number; signal?: AbortSignal }
@@ -2237,14 +1854,6 @@ export async function processTakehomeTick(
   } finally {
     heartbeat.stop();
     dropInFlightTakehomeLease(jobId, lease);
-    // The GPU row covers this tick's call. A dead process stops heartbeating
-    // and the row expires; a finished tick frees it for the next book.
-    await releaseModalGpuLease({ jobId, ownerToken: lease }).catch((err) => {
-      console.warn(
-        `[Job ${jobId}] gpu lease release skipped`,
-        err instanceof Error ? err.message : err
-      );
-    });
     // An upload that started before the delete can land after the route's
     // purge. This removes that prefix only when the row is already deleted.
     await purgeDeletedAudiobookIfNeeded(jobId);
@@ -2279,7 +1888,6 @@ async function runClaimedTick(
   abandoned?: boolean;
 }> {
   const jobId = job.id;
-  let handGpuOff = false;
   const providerId = job.tts_provider || "";
 
   // A new clone book restores a GPU snapshot before its first section can
@@ -2323,23 +1931,6 @@ async function runClaimedTick(
         total: job.total_sections ?? 0,
       };
     }
-  }
-
-  // After the file is readable. A book still waiting on extract must not
-  // start a GPU, and N waiting books must not start N restores.
-  const knownTotal = job.total_sections ?? 0;
-  if (
-    shouldPrewarmBeforeOutline({
-      modalVoice: usesModalClone(job.catalog_voice_id),
-      clonePin: parseCloneProviderPin(job.provider_pin),
-      totalSections: knownTotal,
-      claimableCount:
-        knownTotal > 0
-          ? claimableIndexes(parseSegments(job.segments_json), knownTotal).length
-          : 0,
-    })
-  ) {
-    await prewarmCloneBook(jobId, job.user_id, `book ${jobId} is starting`);
   }
 
   if (
@@ -2386,27 +1977,15 @@ async function runClaimedTick(
   // download sits in front of section 0; on a cold one it hides inside the
   // restore. Start it now so it overlaps packing either way. A pin that is
   // already another engine does not need the bytes. (A legacy `drama3` row is
-  // re-pinned above, so it arrives here as `modal` or `fish`.)
+  // re-pinned above, so it arrives here as `fish`.)
   const cloneReferenceId = catalog?.id ?? job.catalog_voice_id;
   const storedPin = parseCloneProviderPin(job.provider_pin);
   const cloneVoice = Boolean(cloneReferenceId?.startsWith("clone:"));
-  const s2Configured = Boolean(process.env.MODAL_S2_TTS_URL?.trim());
-  // Decided before packing so an in-flight S2 book keeps S2 section sizes
-  // after the default engine moves to OmniVoice.
+  // Decided before packing so the outline matches the engine that will speak.
   const pinForPack: CloneProviderChoice | null = cloneVoice
-    ? effectiveClonePin(job.provider_pin, {
-        modalConfigured: s2Configured,
-        env: process.env,
-      })
+    ? effectiveClonePin(job.provider_pin, { env: process.env })
     : null;
-  const s2Book = pinForPack === "modal";
   const omnivoiceBook = pinForPack === "omnivoice";
-  const earlyReference: Promise<Awaited<ReturnType<typeof loadCloneReference>> | Error> | null =
-    cloneReferenceId && s2Book
-      ? loadCloneReference(cloneReferenceId, voiceId).catch((err) =>
-          err instanceof Error ? err : new Error(String(err))
-        )
-      : null;
   const omnivoicePrepared: Promise<OmniVoicePrepared | Error> | null =
     cloneReferenceId && omnivoiceBook
       ? ensureOmniVoiceReference({
@@ -2442,19 +2021,13 @@ async function runClaimedTick(
   /**
    * Pack width for this book.
    *
-   * The self-hosted clone path is the one case where a section must fit inside
-   * a **single GPU call**, because a row renders its paragraph units in
-   * sequence and a call's wall time is set by its longest row. Packing it at the
-   * Fish ceiling produced ~7.7k sections on `job 7e4a8b48` that no call budget
-   * could render. Every other provider keeps its existing packing.
+   * An OmniVoice section is sized for one GPU call. Every other provider
+   * keeps its existing packing.
    */
-  const clonePacked = s2Book;
   const omnivoicePack = omnivoiceSectionChars();
-  const packChars = s2Book
-    ? Math.min(maxChars, modalCloneColdSafeRowChars(), MODAL_CLONE_SECTION_CHARS_MAX)
-    : omnivoiceBook
-      ? Math.min(maxChars, omnivoicePack)
-      : maxChars;
+  const packChars = omnivoiceBook
+    ? Math.min(maxChars, omnivoicePack)
+    : maxChars;
   const kokoroBook = isKokoroCpuProvider(providerId);
   // A wrong runtime or a stuck in-flight refusal would otherwise reseal
   // this book forever. The clock starts on the first hold. Once it is
@@ -2511,11 +2084,7 @@ async function runClaimedTick(
       ? sowellCap
       : providerId === "paradee"
         ? paradeeFanout()
-      : s2Book
-        ? // Clones come from our own containers, not Fish: no 5-slot account
-          // cap. The batch prefetch already fills the GPU, so this stays small.
-          await cloneTakehomeFanoutCap()
-        : omnivoiceBook
+      : omnivoiceBook
           ? 1
         : isEdgeOrGoogleProvider(providerId)
           ? edgeGoogleInFlightLimit()
@@ -2537,48 +2106,6 @@ async function runClaimedTick(
   // it once, and only while nothing has been published, so a book already in
   // progress never changes under the player.
   let frozen = existingFrozen;
-  const publishedSections = new Set(
-    parseSegments(job.segments_json)
-      .filter((segment) => segment.status === "ready" || segment.status === "mastering")
-      .map((segment) => segment.index)
-  );
-  const repackLimits = frozen
-    ? cloneRampLimits(frozen.sections)
-    : null;
-  const repackKind =
-    frozen && clonePacked && repackLimits
-      ? cloneOutlineRepackKind(frozen.sections, publishedSections, repackLimits)
-      : null;
-  if (repackKind === "rebuild") {
-    console.warn(
-      `[Job ${jobId}] clone sections were packed wider than a call can finish ` +
-        `(max ${Math.max(...frozen!.sections.map((section) => section.text.length))} chars); ` +
-        `re-packing before the first section renders`
-    );
-    frozen = null;
-  } else if (repackKind === "tail" && frozen) {
-    const fromIndex = frozen.sections
-      .filter((section) => !publishedSections.has(section.index))
-      .reduce((min, section) => Math.min(min, section.index), frozen.sections.length);
-    const coldSafe = repackLimits?.coldSafe ?? modalCloneColdSafeRowChars();
-    console.warn(
-      `[Job ${jobId}] re-packing unpublished clone sections from ${fromIndex} ` +
-        `that a cold abort or the second call cannot finish`
-    );
-    frozen = {
-      ...frozen,
-      sections: repackFrozenTail(
-        frozen.sections,
-        fromIndex,
-        (_section, prior) => {
-          const ramp = modalCloneNextSectionChars(prior);
-          return Math.min(packChars, coldSafe, ramp > 0 ? ramp : packChars);
-        },
-        publishedSections
-      ),
-    };
-    await persistFrozenSections(jobId, frozen.sections);
-  }
   let frozenPersist: Promise<void> | null = null;
   let frozenPersistError: (() => unknown) | null = null;
   if (!frozen) {
@@ -2592,7 +2119,6 @@ async function runClaimedTick(
       deliveryUserInputFromUnknown(ttsOptions)
     );
     ttsOptions = applyResolvedDelivery(ttsOptions, delivery);
-    const cloneSchedule = clonePacked ? planCloneSectionChars(rawText.length) : [];
     frozen = await buildAndPersistFrozenScript(jobId, {
       rawText,
       pdfStoragePath: job.pdf_storage_path,
@@ -2600,7 +2126,7 @@ async function runClaimedTick(
       deferPersist: true,
       deferPlaybackChapters: true,
       maxChars: kokoroPlan ? kokoroPackChars : packChars,
-      hardMaxChars: clonePacked || omnivoiceBook
+      hardMaxChars: omnivoiceBook
         ? packChars
         : kokoroPlan
           ? kokoroHardMax
@@ -2613,17 +2139,7 @@ async function runClaimedTick(
       // A Kokoro CPU book's target, opening ramp, and heading threshold come
       // from `resolvePackChars` (the same place a load-test script gets them),
       // so only the hard max is passed here.
-      ...(clonePacked
-        ? {
-            firstSectionMaxChars: cloneSchedule[0] ?? MODAL_CLONE_OPENING_SECTION_CHARS,
-            secondSectionMaxChars: cloneSchedule[1],
-            thirdSectionMaxChars: cloneSchedule[2],
-            fitNextSection: (prior: number[]) =>
-              cloneSchedule[prior.length] ??
-              cloneSchedule[cloneSchedule.length - 1] ??
-              modalCloneSectionChars(),
-          }
-        : omnivoiceBook
+      ...(omnivoiceBook
           ? {
               // A short opening is what makes first audio early, and it is
               // still a whole passage: the packer closes it on a sentence
@@ -2643,7 +2159,7 @@ async function runClaimedTick(
       // packing is allowed to grow the last section past its target — which
       // would hand the clone path a row it cannot finish.
       evenFanout:
-        providerId === "fish" && !clonePacked && !omnivoiceBook ? fanout : undefined,
+        providerId === "fish" && !omnivoiceBook ? fanout : undefined,
       normalizeTitles: delivery.normalizeTitles,
       packProvider: providerId,
     });
@@ -3106,6 +2622,44 @@ async function runClaimedTick(
       [JSON.stringify(segments)]
     );
   }
+  // A retry or failure that still has its take is remastered. Claiming it
+  // would ask the removed modal engine to speak the section again.
+  if (pinForPack === "modal") {
+    const restored = restoreModalStoredTakes(segments);
+    if (restored.changed) {
+      segments = restored.segments;
+      await writeWithLease(
+        jobId,
+        lease,
+        `UPDATE jobs SET segments_json = ?, updated_at = unixepoch()
+         WHERE id = ? AND processing_lease_token = ?`,
+        [JSON.stringify(segments)]
+      );
+    }
+    // A failed master stays failed through enqueue. Reopen it so promote
+    // can run the stored take again instead of marking the section failed.
+    for (const segment of segments) {
+      if (segment.status !== "mastering" || !segment.rawPath) continue;
+      const masterId = cpuTaskId("master", jobId, segment.index);
+      const master = await getCpuTask(masterId);
+      if (master?.status !== "failed") continue;
+      const dot = segment.rawPath.lastIndexOf(".");
+      await reopenCpuTaskForRaw({
+        id: masterId,
+        kind: "master",
+        jobId,
+        sectionIndex: segment.index,
+        inputPath: segment.rawPath,
+        outputPath:
+          master.output_path ||
+          `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`,
+        payload: {
+          chain: "podcast",
+          extension: dot >= 0 ? segment.rawPath.slice(dot + 1) || "mp3" : "mp3",
+        },
+      });
+    }
+  }
   const promoted =
     segments.length === 0
       ? { segments, changed: false, unavailable: false, waiting: false }
@@ -3123,6 +2677,24 @@ async function runClaimedTick(
     };
   }
   let cpuBacklog = promoted.waiting;
+  // Stored takes are recovered, promoted, and adopted before a removed
+  // modal pin can fail the book. Mastering does not need that engine.
+  if (pinForPack === "modal") {
+    if (segments.some((segment) => segment.status === "mastering")) {
+      const adopted = await adoptLandedMasters(jobId, segments);
+      if (adopted.changed) {
+        await publishMasterResults(adopted.segments);
+      }
+    }
+    if (modalPinNeedsSynthesis(segments, total)) {
+      await failJob(jobId, lease, RETIRED_CLONE_ENGINE_MESSAGE);
+      return {
+        done: true,
+        nextIndex: job.next_section_index ?? 0,
+        total,
+      };
+    }
+  }
   if (liveJoinOn) resumeLiveJoin(jobId);
 
   if (segments.some((segment) => segment.index === 0 && segment.status === "ready")) {
@@ -3136,16 +2708,8 @@ async function runClaimedTick(
   });
 
   const envPerTick = Number(process.env.TTS_SECTIONS_PER_TICK || String(fanout));
-  const clonePath = s2Book;
   /**
    * How many sections one tick may claim.
-   *
-   * For the self-hosted clone path the useful unit is the **batch**, not the
-   * lane count. One call carries up to `MODAL_S2_BATCH_SIZE` rows and decodes
-   * them in a single pass, so claiming only `lanes` sections per tick (4) left
-   * a 24-row call carrying one row — the 2.9x-instead-of-35–65x collapse
-   * measured on `job db10a6d6`. The lane count still caps how many calls are
-   * open at once; it does not cap how much work one call may carry.
    *
    * An explicit `sectionsPerTick` still wins: a tight-budget wave uses it to
    * synthesize one section at a time so the caller can answer, and a test uses
@@ -3161,29 +2725,20 @@ async function runClaimedTick(
    * because that env was still applied here. `opts.sectionsPerTick` still
    * limits how many sections this tick claims; it does not size the pool.
    */
-  const claimDefault = clonePath
-    ? Math.max(fanout, modalCloneBatchSize())
-    : kokoroBook
+  const claimDefault = kokoroBook
       ? sowellCap
       : Number.isFinite(envPerTick)
         ? envPerTick
         : fanout;
   const claimRequest = kokoroBook ? sowellCap : (opts?.sectionsPerTick ?? claimDefault);
-  // Non-clone paths keep the account/fan-out ceiling they always had. The
-  // clone path is the one place `batch` — not `lanes` — is the useful unit,
-  // because one call decodes all of its rows in a single GPU pass.
-  const claimCeiling = clonePath
-    ? Math.max(fanout, modalCloneBatchSize())
-    : kokoroBook
+  const claimCeiling = kokoroBook
       ? sowellCap
       : providerId === "paradee"
         ? fanout
       : isEdgeOrGoogleProvider(providerId)
         ? edgeGoogleInFlightLimit()
         : FISH_ACCOUNT_CONCURRENCY;
-  const maxClaim = clonePath
-    ? Math.min(claimRequest, claimCeiling)
-    : kokoroBook
+  const maxClaim = kokoroBook
       ? Math.min(claimRequest, sowellCap, Math.max(1, total))
       : Math.min(claimRequest, fanout, claimCeiling);
   const stopAt = opts?.deadlineMs
@@ -3371,31 +2926,19 @@ async function runClaimedTick(
     // The generic claim below would otherwise speak the same sections again,
     // one row per call, including takes that are already in the section cache.
     let modalPrefetchHandled = false;
-    // Set as soon as this tick is about to POST a book wave, including a
-    // wave that 429s, throws, or returns no audio. The per-section fan-out
-    // must not run in the same tick.
-    let bookWaveAttempted = false;
     // A shared cap that is only partly free. Sections that already hold a
     // slot finish and write before the tick returns the book to the queue.
     let providerCapFull = false;
     /**
      * The last hard provider fault (a non-cold 5xx / unusable audio) seen in
-     * this tick, if any. Presence means the Modal engine answered and its
-     * answer was an error, so the tick should follow the defer → fallback path
-     * rather than fail the book on a section that has spent its retries.
+     * this tick, if any. Presence means OmniVoice answered and its
+     * answer was an error, so the tick holds the book
+     * rather than fail it on a section that has spent its retries.
      */
     let cloneProviderFaultSeen: string | null = null;
     // Listen-prep was the only writer of stored marks, so nothing is left to
     // peek; lexical cues still apply to a fish section.
     const performanceMarks: PerformanceMark[] = [];
-    const spokenFishSection = (index: number): string =>
-      applyPronunciationDictionary(
-        fishSpokenSection(sections[index] ?? "", {
-          previousText: index > 0 ? (sections[index - 1] ?? "") : "",
-          marks: performanceMarks,
-        }),
-        pronunciationEntries
-      );
     const omnivoiceSendText = (index: number): string =>
       applyPronunciationDictionary(
         omnivoiceSpokenSection(sections[index] ?? ""),
@@ -3861,14 +3404,13 @@ async function runClaimedTick(
             };
           }
           if (synthesized.providerFault) {
-            // Modal answered with a hard error, not a cold placement. Record it
-            // as this section's error but *also* set the provider-fault flag so
-            // the tick falls through to the defer path. Failing the
-            // book here is what produced "Section 0: Modal clone already
-            // retried" on `job 5f09ee0e` instead of the provider's real message.
+            // OmniVoice answered with a hard error, not a cold placement.
+            // Record it as this section's error and set the provider-fault
+            // flag so the tick holds the book instead of failing it on a
+            // section that has spent its retries.
             cloneProviderFaultSeen = synthesized.error;
             console.warn(
-              `[Job ${jobId}] section ${index} Modal provider fault — ${synthesized.error}`
+              `[Job ${jobId}] section ${index} OmniVoice provider fault — ${synthesized.error}`
             );
           }
           await writeLock(async () => {
@@ -4127,31 +3669,9 @@ async function runClaimedTick(
       }
     };
 
-    // Self-hosted clones: one restored H100. Section 0 is its own call,
-    // unless the whole remaining book is a short piece that finishes in
-    // that section's generation time. Each later call is only as wide as
-    // the audio already buffered ahead of the listener, and the next call
-    // starts when the previous returns.
-    // Indexes that already have a take are not sent again:
-    // the publish window is 8 and the batch is 24, so the next tick used to
-    // re-render the staged tail (`S2 lane staged` is a GPU row, not a cache hit).
-    //
-    // Section 0 goes first, alone, and is published before any other lane
-    // opens. Nothing is playable until it is, and a lane call answers all of
-    // its rows together — so a fan-out that batches section 0 with a neighbour
-    // holds the first audio back until the neighbour is done too. On an empty
-    // pool it also spent a full four-container cold start before one second
-    // was playable (`job db10a6d6`, 2026-11-06: ~4m38s to ready on a 5-section
-    // book, section 0 not first).
-    //
-    // Each rendered section lands in the same object the per-section path
-    // reads. A section the batch did not return stays uncached and is tried
-    // again on the next batch. The one-row path runs only when the dispatch
-    // itself throws before staging anything.
-    //
-    // A cold pool parks the book instead of switching narrator: the job is
-    // asynchronous, so "come back in a minute" is strictly better than
-    // "different voice from section 7".
+    // OmniVoice: the opening sections the listener is waiting on go alone.
+    // Later sections ride one batched call. A cold pool parks the book
+    // instead of switching narrator.
     if (clonePin === "omnivoice" && !studioMixedVoices) {
       // Indexes this publish is mastering. The follow-up call snapshots
       // its pending list before those rows are ready, so without this set
@@ -4318,609 +3838,6 @@ async function runClaimedTick(
         modalPrefetchHandled = true;
       }
     }
-    if (clonePin === "modal" && !studioMixedVoices) {
-      await noteCloneGpuWait(jobId, lease, job);
-      const pendingAll = clonePendingIndexes(segments, total);
-      if (pendingAll.length >= 1) {
-        const batch = modalCloneBatchSize();
-        const maxLaneChars = modalLaneCharLimit();
-        // Frozen for the tick. Modal does not receive this speed; letting a
-        // later calibration change it would store the take where the publish
-        // path does not look.
-        const prefetchSpeed = fishSpeedForRequest(ttsOptions.narrationSpeed);
-        const cacheOn =
-          process.env.TTS_SECTION_CACHE !== "0" &&
-          !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1");
-        const cacheKeyFor = (index: number) =>
-          takehomeSectionCacheKey({
-            text: fishSectionCacheText(sections[index]!, spokenFishSection(index)),
-            voiceId,
-            model: modelSlug ?? "",
-            index,
-            speed: prefetchSpeed,
-            providerId: provider.id,
-            catalogVoiceId: catalog?.id ?? job.catalog_voice_id,
-            clonePin,
-            dictSuffix,
-          });
-        const reusable = async (index: number): Promise<boolean> => {
-          if (!cacheOn) return false;
-          // A retry wants a new take. The previous one is why it is marked.
-          if (segments.some((segment) => segment.index === index && segment.status === "retry")) {
-            return false;
-          }
-          const audio = await readSectionCache(cacheKeyFor(index), "mp3");
-          return Boolean(audio && !isEmptyOrSilentAudio(audio));
-        };
-        try {
-          const referenceId = catalog?.id ?? job.catalog_voice_id;
-          if (!referenceId) throw new Error("clone voice id is missing");
-          const loadedReference = earlyReference
-            ? await earlyReference
-            : await loadCloneReference(referenceId, voiceId);
-          if (loadedReference instanceof Error) throw loadedReference;
-          const reference = loadedReference;
-          const seedEpoch = cloneSeedEpoch(segments);
-          const cachedAtStart = new Set<number>();
-          if (cacheOn) {
-            let misses = 0;
-            for (const index of pendingAll) {
-              if (misses >= maxClaim) break;
-              if (await reusable(index)) cachedAtStart.add(index);
-              else misses += 1;
-            }
-          }
-          const { render, skippedCached } = selectCloneRenderIndexes(
-            pendingAll,
-            (index) => cachedAtStart.has(index),
-            maxClaim
-          );
-          // One call at a time. A second concurrent POST would be a second GPU
-          // when the autoscaler cap is above 1, and this book does not need it.
-          const lanes = 1;
-          // Section 0 is alone only when this tick is the one that renders it.
-          const needsFirstLight = modalCloneFirstLightEnabled() && render[0] === 0;
-          const stagedNow = new Set<number>();
-          const stageSection = async (
-            index: number,
-            audio: Buffer,
-            durationSeconds: number
-          ): Promise<void> => {
-            await writeSectionCache(cacheKeyFor(index), "mp3", audio, "audio/mpeg");
-            stagedNow.add(index);
-            console.log(
-              `[Job ${jobId}] S2 lane staged section ${index} (${durationSeconds}s)`
-            );
-          };
-          const publishIndexes = async (indexes: number[]) => {
-            if (indexes.length === 0) return;
-            for (const index of indexes) inFlightClaims.add(index);
-            const nextUnclaimed = noteNextSectionIndex(
-              lowestUnclaimedAfter(segments, total, indexes)
-            );
-            await writeWithLease(
-              jobId,
-              lease,
-              `UPDATE jobs SET next_section_index = ?, total_sections = ?,
-                 status = 'processing', updated_at = unixepoch()
-               WHERE id = ? AND processing_lease_token = ?`,
-              [nextUnclaimed, total]
-            );
-            console.log(
-              `[Job ${jobId}] publishing staged sections [${indexes.join(",")}]`
-            );
-            await runIndexBoundFanout(
-              indexes,
-              (index) => workSection(index, () => nextUnclaimed),
-              indexes.length
-            );
-          };
-            // `first_section_at` stays null until section 0 is playable and
-            // `live.m3u8` exists, so the library does not offer Play early.
-            // The clone page planner still has to see that audio has started,
-            // or a hole keeps every later section on a one-row first-light
-            // call and the book never reaches the incomplete-book failure.
-            const heardOpening = segments.some(
-              (segment) => segment.index === 0 && segment.status === "ready"
-            );
-            const playback = listenerBufferMs(
-              sections,
-              segments,
-              job.first_section_at ??
-                (heardOpening ? Math.floor(Date.now() / 1000) : null),
-              Date.now()
-            );
-          let gpuIndexes = render;
-          let yieldedGpu = false;
-          // A long book keeps its own GPU under the ceiling. A short book
-          // shares a holder that is already up, and then one call is the tick.
-          let oneCall = false;
-          let committedShare = false;
-          let reuseWarmGpu = false;
-          if (render.length > 0) {
-            const admission = await admitModalCloneGpu({
-              jobId,
-              userId: job.user_id,
-              ownerToken: lease,
-              createdAt: Number(job.created_at) || 0,
-              ttlSeconds: LEASE_TTL_SECONDS,
-              charCount: text.length,
-            });
-            if (
-              admission.mode === "share" &&
-              modalCloneJobBackoffRemainingMs(jobId) <= 0
-            ) {
-              const ready = await modalClonePoolReady();
-              reuseWarmGpu = ready.ready && ready.warmContainers > 0;
-            }
-            if (admission.mode === "queue") {
-              handGpuOff = true;
-              yieldedGpu = true;
-              gpuIndexes = [];
-            } else if (admission.mode === "share") {
-              oneCall = true;
-              handGpuOff = true;
-              const other = await cloneSharePartner(admission.partnerId);
-              const otherSegments = parseSegments(other?.segments_json ?? null);
-              const otherPlay = listenerBufferMs(
-                null,
-                otherSegments,
-                other?.first_section_at,
-                Date.now()
-              );
-              const outline = other ? await loadFrozenSectionOutline(other.id) : null;
-              const otherView = otherCloneShareView(outline, otherSegments, batch);
-              if (otherView.pending.length === 0) {
-                // No outline to score. One call of this book's own ramp,
-                // then the partner's tick. Do not invent their sections.
-              } else {
-                committedShare = true;
-                const turn = chooseCloneGpuTurn({
-                  books: [
-                    {
-                      id: jobId,
-                      pending: render,
-                      textAt: (index) => spokenFishSection(index),
-                      playbackStarted: playback.started,
-                      bufferedMs: playback.bufferedMs,
-                      firstLight: needsFirstLight,
-                    },
-                    {
-                      id: `other:${other!.id}`,
-                      pending: otherView.pending,
-                      textAt: otherView.textAt,
-                      playbackStarted: otherPlay.started,
-                      bufferedMs: otherPlay.bufferedMs,
-                      firstLight: !otherPlay.started,
-                    },
-                  ],
-                  poolWarm: reuseWarmGpu || (await modalCloneBookHasSpareContainer(jobId)),
-                  batch,
-                });
-                if (turn.bookId !== jobId || !turn.call) {
-                  yieldedGpu = true;
-                  gpuIndexes = [];
-                } else {
-                  gpuIndexes = turn.call.indexes;
-                }
-              }
-            }
-          }
-          const published = new Set<number>();
-          let publishChain: Promise<void> = Promise.resolve();
-          const enqueuePublish = (indexes: number[]) => {
-            const fresh = indexes.filter((index) => !published.has(index));
-            for (const index of fresh) published.add(index);
-            if (fresh.length === 0) return Promise.resolve();
-            const run = publishChain.then(() => publishIndexes(fresh));
-            publishChain = run.then(
-              () => undefined,
-              () => undefined
-            );
-            return run;
-          };
-
-          let dispatch: Awaited<ReturnType<typeof dispatchModalCloneLanes>> | null = null;
-          // Cache hits and a tick with nothing left to render must not start
-          // a restore. A real miss still starts one before the GPU call.
-          if (
-            shouldPrewarmModalNarration({
-              modalVoice: usesModalClone(job.catalog_voice_id),
-              clonePin,
-              uncachedRenderCount: render.length,
-            })
-          ) {
-            await prewarmCloneBook(
-              jobId,
-              job.user_id,
-              `book ${jobId} has uncached narration`
-            );
-          }
-          if (gpuIndexes.length > 0) bookWaveAttempted = true;
-          const renderPromise =
-            gpuIndexes.length === 0
-              ? Promise.resolve(null)
-              : withCloneBatchSlot(() =>
-                  dispatchModalCloneLanes({
-                    indexes: gpuIndexes,
-                    textAt: (index) => spokenFishSection(index),
-                    lanes,
-                    batch,
-                    maxLaneChars,
-                    seedEpoch,
-                    firstLight: needsFirstLight && gpuIndexes[0] === 0,
-                    bookWave: true,
-                    jobId,
-                    // A short book sharing a container that is already up
-                    // must not arm the restore budget. An idle spare
-                    // container is detected inside the dispatch probe.
-                    ...(reuseWarmGpu ? { poolWarm: true as const } : {}),
-                    bufferedMs: playback.bufferedMs,
-                    playbackStarted: playback.started,
-                    maxCalls: oneCall ? 1 : undefined,
-                    // The overflow chooser already sized this call. A growth
-                    // call is wider than the buffer on purpose; planning it
-                    // again would shrink it to one row.
-                    committedCall: committedShare,
-                    yieldToOther: async () => oneCall,
-                    entireRemainder:
-                      gpuIndexes.length > 0 &&
-                      gpuIndexes.length ===
-                        pendingAll.filter((index) => !cachedAtStart.has(index)).length,
-                    // Publish each call as it returns so the player hears it
-                    // while the next call is already on the GPU. The chain
-                    // keeps the segment writes in order.
-                    publishStaged: (indexes) => enqueuePublish(indexes),
-                    render: (items, epoch, renderOpts) =>
-                      renderModalCloneBatch(items, reference, undefined, jobId, {
-                        seedEpoch: epoch,
-                        raceForFirstAudio: renderOpts?.raceForFirstAudio === true,
-                        workMs: renderOpts?.workMs,
-                        warmBatch: renderOpts?.warmBatch === true,
-                      }),
-                    stage: stageSection,
-                    log: (message) => console.log(`[Job ${jobId}] ${message}`),
-                  })
-                ).catch((err: unknown) => {
-                  if (err instanceof ModalWorkspaceDisabledError) throw err;
-                  console.warn(
-                    `[Job ${jobId}] S2 lane dispatch failed; per-section path decides:`,
-                    err instanceof Error ? err.message : err
-                  );
-                  return null;
-                });
-
-          // Already-staged takes are mastered while the next batch renders.
-          // The GPU call is not awaited until that prefix is published, or
-          // until there is nothing staged yet.
-          let publishedFromCache = 0;
-          const attempted = new Set<number>();
-          const blocked = new Set(render);
-          try {
-            while (!cpuBacklog && !(stopAt && Date.now() >= stopAt)) {
-              const batchIndexes = selectClonePublishBatch(
-                clonePendingIndexes(segments, total).filter((index) => !attempted.has(index)),
-                (index) => cachedAtStart.has(index),
-                blocked,
-                SECTION_FANOUT_HARD_MAX
-              );
-              if (batchIndexes.length === 0) break;
-              for (const index of batchIndexes) attempted.add(index);
-              await enqueuePublish(batchIndexes);
-              publishedFromCache += batchIndexes.length;
-            }
-          } finally {
-            dispatch = await renderPromise;
-          }
-
-          if (dispatch) {
-            console.log(
-              `[Job ${jobId}] S2 lanes=${lanes} batch=${batch} staged=${dispatch.staged}/${render.length} ` +
-                `cacheSkip=${skippedCached} ` +
-                `containers=${dispatch.containers.join(",") || "-"} ` +
-                `builds=${dispatch.builds.join(",") || "-"} ` +
-                `boot=${dispatch.boot.join(",") || "-"} gen=${dispatch.generateSeconds}s` +
-                (dispatch.firstLight
-                  ? ` first=${dispatch.firstLight.index}:` +
-                    `${dispatch.firstLight.staged ? "staged" : "missed"}` +
-                    `@${Math.round(dispatch.firstLight.elapsedMs / 1000)}s`
-                  : "")
-            );
-          } else if (render.length === 0 && skippedCached > 0) {
-            console.log(`[Job ${jobId}] S2 cacheSkip=${skippedCached} render=0`);
-          }
-
-          if (dispatch?.controlRejected) {
-            // A completed 5xx means the spawn threw. Leaving the book
-            // processing with no section keeps the player on "Starting
-            // the clone voice…" (a live book sat there for 4m26s). Fail
-            // the section and the book so that line is replaced.
-            const rejected = dispatch.missing;
-            if (rejected.length > 0) {
-              await writeLock(async () => {
-                for (const index of rejected) {
-                  const prev = segments.find((segment) => segment.index === index);
-                  segments = upsertSegment(segments, {
-                    index,
-                    path: prev?.path || "",
-                    status: "failed",
-                    attempts: prev?.attempts ?? 0,
-                    error: CLONE_ENGINE_FAILED,
-                  });
-                  segmentEpoch += 1;
-                }
-                segmentWriteDirty = true;
-              });
-              await flushSegmentWrites();
-            }
-            console.error(
-              `[Job ${jobId}] s2 control rejected the submit: ${dispatch.controlRejected}`
-            );
-            await stopBook(jobId, lease, CLONE_ENGINE_FAILED, null);
-            return {
-              done: true,
-              nextIndex: job.next_section_index ?? 0,
-              total: job.total_sections ?? 0,
-            };
-          }
-          if (
-            dispatch?.held &&
-            dispatch.abortedIndexes.length === 0 &&
-            !dispatch.cold &&
-            !dispatch.selfBackoff
-          ) {
-            // The original call is still the one in flight. Do not start
-            // the defer clock from this refusal. A clock a real miss already
-            // started can still expire and fail the book.
-            const started = Number(job.clone_wait_started_at ?? 0);
-            if (started > 0) {
-              const outcome = await deferForColdClonePool({
-                jobId,
-                lease,
-                job,
-                stagedCount: dispatch.staged,
-                reason: "timeout",
-                notBeforeSec: 30,
-              });
-              if (outcome.park) {
-                return {
-                  done: false,
-                  busy: true,
-                  deferred: true,
-                  nextIndex: job.next_section_index ?? 0,
-                  total: job.total_sections ?? 0,
-                };
-              }
-            } else {
-              const remain = modalCloneJobBackoffRemainingMs(jobId);
-              const notBeforeSec = Math.max(30, Math.ceil(remain / 1000));
-              await releaseLease(jobId, lease, {
-                status: "queued",
-                notBeforeSec,
-                sealLease: true,
-              }).catch(() => {});
-              return {
-                done: false,
-                busy: true,
-                deferred: true,
-                nextIndex: job.next_section_index ?? 0,
-                total: job.total_sections ?? 0,
-              };
-            }
-          }
-
-          if (
-            dispatch &&
-            (dispatch.abortedIndexes.length > 0 || dispatch.selfBackoff)
-          ) {
-            // The handler is still rendering. Those rows do not spend an
-            // attempt. The defer clock starts here (an existing
-            // clone_wait_started_at is kept) so a book whose calls keep
-            // timing out fails once MODAL_S2_DEFER_MS is spent.
-            // A published section clears that clock, so one timeout
-            // followed by audio does not accumulate.
-            await publishChain.catch(() => undefined);
-            const aborted = new Set(dispatch.abortedIndexes);
-            const sameKey = new Set([
-              ...dispatch.unconfirmedIndexes,
-              ...dispatch.settledNotFoundIndexes,
-            ]);
-            const charge = dispatch.missing.filter(
-              (index) => !aborted.has(index) && !sameKey.has(index)
-            );
-            if (charge.length > 0 && !dispatch.cold && !dispatch.providerFault) {
-              await writeLock(async () => {
-                for (const index of charge) {
-                  const prev = segments.find((segment) => segment.index === index);
-                  const ledger = cloneDropLedger(prev);
-                  segments = upsertSegment(segments, {
-                    index,
-                    path: prev?.path || "",
-                    status: ledger.status,
-                    attempts: ledger.attempts,
-                    error: prev?.error || "clone batch dropped this section",
-                  });
-                  segmentEpoch += 1;
-                }
-                noteNextSectionIndex(lowestUnreadyIndex(segments, total));
-                segmentWriteDirty = true;
-              });
-              await flushSegmentWrites();
-            }
-            const remain = modalCloneJobBackoffRemainingMs(jobId);
-            const firstLightMiss = Boolean(
-              dispatch.firstLight &&
-                !dispatch.firstLight.staged &&
-                dispatch.abortedIndexes.includes(dispatch.firstLight.index)
-            );
-            const notBeforeSec = cloneParkSeconds({
-              abortedCount: dispatch.abortedIndexes.length,
-              firstLightMiss,
-              warmAbort: dispatch.abortedWarm,
-              backoffRemainingMs: remain,
-            });
-            console.log(
-              `[Job ${jobId}] clone call aborted; next claim in ${notBeforeSec}s`
-            );
-            const outcome = await deferForColdClonePool({
-              jobId,
-              lease,
-              job,
-              stagedCount: dispatch.staged,
-              notBeforeSec,
-              reason: "timeout",
-            });
-            if (outcome.park) {
-              return {
-                done: false,
-                busy: true,
-                deferred: true,
-                nextIndex: job.next_section_index ?? 0,
-                total: job.total_sections ?? 0,
-              };
-            }
-          } else if (dispatch?.cold) {
-            const outcome = await deferForColdClonePool({
-              jobId,
-              lease,
-              job,
-              stagedCount: dispatch.staged,
-            });
-            if (outcome.park) {
-              return {
-                done: false,
-                busy: true,
-                deferred: true,
-                nextIndex: job.next_section_index ?? 0,
-                total: job.total_sections ?? 0,
-              };
-            }
-          }
-
-          if (dispatch?.providerFault && clonePin === "modal") {
-            console.warn(
-              `[Job ${jobId}] Modal provider fault this tick: ${dispatch.providerFault}`
-            );
-            const outcome = await deferForProviderFault({
-              jobId,
-              lease,
-              job,
-              message: dispatch.providerFault,
-            });
-            if (outcome.park) {
-              return {
-                done: false,
-                busy: true,
-                deferred: true,
-                nextIndex: job.next_section_index ?? 0,
-                total: job.total_sections ?? 0,
-              };
-            }
-          }
-
-          if (
-            dispatch &&
-            clonePin === "modal" &&
-            dispatch.settledNotFoundIndexes.length > 0 &&
-            dispatch.staged === 0
-          ) {
-            // The call is settled and the key stays. Park so cover is free
-            // and a book that keeps missing still reaches the defer clock.
-            const outcome = await deferForColdClonePool({
-              jobId,
-              lease,
-              job,
-              stagedCount: dispatch.staged,
-              notBeforeSec: 30,
-              reason: "timeout",
-            });
-            if (outcome.park) {
-              return {
-                done: false,
-                busy: true,
-                deferred: true,
-                nextIndex: job.next_section_index ?? 0,
-                total: job.total_sections ?? 0,
-              };
-            }
-          }
-
-          if (clonePin === "modal") {
-            // Nothing was staged at the start of the tick, so the player still
-            // needs a window of the takes this GPU call just wrote. Later
-            // ticks master that tail while the next batch is rendering.
-            if (
-              publishedFromCache === 0 &&
-              !cpuBacklog &&
-              !(stopAt && Date.now() >= stopAt)
-            ) {
-              const fresh = selectClonePublishBatch(
-                clonePendingIndexes(segments, total).filter(
-                  (index) => !attempted.has(index) && !published.has(index)
-                ),
-                (index) => stagedNow.has(index),
-                new Set(),
-                SECTION_FANOUT_HARD_MAX
-              );
-              if (fresh.length > 0) await enqueuePublish(fresh);
-            }
-            // Once a book wave was attempted, this tick does not POST again.
-            // A client timeout leaves the sync Modal handler rendering;
-            // dispatch does not send those sections again, and the per-job
-            // backoff holds the next POST. A 429 is busy, not cold. Falling
-            // through into per-section synthesizeModalClone used to hold up
-            // to modalCloneLanes() slots and start more H100s.
-            // An unconfirmed accept and a settled NotFound keep the same key.
-            const sameKeyMiss = new Set([
-              ...(dispatch?.unconfirmedIndexes ?? []),
-              ...(dispatch?.settledNotFoundIndexes ?? []),
-            ]);
-            if (
-              dispatch &&
-              clonePin === "modal" &&
-              !dispatch.cold &&
-              !dispatch.providerFault &&
-              dispatch.busy === 0 &&
-              dispatch.missing.some((index) => !sameKeyMiss.has(index))
-            ) {
-              await writeLock(async () => {
-                for (const index of dispatch.missing) {
-                  if (sameKeyMiss.has(index)) continue;
-                  const prev = segments.find((segment) => segment.index === index);
-                  const ledger = cloneDropLedger(prev);
-                  segments = upsertSegment(segments, {
-                    index,
-                    path: prev?.path || "",
-                    status: ledger.status,
-                    attempts: ledger.attempts,
-                    error: prev?.error || "clone batch dropped this section",
-                  });
-                  segmentEpoch += 1;
-                }
-                noteNextSectionIndex(lowestUnreadyIndex(segments, total));
-                segmentWriteDirty = true;
-              });
-              await flushSegmentWrites();
-            }
-            if ((dispatch?.busy ?? 0) > 0 || dispatch?.handedOff) handGpuOff = true;
-            modalPrefetchHandled =
-              bookWaveAttempted ||
-              yieldedGpu ||
-              stagedNow.size > 0 ||
-              publishedFromCache > 0;
-          }
-        } catch (err) {
-          if (err instanceof ModalWorkspaceDisabledError) throw err;
-          if (err instanceof LeaseLostError) throw err;
-          if (bookWaveAttempted) modalPrefetchHandled = true;
-          console.warn(
-            `[Job ${jobId}] S2 lane dispatch failed; leaving the GPU call to finish:`,
-            err instanceof Error ? err.message : err
-          );
-        }
-      }
-    }
-
     if (isEdgeOrGoogleProvider(providerId) && edgeGate) {
       // Rolling pool for Edge / Google: a slot claims the next claimable
       // section as soon as the previous one finishes, so the lanes stay full
@@ -5474,49 +4391,6 @@ async function runClaimedTick(
       };
     }
 
-    if (cloneColdSeen) {
-      const outcome = await deferForColdClonePool({
-        jobId,
-        lease,
-        job,
-        stagedCount: readyCount(segments),
-        releaseQueued: cloneHoldQueued,
-      });
-      if (outcome.park) {
-        return {
-          done: false,
-          busy: true,
-          deferred: true,
-          nextIndex: job.next_section_index ?? 0,
-          total: job.total_sections ?? 0,
-        };
-      }
-    } else if (cloneProviderFaultSeen && clonePin === "modal") {
-      // Modal answered with a hard error. That is neither cold nor this book's
-      // fault, so it must not burn the cold clock: wait out the defer and,
-      // if the fault is still there when the budget is spent, fail the book.
-      // The provider's own message is carried into the log so the real cause
-      // (`TypeError: ... metadata_errors` on `job 5f09ee0e`) is visible
-      // instead of "Modal clone already retried".
-      console.warn(
-        `[Job ${jobId}] Modal provider fault this tick: ${cloneProviderFaultSeen}`
-      );
-      const outcome = await deferForProviderFault({
-        jobId,
-        lease,
-        job,
-        message: cloneProviderFaultSeen,
-      });
-      if (outcome.park) {
-        return {
-          done: false,
-          busy: true,
-          deferred: true,
-          nextIndex: job.next_section_index ?? 0,
-          total: job.total_sections ?? 0,
-        };
-      }
-    }
   }
 
   if (edgeGate) bindEdgeGoogleGate(null);
@@ -5643,7 +4517,6 @@ async function runClaimedTick(
       // 5 of 11 sections, 510 s of a 1,069 s source). The stored audio and the
       // section rows are untouched, so nothing a listener can already hear is
       // lost, and `failed` is the status the UI already labels as not done.
-      forgetModalCloneJob(jobId);
       const publishedStatus = complete ? "ready" : "failed";
       const failureMessage = complete
         ? null
@@ -6025,7 +4898,7 @@ async function runClaimedTick(
     ]
   );
 
-  return { done: false, nextIndex, total, yieldSlot: handGpuOff };
+  return { done: false, nextIndex, total, yieldSlot: false };
   } finally {
     // A playlist repair still copying when the tick returns writes
     // `live.m3u8` into the next run on this job. Wait it out, but a writer
@@ -6034,8 +4907,9 @@ async function runClaimedTick(
     if (playlistRepairLoop) {
       await Promise.race([
         (async () => {
-          while (playlistRepairLoop) {
-            const pending = playlistRepairLoop;
+          for (;;) {
+            const pending = playlistRepairLoop as Promise<void> | null;
+            if (!pending) break;
             await pending.catch(() => undefined);
             if (playlistRepairLoop === pending) playlistRepairLoop = null;
           }
@@ -6045,6 +4919,17 @@ async function runClaimedTick(
     }
     leaveKokoroGpuWarm();
   }
+}
+
+async function writeWithLease(
+  jobId: string,
+  token: string,
+  sql: string,
+  args: (string | number | null)[]
+): Promise<void> {
+  const guarded = /\bdeleted_at\b/.test(sql) ? sql : `${sql} AND deleted_at IS NULL`;
+  const result = await execute(guarded, [...args, jobId, token]);
+  if (result.rowsAffected === 0) throw new LeaseLostError(jobId);
 }
 
 const STORED_GOOGLE_STOPPED =
@@ -6133,7 +5018,6 @@ async function failJob(
 ): Promise<void> {
   console.error(`[Job ${jobId}] failed: ${message}`);
   releaseJobFlights(jobId);
-  forgetModalCloneJob(jobId);
   await releaseLease(jobId, lease, {
     status: "failed",
     errorMessage: message,
@@ -6241,9 +5125,6 @@ async function synthesizeChecked(
   try {
     checked = await synthesizeSettled(sectionArgs, rate);
   } catch (err) {
-    if (err instanceof ModalCloneHeldError) {
-      return { ok: false, error: err.message, held: true };
-    }
     const { RemoteCallRefused } = await import("@/lib/remote/layer");
     if (err instanceof RemoteCallRefused) {
       return { ok: false, error: err.message, held: true };
@@ -6319,21 +5200,15 @@ async function synthesizeSettled(
 ): Promise<SynthesisFailure | SynthesisSuccess> {
   const first = await synthesizeSection(args);
   if (!first.ok) return first;
-  const voiceId = args.catalog?.id ?? args.voiceId;
-  // Kokoro and an S2 clone do not transcribe. OmniVoice transcript QA is
-  // queued after the section is stored and is not this await. Silence is
+  // Kokoro and an OmniVoice clone do not transcribe here. OmniVoice
+  // transcript QA is queued after the section is stored. Silence is
   // already retried inside synthesizeSection. Duration and truncation get
   // one more take.
   const skipTranscript =
     isKokoroCpuProvider(args.provider.id) ||
-    args.clonePin === "modal" ||
-    args.clonePin === "omnivoice" ||
-    (args.clonePin !== "fish" && usesModalClone(voiceId));
+    args.clonePin === "omnivoice";
   if (skipTranscript) {
-    const modalClone =
-      args.clonePin === "modal" ||
-      args.clonePin === "omnivoice" ||
-      usesModalClone(voiceId);
+    const modalClone = args.clonePin === "omnivoice";
     const settled = await settleTakeWithoutTranscript({
       jobId: args.jobId,
       index: args.index,
@@ -6348,9 +5223,7 @@ async function synthesizeSettled(
       rate,
       why: isKokoroCpuProvider(args.provider.id)
         ? "kokoro"
-        : args.clonePin === "omnivoice"
-          ? "omnivoice"
-          : "s2",
+        : "omnivoice",
       truncated: (durationSec) => {
         if (!modalClone || durationSec == null || !(durationSec > 0)) return false;
         return cloneTakeIsTruncated({
@@ -6872,34 +5745,8 @@ async function synthesizeSection(args: {
           await new Promise((r) => setTimeout(r, err.retryAfterMs));
           continue;
         }
-        if (err instanceof ModalCloneHeldError) {
-          return { ok: false, error: err.message, held: true };
-        }
-        if (err instanceof ModalCloneColdError) {
-          // The pool is empty, not broken. Stop retrying this section in this
-          // tick: every attempt would open another container that is still
-          // restoring, and the book is parked by the caller.
-          return {
-            ok: false,
-            error: err.message,
-            cold: true,
-          };
-        }
         if (err instanceof ModalWorkspaceDisabledError) {
           throw err;
-        }
-        if (err instanceof ModalCloneProviderError) {
-          // Modal answered, and the answer was an error (`job 5f09ee0e`: the
-          // reference decoder raised TypeError and every lane returned 500).
-          // Retrying the same request cannot fix that, and it is *not* a cold
-          // placement, so it must not park the book on the cold clock. Hand the
-          // provider's message up so the tick follows the existing defer →
-          // fallback path and the book is not failed with a spent retry.
-          lastError = err.message;
-          console.error(
-            `[Job ${args.jobId}] section ${args.index} Modal provider fault: ${lastError}`
-          );
-          return { ok: false, error: lastError, providerFault: true };
         }
         if (err instanceof ModalCloneReferenceError) {
           // A bad sample or empty transcript will fail the same way forever.
@@ -7160,18 +6007,6 @@ async function hasOtherRunnableTakehome(jobId: string): Promise<boolean> {
  * Playback uses the contiguous ready prefix, so a call stays inside the
  * audio that listener has not played yet.
  */
-async function cloneSharePartner(jobId: string): Promise<{
-  id: string;
-  first_section_at: number | null;
-  segments_json: string | null;
-} | null> {
-  return queryOne(
-    `SELECT id, first_section_at, segments_json FROM jobs
-     WHERE id = ? AND deleted_at IS NULL AND job_kind = 'takehome'`,
-    [jobId]
-  );
-}
-
 /**
  * Wall time left at the player's fastest rate: delivered audio / 1.5,
  * minus elapsed wall. `first_section_at` is unix seconds. Elapsed time

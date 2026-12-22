@@ -22,7 +22,7 @@ the worker masters it as before.
 
 The text below describes the torch runtime where it differs.
 
-A separate app from echomancer-cpu and echomancer-s2-clone. It is the same
+A separate app from echomancer-cpu and echomancer-omnivoice. It is the same
 `echomancer-sowell` app the Walter/George voices already ship from: Renaming
 Walter is a copy change, Drew is a second resident model on that app, and
 Heart is the stock `af_heart` pack on the same base model as George. None

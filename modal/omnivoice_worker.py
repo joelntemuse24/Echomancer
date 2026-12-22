@@ -1,4 +1,4 @@
-"""OmniVoice zero-shot clone on a serverless GPU. Not the S2 app.
+"""OmniVoice zero-shot clone on a serverless GPU.
 
 Separate Modal app (`echomancer-omnivoice` by default). GPU only: L4 unless
 `OMNIVOICE_GPU=A10G`. `min_containers` is 0. The idle window defaults to

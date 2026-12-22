@@ -53,7 +53,7 @@ export interface RouteTakehomeWorkerInput {
   warmCapacity?: (
     pools: string[]
   ) => Promise<Record<string, string>> | Record<string, string>;
-  /** OmniVoice `{warm:true}` plus the hold. Not S2. */
+  /** OmniVoice `{warm:true}` plus the hold. */
   prepareCloneReference?: (userId: string, catalogVoiceId: string) => void;
   warmOmniVoice?: (userId: string, holdMs?: number, tabId?: string | null) => void;
   /** A tab is visible again. Does not start a container. */
@@ -326,7 +326,7 @@ export async function routeTakehomeWorkerRequest(
       if (Array.isArray(parsed.pools)) {
         pools = parsed.pools.filter(
           (pool) =>
-            pool === "cpu" || pool === "kokoro" || pool === "s2"
+            pool === "cpu" || pool === "kokoro"
         );
       }
     } catch {

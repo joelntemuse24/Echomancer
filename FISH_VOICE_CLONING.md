@@ -71,8 +71,7 @@ audio as soon as the first chunks arrive — no wait for a full unary preview.
 Selecting a clone the person already made plays the stored clip. The picker
 asks `GET /api/tts/clones/[id]/preview`, which reads storage and, when nothing
 is stored, asks the worker for one Fish bake of `PREVIEW_TEXT`. The bytes are
-this clone's own `reference_id` and are stored under the `fish` key. The S2
-pool is not involved. A later poll does not start another bake. After a
+this clone's own `reference_id` and are stored under the `fish` key. A later poll does not start another bake. After a
 failure the row shows Try again; that `POST` waits out the backoff and then
 bakes once more. Creating the clone enqueues the same bake. An older clone
 with no preview bakes on the first Play.
@@ -82,7 +81,7 @@ Two key families, and why:
 | Recipe | Holds | Written by |
 |--------|-------|-----------|
 | `clone-preview-v2-<engine>` (`s2-pro` / `fish`) | A take from a known engine | New bakes write `fish` only. An older `s2-pro` file is still read. |
-| `clone-preview-v1` (engine-free, legacy) | The Fish 2.1 Pro previews rendered before the S2 pool existed | Nothing, today — read-only |
+| `clone-preview-v1` (engine-free, legacy) | The Fish 2.1 Pro previews rendered before the current fish key | Nothing, today — read-only |
 
 Lookup tries the fish v2 key, then the legacy engine-free key, then an older
 `s2-pro` v2 key. Both real engines speak the reference Fish trained, so a
@@ -100,7 +99,7 @@ minutes. A later list does not stat, and it does not bake.
 
 Drama 3 has no key, so a take from that path can never be served as this
 clone's preview. On 2026-11-06 a Drama 3 fallback render was stored under an
-S2 key and then served as "the S2 preview"; the recipe bump and the single
+preview key and then served as this clone's preview; the recipe bump and the single
 write path (`fish` only) make that recurrence impossible.
 
 `tts/clone-preview.ts` owns the text and speed both routes derive, so the key
@@ -109,13 +108,13 @@ always matches. A clone's one-liner ignores the person's delivery preferences
 honouring them in one route and not the other would miss the stored file and
 re-synthesize on every tap.
 
-The preview bake does not wait on the S2 pool. Books still may.
+The preview bake does not wait on a clone GPU.
 
 ### There is no substitute voice
 
 The bake passes `cloneProviderPin: "fish"` and `allowFallback: false`. A Fish
 failure is an error, not a take from another engine, and it is not a cold-GPU
-error. An S2 or OmniVoice failure does not continue on Fish.
+error. An OmniVoice failure does not continue on Fish.
 Drama 3 was a different voice and is gone.
 
 We intentionally **do not** proxy Fish's WebSocket `/v1/tts/live` on Vercel:

@@ -58,13 +58,13 @@ const JOB_COLUMNS: { name: string; def: string }[] = [
   { name: "last_section_at", def: "INTEGER" },
   { name: "download_ready_at", def: "INTEGER" },
   { name: "stream_timeline_json", def: "TEXT" },
-  // Clone engine this book is committed to (`modal` | `fish`). Written once,
-  // so a section that falls back cannot change the narrator halfway through
-  // the book. `drama3` is a legacy value only: it is re-pinned to `modal` or
-  // `fish` on the next tick, because Drama 3 no longer renders a clone.
+  // Clone engine this book is committed to (`omnivoice` | `fish`). Written once,
+  // so a later section cannot change the narrator. `modal` and `drama3` are
+  // legacy values: `drama3` is re-pinned to Fish, and an unfinished `modal`
+  // book is stopped rather than spoken on another engine.
   { name: "provider_pin", def: "TEXT" },
-  // Unix time this book started waiting for a cold GPU pool. Null when it is
-  // not waiting. The tick defers while now - start < MODAL_S2_DEFER_MS.
+  // Unix time this book started waiting for a cold clone GPU. Null when it is
+  // not waiting. OmniVoice uses this clock for its cold retry budget.
   { name: "clone_wait_started_at", def: "INTEGER" },
   // Unix time before which the drain must not claim this book. Set when
   // the book is waiting on CPU or a full provider cap so the same row
@@ -221,9 +221,8 @@ const CLONED_VOICE_COLUMNS: { name: string; def: string }[] = [
   { name: "source_start_sec", def: "REAL" },
   { name: "source_end_sec", def: "REAL" },
   { name: "source_consented_at", def: "INTEGER" },
-  // Spoken text of the reference clip. The self-hosted S2-Pro clone path needs
-  // it (a reference without a transcript is ignored), and passing it saves a
-  // Whisper load per cold call. Null rows are transcribed on demand.
+  // Spoken text of the reference clip. OmniVoice needs it, and passing it
+  // saves a transcription per cold call. Null rows are transcribed on demand.
   { name: "reference_transcript", def: "TEXT" },
   // Preview bake ledger. One Fish render per user action. `terminal` stops
   // Play from enqueueing again; `not_before` is the backoff before Retry.

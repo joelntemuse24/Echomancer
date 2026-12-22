@@ -119,7 +119,7 @@ async function executeMaster(row: CpuTaskRow): Promise<void> {
   if (!row.input_path || !row.output_path) throw new Error("master task is missing a path");
   const payload = parsePayload(row.payload_json);
   const extension = typeof payload.extension === "string" ? payload.extension : "mp3";
-  const chain = payload.chain === "s2" ? "s2" : "podcast";
+  const chain = "podcast";
   const audio = await downloadFile(row.input_path);
   const mastered = await masterSectionBuffer(audio, extension, process.env, chain);
   if (!mastered) throw new Error("mastering returned no audio");

@@ -2,7 +2,7 @@
 and the OmniVoice clone reference cut (Cohere Transcribe 2 Nano, baked into
 the image).
 
-This is a separate app from `echomancer-s2-clone`. Deploying it does not
+This is a separate app from OmniVoice and Kokoro. Deploying it does not
 reset the GPU autoscaler. There is no GPU on this app.
 
     modal deploy modal/cpu_worker.py
@@ -104,7 +104,7 @@ FUNCTION_TIMEOUT_S = max(TIMEOUT_S, CONCAT_TIMEOUT_S)
 # Context is the repository root, not workers/cpu/. The Dockerfile copies
 # package.json and the app from that root. Modal otherwise uses the
 # Dockerfile's own directory, and the image would not contain the worker.
-# FastAPI is the next image layer. Pin matches the S2 web image. The
+# FastAPI is the next image layer. Pin matches the other Modal web images. The
 # Dockerfile has already made this apt interpreter accept that pip
 # (and a later uv --system install) without a per-layer flag.
 _ROOT = Path(__file__).resolve().parents[1]

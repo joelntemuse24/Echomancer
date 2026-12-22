@@ -26,20 +26,12 @@ import { deleteJob } from "@/lib/turso/jobs";
 import {
   ProviderSlotBusyError,
   readProviderThrottle,
-  releaseProviderSlot,
   tryAcquireProviderSlot,
   writeProviderThrottle,
   type SlotSql,
 } from "@/lib/tts/provider-slots";
 import { beginLiveFish } from "@/lib/tts/fish-slots";
 import { noteEdgeGoogleThrottle, resetEdgeGoogleThrottle } from "@/lib/tts/section-concurrency";
-import {
-  resetModalCloneRuntimeForTests,
-  synthesizeModalClone,
-  synthesizeModalClonePreview,
-} from "@/lib/tts/providers/modal-clone";
-import { setModalCloneWarmSpawnerForTests } from "@/lib/tts/providers/modal-clone-warm";
-import { startFishHttpStream } from "@/lib/tts/providers/fish";
 import { ffmpegCpuCap, tryCpuSlot } from "@/lib/cpu/task-slot";
 
 const appDb: SlotSql = {
@@ -77,101 +69,12 @@ function runChild(args: string[], url: string): Promise<string> {
 
 afterEach(() => {
   resetEdgeGoogleThrottle();
-  resetModalCloneRuntimeForTests();
-  setModalCloneWarmSpawnerForTests(null);
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("generation permits", () => {
-  it("refuses a per-section Modal call before any fetch when the lanes are full", async () => {
-    await resetDatabase();
-    vi.stubEnv("MODAL_S2_TOKEN", "test-token");
-    vi.stubEnv("MODAL_S2_SECTION_CONCURRENCY", "1");
-    vi.stubEnv("MODAL_S2_WARM_HOOK", "0");
-    const fetchMock = vi.fn<typeof fetch>();
-    vi.stubGlobal("fetch", fetchMock);
-    const held = await tryAcquireProviderSlot(appDb, {
-      provider: "modal-clone",
-      cap: 1,
-      ownerToken: "other-worker",
-      ttlSeconds: 90,
-    });
-    expect(held).toBe(0);
-    await expect(
-      synthesizeModalClone({
-        text: "One quiet sentence.",
-        voiceId: "private",
-        catalogVoiceId: "clone:saved",
-      })
-    ).rejects.toBeInstanceOf(ProviderSlotBusyError);
-    expect(fetchMock).not.toHaveBeenCalled();
-    await releaseProviderSlot(appDb, {
-      provider: "modal-clone",
-      slotId: 0,
-      ownerToken: "other-worker",
-    });
-  });
-
-  it("does not fall a full Modal lane through to Fish", async () => {
-    await resetDatabase();
-    vi.stubEnv("MODAL_S2_TOKEN", "test-token");
-    vi.stubEnv("MODAL_S2_TTS_URL", "https://example.invalid");
-    vi.stubEnv("MODAL_S2_SECTION_CONCURRENCY", "1");
-    vi.stubEnv("MODAL_S2_WARM_HOOK", "0");
-    vi.stubEnv("FISH_API_KEY", "test-fish");
-    vi.stubEnv("CLONE_TTS_PROVIDER", "modal");
-    const fetchMock = vi.fn<typeof fetch>();
-    vi.stubGlobal("fetch", fetchMock);
-    await tryAcquireProviderSlot(appDb, {
-      provider: "modal-clone",
-      cap: 1,
-      ownerToken: "other-worker",
-      ttlSeconds: 90,
-    });
-    await expect(
-      startFishHttpStream({
-        text: "One quiet sentence.",
-        voiceId: "private",
-        catalogVoiceId: "clone:saved",
-        allowFallback: true,
-      })
-    ).rejects.toBeInstanceOf(ProviderSlotBusyError);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("holds the preview lane only after the pool is warm", async () => {
-    await resetDatabase();
-    vi.stubEnv("MODAL_S2_TOKEN", "test-token");
-    vi.stubEnv("MODAL_S2_TTS_URL", "https://batch.example");
-    vi.stubEnv("MODAL_S2_READY_URL", "https://ready.example");
-    vi.stubEnv("MODAL_S2_SECTION_CONCURRENCY", "1");
-    vi.stubEnv("MODAL_S2_WARM_HOOK", "0");
-    setModalCloneWarmSpawnerForTests(() => {});
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        JSON.stringify({ ready: true, warm_containers: 1, build: "abc" }),
-        { headers: { "Content-Type": "application/json" } }
-      )
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    await tryAcquireProviderSlot(appDb, {
-      provider: "modal-clone",
-      cap: 1,
-      ownerToken: "other-worker",
-      ttlSeconds: 90,
-    });
-    await expect(
-      synthesizeModalClonePreview({
-        text: "One quiet sentence.",
-        voiceId: "private",
-        catalogVoiceId: "clone:saved",
-      })
-    ).rejects.toBeInstanceOf(ProviderSlotBusyError);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
   it("stops the sixth live Fish request and lets it in after a release", async () => {
     await resetDatabase();
     const ends: Array<() => Promise<void>> = [];
@@ -388,8 +291,8 @@ describe("two processes", () => {
     const url = `file:${path.join(dir, "cap.db")}`;
     await runChild(["migrate", url], url);
     const [left, right] = await Promise.all([
-      runChild(["slot", url, "proc-a", "modal-clone", "1"], url),
-      runChild(["slot", url, "proc-b", "modal-clone", "1"], url),
+      runChild(["slot", url, "proc-a", "fish", "1"], url),
+      runChild(["slot", url, "proc-b", "fish", "1"], url),
     ]);
     const slots = [left, right].map((line) => {
       const parsed = JSON.parse(line.split("\n").at(-1) || "{}") as { slot: number | null };

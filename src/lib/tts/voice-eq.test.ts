@@ -4,10 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   MASTER_LOUDNORM_I,
-  MASTER_LOUDNORM_TP,
-  MODAL_S2_MASTERING,
   masterProfessionalAf,
-  masterS2Af,
 } from "./mastering";
 import {
   VOICE_EQ_BANDS,
@@ -177,7 +174,7 @@ describe("voice EQ response", () => {
   });
 
   it.skipIf(!hasFfmpeg)(
-    "keeps the loudness target and true peak of both mastering chains",
+    "keeps the loudness target and true peak of the podcast chain",
     () => {
       const off = { TTS_VOICE_EQ: "0" } as NodeJS.ProcessEnv;
       const podcastOn = measureDelivery(masterProfessionalAf());
@@ -189,16 +186,6 @@ describe("voice EQ response", () => {
       }
       expect(Math.abs(podcastOn.integrated - podcastOff.integrated)).toBeLessThanOrEqual(1);
       expect(Math.abs(podcastOn.truePeak - podcastOff.truePeak)).toBeLessThanOrEqual(1);
-
-      const s2On = measureDelivery(masterS2Af());
-      const s2Off = measureDelivery(masterS2Af(off));
-      for (const reading of [s2On, s2Off]) {
-        expect(reading.integrated).toBeGreaterThan(MODAL_S2_MASTERING.loudnormI - 1.5);
-        expect(reading.integrated).toBeLessThan(MODAL_S2_MASTERING.loudnormI + 1.5);
-        expect(reading.truePeak).toBeLessThanOrEqual(MASTER_LOUDNORM_TP);
-      }
-      expect(Math.abs(s2On.integrated - s2Off.integrated)).toBeLessThanOrEqual(1);
-      expect(Math.abs(s2On.truePeak - s2Off.truePeak)).toBeLessThanOrEqual(1);
     }
   );
 });

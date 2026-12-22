@@ -18,7 +18,7 @@ import { execute, queryOne } from "@/lib/turso";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
 import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
-import { ModalCloneReferenceError } from "@/lib/tts/providers/modal-clone";
+import { ModalCloneReferenceError } from "@/lib/tts/clone-reference";
 import {
   omnivoiceSpeechSpeed,
   referenceWindowForWords,
@@ -248,7 +248,7 @@ export async function prepareOwnedOmniVoiceReference(userId: string, catalogVoic
  * Both paths are best-effort — the first use builds the reference again
  * if this did not land.
  *
- * An explicit Fish or S2 choice skips the work. The worker also skips it
+ * An explicit Fish choice skips the work. The worker also skips it
  * when OmniVoice is not the engine there.
  */
 export async function prepareCloneReferenceForUse(opts: {

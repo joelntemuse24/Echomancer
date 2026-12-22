@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { createWavHeader } from "@/lib/tts/pcm-wav";
 import { audioDurationSeconds } from "@/lib/tts/mp3-duration";
-import { MASTER_LOUDNORM_I, MODAL_S2_MASTERING } from "@/lib/tts/mastering";
+import { MASTER_LOUDNORM_I } from "@/lib/tts/mastering";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
 
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
@@ -58,13 +58,6 @@ describe("short section mastering", () => {
       expect(podcastLevel.integrated).toBeGreaterThan(MASTER_LOUDNORM_I - 1.5);
       expect(podcastLevel.integrated).toBeLessThan(MASTER_LOUDNORM_I + 1.5);
       expect(podcastLevel.truePeak).toBeLessThanOrEqual(-1);
-
-      const s2 = await masterSectionBuffer(wav, "wav", env, "s2");
-      expect(s2).toBeTruthy();
-      const s2Level = measureMp3(s2!);
-      expect(s2Level.integrated).toBeGreaterThan(MODAL_S2_MASTERING.loudnormI - 1.5);
-      expect(s2Level.integrated).toBeLessThan(MODAL_S2_MASTERING.loudnormI + 1.5);
-      expect(s2Level.truePeak).toBeLessThanOrEqual(MODAL_S2_MASTERING.loudnormTp + 0.5);
     }
   );
 });

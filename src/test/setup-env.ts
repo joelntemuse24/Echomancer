@@ -48,8 +48,6 @@ delete process.env.STRIPE_PRICE_PREMIUM;
 delete process.env.MODAL_TOKEN_ID;
 delete process.env.MODAL_TOKEN_SECRET;
 delete process.env.MODAL_PROFILE;
-delete process.env.MODAL_S2_WARM_CMD;
-delete process.env.MODAL_S2_WARM_HOOK;
 // A spawned `modal` CLI reads ~/.modal.toml when this is unset.
 {
   const modalConfig = path.join(process.env.STORAGE_PATH, "empty-modal.toml");

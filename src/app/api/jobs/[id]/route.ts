@@ -11,7 +11,6 @@ import {
   scheduleDeletedJobPurge,
   softDeleteJob,
 } from "@/lib/jobs/delete-owned-job";
-import { forgetModalCloneJob } from "@/lib/tts/providers/modal-clone";
 import { serializeJob } from "@/lib/jobs/serialize";
 import { withDirectDownloadUrl } from "@/lib/jobs/direct-download";
 import { resumeFields } from "@/lib/player/playback-position";
@@ -36,10 +35,15 @@ import { advanceStuckExtract } from "@/lib/jobs/dispatch-extract";
 import { getUploadByStoragePath, uploadStatus } from "@/lib/turso/uploads";
 import {
   lowestUnreadyIndex,
+  modalPinNeedsSynthesis,
   parseSegmentMap,
   readyCount,
   reopenFailedSegments,
 } from "@/lib/tts/section-index";
+import {
+  parseCloneProviderPin,
+  RETIRED_CLONE_ENGINE_MESSAGE,
+} from "@/lib/tts/clone-provider-pin";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
 import { recoveryHoldReason } from "@/lib/modal/workspace-disabled";
@@ -221,7 +225,6 @@ export async function DELETE(
     // long book can outlast this function; a retry of an already-deleted row
     // still reaches this point and purges again.
     await softDeleteJob(job.id, job.user_id);
-    forgetModalCloneJob(job.id);
     // Stop a finalize that is already in flight before its files go away. A
     // worker holds the lease and would otherwise publish (`ready`) a row the
     // user just deleted, or upload a full file long after the delete.
@@ -291,6 +294,21 @@ export async function PATCH(
         { error: "Can only retry failed jobs" },
         { status: 400 }
       );
+    }
+    if (parseCloneProviderPin(job.provider_pin) === "modal") {
+      const stored = parseSegmentMap(
+        typeof job.segments_json === "string" ? job.segments_json : null
+      );
+      const storedTotal =
+        typeof job.total_sections === "number" && job.total_sections > 0
+          ? job.total_sections
+          : stored.length;
+      if (modalPinNeedsSynthesis(stored, storedTotal)) {
+        return NextResponse.json(
+          { error: RETIRED_CLONE_ENGINE_MESSAGE },
+          { status: 409 }
+        );
+      }
     }
     const held = recoveryHoldReason(
       typeof job.error_message === "string" ? job.error_message : null

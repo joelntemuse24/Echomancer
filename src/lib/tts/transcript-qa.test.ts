@@ -577,7 +577,7 @@ describe("settleTakeWithoutTranscript", () => {
       sourceText: text,
       first: { audio: Buffer.alloc(2000, 3), contentType: "audio/wav", durationSec: 30 },
       rate: { chars: 0, seconds: 0 },
-      why: "s2",
+      why: "omnivoice",
       synthesize: async () => {
         calls += 1;
         return null;
@@ -595,7 +595,7 @@ describe("settleTakeWithoutTranscript", () => {
       sourceText: text,
       first: { audio: Buffer.alloc(2000, 4), contentType: "audio/mpeg", durationSec: 30 },
       rate: { chars: 0, seconds: 0 },
-      why: "s2",
+      why: "omnivoice",
       truncated: () => true,
       synthesize: async () => {
         calls += 1;
@@ -615,7 +615,7 @@ describe("settleTakeWithoutTranscript", () => {
       sourceText: text,
       first: long,
       rate: { chars: 0, seconds: 0 },
-      why: "s2",
+      why: "omnivoice",
       synthesize: async () => {
         longCalls += 1;
         return null;
@@ -633,7 +633,7 @@ describe("settleTakeWithoutTranscript", () => {
       sourceText: text,
       first: { audio: Buffer.alloc(2000, 8), contentType: "audio/mpeg", durationSec: 1 },
       rate: { chars: 0, seconds: 0 },
-      why: "s2",
+      why: "omnivoice",
       synthesize: async () => {
         calls += 1;
         return { audio: Buffer.alloc(2000, 9), contentType: "audio/mpeg", durationSec: 30 };

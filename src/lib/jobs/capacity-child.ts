@@ -21,7 +21,7 @@ process.env.VITEST = "1";
 async function main(): Promise<void> {
   if (mode === "slot") {
     const owner = process.argv[4] || "owner";
-    const provider = process.argv[5] || "modal-clone";
+    const provider = process.argv[5] || "fish";
     const cap = Number(process.argv[6] || "1");
     const { createClient } = await import("@libsql/client");
     const { tryAcquireProviderSlot } = await import("@/lib/tts/provider-slots");

@@ -4,7 +4,6 @@
  *
  * Each section gets the podcast chain (EQ, light de-esser, the shared
  * voice curve, loudnorm to −16 LUFS) and is stored as mono 128 kbps MP3.
- * S2 sections use their spectral chain, the same voice curve, and −19.
  * At 3 seconds and above, loudnorm is measured and then applied
  * linearly. Under that, ffmpeg's linear loudnorm sits quiet of the
  * target (about −32 LUFS on ffmpeg 5.1, still ~2–3 LU quiet on 6.1/7.1),
@@ -58,9 +57,6 @@ import {
   masterProfessionalLinearAf,
   masterPreLoudnormAf,
   masterProfessionalMeasureAf,
-  masterS2Af,
-  masterS2LinearAf,
-  masterS2MeasureAf,
   parseLoudnormProbe,
   planSectionLoudness,
   sectionLoudnessTarget,
@@ -240,12 +236,7 @@ export async function masterSectionBuffer(
   audio: Buffer,
   extension: string,
   env: NodeJS.ProcessEnv = process.env,
-  /**
-   * S2-Pro clones get their own spectral chain and the audiobook loudness
-   * target. The container already applied the spectrum, so this pass is
-   * idempotent on shape and only adds the measured gain.
-   */
-  chain: "podcast" | "s2" = "podcast"
+  _chain: "podcast" | "s2" = "podcast"
 ): Promise<Buffer | null> {
   const deadline = Date.now() + 180_000;
   const remaining = () => {
@@ -282,7 +273,7 @@ export async function masterSectionBuffer(
           "-ac",
           "1",
           "-af",
-          masterPreLoudnormAf(chain, env),
+          masterPreLoudnormAf("podcast", env),
           "-ar",
           String(SAMPLE_RATE),
           "-f",
@@ -304,14 +295,14 @@ export async function masterSectionBuffer(
             "-ac",
             "1",
             "-af",
-            chain === "s2" ? masterS2Af(env) : masterProfessionalAf(env),
+            masterProfessionalAf(env),
             ...mp3Args,
           ],
           env,
           remaining()
         );
       } else {
-        const target = sectionLoudnessTarget(chain);
+        const target = sectionLoudnessTarget("podcast");
         await runFfmpeg(
           [
             "-f",
@@ -331,7 +322,7 @@ export async function masterSectionBuffer(
         );
       }
     } else {
-      const measureAf = chain === "s2" ? masterS2MeasureAf() : masterProfessionalMeasureAf();
+      const measureAf = masterProfessionalMeasureAf();
       const measured = await withFfmpegSlot(() =>
         runChild(
           ffmpegBin(env),
@@ -341,12 +332,8 @@ export async function masterSectionBuffer(
       );
       const probe = parseLoudnormProbe(measured.stderr || "");
       const applyAf = probe
-        ? chain === "s2"
-          ? masterS2LinearAf(probe)
-          : masterProfessionalLinearAf(probe)
-        : chain === "s2"
-          ? masterS2Af()
-          : masterProfessionalAf();
+        ? masterProfessionalLinearAf(probe)
+        : masterProfessionalAf();
       await runFfmpeg(
         ["-i", src, "-ac", "1", "-af", applyAf, ...mp3Args],
         env,

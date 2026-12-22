@@ -17,7 +17,6 @@ import {
 } from "@/lib/tts/schema-migrate";
 import { resetCpuTaskTableCache } from "@/lib/cpu/tasks";
 import { resetProviderSlotTableCache } from "@/lib/tts/provider-slots";
-import { resetModalGpuLeaseCache } from "@/lib/tts/providers/modal-gpu-lease";
 import { resetRateLimitTableCache } from "@/lib/rate-limit";
 import { resetBillingSchemaCache } from "@/lib/billing/store";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/session";
@@ -41,7 +40,6 @@ export async function resetDatabase(): Promise<void> {
   resetTakehomeIdentityCache();
   resetTakehomeFairnessCache();
   resetProviderSlotTableCache();
-  resetModalGpuLeaseCache();
   resetCpuTaskTableCache();
   resetBillingSchemaCache();
   await resetLocalStorageRoot();

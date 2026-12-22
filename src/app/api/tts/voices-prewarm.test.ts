@@ -1,5 +1,5 @@
 /**
- * The voice list must not ask the worker to restore an S2 container.
+ * The voice list must not ask the worker to restore a clone container.
  * A preview is a stored MP3. A clone book restores on its own tick.
  */
 
@@ -20,7 +20,6 @@ vi.mock("next/server", async (importOriginal) => {
 import { GET as voicesGet } from "@/app/api/tts/voices/route";
 import { execute } from "@/lib/turso";
 import { buildRequest, resetDatabase } from "@/test/harness";
-import { BATCH_HOST } from "@/lib/tts/providers/modal-endpoints.fixture";
 
 const USER = "user_" + "c".repeat(32);
 
@@ -33,7 +32,6 @@ describe("voice list clone prewarm", () => {
     await resetDatabase();
     pending.length = 0;
     process.env.FISH_API_KEY = "test-fish";
-    process.env.MODAL_S2_TTS_URL = BATCH_HOST;
     process.env.WORKER_URL = "https://worker.test";
     process.env.WORKER_SECRET = "s3cret";
     delete process.env.CLONE_TTS_PROVIDER;
@@ -42,7 +40,6 @@ describe("voice list clone prewarm", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     delete process.env.FISH_API_KEY;
-    delete process.env.MODAL_S2_TTS_URL;
     delete process.env.WORKER_URL;
     delete process.env.WORKER_SECRET;
     delete process.env.CLONE_TTS_PROVIDER;

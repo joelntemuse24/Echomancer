@@ -61,8 +61,6 @@ const ANNOTATED = [
 afterEach(() => {
   delete process.env.FISH_S2_PERFORMANCE;
   delete process.env.FISH_S2_HOSTED_SAMPLING;
-  delete process.env.MODAL_S2_SAMPLING;
-  delete process.env.MODAL_S2_TTS_URL;
   delete process.env.CLONE_TTS_PROVIDER;
   clearFishPerformanceMarks();
 });
@@ -235,11 +233,7 @@ describe("fish performance flag", () => {
     expect(takehomeCacheVariant("fish", "standard")).toBe("fish-plain-v1");
     process.env.FISH_S2_PERFORMANCE = "1";
     expect(takehomeCacheVariant("fish", "standard")).toBe("fish-performance-v1");
-    process.env.MODAL_S2_TTS_URL = "https://example.modal.run";
-    process.env.CLONE_TTS_PROVIDER = "modal";
-    expect(takehomeCacheVariant("fish", "clone:abc")).toMatch(/-perf$/);
-    delete process.env.MODAL_S2_TTS_URL;
-    delete process.env.CLONE_TTS_PROVIDER;
+    expect(takehomeCacheVariant("fish", "clone:abc")).toBe("fish-performance-v1");
   });
 
   it("hashes the spoken script only while the flag is on", () => {
@@ -280,8 +274,6 @@ describe("fish performance flag", () => {
     expect(fishHostedSampling()).toBeNull();
     process.env.FISH_S2_HOSTED_SAMPLING = "1";
     expect(fishHostedSampling()).toEqual({ temperature: 0.9, topP: 0.9 });
-    process.env.MODAL_S2_SAMPLING = "2,0";
-    expect(fishHostedSampling()).toEqual({ temperature: 1, topP: 0.06 });
   });
 
   it("stashes marks for the upload without a second read", () => {

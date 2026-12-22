@@ -1,7 +1,7 @@
 /**
  * Shared remote-call layer.
  *
- * Every paid path (S2 clone GPU, Fish, Kokoro CPU, Modal CPU, previews,
+ * Every paid path (Fish, Kokoro CPU, OmniVoice, Modal CPU, previews,
  * prewarm) admits work here. The layer owns:
  *
  * - single-flight per (provider, book, section): a second start joins the
@@ -180,11 +180,9 @@ export function haltBook(jobId: string, reason: string): void {
  * Close this book's open in-memory flights that have no remote call id.
  *
  * A Kokoro HTTP call lives only in this process. Left `still_live`, it
- * blocks the same section. An S2 flight is left alone even when it has
- * no call id yet, because forgetting it lets the next tick boot a second
- * GPU. A flight that already has a call id stays too: drain cancels that
- * id. `resume` also clears a halt, so Retry can admit a new call. A
- * flight that is already terminal is left as it is.
+ * blocks the same section. A flight that already has a call id stays:
+ * drain cancels that id. `resume` also clears a halt, so Retry can admit
+ * a new call. A flight that is already terminal is left as it is.
  */
 export function releaseJobFlights(jobId: string, opts?: { resume?: boolean }): number {
   if (!jobId) return 0;
@@ -192,10 +190,6 @@ export function releaseJobFlights(jobId: string, opts?: { resume?: boolean }): n
   let released = 0;
   for (const flight of [...flights.values()]) {
     if (flight.jobId !== jobId) continue;
-    // An S2 submit can still boot a GPU after this process forgets it.
-    // Drain cancels a call id; a row with no id yet stays. Kokoro has no
-    // call id, and that is the flight this release is for.
-    if (flight.provider === "s2-clone") continue;
     if (flight.callId) continue;
     if (
       flight.status !== "running" &&
@@ -500,35 +494,6 @@ export function adoptFlightCall(idempotencyKey: string, callId: string): boolean
     adopted = true;
   }
   return adopted;
-}
-
-/** Remember an id whose flight row was already replaced by a later attempt. */
-export function rememberTrackedCall(input: {
-  idempotencyKey: string;
-  callId: string;
-  jobId?: string;
-  sections?: string[];
-}): void {
-  const id = input.callId.trim();
-  if (!id) return;
-  for (const flight of flights.values()) {
-    if (flight.callId === id) return;
-  }
-  const sections = input.sections ?? [];
-  const key = `s2-clone|${input.jobId ?? "-"}|${sections.join(",")}|tracked|${id}`;
-  const flight: Flight = {
-    key,
-    idempotencyKey: input.idempotencyKey,
-    provider: "s2-clone",
-    path: "book",
-    jobId: input.jobId,
-    sections,
-    status: "still_live",
-    callId: id,
-    startedAt: Date.now(),
-  };
-  flights.set(key, flight);
-  stampSink?.(flight);
 }
 
 /** How long a stored id has been NotFound. The first observation starts the clock. */
@@ -918,21 +883,11 @@ export type ModalAppSpec = {
 
 /**
  * One registry for every Modal app we snapshot. min_containers is 0 on
- * each of them. Health checks read this list; they do not hard-code S2.
+ * each of them. Health checks read this list.
  */
 export function modalAppRegistry(env: NodeJS.ProcessEnv = process.env): ModalAppSpec[] {
   const name = (key: string, fallback: string) => env[key]?.trim() || fallback;
   return [
-    {
-      id: "s2-clone",
-      appName: name("S2C_APP_NAME", "echomancer-s2-clone"),
-      className: "S2CloneWorker",
-      gpu: true,
-      minContainers: 0,
-      restoreBudgetMs: 60_000,
-      maxHealthGpus: 1,
-      cover: { containers: 3, rounds: 6, streak: 3, scaledown: 300 },
-    },
     {
       id: "kokoro",
       appName: name("SOWELL_APP_NAME", "echomancer-sowell"),

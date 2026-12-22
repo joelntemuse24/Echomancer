@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { execute } from "@/lib/turso";
 import { handleApiError } from "@/lib/errors";
 import { requireOwnedJob } from "@/lib/auth/guard";
-import { forgetModalCloneJob } from "@/lib/tts/providers/modal-clone";
 import { stopBookRemotely } from "@/lib/remote/stop";
 
 export const runtime = "nodejs";
@@ -37,7 +36,6 @@ export async function POST(
         );
       }
     } else {
-      forgetModalCloneJob(id);
       await stopBookRemotely(id, "cancelled");
     }
 

@@ -36,7 +36,7 @@ export type ClonedVoiceRow = {
   source_start_sec: number | null;
   source_end_sec: number | null;
   source_consented_at: number | null;
-  /** Spoken text of the reference clip; needed by the S2-Pro clone path. */
+  /** Spoken text of the reference clip; needed by OmniVoice. */
   reference_transcript: string | null;
   /**
    * Storage key of a clip this clone can already play, or `""` after a miss.

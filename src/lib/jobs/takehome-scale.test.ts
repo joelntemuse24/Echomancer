@@ -43,7 +43,6 @@ import {
   tryAcquireProviderSlot,
   type SlotSql,
 } from "@/lib/tts/provider-slots";
-import { cloneNarrationRecipeId } from "@/lib/tts/clone-narration-recipe";
 import { sectionCacheKey } from "@/lib/tts/section-cache";
 import { takehomeCacheVariant } from "@/lib/tts/process-job";
 
@@ -752,42 +751,30 @@ describe("cancellation between sections", () => {
 });
 
 describe("section cache identity", () => {
-  it("keeps the recipe in the variant and ignores the job id", () => {
-    const previousUrl = process.env.MODAL_S2_TTS_URL;
-    const previousProvider = process.env.CLONE_TTS_PROVIDER;
-    process.env.MODAL_S2_TTS_URL = "https://example.invalid";
-    delete process.env.CLONE_TTS_PROVIDER;
-    try {
-      const variant = takehomeCacheVariant("fish", "clone:example");
-      expect(variant).toBe(`s2-pro-modal-${cloneNarrationRecipeId()}`);
-      expect(variant).not.toBe("s2-pro-modal-v1");
-      expect(variant).not.toContain("drama");
-      const key = sectionCacheKey({
+  it("keeps the Fish variant and ignores the job id", () => {
+    const variant = takehomeCacheVariant("fish", "clone:example");
+    expect(variant).toBe("fish-plain-v1");
+    expect(variant).not.toContain("drama");
+    const key = sectionCacheKey({
+      text: "The harbor was quiet.",
+      voiceId: "ref",
+      model: "s2.1-pro-free",
+      latency: "normal",
+      speed: 1,
+      chunkLength: 300,
+      variant,
+    });
+    expect(key).toBe(
+      sectionCacheKey({
         text: "The harbor was quiet.",
         voiceId: "ref",
-        model: "s2",
+        model: "s2.1-pro-free",
         latency: "normal",
         speed: 1,
         chunkLength: 300,
         variant,
-      });
-      expect(key).toBe(
-        sectionCacheKey({
-          text: "The harbor was quiet.",
-          voiceId: "ref",
-          model: "s2",
-          latency: "normal",
-          speed: 1,
-          chunkLength: 300,
-          variant,
-        })
-      );
-      expect(key).not.toContain("job-");
-    } finally {
-      if (previousUrl === undefined) delete process.env.MODAL_S2_TTS_URL;
-      else process.env.MODAL_S2_TTS_URL = previousUrl;
-      if (previousProvider === undefined) delete process.env.CLONE_TTS_PROVIDER;
-      else process.env.CLONE_TTS_PROVIDER = previousProvider;
-    }
+      })
+    );
+    expect(key).not.toContain("job-");
   });
 });

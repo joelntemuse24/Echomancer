@@ -27,7 +27,7 @@ import {
 } from "@/lib/tts/slot-fairness";
 import { SOWELL_ONNX_CALL_CEILING, sowellCallCap } from "@/lib/tts/sowell-voice";
 
-export const PROVIDER_SLOT_PROVIDERS = ["fish", "edge", "modal-clone"] as const;
+export const PROVIDER_SLOT_PROVIDERS = ["fish", "edge"] as const;
 export type ProviderSlotName = (typeof PROVIDER_SLOT_PROVIDERS)[number];
 
 const CREATE_SQL = `
@@ -426,25 +426,6 @@ export async function readProviderThrottle(
 export async function clearProviderThrottle(provider: string): Promise<void> {
   await ensureProviderSlotTable();
   await execute(`DELETE FROM provider_throttle WHERE provider = ?`, [provider]);
-}
-
-/**
- * One Modal lane. Does not wait: burning the cold-start budget on a full
- * pool would look like a restore. The caller treats null as lane-busy and
- * leaves the section unclaimed.
- */
-export async function holdModalCloneLaneSlot(
-  cap: number
-): Promise<HeldProviderSlot | null> {
-  const lease = currentTakehomeLease();
-  return holdProviderSlot({
-    provider: "modal-clone",
-    cap,
-    ownerToken: lease?.token ?? `modal_${crypto.randomUUID()}`,
-    jobId: lease?.jobId ?? null,
-    ttlSeconds: 90,
-    maxWaitMs: 0,
-  });
 }
 
 /** Heartbeat hook. A lost lease simply renews zero rows. */

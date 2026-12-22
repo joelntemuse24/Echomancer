@@ -24,13 +24,6 @@ import {
 } from "@/test/harness";
 import { execute } from "@/lib/turso";
 import { TakehomeWorkerLoop } from "@/worker/takehome-loop";
-import { modalCloneWarmHoldMs } from "@/lib/tts/providers/modal-clone-guard";
-import {
-  prewarmModalCloneSnapshot,
-  resetModalCloneWarmForTests,
-  setModalCloneWarmSpawnerForTests,
-} from "@/lib/tts/providers/modal-clone-warm";
-import { cloneIdleScaledown } from "@/lib/tts/providers/modal-clone-guard";
 
 const BOOK_A = "aaaaaaaa-0000-4000-8000-0000000000a1";
 const BOOK_B = "bbbbbbbb-0000-4000-8000-0000000000b2";
@@ -43,8 +36,6 @@ const envKeys = [
   "TTS_MAX_WAVES_PER_RUN",
   "TTS_MAX_TICKS_PER_WAVE",
   "TTS_SECTION_QA_ENABLED",
-  "MODAL_TOKEN_ID",
-  "MODAL_S2_WARM_HOLD_MS",
 ] as const;
 
 let savedEnv: Record<string, string | undefined> = {};
@@ -71,7 +62,6 @@ beforeEach(async () => {
   process.env.TTS_SECTION_QA_ENABLED = "0";
   process.env.TTS_MAX_WAVES_PER_RUN = "80";
   delete process.env.TTS_MAX_TICKS_PER_WAVE;
-  delete process.env.MODAL_S2_WARM_HOLD_MS;
 });
 
 afterEach(() => {
@@ -80,8 +70,6 @@ afterEach(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  resetModalCloneWarmForTests();
-  setModalCloneWarmSpawnerForTests(null);
 });
 
 describe("lease contention", () => {
@@ -254,46 +242,4 @@ describe("two books overlap when the caps allow it", () => {
     await loop.waitIdle(20_000);
     loop.stop();
   }, 30_000);
-});
-
-describe("clone containers", () => {
-  it("does not start a side cover for a book that will synthesize", () => {
-    const spawned: string[][] = [];
-    resetModalCloneWarmForTests();
-    setModalCloneWarmSpawnerForTests((command, args) => {
-      spawned.push([command, ...args]);
-    });
-    process.env.MODAL_TOKEN_ID = "test-token";
-    expect(
-      prewarmModalCloneSnapshot("book A is starting", 1_000, {
-        jobId: BOOK_A,
-        userId: USER_A,
-        leases: [],
-      })
-    ).toBe(false);
-    expect(
-      prewarmModalCloneSnapshot("book B is starting", 2_000, {
-        jobId: BOOK_B,
-        userId: USER_A,
-        leases: [{ jobId: BOOK_A, userId: USER_A }],
-      })
-    ).toBe(false);
-    expect(prewarmModalCloneSnapshot("voice list", 3_000)).toBe(false);
-    expect(spawned).toEqual([]);
-  });
-
-  it("lets the last finished book go by scaledown and does not spawn", () => {
-    expect(modalCloneWarmHoldMs({} as NodeJS.ProcessEnv)).toBeLessThan(15_000);
-    expect(modalCloneWarmHoldMs({} as NodeJS.ProcessEnv)).toBeGreaterThan(0);
-    const idle = cloneIdleScaledown({ bookSettled: true, otherLiveGpuLeases: 0 });
-    expect(idle).toEqual({
-      releaseContainer: true,
-      spawn: false,
-      mechanism: "scaledown_window",
-      scaledownSeconds: 15,
-    });
-    expect(
-      cloneIdleScaledown({ bookSettled: true, otherLiveGpuLeases: 1 }).releaseContainer
-    ).toBe(false);
-  });
 });

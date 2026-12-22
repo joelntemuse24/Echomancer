@@ -32,11 +32,8 @@ import {
   parseCloneProviderPin,
   resolveLegacyDramaPin,
   type CloneProviderChoice,
-} from "./modal-clone-guard";
-import {
-  synthesizeModalClone,
-  usesModalClone,
-} from "./modal-clone";
+} from "@/lib/tts/clone-provider-pin";
+import { RETIRED_CLONE_ENGINE_MESSAGE } from "@/lib/tts/clone-provider-pin";
 import { omnivoiceConfigured } from "./omnivoice-config";
 import { synthesizeOmniVoice } from "./omnivoice";
 import { isFishCloneCatalogId } from "@/lib/tts/fish-clone";
@@ -65,7 +62,7 @@ export class FishRateLimitError extends Error {
  * Thrown instead of substituting a different voice. Callers surface the message
  * to the person and, for a book, leave the job visibly failed: a silent switch
  * to Drama 3 was how a hosted take once ended up stored and served as the
- * customer's own S2 preview.
+ * customer's own preview.
  */
 export class CloneEngineUnavailableError extends Error {
   constructor(message: string) {
@@ -285,7 +282,7 @@ function buildTtsBody(
  *
  * A take-home book is pinned once (`jobs.provider_pin`) so it cannot change
  * narrator halfway through. Live Listen uses that same engine. An OmniVoice
- * or S2 failure is that engine's error. Fish runs only when it is the
+ * failure is that engine's error. Fish runs only when it is the
  * engine already selected. Drama 3 is never chosen, here or anywhere.
  *
  * `SynthesizeInput.allowFallback === false` means the caller has decided this
@@ -303,32 +300,25 @@ function wantsOmniVoice(
   if (engine === "omnivoice") return true;
   if (engine) return false;
   const explicit = (process.env.CLONE_TTS_PROVIDER || "").trim().toLowerCase();
-  if (explicit === "modal" || explicit === "fish" || explicit === "openrouter") {
+  if (explicit === "fish" || explicit === "openrouter") {
     return false;
   }
   return omnivoiceConfigured() && Boolean(catalogVoiceId?.startsWith("clone:"));
 }
 
-function s2EndpointConfigured(): boolean {
-  return Boolean(process.env.MODAL_S2_TTS_URL?.trim());
-}
 export async function openFishTtsStream(
   input: SynthesizeInput,
   latency: FishLatency,
   opts?: { skipModal?: boolean }
 ): Promise<Response> {
   // Cloned voices speak on the engine already selected. A failed OmniVoice
-  // or S2 call throws. It does not continue on Fish, and a failed OmniVoice
-  // call does not call S2. Fish below is the selected engine, not a fallback.
+  // call throws. It does not continue on Fish. Fish below is the selected
+  // engine, not a fallback.
   const pin = pinnedCloneProvider(input);
   // A legacy `drama3` row is resolved to a real engine rather than failing.
   const engine: CloneProviderChoice | null =
-    pin === "drama3"
-      ? resolveLegacyDramaPin({
-          modalConfigured: s2EndpointConfigured(),
-        })
-      : pin;
-  // skipModal means the caller already tried the GPU. A second
+    pin === "drama3" ? resolveLegacyDramaPin() : pin;
+  // skipModal means the caller already tried OmniVoice. A second
   // OmniVoice POST here is another GPU for the same text.
   if (!opts?.skipModal && wantsOmniVoice(engine, input.catalogVoiceId)) {
     try {
@@ -341,23 +331,8 @@ export async function openFishTtsStream(
       throw err;
     }
   }
-  // An unpinned call (Live Listen) uses S2 when that is the configured engine
-  // and OmniVoice is not. A failed OmniVoice call does not enter this branch.
-  const useModal =
-    !opts?.skipModal &&
-    (engine === "modal" ||
-      (engine == null && usesModalClone(input.catalogVoiceId)));
-  if (useModal) {
-    try {
-      const { audio, contentType } = await synthesizeModalClone(input);
-      return new Response(new Uint8Array(audio), {
-        headers: { "Content-Type": contentType },
-      });
-    } catch (err) {
-      input.signal?.throwIfAborted();
-      // A full GPU cap throws here too. It is not spoken on Fish.
-      throw err;
-    }
+  if (engine === "modal") {
+    throw new CloneEngineUnavailableError(RETIRED_CLONE_ENGINE_MESSAGE);
   }
   if (engine && engine !== "fish") {
     throw new Error(
@@ -443,15 +418,6 @@ async function synthesizeFish(
  * Open Fish HTTP TTS and hold a live slot. Call this *before* returning a
  * streaming Response so 4xx/5xx from Fish can become JSON instead of HTML /500.
  */
-function requestUsesModal(input: SynthesizeInput): boolean {
-  const pin = pinnedCloneProvider(input);
-  const engine: CloneProviderChoice | null =
-    pin === "drama3"
-      ? resolveLegacyDramaPin({ modalConfigured: s2EndpointConfigured() })
-      : pin;
-  return engine ? engine === "modal" : usesModalClone(input.catalogVoiceId);
-}
-
 export async function startFishHttpStream(
   input: SynthesizeInput,
   opts?: { latency?: FishLatency }
@@ -459,9 +425,7 @@ export async function startFishHttpStream(
   const latency = opts?.latency ?? input.latency ?? "balanced";
   const livePin = pinnedCloneProvider(input);
   const liveEngine: CloneProviderChoice | null =
-    livePin === "drama3"
-      ? resolveLegacyDramaPin({ modalConfigured: s2EndpointConfigured() })
-      : livePin;
+    livePin === "drama3" ? resolveLegacyDramaPin() : livePin;
   if (wantsOmniVoice(liveEngine, input.catalogVoiceId)) {
     try {
       const taken = await synthesizeOmniVoice(input);
@@ -476,21 +440,8 @@ export async function startFishHttpStream(
       throw err;
     }
   }
-  // Modal first, and only a Modal permit. A full lane throws. It does not
-  // fall through to Fish, and it does not spend a Fish permit on the GPU call.
-  if (requestUsesModal(input)) {
-    try {
-      const taken = await synthesizeModalClone(input);
-      return {
-        response: new Response(new Uint8Array(taken.audio), {
-          headers: { "Content-Type": taken.contentType },
-        }),
-        endLive: async () => {},
-      };
-    } catch (err) {
-      input.signal?.throwIfAborted();
-      throw err;
-    }
+  if (liveEngine === "modal") {
+    throw new CloneEngineUnavailableError(RETIRED_CLONE_ENGINE_MESSAGE);
   }
   const endLive = await beginLiveFish();
   try {

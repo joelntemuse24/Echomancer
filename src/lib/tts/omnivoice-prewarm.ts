@@ -1,5 +1,5 @@
 /**
- * Cheap OmniVoice GPU warm. S2 is never called, and a stock voice never
+ * Cheap OmniVoice GPU warm. A stock voice never
  * reaches this file.
  *
  * One POST of `{ warm: true }` starts a container. `enter` restores the

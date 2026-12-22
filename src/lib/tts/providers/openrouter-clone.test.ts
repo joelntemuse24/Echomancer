@@ -57,13 +57,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
-  delete process.env.MODAL_S2_TTS_URL;
 });
 
 describe("Drama 3 is unreachable", () => {
   it("takes a clone to direct Fish when the pool is not configured", async () => {
     const fetchMock = setup();
-    vi.stubEnv("MODAL_S2_TTS_URL", "");
     vi.stubEnv("CLONE_TTS_PROVIDER", "");
     const res = await openFishTtsStream(input, "balanced");
     expect(await res.arrayBuffer()).toEqual(mp3.buffer);
@@ -78,7 +76,6 @@ describe("Drama 3 is unreachable", () => {
     for (const value of ["", "modal", "openrouter", "fish", "drama3", "bogus"]) {
       vi.resetAllMocks();
       const fetchMock = setup();
-      vi.stubEnv("MODAL_S2_TTS_URL", "");
       vi.stubEnv("CLONE_TTS_PROVIDER", value);
       await openFishTtsStream(input, "balanced");
       expect(calledDrama(fetchMock)).toBe(false);
@@ -87,7 +84,6 @@ describe("Drama 3 is unreachable", () => {
 
   it("turns a legacy drama3 pin into direct Fish instead of calling Drama", async () => {
     const fetchMock = setup();
-    vi.stubEnv("MODAL_S2_TTS_URL", "");
     const res = await openFishTtsStream(
       { ...input, cloneProviderPin: "drama3", allowFallback: false },
       "balanced"
@@ -103,13 +99,12 @@ describe("Drama 3 is unreachable", () => {
   it("fails loudly rather than substituting when no engine can speak the clone", async () => {
     setup();
     vi.stubEnv("FISH_API_KEY", "");
-    vi.stubEnv("MODAL_S2_TTS_URL", "");
     await expect(
       openFishTtsStream(
         { ...input, cloneProviderPin: "modal", allowFallback: false },
         "balanced"
       )
-    ).rejects.toThrow();
+    ).rejects.toThrow(/no longer available/);
   });
 });
 

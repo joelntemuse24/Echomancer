@@ -7,8 +7,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execute, queryOne } from "@/lib/turso";
 import { holdFishTakehomeSlot } from "@/lib/tts/provider-slots";
-import { modalCloneLanes } from "@/lib/tts/providers/modal-clone-guard";
-import { modalCloneMaxGpus } from "@/lib/tts/providers/modal-gpu-lease";
 
 const fishSlotScope = new AsyncLocalStorage<true>();
 
@@ -120,44 +118,6 @@ export async function takehomeFanoutCap(): Promise<number> {
   }
   const live = await countLiveFishInflight();
   return live > 0 ? DEFAULT_TAKEHOME_FANOUT : FISH_ACCOUNT_CONCURRENCY;
-}
-
-/**
- * Clone fan-out when the self-hosted S2-Pro path is primary.
- *
- * The 5-slot Fish cap exists because Fish Starter allows 5 concurrent
- * requests. Our own containers have no such limit: one call carries a whole
- * batch of sections, and the GPU is only efficient when that batch is full.
- *
- * Default 4 = four independent one-GPU containers. `MODAL_S2_SECTION_CONCURRENCY`
- * pins a lower or higher number; the Modal side caps it with
- * `S2C_MAX_CONTAINERS`, so keep the two in step during staging.
- */
-export async function cloneTakehomeFanoutCap(): Promise<number> {
-  return modalCloneLanes();
-}
-
-let cloneInProcess = 0;
-const cloneWaiters: Array<() => void> = [];
-
-/**
- * In-process gate for clone batch calls. The durable cap is
- * `modal_gpu_leases` (one row per book, global and per-user ceilings).
- * This only stops one process opening more calls than that ceiling.
- */
-export async function withCloneBatchSlot<T>(fn: () => Promise<T>): Promise<T> {
-  const limit = modalCloneMaxGpus();
-  // `0` is no worker lease ceiling. A zero comparison would park every call.
-  while (limit > 0 && cloneInProcess >= limit) {
-    await new Promise<void>((resolve) => cloneWaiters.push(resolve));
-  }
-  cloneInProcess += 1;
-  try {
-    return await fn();
-  } finally {
-    cloneInProcess -= 1;
-    cloneWaiters.shift()?.();
-  }
 }
 
 let inProcess = 0;

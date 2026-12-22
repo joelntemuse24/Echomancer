@@ -13,16 +13,11 @@
  *
  * Previous-section continuity is decided here, from the previous
  * section's words. It is not a prompt of generated audio codes.
- * `history_anchor` in `modal/s2_contract.py` keeps a row's first unit
- * because chaining generated codes walked the timbre off the reference
- * (job 12534aaa). A text prompt with no matching audio is how a clone
- * goes degenerate, and a longer prefill would hold first audio.
  * The hosted API already conditions the chunks of one request
  * (`condition_on_previous_chunks`, default true). Hosted temperature
  * stays at the API default unless `FISH_S2_HOSTED_SAMPLING` is on.
  * 0.9/0.9 is not part of this flag: it changes clone variance even
- * when no tag is inserted, and the self-hosted container already
- * samples at 0.9 on its own.
+ * when no tag is inserted.
  */
 
 import {
@@ -122,7 +117,7 @@ export function fishHostedSampling(
 ): { temperature: number; topP: number } | null {
   const flag = env.FISH_S2_HOSTED_SAMPLING?.trim().toLowerCase();
   if (flag !== "1" && flag !== "true" && flag !== "on") return null;
-  const raw = env.MODAL_S2_SAMPLING?.trim() || "0.9,0.9";
+  const raw = "0.9,0.9";
   const [temperature, topP] = raw.split(",");
   return {
     temperature: clampSample(Number(temperature)),

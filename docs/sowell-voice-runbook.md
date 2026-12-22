@@ -241,7 +241,7 @@ Each row prints `wallSeconds`, `audioSeconds`, `rtf` (`audio/wall`),
 `scaledown_window=10`.
 
 This app is `echomancer-sowell`. It does not deploy `echomancer-cpu` or
-`echomancer-s2-clone`. `min_containers` is 0. A create-flow click can POST
+`echomancer-omnivoice`. `min_containers` is 0. A create-flow click can POST
 `{"warm": true}` to this endpoint. That starts **one** container, loads Kokoro
 in `@modal.enter`, and returns without audio. It does not call
 `update_autoscaler`, and it does not pre-start the fleet. The cap is 16. Idle

@@ -2,9 +2,8 @@
  * Bake a clone preview off the request path.
  *
  * The line is the shared `PREVIEW_TEXT`, spoken by this clone's own Fish
- * reference (`cloneProviderPin: "fish"`). Books may still use the S2 pool.
- * The preview never does: a cold pool must not block it, and the bytes are
- * stored under the `fish` v2 key, never under `s2-pro` and never as Drama 3.
+ * reference (`cloneProviderPin: "fish"`). The bytes are stored under the
+ * `fish` v2 key, never under `s2-pro` and never as Drama 3.
  *
  * One user action (create, or Play when nothing is stored, or Retry) enqueues
  * one bake. Further reads do not. A failure is terminal until Retry, and
@@ -429,7 +428,7 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
 
 /**
  * Render the preview line with Fish and store it under the fish key.
- * A second call for the same clone joins the first. A cold S2 pool is ignored.
+ * A second call for the same clone joins the first.
  */
 export async function bakeClonePreview(
   rawId: string,
