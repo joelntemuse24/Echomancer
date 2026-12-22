@@ -44,6 +44,25 @@ export const MASTER_LOUDNORM_I = -16;
  */
 export const MASTER_LOUDNORM_TP = -1.5;
 /**
+ * Arthur true-peak ceiling (dBTP). Softer than the podcast −1.5 so his
+ * natural crest factor stays. Loudness range stays `MASTER_LOUDNORM_LRA`.
+ */
+export const ARTHUR_MASTER_LOUDNORM_TP = -1.0;
+
+/** Section mastering chain. `s2` still runs the podcast graph. */
+export type MasterChain = "podcast" | "s2" | "arthur";
+
+export function parseMasterChain(value: unknown): MasterChain {
+  if (value === "arthur" || value === "s2" || value === "podcast") return value;
+  return "podcast";
+}
+
+export function masterChainForCatalogVoice(
+  catalogVoiceId?: string | null
+): MasterChain {
+  return catalogVoiceId === "arthur" ? "arthur" : "podcast";
+}
+/**
  * Loudness range passed to `loudnorm`. 11 is wide on purpose: normalized
  * TTS narration already sits well under that, so the one-pass dynamic
  * normalizer does not gate pauses or pump. A tighter LRA would.
@@ -125,19 +144,25 @@ export function shouldAttemptMastering(
 /** ffmpeg filter_complex for the opt-in DFN blend + podcast delivery chain. */
 export function masterBlendFilterComplex(
   wet: number = MASTER_BLEND_ENHANCED,
-  dry: number = MASTER_BLEND_DRY
+  dry: number = MASTER_BLEND_DRY,
+  chain: MasterChain = "podcast"
 ): string {
   return [
     `[0:a]volume=${wet}[e]`,
     `[1:a]volume=${dry}[d]`,
     `[e][d]amix=inputs=2:duration=first:normalize=0:dropout_transition=0[mix]`,
-    `[mix]${masterProfessionalAf()}[out]`,
+    `[mix]${masterDeliveryAf(chain)}[out]`,
   ].join(";");
 }
 
 /** EBU R128 loudnorm stage. Always last in the delivery chain. */
-export function masterLoudnormAf(): string {
-  return `loudnorm=I=${MASTER_LOUDNORM_I}:TP=${MASTER_LOUDNORM_TP}:LRA=${MASTER_LOUDNORM_LRA}`;
+export function masterLoudnormAf(truePeakDb: number = MASTER_LOUDNORM_TP): string {
+  return `loudnorm=I=${MASTER_LOUDNORM_I}:TP=${truePeakDb}:LRA=${MASTER_LOUDNORM_LRA}`;
+}
+
+/** Arthur loudnorm: −16 LUFS, −1.0 dBTP, LRA 11. No spectral filters. */
+export function masterArthurLoudnormAf(): string {
+  return masterLoudnormAf(ARTHUR_MASTER_LOUDNORM_TP);
 }
 
 /**
@@ -226,12 +251,22 @@ export function parseLoudnormProbe(stderr: string): LoudnormProbe | null {
   }
 }
 
-/** Podcast −16 / −1.5. */
-export function sectionLoudnessTarget(_chain: "podcast" = "podcast"): {
+/** Podcast −16 / −1.5. Arthur −16 / −1.0. */
+export function sectionLoudnessTarget(chain: MasterChain = "podcast"): {
   i: number;
   tp: number;
 } {
-  return { i: MASTER_LOUDNORM_I, tp: MASTER_LOUDNORM_TP };
+  switch (chain) {
+    case "arthur":
+      return { i: MASTER_LOUDNORM_I, tp: ARTHUR_MASTER_LOUDNORM_TP };
+    case "podcast":
+    case "s2":
+      return { i: MASTER_LOUDNORM_I, tp: MASTER_LOUDNORM_TP };
+    default: {
+      const exhaustive: never = chain;
+      return exhaustive;
+    }
+  }
 }
 
 /**
@@ -258,13 +293,24 @@ export function planSectionLoudness(
  * The short-clip gain is measured on this signal.
  */
 export function masterPreLoudnormAf(
-  _chain: "podcast" = "podcast",
+  chain: MasterChain = "podcast",
   env: NodeJS.ProcessEnv = process.env
 ): string {
-  const spectral = masterPodcastFiltersAf();
-  const stage = voiceEqStageAf(env);
-  if (stage) return `${spectral},${stage}`;
-  return `${spectral},aresample=${MASTER_OUTPUT_SAMPLE_RATE}`;
+  switch (chain) {
+    case "arthur":
+      return `aresample=${MASTER_OUTPUT_SAMPLE_RATE}`;
+    case "podcast":
+    case "s2": {
+      const spectral = masterPodcastFiltersAf();
+      const stage = voiceEqStageAf(env);
+      if (stage) return `${spectral},${stage}`;
+      return `${spectral},aresample=${MASTER_OUTPUT_SAMPLE_RATE}`;
+    }
+    default: {
+      const exhaustive: never = chain;
+      return exhaustive;
+    }
+  }
 }
 
 /** One gain toward the book target, clamped so a silent clip cannot explode. */
@@ -294,8 +340,13 @@ export function masterProfessionalLinearAf(
   probe: LoudnormProbe,
   env: NodeJS.ProcessEnv = process.env
 ): string {
-  const loudnorm = [
-    masterLoudnormAf(),
+  const loudnorm = linearLoudnormAf(masterLoudnormAf(), probe);
+  return withVoiceEq(masterPodcastFiltersAf(), loudnorm, env);
+}
+
+function linearLoudnormAf(loudnorm: string, probe: LoudnormProbe): string {
+  return [
+    loudnorm,
     `measured_I=${probe.input_i}`,
     `measured_TP=${probe.input_tp}`,
     `measured_LRA=${probe.input_lra}`,
@@ -303,7 +354,89 @@ export function masterProfessionalLinearAf(
     `offset=${probe.target_offset}`,
     "linear=true",
   ].join(":");
-  return withVoiceEq(masterPodcastFiltersAf(), loudnorm, env);
+}
+
+/**
+ * Arthur delivery: resample to 44.1 kHz, then gentle two-pass loudnorm.
+ * No highpass, mud cut, presence lift, de-esser, or voice curve.
+ */
+export function masterArthurAf(): string {
+  return `aresample=${MASTER_OUTPUT_SAMPLE_RATE},${masterArthurLoudnormAf()}`;
+}
+
+export function masterArthurMeasureAf(): string {
+  return `${masterArthurAf()}:print_format=json`;
+}
+
+export function masterArthurLinearAf(probe: LoudnormProbe): string {
+  return `aresample=${MASTER_OUTPUT_SAMPLE_RATE},${linearLoudnormAf(masterArthurLoudnormAf(), probe)}`;
+}
+
+/** Delivery graph for a section or a full-book fallback encode. */
+export function masterDeliveryAf(
+  chain: MasterChain = "podcast",
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  switch (chain) {
+    case "arthur":
+      return masterArthurAf();
+    case "podcast":
+    case "s2":
+      return masterProfessionalAf(env);
+    default: {
+      const exhaustive: never = chain;
+      return exhaustive;
+    }
+  }
+}
+
+export function masterDeliveryMeasureAf(
+  chain: MasterChain = "podcast",
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  switch (chain) {
+    case "arthur":
+      return masterArthurMeasureAf();
+    case "podcast":
+    case "s2":
+      return masterProfessionalMeasureAf(env);
+    default: {
+      const exhaustive: never = chain;
+      return exhaustive;
+    }
+  }
+}
+
+export function masterDeliveryLinearAf(
+  chain: MasterChain,
+  probe: LoudnormProbe,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  switch (chain) {
+    case "arthur":
+      return masterArthurLinearAf(probe);
+    case "podcast":
+    case "s2":
+      return masterProfessionalLinearAf(probe, env);
+    default: {
+      const exhaustive: never = chain;
+      return exhaustive;
+    }
+  }
+}
+
+export function masterDeliveryLoudnormAf(chain: MasterChain = "podcast"): string {
+  switch (chain) {
+    case "arthur":
+      return masterArthurLoudnormAf();
+    case "podcast":
+    case "s2":
+      return masterLoudnormAf();
+    default: {
+      const exhaustive: never = chain;
+      return exhaustive;
+    }
+  }
 }
 
 export function masterEncodeArgs(format: MasterableAudioFormat): string[] {
@@ -359,14 +492,6 @@ export function estimateAudioDurationSeconds(
   return buffer.length / ESTIMATED_COMPRESSED_BYTES_PER_SEC;
 }
 
-async function loadWorkerEnhance(): Promise<MasterEnhanceFn> {
-  const mod = await import(
-    /* webpackIgnore: true */
-    "./mastering-worker"
-  );
-  return mod.enhanceConcatenatedAudiobook;
-}
-
 /**
  * Apply the full-book master, or return the dry concat.
  * Enhance errors never throw — a finished book always ships.
@@ -378,6 +503,7 @@ export async function applyFullBookMastering(
     alreadyMastered?: boolean;
     enhance?: MasterEnhanceFn;
     logPrefix?: string;
+    chain?: MasterChain;
   }
 ): Promise<MasterResult> {
   const logPrefix = opts?.logPrefix ?? "[master]";
@@ -396,7 +522,15 @@ export async function applyFullBookMastering(
   }
 
   try {
-    const enhance = opts?.enhance ?? (await loadWorkerEnhance());
+    const enhance =
+      opts?.enhance ??
+      (async (input: Buffer, inputFormat: MasterableAudioFormat) => {
+        const mod = await import(
+          /* webpackIgnore: true */
+          "./mastering-worker"
+        );
+        return mod.enhanceConcatenatedAudiobook(input, inputFormat, opts?.chain);
+      });
     const out = await enhance(buffer, format);
     if (!out?.length) {
       throw new Error("mastering produced empty audio");

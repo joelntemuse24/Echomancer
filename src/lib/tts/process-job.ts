@@ -1230,14 +1230,14 @@ export const UNJOINED_BOOK_WARNING =
   "This book could not be joined into one file, so it plays section by section. Retry to rebuild the full download.";
 
 /**
- * Section mastering chain. OmniVoice, Fish, Kokoro, Edge, and Paradee
- * use the podcast chain.
+ * Section mastering chain. Arthur uses gentle loudnorm only. OmniVoice,
+ * Fish, Drew, Heart, Walter, Edge, and Paradee use the podcast chain.
  */
 export function sectionMasterChain(
   _clonePin: CloneProviderChoice | null,
-  _catalogVoiceId?: string | null
-): "podcast" {
-  return "podcast";
+  catalogVoiceId?: string | null
+): "podcast" | "arthur" {
+  return catalogVoiceId === "arthur" ? "arthur" : "podcast";
 }
 
 /**
@@ -2669,7 +2669,7 @@ async function runClaimedTick(
           master.output_path ||
           `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`,
         payload: {
-          chain: "podcast",
+          chain: sectionMasterChain(clonePin, catalog?.id ?? job.catalog_voice_id),
           extension: dot >= 0 ? segment.rawPath.slice(dot + 1) || "mp3" : "mp3",
         },
       });
@@ -3509,7 +3509,7 @@ async function runClaimedTick(
           audio: synthesized.audio,
           extension: synthesized.extension,
           contentType: synthesized.contentType,
-          chain: sectionMasterChain(clonePin, catalog?.id),
+          chain: sectionMasterChain(clonePin, catalog?.id ?? job.catalog_voice_id),
           qaDeferred: synthesized.qaDeferred === true,
           sourceText: sections[index],
           premastered: synthesized.mastered,

@@ -17,7 +17,7 @@
 import {
   type KokoroTake,
   kokoroContainerMasterEnabled,
-  kokoroMasterRecipe,
+  kokoroMasterRecipeForProvider,
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
@@ -222,7 +222,7 @@ async function oneLocalPiece(
       text,
       speed,
       ...(voice ? { voice } : {}),
-      ...(master ? { master: kokoroMasterRecipe(env) } : {}),
+      ...(master ? { master: kokoroMasterRecipeForProvider(providerId, env) } : {}),
       ...(input.jobId ? { jobId: input.jobId } : {}),
       ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
     }),

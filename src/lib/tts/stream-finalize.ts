@@ -26,9 +26,11 @@ import {
   MASTER_OUTPUT_MP3_BITRATE,
   MASTER_OUTPUT_SAMPLE_RATE,
   masterDenoiseWet,
-  masterLoudnormAf,
-  masterProfessionalAf,
+  masterDeliveryAf,
+  masterDeliveryLoudnormAf,
+  type MasterChain,
 } from "@/lib/tts/mastering";
+import { masterChainForJob } from "@/lib/tts/master-chain";
 import { createFinalizeScratch } from "@/lib/tts/job-scratch";
 import { indexMp3Packets, joinMasteredMp3s, masterSectionBuffer, mp3IndexedDuration, withFfmpegSlot } from "@/lib/tts/section-master";
 import {
@@ -585,6 +587,7 @@ export async function streamFinalizeAudiobook(
   const deadline = started + finalizeWallClockMs(env);
   const step = (budget: number) => stepTimeoutMs(budget, deadline, Date.now());
   const mode = finalizeEncodeMode(env);
+  const chain: MasterChain = await masterChainForJob(jobId);
   const hasPremastered = sections.some((section) => section.premastered);
   const localFiles = new Map<number, string>();
   let copyJoin = mode === "delivery" && sections.every((section) => section.premastered && section.extension === "mp3");
@@ -607,7 +610,7 @@ export async function streamFinalizeAudiobook(
       const mastered = await mapPool(unmastered, 3, async (i) => {
         const section = sections[i]!;
         const src = localFiles.get(i)!;
-        const out = await masterSectionBuffer(await readFile(src), section.extension, env);
+        const out = await masterSectionBuffer(await readFile(src), section.extension, env, chain);
         if (!out) return false;
         const dest = path.join(scratch, `mixed_mastered_${i}.mp3`);
         await writeFile(dest, out);
@@ -700,7 +703,7 @@ export async function streamFinalizeAudiobook(
         // One section's decode, plus the master chain when it needs one.
         step(SECTION_FINALIZE_MASTER_MS),
         decodedSeconds == null ? undefined : decodedSeconds + 0.25,
-        hasPremastered && !section.premastered ? masterProfessionalAf() : undefined
+        hasPremastered && !section.premastered ? masterDeliveryAf(chain, env) : undefined
       );
       if (hasPremastered && !section.premastered) await withFfmpegSlot(decode);
       else await decode();
@@ -750,14 +753,14 @@ export async function streamFinalizeAudiobook(
           /* webpackIgnore: true */
           "./mastering-worker"
         );
-        await worker.remasterAudioFile(joinedWav, outPath, jobId);
+        await worker.remasterAudioFile(joinedWav, outPath, jobId, chain);
         deliveryMastered = true;
       } catch (err) {
         console.warn(
           `[finalize ${jobId}] DeepFilter file remaster failed, delivery chain:`,
           err instanceof Error ? err.message : err
         );
-        await encode("encode-delivery", masterProfessionalAf(), outPath);
+        await encode("encode-delivery", masterDeliveryAf(chain, env), outPath);
         deliveryMastered = true;
       }
     } else if (premasteredFallback) {
@@ -766,17 +769,17 @@ export async function streamFinalizeAudiobook(
       await encode("encode-premastered", null, outPath);
       deliveryMastered = true;
     } else if (mode === "loudnorm") {
-      await encode("encode-loudnorm", masterLoudnormAf(), outPath);
+      await encode("encode-loudnorm", masterDeliveryLoudnormAf(chain), outPath);
     } else {
       try {
-        await encode("encode-delivery", masterProfessionalAf(), outPath);
+        await encode("encode-delivery", masterDeliveryAf(chain, env), outPath);
         deliveryMastered = true;
       } catch (err) {
         console.warn(
           `[finalize ${jobId}] delivery chain failed, loudnorm-only:`,
           err instanceof Error ? err.message : err
         );
-        await encode("encode-loudnorm", masterLoudnormAf(), outPath);
+        await encode("encode-loudnorm", masterDeliveryLoudnormAf(chain), outPath);
       }
     }
 

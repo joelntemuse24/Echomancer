@@ -13,6 +13,7 @@
  * n8.1), or with `FFMPEG_PATH` pointing at that build. ffmpeg older than
  * 6.1 is refused: its linear loudnorm misses the target on short clips.
  * Pass `--chain s2` only for an S2 clone take.
+ * Pass `--chain arthur` for Arthur: gentle loudnorm only, no spectral EQ.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -26,11 +27,12 @@ function exitWith(code: number): void {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const chainAt = args.indexOf("--chain");
-  const chain = chainAt >= 0 && args[chainAt + 1] === "s2" ? "s2" : "podcast";
+  const chainArg = chainAt >= 0 ? args[chainAt + 1] : "podcast";
+  const chain = chainArg === "s2" || chainArg === "arthur" ? chainArg : "podcast";
   if (chainAt >= 0) args.splice(chainAt, 2);
   const [input, output] = args;
   if (!input || !output) {
-    console.error("usage: master-preview.ts <raw.wav|mp3> <out.mp3> [--chain s2]");
+    console.error("usage: master-preview.ts <raw.wav|mp3> <out.mp3> [--chain s2|arthur]");
     return exitWith(2);
   }
 

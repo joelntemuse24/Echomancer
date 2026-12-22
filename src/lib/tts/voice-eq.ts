@@ -7,6 +7,8 @@
  *
  * `TTS_VOICE_EQ=0` (also `false` / `off`) omits the stage. Unset is on.
  * `TTS_MASTER_SKIP=1` never reaches this stage: that path is loudnorm only.
+ * Arthur (`arthur`) skips this curve completely so his chest below 100 Hz
+ * stays. Other voices keep the bands.
  *
  * A shelf's `f` is the transition midpoint, so a lowshelf written at 63 Hz
  * (or a highshelf at 16 kHz) only reaches about half of −4 dB there. The
@@ -54,8 +56,17 @@ function bandFilter(band: VoiceEqBand): string {
   return `${band.kind}=${width}`;
 }
 
-/** The curve alone. Empty when the flag is off. */
-export function voiceEqAf(env: NodeJS.ProcessEnv = process.env): string {
+/** Arthur keeps his own spectrum. Every other voice uses the shared curve. */
+export function voiceEqAppliesTo(voice?: string | null): boolean {
+  return voice !== "arthur";
+}
+
+/** The curve alone. Empty when the flag is off, or when the voice is Arthur. */
+export function voiceEqAf(
+  env: NodeJS.ProcessEnv = process.env,
+  voice?: string | null
+): string {
+  if (!voiceEqAppliesTo(voice)) return "";
   if (!voiceEqEnabled(env)) return "";
   return VOICE_EQ_BANDS.map(bandFilter).join(",");
 }
@@ -69,8 +80,11 @@ export function voiceEqAf(env: NodeJS.ProcessEnv = process.env): string {
  * encode does not add a second pass. Empty when the flag is off, which
  * leaves the surrounding chain byte-for-byte as it was.
  */
-export function voiceEqStageAf(env: NodeJS.ProcessEnv = process.env): string {
-  const eq = voiceEqAf(env);
+export function voiceEqStageAf(
+  env: NodeJS.ProcessEnv = process.env,
+  voice?: string | null
+): string {
+  const eq = voiceEqAf(env, voice);
   if (!eq) return "";
   return `aresample=${VOICE_EQ_SAMPLE_RATE},${eq}`;
 }

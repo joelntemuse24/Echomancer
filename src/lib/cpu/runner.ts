@@ -51,6 +51,7 @@ import { PLAYBACK_CHAPTERS_NAME, SECTION_STARTS_NAME } from "@/lib/tts/frozen-sc
 import { syncLiveSectionPlaylist } from "@/lib/tts/live-join";
 import { parseSegmentMap } from "@/lib/tts/section-index";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
+import { masterChainForJob, masterChainFromPayload } from "@/lib/tts/master-chain";
 import type { JobSegment } from "@/lib/tts/types";
 import { checkTranscriptAlignment, skipsOpeningWhisperQa, transcribeLocally } from "@/lib/tts/transcript-qa";
 
@@ -119,7 +120,8 @@ async function executeMaster(row: CpuTaskRow): Promise<void> {
   if (!row.input_path || !row.output_path) throw new Error("master task is missing a path");
   const payload = parsePayload(row.payload_json);
   const extension = typeof payload.extension === "string" ? payload.extension : "mp3";
-  const chain = "podcast";
+  const jobChain = await masterChainForJob(row.job_id);
+  const chain = jobChain === "arthur" ? "arthur" : masterChainFromPayload(payload.chain, jobChain);
   const audio = await downloadFile(row.input_path);
   const mastered = await masterSectionBuffer(audio, extension, process.env, chain);
   if (!mastered) throw new Error("mastering returned no audio");

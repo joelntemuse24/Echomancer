@@ -21,6 +21,8 @@ import {
   usableSectionDuration,
 } from "@/lib/tts/section-index";
 import { masterSectionBuffer, shouldSectionMaster } from "@/lib/tts/section-master";
+import { masterChainForJob } from "@/lib/tts/master-chain";
+import type { MasterChain } from "@/lib/tts/mastering";
 import { kokoroContainerMasterEnabled } from "@/lib/tts/kokoro-master";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
@@ -144,7 +146,7 @@ async function commitSectionAudioInner(input: {
   audio: Buffer;
   extension: string;
   contentType: string;
-  chain: "podcast" | "s2";
+  chain: MasterChain | "podcast" | "s2";
   qaDeferred: boolean;
   sourceText?: string;
   /**
@@ -173,7 +175,7 @@ async function commitSectionAudioInner(input: {
   }
   const premasteredMp3 =
     input.premastered &&
-    input.chain === "podcast" &&
+    (input.chain === "podcast" || input.chain === "arthur") &&
     !input.qaDeferred &&
     !isEmptyOrSilentAudio(input.premastered) &&
     looksLikeMp3(input.premastered)
@@ -747,7 +749,10 @@ export async function promoteFinishedSections(
         sectionIndex: segment.index,
         inputPath: segment.rawPath,
         outputPath: `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`,
-        payload: { chain: "podcast", extension: extensionOf(segment.rawPath) },
+        payload: {
+          chain: await masterChainForJob(jobId),
+          extension: extensionOf(segment.rawPath),
+        },
       });
       master = await getCpuTask(masterId);
     }
@@ -933,7 +938,7 @@ export async function recoverOrphanRawSections(input: {
         inputPath: rawPath,
         outputPath: `audiobooks/${input.jobId}/${sectionObjectName(index, "mp3")}`,
         payload: {
-          chain: "podcast",
+          chain: await masterChainForJob(input.jobId),
           extension: extensionOf(rawPath),
           sourceText: input.sectionText?.(index) ?? "",
         },

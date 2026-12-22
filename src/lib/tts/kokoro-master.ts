@@ -21,11 +21,13 @@ import {
   SHORT_SECTION_GAIN_CLAMP_DB,
   SHORT_SECTION_MASTER_SECONDS,
   masterDenoiseWet,
-  masterLoudnormAf,
+  masterDeliveryAf,
+  masterDeliveryLoudnormAf,
+  masterDeliveryMeasureAf,
   masterPreLoudnormAf,
-  masterProfessionalAf,
-  masterProfessionalMeasureAf,
+  parseMasterChain,
   sectionLoudnessTarget,
+  type MasterChain,
 } from "@/lib/tts/mastering";
 
 export const KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle";
@@ -59,14 +61,21 @@ export function kokoroContainerMasterEnabled(env: NodeJS.ProcessEnv = process.en
   return true;
 }
 
-/** The podcast chain, exactly as `masterSectionBuffer(…, "podcast")` runs it. */
-export function kokoroMasterRecipe(env: NodeJS.ProcessEnv = process.env): KokoroMasterRecipe {
-  const target = sectionLoudnessTarget("podcast");
+/**
+ * The same chain `masterSectionBuffer` runs. Arthur gets gentle loudnorm
+ * only; every other Kokoro voice keeps the podcast graph.
+ */
+export function kokoroMasterRecipe(
+  env: NodeJS.ProcessEnv = process.env,
+  chain: MasterChain | string = "podcast"
+): KokoroMasterRecipe {
+  const masterChain = parseMasterChain(chain);
+  const target = sectionLoudnessTarget(masterChain);
   return {
-    measureAf: masterProfessionalMeasureAf(env),
-    loudnorm: masterLoudnormAf(),
-    fallbackAf: masterProfessionalAf(env),
-    preAf: masterPreLoudnormAf("podcast", env),
+    measureAf: masterDeliveryMeasureAf(masterChain, env),
+    loudnorm: masterDeliveryLoudnormAf(masterChain),
+    fallbackAf: masterDeliveryAf(masterChain, env),
+    preAf: masterPreLoudnormAf(masterChain, env),
     targetI: target.i,
     targetTp: target.tp,
     gainClampDb: SHORT_SECTION_GAIN_CLAMP_DB,
@@ -74,6 +83,14 @@ export function kokoroMasterRecipe(env: NodeJS.ProcessEnv = process.env): Kokoro
     sampleRate: MASTER_OUTPUT_SAMPLE_RATE,
     bitrate: MASTER_OUTPUT_MP3_BITRATE,
   };
+}
+
+/** Recipe for a Kokoro provider id (`arthur` vs Drew / Heart / Walter). */
+export function kokoroMasterRecipeForProvider(
+  providerId: string,
+  env: NodeJS.ProcessEnv = process.env
+): KokoroMasterRecipe {
+  return kokoroMasterRecipe(env, providerId === "arthur" ? "arthur" : "podcast");
 }
 
 export type KokoroTake = { wav: Buffer; mastered?: Buffer };

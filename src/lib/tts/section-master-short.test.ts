@@ -60,4 +60,18 @@ describe("short section mastering", () => {
       expect(podcastLevel.truePeak).toBeLessThanOrEqual(-1);
     }
   );
+
+  it.skipIf(!hasFfmpeg)(
+    "Arthur short mastering stays near -16 LUFS without the podcast EQ",
+    async () => {
+      const wav = shortToneWav(2.9);
+      const env = { ...process.env, TTS_SECTION_MASTER: "1" };
+      const arthur = await masterSectionBuffer(wav, "wav", env, "arthur");
+      expect(arthur).toBeTruthy();
+      const level = measureMp3(arthur!);
+      expect(level.integrated).toBeGreaterThan(MASTER_LOUDNORM_I - 1.5);
+      expect(level.integrated).toBeLessThan(MASTER_LOUDNORM_I + 1.5);
+      expect(level.truePeak).toBeLessThanOrEqual(-0.5);
+    }
+  );
 });

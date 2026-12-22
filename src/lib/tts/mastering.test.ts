@@ -28,6 +28,11 @@ import {
   masterProfessionalMeasureAf,
   parseLoudnormProbe,
   shouldAttemptMastering,
+  ARTHUR_MASTER_LOUDNORM_TP,
+  masterArthurAf,
+  masterArthurLoudnormAf,
+  masterDeliveryAf,
+  masterChainForCatalogVoice,
 } from "./mastering";
 import { voiceEqStageAf } from "./voice-eq";
 
@@ -207,6 +212,28 @@ describe("mastering constants", () => {
     expect(linear.indexOf(stage)).toBeLessThan(linear.indexOf("loudnorm="));
     expect(linear).toContain("linear=true");
     expect(masterBlendFilterComplex()).toContain(af);
+  });
+
+  it("masters Arthur with gentle loudnorm only", () => {
+    expect(masterChainForCatalogVoice("arthur")).toBe("arthur");
+    expect(masterChainForCatalogVoice("drew")).toBe("podcast");
+    expect(masterChainForCatalogVoice("heart")).toBe("podcast");
+    expect(masterChainForCatalogVoice("sowell")).toBe("podcast");
+    const af = masterArthurAf();
+    expect(af).toBe(`aresample=${MASTER_OUTPUT_SAMPLE_RATE},${masterArthurLoudnormAf()}`);
+    expect(af).toContain(`TP=${ARTHUR_MASTER_LOUDNORM_TP}`);
+    expect(af).toContain("LRA=11");
+    expect(af).toContain("I=-16");
+    expect(af).not.toContain("highpass");
+    expect(af).not.toContain("equalizer");
+    expect(af).not.toContain("deesser");
+    expect(af).not.toContain("lowshelf");
+    expect(af).not.toContain("TP=-1.5");
+    expect(masterDeliveryAf("arthur")).toBe(af);
+    expect(masterDeliveryAf("podcast")).toBe(masterProfessionalAf());
+    expect(masterPreLoudnormAf("arthur")).toBe(`aresample=${MASTER_OUTPUT_SAMPLE_RATE}`);
+    expect(masterProfessionalAf()).toContain("highpass=f=80");
+    expect(masterProfessionalAf()).toContain("TP=-1.5");
   });
 
   it.skipIf(!hasFfmpeg)("ffmpeg accepts the podcast delivery filter graph", () => {
