@@ -585,21 +585,23 @@ same CPU-only image.
 
 **Kokoro on an L4 (`modal/kokoro_gpu_worker.py`).** A warm 700-character
 section measured **0.525 s** on an L4 (RTF 76, af_heart, fp32, torch
-2.14.1+cu126) against ~18-21 s on CPU, but a cold start is a median 27 s and
-was 84-112 s on 4 of 10 measured starts. The image is the CPU fleet's
+2.14.1+cu126) against ~18-21 s on CPU. GPU snapshot restore is a few
+seconds, and `@modal.enter(snap=True)` speaks one word on each loaded
+kmodel so the first request after restore does not pay CUDA kernel init.
+The image is the CPU fleet's
 Dockerfile with the torch `ARG` defaults rewritten to `TORCH_VERSION=2.14.1`,
 `TORCH_INDEX=cu126`, and `TORCH_CUDA=1` before `from_dockerfile`. Modal 1.6.1
 hashes those Dockerfile commands and ignores `build_args`, so the rewritten
 file is what keeps the L4 image from colliding with the cached CPU image.
 **No CUDA wheel exists for the CPU fleet's torch 2.15.0**, so the GPU image
 pins 2.14.1, and the class refuses to boot when `torch.cuda.is_available()`
-is false rather than falling back to the CPU graph. A book over 5,000 words warms the L4 as soon
+is false rather than falling back to the CPU graph. Every Kokoro book warms the L4 as soon
 as the speakable text is known. While that warm is in flight the pool does
 not claim sections onto CPU or the local opener. Once the warm reports
-ready, the L4 renders sections 0, 1, 2…. A failed warm restores the CPU
+ready, the L4 renders sections 0, 1, 2… for Drew, Esther, Walter, and
+Arthur, at any book length. A failed warm restores the CPU
 lane budget and the local opener. A book whose GPU is not ready finishes
-on CPU. Books of 5,000 words or fewer stay on the local opener and the CPU
-fleet. It is its own Modal app, not a class on `echomancer-sowell`,
+on CPU. It is its own Modal app, not a class on `echomancer-sowell`,
 because that app is CPU-only by construction (its image has no CUDA wheels and
 `modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
 same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio
@@ -608,7 +610,7 @@ GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it
 on a torch or ONNX worker (`KOKORO_LOCAL=1` keeps every section on this
 host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
 `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`, even if the
-CPU fleet is ONNX. A book over 5,000 words warms the L4 as soon as the
+CPU fleet is ONNX. Every Kokoro book warms the L4 as soon as the
 speakable text is known (`probeKokoroGpu` with a 120s wait, unawaited).
 While that probe is in flight `claimNext` does not take a section, so
 CPU and the local opener stay idle. After the L4 is ready, new claims
@@ -630,7 +632,7 @@ after `started_at`.
 Drew `DREW_PROSODY_RULES` still needs a torch path: Modal ONNX refuses G,
 and the local opener skips Drew while G is on. The L4 can apply G. With
 the flag on and `KOKORO_RUNTIME=onnx`, a configured L4 takes every Drew
-book, including one of 5,000 words or fewer. A failed warm or a hard L4
+book. A failed warm or a hard L4
 miss does not fall back to the ONNX CPU fleet. The CPU Drew adapter
 refuses to POST G there.
 

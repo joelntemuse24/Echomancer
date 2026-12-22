@@ -280,7 +280,7 @@ import {
 } from "@/lib/tts/fish-slots";
 import {
   enterKokoroGpuBook,
-  kokoroGpuEligible,
+  kokoroGpuEnabled,
   kokoroGpuRequiredForDrewProsody,
   kokoroGpuLaneBudget,
   leaveKokoroGpuBook,
@@ -2196,16 +2196,13 @@ async function runClaimedTick(
   /**
    * Kokoro L4 handoff for this tick.
    *
-   * A book over 5,000 words warms the L4 as soon as the speakable text is
-   * known, overlapping studio hydrate and packing follow-up. Once the probe
+   * Every Kokoro book warms the L4 as soon as the speakable text is known,
+   * overlapping studio hydrate and packing follow-up. Once the probe
    * reports ready, the pool renders sections 0, 1, 2… on the L4. A failed
-   * warm falls back to the local opener and the CPU fleet, except Drew with
-   * prosody G on an ONNX CPU fleet, which stays on the L4.
+   * warm falls back to the local opener and the CPU fleet, except Drew or
+   * Arthur with prosody G on an ONNX CPU fleet, which stays on the L4.
    */
-  const gpuEligible =
-    kokoroBook &&
-    (kokoroGpuEligible(text) ||
-      kokoroGpuRequiredForDrewProsody(providerId));
+  const gpuEligible = kokoroBook && kokoroGpuEnabled();
   // ONNX CPU cannot apply Drew prosody G. When the L4 is configured, a miss
   // stays on the L4 instead of POSTing G to a fleet that answers 400.
   const gpuRequired = kokoroGpuRequiredForDrewProsody(providerId);

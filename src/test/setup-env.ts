@@ -58,7 +58,7 @@ delete process.env.MODAL_PROFILE;
 // the take-home cache key or attach prosody to a request body.
 delete process.env.DREW_PROSODY_RULES;
 // Live Kokoro / OmniVoice endpoints must not leak into tests. A configured
-// L4 URL would send a long book to the production GPU.
+// L4 URL would send a Kokoro book to the production GPU.
 for (const name of [
   "KOKORO_GPU_URL",
   "KOKORO_GPU_TOKEN",

@@ -94,6 +94,19 @@ def test_cuda_work_stays_on_the_snapshot_thread() -> None:
     assert "self._gpu = _GpuLane()" in block
     assert "self._gpu.submit(self._load_cuda, timeout=180)" in block
     assert "spoken = self._gpu.submit(_speak, timeout=170)" in block
+    # Snapshot capture happens after snap=True returns, so the 1-word
+    # warmup has to run on that same lane inside `_load_cuda`.
+    load = block[block.index("def _load_cuda(") : block.index("def _warmup_cuda(")]
+    assert "self._warmup_cuda(" in load
+    warmup = block[block.index("def _warmup_cuda(") : block.index("def open_gate(")]
+    assert 'self.engine.speak(\n                "Hi",' in warmup
+    assert "torch.cuda.synchronize()" in warmup
+    assert "gc.collect()" in warmup
+    assert "HEART_VOICE_ID" in warmup
+    assert "SOWELL_VOICE_ID" in warmup
+    assert "DREW_VOICE_ID" in warmup
+    assert "ARTHUR_VOICE_ID" in warmup
+    assert 'prosody=""' in warmup
 
 
 def test_the_l4_is_never_kept_warm() -> None:
