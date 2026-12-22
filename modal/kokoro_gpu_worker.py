@@ -34,8 +34,10 @@ Deploy:
 It stays `min_containers=0` with a short `scaledown_window`, so a book that
 does not end up using it leaves nothing running. One render at a time per
 container; a probe may share the container, which is what `max_inputs=2` is
-for. Modal scales the L4 fleet to the workspace account limit. There is no
-`max_containers` ceiling.
+for. A second speak waits on the gate instead of returning 429 at once, so
+the occupied input slot makes Modal start another L4 rather than bouncing
+the burst. Modal scales the L4 fleet to the workspace account limit. There
+is no `max_containers` ceiling.
 
 The image is the CPU fleet's Dockerfile built with `--build-arg
 TORCH_INDEX=cu126 --build-arg TORCH_CUDA=1 --build-arg TORCH_VERSION=2.14.1`,
@@ -106,6 +108,46 @@ KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle"
 #: One probe and one render may share a container. A second render may not:
 #: the model is not reentrant, and the gate below serialises it.
 GPU_MAX_INPUTS = 2
+#: A second speak waits this long for the in-flight render. Returning 429
+#: immediately freed the input slot in ~100 ms, so Modal barely autoscaled
+#: and a 17-lane burst 429-thrashed section 0. Waiting keeps the slot busy.
+GPU_GATE_WAIT_SECONDS = 45
+
+
+def acquire_render_gate(
+    gate: threading.BoundedSemaphore,
+    timeout: float = GPU_GATE_WAIT_SECONDS,
+) -> bool:
+    """Wait for the single render slot. False means speak should 429."""
+    return bool(gate.acquire(timeout=timeout))
+
+
+def run_speak_on_render_gate(
+    gate: threading.BoundedSemaphore,
+    on_busy,
+    on_held,
+    timeout: float = GPU_GATE_WAIT_SECONDS,
+):
+    """Speak's gate: wait, run the held body, then release.
+
+    `on_busy` is the 429 path. `on_held` receives an idempotent release so
+    mastering can drop the slot before the model-pass `finally`.
+    """
+    if not acquire_render_gate(gate, timeout=timeout):
+        return on_busy()
+    released = False
+
+    def release() -> None:
+        nonlocal released
+        if released:
+            return
+        released = True
+        gate.release()
+
+    try:
+        return on_held(release)
+    finally:
+        release()
 
 #: Modal's allowed `scaledown_window` range, in seconds.
 SCALEDOWN_MIN = 2
@@ -258,6 +300,7 @@ class GpuSpeaker:
     def open_gate(self) -> None:
         # One render at a time. A probe may share the container, which is what
         # `max_inputs=2` is for, but it must not start a second model pass.
+        # A second speak waits on this gate so the input stays in flight.
         snap = getattr(self, "_snap_mono", None)
         now = time.monotonic()
         self.boot = "restored" if isinstance(snap, float) and now + 0.5 < snap else "unknown"
@@ -317,97 +360,97 @@ class GpuSpeaker:
         recipe = item.get("master")
         if recipe is not None and not isinstance(recipe, dict):
             return JSONResponse({"ok": False, "error": "master is not an object"}, status_code=400)
-        if not self.gate.acquire(blocking=False):
-            # Busy is not cold. The worker waits for a slot and retries this
-            # section on the L4 rather than spilling it back to CPU.
+
+        def _busy():
+            # Still busy after the wait. The worker retries this section on
+            # the L4 rather than spilling it back to CPU.
             return JSONResponse({"ok": False, "deferred": True}, status_code=429)
-        holding = True
-        try:
-            def _speak() -> tuple[bytes, dict] | None:
-                # Drew's lazy load and the forward both touch CUDA, so they
-                # stay on the snapshot thread with the rest of the model.
-                if voice == DREW_VOICE_ID and not self.engine.load_drew():
-                    return "drew"
-                if voice == ARTHUR_VOICE_ID and not self.engine.load_arthur():
-                    return "arthur"
-                return self.engine.speak(
-                    text,
-                    Path(PACK),
-                    Path(MANIFEST),
-                    voice=voice,
-                    speed=item.get("speed", 1.0),
-                    prosody=prosody,
-                )
 
-            spoken = self._gpu.submit(_speak, timeout=170)
-            if spoken == "drew":
-                return JSONResponse(
-                    {"ok": False, "error": "Drew weights are not mounted", "code": "DREW_UNAVAILABLE"},
-                    status_code=503,
-                )
-            if spoken == "arthur":
-                return JSONResponse(
-                    {"ok": False, "error": "Arthur weights are not mounted", "code": "ARTHUR_UNAVAILABLE"},
-                    status_code=503,
-                )
-            wav, report = spoken
-            if len(wav) < 1000:
-                return JSONResponse({"ok": False, "error": "empty audio"}, status_code=500)
-            from timing import timing_headers
-
-            from pronounce import PRONUNCIATION_ID
-
-            headers = timing_headers(report)
-            headers["x-kokoro-voice"] = str(report.get("voice") or voice)
-            headers["x-kokoro-speed"] = str(report.get("speed") or 1.0)
-            # The cache key ends in this id. A take without it is not stored,
-            # on either fleet, so this header is part of the contract.
-            headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID
-            if report.get("prosody"):
-                headers["x-kokoro-prosody"] = str(report["prosody"])
-            # The L4 runs the torch graph; reporting "torch" keeps the header
-            # contract identical to the CPU fleet so checked synthesis accepts it.
-            headers["x-kokoro-runtime"] = "torch"
-            headers["x-kokoro-engine"] = "gpu"
-            job_id = str(item.get("jobId") or "")[:80]
-            section = item.get("sectionIndex")
-            print(
-                "[kokoro-gpu] "
-                + str(
-                    {
-                        "jobId": job_id,
-                        "section": section if isinstance(section, int) else None,
-                        **headers,
-                        "bytes": len(wav),
-                    }
-                ),
-                flush=True,
-            )
-            if recipe is not None:
-                from master import MasterError, master_wav
-
-                # The permit is the speech lane. Mastering is another process,
-                # so release before it and let the probe in.
-                self.gate.release()
-                holding = False
-                started = time.perf_counter()
-                try:
-                    mp3, info = master_wav(wav, float(report.get("seconds") or 0), recipe)
-                except (MasterError, OSError, subprocess.SubprocessError) as err:
-                    headers["x-kokoro-master-error"] = str(err)[:200].replace("\n", " ")
-                else:
-                    headers["x-kokoro-master"] = str(info.get("plan"))
-                    headers["x-kokoro-master-seconds"] = f"{time.perf_counter() - started:.3f}"
-                    headers["x-kokoro-mp3-bytes"] = str(len(mp3))
-                    headers["x-kokoro-wav-bytes"] = str(len(wav))
-                    return Response(
-                        content=mp3 + wav,
-                        media_type=KOKORO_BUNDLE_CONTENT_TYPE,
-                        headers=headers,
+        def _held(release):
+            try:
+                def _speak() -> tuple[bytes, dict] | str:
+                    # Drew's lazy load and the forward both touch CUDA, so they
+                    # stay on the snapshot thread with the rest of the model.
+                    if voice == DREW_VOICE_ID and not self.engine.load_drew():
+                        return "drew"
+                    if voice == ARTHUR_VOICE_ID and not self.engine.load_arthur():
+                        return "arthur"
+                    return self.engine.speak(
+                        text,
+                        Path(PACK),
+                        Path(MANIFEST),
+                        voice=voice,
+                        speed=item.get("speed", 1.0),
+                        prosody=prosody,
                     )
-            return Response(content=wav, media_type="audio/wav", headers=headers)
-        except Exception as err:
-            return JSONResponse({"ok": False, "error": str(err)[:300]}, status_code=500)
-        finally:
-            if holding:
-                self.gate.release()
+
+                spoken = self._gpu.submit(_speak, timeout=170)
+                if spoken == "drew":
+                    return JSONResponse(
+                        {"ok": False, "error": "Drew weights are not mounted", "code": "DREW_UNAVAILABLE"},
+                        status_code=503,
+                    )
+                if spoken == "arthur":
+                    return JSONResponse(
+                        {"ok": False, "error": "Arthur weights are not mounted", "code": "ARTHUR_UNAVAILABLE"},
+                        status_code=503,
+                    )
+                wav, report = spoken
+                if len(wav) < 1000:
+                    return JSONResponse({"ok": False, "error": "empty audio"}, status_code=500)
+                from timing import timing_headers
+
+                from pronounce import PRONUNCIATION_ID
+
+                headers = timing_headers(report)
+                headers["x-kokoro-voice"] = str(report.get("voice") or voice)
+                headers["x-kokoro-speed"] = str(report.get("speed") or 1.0)
+                # The cache key ends in this id. A take without it is not stored,
+                # on either fleet, so this header is part of the contract.
+                headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID
+                if report.get("prosody"):
+                    headers["x-kokoro-prosody"] = str(report["prosody"])
+                # The L4 runs the torch graph; reporting "torch" keeps the header
+                # contract identical to the CPU fleet so checked synthesis accepts it.
+                headers["x-kokoro-runtime"] = "torch"
+                headers["x-kokoro-engine"] = "gpu"
+                job_id = str(item.get("jobId") or "")[:80]
+                section = item.get("sectionIndex")
+                print(
+                    "[kokoro-gpu] "
+                    + str(
+                        {
+                            "jobId": job_id,
+                            "section": section if isinstance(section, int) else None,
+                            **headers,
+                            "bytes": len(wav),
+                        }
+                    ),
+                    flush=True,
+                )
+                if recipe is not None:
+                    from master import MasterError, master_wav
+
+                    # The permit is the speech lane. Mastering is another process,
+                    # so release before it and let the probe in.
+                    release()
+                    started = time.perf_counter()
+                    try:
+                        mp3, info = master_wav(wav, float(report.get("seconds") or 0), recipe)
+                    except (MasterError, OSError, subprocess.SubprocessError) as err:
+                        headers["x-kokoro-master-error"] = str(err)[:200].replace("\n", " ")
+                    else:
+                        headers["x-kokoro-master"] = str(info.get("plan"))
+                        headers["x-kokoro-master-seconds"] = f"{time.perf_counter() - started:.3f}"
+                        headers["x-kokoro-mp3-bytes"] = str(len(mp3))
+                        headers["x-kokoro-wav-bytes"] = str(len(wav))
+                        return Response(
+                            content=mp3 + wav,
+                            media_type=KOKORO_BUNDLE_CONTENT_TYPE,
+                            headers=headers,
+                        )
+                return Response(content=wav, media_type="audio/wav", headers=headers)
+            except Exception as err:
+                return JSONResponse({"ok": False, "error": str(err)[:300]}, status_code=500)
+
+        return run_speak_on_render_gate(self.gate, _busy, _held)

@@ -11,7 +11,7 @@ The tests read the app source. They do not import Modal, torch, or kokoro.
 
 from __future__ import annotations
 
-import re
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,12 +108,90 @@ def test_l4_fleet_has_no_container_ceiling() -> None:
 
 
 def test_one_render_at_a_time_on_the_gpu() -> None:
+    text = worker()
     block = gpu_class_block()
     # A probe may share the container; a second model pass may not.
+    assert "GPU_MAX_INPUTS = 2" in text
+    assert "@modal.concurrent(max_inputs=GPU_MAX_INPUTS)" in text
     assert "threading.BoundedSemaphore(1)" in block
-    assert "if not self.gate.acquire(blocking=False):" in block
-    # Busy is not cold: the worker falls back to CPU for that section.
+    # Immediate 429 freed the input in ~100 ms, so a burst never scaled the
+    # fleet and section 0 lost the race. Speak waits on the gate instead.
+    assert "if not self.gate.acquire(blocking=False):" not in block
+    assert "run_speak_on_render_gate(self.gate, _busy, _held)" in block
+    assert "def acquire_render_gate(" in text
+    assert "def run_speak_on_render_gate(" in text
+    assert "GPU_GATE_WAIT_SECONDS = 45" in text
+    # Still busy after the wait: the worker retries the L4.
     assert '"deferred": True' in block
+
+
+def _load_speak_gate_helpers():
+    """Load the speak gate helpers without importing Modal or FastAPI."""
+    text = worker()
+    start = text.index("def acquire_render_gate(")
+    end = text.index("\n#: Modal's allowed", start)
+    namespace: dict = {
+        "threading": threading,
+        "GPU_GATE_WAIT_SECONDS": 45,
+    }
+    exec(text[start:end], namespace)
+    return namespace["acquire_render_gate"], namespace["run_speak_on_render_gate"]
+
+
+def test_a_waiting_speak_does_not_429_while_the_gate_is_held() -> None:
+    """A second speak waits on the same gate path GpuSpeaker.speak uses."""
+    _acquire_render_gate, run_speak_on_render_gate = _load_speak_gate_helpers()
+    gate = threading.BoundedSemaphore(1)
+    assert gate.acquire(blocking=False) is True
+    started = threading.Event()
+    spoke = threading.Event()
+    busy: list[int] = []
+    result: list[int] = []
+
+    def waiter() -> None:
+        started.set()
+        result.append(
+            run_speak_on_render_gate(
+                gate,
+                on_busy=lambda: busy.append(429) or 429,
+                on_held=lambda _release: spoke.set() or 200,
+                timeout=1,
+            )
+        )
+
+    thread = threading.Thread(target=waiter)
+    thread.start()
+    try:
+        assert started.wait(1)
+        # Immediate 429 would have run on_busy while the gate was still held.
+        assert spoke.wait(0.05) is False
+        assert busy == []
+        gate.release()
+        assert spoke.wait(1)
+        thread.join(timeout=2)
+        assert result == [200]
+        assert busy == []
+    finally:
+        if thread.is_alive():
+            gate.release()
+            thread.join(timeout=2)
+
+    held = threading.BoundedSemaphore(1)
+    assert held.acquire(blocking=False) is True
+    timed_out = run_speak_on_render_gate(
+        held,
+        on_busy=lambda: 429,
+        on_held=lambda _release: 200,
+        timeout=0.05,
+    )
+    assert timed_out == 429
+    held.release()
+    block = gpu_class_block()
+    assert "return run_speak_on_render_gate(self.gate, _busy, _held)" in block
+    speak = block[block.index("def speak(") :]
+    held = speak[speak.index("def _held(") : speak.index("return run_speak_on_render_gate")]
+    assert "self.engine.speak(" in held
+    assert "release()" in held
 
 
 def test_the_l4_refuses_to_boot_without_cuda() -> None:

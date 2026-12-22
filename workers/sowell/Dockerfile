@@ -146,10 +146,11 @@ ENV PYTHONPATH=/opt/sowell/scripts
 
 RUN python /opt/sowell/scripts/pack_main.py
 
-# ONNX graph, baked for the opt-in runtime. Stock Kokoro plus Walter's, George's and
+# ONNX graph, baked for the opt-in runtime. Stock Kokoro plus Walter's and
 # Heart's pinned packs, exported at build from the same pinned checkpoint and
-# packs the torch runtime loads. Drew's graph is private: it is exported into
-# his volume (`modal run modal/sowell_worker.py::export_drew_onnx`).
+# packs the torch runtime loads. Drew's and Arthur's graphs are private: they
+# are exported into the volume (`modal run modal/sowell_worker.py::export_drew_onnx`
+# and `export_arthur_onnx`).
 ENV KOKORO_ONNX_DIR=/opt/sowell/onnx
 RUN python /opt/sowell/scripts/onnx_export.py stock --out /opt/sowell/onnx >/dev/null \
   && python -c "import sys; sys.path.insert(0,'/opt/sowell/scripts'); from pathlib import Path; from onnx_engine import read_manifest; read_manifest(Path('/opt/sowell/onnx'))"
