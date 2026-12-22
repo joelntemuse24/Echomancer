@@ -121,6 +121,27 @@ function segmentsOf(row: { segments_json?: string | null } | null | undefined) {
   }>).sort((a, b) => a.index - b.index);
 }
 
+/**
+ * Drop only the lease this tick holds. Tests reuse one job id, and a late
+ * GPU callback from the previous case must not cancel the next case's row.
+ */
+async function cancelHeldLease(jobId: string, leaseToken: string): Promise<void> {
+  await execute(
+    `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
+       lease_expires_at = NULL
+     WHERE id = ? AND processing_lease_token = ?`,
+    [jobId, leaseToken]
+  );
+}
+
+async function heldLeaseToken(jobId: string): Promise<string> {
+  const token = (await jobRow(jobId))?.processing_lease_token;
+  if (typeof token !== "string" || token.length === 0) {
+    throw new Error(`job ${jobId} has no processing lease`);
+  }
+  return token;
+}
+
 beforeEach(async () => {
   vi.restoreAllMocks();
   await resetDatabase();
@@ -928,11 +949,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await vi.waitFor(() => {
       expect(gpuCalls.some((call) => call.warm)).toBe(true);
     });
-    await execute(
-      `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
-         lease_expires_at = NULL WHERE id = ?`,
-      [JOB_ID]
-    );
+    await cancelHeldLease(JOB_ID, await heldLeaseToken(JOB_ID));
     releaseCpu?.();
     await tick.catch(() => undefined);
 
@@ -955,15 +972,15 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const started = new Promise<void>((resolve) => {
       renderStarted = resolve;
     });
+    let claimedLease: string | null = null;
     gpuFetch({
       warm: true,
       render: async () => {
         renderStarted?.();
-        await execute(
-          `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
-             lease_expires_at = NULL WHERE id = ?`,
-          [JOB_ID]
-        );
+        await vi.waitFor(() => {
+          expect(claimedLease).toBeTruthy();
+        });
+        await cancelHeldLease(JOB_ID, claimedLease!);
         await renderGate;
         return new Response(new Uint8Array(toneWav()), {
           status: 200,
@@ -984,6 +1001,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
       JOB_ID,
       { deadlineMs: Date.now() + 60_000 }
     );
+    await vi.waitFor(async () => {
+      claimedLease = await heldLeaseToken(JOB_ID);
+    });
     await started;
     releaseRender?.();
     await tick.catch(() => undefined);
@@ -1024,7 +1044,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
     const row = await jobRow(JOB_ID);
-    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const segments = segmentsOf(row);
+    expect(segments.length).toBeGreaterThan(0);
+    expect(segments.every((s) => s.status === "ready")).toBe(true);
     expect(gpuCalls.some((call) => call.warm)).toBe(true);
     expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
     expect(cpu.calls).toHaveLength(0);
@@ -1107,11 +1129,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const opener = await import("@/lib/tts/kokoro-local-opener");
     vi.spyOn(opener, "readyKokoroLocalOpener").mockResolvedValue(true);
     vi.spyOn(opener, "synthesizeKokoroLocalOpener").mockImplementation(async () => {
-      await execute(
-        `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
-           lease_expires_at = NULL WHERE id = ?`,
-        [JOB_ID]
-      );
+      await cancelHeldLease(JOB_ID, await heldLeaseToken(JOB_ID));
       throw new Error("local opener busy");
     });
     // A failed L4 warm is what puts section 0 back on the local opener.
@@ -1196,11 +1214,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await vi.waitFor(() => {
       expect(gpuCalls.some((call) => call.warm)).toBe(true);
     });
-    await execute(
-      `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
-         lease_expires_at = NULL WHERE id = ?`,
-      [JOB_ID]
-    );
+    await cancelHeldLease(JOB_ID, await heldLeaseToken(JOB_ID));
     await tick.catch(() => undefined);
 
     const warmCall = fetchMock.mock.calls.find((call) => {
