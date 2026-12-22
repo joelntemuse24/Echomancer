@@ -77,6 +77,7 @@ class FakeEngine:
             "seconds": 1.5,
             "chars": len(text),
             "prosody": None,
+            "arthurProsody": "track8" if voice == "arthur" else None,
         }
 
 
@@ -155,6 +156,7 @@ def test_a_take_carries_every_header_the_worker_validates() -> None:
     assert result.headers["x-kokoro-voice"] == "drew"
     assert result.headers["x-kokoro-speed"] == "0.88"
     assert result.headers["x-kokoro-pronunciation"] == "lex1"
+    assert "x-kokoro-arthur-prosody" not in result.headers
     # Timing headers the worker logs, same names as the container.
     for name in (
         "x-sowell-wall-ms",
@@ -168,6 +170,25 @@ def test_a_take_carries_every_header_the_worker_validates() -> None:
         assert name in result.headers, name
     # 0.88 was applied once, by the engine, from the app's 1.0.
     assert engine.calls == [("The harbor was quiet.", "drew", 1)]
+
+
+def test_an_arthur_take_proves_track8_from_the_loaded_manifest() -> None:
+    engine = FakeEngine()
+    result = handle_speak(engine, {"text": "The harbor was quiet.", "voice": "arthur", "speed": 1})
+    assert result.status == 200
+    assert result.headers["x-kokoro-voice"] == "arthur"
+    assert result.headers["x-kokoro-arthur-prosody"] == "track8"
+    stale = FakeEngine()
+
+    def speak(text: str, voice: str, speed: float):
+        wav, report = FakeEngine.speak(stale, text, voice, speed)
+        report["arthurProsody"] = None
+        return wav, report
+
+    stale.speak = speak  # type: ignore[method-assign]
+    older = handle_speak(stale, {"text": "The harbor was quiet.", "voice": "arthur", "speed": 1})
+    assert older.status == 200
+    assert "x-kokoro-arthur-prosody" not in older.headers
 
 
 def test_the_mastered_bundle_is_mp3_then_wav_with_matching_lengths(

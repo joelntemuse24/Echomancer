@@ -252,6 +252,10 @@ def handle_speak(
         headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID
         if report.get("prosody"):
             headers["x-kokoro-prosody"] = str(report["prosody"])
+        # Track 8 proof. An older Arthur export omits this, and the worker
+        # must not store that audio under the `-t8` cache key.
+        if report.get("arthurProsody"):
+            headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])
         headers["x-kokoro-runtime"] = "onnx"
         headers["x-kokoro-rss-mb"] = f"{process_high_water_mb():.0f}"
         peak = cgroup_peak_mb()

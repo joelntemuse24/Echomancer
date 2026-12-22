@@ -105,6 +105,9 @@ class ArthurTrack8Constants(unittest.TestCase):
         self.assertEqual(ARTHUR_SPEED, 1.0)
         self.assertEqual(arthur_speed(1.0), 1.0)
         self.assertEqual(ARTHUR_TRACK8_PROSODY, "track8")
+        from arthur import ARTHUR_TRACK8_HEADER
+
+        self.assertEqual(ARTHUR_TRACK8_HEADER, "x-kokoro-arthur-prosody")
         self.assertEqual(ARTHUR_TRACK8_SPEED_SCALE, 1.06)
         self.assertEqual(ARTHUR_TRACK8_PUNCT_IDS, (1, 2, 3, 4, 5, 6, 9))
         self.assertEqual(ARTHUR_TRACK8_PUNCT_BOOST, 1.40)
@@ -497,6 +500,98 @@ class ArthurTrack8Engine(unittest.TestCase):
         walter.speak("Hello.", Path("unused"), voice="heart", speed=1.0, prosody="")
         self.assertEqual(seen["track8"], 0)
         self.assertEqual(seen["infer"], 2)
+
+    def test_arthur_prosody_g_stays_on_stock_infer(self) -> None:
+        # G captures stock durations from duration_proj. Track 8 reshapes
+        # duration after that capture, so the two cannot share one forward.
+        import engine as engine_module
+        from engine import SAMPLE_RATE, SowellEngine
+
+        torch = _torch()
+        seen = {"track8": 0, "infer": 0}
+
+        class Tok:
+            def __init__(self, text: str) -> None:
+                self.text = text
+                self.phonemes = "ab"
+                self.whitespace = ""
+
+        class FakeModel:
+            device = "cpu"
+            vocab = {"a": 43, "b": 44, " ": 16}
+
+        class FakePipeline:
+            def __init__(self) -> None:
+                self.model = FakeModel()
+
+            def g2p(self, text: str):
+                return None, [Tok(text)]
+
+            def en_tokenize(self, tokens):
+                yield tokens[0].text, tokens[0].phonemes, tokens
+
+        class FakeKPipeline:
+            @staticmethod
+            def infer(model, phonemes, pack, speed):
+                del model, phonemes, pack, speed
+                seen["infer"] += 1
+                return type("Out", (), {"audio": torch.zeros(SAMPLE_RATE)})()
+
+        def fake_track8(kmodel, input_ids, ref_s, speed):
+            del kmodel, input_ids, ref_s, speed
+            seen["track8"] += 1
+            return torch.zeros(SAMPLE_RATE), torch.ones(4, dtype=torch.long)
+
+        def fake_runs(pipeline, tokens):
+            del pipeline, tokens
+            yield "Hello.", "ab"
+
+        saved = {
+            "KPipeline": getattr(engine_module, "KPipeline", None),
+            "iter_phoneme_runs": engine_module.iter_phoneme_runs,
+            "arthur_track8_forward": engine_module.arthur_track8_forward,
+            "prosody_hooks": engine_module.prosody_hooks,
+            "plan_chunks": engine_module.plan_chunks,
+        }
+
+        def restore() -> None:
+            for name, value in saved.items():
+                setattr(engine_module, name, value)
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def fake_hooks(model, phonemes, speed, recipe, sentences):
+            del model, phonemes, speed, recipe, sentences
+            yield
+
+        self.addCleanup(restore)
+        engine_module.KPipeline = FakeKPipeline
+        engine_module.iter_phoneme_runs = fake_runs
+        engine_module.arthur_track8_forward = fake_track8
+        engine_module.prosody_hooks = fake_hooks
+        engine_module.plan_chunks = lambda runs: [() for _ in runs]
+
+        pack = torch.zeros(510, 1, 256)
+        arthur = SowellEngine()
+        arthur._arthur_pipes = {"b": FakePipeline()}
+        arthur._arthur_pack = pack
+        _wav, report = arthur.speak(
+            "Hello.", Path("unused"), voice="arthur", speed=1.0, prosody="G"
+        )
+        self.assertEqual(seen["track8"], 0)
+        self.assertEqual(seen["infer"], 1)
+        self.assertEqual(report["prosody"], "G")
+        self.assertIsNone(report["arthurProsody"])
+
+        seen["track8"] = 0
+        seen["infer"] = 0
+        _wav, unruled = arthur.speak(
+            "Hello.", Path("unused"), voice="arthur", speed=1.0, prosody=""
+        )
+        self.assertEqual(seen["track8"], 1)
+        self.assertEqual(seen["infer"], 0)
+        self.assertEqual(unruled["arthurProsody"], "track8")
 
 
 if __name__ == "__main__":

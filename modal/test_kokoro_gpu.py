@@ -53,6 +53,7 @@ def test_the_l4_class_serves_the_cpu_fleet_contract() -> None:
     assert 'headers["x-kokoro-runtime"] = "torch"' in block
     assert 'headers["x-kokoro-engine"] = "gpu"' in block
     assert 'headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID' in block
+    assert 'headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])' in block
     # Same mastered bundle, so the app's mastering path is unchanged.
     assert "KOKORO_BUNDLE_CONTENT_TYPE" in block
     assert "master_wav" in block

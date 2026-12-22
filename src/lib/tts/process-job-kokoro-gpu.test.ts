@@ -253,6 +253,7 @@ function gpuFetch(opts: {
         // The container names the lexicon its phonemes came from. A take
         // without it is not stored, on either fleet.
         "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+        ...(voice === "arthur" ? { "x-kokoro-arthur-prosody": "track8" } : {}),
       },
     });
   });

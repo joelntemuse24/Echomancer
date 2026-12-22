@@ -10,8 +10,10 @@ contract, so the take-home worker changes only its four URL values:
 The body is `{text, voice?, speed?, prosody?, master?, jobId?, sectionIndex?}`
 or `{warm: true}`. The answer is `audio/wav`, or the mastered-MP3-then-WAV
 bundle with `x-kokoro-mp3-bytes` / `x-kokoro-wav-bytes`, plus the same
-`x-sowell-*` timing headers and the same `x-kokoro-*` identity headers. The
-rules live in `contract.py` so they can be tested without a framework.
+`x-sowell-*` timing headers and the same `x-kokoro-*` identity headers,
+including `x-kokoro-arthur-prosody: track8` when Arthur's loaded ONNX
+manifest records Track 8. The rules live in `contract.py` so they can be
+tested without a framework.
 
 Speech is `onnx_engine.OnnxEngine.speak`, the function the Modal ONNX
 container calls, so a section comes out of the identical forward: same misaki
@@ -202,6 +204,8 @@ def create_app(engine=None, *, env: dict | None = None):
             release_lane()
 
         try:
+            # Identity headers, including Arthur's Track 8 proof, are set
+            # in `handle_speak` from the engine report.
             return answer(
                 handle_speak(
                     engine_now(), item, lane_free=True, release_lane=hand_back

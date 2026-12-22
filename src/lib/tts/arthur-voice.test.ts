@@ -14,12 +14,16 @@ import {
   ARTHUR_KOKORO_SPEED,
   ARTHUR_PROSODY_CACHE_SUFFIX,
   ARTHUR_PROVIDER_VOICE_ID,
+  ARTHUR_TRACK8_HEADER,
+  ARTHUR_TRACK8_PROSODY,
   ARTHUR_WEIGHTS_ID,
   arthurCacheIdentity,
+  arthurCacheVariant,
   arthurKokoroSpeed,
   arthurReady,
   arthurTakeMismatch,
 } from "@/lib/tts/arthur-voice";
+import { synthesizeKokoroGpu } from "@/lib/tts/providers/kokoro-gpu";
 
 const readyEnv = {
   ARTHUR_ENABLED: "1",
@@ -39,6 +43,24 @@ const heartEnv = {
   HEART_TOKEN: "token",
 } as NodeJS.ProcessEnv;
 
+function arthurWav(): Buffer {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + 200, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(24000, 24);
+  header.writeUInt32LE(48000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(200, 40);
+  return Buffer.concat([header, Buffer.alloc(200, 7)]);
+}
+
 afterEach(() => {
   delete process.env.ARTHUR_ENABLED;
   delete process.env.ARTHUR_URL;
@@ -51,6 +73,10 @@ afterEach(() => {
   delete process.env.HEART_TOKEN;
   delete process.env.WORKER;
   delete process.env.KOKORO_RUNTIME;
+  delete process.env.ARTHUR_PROSODY_RULES;
+  delete process.env.DREW_PROSODY_RULES;
+  delete process.env.KOKORO_GPU_URL;
+  delete process.env.KOKORO_GPU_TOKEN;
 });
 
 describe("arthur voice", () => {
@@ -101,6 +127,7 @@ describe("arthur voice", () => {
     );
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toMatch(/-t8$/);
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(ARTHUR_CACHE_VARIANT);
+    expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-t8$/);
     expect(sectionMasterChain(null, "arthur")).toBe("arthur");
     expect(sectionMasterChain(null, "drew")).toBe("podcast");
     expect(sectionMasterChain(null, "heart")).toBe("podcast");
@@ -116,10 +143,52 @@ describe("arthur voice", () => {
         if (name === "x-kokoro-speed") return "0.88";
         if (name === "x-kokoro-runtime") return "torch";
         if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
+        if (name === ARTHUR_TRACK8_HEADER) return ARTHUR_TRACK8_PROSODY;
         return null;
       },
     };
     expect(arthurTakeMismatch(headers, 1)).toMatch(/0\.88/);
+  });
+
+  it("refuses a take that did not prove Track 8", () => {
+    const headers = {
+      get(name: string) {
+        if (name === "x-kokoro-speed") return "1.0";
+        if (name === "x-kokoro-runtime") return "torch";
+        if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
+        return null;
+      },
+    };
+    expect(arthurTakeMismatch(headers, 1)).toMatch(/track8/);
+    const stale = {
+      get(name: string) {
+        if (name === "x-kokoro-speed") return "1.0";
+        if (name === "x-kokoro-runtime") return "torch";
+        if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
+        if (name === ARTHUR_TRACK8_HEADER) return "stock";
+        return null;
+      },
+    };
+    expect(arthurTakeMismatch(stale, 1)).toMatch(/stock/);
+  });
+
+  it("omits -t8 from the cache key while prosody G is on", () => {
+    expect(arthurCacheVariant({})).toMatch(/-t8$/);
+    const g = arthurCacheVariant({ ARTHUR_PROSODY_RULES: "1" });
+    expect(g).toMatch(/-prosodyG$/);
+    expect(g).not.toContain("-t8");
+    expect(arthurCacheVariant({ DREW_PROSODY_RULES: "1" })).toBe(g);
+    const gHeaders = {
+      get(name: string) {
+        if (name === "x-kokoro-speed") return "1.0";
+        if (name === "x-kokoro-runtime") return "torch";
+        if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
+        return null;
+      },
+    };
+    expect(
+      arthurTakeMismatch(gHeaders, 1, { ARTHUR_PROSODY_RULES: "1" })
+    ).toBeNull();
   });
 
   it("posts arthur at speed 1.0 and refuses audio that did not confirm it", async () => {
@@ -150,6 +219,7 @@ describe("arthur voice", () => {
           "x-kokoro-speed": "1.0",
           "x-kokoro-runtime": "torch",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          [ARTHUR_TRACK8_HEADER]: ARTHUR_TRACK8_PROSODY,
         });
         res.end(Buffer.concat([header, Buffer.alloc(200, 7)]));
       });
@@ -178,6 +248,114 @@ describe("arthur voice", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("refuses to store an ONNX Arthur take without Track 8 proof", async () => {
+    Object.assign(process.env, readyEnv);
+    const server: Server = createServer((_req, res) => {
+      res.writeHead(200, {
+        "content-type": "audio/wav",
+        "x-kokoro-voice": ARTHUR_PROVIDER_VOICE_ID,
+        "x-kokoro-speed": "1.0",
+        "x-kokoro-runtime": "torch",
+        "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+      });
+      res.end(arthurWav());
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    process.env.ARTHUR_URL = `http://127.0.0.1:${port}`;
+    delete process.env.WORKER;
+    try {
+      const adapter = resolveStockAdapter({
+        provider: "arthur",
+        catalogVoiceId: "arthur",
+        model: "kokoro/arthur",
+      });
+      await expect(
+        adapter.synthesize({
+          text: "The harbour was quiet.",
+          voice: "arthur",
+          speed: 1,
+        })
+      ).rejects.toThrow(/track8/);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("refuses to store an L4 Arthur take without Track 8 proof", async () => {
+    const env = {
+      KOKORO_GPU_URL: "https://gpu.example.modal.run",
+      KOKORO_GPU_TOKEN: "gpu-token",
+    } as NodeJS.ProcessEnv;
+    const missing = async () =>
+      new Response(new Uint8Array(arthurWav()), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-kokoro-voice": "arthur",
+          "x-kokoro-speed": "1.0",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+        },
+      });
+    await expect(
+      synthesizeKokoroGpu({
+        text: "The harbour was quiet.",
+        providerId: "arthur",
+        speed: 1,
+        env,
+        fetchImpl: missing as typeof fetch,
+      })
+    ).rejects.toThrow(/track8/);
+
+    const stale = async () =>
+      new Response(new Uint8Array(arthurWav()), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-kokoro-voice": "arthur",
+          "x-kokoro-speed": "1.0",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          [ARTHUR_TRACK8_HEADER]: "stock",
+        },
+      });
+    await expect(
+      synthesizeKokoroGpu({
+        text: "The harbour was quiet.",
+        providerId: "arthur",
+        speed: 1,
+        env,
+        fetchImpl: stale as typeof fetch,
+      })
+    ).rejects.toThrow(/stock/);
+
+    const proved = async () =>
+      new Response(new Uint8Array(arthurWav()), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-kokoro-voice": "arthur",
+          "x-kokoro-speed": "1.0",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          [ARTHUR_TRACK8_HEADER]: ARTHUR_TRACK8_PROSODY,
+        },
+      });
+    const take = await synthesizeKokoroGpu({
+      text: "The harbour was quiet.",
+      providerId: "arthur",
+      speed: 1,
+      env,
+      fetchImpl: proved as typeof fetch,
+    });
+    expect(take.contentType).toBe("audio/wav");
   });
 
   it("keeps a stored Ryan book on the Edge adapter", () => {
@@ -212,14 +390,23 @@ describe("arthur voice", () => {
     expect(engine).toContain("Length-bucketed lookup");
     expect(engine).toContain("arthur_track8_forward");
     expect(engine).toContain("voice == ARTHUR_VOICE_ID");
+    expect(engine).toContain("Prosody G does not compose with Track 8");
     const onnx = readFileSync(path.join(process.cwd(), "scripts/sowell/onnx_engine.py"), "utf8");
     expect(onnx).toContain('arthur_speed(speed), "b"');
-    const gpu = readFileSync(path.join(process.cwd(), "modal/kokoro_gpu_worker.py"), "utf8");
-    expect(gpu).toContain("load_arthur()");
-    expect(gpu).toContain("ARTHUR_UNAVAILABLE");
+    expect(onnx).toContain("def voice_prosody");
+    expect(onnx).toContain('"arthurProsody": self.voice_prosody(voice)');
+    const contract = readFileSync(path.join(process.cwd(), "scripts/kokoro/contract.py"), "utf8");
+    expect(contract).toContain('headers["x-kokoro-arthur-prosody"]');
+    const server = readFileSync(path.join(process.cwd(), "scripts/kokoro/server.py"), "utf8");
+    expect(server).toContain("x-kokoro-arthur-prosody: track8");
     const worker = readFileSync(path.join(process.cwd(), "modal/sowell_worker.py"), "utf8");
+    expect(worker).toContain('headers["x-kokoro-arthur-prosody"]');
     expect(worker).toContain("export_arthur_onnx");
     expect(worker).toContain("ARTHUR_UNAVAILABLE");
+    const gpu = readFileSync(path.join(process.cwd(), "modal/kokoro_gpu_worker.py"), "utf8");
+    expect(gpu).toContain('headers["x-kokoro-arthur-prosody"]');
+    expect(gpu).toContain("load_arthur()");
+    expect(gpu).toContain("ARTHUR_UNAVAILABLE");
     const gpuAdapter = readFileSync(
       path.join(process.cwd(), "src/lib/tts/providers/kokoro-gpu.ts"),
       "utf8"

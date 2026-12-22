@@ -42,6 +42,9 @@ PACK_SHAPE = (510, 1, 256)
 # `arthur_speed`). The 1.06 multiply lives only inside the forward so a
 # user speed such as 1.2 still scales proportionally.
 ARTHUR_TRACK8_PROSODY = "track8"
+#: Proof header. A take stored under `-t8` must carry this value, so a
+#: container still running the pre-Track-8 graph cannot poison that key.
+ARTHUR_TRACK8_HEADER = "x-kokoro-arthur-prosody"
 ARTHUR_TRACK8_SPEED_SCALE = 1.06
 ARTHUR_TRACK8_PUNCT_IDS = (1, 2, 3, 4, 5, 6, 9)  # ; : , . ! ? —
 ARTHUR_TRACK8_PUNCT_BOOST = 1.40

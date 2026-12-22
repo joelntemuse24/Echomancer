@@ -54,6 +54,7 @@ from drew import (
 )
 from arthur import (
     ARTHUR_LANG_CODE,
+    ARTHUR_TRACK8_PROSODY,
     ARTHUR_VOICE_ID,
     ArthurPackError,
     arthur_phoneme_input_ids,
@@ -346,6 +347,14 @@ class SowellEngine:
             ),
             "styleIndex": fixed_style_index(voice_id),
             "prosody": prosody_name,
+            # Track 8 ran only on Arthur's unruled forward. A G take stays
+            # on stock infer, so this field is absent and the cache key
+            # omits `-t8`.
+            "arthurProsody": (
+                ARTHUR_TRACK8_PROSODY
+                if voice_id == ARTHUR_VOICE_ID and prosody_name is None
+                else None
+            ),
             "chunkSeconds": chunk_seconds,
         }
         return _wav_bytes(audio), report
@@ -470,6 +479,13 @@ class SowellEngine:
                 # call and then puts the predictor methods back.
                 # Arthur's default forward is Track 8, the same graph
                 # `arthur.onnx` exports, so the L4 PyTorch take matches ONNX.
+                # Prosody G does not compose with Track 8: `prosody_hooks`
+                # captures durations from `duration_proj` at the request
+                # speed, and `edit_f0` maps F0 frames with those durations.
+                # Track 8 then reshapes duration (`speed * 1.06`, punctuation
+                # boost, content damp) before alignment, so G would edit the
+                # wrong frames. Arthur + G therefore stays on stock infer,
+                # and the take-home cache key omits `-t8` while G is on.
                 if recipe is None:
                     if voice == ARTHUR_VOICE_ID:
                         ids_t = arthur_phoneme_input_ids(pipeline.model, phonemes)

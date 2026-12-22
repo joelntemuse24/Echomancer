@@ -1353,7 +1353,13 @@ on the length index: Walter's pack was not in the repo or on a volume, so
 Arthur stays on the length-bucketed pack lookup. His default forward is
 Track 8 (`arthur_track8_forward` in `scripts/sowell/arthur.py`) on both
 `arthur.onnx` and the L4 PyTorch engine, and the take-home cache identity
-ends in `-t8` so a pre-Track-8 section is not replayed. `DREW_PROSODY_RULES` (default
+ends in `-t8` so a pre-Track-8 section is not replayed. The container
+returns `x-kokoro-arthur-prosody: track8` (from Arthur's ONNX manifest, or
+from the torch report when Track 8 ran). A missing or different header is
+not stored under `-t8`. Prosody G does not compose with Track 8, because G
+maps F0 frames with durations captured from `duration_proj` before Track 8
+reshapes them. While G is on, Arthur stays on stock infer and the cache
+key omits `-t8`. `DREW_PROSODY_RULES` (default
 off, take-home worker only) appends `-prosodyG` via `drewCacheVariant` and
 sends `prosody: "G"` on the Drew POST. The container edits F0 inside that
 same forward (`prosody_rules.py`, recipe G: accent 0.7, 3 st declination,

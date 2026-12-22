@@ -170,7 +170,10 @@ describe("Drew identity", () => {
       );
       expect(DREW_PROSODY_G_SUFFIX).toBe("-prosodyG");
       expect(takehomeCacheVariant("sowell", "sowell")).toBe(sowell);
-      expect(takehomeCacheVariant("arthur", "arthur")).toBe(`${arthur}-prosodyG`);
+      expect(takehomeCacheVariant("arthur", "arthur")).toBe(
+        `${arthur.replace(/-t8$/, "")}-prosodyG`
+      );
+      expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("-t8");
     } finally {
       delete process.env.DREW_PROSODY_RULES;
     }
