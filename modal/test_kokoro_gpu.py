@@ -12,10 +12,13 @@ The tests read the app source. They do not import Modal, torch, or kokoro.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import re
+import sys
 import tempfile
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -229,14 +232,16 @@ def test_the_l4_image_is_built_with_a_cuda_torch() -> None:
     # image is built from the rendered CUDA Dockerfile rather than the CPU
     # file plus --build-arg.
     assert "_cuda_dockerfile_path()" in text
-    assert "modal.Image.from_dockerfile(\n    _cuda_dockerfile_path()," in text
+    assert "modal.is_local()" in text
+    assert "modal.Image.from_dockerfile(\n        _cuda_dockerfile_path()," in text
+    assert "modal.Image.debian_slim()" in text
 
 
 def _load_cuda_dockerfile_helpers():
     """Load the CUDA Dockerfile helpers without importing Modal or FastAPI."""
     text = worker()
     start = text.index("def _render_cuda_dockerfile(")
-    end = text.index("\nimage = modal.Image.from_dockerfile(", start)
+    end = text.index("\ndef _l4_image(", start)
     namespace: dict = {
         "hashlib": hashlib,
         "os": os,
@@ -318,3 +323,104 @@ def test_a_non_finite_take_is_refused_rather_than_returned() -> None:
     drew_load = engine.split("def _load_drew_locked", 1)[1].split("def speak", 1)[0]
     assert "install_pronunciations" in drew_load
     assert "cover_empty_word_phonemes" in engine
+
+
+def test_container_import_skips_the_missing_cpu_dockerfile(tmp_path) -> None:
+    """A deployed L4 re-imports this file from `/root`, where the Dockerfile is absent.
+
+    `__file__` is `/root/kokoro_gpu_worker.py`, so `_ROOT` is `/` and
+    `workers/sowell/Dockerfile` does not exist. Import must not raise
+    `FileNotFoundError` when `modal.is_local()` is false.
+    """
+    container_dir = tmp_path / "root"
+    container_dir.mkdir()
+    worker_path = container_dir / "kokoro_gpu_worker.py"
+    worker_path.write_text(worker(), encoding="utf-8")
+    missing = tmp_path / "workers" / "sowell" / "Dockerfile"
+    assert not missing.exists()
+
+    class _Image:
+        def pip_install(self, *args, **kwargs):
+            return self
+
+        def env(self, *args, **kwargs):
+            return self
+
+    from_dockerfile_calls: list[tuple] = []
+    debian_slim_calls: list[tuple] = []
+
+    def from_dockerfile(*args, **kwargs):
+        from_dockerfile_calls.append((args, kwargs))
+        raise AssertionError("container import must not read workers/sowell/Dockerfile")
+
+    def debian_slim(*args, **kwargs):
+        debian_slim_calls.append((args, kwargs))
+        return _Image()
+
+    class _App:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def cls(self, **kwargs):
+            def decorate(obj):
+                return obj
+
+            return decorate
+
+        def function(self, *args, **kwargs):
+            def decorate(fn):
+                return fn
+
+            return decorate
+
+        def local_entrypoint(self, *args, **kwargs):
+            def decorate(fn):
+                return fn
+
+            return decorate
+
+    modal = types.ModuleType("modal")
+    modal.is_local = lambda: False
+    modal.Image = types.SimpleNamespace(
+        from_dockerfile=staticmethod(from_dockerfile),
+        debian_slim=staticmethod(debian_slim),
+    )
+    modal.App = _App
+    modal.Volume = types.SimpleNamespace(from_name=lambda *a, **k: object())
+    modal.Secret = types.SimpleNamespace(from_name=lambda *a, **k: object())
+    modal.enter = lambda *a, **k: (lambda fn: fn)
+    modal.exit = lambda *a, **k: (lambda fn: fn)
+    modal.method = lambda *a, **k: (lambda fn: fn)
+    modal.fastapi_endpoint = lambda *a, **k: (lambda fn: fn)
+    modal.concurrent = lambda *a, **k: (lambda fn: fn)
+
+    fastapi = types.ModuleType("fastapi")
+
+    class Request:
+        headers: dict = {}
+
+    fastapi.Request = Request
+
+    saved = {
+        name: sys.modules.get(name)
+        for name in ("modal", "fastapi", "kokoro_gpu_worker_container")
+    }
+    sys.modules["modal"] = modal
+    sys.modules["fastapi"] = fastapi
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "kokoro_gpu_worker_container", worker_path
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        for name, previous in saved.items():
+            if previous is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = previous
+
+    assert from_dockerfile_calls == []
+    assert debian_slim_calls
+    assert module.image is not None

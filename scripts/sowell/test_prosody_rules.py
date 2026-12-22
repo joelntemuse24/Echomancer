@@ -19,6 +19,7 @@ from prosody_rules import (  # noqa: E402
     FPS_F0,
     PROSODY_G,
     PROSODY_G_CACHE_SUFFIX,
+    arthur_prosody_enabled,
     drew_prosody_enabled,
     grapheme_sentences,
     phoneme_bounds,
@@ -75,6 +76,16 @@ class Recipe(unittest.TestCase):
         self.assertEqual(resolve_prosody("drew", "G", {}), PROSODY_G)
         with self.assertRaises(ValueError):
             resolve_prosody("drew", "F", {})
+
+    def test_arthur_does_not_inherit_drew_prosody_flag(self) -> None:
+        env = {"DREW_PROSODY_RULES": "1"}
+        self.assertFalse(arthur_prosody_enabled(env))
+        self.assertIsNone(resolve_prosody("arthur", None, env))
+        self.assertTrue(arthur_prosody_enabled({"ARTHUR_PROSODY_RULES": "1"}))
+        self.assertEqual(
+            resolve_prosody("arthur", None, {"ARTHUR_PROSODY_RULES": "1"}),
+            PROSODY_G,
+        )
 
 
 class SentenceTypes(unittest.TestCase):

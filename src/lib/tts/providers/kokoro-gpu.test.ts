@@ -115,6 +115,13 @@ describe("L4 eligibility and lane budget", () => {
         KOKORO_RUNTIME: "onnx",
       })
     ).toBe(false);
+    expect(
+      kokoroGpuRequiredForDrewProsody("arthur", {
+        ...BASE,
+        DREW_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
+    ).toBe(false);
   });
 
   it("lets each GPU book use its own claim width", () => {

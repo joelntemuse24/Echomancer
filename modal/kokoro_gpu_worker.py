@@ -177,15 +177,31 @@ def _cuda_dockerfile_path(
     return dest
 
 
-image = modal.Image.from_dockerfile(
-    _cuda_dockerfile_path(),
-    context_dir=_ROOT,
-    build_args={
-        "TORCH_INDEX": CUDA_TORCH_INDEX,
-        "TORCH_CUDA": "1",
-        "TORCH_VERSION": CUDA_TORCH_VERSION,
-    },
-).pip_install("fastapi[standard]==0.115.6")
+def _l4_image():
+    """Assemble the CUDA image on the deploy host only.
+
+    A Modal container re-imports this file from `/root/kokoro_gpu_worker.py`.
+    `Path(__file__).parents[1]` is then `/`, and `workers/sowell/Dockerfile`
+    is not in the image: the Dockerfile copies scripts and packs, not itself.
+    Reading that path at import crash-loops every L4 with `FileNotFoundError`.
+    `modal.is_local()` is true only on the machine that runs `modal deploy`,
+    which is the only place the Dockerfile exists. The container already has
+    the baked image, so a placeholder is enough for `@app.cls(image=image)`.
+    """
+    if not modal.is_local():
+        return modal.Image.debian_slim()
+    return modal.Image.from_dockerfile(
+        _cuda_dockerfile_path(),
+        context_dir=_ROOT,
+        build_args={
+            "TORCH_INDEX": CUDA_TORCH_INDEX,
+            "TORCH_CUDA": "1",
+            "TORCH_VERSION": CUDA_TORCH_VERSION,
+        },
+    ).pip_install("fastapi[standard]==0.115.6")
+
+
+image = _l4_image()
 
 DREW_VOLUME_NAME = os.environ.get("DREW_VOLUME_NAME", "andrew-distill")
 DREW_VOLUME_MOUNT = os.environ.get("DREW_VOLUME_MOUNT", "/andrew-distill")

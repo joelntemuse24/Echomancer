@@ -106,6 +106,15 @@ describe("Kokoro local opener", () => {
     expect(
       kokoroLocalOpenerSkipReason("drew", health, { ...ENV, DREW_PROSODY_RULES: "1" })
     ).toBe("prosody");
+    expect(
+      kokoroLocalOpenerSkipReason("arthur", health, { ...ENV, DREW_PROSODY_RULES: "1" })
+    ).toBeNull();
+    expect(
+      kokoroLocalOpenerSkipReason("arthur", health, {
+        ...ENV,
+        ARTHUR_PROSODY_RULES: "1",
+      })
+    ).toBe("prosody");
   });
 
   it("keeps the Modal cache keys when the opener URL is set", () => {

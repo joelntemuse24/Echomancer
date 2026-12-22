@@ -158,7 +158,7 @@ describe("Drew identity", () => {
     expect(drewCacheVariant()).toBe(DREW_CACHE_VARIANT);
   });
 
-  it("moves Drew's cache key when variant G is on, and Arthur's when it falls back", () => {
+  it("moves Drew's cache key when variant G is on, and leaves Arthur on Track 8", () => {
     const sowell = takehomeCacheVariant("sowell", "sowell");
     const arthur = takehomeCacheVariant("arthur", "arthur");
     process.env.DREW_PROSODY_RULES = "1";
@@ -170,10 +170,9 @@ describe("Drew identity", () => {
       );
       expect(DREW_PROSODY_G_SUFFIX).toBe("-prosodyG");
       expect(takehomeCacheVariant("sowell", "sowell")).toBe(sowell);
-      expect(takehomeCacheVariant("arthur", "arthur")).toBe(
-        `${arthur.replace(/-t8$/, "")}-prosodyG`
-      );
-      expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("-t8");
+      expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthur);
+      expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-t8$/);
+      expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("-prosodyG");
     } finally {
       delete process.env.DREW_PROSODY_RULES;
     }

@@ -20,6 +20,7 @@ import {
   arthurCacheIdentity,
   arthurCacheVariant,
   arthurKokoroSpeed,
+  arthurProsodyRulesEnabled,
   arthurReady,
   arthurTakeMismatch,
 } from "@/lib/tts/arthur-voice";
@@ -177,7 +178,6 @@ describe("arthur voice", () => {
     const g = arthurCacheVariant({ ARTHUR_PROSODY_RULES: "1" });
     expect(g).toMatch(/-prosodyG$/);
     expect(g).not.toContain("-t8");
-    expect(arthurCacheVariant({ DREW_PROSODY_RULES: "1" })).toBe(g);
     const gHeaders = {
       get(name: string) {
         if (name === "x-kokoro-speed") return "1.0";
@@ -189,6 +189,20 @@ describe("arthur voice", () => {
     expect(
       arthurTakeMismatch(gHeaders, 1, { ARTHUR_PROSODY_RULES: "1" })
     ).toBeNull();
+  });
+
+  it("does not inherit Drew's prosody flag", () => {
+    expect(arthurProsodyRulesEnabled({ DREW_PROSODY_RULES: "1" })).toBe(false);
+    expect(
+      arthurProsodyRulesEnabled({
+        DREW_PROSODY_RULES: "1",
+        ARTHUR_PROSODY_RULES: undefined,
+      })
+    ).toBe(false);
+    const variant = arthurCacheVariant({ DREW_PROSODY_RULES: "1" });
+    expect(variant).toMatch(/-t8$/);
+    expect(variant).not.toContain("-prosodyG");
+    expect(arthurProsodyRulesEnabled({ ARTHUR_PROSODY_RULES: "1" })).toBe(true);
   });
 
   it("posts arthur at speed 1.0 and refuses audio that did not confirm it", async () => {
