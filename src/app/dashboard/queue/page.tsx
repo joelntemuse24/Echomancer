@@ -10,12 +10,13 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useState, useCallback, useRef } from "react";
+import { Suspense, useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { customerBookStatus } from "@/lib/errors-ui";
 import { EditableBookTitle } from "@/components/editable-book-title";
 import { prepareNewAudiobook } from "@/lib/capacity/client";
-import { CREATE_HREF, PREFETCH_SCREEN } from "@/lib/nav/routes";
+import { CREATE_HREF, LIBRARY_HREF, PREFETCH_SCREEN } from "@/lib/nav/routes";
 import {
   SCREEN_JOBS,
   forgetJob,
@@ -26,6 +27,12 @@ import {
   rememberJobsList,
 } from "@/lib/nav/screen-cache";
 import { libraryCardCanOpen, libraryCardCanPlay } from "@/lib/library/card-play";
+import {
+  libraryFolderShowsEmpty,
+  libraryRootShowsEmptyCopy,
+  libraryRootShowsNoBooks,
+} from "@/lib/library/empty-state";
+import { libraryFolderScreenKey, libraryJobsListUrl } from "@/lib/library/jobs-list-url";
 import { omitRemovedJobs } from "@/lib/library/omit-removed-jobs";
 import { libraryResumeLabel } from "@/lib/player/playback-position";
 import { generationStatus } from "@/lib/player/generation-status";
@@ -113,14 +120,27 @@ interface Job {
   elapsed_label?: string | null;
 }
 
-async function fetchOlderPage(page: number): Promise<JobsPage> {
-  const response = await fetch(`/api/jobs?page=${page}`);
+async function fetchOlderPage(page: number, folderId: string | null): Promise<JobsPage> {
+  const response = await fetch(libraryJobsListUrl(folderId, page));
   if (!response.ok) throw new Error(String(response.status));
   return response.json();
 }
 
-export default function QueuePage() {
-  const cachedJobs = peekScreen<JobsPage>(SCREEN_JOBS);
+function listCacheKey(folderId: string | null): string {
+  return folderId ? libraryFolderScreenKey(folderId) : SCREEN_JOBS;
+}
+
+async function loadJobsPage(folderId: string | null): Promise<JobsPage> {
+  return loadScreen<JobsPage>(listCacheKey(folderId), libraryJobsListUrl(folderId));
+}
+
+function QueuePage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const folderFromUrl = searchParams.get("folder");
+  const [folderId, setFolderId] = useState<string | null>(folderFromUrl);
+  const cacheKey = listCacheKey(folderId);
+  const cachedJobs = peekScreen<JobsPage>(cacheKey);
   const [jobs, setJobs] = useState<Job[]>(cachedJobs?.jobs ?? []);
   const [pagination, setPagination] = useState(cachedJobs?.pagination);
   const [olderJobs, setOlderJobs] = useState<Job[]>([]);
@@ -147,19 +167,30 @@ export default function QueuePage() {
 
   // First paint uses the cache. A miss shows the heading and a quiet mark.
   const fetchJobs = useCallback(async () => {
-    if (!peekScreen(SCREEN_JOBS)) setIsLoading(true);
+    const generation = libraryGeneration.current;
+    const key = listCacheKey(folderId);
+    if (!peekScreen(key)) setIsLoading(true);
     try {
-      const data = await loadScreen<JobsPage>(SCREEN_JOBS, "/api/jobs");
+      const data = await loadJobsPage(folderId);
+      if (generation !== libraryGeneration.current) return;
       const next = omitRemovedJobs(data.jobs || [], removedJobIdsRef.current);
       setJobs(next);
       setPagination(data.pagination);
       setFetchError(null);
-    } catch {
-      setFetchError(peekScreen(SCREEN_JOBS) ? "refresh" : "load");
+    } catch (error) {
+      if (generation !== libraryGeneration.current) return;
+      if (folderId && error instanceof Error && error.message === "404") {
+        setJobs([]);
+        setOlderJobs([]);
+        setPagination({ total: 0, totalPages: 0 });
+        setFetchError(null);
+      } else {
+        setFetchError(peekScreen(key) ? "refresh" : "load");
+      }
     } finally {
-      setIsLoading(false);
+      if (generation === libraryGeneration.current) setIsLoading(false);
     }
-  }, []);
+  }, [folderId]);
 
   // Background polls keep the current list visible, including on errors.
   // Returns whether any book's progress moved, so the poll can back off.
@@ -168,13 +199,13 @@ export default function QueuePage() {
     const generation = libraryGeneration.current;
     const loadedPages = olderPageRef.current;
     try {
-      const data = await loadScreen<JobsPage>(SCREEN_JOBS, "/api/jobs");
+      const data = await loadJobsPage(folderId);
       const next = omitRemovedJobs(data.jobs ?? [], removedJobIdsRef.current);
       if (generation !== libraryGeneration.current) return false;
       setJobs(next);
       setPagination(data.pagination);
       const lastPage = Math.min(loadedPages, data.pagination?.totalPages ?? 1);
-      const older = await Promise.all(Array.from({ length: Math.max(0, lastPage - 1) }, (_, index) => fetchOlderPage(index + 2)));
+      const older = await Promise.all(Array.from({ length: Math.max(0, lastPage - 1) }, (_, index) => fetchOlderPage(index + 2, folderId)));
       if (generation !== libraryGeneration.current || loadedPages !== olderPageRef.current) return false;
       const olderRows = omitRemovedJobs(older.flatMap((page) => page.jobs ?? []), removedJobIdsRef.current);
       setOlderJobs(olderRows);
@@ -187,19 +218,33 @@ export default function QueuePage() {
       if (generation === libraryGeneration.current) setFetchError("refresh");
       return false;
     }
-  }, []);
+  }, [folderId]);
 
-  // Initial fetch
   useEffect(() => {
-    fetchJobs();
-  }, [fetchJobs]);
+    setFolderId(folderFromUrl);
+  }, [folderFromUrl]);
+
+  // Folder switches must drop the previous list before the next fetch paints.
+  useEffect(() => {
+    libraryGeneration.current += 1;
+    const cached = peekScreen<JobsPage>(listCacheKey(folderId));
+    setJobs(cached?.jobs ?? []);
+    setPagination(cached?.pagination);
+    setOlderJobs([]);
+    olderPageRef.current = 1;
+    setOlderPage(1);
+    setLoadingOlder(false);
+    setOlderError(false);
+    setIsLoading(!cached);
+    void fetchJobs();
+  }, [fetchJobs, folderId]);
 
   // Keep the painted list in step with rename, delete, and polls.
   // This does not count as a fetch, so the next visit still revalidates.
   useEffect(() => {
     if (isLoading) return;
-    rememberJobsList({ jobs, pagination });
-  }, [jobs, pagination, isLoading]);
+    rememberJobsList({ jobs, pagination }, { listKey: listCacheKey(folderId) });
+  }, [jobs, pagination, isLoading, folderId]);
 
   useEffect(() => {
     return onScreenCacheReset(() => {
@@ -392,6 +437,7 @@ export default function QueuePage() {
       removedJobIdsRef.current.add(jobId);
       forgetJob(jobId);
       invalidateScreen(SCREEN_JOBS);
+      if (folderId) invalidateScreen(libraryFolderScreenKey(folderId));
       setJobs((prev) => omitRemovedJobs(prev, removedJobIdsRef.current));
       setOlderJobs((prev) => omitRemovedJobs(prev, removedJobIdsRef.current));
       setDetailsJobId((openId) => openId === jobId ? null : openId);
@@ -463,19 +509,16 @@ export default function QueuePage() {
   }, [detailsJobId]);
 
   const folders = useLibraryFolders();
-  const [folderId, setFolderId] = useState<string | null>(null);
   const folder = folders.folders.find((item) => item.id === folderId);
-  const assignments = new Map(folders.assignments.map((item) => [item.id, item.folder_id]));
   const currentIds = new Set(jobs.map((job) => job.id));
-  const allJobs = [...jobs, ...new Map(olderJobs.filter((job) => !currentIds.has(job.id)).map((job) => [job.id, job])).values()];
-  const visibleJobs = allJobs.filter((job) => (assignments.get(job.id) ?? null) === (folder?.id ?? null));
+  const visibleJobs = [...jobs, ...new Map(olderJobs.filter((job) => !currentIds.has(job.id)).map((job) => [job.id, job])).values()];
   const hasOlder = olderPage < (pagination?.totalPages ?? 1);
   const loadOlder = async () => {
     const generation = libraryGeneration.current;
     setLoadingOlder(true);
     setOlderError(false);
     try {
-      const next = await fetchOlderPage(olderPage + 1);
+      const next = await fetchOlderPage(olderPage + 1, folderId);
       if (generation !== libraryGeneration.current) return;
       setOlderJobs((prev) => {
         const unique = new Map([...prev, ...(next.jobs ?? [])].map((job) => [job.id, job]));
@@ -491,16 +534,30 @@ export default function QueuePage() {
     }
   };
   const openFolder = (id: string | null) => {
-    setFolderId(id);
     setDetailsJobId(null);
+    setFolderId(id);
+    router.replace(id ? `${LIBRARY_HREF}?folder=${encodeURIComponent(id)}` : LIBRARY_HREF);
   };
+
+  useEffect(() => {
+    if (!folderId || !folders.ready) return;
+    if (!folders.folders.some((item) => item.id === folderId)) {
+      setFolderId(null);
+      router.replace(LIBRARY_HREF);
+    }
+  }, [folderId, folders.folders, folders.ready, router]);
 
   const showBlockingError = fetchError === "load";
   const showPending = isLoading && jobs.length === 0 && !fetchError;
 
   return (
     <div className="library-plain mx-auto w-full min-w-0 max-w-3xl space-y-6 pb-16">
-      <LibraryFolderHeader key={folder?.id ?? "library"} model={folders} folder={folder} onOpen={openFolder} />
+      <LibraryFolderHeader
+        key={folder?.id ?? folderId ?? "library"}
+        model={folders}
+        folder={folder ?? (folderId ? { id: folderId, name: "Folder" } : undefined)}
+        onOpen={openFolder}
+      />
 
       {showPending ? (
         <div className="flex items-center justify-center py-20" aria-busy="true">
@@ -626,7 +683,19 @@ export default function QueuePage() {
                     {notices[job.id] ? <p className="wrap-anywhere px-2 pb-3 text-xs text-muted-foreground" role="status">{notices[job.id]}</p> : null}
                     {folders.ready && (folder || folders.folders.length) ? (
                       <div className="px-2 py-3">
-                        <FolderMove model={folders} currentFolderId={folder?.id ?? null} ids={[job.id]} onDone={() => setDetailsJobId(null)} />
+                        <FolderMove
+                          model={folders}
+                          currentFolderId={folder?.id ?? null}
+                          ids={[job.id]}
+                          onDone={() => {
+                            setDetailsJobId(null);
+                            invalidateScreen(SCREEN_JOBS);
+                            if (folderId) invalidateScreen(libraryFolderScreenKey(folderId));
+                            setJobs((prev) => prev.filter((item) => item.id !== job.id));
+                            setOlderJobs((prev) => prev.filter((item) => item.id !== job.id));
+                            void refreshJobs();
+                          }}
+                        />
                       </div>
                     ) : null}
                     <div className="pt-1">
@@ -678,9 +747,23 @@ export default function QueuePage() {
         })}
         </div>
 
-        {visibleJobs.length === 0 && (folder || jobs.length > 0) ? (
+        {libraryFolderShowsEmpty({
+          inFolder: Boolean(folderId),
+          visibleCount: visibleJobs.length,
+          loading: isLoading || loadingOlder || Boolean(folderId && !folders.ready),
+          hasOlder,
+        }) ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">This folder is empty.</p>
+        ) : null}
+        {libraryRootShowsEmptyCopy({
+          inFolder: Boolean(folderId),
+          visibleCount: visibleJobs.length,
+          foldersReady: folders.ready,
+          filedCount: folders.assignments.length,
+          hasOlder,
+        }) ? (
           <p className="py-10 text-center text-sm text-muted-foreground">
-            {folder && visibleJobs.length === 0 ? "This folder is empty." : hasOlder ? "No titles in this view yet." : "All titles are in folders."}
+            {hasOlder ? "No titles in this view yet." : "All titles are in folders."}
           </p>
         ) : null}
         {hasOlder ? (
@@ -691,7 +774,13 @@ export default function QueuePage() {
             </button>
           </div>
         ) : null}
-        {jobs.length === 0 && !folder && !isLoading && (
+        {libraryRootShowsNoBooks({
+          inFolder: Boolean(folderId),
+          unfiledCount: jobs.length,
+          loading: isLoading,
+          foldersReady: folders.ready,
+          filedCount: folders.assignments.length,
+        }) && (
           <div className="flex flex-col items-center gap-3 px-5 py-12 text-center">
             <h2 className="font-serif text-2xl">No audiobooks yet</h2>
             <Link
@@ -707,5 +796,20 @@ export default function QueuePage() {
       </section>
       ) : null}
     </div>
+  );
+}
+
+export default function LibraryPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center py-20" aria-busy="true">
+          <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
+          <span className="sr-only">Loading</span>
+        </div>
+      }
+    >
+      <QueuePage />
+    </Suspense>
   );
 }

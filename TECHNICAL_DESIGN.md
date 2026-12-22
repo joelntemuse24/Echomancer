@@ -2767,6 +2767,18 @@ corner of the landing and dashboard footers, at low opacity.
 - Cards are real links/buttons; progressbars + live regions
 - Folders (`GET/POST /api/library/folders`, `jobs.library_folder_id`) group
   books alongside unfiled rows, with folder actions behind a three-dot menu (#394, #428, #447)
+- `GET /api/jobs` still lists every title when `folderId` is omitted. The
+  Library root asks for `folderId=unfiled`, and an open folder asks for
+  `folderId=<id>`. Pagination (`page` / `limit` / `totalPages`) is counted
+  inside that view, so a folder whose books sit behind the newest page of
+  the whole library still opens with those titles. A folder id that is not
+  this user's is 404. `"This folder is empty."` waits until that folder
+  list has loaded and no older page remains. An unfiled root with every
+  title in a folder shows `"All titles are in folders."`; `"No audiobooks
+  yet"` waits until folders have loaded and none of them hold a book.
+  The unfiled list does not prune `job:` player cache entries for filed
+  books. Folder page-1 responses are cached under `jobs:folder:<id>` and
+  still seed `peekJob`.
 - Actions: cancel / retry / delete / download / listen URL selection by kind
 
 ### Player — `src/app/dashboard/player/[id]/page.tsx`

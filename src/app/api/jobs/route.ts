@@ -48,14 +48,22 @@ import {
   isAllowedCatalogVoice,
   isAllowedSpeechModel,
 } from "@/lib/tts/catalog/allowlist";
-import { JOB_LIST_SELECT_SQL, serializeJob } from "@/lib/jobs/serialize";
+import {
+  JOB_LIST_UNFILED,
+  jobListCountSql,
+  jobListSelectSql,
+  jobListWhere,
+  serializeJob,
+  type JobListScope,
+} from "@/lib/jobs/serialize";
 import { withDirectDownloadUrl } from "@/lib/jobs/direct-download";
 import { resumeFields } from "@/lib/player/playback-position";
 import { listPlaybackPositions, type PlaybackPosition } from "@/lib/turso/playback-positions";
 import { resolveSessionUserId } from "@/lib/auth/session";
 import { getPlan, monthlyUsage } from "@/lib/billing/store";
 import { refusalForBook } from "@/lib/billing/guard";
-import { requireSession } from "@/lib/auth/guard";
+import { NotFoundError, requireSession } from "@/lib/auth/guard";
+import { z } from "zod";
 import { getOwnedUploadByPath, uploadStatus } from "@/lib/turso/uploads";
 import {
   assertCanDispatchTakehome,
@@ -650,16 +658,33 @@ export async function GET(request: NextRequest) {
     }
 
     const offset = (page - 1) * limit;
+    const folderParam = searchParams.get("folderId");
+    let scope: JobListScope = { kind: "all" };
+    if (folderParam === JOB_LIST_UNFILED) {
+      scope = { kind: "unfiled" };
+    } else if (folderParam) {
+      const folderId = z.string().uuid().safeParse(folderParam);
+      if (!folderId.success) {
+        throw new AppError("INVALID_FOLDER", "That folder isn't available.", 400);
+      }
+      const owned = await queryOne<{ id: string }>(
+        `SELECT id FROM library_folders WHERE id = ? AND user_id = ?`,
+        [folderId.data, userId]
+      );
+      if (!owned) throw new NotFoundError("Folder not found");
+      scope = { kind: "folder", folderId: folderId.data };
+    }
 
+    const where = jobListWhere(scope);
     const countResult = await queryOne<{ count: number }>(
-      `SELECT COUNT(*) as count FROM jobs WHERE user_id = ? AND deleted_at IS NULL`,
-      [userId]
+      jobListCountSql(scope),
+      [userId, ...where.extraArgs]
     );
     const count = countResult?.count ?? 0;
 
     const jobs = await query<Record<string, unknown>>(
-      JOB_LIST_SELECT_SQL,
-      [userId, limit, offset]
+      jobListSelectSql(scope),
+      [userId, ...where.extraArgs, limit, offset]
     );
 
     // Cheap lease sweep so a crashed worker's job is queued again. This only

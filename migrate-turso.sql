@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS capacity_warms (
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_user_created ON jobs (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jobs_user_folder_created ON jobs (user_id, library_folder_id, deleted_at, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jobs_pdf_path ON jobs (pdf_storage_path);
 
 -- ==================== UPLOADS ====================
