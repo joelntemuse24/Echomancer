@@ -1904,7 +1904,7 @@ Edge, Fish, Paradee, and clone jobs freeze the cleaned speakable, then
 lines are layout, not speech boundaries). Later ticks load that pack and
 never re-split, except one clone case: an outline whose longest section is
 wider than one GPU call, and which has no ready section yet, is re-packed
-once (`cloneOutlineRepackKind` in `process-job.ts`). A stored Google / Randolph job
+once (`cloneOutlineRepackKind` in `process-job.ts`). A stored Google / Randolph or George job
 never reaches the packer. `parkStoredGoogleJob` marks a finished file
 `ready` and stops an unfinished one. The SSML byte packer
 (`googleSynthesisSsmlUtf8Bytes`, hard max 4900 bytes under Cloud TTS's

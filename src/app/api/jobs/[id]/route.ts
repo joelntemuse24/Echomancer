@@ -45,7 +45,10 @@ import {
   RETIRED_CLONE_ENGINE_MESSAGE,
 } from "@/lib/tts/clone-provider-pin";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
-import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
+import {
+  isRetiredGeorgeSynthesis,
+  isRetiredGoogleSynthesis,
+} from "@/lib/tts/standard-voice";
 import { recoveryHoldReason } from "@/lib/modal/workspace-disabled";
 import { looksLikeFileName, normalizeStoredBookTitle } from "@/lib/book-title";
 
@@ -279,6 +282,13 @@ export async function PATCH(
         provider: typeof job.tts_provider === "string" ? job.tts_provider : null,
         providerVoiceId:
           typeof job.provider_voice_id === "string" ? job.provider_voice_id : null,
+      }) ||
+      isRetiredGeorgeSynthesis({
+        provider: typeof job.tts_provider === "string" ? job.tts_provider : null,
+        providerVoiceId:
+          typeof job.provider_voice_id === "string" ? job.provider_voice_id : null,
+        catalogVoiceId:
+          typeof job.catalog_voice_id === "string" ? job.catalog_voice_id : null,
       })
     ) {
       return NextResponse.json(

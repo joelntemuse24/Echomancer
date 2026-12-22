@@ -23,6 +23,7 @@ import {
   CLARA_FISH_REFERENCE_ID,
   DREW_CATALOG_VOICE_ID,
   stripExpressiveLabel,
+  isRetiredGeorgeSynthesis,
 } from "@/lib/tts/standard-voice";
 import {
   ARTHUR_CATALOG_VOICE_ID,
@@ -293,6 +294,20 @@ export async function POST(request: NextRequest) {
       !catalog &&
       !isFishCloneCatalogId(requestedVoiceId) &&
       !isFishCloneCatalogId(coercedVoiceId)
+    ) {
+      throw new AppError(
+        "INVALID_VOICE",
+        "That narrator isn't available. Choose another voice.",
+        400
+      );
+    }
+    // A stale `bm_george` body with no catalog id must not become Drew.
+    if (
+      !requestedVoiceId &&
+      isRetiredGeorgeSynthesis({
+        provider: parsed.ttsProvider,
+        providerVoiceId: parsed.providerVoiceId,
+      })
     ) {
       throw new AppError(
         "INVALID_VOICE",

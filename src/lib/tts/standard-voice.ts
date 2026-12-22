@@ -470,6 +470,27 @@ export function isRetiredGoogleSynthesis(input: {
   );
 }
 
+/** True for a stored George / `bm_george` row. New synthesis must not speak it. */
+export function isRetiredGeorgeSynthesis(input: {
+  provider?: string | null;
+  providerVoiceId?: string | null;
+  catalogVoiceId?: string | null;
+  model?: string | null;
+}): boolean {
+  const provider = (input.provider || "").toLowerCase();
+  if (provider === "george") return true;
+  const catalog = (input.catalogVoiceId || "").toLowerCase();
+  if (catalog === "george") return true;
+  const voice = (input.providerVoiceId || "").toLowerCase();
+  if (voice === "george" || voice === "bm_george") return true;
+  const model = (input.model || "").toLowerCase();
+  return (
+    model === "bm_george" ||
+    model === "kokoro/bm_george" ||
+    model.endsWith("/bm_george")
+  );
+}
+
 /** Edge card for a baseline stock id. Clara, Randolph, and clones are not locked. */
 export function plainStockLock(id?: string | null): PlainStockLock | null {
   if (id === STANDARD_CATALOG_VOICE_ID) {

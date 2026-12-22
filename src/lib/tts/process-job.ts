@@ -137,7 +137,10 @@ import {
   isSectionStoragePath,
   materializeFullAudiobook,
 } from "@/lib/tts/concat-audio";
-import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
+import {
+  isRetiredGeorgeSynthesis,
+  isRetiredGoogleSynthesis,
+} from "@/lib/tts/standard-voice";
 import { hydrateStudioSections } from "@/lib/tts/studio-hydrate";
 import { scheduleDialogueDetection } from "@/lib/tts/studio-detect";
 import {
@@ -1950,6 +1953,11 @@ async function runClaimedTick(
     isRetiredGoogleSynthesis({
       provider: providerId,
       providerVoiceId: job.provider_voice_id,
+    }) ||
+    isRetiredGeorgeSynthesis({
+      provider: providerId,
+      providerVoiceId: job.provider_voice_id,
+      catalogVoiceId: job.catalog_voice_id,
     })
   ) {
     return parkStoredGoogleJob(job, lease);
@@ -4979,9 +4987,9 @@ const STORED_GOOGLE_STOPPED =
   "This narrator is no longer available. Audio already saved for this book is unchanged.";
 
 /**
- * A stored Google / Randolph book is not spoken again and its files stay put.
- * A finished file is marked ready. An unfinished one stops so the worker
- * does not keep claiming it.
+ * A stored Google / Randolph or George book is not spoken again and its
+ * files stay put. A finished file is marked ready. An unfinished one stops
+ * so the worker does not keep claiming it.
  */
 async function parkStoredGoogleJob(
   job: StockJobRow,

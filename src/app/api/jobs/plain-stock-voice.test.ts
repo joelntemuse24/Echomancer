@@ -770,6 +770,47 @@ describe("plain stock job create", () => {
     delete process.env.ARTHUR_TOKEN;
   });
 
+  it("rejects a stale bm_george provider voice instead of storing Drew", async () => {
+    Object.assign(process.env, DREW_ENV, {
+      ARTHUR_ENABLED: "1",
+      ARTHUR_URL: "https://example.modal.run",
+      ARTHUR_TOKEN: "token",
+    });
+    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const georgeCatalog = await POST(
+      await buildRequest("/api/jobs", {
+        userId: USER_A,
+        body: {
+          mode: "stock",
+          jobKind: "takehome",
+          pdfStoragePath: upload.body.storagePath,
+          catalogVoiceId: "george",
+        },
+      })
+    );
+    expect(georgeCatalog.status).toBe(400);
+    const georgeCatalogBody = await georgeCatalog.json();
+    expect(georgeCatalogBody.code).toBe("INVALID_VOICE");
+
+    const response = await POST(
+      await buildRequest("/api/jobs", {
+        userId: USER_A,
+        body: {
+          mode: "stock",
+          jobKind: "takehome",
+          pdfStoragePath: upload.body.storagePath,
+          providerVoiceId: "bm_george",
+        },
+      })
+    );
+    expect(response.status).toBe(400);
+    const body = await response.json();
+    expect(body.code).toBe("INVALID_VOICE");
+    delete process.env.ARTHUR_ENABLED;
+    delete process.env.ARTHUR_URL;
+    delete process.env.ARTHUR_TOKEN;
+  });
+
   it("leaves a ready stored row exactly as it was stored", async () => {
     const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
     const { execute } = await import("@/lib/turso");

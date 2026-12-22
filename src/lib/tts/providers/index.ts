@@ -25,6 +25,7 @@ import { DREW_CATALOG_VOICE_ID } from "@/lib/tts/drew-voice";
 import {
   isEchomancerAndrewVoice,
   isEdgeStockVoice,
+  isRetiredGeorgeSynthesis,
   isRetiredGoogleSynthesis,
 } from "@/lib/tts/standard-voice";
 
@@ -89,6 +90,15 @@ export class RetiredGoogleVoiceError extends Error {
   }
 }
 
+export class RetiredGeorgeVoiceError extends Error {
+  constructor() {
+    super(
+      "George has been removed. Audio already saved for this book is unchanged."
+    );
+    this.name = "RetiredGeorgeVoiceError";
+  }
+}
+
 /**
  * Prefer Edge for a stored Andrew / Ava / Libby / Ryan / Michelle row. A stored
  * Echomancer Andrew row (provider `paradee`) stays on its own adapter. A new
@@ -119,6 +129,17 @@ export function resolveStockAdapter(opts: {
       model.includes("en-gb-neural2-b"))
   ) {
     throw new RetiredGoogleVoiceError();
+  }
+  if (
+    opts.provider !== "fish" &&
+    isRetiredGeorgeSynthesis({
+      provider: opts.provider,
+      providerVoiceId: opts.model,
+      catalogVoiceId: opts.catalogVoiceId,
+      model: opts.model,
+    })
+  ) {
+    throw new RetiredGeorgeVoiceError();
   }
   // Drew, Walter, Arthur, and Heart match their own id or provider. A stored
   // Paradee row matches none of these, so it is not re-spoken as Drew. A

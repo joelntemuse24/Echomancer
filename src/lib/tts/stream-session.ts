@@ -15,7 +15,10 @@ import { downloadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { getCatalogVoice } from "@/lib/tts/catalog";
 import { isStockProvider, resolveStockAdapter } from "@/lib/tts/providers";
-import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
+import {
+  isRetiredGeorgeSynthesis,
+  isRetiredGoogleSynthesis,
+} from "@/lib/tts/standard-voice";
 import { streamMaxChars } from "@/lib/tts/pricing";
 import { googleSynthesisSsmlUtf8Bytes } from "@/lib/tts/ssml-pauses";
 import { splitTextForTts } from "@/lib/tts/split-text";
@@ -106,6 +109,11 @@ export async function createStreamAudioIterator(
     isRetiredGoogleSynthesis({
       provider: providerId,
       providerVoiceId: job.provider_voice_id,
+    }) ||
+    isRetiredGeorgeSynthesis({
+      provider: providerId,
+      providerVoiceId: job.provider_voice_id,
+      catalogVoiceId: job.catalog_voice_id,
     })
   ) {
     throw new Error(
