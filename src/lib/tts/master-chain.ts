@@ -10,7 +10,14 @@ import {
   type MasterChain,
 } from "@/lib/tts/mastering";
 
-export async function masterChainForJob(jobId: string | null | undefined): Promise<MasterChain> {
+export async function masterChainForJob(
+  jobId: string | null | undefined,
+  catalogVoiceId?: string | null
+): Promise<MasterChain> {
+  // A caller that already loaded the job must not lose Arthur to a failed lookup.
+  if (catalogVoiceId !== undefined) {
+    return masterChainForCatalogVoice(catalogVoiceId);
+  }
   if (!jobId) return "podcast";
   try {
     const row = await queryOne<{ catalog_voice_id: string | null }>(

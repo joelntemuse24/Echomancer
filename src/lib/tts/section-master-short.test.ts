@@ -71,7 +71,7 @@ describe("short section mastering", () => {
       const level = measureMp3(arthur!);
       expect(level.integrated).toBeGreaterThan(MASTER_LOUDNORM_I - 1.5);
       expect(level.integrated).toBeLessThan(MASTER_LOUDNORM_I + 1.5);
-      expect(level.truePeak).toBeLessThanOrEqual(-0.5);
+      expect(level.truePeak).toBeLessThanOrEqual(-1.0);
     }
   );
 });
