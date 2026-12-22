@@ -1343,7 +1343,7 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
     }
   });
 
-  it("adopts a landed later master and writes live.m3u8 while the pool is still speaking", async () => {
+  it("publishes a later Kokoro section and writes live.m3u8 while the pool is still speaking", async () => {
     process.env.TTS_SECTION_MASTER = "1";
     process.env.WORKER = "1";
     process.env.TTS_LIVE_JOIN = "1";
@@ -1385,17 +1385,13 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
     try {
       await vi.waitFor(async () => {
         const stored = segmentsOf(await jobRow(JOB_ID));
-        expect(stored.find((segment) => segment.index === 2)?.status).toBe("mastering");
+        expect(stored.find((segment) => segment.index === 2)?.status).toBe("ready");
       }, { timeout: 15_000, interval: 50 });
       await vi.waitFor(() => {
         expect(laterStarted).toBeGreaterThan(0);
       }, { timeout: 15_000, interval: 50 });
       expect(tickSettled).toBe(false);
-      await landMaster(JOB_ID, 2);
-      await vi.waitFor(async () => {
-        const stored = segmentsOf(await jobRow(JOB_ID));
-        expect(stored.find((segment) => segment.index === 2)?.status).toBe("ready");
-      }, { timeout: 8_000, interval: 50 });
+      expect(await getCpuTask(`master:${JOB_ID}:2`)).toBeNull();
       // The later lanes are still blocked, so this publish happened before
       // the rolling pool returned.
       expect(tickSettled).toBe(false);
@@ -1425,11 +1421,10 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
     }
   }, 30_000);
 
-  it("lets storeSection finish while adoptLandedMasters is still reading", async () => {
+  it("publishes a later Kokoro section without waiting on a CPU master", async () => {
     process.env.TTS_SECTION_MASTER = "1";
     process.env.WORKER = "1";
     process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
-    process.env.MASTER_ADOPT_POLL_MS = "100";
     process.env.SOWELL_BOOK_LANES = "2";
     await seedKokoroJob(
       JOB_ID,
@@ -1437,8 +1432,6 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
       "drew",
       "The harbor was quiet after the rain. ".repeat(80)
     );
-    const sectionMaster = await import("@/lib/tts/section-master");
-    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
     let releaseLater!: () => void;
     const laterHeld = new Promise<void>((resolve) => {
       releaseLater = resolve;
@@ -1452,53 +1445,22 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
     const live = await listenAcceptOnly();
     process.env.CPU_RUNNER = "modal";
     process.env.MODAL_CPU_URL = live.url;
-    const publish = await import("@/lib/cpu/section-publish");
-    const realAdopt = publish.adoptLandedMasters.bind(publish);
-    let releaseAdopt!: () => void;
-    const adoptHeld = new Promise<void>((resolve) => {
-      releaseAdopt = resolve;
-    });
-    let adoptStarted = false;
-    vi.spyOn(publish, "adoptLandedMasters").mockImplementation(async (jobId, snapshot) => {
-      adoptStarted = true;
-      await adoptHeld;
-      return realAdopt(jobId, snapshot);
-    });
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
     try {
       await vi.waitFor(async () => {
         const stored = segmentsOf(await jobRow(JOB_ID));
-        expect(stored.find((segment) => segment.index === 2)?.status).toBe("mastering");
-      }, { timeout: 15_000, interval: 50 });
-      await vi.waitFor(() => {
-        expect(adoptStarted).toBe(true);
-      }, { timeout: 8_000, interval: 25 });
-      releaseLater();
-      const storeStarted = Date.now();
-      await vi.waitFor(async () => {
-        const stored = segmentsOf(await jobRow(JOB_ID));
-        expect(stored.find((segment) => segment.index === 3)?.status).toBe("mastering");
-      }, { timeout: 8_000, interval: 25 });
-      expect(Date.now() - storeStarted).toBeLessThan(4_000);
-      expect(adoptStarted).toBe(true);
-      await landMaster(JOB_ID, 2);
-      releaseAdopt();
-      await vi.waitFor(async () => {
-        const stored = segmentsOf(await jobRow(JOB_ID));
         expect(stored.find((segment) => segment.index === 2)?.status).toBe("ready");
-        expect(stored.find((segment) => segment.index === 3)?.status).toBe("mastering");
-      }, { timeout: 8_000, interval: 50 });
+      }, { timeout: 15_000, interval: 50 });
+      expect(await getCpuTask(`master:${JOB_ID}:2`)).toBeNull();
+      releaseLater();
+      await vi.waitFor(async () => {
+        const stored = segmentsOf(await jobRow(JOB_ID));
+        expect(stored.find((segment) => segment.index === 3)?.status).toBe("ready");
+      }, { timeout: 8_000, interval: 25 });
+      expect(await getCpuTask(`master:${JOB_ID}:3`)).toBeNull();
     } finally {
       releaseLater();
-      releaseAdopt();
-      const row = await jobRow(JOB_ID);
-      const total = Number(row?.total_sections ?? 0);
-      for (let index = 2; index < Math.max(total, 4); index++) {
-        if (await getCpuTask(`master:${JOB_ID}:${index}`)) {
-          await landMaster(JOB_ID, index);
-        }
-      }
       await tick.catch(() => undefined);
       await closeServer(live.server);
     }

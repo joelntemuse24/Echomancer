@@ -52,6 +52,8 @@ import { syncLiveSectionPlaylist } from "@/lib/tts/live-join";
 import { parseSegmentMap } from "@/lib/tts/section-index";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
 import { masterChainForJob, masterChainFromPayload } from "@/lib/tts/master-chain";
+import { encodeKokoroWavFast } from "@/lib/tts/kokoro-fast-encode";
+import { isKokoroCpuProvider } from "@/lib/tts/section-size";
 import type { JobSegment } from "@/lib/tts/types";
 import { checkTranscriptAlignment, skipsOpeningWhisperQa, transcribeLocally } from "@/lib/tts/transcript-qa";
 
@@ -123,7 +125,10 @@ async function executeMaster(row: CpuTaskRow): Promise<void> {
   const jobChain = await masterChainForJob(row.job_id);
   const chain = jobChain === "arthur" ? "arthur" : masterChainFromPayload(payload.chain, jobChain);
   const audio = await downloadFile(row.input_path);
-  const mastered = await masterSectionBuffer(audio, extension, process.env, chain);
+  const catalogVoiceId = row.job_id ? await catalogVoiceIdForJob(row.job_id) : null;
+  const mastered = isKokoroCpuProvider(catalogVoiceId)
+    ? await encodeKokoroWavFast(audio, chain)
+    : await masterSectionBuffer(audio, extension, process.env, chain);
   if (!mastered) throw new Error("mastering returned no audio");
   if (!(await heartbeatCpuTask(row.id, currentOwner(row)))) {
     throw new Error("cpu lease lost before publish");
@@ -134,6 +139,18 @@ async function executeMaster(row: CpuTaskRow): Promise<void> {
   if (await jobStopped(row.job_id)) {
     await deleteFile(row.output_path).catch(() => undefined);
     throw new Error("job cancelled before publish");
+  }
+}
+
+async function catalogVoiceIdForJob(jobId: string): Promise<string | null> {
+  try {
+    const row = await queryOne<{ catalog_voice_id: string | null }>(
+      `SELECT catalog_voice_id FROM jobs WHERE id = ?`,
+      [jobId]
+    );
+    return row?.catalog_voice_id ?? null;
+  } catch {
+    return null;
   }
 }
 

@@ -174,12 +174,12 @@ def test_a_mastered_take_is_the_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
 
     mp3 = b"ID3" + b"m" * 200
     monkeypatch.setattr(
-        master, "master_wav", lambda wav, seconds, recipe: (mp3, {"plan": "two-pass"})
+        master, "master_wav", lambda wav, seconds, recipe: (mp3, {"plan": "fast-encode"})
     )
     client = TestClient(create_app(FakeEngine(), env=dict(ENV)))
     res = post(
         client,
-        {"text": "hello", "master": {"loudnorm": "l", "measureAf": "l:print_format=json"}},
+        {"text": "hello", "master": {"encode": "fast", "sampleRate": 44100, "bitrate": "128k", "targetTp": -1.5}},
     )
     assert res.status_code == 200
     assert res.headers["content-type"].startswith(KOKORO_BUNDLE_CONTENT_TYPE)

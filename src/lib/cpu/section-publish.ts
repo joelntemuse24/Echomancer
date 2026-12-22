@@ -24,6 +24,7 @@ import { masterSectionBuffer, shouldSectionMaster } from "@/lib/tts/section-mast
 import { masterChainForJob } from "@/lib/tts/master-chain";
 import type { MasterChain } from "@/lib/tts/mastering";
 import { kokoroContainerMasterEnabled } from "@/lib/tts/kokoro-master";
+import { encodeKokoroWavFast } from "@/lib/tts/kokoro-fast-encode";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 import type { JobSegment } from "@/lib/tts/types";
@@ -150,20 +151,25 @@ async function commitSectionAudioInner(input: {
   qaDeferred: boolean;
   sourceText?: string;
   /**
-   * Podcast-chain MP3 of `audio`, already mastered by the provider (the
-   * Kokoro container). Published straight to the section key, with no CPU
-   * task, when no transcript check is pending. Local `shouldSectionMaster`
-   * does not gate this: the container already ran the podcast chain.
+   * Delivery MP3 of `audio`, already encoded by the provider (the Kokoro
+   * container). Published straight to the section key, with no CPU task,
+   * when no transcript check is pending. Local `shouldSectionMaster` does
+   * not gate this: the container already wrote the delivery MP3.
    */
   premastered?: Buffer;
   /**
    * Master locally and publish ready without waiting on a CPU placement.
    * OmniVoice's solo opening sections, and Kokoro sections 0 and 1, use
-   * this. A container-mastered MP3 is published as-is. If local mastering
+   * this. A container-encoded MP3 is published as-is. If local mastering
    * fails, an MP3 take may still be stored for playback; a WAV take falls
    * through to the CPU master queue so `sections/` never mixes WAV and MP3.
    */
   playNow?: boolean;
+  /**
+   * Kokoro book: encode the WAV with the fast peak-safe MP3 path instead of
+   * the loudnorm chain, so the opening is not held behind two-pass mastering.
+   */
+  kokoroFastEncode?: boolean;
 }): Promise<SectionCommit> {
   if (await jobAudiobookClosed(input.jobId)) {
     return {
@@ -202,14 +208,16 @@ async function commitSectionAudioInner(input: {
         durationSeconds: durationOfBuffer(published),
       };
     }
-    if (shouldSectionMaster()) {
+    if (shouldSectionMaster() || input.kokoroFastEncode) {
       try {
-        const mastered = await masterSectionBuffer(
-          input.audio,
-          input.extension,
-          process.env,
-          input.chain
-        );
+        const mastered = input.kokoroFastEncode
+          ? await encodeKokoroWavFast(input.audio, input.chain)
+          : await masterSectionBuffer(
+              input.audio,
+              input.extension,
+              process.env,
+              input.chain
+            );
         if (mastered && !isEmptyOrSilentAudio(mastered)) {
           const published = await applyStudioToSectionAudio(
             input.jobId,
@@ -252,6 +260,43 @@ async function commitSectionAudioInner(input: {
         path: uploaded.path,
         contentType: "audio/mpeg",
         mastered: false,
+        durationSeconds: durationOfBuffer(published),
+      };
+    }
+  }
+
+  if (
+    input.kokoroFastEncode &&
+    input.extension === "wav" &&
+    !input.qaDeferred &&
+    !premasteredMp3 &&
+    !isEmptyOrSilentAudio(input.audio)
+  ) {
+    const encoded = await encodeKokoroWavFast(input.audio, input.chain);
+    if (encoded && !isEmptyOrSilentAudio(encoded) && looksLikeMp3(encoded)) {
+      const raw = await uploadFile(
+        `audiobooks/${input.jobId}`,
+        `raw/${padSectionIndex(input.index)}.${input.extension}`,
+        input.audio,
+        input.contentType
+      );
+      const published = await applyStudioToSectionAudio(
+        input.jobId,
+        input.index,
+        encoded
+      );
+      const uploaded = await uploadFile(
+        `audiobooks/${input.jobId}`,
+        sectionObjectName(input.index, "mp3"),
+        published,
+        "audio/mpeg"
+      );
+      return {
+        ready: true,
+        path: uploaded.path,
+        rawPath: raw.path,
+        contentType: "audio/mpeg",
+        mastered: true,
         durationSeconds: durationOfBuffer(published),
       };
     }

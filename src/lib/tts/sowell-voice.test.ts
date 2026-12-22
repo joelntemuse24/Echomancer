@@ -222,6 +222,7 @@ describe("sowell voice", () => {
           "x-kokoro-mp3-bytes": String(mp3.length),
           "x-kokoro-wav-bytes": String(wav.length),
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-master": "fast-encode",
         });
         res.end(body);
       });

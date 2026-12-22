@@ -10,6 +10,7 @@
 
 import { KOKORO_PRONUNCIATION_SUFFIX } from "@/lib/tts/kokoro-pronunciation";
 import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
+import { KOKORO_FAST_MP3_CACHE_SUFFIX } from "@/lib/tts/kokoro-master";
 
 export const HEART_CATALOG_VOICE_ID = "heart";
 /** The one customer-facing name. Catalog id, pack, and env names stay `heart`. */
@@ -21,7 +22,7 @@ export const HEART_KOKORO_REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987";
  * American phonemes (`a`), so this key cannot collide with Arthur's British
  * take or with Drew's fine-tuned checkpoint key.
  */
-export const HEART_CACHE_VARIANT = `kokoro82m-a-${HEART_PROVIDER_VOICE_ID}-${HEART_KOKORO_REVISION.slice(0, 12)}${KOKORO_PRONUNCIATION_SUFFIX}`;
+export const HEART_CACHE_VARIANT = `kokoro82m-a-${HEART_PROVIDER_VOICE_ID}-${HEART_KOKORO_REVISION.slice(0, 12)}${KOKORO_PRONUNCIATION_SUFFIX}${KOKORO_FAST_MP3_CACHE_SUFFIX}`;
 export const HEART_MAX_CHARS = 2000;
 /**
  * Pieces of one over-cap section that may run at once. A section is packed to

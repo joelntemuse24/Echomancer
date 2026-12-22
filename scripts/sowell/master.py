@@ -1,25 +1,15 @@
-"""Section mastering inside the Kokoro container.
+"""Fast MP3 encode inside the Kokoro container.
 
-The worker used to send every Kokoro take to a second app (`echomancer-cpu`)
-for the podcast chain: one more cold start, idle tail and upload per book.
-Now the request can carry ``master`` and the container answers with the
-mastered MP3 next to the raw WAV.
+The worker used to send every Kokoro take through a two-pass ``loudnorm``
+chain (container recipe, local playNow master, or a Modal CPU master task).
+That pass cost several seconds on the opening section. The request can still
+carry ``master``; this module now encodes the raw WAV to the delivery MP3
+with a peak-safe gain only, so section 0 and later sections share one
+loudness and one packet-copyable encode.
 
-The filter graphs are not re-implemented here. The worker builds them with
-the same functions `src/lib/tts/section-master.ts` uses
-(`src/lib/tts/kokoro-master.ts` → ``kokoroMasterRecipe``) and sends the
-strings; this module only runs ffmpeg the way ``masterSectionBuffer`` does:
-
-* ≥ ``shortSeconds``: loudnorm measure pass, then the same chain with the
-  measured values and ``linear=true`` (the measure graph with its
-  ``print_format=json`` loudnorm swapped for the linear one). A probe that
-  does not parse uses the one-pass ``fallbackAf``.
-* < ``shortSeconds``: the pre-loudnorm chain to float PCM, BS.1770
-  integrated loudness (a port of ``integratedLufs`` in
-  `clone-sample-prepare.ts`), one clamped gain and a true-peak limiter.
-
-Output: mono MP3 at the recipe's rate and bitrate, no bit reservoir and no
-Xing frame, so the book join can packet-copy it.
+A leftover loudnorm recipe from an older worker is accepted and encoded the
+same way. Output: mono MP3 at the recipe's rate and bitrate, no bit
+reservoir and no Xing frame, so the book join can packet-copy it.
 """
 
 from __future__ import annotations
@@ -45,15 +35,42 @@ REQUIRED = (
     "sampleRate",
     "bitrate",
 )
+FAST_ENCODE_PLAN = "fast-encode"
+DEFAULT_SAMPLE_RATE = 44100
+DEFAULT_BITRATE = "128k"
+DEFAULT_TARGET_TP = -1.5
 
 
 class MasterError(RuntimeError):
     pass
 
 
+def _finite_number(recipe: dict, key: str) -> float:
+    value = recipe[key]
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise MasterError(f"master recipe {key} is not a number")
+    return float(value)
+
+
+def _bitrate(recipe: dict) -> str:
+    value = recipe.get("bitrate", DEFAULT_BITRATE)
+    if not isinstance(value, str) or not value or len(value) > 16 or "\n" in value:
+        raise MasterError("master recipe bitrate is not a filter string")
+    return value
+
+
 def check_recipe(recipe: object) -> dict:
     if not isinstance(recipe, dict):
         raise MasterError("master recipe is not an object")
+    # New workers send a compact fast-encode recipe. An older worker still
+    # sends the loudnorm graphs; those strings are accepted and ignored.
+    if recipe.get("encode") == "fast" or "measureAf" not in recipe:
+        if "sampleRate" in recipe:
+            _finite_number(recipe, "sampleRate")
+        if "targetTp" in recipe:
+            _finite_number(recipe, "targetTp")
+        _bitrate(recipe)
+        return recipe
     missing = [k for k in REQUIRED if k not in recipe]
     if missing:
         raise MasterError("master recipe is missing " + ", ".join(missing))
@@ -62,8 +79,7 @@ def check_recipe(recipe: object) -> dict:
         if not isinstance(value, str) or not value or len(value) > 4000 or "\n" in value:
             raise MasterError(f"master recipe {key} is not a filter string")
     for key in ("targetI", "targetTp", "gainClampDb", "shortSeconds", "sampleRate"):
-        if not isinstance(recipe[key], (int, float)) or not math.isfinite(recipe[key]):
-            raise MasterError(f"master recipe {key} is not a number")
+        _finite_number(recipe, key)
     if f"{recipe['loudnorm']}:print_format=json" not in recipe["measureAf"]:
         raise MasterError("master recipe measureAf does not print its loudnorm")
     return recipe
@@ -185,36 +201,67 @@ def _checked(args: list[str], timeout: float) -> None:
         raise MasterError(f"ffmpeg exit {run.returncode}: {run.stderr[-400:]}")
 
 
+def wav_peak_linear(wav: bytes) -> float:
+    """Peak of 16-bit PCM as a 0..1 linear amplitude. 0 when the WAV is unreadable."""
+    if len(wav) < 44 or wav[0:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        return 0.0
+    data_at = wav.find(b"data")
+    if data_at < 0 or data_at + 8 > len(wav):
+        return 0.0
+    size = int.from_bytes(wav[data_at + 4 : data_at + 8], "little")
+    pcm = wav[data_at + 8 : data_at + 8 + size]
+    if len(pcm) < 2:
+        return 0.0
+    samples = np.frombuffer(pcm[: len(pcm) - (len(pcm) % 2)], dtype="<i2")
+    if samples.size == 0:
+        return 0.0
+    peak = int(np.max(np.abs(samples.astype(np.int32))))
+    return peak / 32768.0
+
+
+def peak_safe_gain_db(wav: bytes, target_tp: float) -> float:
+    """Attenuate only when the WAV peak sits above the true-peak ceiling."""
+    peak = wav_peak_linear(wav)
+    if peak <= 0:
+        return 0.0
+    ceiling = 10 ** (float(target_tp) / 20)
+    if peak <= ceiling:
+        return 0.0
+    return 20 * math.log10(ceiling / peak)
+
+
 def master_wav(wav: bytes, seconds: float, recipe: dict, timeout: float = 120.0) -> tuple[bytes, dict]:
-    """Mastered MP3 bytes and a small report. Raises MasterError."""
+    """Delivery MP3 bytes and a small report. Raises MasterError.
+
+    ``seconds`` is unused: the encode is one ffmpeg pass for every length.
+    """
+    del seconds
     recipe = check_recipe(recipe)
-    rate = str(int(recipe["sampleRate"]))
+    rate = str(int(recipe.get("sampleRate") or DEFAULT_SAMPLE_RATE))
+    bitrate = _bitrate(recipe)
+    target_tp = float(recipe.get("targetTp") if recipe.get("targetTp") is not None else DEFAULT_TARGET_TP)
+    gain_db = peak_safe_gain_db(wav, target_tp)
     with tempfile.TemporaryDirectory(prefix="kokoro-master-") as tmp:
         src, out = Path(tmp) / "in.wav", Path(tmp) / "out.mp3"
         src.write_bytes(wav)
-        mp3 = ["-ar", rate, "-c:a", "libmp3lame", "-b:a", recipe["bitrate"], "-reservoir", "0", "-write_xing", "0", str(out)]
-        if 0 < seconds < float(recipe["shortSeconds"]):
-            pre = Path(tmp) / "pre.f32"
-            _checked(["-i", str(src), "-ac", "1", "-af", recipe["preAf"], "-ar", rate, "-f", "f32le", str(pre)], timeout)
-            measured = integrated_lufs(np.fromfile(pre, dtype="<f4"), int(recipe["sampleRate"]))
-            if measured is None:
-                plan, args = "short-onepass", ["-i", str(src), "-ac", "1", "-af", recipe["fallbackAf"], *mp3]
-            else:
-                clamp = float(recipe["gainClampDb"])
-                gain = max(-clamp, min(clamp, float(recipe["targetI"]) - measured))
-                plan = "short-gain"
-                args = [
-                    "-f", "f32le", "-ar", rate, "-ac", "1", "-i", str(pre),
-                    "-af", short_apply_af(gain, float(recipe["targetTp"])), *mp3,
-                ]
-        else:
-            probe_run = _ffmpeg(["-i", str(src), "-ac", "1", "-af", recipe["measureAf"], "-f", "null", "-"], timeout)
-            probe = parse_loudnorm_probe(probe_run.stderr or "") if probe_run.returncode == 0 else None
-            plan = "two-pass" if probe else "one-pass"
-            af = linear_af(recipe, probe) if probe else recipe["fallbackAf"]
-            args = ["-i", str(src), "-ac", "1", "-af", af, *mp3]
+        args = ["-i", str(src), "-ac", "1"]
+        if gain_db < -0.01:
+            args += ["-af", f"volume={gain_db:.3f}dB"]
+        args += [
+            "-ar",
+            rate,
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            bitrate,
+            "-reservoir",
+            "0",
+            "-write_xing",
+            "0",
+            str(out),
+        ]
         _checked(args, timeout)
         data = out.read_bytes()
     if len(data) < 1000:
         raise MasterError("mastered audio is empty")
-    return data, {"plan": plan}
+    return data, {"plan": FAST_ENCODE_PLAN, "gainDb": round(gain_db, 3)}
