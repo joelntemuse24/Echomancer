@@ -224,6 +224,7 @@ import {
   adoptLandedMasters,
   adoptPageMastersAsTheyLand,
   promoteFinishedSections,
+  recoverHeldPlayNowSections,
   recoverOrphanRawSections,
   repairReadySectionDurations,
   ROLLING_MASTER_ADOPT_BATCH,
@@ -2421,6 +2422,12 @@ async function runClaimedTick(
   };
   let firstAudioPlaylistWritten = false;
   let playlistRepairFlight: Promise<boolean> | null = null;
+  let playlistWaitTimedOut = false;
+  const playlistFirstAudioWaitMs = (): number => {
+    const raw = Number(process.env.LIVE_PLAYLIST_WAIT_MS);
+    if (Number.isFinite(raw) && raw >= 0) return Math.min(20_000, Math.floor(raw));
+    return 2000;
+  };
   const section0Playable = (list: JobSegment[]): boolean => {
     const first = list.find((segment) => segment.index === 0);
     if (!first || first.status !== "ready" || !first.path.endsWith(".mp3")) return false;
@@ -2453,18 +2460,15 @@ async function runClaimedTick(
       playlistRepairFlight = flight;
     }
     const flight = playlistRepairFlight;
-    if (flight) {
-      // Wait for this repair, capped so a stuck copy cannot hold the tick.
-      // Later persists wait too: a first miss must not leave first_section_at
-      // unset until some later section happens to flush.
-      const wrote = await Promise.race([
-        flight,
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000)),
-      ]);
-      if (wrote) {
+    if (flight && !playlistWaitTimedOut) {
+      // Bound the wait so a hung R2 copy cannot stall `flushSegmentWrites`.
+      // Section 0 stays off the player-facing row until `live.m3u8` exists.
+      const wrote = await withDeadline(flight, playlistFirstAudioWaitMs());
+      if (wrote === true) {
         firstAudioPlaylistWritten = true;
         return true;
       }
+      if (isLiveJoinTimedOut(wrote)) playlistWaitTimedOut = true;
     }
     if (await fileExists(playlistPath)) {
       firstAudioPlaylistWritten = true;
@@ -2475,7 +2479,6 @@ async function runClaimedTick(
   const persistSegmentSnapshot = async () => {
     const epoch = segmentEpoch;
     const snapshot = segments.slice();
-    const done = readyCount(snapshot);
     const anyReady = snapshot.some((segment) => segment.status === "ready");
     const newlyReady = snapshot.some(
       (segment) =>
@@ -2483,7 +2486,18 @@ async function runClaimedTick(
         Boolean(segment.path) &&
         !readyAtTickStart.has(segment.index)
     );
-    const stampFirst = newlyReady && (await playlistAllowsFirstAudio(snapshot));
+    const playlistReady = newlyReady ? await playlistAllowsFirstAudio(snapshot) : true;
+    const stampFirst = newlyReady && playlistReady;
+    // Keep section 0 off the player-facing row until `live.m3u8` exists.
+    const published =
+      liveJoinOn && section0Playable(snapshot) && !playlistReady
+        ? snapshot.map((segment) =>
+            segment.index === 0 && segment.status === "ready"
+              ? { ...segment, status: "mastering" as const }
+              : segment
+          )
+        : snapshot;
+    const done = readyCount(published);
     if (segmentEpoch !== epoch) {
       segmentWriteDirty = true;
       return;
@@ -2509,7 +2523,7 @@ async function runClaimedTick(
        WHERE id = ? AND processing_lease_token = ?`,
       [
         nextIndex,
-        JSON.stringify(snapshot),
+        JSON.stringify(published),
         narrationProgressPercent(done, total),
         done,
         total,
@@ -2636,6 +2650,14 @@ async function runClaimedTick(
        WHERE id = ? AND processing_lease_token = ?`,
       [JSON.stringify(segments)]
     );
+  }
+  // A playNow opening held as `mastering` while `live.m3u8` was missing has
+  // no raw take and no master task. Promote it from the stored MP3 here;
+  // the flush still waits for the playlist before advertising section 0.
+  const heldPlayNow = await recoverHeldPlayNowSections(jobId, segments);
+  if (heldPlayNow.changed) {
+    segments = heldPlayNow.segments;
+    await flushSegmentWrites();
   }
   // A retry or failure that still has its take is remastered. Claiming it
   // would ask the removed modal engine to speak the section again.

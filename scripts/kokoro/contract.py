@@ -45,9 +45,20 @@ TOKEN_ENV_NAMES = (
     "ARTHUR_TOKEN",
     "HEART_TOKEN",
 )
-#: Lanes when `KOKORO_LOCAL_CONCURRENCY` is unset.
+#: Lanes when `KOKORO_LOCAL_CONCURRENCY` is unset and `KOKORO_LOCAL=1`.
 WORKERS_DEFAULT = 5
 WORKERS_CEILING = 8
+#: Opener mode (Modal stays the fleet; only section 0 uses this daemon).
+#: One request at a time, so the spare cores go to ORT intra-op threads.
+OPENER_WORKERS_DEFAULT = 1
+OPENER_THREADS_DEFAULT = 4
+LOCAL_FLEET_THREADS_DEFAULT = 1
+THREAD_ENV_NAMES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
 
 
 def env_int(env: dict | None, name: str, default: int) -> int:
@@ -61,24 +72,98 @@ def env_int(env: dict | None, name: str, default: int) -> int:
     return value
 
 
+def worker_env_path() -> Path:
+    """`.env.worker` beside the checkout, or `WORKER_ENV_FILE` when set."""
+    override = str(os.environ.get("WORKER_ENV_FILE", "")).strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[2] / ".env.worker"
+
+
+def dotenv_value(path: Path, name: str) -> str:
+    """Read one key from a dotenv file. Missing files and other keys are empty."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[7:].strip()
+        if "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        if key.strip() != name:
+            continue
+        return value.strip().strip("'").strip('"')
+    return ""
+
+
+def local_fleet_mode(env: dict | None = None) -> bool:
+    """True when this host speaks every Kokoro section, not just the opener.
+
+    The take-home worker loads `KOKORO_LOCAL` from `.env.worker`. The daemon
+    is a separate pm2 process, so an unset process value still reads that
+    file. An explicit map passed by a test does not.
+    """
+    source = env if env is not None else os.environ
+    raw = str(source.get("KOKORO_LOCAL", "")).strip()
+    if raw:
+        return raw == "1"
+    if env is None or env is os.environ:
+        return dotenv_value(worker_env_path(), "KOKORO_LOCAL") == "1"
+    return False
+
+
 def onnx_threads(env: dict | None = None) -> int:
-    """Intra-op threads per session. One per lane is the measured shape."""
-    return max(1, min(8, env_int(env, "KOKORO_ONNX_THREADS", 1)))
+    """Intra-op threads per session.
+
+    Opener mode defaults to 4: the worker sends one section-0 request, so the
+    six-core Contabo box can spend four cores on that forward. Local-fleet
+    mode (`KOKORO_LOCAL=1`) keeps one thread per lane. An explicit
+    `KOKORO_ONNX_THREADS` always wins.
+    """
+    default = LOCAL_FLEET_THREADS_DEFAULT if local_fleet_mode(env) else OPENER_THREADS_DEFAULT
+    return max(1, min(8, env_int(env, "KOKORO_ONNX_THREADS", default)))
+
+
+def apply_thread_env(env: dict | None = None) -> int:
+    """Pin BLAS/OpenMP pools to the ORT intra-op count before the graph loads.
+
+    ONNX Runtime reads `intra_op_num_threads` from SessionOptions. NumPy and
+    the BLAS underneath it read these process env vars at import, so they
+    have to be set before `onnx_engine` is imported. An already-set value is
+    left alone.
+    """
+    threads = onnx_threads(env)
+    target = env if env is not None else os.environ
+    value = str(threads)
+    # The engine reads this name. Leaving it unset would keep ORT at its
+    # own default of 1 even after the BLAS pools were widened.
+    if not str(target.get("KOKORO_ONNX_THREADS", "")).strip():
+        target["KOKORO_ONNX_THREADS"] = value
+    for name in THREAD_ENV_NAMES:
+        if not str(target.get(name, "")).strip():
+            target[name] = value
+    return threads
 
 
 def effective_workers(env: dict | None = None, cores: int | None = None) -> int:
     """Lanes to serve at once, kept inside `cores - 1` for the worker's CPU.
 
-    `threads * workers <= cores - 1`, so five one-thread lanes on the six-core
-    Contabo box leave one core for ffmpeg mastering and for Node. An explicit
-    `KOKORO_LOCAL_CONCURRENCY` is clamped to that budget rather than allowed
-    to oversubscribe the host.
+    `threads * workers <= cores - 1`. Opener mode on the six-core Contabo box
+    is one lane of four threads. Local-fleet mode is five one-thread lanes.
+    An explicit `KOKORO_LOCAL_CONCURRENCY` is clamped to that budget rather
+    than allowed to oversubscribe the host.
     """
     total = max(1, int(cores if cores is not None else (os.cpu_count() or 1)))
     budget = max(1, total - 1)
     threads = onnx_threads(env)
     ceiling = max(1, budget // threads)
-    requested = env_int(env, "KOKORO_LOCAL_CONCURRENCY", min(WORKERS_DEFAULT, ceiling))
+    default = WORKERS_DEFAULT if local_fleet_mode(env) else OPENER_WORKERS_DEFAULT
+    requested = env_int(env, "KOKORO_LOCAL_CONCURRENCY", min(default, ceiling))
     return max(1, min(WORKERS_CEILING, ceiling, requested))
 
 

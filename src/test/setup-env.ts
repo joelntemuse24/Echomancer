@@ -57,6 +57,32 @@ delete process.env.MODAL_PROFILE;
 // Drew prosody is off unless a test sets it. A host flag must not move
 // the take-home cache key or attach prosody to a request body.
 delete process.env.DREW_PROSODY_RULES;
+// Live Kokoro / OmniVoice endpoints must not leak into tests. A configured
+// L4 URL would send a long book to the production GPU.
+for (const name of [
+  "KOKORO_GPU_URL",
+  "KOKORO_GPU_TOKEN",
+  "KOKORO_GPU",
+  "KOKORO_TOKEN",
+  "KOKORO_LOCAL",
+  "KOKORO_LOCAL_OPENER_URL",
+  "DREW_ENABLED",
+  "DREW_URL",
+  "DREW_TOKEN",
+  "ARTHUR_ENABLED",
+  "ARTHUR_URL",
+  "ARTHUR_TOKEN",
+  "HEART_ENABLED",
+  "HEART_URL",
+  "HEART_TOKEN",
+  "SOWELL_ENABLED",
+  "SOWELL_URL",
+  "SOWELL_TOKEN",
+  "OMNIVOICE_TTS_URL",
+  "OMNIVOICE_TOKEN",
+]) {
+  delete process.env[name];
+}
 
 // Polling paths must not synthesize during tests; workers are driven explicitly.
 process.env.TTS_POLL_NUDGE_BUDGET_MS = "0";

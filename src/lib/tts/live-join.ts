@@ -577,10 +577,46 @@ function sectionPartsPlaylist(
   );
 }
 
+/** Last playlist body this process wrote or read, so a later pass skips R2. */
+const playlistBodies = new Map<string, string | null>();
+const PLAYLIST_BODIES_MAX_JOBS = 32;
+
+function rememberPlaylistBody(jobId: string, body: string | null): void {
+  playlistBodies.delete(jobId);
+  playlistBodies.set(jobId, body);
+  while (playlistBodies.size > PLAYLIST_BODIES_MAX_JOBS) {
+    const oldest = playlistBodies.keys().next();
+    if (oldest.done) break;
+    playlistBodies.delete(oldest.value);
+  }
+}
+
+function missingPlaylist(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const named = err as {
+    name?: string;
+    code?: string;
+    Code?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  if (named.code === "ENOENT" || named.code === "ENOTDIR") return true;
+  const status = named.name || named.Code;
+  if (status === "NotFound" || status === "NoSuchKey") return true;
+  return named.$metadata?.httpStatusCode === 404;
+}
+
 async function playlistText(jobId: string): Promise<string | null> {
+  if (playlistBodies.has(jobId)) return playlistBodies.get(jobId) ?? null;
   const key = `audiobooks/${jobId}/${PLAYLIST_FILE}`;
-  if (!(await fileExists(key))) return null;
-  return (await downloadFile(key)).toString("utf8");
+  try {
+    const text = (await downloadFile(key)).toString("utf8");
+    rememberPlaylistBody(jobId, text);
+    return text;
+  } catch (err) {
+    if (!missingPlaylist(err)) throw err;
+    rememberPlaylistBody(jobId, null);
+    return null;
+  }
 }
 
 /** True when the playlist is one file per section, not a folded slice of full.mp3. */
@@ -627,6 +663,19 @@ function enqueuePlaylist<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
  */
 const sectionPartSizes = new Map<string, number[]>();
 const SECTION_PART_SIZES_MAX_JOBS = 32;
+
+/** Drop in-process playlist memory. Tests wipe storage between cases that reuse a job id. */
+export function resetLiveJoinCachesForTests(): void {
+  queues.clear();
+  memory.clear();
+  latest.clear();
+  superseded.clear();
+  uploads.clear();
+  playlistBodies.clear();
+  sectionPlaylistLatest.clear();
+  playlistQueues.clear();
+  sectionPartSizes.clear();
+}
 
 function rememberSectionPartSizes(jobId: string, sizes: number[]): void {
   sectionPartSizes.delete(jobId);
@@ -704,8 +753,14 @@ async function publishSectionPart(
 ): Promise<{ name: string; size: number }> {
   const name = `live/${String(segment.index).padStart(4, "0")}.mp3`;
   const key = `audiobooks/${jobId}/${name}`;
-  const source = await readObjectStat(segment.path);
-  const existing = await readObjectStat(key);
+  const cached = sectionPartSizes.get(jobId)?.[segment.index] ?? 0;
+  if (cached > 0) return { name, size: cached };
+  // Source and dest HEADs are independent. Doing them together cuts one
+  // R2 round-trip off the first playlist write.
+  const [source, existing] = await Promise.all([
+    readObjectStat(segment.path),
+    readObjectStat(key),
+  ]);
   if (existing && existing.size > 0 && (!source || existing.size === source.size)) {
     return { name, size: existing.size };
   }
@@ -718,10 +773,15 @@ async function publishSectionPart(
       `[Job ${jobId}] live section copy ${name}:`,
       err instanceof Error ? err.message : err
     );
-    await uploadFile(`audiobooks/${jobId}`, name, await downloadFile(segment.path), "audio/mpeg");
+    const bytes = await downloadFile(segment.path);
+    await uploadFile(`audiobooks/${jobId}`, name, bytes, "audio/mpeg");
+    return { name, size: bytes.length };
   }
+  // CopyObject does not change the byte length. The source size is the
+  // published size, so the extra dest HEAD is skipped.
+  if (source && source.size > 0) return { name, size: source.size };
   const stat = await readObjectStat(key);
-  return { name, size: stat?.size ?? source?.size ?? 0 };
+  return { name, size: stat?.size ?? 0 };
 }
 
 async function writeSectionPlaylist(
@@ -764,7 +824,9 @@ async function writeSectionPlaylist(
   const publish = async (complete: boolean) => {
     const bytes = sizes.reduce((sum, size) => sum + (size > 0 ? size : 0), 0);
     const body = sectionPartsPlaylist(listed, bytes, complete);
-    if (written === body) return;
+    // A matching body in memory is not enough: the object itself has to
+    // be there, or the player fetches a missing `live.m3u8`.
+    if (written === body && (await fileExists(`audiobooks/${jobId}/${PLAYLIST_FILE}`))) return;
     await uploadFile(
       `audiobooks/${jobId}`,
       PLAYLIST_FILE,
@@ -772,6 +834,7 @@ async function writeSectionPlaylist(
       HLS_PLAYLIST_CONTENT_TYPE
     );
     written = body;
+    rememberPlaylistBody(jobId, body);
   };
 
   // Section 0 alone first: a listener has nothing to play until it is
@@ -853,6 +916,7 @@ async function writePlaylist(
   await uploadFile(`audiobooks/${jobId}`, PLAYLIST_FILE, Buffer.from(body), HLS_PLAYLIST_CONTENT_TYPE, {
     abortSignal: signal,
   });
+  rememberPlaylistBody(jobId, body);
 }
 
 /**

@@ -58,6 +58,47 @@ describe("frozen script", () => {
     expect(built.speakable).toContain("Part Two");
   });
 
+  it("uploads speakable.txt and sections.json together", async () => {
+    const jobId = "persist-parallel";
+    const storage = await import("@/lib/storage");
+    const original = storage.uploadFile;
+    let speakableOpen = false;
+    let sectionsOpen = false;
+    let overlapped = false;
+    const upload = vi.spyOn(storage, "uploadFile").mockImplementation(async (prefix, name, data, contentType) => {
+      const tracked =
+        prefix === `audiobooks/${jobId}` && (name === "speakable.txt" || name === "sections.json");
+      if (tracked && name === "speakable.txt") speakableOpen = true;
+      if (tracked && name === "sections.json") sectionsOpen = true;
+      if (speakableOpen && sectionsOpen) overlapped = true;
+      if (tracked) await new Promise((resolve) => setTimeout(resolve, 30));
+      try {
+        return await original(prefix, name, data, contentType);
+      } finally {
+        if (tracked && name === "speakable.txt") speakableOpen = false;
+        if (tracked && name === "sections.json") sectionsOpen = false;
+      }
+    });
+    try {
+      await persistFrozenScript(jobId, {
+        speakable: "Opening words introduce the first part.",
+        sections: [{
+          index: 0,
+          text: "Opening words introduce the first part.",
+          charStart: 0,
+          charEnd: 40,
+          chapterIndex: 0,
+          chapterTitle: null,
+        }],
+      });
+      expect(overlapped).toBe(true);
+      expect(await fileExists(`audiobooks/${jobId}/speakable.txt`)).toBe(true);
+      expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(true);
+    } finally {
+      upload.mockRestore();
+    }
+  });
+
   it("returns packed sections before sections.json is stored when persist is deferred", async () => {
     const jobId = "defer-persist-section0";
     const rawText = "Opening words introduce the first part. ".repeat(40);

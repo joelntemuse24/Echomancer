@@ -438,10 +438,13 @@ job still needs `FISH_API_KEY` on the account that owns her reference.
 contract as the Modal class (same path, bearer header, JSON body, WAV or
 mastered bundle, `x-kokoro-runtime: onnx`) from the same
 `onnx_engine.OnnxEngine.speak`, so the audio and the section cache are
-unchanged. It is ONNX Runtime only, models resident, `KOKORO_LOCAL_CONCURRENCY`
-lanes (default **5**) at `KOKORO_ONNX_THREADS` (default **1**) each, never more
-than `cores - 1`; a lane that is busy answers the same 429 `deferred` a
-saturated container answers. `KOKORO_LOCAL=1` is also what lets the worker
+unchanged. It is ONNX Runtime only, models resident. Local-fleet mode
+(`KOKORO_LOCAL=1`) serves `KOKORO_LOCAL_CONCURRENCY` lanes (default **5**) at
+`KOKORO_ONNX_THREADS` (default **1**) each. Opener mode (`KOKORO_LOCAL` unset)
+defaults to one lane and four ORT threads. The daemon reads `KOKORO_LOCAL`
+from its own env or from `.env.worker`, because pm2 starts it separately from
+the take-home worker. Either mode stays inside `cores - 1`; a lane that is
+busy answers the same 429 `deferred` a saturated container answers. `KOKORO_LOCAL=1` is also what lets the worker
 accept a loopback URL under `WORKER=1`, and it makes the `kokoro` provider-slot
 cap the lane count instead of containers × streams. When Modal stays the
 fleet, `KOKORO_LOCAL_OPENER_URL` may point at that same loopback daemon
@@ -449,7 +452,11 @@ without `KOKORO_LOCAL=1`. Only section 0 uses it, and only when the worker
 is on `KOKORO_RUNTIME=onnx`, `/health` reports that voice, and Drew is not
 on `DREW_PROSODY_RULES`. The opener bearer is `KOKORO_TOKEN` when that is
 set, because the per-voice tokens stay the Modal secrets. Sections 1+ start
-on Modal immediately. A miss, 429, or busy opener falls back to Modal. Weight files are local
+on Modal immediately. A miss, 429, or busy opener falls back to Modal. The
+Contabo daemon in opener mode (`KOKORO_LOCAL` unset) defaults to one lane and
+four ORT threads (`KOKORO_LOCAL_CONCURRENCY=1`, `KOKORO_ONNX_THREADS=4`),
+because the worker sends one section-0 request. `KOKORO_LOCAL=1` keeps five
+lanes of one thread. Explicit env overrides still win. Weight files are local
 (`KOKORO_ONNX_DIR`, `DREW_ONNX_DIR`, verified by SHA-256 at load);
 `scripts/kokoro/setup-models.sh` downloads and verifies the pinned stock files,
 and Drew's export comes from weights supplied out of band. A host without
@@ -526,7 +533,13 @@ written to `sections/NNNN.wav`. `storeSection` updates the in-memory
 and `progress` Turso writes plus `repairLivePlaylist`: a flush starts at once
 when none is in flight, and sections that land during a flush share the next
 single UPDATE. While the live join is on, `first_section_at` is written
-only once section 0 is ready and `live.m3u8` exists. A retry or failure
+only once section 0 is ready and `live.m3u8` exists. The same flush waits
+up to 2s for that playlist (`LIVE_PLAYLIST_WAIT_MS`) and keeps section 0
+off the player-facing row until the object is stored, so the player does
+not fetch a missing `live.m3u8`. A hung copy does not stall the flush. If
+that wait ends first, section 0 is persisted as `mastering` with the stored
+MP3 and no `rawPath`. The next tick sees that file, repairs `live.m3u8`,
+and promotes section 0 to `ready`. A retry or failure
 row updates that same snapshot, so an older flush cannot drop it. A landed
 master is merged into the current list under the same lock: a retry or
 failed row is kept, and the playlist wait and the Turso write are that
