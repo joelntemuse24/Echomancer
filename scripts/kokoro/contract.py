@@ -38,7 +38,13 @@ DEFAULT_PORT = 8794
 #: Token names the worker may present. The voice tokens are aliases of
 #: `KOKORO_TOKEN`: the operator sets one value in whichever names that voice's
 #: `.env.worker` already uses.
-TOKEN_ENV_NAMES = ("KOKORO_TOKEN", "SOWELL_TOKEN", "DREW_TOKEN", "GEORGE_TOKEN", "HEART_TOKEN")
+TOKEN_ENV_NAMES = (
+    "KOKORO_TOKEN",
+    "SOWELL_TOKEN",
+    "DREW_TOKEN",
+    "ARTHUR_TOKEN",
+    "HEART_TOKEN",
+)
 #: Lanes when `KOKORO_LOCAL_CONCURRENCY` is unset.
 WORKERS_DEFAULT = 5
 WORKERS_CEILING = 8
@@ -191,6 +197,7 @@ def handle_speak(
         voice = canonical_kokoro_voice(str(item.get("voice") or "am_sowell"))
     except PackError:
         return _json(400, {"ok": False, "error": "voice is not allowed"})
+    from arthur import ARTHUR_VOICE_ID
     from drew import DREW_VOICE_ID
 
     if voice == DREW_VOICE_ID and not engine.ensure_drew():
@@ -200,6 +207,15 @@ def handle_speak(
                 "ok": False,
                 "error": "Drew weights are not mounted",
                 "code": "DREW_UNAVAILABLE",
+            },
+        )
+    if voice == ARTHUR_VOICE_ID and not engine.ensure_arthur():
+        return _json(
+            503,
+            {
+                "ok": False,
+                "error": "Arthur weights are not mounted",
+                "code": "ARTHUR_UNAVAILABLE",
             },
         )
     # Missing means stock. Only an explicit "G" edits F0, and this server's

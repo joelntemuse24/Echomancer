@@ -76,11 +76,11 @@ describe("voiceForSection", () => {
   it("prefers the speaker, then the chapter, then the book", () => {
     const assignment = {
       byChapter: { 1: "esther" },
-      bySpeaker: { HALE: "george" },
+      bySpeaker: { HALE: "arthur" },
     };
     expect(
       voiceForSection({ section: { chapterIndex: 1, speaker: "HALE" }, assignment, defaultVoiceId: "drew" })
-    ).toBe("george");
+    ).toBe("arthur");
     expect(
       voiceForSection({ section: { chapterIndex: 1, speaker: "MARA" }, assignment, defaultVoiceId: "drew" })
     ).toBe("esther");
@@ -101,10 +101,10 @@ describe("applyStudioAssignment", () => {
   it("writes the voice and speaker onto each section", () => {
     const out = applyStudioAssignment({
       sections,
-      assignment: { byChapter: {}, bySpeaker: { MARA: "esther", HALE: "george" } },
+      assignment: { byChapter: {}, bySpeaker: { MARA: "esther", HALE: "arthur" } },
       defaultVoiceId: "drew",
     });
-    expect(out.map((s) => s.voiceId)).toEqual(["esther", "george"]);
+    expect(out.map((s) => s.voiceId)).toEqual(["esther", "arthur"]);
     expect(out.map((s) => s.speaker)).toEqual(["MARA", "HALE"]);
   });
 

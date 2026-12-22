@@ -11,7 +11,7 @@
  *   npx tsx scripts/sowell/split_for_loadtest.ts book.txt drew 700
  *   KOKORO_CPU_SECTION_CHARS=900 npx tsx scripts/sowell/split_for_loadtest.ts book.txt sowell
  *
- * The voice is one of `drew`, `sowell` (Walter), or `george`. The third
+ * The voice is one of `drew`, `sowell` (Walter), or `arthur`. The third
  * position overrides the target for this run; it is clamped exactly like
  * `KOKORO_CPU_SECTION_CHARS` (300..2000).
  *
@@ -27,14 +27,14 @@
 
 import { readFileSync } from "node:fs";
 
-const KOKORO_VOICES = ["drew", "sowell", "george"] as const;
+const KOKORO_VOICES = ["drew", "sowell", "arthur"] as const;
 
 function usage(): never {
   console.error(
     [
       "usage: npx tsx scripts/sowell/split_for_loadtest.ts <book.txt> [voice] [targetChars] [--texts-only]",
       "",
-      "  voice        drew | sowell (Walter) | george   (default: drew)",
+      "  voice        drew | sowell (Walter) | arthur   (default: drew)",
       "  targetChars  300..2000                        (default: KOKORO_CPU_SECTION_CHARS or 700)",
       "  --texts-only print a JSON array of section strings instead of objects",
     ].join("\n")

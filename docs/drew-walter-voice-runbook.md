@@ -9,7 +9,7 @@ Two changes shipped together:
   still `sowell`, stored books are untouched, and the committed sample is still
   `public/voice-previews/sowell.mp3`.
 
-Both live on the existing `echomancer-sowell` Modal app next to George. The
+Both live on the existing `echomancer-sowell` Modal app next to Arthur. The
 OmniVoice clone app is not involved and must not be touched.
 
 ## Drew's weights are private and are not in the image
@@ -59,12 +59,12 @@ load through `KModel(model=...)`. A wrong or partial upload fails the load with
 `DrewPackError`; it does not silently produce audio that is not Drew.
 
 **Missing volume is not fatal to the app.** A container without the volume
-still serves Walter and George. Only Drew answers `503 DREW_UNAVAILABLE`, and
+still serves Walter and Heart. Only Drew answers `503 DREW_UNAVAILABLE`, and
 the Next.js route with `DREW_ENABLED` unset hides the card entirely.
 
 ## Memory
 
-Walter and George share one stock Kokoro kmodel (about 330 MB). Drew is a
+Walter and Heart share one stock Kokoro kmodel (about 330 MB). Drew is a
 **second** kmodel of its own, so the container ceiling moved **4 GB → 6 GB**
 (`memory=6144` in `modal/sowell_worker.py`). That is per container and does
 not change with the lane count: sixteen lanes are sixteen containers of the
@@ -80,7 +80,7 @@ workspace account limit.
 
 ## Sections
 
-Kokoro-CPU books (Drew, Walter, George) pack at `KOKORO_CPU_SECTION_CHARS`
+Kokoro-CPU books (Drew, Walter, Arthur) pack at `KOKORO_CPU_SECTION_CHARS`
 (**default 700**, clamped 300..2000) with a 400-character opening and a
 550-character second section. One section is one container call, so a shorter
 section means a shorter tail: ~30 s of audio and 8-15 s of wall per section
@@ -175,7 +175,7 @@ request speed (app units, 1.0 = natural)  ×  0.88  =  Kokoro speed
   `0.5–2.0` and treats a missing/zero/NaN value as 1.0.
 - `scripts/sowell/engine.py` calls `KPipeline.infer(..., kokoro_speed)`, where
   `kokoro_speed` is `drew_speed(speed)` for Drew and a flat `1.0` for Walter and
-  George.
+  Arthur.
 - TypeScript sends the app speed unchanged. `initialNarrationSpeed` returns
   **1.0** for `drew`, and the per-section `calibrateNarrationSpeed` step is
   skipped for `provider: "drew"` exactly as it is for Paradee. That is what
@@ -187,7 +187,7 @@ the request path does not use it.
 
 ## Pronunciation
 
-`scripts/sowell/pronounce.py` runs on every Kokoro path (Drew, Walter, George,
+`scripts/sowell/pronounce.py` runs on every Kokoro path (Drew, Walter, Arthur,
 Esther; ONNX and torch) before misaki. It folds typographic quotes so a curly
 don't stays one word, splits a glued letter-number token (`CS183` → `CS 183`),
 and reads a roman outline heading at the start of a line (`I.`, `IV.`) as
@@ -205,7 +205,7 @@ Drew sections use `drew-kokoro82m-ft-stageA-step00900-style300-` plus the
 worker runtime, `speed0.880`, and `-g2plex1` (`torch` unless `KOKORO_RUNTIME=onnx`).
 The provider refuses a response whose `x-kokoro-speed`,
 `x-kokoro-runtime`, or `x-kokoro-pronunciation` is anything else, so the
-take is not cached. Esther, George, and Walter use the same pronunciation
+take is not cached. Esther, Arthur, and Walter use the same pronunciation
 header: a container that omits it is not stored under `-g2plex1`. Andrew's
 Edge takes stay under the Edge key and are never replayed as Drew. Bump
 `DREW_WEIGHTS_ID` in `src/lib/tts/drew-voice.ts` when the volume gets a
@@ -275,10 +275,8 @@ changing voice in the middle.
 `pin_style` in `scripts/sowell/style.py` copies one row into every index when
 the voice is loaded. `KPipeline.infer` still indexes with the phoneme count
 and still receives `drew_speed(speed)`. The speed argument is not scaled a
-second time. Walter (`SOWELL_FIXED_STYLE_INDEX`) and George stay `None`:
-George's rows 150 and 450 are cosine 0.9997 / 0.9986 (timbre / prosody), and
-the same sentence differs by 0.01 dB and 0.0 LU, so George's cache key is
-unchanged. Walter's pack is not in this repository and was not on a Modal
+second time. Walter (`SOWELL_FIXED_STYLE_INDEX`) stays `None`. Arthur uses
+the length-bucketed pack lookup. Walter's pack is not in this repository and was not on a Modal
 volume, so it is not pinned and its cache key is unchanged. The hook is
 there for a later measurement.
 
@@ -315,7 +313,7 @@ it is quieter and less finished than a Walter book. Re-record it through
 
 Unset `DREW_ENABLED`. The card disappears, a request naming Drew, and a
 request that names no voice, return 503 `DREW_NOT_CONFIGURED`. Stored Drew
-audio still plays from object storage. Heart, Walter, George, and every
+audio still plays from object storage. Heart, Walter, Arthur, and every
 stored Andrew, Ava, Libby, and Ryan book are unaffected.
 
 ## Smoke

@@ -11,19 +11,15 @@ class VoiceAllowlist(unittest.TestCase):
         self.assertEqual(canonical_kokoro_voice("sowell"), "am_sowell")
         self.assertEqual(canonical_kokoro_voice("walter"), "am_sowell")
         self.assertEqual(canonical_kokoro_voice("am_sowell_avg"), "am_sowell")
-        self.assertEqual(canonical_kokoro_voice("george"), "bm_george")
-        self.assertEqual(canonical_kokoro_voice("bm_george"), "bm_george")
         self.assertEqual(canonical_kokoro_voice("heart"), "af_heart")
         self.assertEqual(canonical_kokoro_voice("af_heart"), "af_heart")
         # Drew and its retired name resolve to the Drew voice, never to a pack.
         self.assertEqual(canonical_kokoro_voice("drew"), "drew")
         self.assertEqual(canonical_kokoro_voice("andrew"), "drew")
+        self.assertEqual(canonical_kokoro_voice("arthur"), "arthur")
 
     def test_rejects_paths_and_other_voices(self) -> None:
         for raw in (
-            "../bm_george",
-            "voices/bm_george.pt",
-            "bm_george.pt",
             "af_bella",
             "bm_lewis",
             "../drew",

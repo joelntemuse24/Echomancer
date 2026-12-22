@@ -33,6 +33,7 @@ import { isHdVoice } from "@/lib/tts/premium";
 import { userFriendlyError } from "@/lib/errors-ui";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
 import { heartReady } from "@/lib/tts/heart-voice";
+import { arthurReady } from "@/lib/tts/arthur-voice";
 import { coercePlainCatalogVoiceId } from "@/lib/tts/standard-voice";
 import {
   deliveryUserInputFromUnknown,
@@ -170,7 +171,10 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
     // A stale Echomancer Andrew id is Drew before lookup, so this route
     // never binds a new request to the unlisted Paradee row.
     const catalog = await getCatalogVoice(
-      coercePlainCatalogVoiceId(input.catalogVoiceId, { heart: heartReady() }),
+      coercePlainCatalogVoiceId(input.catalogVoiceId, {
+        heart: heartReady(),
+        arthur: arthurReady(),
+      }),
       { userId }
     );
     if (!catalog) {

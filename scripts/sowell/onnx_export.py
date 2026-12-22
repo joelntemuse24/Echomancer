@@ -3,7 +3,7 @@
 Two callers:
 
 * the image build (`workers/sowell/Dockerfile`) exports the stock
-  `kokoro-v1_0.pth` and writes Walter's, George's and Heart's packs;
+  `kokoro-v1_0.pth` and writes Walter's and Heart's packs;
 * `modal run modal/sowell_worker.py::export_drew_onnx` exports Drew's private
   checkpoint from the `andrew-distill` volume into that same volume. Drew's
   weights never enter the image.
@@ -37,6 +37,7 @@ OPSET = 17
 EXPORT_FORMAT = 1
 STOCK_MODEL_FILE = "kokoro-v1_0.onnx"
 DREW_MODEL_FILE = "drew.onnx"
+ARTHUR_MODEL_FILE = "arthur.onnx"
 
 
 def sha256(path: Path) -> str:
@@ -114,16 +115,15 @@ def write_manifest(out_dir: Path, files: list[str], extra: dict) -> Path:
 
 
 def export_stock(out_dir: Path, pack_path: Path, manifest_file: Path) -> Path:
-    """Stock model + Walter (private pack), George and Heart. Vocab too."""
+    """Stock model + Walter (private pack) and Heart. Vocab too."""
     from engine import SowellEngine
-    from pack import GEORGE_VOICE_ID, HEART_VOICE_ID, SOWELL_VOICE_ID
+    from pack import HEART_VOICE_ID, SOWELL_VOICE_ID
     from style import fixed_style_index
 
     engine = SowellEngine()
     engine.load(pack_path, manifest_file)
     raw = {
         SOWELL_VOICE_ID: engine._packs[SOWELL_VOICE_ID],
-        GEORGE_VOICE_ID: engine._packs[GEORGE_VOICE_ID],
         HEART_VOICE_ID: engine._packs[HEART_VOICE_ID],
     }
     files = [STOCK_MODEL_FILE]
@@ -146,14 +146,12 @@ def _load_stock_pack(voice: str):
     private pack is the one voice that must come from a file.
     """
     from pack import (
-        GEORGE_VOICE_FILE,
-        GEORGE_VOICE_ID,
         HEART_VOICE_FILE,
         HEART_VOICE_ID,
         PINNED_REPO,
         PINNED_REVISION,
         SOWELL_VOICE_ID,
-        check_george_voice,
+        PackError,
         check_heart_voice,
     )
 
@@ -161,12 +159,12 @@ def _load_stock_pack(voice: str):
         raise NotImplementedError(
             "Walter's pack is private; pass --pack with the am_sowell_avg.pt file"
         )
-    is_george = voice == GEORGE_VOICE_ID
-    relative = GEORGE_VOICE_FILE if is_george else HEART_VOICE_FILE
+    if voice != HEART_VOICE_ID:
+        raise PackError(f"voice {voice!r} is not a stock pack")
     baked = Path(
         os.environ.get(
-            "GEORGE_VOICE" if is_george else "HEART_VOICE",
-            "/opt/sowell/voices/" + relative.split("/")[-1],
+            "HEART_VOICE",
+            "/opt/sowell/voices/" + HEART_VOICE_FILE.split("/")[-1],
         )
     )
     path = baked
@@ -175,10 +173,10 @@ def _load_stock_pack(voice: str):
 
         path = Path(
             hf_hub_download(
-                repo_id=PINNED_REPO, filename=relative, revision=PINNED_REVISION
+                repo_id=PINNED_REPO, filename=HEART_VOICE_FILE, revision=PINNED_REVISION
             )
         )
-    return check_george_voice(path) if is_george else check_heart_voice(path)
+    return check_heart_voice(path)
 
 
 def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Path | None = None) -> Path:
@@ -186,13 +184,12 @@ def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Pa
 
     This is the export `scripts/kokoro/setup-models.sh` runs for a server on
     this host. `kokoro-v1_0.onnx` and `vocab.json` always come from the pinned
-    revision; George and Heart come from the pinned voice files; Walter is
+    revision; Heart comes from the pinned voice file; Walter is
     exported only when `pack_path` names his private pack, because that file
     is not in the repository. A voice with no `.npy` is absent from the
     manifest, and the server refuses it instead of speaking something else.
     """
     from pack import (
-        GEORGE_VOICE_ID,
         HEART_VOICE_ID,
         PINNED_REPO,
         PINNED_REVISION,
@@ -206,7 +203,7 @@ def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Pa
         from pack import check_pack, load_manifest
 
         packs[SOWELL_VOICE_ID] = check_pack(pack_path, load_manifest(manifest_file))
-    for voice in (GEORGE_VOICE_ID, HEART_VOICE_ID):
+    for voice in (HEART_VOICE_ID,):
         packs[voice] = _load_stock_pack(voice)
 
     files = [STOCK_MODEL_FILE]
@@ -236,6 +233,30 @@ def export_local(out_dir: Path, pack_path: Path | None = None, manifest_file: Pa
     )
 
 
+def export_arthur(out_dir: Path) -> Path:
+    """Arthur's checkpoint and pack from the mounted volume.
+
+    The pack is written length-bucketed (`pin_style` with index None), so
+    ONNX indexes `pack[phoneme_count - 1]` the same way the torch engine does.
+    """
+    from arthur import check_arthur_assets, load_voice_pack
+
+    assets = check_arthur_assets()
+    pack = load_voice_pack(assets.voice)
+    write_pack(pack, None, out_dir / "arthur.npy")
+    export_kmodel(str(assets.kmodel), out_dir / ARTHUR_MODEL_FILE, pack[0])
+    return write_manifest(
+        out_dir,
+        [ARTHUR_MODEL_FILE, "arthur.npy"],
+        {
+            "kind": "arthur",
+            "kmodelSha256": sha256(assets.kmodel),
+            "voiceSha256": sha256(assets.voice),
+            "styleIndex": None,
+        },
+    )
+
+
 def export_drew(out_dir: Path) -> Path:
     """Drew's checkpoint and pack from the mounted volume."""
     from drew import DREW_FIXED_STYLE_INDEX, check_drew_assets, load_voice_pack
@@ -258,7 +279,7 @@ def export_drew(out_dir: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("kind", choices=("stock", "drew", "local"))
+    parser.add_argument("kind", choices=("stock", "drew", "arthur", "local"))
     parser.add_argument("--out", required=True)
     parser.add_argument("--pack", default=os.environ.get("SOWELL_PACK", "/opt/sowell/voices/am_sowell_avg.pt"))
     parser.add_argument("--manifest", default=os.environ.get("SOWELL_MANIFEST", "/opt/sowell/voices/manifest.json"))
@@ -274,6 +295,8 @@ def main(argv: list[str] | None = None) -> int:
             pack if pack.is_file() else None,
             Path(args.manifest) if pack.is_file() else None,
         )
+    elif args.kind == "arthur":
+        path = export_arthur(out)
     else:
         path = export_drew(out)
     print(path.read_text())

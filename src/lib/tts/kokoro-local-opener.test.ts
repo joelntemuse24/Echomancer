@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { takehomeCacheVariant } from "@/lib/tts/process-job";
 import { drewCacheVariant } from "@/lib/tts/drew-voice";
 import { HEART_CACHE_VARIANT } from "@/lib/tts/heart-voice";
-import { GEORGE_CACHE_VARIANT } from "@/lib/tts/george-voice";
+import { arthurCacheVariant } from "@/lib/tts/arthur-voice";
 import { SOWELL_CACHE_VARIANT } from "@/lib/tts/sowell-voice";
 import { kokoroMasterRecipe } from "@/lib/tts/kokoro-master";
 import {
@@ -24,7 +24,7 @@ const ENV = {
   KOKORO_LOCAL_OPENER_URL: "http://127.0.0.1:8794",
   DREW_TOKEN: "local-token",
   HEART_TOKEN: "local-token",
-  GEORGE_TOKEN: "local-token",
+  ARTHUR_TOKEN: "local-token",
   SOWELL_TOKEN: "local-token",
 } as NodeJS.ProcessEnv;
 
@@ -89,12 +89,13 @@ describe("Kokoro local opener", () => {
     const health = {
       ok: true,
       runtime: "onnx",
-      voices: ["af_heart", "bm_george"],
+      voices: ["af_heart"],
       drew: true,
+      arthur: true,
     };
     expect(kokoroLocalOpenerSkipReason("drew", health, ENV)).toBeNull();
     expect(kokoroLocalOpenerSkipReason("heart", health, ENV)).toBeNull();
-    expect(kokoroLocalOpenerSkipReason("george", health, ENV)).toBeNull();
+    expect(kokoroLocalOpenerSkipReason("arthur", health, ENV)).toBeNull();
     expect(kokoroLocalOpenerSkipReason("sowell", health, ENV)).toBe("voice-missing");
     expect(
       kokoroLocalOpenerSkipReason("drew", { ...health, drew: false }, ENV)
@@ -112,7 +113,7 @@ describe("Kokoro local opener", () => {
     process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
     expect(takehomeCacheVariant("drew", "drew")).toBe(drewCacheVariant());
     expect(takehomeCacheVariant("heart", "heart")).toBe(HEART_CACHE_VARIANT);
-    expect(takehomeCacheVariant("george", "george")).toBe(GEORGE_CACHE_VARIANT);
+    expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthurCacheVariant());
     expect(takehomeCacheVariant("sowell", "sowell")).toBe(SOWELL_CACHE_VARIANT);
     delete process.env.KOKORO_RUNTIME;
     delete process.env.KOKORO_LOCAL_OPENER_URL;

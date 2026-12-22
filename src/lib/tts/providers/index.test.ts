@@ -149,6 +149,23 @@ describe("resolveStockAdapter", () => {
     }
   });
 
+  it("refuses a stored George voice instead of speaking it on OpenRouter", () => {
+    const previous = process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY = "sk-or-test";
+    try {
+      expect(() =>
+        resolveStockAdapter({
+          provider: "george",
+          catalogVoiceId: "george",
+          model: "kokoro/bm_george",
+        })
+      ).toThrow(/George/i);
+    } finally {
+      if (previous === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = previous;
+    }
+  });
+
   it("routes a stored Fish provider to Fish", () => {
     expect(
       resolveStockAdapter({

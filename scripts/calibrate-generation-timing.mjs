@@ -21,7 +21,7 @@ const jobsSql = (hasDownloadTiming) => `
       WHEN provider_pin = 'modal' THEN 'modal-s2'
       WHEN provider_pin IN ('fish', 'omnivoice') THEN provider_pin
       WHEN provider_pin IS NOT NULL OR catalog_voice_id LIKE 'clone:%' THEN 'clone-unknown'
-      WHEN tts_provider IN ('drew', 'heart', 'george', 'sowell') THEN 'kokoro'
+      WHEN tts_provider IN ('drew', 'heart', 'arthur', 'sowell') THEN 'kokoro'
       WHEN tts_provider IN ('edge', 'fish', 'paradee', 'google', 'openrouter', 'gemini', 'grok') THEN tts_provider
       ELSE 'unknown'
     END AS engine,

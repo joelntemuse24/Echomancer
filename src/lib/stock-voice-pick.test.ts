@@ -103,35 +103,35 @@ describe("stock voice pick", () => {
   it("highlights Esther only when her card is listed, and Ava while Ava is", () => {
     expect(
       resolveStockSelection({
-        availableIds: ["drew", "ava", "libby", "george"],
+        availableIds: ["drew", "ava", "libby", "arthur"],
         explicitId: "ava",
       })
     ).toBe("ava");
     expect(
       resolveStockSelection({
-        availableIds: ["drew", "heart", "george"],
+        availableIds: ["drew", "heart", "arthur"],
         explicitId: "ava",
       })
     ).toBe("heart");
     expect(
       resolveStockSelection({
-        availableIds: ["drew", "heart", "george"],
+        availableIds: ["drew", "heart", "arthur"],
         explicitId: "libby",
       })
     ).toBe("heart");
     // No explicit pick means the first listed row, never a suggestion.
     expect(
       resolveStockSelection({
-        availableIds: ["drew", "ava", "libby", "george"],
+        availableIds: ["drew", "ava", "libby", "arthur"],
         explicitId: null,
       })
     ).toBe("drew");
     expect(
-      listedCatalogVoiceId("heart", ["drew", "ava", "libby", "george"])
+      listedCatalogVoiceId("heart", ["drew", "ava", "libby", "arthur"])
     ).toBe("ava");
     expect(
       resolveStockSelection({
-        availableIds: ["drew", "ava", "libby", "george"],
+        availableIds: ["drew", "ava", "libby", "arthur"],
         explicitId: "clara",
       })
     ).toBe("libby");
@@ -158,7 +158,7 @@ describe("stock voice pick", () => {
     });
     expect(
       resolveStockSelection({
-        availableIds: ["drew", "ava", "libby", "george", "sowell"],
+        availableIds: ["drew", "ava", "libby", "arthur", "sowell"],
         explicitId: "sowell",
       })
     ).toBe("sowell");

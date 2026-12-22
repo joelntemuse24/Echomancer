@@ -85,7 +85,7 @@ TEXTS = (
 @app.cls(
     image=image,
     cpu=2,
-    memory=6144,
+    memory=8192,
     timeout=300,
     min_containers=0,
     max_containers=1,
@@ -108,6 +108,7 @@ class Bench:
         # Optional. A missing volume is reported, not fatal: the stock voice
         # still measures the image.
         self.drew = self.engine.load_drew()
+        self.arthur = self.engine.load_arthur()
 
     @modal.method()
     def measure(self, threads: int = 4, voice: str = "am_sowell", repeats: int = 1) -> dict:

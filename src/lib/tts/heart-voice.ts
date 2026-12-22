@@ -1,6 +1,6 @@
 /**
  * Heart is Kokoro's American female voice, af_heart, on the same Modal CPU
- * app as George and Walter. It uses the stock Kokoro-82M base model and the
+ * app as Arthur and Walter. It uses the stock Kokoro-82M base model and the
  * af_heart voice pack. It is not Drew's fine-tune, not an OpenRouter voice,
  * and not the Sowell pack. The card is absent until this endpoint is set.
  * That host must be the app that returns x-kokoro-voice: af_heart.
@@ -18,8 +18,8 @@ export const HEART_PROVIDER_VOICE_ID = "af_heart";
 /** Pinned Kokoro-82M revision. The voice file hash is checked in the image. */
 export const HEART_KOKORO_REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987";
 /**
- * American phonemes (`a`), so this key cannot collide with George's British
- * `bm_george` variant or with Drew's fine-tuned checkpoint key.
+ * American phonemes (`a`), so this key cannot collide with Arthur's British
+ * take or with Drew's fine-tuned checkpoint key.
  */
 export const HEART_CACHE_VARIANT = `kokoro82m-a-${HEART_PROVIDER_VOICE_ID}-${HEART_KOKORO_REVISION.slice(0, 12)}${KOKORO_PRONUNCIATION_SUFFIX}`;
 export const HEART_MAX_CHARS = 2000;

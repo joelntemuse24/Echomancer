@@ -1,7 +1,7 @@
 /**
  * The one voice curve for section mastering.
  *
- * Podcast (stock, Kokoro/Drew/Walter/George, Fish, Paradee) and S2 clone
+ * Podcast (stock, Kokoro/Drew/Walter/Arthur, Fish, Paradee) and S2 clone
  * graphs both insert `voiceEqStageAf()` immediately before loudnorm, in the
  * pass those graphs already run. Nothing else copies the bands.
  *

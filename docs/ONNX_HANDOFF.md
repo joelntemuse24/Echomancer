@@ -16,7 +16,7 @@ Branch `cursor/kokoro-onnx-lean`. It holds work in progress and has **not** been
 ## Done (in this branch)
 - `scripts/sowell/phoneme_runs.py`: the torch-free chunking (PHONEME_CAP, `iter_phoneme_runs`, `words`), moved out of `engine.py`. `engine.py` imports it, so the behaviour is unchanged.
 - `scripts/sowell/onnx_export.py`: exports through Kokoro 0.9.4 `KModelForONNX` (`disable_complex=True`, opset 17) as one graph: `input_ids`, `style[1,256]`, `speed` → waveform. It does not carry prosody G.
-  - `stock`: the pinned `kokoro-v1_0.pth` → `kokoro-v1_0.onnx`, plus pinned `.npy` packs for am_sowell (Walter, the private pack), bm_george and af_heart, plus `vocab.json`. This runs at **image build** into `/opt/sowell/onnx`.
+  - `stock`: the pinned `kokoro-v1_0.pth` → `kokoro-v1_0.onnx`, plus pinned `.npy` packs for am_sowell (Walter, the private pack) and af_heart, plus `vocab.json`. This runs at **image build** into `/opt/sowell/onnx`.
   - `drew`: Drew's private checkpoint on Modal volume **`andrew-distill`** (`/kokoro/retrain_v3/stageA/step00900_kmodel.pth`, pack `step00900_voice.pt`) → `drew.onnx` + `drew.npy`. The pack is pinned to fixed style row 300, which Joel confirmed is essential.
   - The default output is `/andrew-distill/kokoro/retrain_v3/stageA/onnx` (`DREW_ONNX_DIR` overrides it). Every file's SHA-256 goes into `manifest.json`, and the runtime refuses a mismatch. Drew's weights never go into the image or git.
 - `scripts/sowell/onnx_engine.py` (`OnnxEngine`) has no torch import.
@@ -26,7 +26,7 @@ Branch `cursor/kokoro-onnx-lean`. It holds work in progress and has **not** been
 - `scripts/sowell/pack.py`: torch is now imported lazily, inside the loaders. The first Modal smoke test crashed here (see Known problems).
 - `scripts/sowell/master.py`: section mastering in the container. It runs the ffmpeg graphs the worker sends (two-pass loudnorm ≥ 3 s, short-gain with a BS.1770 port < 3 s). **Verified byte-identical** MP3s against the TS `masterSectionBuffer` on a 23 s section and a 2.2 s section.
 - `src/lib/tts/kokoro-master.ts`: `kokoroMasterRecipe()` builds the recipe from the same `mastering.ts` functions, so the two paths can't drift. It also has a bundle parser (MP3 + WAV in one body, with lengths in `x-kokoro-mp3-bytes` / `x-kokoro-wav-bytes`). It is gated by `KOKORO_CONTAINER_MASTER=1` (default off).
-- Providers `sowell`, `drew`, `george` and `heart` send `master` only for one-call sections and return `SynthesizeResult.mastered`.
+- Providers `sowell`, `drew`, `arthur` and `heart` send `master` only for one-call sections and return `SynthesizeResult.mastered`.
   - `process-job.ts` passes `premastered` to `commitSectionAudio`.
   - `section-publish.ts` publishes it straight to `sections/NNNN.mp3` (the raw WAV is still kept under `raw/`) when the chain is podcast, no QA is deferred, and the audio isn't silent. Otherwise the old CPU task runs.
 - `kokoro-pool.ts`: `planKokoroBookLanes` splits a finite local fleet and otherwise uses the remaining sections. Per-container ONNX streams stay in `sowellStreamsPerContainer`.
@@ -47,13 +47,13 @@ Branch `cursor/kokoro-onnx-lean`. It holds work in progress and has **not** been
   - The image **built successfully on Modal**, including the stock export.
 
 ## Left to do
-1. Redeploy the throwaway test app and smoke-test Drew + master. The first smoke returned 500 because of `pack.py`'s top-level `import torch`. That is fixed in this branch but not re-verified on Modal. Check Walter, George and Heart as well.
+1. Redeploy the throwaway test app and smoke-test Drew + master. The first smoke returned 500 because of `pack.py`'s top-level `import torch`. That is fixed in this branch but not re-verified on Modal. Check Walter, Arthur and Heart as well.
 2. Four concurrent Drew sections peaked at 5.9 GB, 5.0 GB with mem-pattern off and arena `kSameAsRequested`. The ONNX default is 6144 MB. Modal `memory=` does not stop an OOM above that.
 3. Run the 16-minute-book measurement with the harness pattern from PR 331's test (25 sections, Christmas Carol stave 1, 15.7k chars, Drew):
    - 13–16 calls against the ONNX test app, with master in the request.
    - The concat still runs on the CPU app.
    - Measure wall time, billed cost (Modal billing per app and hour) and modelled cost against today: post-331 prod, CPU_SCALEDOWN 10.
-4. Quality gate: WER (faster-whisper small.en) against torch prod on the same passage for Drew, Walter, George and Heart, and check for clipping (peak/NaN). A/B samples of the same 30 s passage (prod vs new) go to `samples/`.
+4. Quality gate: WER (faster-whisper small.en) against torch prod on the same passage for Drew, Walter, Arthur and Heart, and check for clipping (peak/NaN). A/B samples of the same 30 s passage (prod vs new) go to `samples/`.
 5. Tests: add vitest for `kokoro-master.ts` (bundle parse, recipe), `kokoro-pool` lane plan, `section-publish` premastered path and the providers' bundle handling. Add pytest for `master.py` (js_number, probe parse, linear_af), `onnx_engine` (manifest hash, torch block) and `sowell_worker` helpers (`kokoro_runtime`, `kokoro_streams`, `memory_mb`). Existing tests that assert `max_inputs=1`, `memory=6144`, the gate Lock and the Dockerfile text may need updating. Run `npm run typecheck` (passed locally), lint and vitest, plus the modal/ pytest suite and CI.
 6. Rebase conflicts with main after the 331 merge, if any.
 7. Runbook for Joel:

@@ -1,13 +1,13 @@
-"""Drew, Walter, George, and Heart on Modal CPU.
+"""Drew, Walter, Arthur, and Heart on Modal CPU.
 
 Runtime (Nov 2026). ``KOKORO_RUNTIME`` is read at deploy time:
 
 * ``torch`` (default): the previous runtime (one call per container,
-  ``memory=6144``). A plain ``modal deploy`` stays here.
+  ``memory=8192``). A plain ``modal deploy`` stays here.
 * ``onnx``: ONNX Runtime fp32, no torch in the serving process. Set
   ``KOKORO_RUNTIME=onnx`` at deploy. One container serves ``KOKORO_STREAMS``
   (4) calls at once, one ORT thread each, on ``cpu=2`` (4 vCPU) and one
-  shared copy of the weights. Memory defaults to 6144 MB. The measured
+  shared copy of the weights. Memory defaults to 8192 MB. The measured
   peak with 4 concurrent Drew sections is 5.0–5.9 GB; Modal ``memory=`` is
   a request, not an OOM guard (``ONNX_MEMORY_MB``). Drew's graph is exported once into
   his volume: ``modal run modal/sowell_worker.py::export_drew_onnx``.
@@ -23,9 +23,9 @@ the worker masters it as before.
 The text below describes the torch runtime where it differs.
 
 A separate app from echomancer-cpu and echomancer-omnivoice. It is the same
-`echomancer-sowell` app the Walter/George voices already ship from: Renaming
+`echomancer-sowell` app the Walter voice already ships from: Renaming
 Walter is a copy change, Drew is a second resident model on that app, and
-Heart is the stock `af_heart` pack on the same base model as George. None
+Heart is the stock `af_heart` pack on the same base model as Walter. None
 of them is a separate fleet.
 
     modal deploy modal/sowell_worker.py
@@ -41,7 +41,7 @@ worker's ``SOWELL_BOOK_LANES`` (unset: one lane per remaining section) is
 how many calls one book may hold. The worker does not apply
 ``TTS_SECTIONS_PER_TICK`` to that count. A local server
 (``KOKORO_LOCAL=1``) still caps lanes at that host's concurrency.
-Containers keep ``memory=6144`` each: lanes are containers, not extra
+Containers keep ``memory=8192`` each: lanes are containers, not extra
 memory. Per-container stream limits stay: torch is one call, ONNX is
 ``KOKORO_STREAMS``.
 
@@ -58,10 +58,10 @@ is bigger and a container's work is shorter. That leaves a 5 s idle keeping
 the cost about equal while the next section of a book still arrives in
 seconds.
 
-Memory. Walter and George share one stock kmodel (~330 MB). Drew is a
-different kmodel of its own (~313 MB), so the ceiling moved 4 GB → 6 GB.
-That is per container and does not grow with the lane count: sixteen lanes
-are sixteen containers of the same size.
+Memory. Walter and Heart share one stock kmodel (~330 MB). Drew and
+Arthur are each a different kmodel of their own (~330 MB), so the ceiling
+is 8 GB. That is per container and does not grow with the lane count:
+sixteen lanes are sixteen containers of the same size.
 
 Threads. Modal ``cpu=2`` is two physical cores, four hardware threads.
 Torch gets ``SOWELL_TORCH_THREADS`` (default 4) via ``torch.set_num_threads``
@@ -81,13 +81,19 @@ the ``andrew-distill`` volume, default mount ``/andrew-distill``:
     /kokoro/retrain_v3/stageA/step00900_kmodel.pth
     /kokoro/retrain_v3/stageA/step00900_voice.pt
 
-``DREW_VOLUME_NAME`` and ``DREW_VOLUME_MOUNT`` override both. A container
-that has not been given the volume still serves Walter and George; only Drew
-answers 503 ``DREW_UNAVAILABLE``. That is what keeps a missing upload from
-taking the other narrators down with it.
+``DREW_VOLUME_NAME`` and ``DREW_VOLUME_MOUNT`` override both. Arthur's
+weights live on the same volume:
 
-Secret ``echomancer-sowell``: ``SOWELL_TOKEN``. ``DREW_TOKEN`` may hold the
-same value; the handler accepts either.
+    /kokoro/arthur/arthur_kmodel.pth
+    /kokoro/arthur/arthur_voice.pt
+
+A container that has not been given the volume still serves Walter and
+Heart; Drew answers 503 ``DREW_UNAVAILABLE`` and Arthur answers 503
+``ARTHUR_UNAVAILABLE``. That is what keeps a missing upload from taking
+the other narrators down with it.
+
+Secret ``echomancer-sowell``: ``SOWELL_TOKEN``. ``DREW_TOKEN`` and
+``ARTHUR_TOKEN`` may hold the same value; the handler accepts any of them.
 """
 
 from __future__ import annotations
@@ -140,13 +146,13 @@ def kokoro_streams(env: dict | None = None) -> int:
 
 
 STREAMS = kokoro_streams()
-#: Torch runtime memory: stock + Drew kmodels on the old image.
-TORCH_MEMORY_MB = 6144
-#: Measured peak with 4 concurrent Drew sections is 5.9 GB, 5.0 GB with
-#: ``enable_mem_pattern=False`` and arena ``kSameAsRequested``. 6144 is that
-#: peak plus headroom. Modal ``memory=`` is a scheduling request, not an OOM
-#: guard. Overridable at deploy with ``ONNX_MEMORY_MB``.
-ONNX_MEMORY_MB_DEFAULT = 6144
+#: Torch runtime memory: stock + Drew + Arthur kmodels.
+TORCH_MEMORY_MB = 8192
+#: Measured peak with 4 concurrent Drew sections was 5.9 GB on two kmodels.
+#: Arthur is a third ~330 MB graph, so the ONNX default moves with torch.
+#: Modal ``memory=`` is a scheduling request, not an OOM guard. Overridable
+#: at deploy with ``ONNX_MEMORY_MB``.
+ONNX_MEMORY_MB_DEFAULT = 8192
 
 
 def memory_mb(env: dict | None = None) -> int:
@@ -161,9 +167,11 @@ def memory_mb(env: dict | None = None) -> int:
 
 
 _BAKED_ENV = {"KOKORO_RUNTIME": RUNTIME, "KOKORO_STREAMS": str(STREAMS)}
-# A test deploy points Drew's export at its own volume. Production leaves this unset.
+# A test deploy points Drew's or Arthur's export at its own volume. Production leaves this unset.
 if os.environ.get("DREW_ONNX_DIR", "").strip():
     _BAKED_ENV["DREW_ONNX_DIR"] = os.environ["DREW_ONNX_DIR"].strip()
+if os.environ.get("ARTHUR_ONNX_DIR", "").strip():
+    _BAKED_ENV["ARTHUR_ONNX_DIR"] = os.environ["ARTHUR_ONNX_DIR"].strip()
 image = image.env(_BAKED_ENV)
 
 app = modal.App(APP_NAME)
@@ -247,7 +255,7 @@ SOWELL_SECRET_NAME = os.environ.get("SOWELL_SECRET_NAME", "echomancer-sowell")
 
 def _authorized(request: Request) -> bool:
     presented = request.headers.get("authorization", "")
-    for name in ("SOWELL_TOKEN", "DREW_TOKEN"):
+    for name in ("SOWELL_TOKEN", "DREW_TOKEN", "ARTHUR_TOKEN"):
         expected = os.environ.get(name, "")
         if expected and presented == f"Bearer {expected}":
             return True
@@ -294,10 +302,15 @@ class Speaker:
         self.engine.load(Path(PACK), Path(MANIFEST))
         # Drew is the default narrator, so load it here too when its volume is
         # present: the first Drew section must not pay a disk read. A missing
-        # volume is reported and left alone — Walter and George still work.
+        # volume is reported and left alone — Walter and Heart still work.
         if not self.engine.load_drew():
             print(
                 "[drew] weights unavailable at boot; the next Drew request loads them",
+                flush=True,
+            )
+        if not self.engine.load_arthur():
+            print(
+                "[arthur] weights unavailable at boot; the next Arthur request loads them",
                 flush=True,
             )
 
@@ -319,6 +332,13 @@ class Speaker:
                     + str(self.engine.drew_error),
                     flush=True,
                 )
+            if not self.engine.ensure_arthur():
+                print(
+                    "[arthur] ONNX export not loaded at boot; the next Arthur request "
+                    "loads it if the export is on the volume: "
+                    + str(self.engine.arthur_error),
+                    flush=True,
+                )
         print(f"[kokoro] boot={self.boot} runtime={self.runtime}", flush=True)
 
     def _ensure_drew(self) -> bool:
@@ -326,6 +346,12 @@ class Speaker:
         if self.runtime == "onnx":
             return bool(self.engine.ensure_drew())
         return bool(self.engine.load_drew())
+
+    def _ensure_arthur(self) -> bool:
+        """Load Arthur now. A snapshot that missed the export tries again."""
+        if self.runtime == "onnx":
+            return bool(self.engine.ensure_arthur())
+        return bool(self.engine.load_arthur())
 
     @modal.fastapi_endpoint(method="POST", docs=False)
     def speak(self, item: dict, request: Request):
@@ -352,11 +378,17 @@ class Speaker:
             voice = canonical_kokoro_voice(str(item.get("voice") or "am_sowell"))
         except PackError:
             return JSONResponse({"ok": False, "error": "voice is not allowed"}, status_code=400)
+        from arthur import ARTHUR_VOICE_ID
         from drew import DREW_VOICE_ID
 
         if voice == DREW_VOICE_ID and not self._ensure_drew():
             return JSONResponse(
                 {"ok": False, "error": "Drew weights are not mounted", "code": "DREW_UNAVAILABLE"},
+                status_code=503,
+            )
+        if voice == ARTHUR_VOICE_ID and not self._ensure_arthur():
+            return JSONResponse(
+                {"ok": False, "error": "Arthur weights are not mounted", "code": "ARTHUR_UNAVAILABLE"},
                 status_code=503,
             )
         # Missing means stock. Only an explicit "G" edits F0. The container
@@ -487,5 +519,29 @@ def export_drew_onnx() -> str:
     )
     if run.returncode != 0:
         raise RuntimeError(f"Drew ONNX export failed: {run.stderr[-800:]}")
+    drew_volume.commit()
+    return run.stdout
+
+
+@app.function(
+    image=image,
+    cpu=2,
+    memory=8192,
+    timeout=1800,
+    volumes={DREW_VOLUME_MOUNT: drew_volume},
+)
+def export_arthur_onnx() -> str:
+    """Export Arthur's checkpoint to ONNX next to it on the volume. Idempotent."""
+    sys.path.insert(0, "/opt/sowell/scripts")
+    from onnx_engine import arthur_onnx_dir
+
+    out = arthur_onnx_dir()
+    run = subprocess.run(
+        [sys.executable, "/opt/sowell/scripts/onnx_export.py", "arthur", "--out", str(out)],
+        capture_output=True,
+        text=True,
+    )
+    if run.returncode != 0:
+        raise RuntimeError(f"Arthur ONNX export failed: {run.stderr[-800:]}")
     drew_volume.commit()
     return run.stdout

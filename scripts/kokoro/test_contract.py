@@ -2,7 +2,7 @@
 
 These tests do not need Modal, torch, ONNX Runtime, or a model. They compare
 `scripts/kokoro/contract.py` against the deployed container's answers as the
-worker sees them (`src/lib/tts/providers/{drew,sowell,george,heart}.ts` and
+worker sees them (`src/lib/tts/providers/{drew,sowell,arthur,heart}.ts` and
 `src/lib/tts/kokoro-master.ts`), using a fake engine.
 
 What is pinned here is the part a URL swap must not change:
@@ -46,14 +46,24 @@ from contract import (  # noqa: E402
 class FakeEngine:
     """The shape `handle_speak` uses, and nothing more."""
 
-    def __init__(self, wav: bytes = b"RIFF" + b"x" * 1600, drew: bool = True) -> None:
+    def __init__(
+        self,
+        wav: bytes = b"RIFF" + b"x" * 1600,
+        drew: bool = True,
+        arthur: bool = True,
+    ) -> None:
         self.wav = wav
         self.drew = drew
+        self.arthur = arthur
         self.drew_error = None if drew else "no export"
+        self.arthur_error = None if arthur else "no export"
         self.calls: list[tuple[str, str, float]] = []
 
     def ensure_drew(self) -> bool:
         return self.drew
+
+    def ensure_arthur(self) -> bool:
+        return self.arthur
 
     @property
     def drew_loaded(self) -> bool:
@@ -76,7 +86,7 @@ def test_unauthorized_body_matches_the_container() -> None:
     assert result.json() == {"ok": False, "error": "unauthorized"}
     assert authorized("Bearer secret", {"KOKORO_TOKEN": "secret"}) is True
     # Every voice token is an alias for the one shared value.
-    for name in ("SOWELL_TOKEN", "DREW_TOKEN", "GEORGE_TOKEN", "HEART_TOKEN"):
+    for name in ("SOWELL_TOKEN", "DREW_TOKEN", "ARTHUR_TOKEN", "HEART_TOKEN"):
         assert authorized("Bearer secret", {name: "secret"}) is True
     assert authorized("Bearer wrong", {"KOKORO_TOKEN": "secret"}) is False
     # An unset token never authorizes, so an unconfigured host fails closed.
@@ -117,6 +127,12 @@ def test_drew_without_weights_is_a_503_the_worker_reads_as_unavailable() -> None
     result = handle_speak(FakeEngine(drew=False), {"text": "hello", "voice": "drew"})
     assert result.status == 503
     assert result.json()["code"] == "DREW_UNAVAILABLE"
+
+
+def test_arthur_without_weights_is_a_503_the_worker_reads_as_unavailable() -> None:
+    result = handle_speak(FakeEngine(arthur=False), {"text": "hello", "voice": "arthur"})
+    assert result.status == 503
+    assert result.json()["code"] == "ARTHUR_UNAVAILABLE"
 
 
 def test_a_busy_host_answers_the_container_429() -> None:

@@ -13,8 +13,8 @@ export const DREW_VOICE_ID = "drew";
  * books and picks already name it; only the listed name changed.
  */
 export const WALTER_VOICE_ID = "sowell";
-/** George — stock Kokoro `bm_george`. */
-export const KOKORO_GEORGE_VOICE_ID = "george";
+/** Arthur — fine-tuned British male Kokoro. */
+export const ARTHUR_VOICE_ID = "arthur";
 /** Heart — stock Kokoro `af_heart`. */
 export const KOKORO_HEART_VOICE_ID = "heart";
 
@@ -22,7 +22,7 @@ export const KOKORO_CPU_VOICE_IDS = [
   DREW_VOICE_ID,
   KOKORO_HEART_VOICE_ID,
   WALTER_VOICE_ID,
-  KOKORO_GEORGE_VOICE_ID,
+  ARTHUR_VOICE_ID,
 ] as const;
 
 export type KokoroCpuVoiceId = (typeof KOKORO_CPU_VOICE_IDS)[number];

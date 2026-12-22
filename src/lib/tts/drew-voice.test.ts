@@ -127,7 +127,7 @@ describe("Drew identity", () => {
     expect(takehomeCacheVariant("drew", "drew")).toBe(DREW_CACHE_VARIANT);
     expect(takehomeCacheVariant("edge", "standard")).not.toBe(DREW_CACHE_VARIANT);
     expect(takehomeCacheVariant("sowell", "sowell")).not.toBe(DREW_CACHE_VARIANT);
-    expect(takehomeCacheVariant("george", "george")).not.toBe(DREW_CACHE_VARIANT);
+    expect(takehomeCacheVariant("arthur", "arthur")).not.toBe(DREW_CACHE_VARIANT);
     expect(maxCharsForModel({ provider: "drew", model: "kokoro/drew" })).toBe(
       DREW_MAX_CHARS
     );
@@ -151,16 +151,16 @@ describe("Drew identity", () => {
       DREW_CACHE_VARIANT
     );
     expect(takehomeCacheVariant("sowell", "sowell")).not.toContain("style");
-    expect(takehomeCacheVariant("george", "george")).not.toContain("style");
+    expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("style");
     delete process.env.DREW_PROSODY_RULES;
     expect(drewProsodyRulesEnabled()).toBe(false);
     expect(drewProsodyField()).toBeUndefined();
     expect(drewCacheVariant()).toBe(DREW_CACHE_VARIANT);
   });
 
-  it("moves only Drew's cache key when variant G is on", () => {
+  it("moves Drew's cache key when variant G is on, and Arthur's when it falls back", () => {
     const sowell = takehomeCacheVariant("sowell", "sowell");
-    const george = takehomeCacheVariant("george", "george");
+    const arthur = takehomeCacheVariant("arthur", "arthur");
     process.env.DREW_PROSODY_RULES = "1";
     try {
       expect(drewProsodyRulesEnabled()).toBe(true);
@@ -170,7 +170,7 @@ describe("Drew identity", () => {
       );
       expect(DREW_PROSODY_G_SUFFIX).toBe("-prosodyG");
       expect(takehomeCacheVariant("sowell", "sowell")).toBe(sowell);
-      expect(takehomeCacheVariant("george", "george")).toBe(george);
+      expect(takehomeCacheVariant("arthur", "arthur")).toBe(`${arthur}-prosodyG`);
     } finally {
       delete process.env.DREW_PROSODY_RULES;
     }
@@ -488,14 +488,14 @@ describe("Drew on the Modal CPU app", () => {
     expect(worker).toContain('"andrew-distill"');
     expect(worker).toContain("min_containers=0");
     expect(worker).not.toContain("max_containers=");
-    // ONNX memory is measured. Torch stays at 6144, one call per container.
+    // ONNX memory is measured. Torch stays at 8192, one call per container.
     expect(worker).toContain("memory=memory_mb()");
-    expect(worker).toContain("TORCH_MEMORY_MB = 6144");
+    expect(worker).toContain("TORCH_MEMORY_MB = 8192");
     expect(worker).toContain("@modal.concurrent(max_inputs=STREAMS)");
     expect(worker).toContain("load_assets()");
     expect(worker).toContain("open_sessions()");
     expect(worker).toContain("ensure_drew()");
-    expect(worker).toContain("ONNX_MEMORY_MB_DEFAULT = 6144");
+    expect(worker).toContain("ONNX_MEMORY_MB_DEFAULT = 8192");
     expect(worker).toContain("load_drew()");
     expect(worker).toContain("DREW_UNAVAILABLE");
     expect(worker).toContain('raw_prosody == "G"');
@@ -524,7 +524,7 @@ describe("Drew on the Modal CPU app", () => {
       path.join(process.cwd(), "scripts/sowell/engine.py"),
       "utf8"
     );
-    // Drew picks its own kokoro speed; Walter and George stay at 1.0.
+    // Drew picks its own kokoro speed; Walter and Arthur stay at 1.0.
     expect(engine).toContain("kokoro_speed = drew_speed(speed)");
     expect(engine).toContain("kokoro_speed = 1.0");
     expect(engine).toContain("pipeline_cls.infer(");

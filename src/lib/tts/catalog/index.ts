@@ -18,7 +18,7 @@ import {
   AVA_CATALOG_VOICE_ID,
   LIBBY_CATALOG_VOICE_ID,
 } from "@/lib/tts/standard-voice";
-import { GEORGE_CATALOG_VOICE_ID, georgeReady } from "@/lib/tts/george-voice";
+import { ARTHUR_CATALOG_VOICE_ID, arthurReady } from "@/lib/tts/arthur-voice";
 import {
   HEART_CATALOG_VOICE_ID,
   HEART_DISPLAY_NAME,
@@ -38,9 +38,9 @@ const catalogVoiceSchema = z.object({
     "edge",
     "paradee",
     "sowell",
-    "george",
     "heart",
     "drew",
+    "arthur",
   ]),
   providerVoiceId: z.string(),
   displayName: z.string(),
@@ -89,36 +89,37 @@ function isVoiceAvailable(voice: CatalogVoice): boolean {
 }
 
 /**
- * Product catalog is Drew, Heart, and George, plus Walter when its
- * endpoint is up, plus user clones:
+ * Product catalog is Drew, Heart, and Arthur, plus Walter when its endpoint
+ * is up, plus user clones:
  *   - Drew (`drew`, the default, fine-tuned Kokoro-82M on the CPU app)
  *   - Heart (`heart` → Kokoro `af_heart`, only when configured)
- *   - George (`george` → Kokoro `bm_george`, only when configured)
+ *   - Arthur (`arthur`, fine-tuned British male, only when configured)
  *   - Plus Walter (`sowell`, Kokoro pack) when its endpoint is up
  *   - Plus user clones merged in `/api/tts/voices` when `FISH_API_KEY` is set
  *
- * Until Esther's endpoint is set, the list is Drew, Ava, Libby, and George
- * (Walter when his endpoint is set). After it is set, Ava and Libby leave
- * and Esther (`heart`) sits between Drew and George. Echomancer Andrew
+ * Until Esther's endpoint is set, the list is Drew, Ava, Libby, and Arthur
+ * when he is configured. After Esther is set, Ava and Libby leave and Esther
+ * (`heart`) sits between Drew and Arthur. Echomancer Andrew
  * (`echomancer-andrew`, Paradee), Andrew (`standard`, Edge), Ryan, Michelle,
  * Clara, and Randolph stay unlisted. `getCatalogVoice` still resolves those
  * rows for a stored job. A new request that names Echomancer Andrew uses
- * Drew. One that names Ava, Libby, Clara, or Michelle uses Esther only
- * once that endpoint is set; until then Ava and Libby stay on Edge, Clara
- * uses Libby, and Michelle stays on Edge.
+ * Drew. One that names Ava, Libby, Clara, or Michelle uses Esther only once
+ * that endpoint is set; until then Ava and Libby stay on Edge, Clara uses
+ * Libby, and Michelle stays on Edge. One that names Ryan uses Arthur.
  *
  * Gemini / MiniMax / Fish stock presets are not listed. getCatalogVoice still
  * resolves legacy `fish-narrator` / `or:` / `gemini-*` ids for a stored job.
  */
 function listedStockIds(): readonly string[] {
+  const british = arthurReady() ? [ARTHUR_CATALOG_VOICE_ID] : [];
   if (heartReady()) {
-    return [DREW_CATALOG_VOICE_ID, HEART_CATALOG_VOICE_ID, GEORGE_CATALOG_VOICE_ID];
+    return [DREW_CATALOG_VOICE_ID, HEART_CATALOG_VOICE_ID, ...british];
   }
   return [
     DREW_CATALOG_VOICE_ID,
     AVA_CATALOG_VOICE_ID,
     LIBBY_CATALOG_VOICE_ID,
-    GEORGE_CATALOG_VOICE_ID,
+    ...british,
   ];
 }
 
@@ -127,7 +128,7 @@ function listSlimDefaultCatalogVoices(): CatalogVoice[] {
     staticVoices.find((v) => v.id === id)
   ).map((v) => (v ? withHeartName(v) : v)).filter((v): v is CatalogVoice => {
     if (!v) return false;
-    if (v.id === GEORGE_CATALOG_VOICE_ID && !georgeReady()) return false;
+    if (v.id === ARTHUR_CATALOG_VOICE_ID && !arthurReady()) return false;
     if (v.id === HEART_CATALOG_VOICE_ID && !heartReady()) return false;
     if (v.id === DREW_CATALOG_VOICE_ID && !drewReady()) return false;
     return true;
@@ -149,9 +150,9 @@ function applyFilters(
         voice.provider === "edge" ||
         voice.provider === "paradee" ||
         voice.provider === "sowell" ||
-        voice.provider === "george" ||
         voice.provider === "heart" ||
         voice.provider === "drew" ||
+        voice.provider === "arthur" ||
         isVoiceAvailable(voice))
   );
   if (filters?.provider) {
@@ -202,7 +203,7 @@ function applyFilters(
   return result;
 }
 
-/** Slim catalog. Esther off: Drew, Ava, Libby, George. Esther on: Drew, Esther, George. Walter is appended when configured. Clones are merged at the voices API. */
+/** Slim catalog. Esther off: Drew, Ava, Libby, and Arthur when that endpoint is set. Esther on: Drew, Esther, and Arthur when that endpoint is set. Walter is appended when configured. Clones are merged at the voices API. */
 export async function listCatalogVoices(
   filters?: CatalogVoiceFilters
 ): Promise<EnrichedCatalogVoice[]> {
@@ -246,15 +247,15 @@ export async function getCatalogVoice(
   }
   if (
     voice.id === SOWELL_CATALOG_VOICE_ID ||
-    voice.id === GEORGE_CATALOG_VOICE_ID ||
+    voice.id === ARTHUR_CATALOG_VOICE_ID ||
     voice.id === HEART_CATALOG_VOICE_ID ||
     voice.id === DREW_CATALOG_VOICE_ID
   ) {
     const ready =
       voice.id === SOWELL_CATALOG_VOICE_ID
         ? sowellReady()
-        : voice.id === GEORGE_CATALOG_VOICE_ID
-          ? georgeReady()
+        : voice.id === ARTHUR_CATALOG_VOICE_ID
+          ? arthurReady()
           : voice.id === HEART_CATALOG_VOICE_ID
             ? heartReady()
             : drewReady();

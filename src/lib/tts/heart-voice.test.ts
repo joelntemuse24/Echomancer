@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { getCatalogVoice, listCatalogVoices } from "@/lib/tts/catalog";
 import { DREW_CACHE_VARIANT } from "@/lib/tts/drew-voice";
-import { GEORGE_CACHE_VARIANT } from "@/lib/tts/george-voice";
+import { ARTHUR_CACHE_VARIANT } from "@/lib/tts/arthur-voice";
 import {
   HEART_CACHE_VARIANT,
   HEART_DISPLAY_NAME,
@@ -31,10 +31,10 @@ const drewEnv = {
   DREW_TOKEN: "token",
 } as NodeJS.ProcessEnv;
 
-const georgeEnv = {
-  GEORGE_ENABLED: "1",
-  GEORGE_URL: "https://example.modal.run",
-  GEORGE_TOKEN: "token",
+const arthurEnv = {
+  ARTHUR_ENABLED: "1",
+  ARTHUR_URL: "https://example.modal.run",
+  ARTHUR_TOKEN: "token",
 } as NodeJS.ProcessEnv;
 
 afterEach(() => {
@@ -45,9 +45,9 @@ afterEach(() => {
     "DREW_ENABLED",
     "DREW_URL",
     "DREW_TOKEN",
-    "GEORGE_ENABLED",
-    "GEORGE_URL",
-    "GEORGE_TOKEN",
+    "ARTHUR_ENABLED",
+    "ARTHUR_URL",
+    "ARTHUR_TOKEN",
     "WORKER",
   ]) {
     delete process.env[key];
@@ -63,8 +63,8 @@ describe("heart voice", () => {
     expect(listed).toEqual(["ava", "libby"]);
   });
 
-  it("lists Heart between Drew and George, under the one display-name constant", async () => {
-    Object.assign(process.env, readyEnv, drewEnv, georgeEnv);
+  it("lists Heart between Drew and Arthur, under the one display-name constant", async () => {
+    Object.assign(process.env, readyEnv, drewEnv, arthurEnv);
     const voice = await getCatalogVoice("heart");
     expect(voice?.provider).toBe("heart");
     expect(voice?.providerVoiceId).toBe("af_heart");
@@ -72,15 +72,15 @@ describe("heart voice", () => {
     expect(HEART_DISPLAY_NAME).toBe("Esther");
     expect(voice?.displayName).toBe("Esther");
     const listed = (await listCatalogVoices()).map((item) => item.id);
-    expect(listed).toEqual(["drew", "heart", "george"]);
+    expect(listed).toEqual(["drew", "heart", "arthur"]);
     expect(listed).not.toContain("ava");
     expect(listed).not.toContain("libby");
   });
 
-  it("keeps a cache key apart from George, Drew, Walter, and stored Edge Ava", () => {
+  it("keeps a cache key apart from Arthur, Drew, Walter, and stored Edge Ava", () => {
     expect(HEART_CACHE_VARIANT).toBe("kokoro82m-a-af_heart-f3ff3571791e-g2plex1");
     expect(takehomeCacheVariant("heart", "heart")).toBe(HEART_CACHE_VARIANT);
-    expect(HEART_CACHE_VARIANT).not.toBe(GEORGE_CACHE_VARIANT);
+    expect(HEART_CACHE_VARIANT).not.toBe(ARTHUR_CACHE_VARIANT);
     expect(HEART_CACHE_VARIANT).not.toBe(DREW_CACHE_VARIANT);
     expect(HEART_CACHE_VARIANT).not.toBe(SOWELL_CACHE_VARIANT);
     expect(takehomeCacheVariant("edge", "ava")).not.toBe(HEART_CACHE_VARIANT);

@@ -1,4 +1,4 @@
-"""Drew, Walter, George, and Heart on this host, over the same HTTP contract.
+"""Drew, Walter, Arthur, and Heart on this host, over the same HTTP contract.
 
 This is the self-hosted twin of the `echomancer-sowell` Modal class
 (`modal/sowell_worker.py`). It speaks the **same** request and response
@@ -23,10 +23,12 @@ Runtime. ONNX Runtime fp32 only, no torch in the serving process
 (`block_torch_import`). Models are read once at startup and stay resident:
 
     KOKORO_ONNX_DIR   /opt/echomancer/models/kokoro
-                      kokoro-v1_0.onnx, am_sowell.npy, bm_george.npy,
+                      kokoro-v1_0.onnx, am_sowell.npy,
                       af_heart.npy, vocab.json, manifest.json
     DREW_ONNX_DIR     /opt/echomancer/models/drew
                       drew.onnx, drew.npy, manifest.json
+    ARTHUR_ONNX_DIR   /opt/echomancer/models/arthur
+                      arthur.onnx, arthur.npy, manifest.json
 
 Concurrency. One process, one `InferenceSession` per model, shared by every
 request. ORT releases the GIL and one session may be run from several threads,
@@ -73,7 +75,7 @@ def load_engine():
     from onnx_engine import OnnxEngine
 
     engine = OnnxEngine()
-    # A host without Walter's private pack still serves Drew, George, and
+    # A host without Walter's private pack still serves Drew, Arthur, and
     # Heart. A voice whose pack is absent answers a named error instead of
     # stopping the boot.
     engine.load_assets(require_all=False)
@@ -81,6 +83,11 @@ def load_engine():
     if not engine.ensure_drew():
         print(
             "[kokoro-local] Drew is unavailable: " + str(engine.drew_error),
+            flush=True,
+        )
+    if not engine.ensure_arthur():
+        print(
+            "[kokoro-local] Arthur is unavailable: " + str(engine.arthur_error),
             flush=True,
         )
     return engine
@@ -113,7 +120,8 @@ def create_app(engine=None, *, env: dict | None = None):
             "[kokoro-local] "
             f"cores={os.cpu_count()} threads={threads} workers={workers} "
             f"load_s={time.perf_counter() - started:.2f} "
-            f"drew={bool(getattr(state['engine'], 'drew_loaded', False))}",
+            f"drew={bool(getattr(state['engine'], 'drew_loaded', False))} "
+            f"arthur={bool(getattr(state['engine'], 'arthur_loaded', False))}",
             flush=True,
         )
         yield
@@ -152,6 +160,8 @@ def create_app(engine=None, *, env: dict | None = None):
         current = state["engine"]
         drew = current is not None and bool(getattr(current, "drew_loaded", False))
         drew_error = getattr(current, "drew_error", None) if current is not None else None
+        arthur = current is not None and bool(getattr(current, "arthur_loaded", False))
+        arthur_error = getattr(current, "arthur_error", None) if current is not None else None
         packs = getattr(current, "_packs", {}) if current is not None else {}
         return {
             # Ready means the models are resident and a request can be served.
@@ -159,9 +169,11 @@ def create_app(engine=None, *, env: dict | None = None):
             "runtime": "onnx",
             "threads": threads,
             "workers": workers,
-            "voices": sorted(name for name in packs if name != "drew"),
+            "voices": sorted(name for name in packs if name not in ("drew", "arthur")),
             "drew": drew,
             "drewError": None if drew else drew_error,
+            "arthur": arthur,
+            "arthurError": None if arthur else arthur_error,
             "rssMb": round(process_high_water_mb(), 1),
         }
 

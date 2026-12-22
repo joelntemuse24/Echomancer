@@ -2,7 +2,7 @@
 
 misaki's English G2P runs `spacy.cli.download("en_core_web_sm")` on first use
 when the package is missing, and `engine.py` asks `hf_hub_download` for
-Kokoro's config, weights, `bm_george`, and `af_heart`. Those fetches used to happen
+Kokoro's config, weights, and `af_heart`. Those fetches used to happen
 inside `@modal.enter` on a scaled-from-zero container, which put a Hub round
 trip in front of the first section of a book.
 
@@ -59,10 +59,8 @@ def test_hf_home_is_set_before_the_baked_hub_downloads() -> None:
     hf_home = text.index("ENV HF_HOME=/opt/hf")
     # The Kokoro weights and config are fetched into that cache.
     kokoro_fetch = text.index("hf_hub_download(repo_id='hexgrad/Kokoro-82M'")
-    george_fetch = text.index("filename='voices/bm_george.pt'")
     heart_fetch = text.index("filename='voices/af_heart.pt'")
     assert hf_home < kokoro_fetch
-    assert hf_home < george_fetch
     assert hf_home < heart_fetch
     assert "config.json" in text
     assert "kokoro-v1_0.pth" in text
@@ -125,7 +123,7 @@ def test_worker_fleet_and_idle_defaults() -> None:
     # Scale to zero stays the floor: warming is a click, not a standing fleet.
     assert "min_containers=0" in worker
     assert "memory=memory_mb()" in worker
-    assert "TORCH_MEMORY_MB = 6144" in worker
+    assert "TORCH_MEMORY_MB = 8192" in worker
     assert "cpu=2" in worker
 
 
@@ -220,13 +218,13 @@ def test_worker_class_resolves_with_the_declared_fleet(monkeypatch) -> None:
 
     assert worker.APP_NAME == "echomancer-sowell"
     kwargs = worker.app.cls_kwargs
-    # Plain deploy is torch: one call each, 6144 MB. No container ceiling.
+    # Plain deploy is torch: one call each, 8192 MB. No container ceiling.
     # ONNX is opt-in and uses ONNX_MEMORY_MB_DEFAULT until it is measured.
     assert "max_containers" not in kwargs
     assert kwargs["scaledown_window"] == 5
     assert kwargs["min_containers"] == 0
     assert kwargs["memory"] == worker.TORCH_MEMORY_MB
-    assert worker.ONNX_MEMORY_MB_DEFAULT == 6144
+    assert worker.ONNX_MEMORY_MB_DEFAULT == 8192
     assert worker.kokoro_runtime() == "torch"
     assert kwargs["cpu"] == 2
     assert kwargs["enable_memory_snapshot"] is True
@@ -234,14 +232,14 @@ def test_worker_class_resolves_with_the_declared_fleet(monkeypatch) -> None:
     assert worker.TORCH_THREADS == "4"
 
 
-def test_onnx_runtime_uses_four_streams_and_6144_mb(monkeypatch) -> None:
+def test_onnx_runtime_uses_four_streams_and_8192_mb(monkeypatch) -> None:
     monkeypatch.setenv("KOKORO_RUNTIME", "onnx")
     monkeypatch.delenv("ONNX_MEMORY_MB", raising=False)
     worker = _load_worker_with_fake_modal(monkeypatch)
     assert worker.kokoro_streams() == 4
-    assert worker.memory_mb() == 6144
+    assert worker.memory_mb() == 8192
     assert "max_containers" not in worker.app.cls_kwargs
-    assert worker.app.cls_kwargs["memory"] == 6144
+    assert worker.app.cls_kwargs["memory"] == 8192
     text = (ROOT / "modal" / "sowell_worker.py").read_text()
     snap = text.split("def load", 1)[1].split("def open_gate", 1)[0]
     assert "load_assets()" in snap
@@ -250,6 +248,8 @@ def test_onnx_runtime_uses_four_streams_and_6144_mb(monkeypatch) -> None:
     gate = text.split("def open_gate", 1)[1].split("def _ensure_drew", 1)[0]
     assert "open_sessions()" in gate
     speak = text.split("def speak", 1)[1].split("def export_drew_onnx", 1)[0]
+    assert "ARTHUR_UNAVAILABLE" in speak
+    assert "export_arthur_onnx" in text
     master = speak.index("master_wav")
     assert speak.rindex("self.gate.release()", 0, master) < master
     engine = (ROOT / "scripts" / "sowell" / "onnx_engine.py").read_text()
@@ -268,13 +268,13 @@ def test_onnx_runtime_uses_four_streams_and_6144_mb(monkeypatch) -> None:
     assert worker.cgroup_peak_mb() == worker.process_high_water_mb()
 
 
-def test_torch_runtime_keeps_one_call_and_6144_mb(monkeypatch) -> None:
+def test_torch_runtime_keeps_one_call_and_8192_mb(monkeypatch) -> None:
     monkeypatch.setenv("KOKORO_RUNTIME", "torch")
     worker = _load_worker_with_fake_modal(monkeypatch)
     assert worker.kokoro_streams() == 1
-    assert worker.memory_mb() == 6144
+    assert worker.memory_mb() == 8192
     assert "max_containers" not in worker.app.cls_kwargs
-    assert worker.app.cls_kwargs["memory"] == 6144
+    assert worker.app.cls_kwargs["memory"] == 8192
 
 
 def test_scaledown_env_is_honoured_inside_modal_range(monkeypatch) -> None:

@@ -9,7 +9,7 @@ describe("resolveSectionVoice", () => {
         override: {
           jobId: "book",
           sectionIndex: 0,
-          voiceId: "george",
+          voiceId: "arthur",
           speaker: "Mara",
           preDelayMs: 0,
           speed: null,
@@ -20,7 +20,7 @@ describe("resolveSectionVoice", () => {
         assignment: { byChapter: { 0: "heart" }, bySpeaker: { Mara: "sowell" } },
         defaultVoiceId: "drew",
       })
-    ).toBe("george");
+    ).toBe("arthur");
     expect(
       resolveSectionVoice({
         section: { chapterIndex: 0, speaker: "Mara" },

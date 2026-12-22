@@ -152,7 +152,7 @@ describe("fish performance flag", () => {
     const edgeBefore = narrationScriptForSynthesis(PASSAGE, "edge");
     const variants = {
       drew: takehomeCacheVariant("drew"),
-      george: takehomeCacheVariant("george"),
+      arthur: takehomeCacheVariant("arthur"),
       sowell: takehomeCacheVariant("sowell"),
       paradee: takehomeCacheVariant("paradee"),
       edge: takehomeCacheVariant("edge"),
@@ -160,11 +160,11 @@ describe("fish performance flag", () => {
     process.env.FISH_S2_PERFORMANCE = "1";
     expect(narrationScriptForSynthesis(PASSAGE, "edge")).toBe(edgeBefore);
     expect(narrationScriptForSynthesis(PASSAGE, "drew")).toBe(PASSAGE);
-    expect(narrationScriptForSynthesis(PASSAGE, "george")).toBe(PASSAGE);
+    expect(narrationScriptForSynthesis(PASSAGE, "arthur")).toBe(PASSAGE);
     expect(narrationScriptForSynthesis(PASSAGE, "sowell")).toBe(PASSAGE);
     expect(narrationScriptForSynthesis(PASSAGE, "paradee")).toBe(PASSAGE);
     expect(takehomeCacheVariant("drew")).toBe(variants.drew);
-    expect(takehomeCacheVariant("george")).toBe(variants.george);
+    expect(takehomeCacheVariant("arthur")).toBe(variants.arthur);
     expect(takehomeCacheVariant("sowell")).toBe(variants.sowell);
     expect(takehomeCacheVariant("paradee")).toBe(variants.paradee);
     expect(takehomeCacheVariant("edge")).toBe(variants.edge);

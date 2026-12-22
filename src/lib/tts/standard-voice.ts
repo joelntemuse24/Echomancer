@@ -3,7 +3,7 @@
  *
  *   Drew      → fine-tuned Kokoro-82M, own kmodel (catalog id `drew`, default)
  *   Esther    → Kokoro `af_heart` (catalog id `heart`) when that endpoint is set
- *   George    → Kokoro `bm_george` when that endpoint is set
+ *   Arthur    → fine-tuned British male Kokoro when that endpoint is set
  *
  * **Andrew is retired.** Catalog id `standard` was Edge
  * `en-US-AndrewNeural`. Drew replaced him: it is the default for new books
@@ -19,8 +19,8 @@
  * and is never rewritten or re-spoken. A new request or saved pick that
  * names it lands on Drew. The Paradee adapter stays for those stored rows.
  *
- * Ryan is unlisted for the same reason and a new request that names him uses
- * George.
+ * Ryan is unlisted for the same reason. A new request that names him uses
+ * Arthur. A stored Ryan book keeps its Edge audio.
  *
  * **Ava and Libby stay listed until Esther is configured.** Catalog ids
  * `ava` (Edge `en-US-AvaNeural`) and `libby` (Edge `en-GB-LibbyNeural`)
@@ -46,8 +46,8 @@ import {
 } from "@/lib/tts/curated-fish-stock";
 import { HEART_DISPLAY_NAME } from "@/lib/tts/heart-voice";
 import {
+  ARTHUR_VOICE_ID,
   DREW_VOICE_ID,
-  KOKORO_GEORGE_VOICE_ID,
   KOKORO_HEART_VOICE_ID,
 } from "@/lib/tts/kokoro-voice-ids";
 
@@ -99,15 +99,15 @@ export const UNSHIPPED_STOCK_LABELS = ["Helen"] as const;
 
 /**
  * Picker order for every id the voices API might send. The server omits
- * the ones that are not live. Esther off: Drew, Ava, Libby, George.
- * Esther on: Drew, Esther (`heart`), George. Walter is appended when listed.
+ * the ones that are not live. Esther off: Drew, Ava, Libby, Arthur.
+ * Esther on: Drew, Esther (`heart`), Arthur. Walter is appended when listed.
  */
 export const SLIM_STOCK_VOICE_IDS = [
   DREW_CATALOG_VOICE_ID,
   AVA_CATALOG_VOICE_ID,
   LIBBY_CATALOG_VOICE_ID,
   KOKORO_HEART_VOICE_ID,
-  "george",
+  ARTHUR_VOICE_ID,
 ] as const;
 
 export const ANDREW_NEURAL_VOICE_ID = "en-US-AndrewNeural";
@@ -152,7 +152,7 @@ export const STOCK_DISPLAY_NAMES = {
   [RANDOLPH_CATALOG_VOICE_ID]: "Randolph",
   /** Internal id kept for stored books; the listed name is Walter. */
   sowell: "Walter",
-  [KOKORO_GEORGE_VOICE_ID]: "George",
+  [ARTHUR_VOICE_ID]: "Arthur",
 } as const;
 
 export type SlimStockVoiceId = (typeof SLIM_STOCK_VOICE_IDS)[number];
@@ -190,9 +190,9 @@ export function isWalterVoice(voice: VoiceHint): boolean {
   return (voice.provider || "").toLowerCase() === "sowell";
 }
 
-export function isGeorgeVoice(voice: VoiceHint): boolean {
-  if (voice.id === KOKORO_GEORGE_VOICE_ID) return true;
-  return (voice.provider || "").toLowerCase() === "george";
+export function isArthurVoice(voice: VoiceHint): boolean {
+  if (voice.id === ARTHUR_VOICE_ID) return true;
+  return (voice.provider || "").toLowerCase() === "arthur";
 }
 
 export function isHeartVoice(voice: VoiceHint): boolean {
@@ -281,7 +281,7 @@ export function isRandolphVoice(voice: VoiceHint): boolean {
 export function isEdgeStockVoice(voice: VoiceHint): boolean {
   if (voice.provider === "fish") return false;
   if (voice.provider === "sowell" || voice.id === "sowell") return false;
-  if (voice.provider === "george" || voice.id === "george") return false;
+  if (voice.provider === "arthur" || voice.id === ARTHUR_VOICE_ID) return false;
   if (voice.provider === "heart" || voice.id === KOKORO_HEART_VOICE_ID) return false;
   if (voice.provider === "drew" || voice.id === DREW_CATALOG_VOICE_ID) return false;
   if (isEchomancerAndrewVoice(voice)) return false;
@@ -376,8 +376,8 @@ const PLAIN_ID_ALIASES: Record<string, string> = {
   michelle: MICHELLE_CATALOG_VOICE_ID,
   heart: KOKORO_HEART_VOICE_ID,
   af_heart: KOKORO_HEART_VOICE_ID,
-  ryan: "george",
-  george: "george",
+  ryan: ARTHUR_VOICE_ID,
+  arthur: ARTHUR_VOICE_ID,
   sowell: "sowell",
   walter: "sowell",
   randolph: DREW_CATALOG_VOICE_ID,
@@ -388,14 +388,16 @@ const PLAIN_ID_ALIASES: Record<string, string> = {
  * Saved picks and new job requests that still name an Expressive variant
  * land on the matching plain stock id. A bare "expressive" is Drew.
  * A request that still says Andrew, Echomancer Andrew, or Randolph uses
- * Drew. One that says Ryan uses George. Ava, Libby, Clara, and Michelle
- * stay on their Edge (Clara on Libby) until `heart` is set, and then use
- * Esther. A stored book is not coerced: this runs before insert and on a
- * saved pick, never on a row.
+ * Drew. One that says Ryan uses Arthur. Ava, Libby,
+ * Clara, and Michelle stay on their Edge (Clara on Libby) until `heart` is
+ * set, and then use Esther. A stored book is not coerced: this runs
+ * before insert and on a saved pick, never on a row.
  */
 export type CoerceCatalogOptions = {
   /** Move Ava, Libby, Clara, and Michelle onto Esther. Off until she is listed. */
   heart?: boolean;
+  /** Move Ryan onto Arthur. */
+  arthur?: boolean;
 };
 
 const ESTHER_SUCCESSOR_KEYS = new Set([
@@ -406,6 +408,8 @@ const ESTHER_SUCCESSOR_KEYS = new Set([
   "heart",
   "af_heart",
 ]);
+
+const ARTHUR_SUCCESSOR_KEYS = new Set(["ryan", "arthur"]);
 
 export function coercePlainCatalogVoiceId(
   raw: string,
@@ -418,6 +422,9 @@ export function coercePlainCatalogVoiceId(
   const key = stripped.toLowerCase();
   if (options?.heart && ESTHER_SUCCESSOR_KEYS.has(key)) {
     return KOKORO_HEART_VOICE_ID;
+  }
+  if (options?.arthur && ARTHUR_SUCCESSOR_KEYS.has(key)) {
+    return ARTHUR_VOICE_ID;
   }
   return PLAIN_ID_ALIASES[key] ?? stripped;
 }
@@ -436,7 +443,7 @@ export function isBaselineStockCatalogId(id?: string | null): boolean {
     id === AVA_CATALOG_VOICE_ID ||
     id === LIBBY_CATALOG_VOICE_ID ||
     id === RYAN_CATALOG_VOICE_ID ||
-    id === "george" ||
+    id === ARTHUR_VOICE_ID ||
     id === KOKORO_HEART_VOICE_ID ||
     id === "sowell" ||
     id === MICHELLE_CATALOG_VOICE_ID ||
@@ -460,6 +467,27 @@ export function isRetiredGoogleSynthesis(input: {
   return (
     voice === RANDOLPH_GOOGLE_VOICE_ID.toLowerCase() ||
     voice === RANDOLPH_GOOGLE_VOICE_ID_LEGACY.toLowerCase()
+  );
+}
+
+/** True for a stored George / `bm_george` row. New synthesis must not speak it. */
+export function isRetiredGeorgeSynthesis(input: {
+  provider?: string | null;
+  providerVoiceId?: string | null;
+  catalogVoiceId?: string | null;
+  model?: string | null;
+}): boolean {
+  const provider = (input.provider || "").toLowerCase();
+  if (provider === "george") return true;
+  const catalog = (input.catalogVoiceId || "").toLowerCase();
+  if (catalog === "george") return true;
+  const voice = (input.providerVoiceId || "").toLowerCase();
+  if (voice === "george" || voice === "bm_george") return true;
+  const model = (input.model || "").toLowerCase();
+  return (
+    model === "bm_george" ||
+    model === "kokoro/bm_george" ||
+    model.endsWith("/bm_george")
   );
 }
 

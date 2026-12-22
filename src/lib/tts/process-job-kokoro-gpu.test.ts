@@ -68,7 +68,7 @@ function toneWav(seconds = 0.6, rate = 16_000): Buffer {
 
 async function seedKokoroJob(opts?: {
   id?: string;
-  provider?: "drew" | "heart" | "george" | "sowell";
+  provider?: "drew" | "heart" | "arthur" | "sowell";
   providerVoiceId?: string;
   model?: string;
   text?: string;
@@ -90,7 +90,7 @@ async function seedKokoroJob(opts?: {
 }
 
 async function installCpuAdapter(
-  providerId: "drew" | "heart" | "george" | "sowell" = "drew",
+  providerId: "drew" | "heart" | "arthur" | "sowell" = "drew",
   delayMs = 0
 ) {
   const providers = await import("@/lib/tts/providers");
@@ -711,10 +711,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpuIndexes).toHaveLength(0);
   });
 
-  it("passes the book voice to the L4 for Drew, Esther/Heart, and George", async () => {
+  it("passes the book voice to the L4 for Drew, Esther/Heart, and Arthur", async () => {
     const cases: Array<{
       id: string;
-      provider: "drew" | "heart" | "george";
+      provider: "drew" | "heart" | "arthur";
       providerVoiceId: string;
       expectedVoice: string;
     }> = [
@@ -732,9 +732,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
       },
       {
         id: "dddddddd-0000-4000-8000-0000000000b3",
-        provider: "george",
-        providerVoiceId: "bm_george",
-        expectedVoice: "bm_george",
+        provider: "arthur",
+        providerVoiceId: "arthur",
+        expectedVoice: "arthur",
       },
     ];
 

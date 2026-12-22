@@ -1,6 +1,6 @@
 # Kokoro on the Contabo box
 
-> This is the **Modal-disabled** path. Drew, Walter, George, and Heart are
+> This is the **Modal-disabled** path. Drew, Walter, Arthur, and Heart are
 > spoken by `scripts/kokoro/server.py` on the same six-core host as the
 > take-home worker. The worker only changes four URL values. Rollback is those
 > four values pointing back at the Modal hosts.
@@ -76,15 +76,16 @@ python3 -m venv /opt/echomancer/export-venv
 /opt/echomancer/export-venv/bin/pip install -r $APP/scripts/kokoro/requirements-export.txt
 
 # 3. Models. Downloads the pinned hexgrad/Kokoro-82M files, verifies every
-#    SHA-256, and exports kokoro-v1_0.onnx plus the George and Heart packs.
+#    SHA-256, and exports kokoro-v1_0.onnx plus the Heart pack.
 sudo mkdir -p $MODELS
 sudo chown "$USER" $MODELS
 KOKORO_MODELS_DIR=$MODELS PYTHON=/opt/echomancer/export-venv/bin/python \
   bash $APP/scripts/kokoro/setup-models.sh
 ```
 
-`setup-models.sh` prints the voices it wrote. George and Heart come from the
-pinned revision and need nothing from us.
+`setup-models.sh` prints the voices it wrote. Heart comes from the
+pinned revision and needs nothing from us. Arthur's export comes from
+weights supplied out of band.
 
 ### Drew (required — he is the app default)
 
@@ -137,8 +138,8 @@ curl -s -H "Authorization: Bearer $KOKORO_TOKEN" http://127.0.0.1:8794/health
 
 ```json
 {"ok": true, "runtime": "onnx", "threads": 1, "workers": 5,
- "voices": ["af_heart", "am_sowell", "bm_george"], "drew": true,
- "drewError": null, "rssMb": 1900}
+ "voices": ["af_heart", "am_sowell"], "drew": true, "arthur": true,
+ "drewError": null, "arthurError": null, "rssMb": 1900}
 ```
 
 `ok` means the graph sessions are open and calls can be served. `workers` is
@@ -174,9 +175,9 @@ SOWELL_ENABLED=1
 SOWELL_URL=http://127.0.0.1:8794
 SOWELL_TOKEN=<the KOKORO_TOKEN value>
 
-GEORGE_ENABLED=1
-GEORGE_URL=http://127.0.0.1:8794
-GEORGE_TOKEN=<the KOKORO_TOKEN value>
+ARTHUR_ENABLED=1
+ARTHUR_URL=http://127.0.0.1:8794
+ARTHUR_TOKEN=<the KOKORO_TOKEN value>
 
 HEART_ENABLED=1
 HEART_URL=http://127.0.0.1:8794
@@ -246,7 +247,7 @@ KOKORO_LOCAL=            # or delete the line
 # KOKORO_LOCAL_CONCURRENCY can stay; it is ignored without the flag
 DREW_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
 SOWELL_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
-GEORGE_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
+ARTHUR_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
 HEART_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
 # tokens: back to the echomancer-sowell secret
 ```

@@ -323,7 +323,7 @@ Do not remove the sidecar while stored books still resolve to it.
 
 Install, model files, and the pm2 unit: `scripts/paradee/README.md`. Set
 `PARADEE_SECRET` here and in the sidecar when the model is exposed. Drew,
-Heart, George, Walter, and Fish are unchanged.
+Heart, Arthur, Walter, and Fish are unchanged.
 
 ## Smoke
 

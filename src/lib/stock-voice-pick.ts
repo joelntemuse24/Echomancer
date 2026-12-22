@@ -3,7 +3,7 @@
  * An auto-highlight is not a pick — only a tap is written.
  */
 
-import { GEORGE_CATALOG_VOICE_ID } from "@/lib/tts/george-voice";
+import { ARTHUR_CATALOG_VOICE_ID } from "@/lib/tts/arthur-voice";
 import { HEART_CATALOG_VOICE_ID } from "@/lib/tts/heart-voice";
 import { DREW_CATALOG_VOICE_ID } from "@/lib/tts/drew-voice";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
@@ -108,6 +108,9 @@ export function listedCatalogVoiceId(
   if (ESTHER_PREDECESSOR_IDS.has(id) && available.has(HEART_CATALOG_VOICE_ID)) {
     return HEART_CATALOG_VOICE_ID;
   }
+  if (id === "ryan" && available.has(ARTHUR_CATALOG_VOICE_ID)) {
+    return ARTHUR_CATALOG_VOICE_ID;
+  }
   if (id === "clara" && available.has("libby")) return "libby";
   if (
     (id === HEART_CATALOG_VOICE_ID ||
@@ -124,7 +127,7 @@ export function listedCatalogVoiceId(
 
 /**
  * Stock row to highlight once the catalog is loaded.
- * An explicit pick wins, then a saved Drew/Walter/Esther/George pick, then
+ * An explicit pick wins, then a saved Drew/Walter/Esther/Arthur pick, then
  * the first listed row.
  */
 export function resolveStockSelection(input: {
@@ -134,11 +137,11 @@ export function resolveStockSelection(input: {
   const explicitId = listedCatalogVoiceId(input.explicitId, input.availableIds);
   const available = new Set(input.availableIds);
   if (explicitId && available.has(explicitId)) return explicitId;
-  // A saved Walter, Esther, George, or Drew pick stays theirs. When that
+  // A saved Walter, Esther, Arthur, or Drew pick stays theirs. When that
   // card is gone and no predecessor is listed, Drew is not substituted.
   if (
     explicitId === SOWELL_CATALOG_VOICE_ID ||
-    explicitId === GEORGE_CATALOG_VOICE_ID ||
+    explicitId === ARTHUR_CATALOG_VOICE_ID ||
     explicitId === HEART_CATALOG_VOICE_ID ||
     explicitId === DREW_CATALOG_VOICE_ID
   ) {

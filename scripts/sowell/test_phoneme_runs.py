@@ -1,7 +1,7 @@
 """510/511 phoneme boundary. Kokoro 0.9.4 is the pinned splitter.
 
 No model weights and no synthesis. American is Sowell (lang a). British
-is George (lang b). A run of 511 must be split without dropping a phoneme
+is Arthur (lang b). A run of 511 must be split without dropping a phoneme
 or a word, and a run of 510 stays one piece.
 """
 
@@ -90,7 +90,7 @@ class PhonemeBoundary(unittest.TestCase):
         text = " ".join([sentence] * 8)
         self.assertLessEqual(len(text), 2000)
         self.assertGreater(len(text), 1500)
-        for lang, label in (("a", "sowell"), ("b", "george")):
+        for lang, label in (("a", "sowell"), ("b", "arthur")):
             pipeline = self.pipes[lang]
             _ps, tokens = pipeline.g2p(text)
             runs = list(iter_phoneme_runs(pipeline, tokens))

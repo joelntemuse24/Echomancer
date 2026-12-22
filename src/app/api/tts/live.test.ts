@@ -93,7 +93,7 @@ describe("GET /api/tts/live", () => {
 
   it("does not answer Kokoro or Edge stock previews as a clone bake", async () => {
     const { GET } = await import("@/app/api/tts/live/route");
-    for (const id of ["drew", "george", "sowell", "ava", "libby"]) {
+    for (const id of ["drew", "arthur", "sowell", "ava", "libby"]) {
       const response = await GET(
         await buildRequest(`/api/tts/live?catalogVoiceId=${id}`, {
           userId: USER_A,

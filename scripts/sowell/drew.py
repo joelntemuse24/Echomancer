@@ -3,7 +3,7 @@
 Unlike Walter (a voice pack on stock Kokoro) this is a **different model**.
 So the container keeps two resident kmodels next to each other:
 
-* stock `kokoro-v1_0.pth` for Walter (`am_sowell`) and George (`bm_george`)
+* stock `kokoro-v1_0.pth` for Walter (`am_sowell`) and Heart (`af_heart`)
 * the Drew checkpoint for Drew
 
 Both are ~330 MB fp32, which is why the container asks for 6 GB instead of 4.

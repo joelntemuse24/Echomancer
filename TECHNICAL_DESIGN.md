@@ -30,7 +30,6 @@ Procedures live in the runbooks, which this file does not duplicate:
 [`docs/cpu-modal-runbook.md`](docs/cpu-modal-runbook.md) (Modal CPU tasks),
 [`docs/sowell-voice-runbook.md`](docs/sowell-voice-runbook.md),
 [`docs/drew-walter-voice-runbook.md`](docs/drew-walter-voice-runbook.md),
-[`docs/george-voice-runbook.md`](docs/george-voice-runbook.md),
 [`docs/heart-voice-runbook.md`](docs/heart-voice-runbook.md) (Kokoro voices),
 [`docs/kokoro-local-runbook.md`](docs/kokoro-local-runbook.md) (local ONNX
 daemon and section-0 opener), and
@@ -164,7 +163,7 @@ not a ceiling the code enforces.
 | Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Pushes to `main` auto-deploy via `.github/workflows/deploy-contabo.yml` (waits for `inflight=0` and `extractInflight=0`, fast-forwards `main`, runs `npm ci --omit=dev` on lockfile change, restarts pm2, and verifies `/health`). Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
 | Document extract | Warm child process of the worker (`POST /extract`, `src/worker/extract-child.ts`); Cloudflare `workers/extract` when that POST fails; Vercel as the last resort (§9). |
 | Clone GPU | Default when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set: `echomancer-omnivoice` (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`), L4 by default or A10G, `min_containers=0`, scaledown default and maximum 10s. Otherwise the direct Fish API speaks the clone. A stored `modal` pin remasters a section that still has its stored take, fails an unfinished book only when a section has no stored audio left, and does not change narrator. |
-| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), George (`bm_george`), and Walter (`sowell`). `cpu=2`, `memory=6144` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Long books can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off) and the book is over 5,000 words. The tick warms the L4 as soon as the speakable text is known and does not claim CPU or local-opener sections while that probe is in flight. Once the probe is ready, the L4 renders sections 0, 1, 2…. A failed warm falls back to the local opener and the CPU fleet. |
+| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew and Arthur (fine-tuned weights on the `andrew-distill` volume), Esther (`af_heart`), and Walter (`sowell`). `cpu=2`, `memory=8192` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Long books can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off) and the book is over 5,000 words. The tick warms the L4 as soon as the speakable text is known and does not claim CPU or local-opener sections while that probe is in flight. Once the probe is ready, the L4 renders sections 0, 1, 2…. A failed warm falls back to the local opener and the CPU fleet. |
 | CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, `extract`, and OmniVoice clone `reference` (cut + Cohere Transcribe 2 Nano) tasks when `CPU_RUNNER=modal`. `min_containers=0`, no `max_containers` ceiling, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
 | Fish API | Direct Fish (`FISH_API_KEY`, `src/lib/tts/providers/fish.ts`): clone training (`POST /model`), clone synthesis when the book is pinned to `fish`, clone preview bakes, stored Clara books, Live Listen for clones. Native model id `s2.1-pro-free` (`FISH_NATIVE_FREE_MODEL`). |
 | Edge TTS (legacy) | Microsoft Edge Read Aloud websocket (`src/lib/tts/edge-tts.ts`): stored Andrew/Ava/Libby/Ryan/Michelle books, and new Ava/Libby/Michelle requests until Esther is configured. |
@@ -218,14 +217,15 @@ Catalog ids and the code that decides them: `src/lib/tts/standard-voice.ts`,
 | **Esther** | `heart` | Stock Kokoro `af_heart` (`HEART_DISPLAY_NAME = "Esther"`, `src/lib/tts/heart-voice.ts`) | `heartReady()`: `HEART_ENABLED=1`, `HEART_URL` (host, no path), `HEART_TOKEN` |
 | **Ava** | `ava` | Edge `en-US-AvaNeural` | Only while Esther is **not** ready |
 | **Libby** | `libby` | Edge `en-GB-LibbyNeural` | Only while Esther is **not** ready |
-| **George** | `george` | Stock Kokoro `bm_george` | `georgeReady()` |
+| **Arthur** | `arthur` | Fine-tuned Kokoro-82M, British, length-bucketed pack, speed 1.0 | `arthurReady()` (`ARTHUR_ENABLED=1`, `ARTHUR_URL`, `ARTHUR_TOKEN`) |
 | **Walter** | `sowell` | Kokoro (Walter pack) | `sowellReady()`; appended last |
 | Your clones | `clone:<uuid>` | OmniVoice by default when configured, else Fish | Owner's session |
 
-List order: Esther not ready → Drew, Ava, Libby, George (+ Walter). Esther
-ready → Drew, Esther, George (+ Walter). A voice whose endpoint is not ready
-is dropped from the list. A request with no voice uses Drew and is 503
-`DREW_NOT_CONFIGURED` when Drew is not ready.
+List order: Esther not ready → Drew, Ava, Libby, and the British male
+(+ Walter). Esther ready → Drew, Esther, and the British male (+ Walter).
+The British male is Arthur when `arthurReady()`. A voice
+whose endpoint is not ready is dropped from the list. A request with no
+voice uses Drew and is 503 `DREW_NOT_CONFIGURED` when Drew is not ready.
 
 **Coercions** (`coercePlainCatalogVoiceId`, run on a new request in
 `POST /api/jobs` and on a saved pick, never on a stored row; `{ heart }` is
@@ -234,7 +234,7 @@ is dropped from the list. A request with no voice uses Drew and is 503
 | Requested | Esther not ready | Esther ready |
 |-----------|------------------|--------------|
 | `andrew`, `standard`, `echomancer-andrew`, `randolph`, bare `expressive` | Drew | Drew |
-| `ryan` | George | George |
+| `ryan` | Arthur once Arthur is ready | Arthur once Arthur is ready |
 | `ava` / `libby` | stays Ava / Libby (Edge) | Esther |
 | `clara` | Libby | Esther |
 | `michelle` | stays Michelle (Edge) | Esther |
@@ -248,7 +248,7 @@ curated `reference_id`, and Randolph is played from its saved file and is
 never synthesized (`isRetiredGoogleSynthesis`).
 
 **Stock previews** are committed files (`public/voice-previews/<id>.mp3`:
-`drew`, `heart`, `ava`, `libby`, `george`, `sowell`, plus unlisted
+`drew`, `heart`, `ava`, `libby`, `arthur`, `sowell`, plus unlisted
 `standard`, `ryan`, `echomancer-andrew`). `POST /api/tts/preview` returns
 those bytes; nothing is synthesized for a listed stock preview (§14
 `browser-speech.ts`).
@@ -1320,7 +1320,7 @@ for that one recovery.
 
 | Function | Role |
 |----------|------|
-| `listCatalogVoices(filters)` | Slim catalog. Until Esther's endpoint is set: Drew (`drew`), Ava, Libby, George, then Walter (`sowell`) when its endpoint is set. After that: Drew, Esther (`heart`), George, then Walter. Clones are merged in the voices API. Echomancer Andrew (`echomancer-andrew`), Andrew (`standard`), and Ryan stay unlisted and still resolve for stored books. A new request that names Ava or Libby uses Esther only once that endpoint is set, and stays on Edge until then. A new request that names Echomancer Andrew uses Drew |
+| `listCatalogVoices(filters)` | Slim catalog. Until Esther's endpoint is set: Drew (`drew`), Ava, Libby, and Arthur when ready, then Walter (`sowell`) when its endpoint is set. After that: Drew, Esther (`heart`), and Arthur, then Walter. Clones are merged in the voices API. Echomancer Andrew (`echomancer-andrew`), Andrew (`standard`), and Ryan stay unlisted and still resolve for stored books. A new request that names Ava or Libby uses Esther only once that endpoint is set, and stays on Edge until then. A new request that names Ryan uses Arthur only once that endpoint is set. A new request that names Echomancer Andrew uses Drew |
 | `getCatalogVoice(id)` | Static / `clone:…` (user-scoped) / live `or:…` / legacy `fish-narrator` |
 | `getDefaultCatalogVoice()` | Drew (`drew`). A no-voice request is 503 `DREW_NOT_CONFIGURED` when that endpoint is unset |
 | `isVoiceAvailable(voice, hdEnabled)` | Hide HD unless gate allows (fish clones always listed) |
@@ -1334,7 +1334,7 @@ when `KOKORO_RUNTIME=onnx`). The provider accepts the take only when
 `x-kokoro-speed` and `x-kokoro-runtime` match that key. The `g2plex1`
 suffix is the shared pronunciation lexicon (`scripts/sowell/pronounce.py`),
 checked before misaki `us_gold` on every Kokoro path. The container
-returns `x-kokoro-pronunciation` with that id. Drew, Esther, George, and
+returns `x-kokoro-pronunciation` with that id. Drew, Esther, Arthur, and
 Walter refuse the body when the header is missing or different, so an
 older image is not cached under the new key. Drew's torch pipeline installs that same lexicon in `_load_drew_locked`,
 the same way the stock torch pipelines and the ONNX G2P already did.
@@ -1347,17 +1347,17 @@ spoken chunk, using each token's whitespace. Joining stripped chunk
 graphemes with a space rejects a 510-phoneme cut inside a contraction,
 a possessive, or a letter glued to a number (`221B`), and that rejection
 is the same on every retry. A chunk that was not spoken still fails.
-Deploy steps are in `docs/kokoro-onnx-runbook.md`. Walter and George stay
-on the length index: George's rows are flat across 100–510, and Walter's
-pack was not in the repo or on a volume, so `SOWELL_FIXED_STYLE_INDEX`
-stays unset and those cache keys do not move. `DREW_PROSODY_RULES` (default
+Deploy steps are in `docs/kokoro-onnx-runbook.md`. Walter stays
+on the length index: Walter's pack was not in the repo or on a volume, so
+`SOWELL_FIXED_STYLE_INDEX` stays unset and that cache key does not move.
+Arthur stays on the length-bucketed pack lookup. `DREW_PROSODY_RULES` (default
 off, take-home worker only) appends `-prosodyG` via `drewCacheVariant` and
 sends `prosody: "G"` on the Drew POST. The container edits F0 inside that
 same forward (`prosody_rules.py`, recipe G: accent 0.7, 3 st declination,
 exclamation register, yes/no final rise). Mr., Mrs., Ms., Dr., and etc.
 are not sentence breaks, because those phonemes have no period. A missing field is the stock
 forward and does not consult the container env, so an unruled cache key
-cannot store a ruled take. Walter and George never take the recipe. Unset
+cannot store a ruled take. Walter and Heart never take the recipe. Unset
 the flag to roll back; the base key still finds the takes recorded before
 it. Deploy the app that returns `x-kokoro-prosody: G` before turning the
 flag on, or the worker rejects the audio instead of caching the stock take
@@ -1407,7 +1407,7 @@ streaming is enough and fits serverless.
 
 Returns `{ voices, listenVoices, source, openRouterConfigured, researchPreview, slimCatalog, … }`
 with optional price/ETA when `charCount` is passed. App ships a slim catalog
-(Drew, Heart, George, plus Walter when configured, plus session clones).
+(Drew, Heart, Arthur, plus Walter when configured, plus session clones).
 Echomancer Andrew, Andrew (`standard`), Ryan, Clara, Randolph, and Michelle
 are not listed. A stored Echomancer Andrew book still resolves. A new request
 that names that id uses Drew.
@@ -1513,7 +1513,7 @@ replace the adapter with paid Azure Speech.
 ### `src/lib/tts/browser-speech.ts`
 
 The picker plays a committed recording of `PREVIEW_TEXT` for the listed stock
-voices (`public/voice-previews/<id>.mp3`: `ava`, `libby`, `george`, `sowell`,
+voices (`public/voice-previews/<id>.mp3`: `ava`, `libby`, `arthur`, `sowell`,
 and Drew's sample when it is committed). The page preloads the slim ids plus
 Walter. `POST /api/tts/preview` returns those bytes. A request that names
 Andrew (`standard`) or Echomancer Andrew (`echomancer-andrew`) is served
@@ -1904,7 +1904,7 @@ Edge, Fish, Paradee, and clone jobs freeze the cleaned speakable, then
 lines are layout, not speech boundaries). Later ticks load that pack and
 never re-split, except one clone case: an outline whose longest section is
 wider than one GPU call, and which has no ready section yet, is re-packed
-once (`cloneOutlineRepackKind` in `process-job.ts`). A stored Google / Randolph job
+once (`cloneOutlineRepackKind` in `process-job.ts`). A stored Google / Randolph or George job
 never reaches the packer. `parkStoredGoogleJob` marks a finished file
 `ready` and stops an unfinished one. The SSML byte packer
 (`googleSynthesisSsmlUtf8Bytes`, hard max 4900 bytes under Cloud TTS's
@@ -2147,7 +2147,7 @@ books or doubling provider calls:
   endpoints at a loopback server and, in `sowell-voice.ts`'s `sowellCallCap`,
   makes the `kokoro` provider-slot cap the server's lane count instead of
   containers × streams. It is also the only thing that lets `drew-`,
-  `sowell-`, `george-`, and `heartEndpoint` accept 127.0.0.1 under `WORKER=1`.
+  `sowell-`, `arthur-`, and `heartEndpoint` accept 127.0.0.1 under `WORKER=1`.
   `scripts/kokoro/server.py` is a FastAPI wrapper over
   `scripts/kokoro/contract.py`, which reimplements `Speaker.speak`
   (`modal/sowell_worker.py`) rule for rule — same path, bearer header, body,
@@ -2168,7 +2168,7 @@ books or doubling provider calls:
   must be on `KOKORO_RUNTIME=onnx`: the local server is ONNX only. Drew
   with `DREW_PROSODY_RULES` stays on Modal, because G is a torch hook the
   local server refuses. `/health` must report the voice (`drew`, or
-  `af_heart` / `bm_george` / `am_sowell`). The opener bearer is
+  `af_heart` / `arthur` / `am_sowell`). The opener bearer is
   `KOKORO_TOKEN` when set; otherwise it uses that voice's Modal token.
   Only section 0 is spoken there, and it does not take a `kokoro` provider
   slot. Sections 1+ start on Modal immediately. A down daemon, a timeout,
@@ -2431,7 +2431,7 @@ does not retag.
 
 | | |
 |--|--|
-| Recipe | Two chains, chosen in `prepareSectionForStorage` (`src/lib/tts/section-master.ts`). **Stock, Kokoro (Drew, Walter, George), Fish, and Paradee**: `masterPodcastFiltersAf` — highpass 80 Hz (2 poles), wide −1.8 dB at 280 Hz, +1.6 dB at 3.4 kHz, light `deesser` (i=0.4), then `loudnorm` `I=-16` `TP=-1.5` `LRA=11` (`MASTER_LOUDNORM_*`). OmniVoice sections use that same podcast chain. The graph inserts `voiceEqStageAf()` (`src/lib/tts/voice-eq.ts`) immediately before that loudnorm: resample to 44.1 kHz in the same graph, then lowshelf/equalizer/highshelf (63 Hz −4, 125 −2, 250 omitted, 500 +1, 1 kHz +2, 2 kHz +3, 4 kHz +1, 8 kHz −3, 16 kHz −4). `TTS_VOICE_EQ=0` omits the stage and leaves the previous chain. The join does not run it again. The loudnorm pass is measured and applied linearly when the section is at least 3 seconds (`SHORT_SECTION_MASTER_SECONDS`). Under that, ffmpeg 5.1's linear loudnorm lands near −32 LUFS and 6.1/7.1 still sit about 2–3 LU quiet of the target, so the section runs the spectral chain and voice curve, measures `integratedLufs`, and applies one `volume` gain clamped to ±24 dB plus `alimiter=level=false` at the true-peak ceiling. A clip too short to measure, or one whose duration cannot be read, keeps one-pass loudnorm with `linear` unset. ffmpeg and ffprobe are asynchronous, and ffmpeg in flight is capped at the CPU count, so one section does not freeze the other sections' QA. Encode **44.1 kHz mono 128 kbps** MP3 (`-reservoir 0` so a later cut can land on a frame). Finish downloads the mastered sections together and packet-copies those files. The splice search stops once a frame is comfortably quiet, and those short ffmpeg calls are not held behind the section-master CPU cap. Each join re-encodes only the crossfade window (the fade plus a short lead-in, under about two seconds) and byte-appends it; the section bodies are `-c copy`. A splice is kept when its sample step stays under seven times the p99 beside it. 128 kbps mono is the clean spoken-word rate; 64 kbps smears the presence lift. A section without `mastered`, or any mix with an older section, still takes the full-book encode. If the sections were already mastered and the join fails, finish encodes the crossfade with no second loudnorm. Frame positions are read from the MP3 headers (a per-section ffprobe crowd timed out a 1,297-section book at 60s). A section under four seconds is re-encoded with the same crossfade into the next section, or into the previous section at the end of the book, and the rest of that neighbor is still packet-copied, so one heading does not send the book through the full encode. The fallback encode is capped to the decoded sample count, and a full file that already uploaded is not marked failed when the lease is gone. `TTS_SECTION_MASTER=0` forces the full encode. DeepFilter opt-in does too. |
+| Recipe | Two chains, chosen in `prepareSectionForStorage` (`src/lib/tts/section-master.ts`). **Stock, Kokoro (Drew, Walter, Arthur), Fish, and Paradee**: `masterPodcastFiltersAf` — highpass 80 Hz (2 poles), wide −1.8 dB at 280 Hz, +1.6 dB at 3.4 kHz, light `deesser` (i=0.4), then `loudnorm` `I=-16` `TP=-1.5` `LRA=11` (`MASTER_LOUDNORM_*`). OmniVoice sections use that same podcast chain. The graph inserts `voiceEqStageAf()` (`src/lib/tts/voice-eq.ts`) immediately before that loudnorm: resample to 44.1 kHz in the same graph, then lowshelf/equalizer/highshelf (63 Hz −4, 125 −2, 250 omitted, 500 +1, 1 kHz +2, 2 kHz +3, 4 kHz +1, 8 kHz −3, 16 kHz −4). `TTS_VOICE_EQ=0` omits the stage and leaves the previous chain. The join does not run it again. The loudnorm pass is measured and applied linearly when the section is at least 3 seconds (`SHORT_SECTION_MASTER_SECONDS`). Under that, ffmpeg 5.1's linear loudnorm lands near −32 LUFS and 6.1/7.1 still sit about 2–3 LU quiet of the target, so the section runs the spectral chain and voice curve, measures `integratedLufs`, and applies one `volume` gain clamped to ±24 dB plus `alimiter=level=false` at the true-peak ceiling. A clip too short to measure, or one whose duration cannot be read, keeps one-pass loudnorm with `linear` unset. ffmpeg and ffprobe are asynchronous, and ffmpeg in flight is capped at the CPU count, so one section does not freeze the other sections' QA. Encode **44.1 kHz mono 128 kbps** MP3 (`-reservoir 0` so a later cut can land on a frame). Finish downloads the mastered sections together and packet-copies those files. The splice search stops once a frame is comfortably quiet, and those short ffmpeg calls are not held behind the section-master CPU cap. Each join re-encodes only the crossfade window (the fade plus a short lead-in, under about two seconds) and byte-appends it; the section bodies are `-c copy`. A splice is kept when its sample step stays under seven times the p99 beside it. 128 kbps mono is the clean spoken-word rate; 64 kbps smears the presence lift. A section without `mastered`, or any mix with an older section, still takes the full-book encode. If the sections were already mastered and the join fails, finish encodes the crossfade with no second loudnorm. Frame positions are read from the MP3 headers (a per-section ffprobe crowd timed out a 1,297-section book at 60s). A section under four seconds is re-encoded with the same crossfade into the next section, or into the previous section at the end of the book, and the rest of that neighbor is still packet-copied, so one heading does not send the book through the full encode. The fallback encode is capped to the decoded sample count, and a full file that already uploaded is not marked failed when the lease is gone. `TTS_SECTION_MASTER=0` forces the full encode. DeepFilter opt-in does too. |
 | DeepFilter | **Off by default.** Opt in with `TTS_MASTER_DFN=1` (wet `MASTER_BLEND_ENHANCED` 0.4) and/or `TTS_MASTER_DFN_WET>0`. Explicit `TTS_MASTER_DFN_WET=0` skips DFN even if `TTS_MASTER_DFN=1`. Missing `deep-filter` still runs the ffmpeg chain. Long books are DFN-chunked (`MASTER_DFN_CHUNK_SECONDS`) only when DFN runs. |
 | Host | Always-on VM (`WORKER=1`). `VERCEL=1` always skips. Enabled when `WORKER=1`, `TTS_MASTER_FULL_BOOK=1`, or `DEEP_FILTER_BIN` is set. |
 | Binaries | Ubuntu `ffmpeg` (required) on the take-home VM. The Modal CPU image (`workers/cpu/Dockerfile`) replaces the bookworm 5.1 `ffmpeg` and `ffprobe` binaries with the FFmpeg-Builds n8.1 GPL static build `ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz` from the month-end autobuild `autobuild-2026-11-30-12-45` (kept for two years; the floating `latest` asset and `BtbN/FFmpeg-Builds` return 404). The layer checks that release's `checksums.sha256` line for this asset against the pinned SHA-256 `3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da`, then runs `sha256sum -c`, and refuses a version below 6.1. Apt ffmpeg stays installed so PyAV keeps its libraries. Rust `deep-filter` 0.5.6 stays installed on Ampere (`aarch64-unknown-linux-gnu`, SHA-256 pinned in `install-oracle.sh`) for the opt-in path. The take-home Dockerfile keeps the same musl pin. |
@@ -2707,7 +2707,7 @@ corner of the landing and dashboard footers, at low opacity.
 
 ### Voice — `src/app/dashboard/voice/page.tsx`
 
-- The Voices tab lists Drew, Ava, Libby, and George until Esther is configured, and Drew, Esther, and George after that, plus Walter when that endpoint is set; a voice whose endpoint is not ready is dropped. The heading is
+- The Voices tab lists Drew, Ava, Libby, and Arthur when configured until Esther is configured, and Drew, Esther, and Arthur after that, plus Walter when that endpoint is set; a voice whose endpoint is not ready is dropped. The heading is
   **Voice**. Each row’s preview plays with one tap, with or without an upload.
   A tap, or **Make audiobook** with no book, writes `ec_stock_voice_pick`,
   including a `clone:` id. After upload or paste that id stays selected when
@@ -2726,7 +2726,7 @@ corner of the landing and dashboard footers, at low opacity.
 - When extract finishes the Standard list shows immediately. There is no
   suggestion call, no waiting line, and no `narrator.json`: the person picks a
   voice, and the list stays whatever they last chose.
-- Standard: slim stock only. Until Esther is configured the list is Drew, Ava, and Libby, plus George and Walter when those endpoints are set. After that it is Drew, Esther, and George, plus Walter. Drew is catalog id `drew`. Esther is Kokoro `af_heart` (catalog id `heart`, customer name `HEART_DISPLAY_NAME`). George is Kokoro `bm_george`. Walter's id is still `sowell`. Echomancer Andrew (`echomancer-andrew`, Paradee), Andrew (`standard`), Ryan, Clara, Randolph, and Michelle are not listed. A stored Ava or Libby book still resolves on Edge; a new request or saved pick that names either uses Esther only once that endpoint is set. A stored Echomancer Andrew book still resolves; a new request or saved pick that names that id uses Drew. Each listed name is one tappable preview. Narration delivery prefs are not shown here.
+- Standard: slim stock only. Until Esther is configured the list is Drew, Ava, and Libby, plus Arthur and Walter when those endpoints are set. After that it is Drew, Esther, and Arthur, plus Walter. Drew is catalog id `drew`. Esther is Kokoro `af_heart` (catalog id `heart`, customer name `HEART_DISPLAY_NAME`). Arthur is a fine-tuned British Kokoro (`arthur`). Walter's id is still `sowell`. Echomancer Andrew (`echomancer-andrew`, Paradee), Andrew (`standard`), Ryan, Clara, Randolph, and Michelle are not listed. A stored Ava or Libby book still resolves on Edge; a new request or saved pick that names either uses Esther only once that endpoint is set. A new request or saved pick that names Ryan uses Arthur only once that endpoint is set. A stored Echomancer Andrew book still resolves; a new request or saved pick that names that id uses Drew. Each listed name is one tappable preview. Narration delivery prefs are not shown here.
 - Clone: name, accent (American / British / Australian / Irish; default
   American), and sample. Quality-gate *errors* stay (fail blocks
   **Make audiobook**; warn does not).
@@ -3339,7 +3339,7 @@ STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMI
   `/health` (#455).
 - Procedures live in `DEPLOYMENT.md` (Vercel + Turso + R2), `WORKER.md` (pm2
   worker, deploy and rollback), and `docs/*-runbook.md` (`cpu-modal`,
-  `drew-walter-voice`, `george-voice`, `heart-voice`,   `sowell-voice`). This doc does not duplicate them.
+  `drew-walter-voice`, `heart-voice`, `sowell-voice`). This doc does not duplicate them.
 
 ### Observability (Implemented)
 
@@ -3425,7 +3425,7 @@ it, and then scales to zero after its scaledown window.
 | App | Min | Max | Scaledown | Notes |
 |-----|-----|-----|-----------|-------|
 | `echomancer-omnivoice` (L4 default, A10G allowed) | 0 | workspace account limit | `OMNIVOICE_SCALEDOWN_SECONDS`, default 10 s (clamp 2–10) | Default clone GPU when configured. Live autoscaler is not verified here. |
-| `echomancer-sowell` (CPU Kokoro) | 0 | workspace account limit | default 5 s (clamp 2–1200) | Drew, Walter, George, Esther (opener + CPU fleet). |
+| `echomancer-sowell` (CPU Kokoro) | 0 | workspace account limit | default 5 s (clamp 2–1200) | Drew, Arthur, Walter, Esther (opener + CPU fleet). |
 | `echomancer-kokoro-gpu` (L4 GPU Kokoro) | 0 | workspace account limit | `KOKORO_GPU_SCALEDOWN_SECONDS`, default 5 s (clamp 2–1200) | Optional L4 fp32 handoff for Kokoro books over 5,000 words when `kokoroGpuEnabled()` is true and the warm probe is ready. The L4 then renders sections 0+ (`modal/kokoro_gpu_worker.py`, #440, #452, #453). |
 | `echomancer-cpu` (CPU) | 0 | workspace account limit | 10 s | Mastering, Whisper for engines that still transcribe, join, extract, and OmniVoice clone reference cutting (`reference`, #426) when `CPU_RUNNER=modal`. The five-minute New Book warm is a worker keepalive when the worker is told this window. |
 
@@ -3635,7 +3635,7 @@ estimate for tests, not a gate.
 
 ## Remote calls
 
-Fish, Kokoro (Drew, Esther, Walter, George), the Kokoro L4, OmniVoice,
+Fish, Kokoro (Drew, Esther, Walter, Arthur), the Kokoro L4, OmniVoice,
 Modal CPU, and clone previews enter through `src/lib/remote/layer.ts`.
 One flight per provider, book, and section: a second start joins the
 running call or is refused while that call is still live. Stop and
@@ -3660,7 +3660,7 @@ row per `flight_key`.
 1. `src/proxy.ts` → `lib/auth/session.ts` → `lib/auth/guard.ts`
 2. `app/api/pdf/upload/route.ts` → `lib/jobs/dispatch-extract.ts` → `workers/extract`
 3. `app/api/jobs/route.ts` → `lib/jobs/takehome-dispatch.ts` → `lib/jobs/serialize.ts`
-4. `lib/tts/catalog/*` → `lib/tts/providers/{sowell,drew,george,heart,omnivoice,fish,edge,paradee}.ts` (Edge and Paradee are legacy)
+4. `lib/tts/catalog/*` → `lib/tts/providers/{sowell,drew,arthur,heart,omnivoice,fish,edge,paradee}.ts` (Edge and Paradee are legacy)
 5. `lib/tts/stream-session.ts` + `app/api/jobs/[id]/stream/route.ts`
 6. `src/worker/takehome-server.ts` + `WORKER.md` + `lib/tts/process-job.ts` (claim → frozen-script → synthesizeSection → remux)
 7. `modal/omnivoice_contract.py` for the default clone app. A stored `modal` pin remasters a section that still has its stored take, and fails an unfinished book only when a section has no stored audio left.

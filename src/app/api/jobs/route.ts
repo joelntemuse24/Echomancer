@@ -23,8 +23,13 @@ import {
   CLARA_FISH_REFERENCE_ID,
   DREW_CATALOG_VOICE_ID,
   stripExpressiveLabel,
+  isRetiredGeorgeSynthesis,
 } from "@/lib/tts/standard-voice";
-import { GEORGE_CATALOG_VOICE_ID, georgeReady } from "@/lib/tts/george-voice";
+import {
+  ARTHUR_CATALOG_VOICE_ID,
+  ARTHUR_DISPLAY_NAME,
+  arthurReady,
+} from "@/lib/tts/arthur-voice";
 import {
   HEART_CATALOG_VOICE_ID,
   HEART_DISPLAY_NAME,
@@ -135,12 +140,16 @@ export async function POST(request: NextRequest) {
     // then those ids stay on Edge, so a merge before rollout does not 503
     // the live picker. A request that names no voice is Drew.
     const heartLive = heartReady();
+    const arthurLive = arthurReady();
     const coercedVoiceId = requestedVoiceId
-      ? coercePlainCatalogVoiceId(requestedVoiceId, { heart: heartLive })
+      ? coercePlainCatalogVoiceId(requestedVoiceId, {
+          heart: heartLive,
+          arthur: arthurLive,
+        })
       : undefined;
     // A stale client that names Paradee (provider plus voice id, no catalog
     // id) is Drew. Without a voice id the default narrator is Drew. One that
-    // names George, Walter, or Drew keeps that id.
+    // names Arthur, Walter, or Drew keeps that id.
     const paradeeWithoutCatalog =
       !requestedVoiceId &&
       parsed.ttsProvider === "paradee" &&
@@ -216,14 +225,22 @@ export async function POST(request: NextRequest) {
       catalog = await getCatalogVoice(edgeId, { userId: session.userId, });
     }
 
+    // A body that names Ryan and no catalog id is the British male, so a
+    // stale client still lands on Arthur.
+    const namesBritishMale =
+      coercedVoiceId === ARTHUR_CATALOG_VOICE_ID ||
+      requestedVoiceId === "ryan" ||
+      parsed.providerVoiceId === RYAN_NEURAL_VOICE_ID;
+
     // Drew is the product default and lives on our own CPU app. A request
     // that names it (or a retired id coerce maps here: Andrew/`standard`,
     // Echomancer Andrew, or a Paradee body with no catalog id) fails closed
     // when the endpoint is unset, rather than inserting a row nothing can
     // speak — and rather than starting a new Paradee take. A request that
-    // already named Esther is not this default.
+    // already named Esther or the British male is not this default.
     const drewRequest =
       !namesHeart &&
+      !namesBritishMale &&
       (requestedVoiceId === DREW_CATALOG_VOICE_ID ||
         coercedVoiceId === DREW_CATALOG_VOICE_ID ||
         parsed.providerVoiceId === "drew" ||
@@ -249,24 +266,57 @@ export async function POST(request: NextRequest) {
         503
       );
     }
-    const namesRyan =
-      coercedVoiceId === GEORGE_CATALOG_VOICE_ID ||
-      requestedVoiceId === "ryan" ||
-      parsed.providerVoiceId === RYAN_NEURAL_VOICE_ID;
-    if (namesRyan && !georgeReady()) {
+    const explicitArthur =
+      !isFishCloneCatalogId(requestedVoiceId) &&
+      (coercedVoiceId === ARTHUR_CATALOG_VOICE_ID ||
+        requestedVoiceId === ARTHUR_CATALOG_VOICE_ID ||
+        parsed.providerVoiceId === "arthur");
+    if ((explicitArthur || namesBritishMale) && !arthurLive) {
       throw new AppError(
-        "GEORGE_NOT_CONFIGURED",
-        "George is not configured.",
+        "ARTHUR_NOT_CONFIGURED",
+        "Arthur is not configured.",
         503
       );
     }
-    const georgeRequest = namesRyan && georgeReady();
+    const arthurRequest = arthurLive && (explicitArthur || namesBritishMale);
+    if (arthurRequest && catalog?.id !== ARTHUR_CATALOG_VOICE_ID) {
+      catalog = await getCatalogVoice(ARTHUR_CATALOG_VOICE_ID, {
+        userId: session.userId,
+      });
+    }
     const heartRequest = namesHeart && heartReady();
     if (heartRequest && catalog?.id !== HEART_CATALOG_VOICE_ID) {
       catalog = await getCatalogVoice(HEART_CATALOG_VOICE_ID, { userId: session.userId, });
     }
+    // A catalog id that does not resolve must not fall through to Drew.
+    if (
+      requestedVoiceId &&
+      !catalog &&
+      !isFishCloneCatalogId(requestedVoiceId) &&
+      !isFishCloneCatalogId(coercedVoiceId)
+    ) {
+      throw new AppError(
+        "INVALID_VOICE",
+        "That narrator isn't available. Choose another voice.",
+        400
+      );
+    }
+    // A stale `bm_george` body with no catalog id must not become Drew.
+    if (
+      !requestedVoiceId &&
+      isRetiredGeorgeSynthesis({
+        provider: parsed.ttsProvider,
+        providerVoiceId: parsed.providerVoiceId,
+      })
+    ) {
+      throw new AppError(
+        "INVALID_VOICE",
+        "That narrator isn't available. Choose another voice.",
+        400
+      );
+    }
     const lock =
-      georgeRequest || drewRequest || heartRequest
+      arthurRequest || drewRequest || heartRequest
         ? null
         : plainStockLock(catalog?.id);
     const ttsProvider = drewRequest
@@ -275,8 +325,8 @@ export async function POST(request: NextRequest) {
         ? "sowell"
         : heartRequest
           ? "heart"
-          : georgeRequest
-            ? "george"
+          : arthurRequest
+            ? "arthur"
             : lock
               ? lock.provider
               : parsed.ttsProvider ||
@@ -288,8 +338,8 @@ export async function POST(request: NextRequest) {
         ? "am_sowell_avg"
         : heartRequest
           ? HEART_PROVIDER_VOICE_ID
-          : georgeRequest
-            ? "bm_george"
+          : arthurRequest
+            ? "arthur"
             : lock
               ? lock.providerVoiceId
               : parsed.providerVoiceId ||
@@ -299,8 +349,8 @@ export async function POST(request: NextRequest) {
       ? DREW_CATALOG_VOICE_ID
       : heartRequest
         ? HEART_CATALOG_VOICE_ID
-        : georgeRequest
-          ? GEORGE_CATALOG_VOICE_ID
+        : arthurRequest
+          ? ARTHUR_CATALOG_VOICE_ID
           : catalog?.id || coercedVoiceId || null;
     let requestedName = stripExpressiveLabel(parsed.voiceName || "");
     if (
@@ -322,10 +372,21 @@ export async function POST(request: NextRequest) {
     ) {
       requestedName = "";
     }
+    if (
+      (catalog?.id === ARTHUR_CATALOG_VOICE_ID ||
+        catalogVoiceId === ARTHUR_CATALOG_VOICE_ID) &&
+      /^ryan$/i.test(requestedName)
+    ) {
+      requestedName = "";
+    }
     const voiceName =
       requestedName ||
       catalog?.displayName ||
-      (heartRequest ? HEART_DISPLAY_NAME : providerVoiceId);
+      (heartRequest
+        ? HEART_DISPLAY_NAME
+        : arthurRequest
+          ? ARTHUR_DISPLAY_NAME
+          : providerVoiceId);
 
     if (!ttsProvider || !providerVoiceId) {
       throw new AppError(
@@ -347,8 +408,8 @@ export async function POST(request: NextRequest) {
         ? "sowell/am_sowell_avg"
         : heartRequest
           ? "kokoro/af_heart"
-          : georgeRequest
-            ? "kokoro/bm_george"
+          : arthurRequest
+            ? "kokoro/arthur"
             : lock
               ? lock.model
               : parsed.ttsOptions?.model || catalog?.model || voiceForPrice.model;

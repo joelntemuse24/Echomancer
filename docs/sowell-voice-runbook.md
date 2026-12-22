@@ -6,7 +6,7 @@
 > Drew, the app default that replaced Andrew.
 
 Sowell is a separate narrator. It does not replace Drew, Heart,
-George, or a clone. The weight file is not in git: this
+Arthur, or a clone. The weight file is not in git: this
 repository is public. The hash is in `voices/sowell/manifest.json`.
 
 The export did not record a trainer checkpoint. The tensor is
@@ -14,8 +14,7 @@ The export did not record a trainer checkpoint. The tensor is
 `pack[phoneme_count - 1]` is 256 wide. `SOWELL_FIXED_STYLE_INDEX` is `None`,
 so Walter keeps that length index: the pack file is not in the repo and was
 not on a volume, so it has not been shown to move with length the way Drew's
-does. George is a stock pack and is flat across those rows, so it stays
-indexed too. Drew is the voice that pins one row; see
+does. Arthur uses the length-bucketed pack lookup. Drew is the voice that pins one row; see
 `docs/drew-walter-voice-runbook.md`. `kokoro-v1_0.pth` uses the
 first 128 for the decoder and the rest for the predictor
 (`hexgrad/kokoro` `dfb907a`, model revision
@@ -64,7 +63,7 @@ the old shape while the book finishes sooner.
 
 Each section is one HTTP call to one container, so section length sets both
 the per-call latency and the tail of a book. Kokoro-CPU books (Drew, Walter,
-George) pack at `KOKORO_CPU_SECTION_CHARS` — **default 700**, clamped
+Arthur) pack at `KOKORO_CPU_SECTION_CHARS` — **default 700**, clamped
 300..2000. The opening two sections stay shorter (400 and 550 characters), so
 first audio lands fast, and the packer still closes on a sentence. At ~2x
 realtime a 700-character section is ~30 s of audio and 8-15 s of wall,
@@ -168,7 +167,7 @@ scaled-from-zero container only reads local files:
   asserts spaCy is 3.8.x first, so a version drift fails the build instead of
   shipping a model the installed spaCy cannot load.
 - `hexgrad/Kokoro-82M` `config.json` and `kokoro-v1_0.pth` at
-  `f3ff3571`, plus the `bm_george.pt` voice. They land in `HF_HOME=/opt/hf`,
+  `f3ff3571`, plus the `af_heart.pt` voice. They land in `HF_HOME=/opt/hf`,
   which is set **before** those layers, so the runtime's `hf_hub_download`
   calls are cache hits.
 - `espeak-ng` is already an apt package (misaki's OOD-word fallback). No nltk
@@ -326,10 +325,10 @@ npx tsx scripts/sowell/split_for_loadtest.ts book.txt drew --texts-only
 
 # Vary the target without touching the worker env (clamped 300..2000)
 npx tsx scripts/sowell/split_for_loadtest.ts book.txt sowell 900
-KOKORO_CPU_SECTION_CHARS=1200 npx tsx scripts/sowell/split_for_loadtest.ts book.txt george
+KOKORO_CPU_SECTION_CHARS=1200 npx tsx scripts/sowell/split_for_loadtest.ts book.txt arthur
 ```
 
-The voice is `drew` (default), `sowell` (Walter), or `george`. It reads the
+The voice is `drew` (default), `sowell` (Walter), or `arthur`. It reads the
 file and prints; it never calls Modal, and it does not need any secret.
 
 ## Smoke
@@ -339,7 +338,7 @@ On the voice page, Sowell is a named card after the stock voices only when
 and any clones stay where they were. The play control is separate from the name. It plays
 `public/voice-previews/sowell.mp3`, a local CPU take of the standard
 preview line with `am_sowell`, and it does not synthesize or start a
-container. George has `public/voice-previews/george.mp3`. Choosing Sowell
+container. Arthur has `public/voice-previews/arthur.mp3`. Choosing Sowell
 and pressing Make audiobook sends
 `catalogVoiceId: "sowell"`. With the flag off, that response omits
 Sowell, the card is absent, and a saved Sowell pick does not highlight

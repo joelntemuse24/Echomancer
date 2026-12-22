@@ -4,16 +4,17 @@ Kokoro's model is not reentrant, so render holds a lock. A second container
 is a second process, not a second thread in this one. Audio is returned as
 WAV bytes. There is no shared temporary file.
 
-Two kmodels stay resident:
+Three kmodels stay resident:
 
-* stock `kokoro-v1_0.pth`, which speaks Walter (`am_sowell`), George
-  (`bm_george`), and Heart (`af_heart`)
+* stock `kokoro-v1_0.pth`, which speaks Walter (`am_sowell`) and Heart
+  (`af_heart`)
 * the Drew checkpoint, which speaks Drew only (see `drew.py`)
+* the Arthur checkpoint, which speaks Arthur only (see `arthur.py`)
 
-Drew's kmodel is loaded lazily, on the first Drew request, so a Walter-only
-deployment still starts with one model in memory. `@modal.enter` still runs
-one warm path for it when the volume is mounted, so the first real Drew
-section is not the one that pays for the load.
+Drew's and Arthur's kmodels are loaded lazily, on the first request for
+that voice, so a Walter-only deployment still starts with one model in
+memory. `@modal.enter` still runs one warm path for each when the volume
+is mounted, so the first real section is not the one that pays for the load.
 """
 
 from __future__ import annotations
@@ -28,8 +29,6 @@ from pathlib import Path
 import torch
 
 from pack import (
-    GEORGE_VOICE_FILE,
-    GEORGE_VOICE_ID,
     HEART_VOICE_FILE,
     HEART_VOICE_ID,
     PINNED_REPO,
@@ -38,7 +37,6 @@ from pack import (
     SOWELL_VOICE_ID,
     PackError,
     canonical_kokoro_voice,
-    check_george_voice,
     check_heart_voice,
     check_pack,
     load_manifest,
@@ -53,6 +51,15 @@ from drew import (
     drew_speed,
     load_kmodel,
     load_voice_pack,
+)
+from arthur import (
+    ARTHUR_LANG_CODE,
+    ARTHUR_VOICE_ID,
+    ArthurPackError,
+    arthur_speed,
+    check_arthur_assets,
+    load_kmodel as load_arthur_kmodel,
+    load_voice_pack as load_arthur_voice_pack,
 )
 from style import fixed_style_index, pin_style
 from prosody_rules import plan_chunks, prosody_hooks, resolve_prosody
@@ -169,6 +176,11 @@ class SowellEngine:
         self._drew_pipes: dict | None = None
         self._drew_pack: torch.Tensor | None = None
         self._drew_error: str | None = None
+        # Arthur's own model, loaded lazily. Same retry rule as Drew: a
+        # snapshot taken before the volume is mounted tries again.
+        self._arthur_pipes: dict | None = None
+        self._arthur_pack: torch.Tensor | None = None
+        self._arthur_error: str | None = None
         # "cpu" for the CPU fleet. The L4 class loads on "cuda".
         self._device = "cpu"
 
@@ -197,7 +209,7 @@ class SowellEngine:
 
         The app calls this once from `@modal.enter` so the first Drew request
         is not the one that pays ~2s of disk. A missing volume is not fatal:
-        Walter and George must still serve from a deployment that has not had
+        Walter and Heart must still serve from a deployment that has not had
         the upload yet.
         """
         with self._lock:
@@ -233,6 +245,41 @@ class SowellEngine:
             self._drew_error = str(err)
             return False
 
+    def load_arthur(self) -> bool:
+        """Load Arthur's kmodel and pack now. False when the volume is absent."""
+        with self._lock:
+            return self._load_arthur_locked()
+
+    def _load_arthur_locked(self) -> bool:
+        if self._arthur_pipes is not None:
+            return True
+        try:
+            assets = check_arthur_assets()
+            model = load_arthur_kmodel(assets.kmodel)
+            if self._device != "cpu":
+                model = model.to(device=self._device, dtype=torch.float32)
+            pack = load_arthur_voice_pack(assets.voice)
+            pipeline_cls = kpipeline()
+
+            # Arthur speaks British English.
+            arthur_pipeline = pipeline_cls(
+                lang_code=ARTHUR_LANG_CODE, repo_id=PINNED_REPO, model=model
+            )
+            arthur_g2p = getattr(arthur_pipeline, "g2p", None)
+            if arthur_g2p is not None:
+                install_pronunciations(arthur_g2p)
+                ensure_espeak_fallback(arthur_g2p, british=True)
+            self._arthur_pipes = {ARTHUR_LANG_CODE: arthur_pipeline}
+            # Length-bucketed lookup. Do not pin a fixed style row.
+            self._arthur_pack = pin_style(
+                pack, fixed_style_index(ARTHUR_VOICE_ID)
+            ).to(self._device)
+            self.init_count += 1
+            return True
+        except (ArthurPackError, PackError) as err:
+            self._arthur_error = str(err)
+            return False
+
     def speak(
         self,
         text: str,
@@ -258,9 +305,16 @@ class SowellEngine:
                 if not self._load_drew_locked():
                     raise DrewPackError(self._drew_error or "Drew is not loaded")
                 voice_id = DREW_VOICE_ID
+            elif voice == ARTHUR_VOICE_ID:
+                if not self._load_arthur_locked():
+                    raise ArthurPackError(self._arthur_error or "Arthur is not loaded")
+                voice_id = ARTHUR_VOICE_ID
             else:
                 voice_id = canonical_kokoro_voice(voice)
-                if not self._pipelines or voice_id not in self._packs:
+                if voice_id == ARTHUR_VOICE_ID:
+                    if not self._load_arthur_locked():
+                        raise ArthurPackError(self._arthur_error or "Arthur is not loaded")
+                elif not self._pipelines or voice_id not in self._packs:
                     # load() takes the same lock; call the body inline.
                     self._load_locked(pack_path, manifest_file)
             load_seconds = time.perf_counter() - load_started
@@ -280,7 +334,13 @@ class SowellEngine:
             "initializedThisCall": self.init_count > inits_before,
             "spokenWords": len(words(spoken)),
             "voice": voice_id,
-            "speed": drew_speed(speed) if voice_id == DREW_VOICE_ID else 1.0,
+            "speed": (
+                drew_speed(speed)
+                if voice_id == DREW_VOICE_ID
+                else arthur_speed(speed)
+                if voice_id == ARTHUR_VOICE_ID
+                else 1.0
+            ),
             "styleIndex": fixed_style_index(voice_id),
             "prosody": prosody_name,
             "chunkSeconds": chunk_seconds,
@@ -308,10 +368,10 @@ class SowellEngine:
             # fp32 only. fp16 on this model produced non-finite audio.
             model = model.to(device=self._device, dtype=torch.float32)
         self._threads = apply_thread_budget()
-        # One model. American phonemes for Walter and Heart, British for George.
+        # One model. American phonemes for Walter and Heart. Arthur has his
+        # own British pipeline on the fine-tuned checkpoint.
         self._pipelines = {
             "a": KPipeline(lang_code="a", repo_id=PINNED_REPO, model=model),
-            "b": KPipeline(lang_code="b", repo_id=PINNED_REPO, model=model),
         }
         for lang, pipeline in self._pipelines.items():
             install_pronunciations(pipeline.g2p)
@@ -320,29 +380,11 @@ class SowellEngine:
             SOWELL_VOICE_ID: pin_style(pack, fixed_style_index(SOWELL_VOICE_ID)).to(
                 self._device
             ),
-            GEORGE_VOICE_ID: pin_style(
-                self._load_george_voice(), fixed_style_index(GEORGE_VOICE_ID)
-            ).to(self._device),
             HEART_VOICE_ID: pin_style(
                 self._load_heart_voice(), fixed_style_index(HEART_VOICE_ID)
             ).to(self._device),
         }
         self.init_count += 1
-
-    def _load_george_voice(self) -> torch.Tensor:
-        baked = Path(os.environ.get("GEORGE_VOICE", "/opt/sowell/voices/bm_george.pt"))
-        if baked.is_file():
-            return check_george_voice(baked)
-        from huggingface_hub import hf_hub_download
-
-        downloaded = Path(
-            hf_hub_download(
-                repo_id=PINNED_REPO,
-                filename=GEORGE_VOICE_FILE,
-                revision=PINNED_REVISION,
-            )
-        )
-        return check_george_voice(downloaded)
 
     def _load_heart_voice(self) -> torch.Tensor:
         baked = Path(os.environ.get("HEART_VOICE", "/opt/sowell/voices/af_heart.pt"))
@@ -375,10 +417,13 @@ class SowellEngine:
             pipeline = (self._drew_pipes or {}).get("a")
             pack = self._drew_pack
             kokoro_speed = drew_speed(speed)
+        elif voice == ARTHUR_VOICE_ID:
+            pipeline = (self._arthur_pipes or {}).get(ARTHUR_LANG_CODE)
+            pack = self._arthur_pack
+            kokoro_speed = arthur_speed(speed)
         else:
             voice_id = canonical_kokoro_voice(voice)
-            lang = "b" if voice_id == GEORGE_VOICE_ID else "a"
-            pipeline = self._pipelines.get(lang)
+            pipeline = self._pipelines.get("a")
             pack = self._packs.get(voice_id)
             kokoro_speed = 1.0
         if pipeline is None or pack is None:
@@ -393,7 +438,7 @@ class SowellEngine:
         cover_empty_word_phonemes(
             tokens,
             getattr(pipeline, "g2p", None),
-            british=(voice != DREW_VOICE_ID and canonical_kokoro_voice(voice) == GEORGE_VOICE_ID),
+            british=(voice == ARTHUR_VOICE_ID),
         )
         # Materialise the chunks before the forward. Planning a sentence
         # that crosses a 510-phoneme cut is string work, not a model pass.
