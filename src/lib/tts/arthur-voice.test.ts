@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getCatalogVoice, listCatalogVoices } from "@/lib/tts/catalog";
 import { resolveStockAdapter } from "@/lib/tts/providers";
-import { takehomeCacheVariant } from "@/lib/tts/process-job";
+import { sectionMasterChain, takehomeCacheVariant } from "@/lib/tts/process-job";
 import { hardMaxCharsForModel } from "@/lib/tts/section-size";
 import { coercePlainCatalogVoiceId } from "@/lib/tts/standard-voice";
 import { KOKORO_PRONUNCIATION_ID } from "@/lib/tts/kokoro-pronunciation";
@@ -90,14 +90,18 @@ describe("arthur voice", () => {
     expect(arthurKokoroSpeed(1)).toBe(1);
     expect(arthurKokoroSpeed(1)).not.toBe(DREW_NATIVE_KOKORO_SPEED);
     expect(ARTHUR_CACHE_VARIANT).toBe(
-      `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1`
+      `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-masterLoud`
     );
     expect(ARTHUR_CACHE_VARIANT).not.toContain("style");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("0.880");
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toContain(
-      "-onnx-speed1.000-g2plex1"
+      "-onnx-speed1.000-g2plex1-masterLoud"
     );
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(ARTHUR_CACHE_VARIANT);
+    expect(sectionMasterChain(null, "arthur")).toBe("arthur");
+    expect(sectionMasterChain(null, "drew")).toBe("podcast");
+    expect(sectionMasterChain(null, "heart")).toBe("podcast");
+    expect(sectionMasterChain(null, "sowell")).toBe("podcast");
     expect(hardMaxCharsForModel({ provider: "arthur", model: "kokoro/arthur" })).toBe(
       2000
     );

@@ -122,6 +122,10 @@ describe("voice EQ config", () => {
     expect(voiceEqAf({ TTS_VOICE_EQ: "0" })).toBe("");
     expect(voiceEqStageAf()).toBe(`aresample=${VOICE_EQ_SAMPLE_RATE},${voiceEqAf()}`);
     expect(voiceEqStageAf({ TTS_VOICE_EQ: "0" })).toBe("");
+    expect(voiceEqAf(process.env, "arthur")).toBe("");
+    expect(voiceEqStageAf(process.env, "arthur")).toBe("");
+    expect(voiceEqAf(process.env, "drew")).toBe(voiceEqAf());
+    expect(voiceEqStageAf(process.env, "heart")).toBe(voiceEqStageAf());
   });
 
   it("leaves the join and the loudnorm-only concat without the curve", () => {
@@ -146,9 +150,10 @@ describe("voice EQ config", () => {
     expect(join).not.toContain("voiceEq");
     const loudnormAt = concat.indexOf('if (mode === "loudnorm")');
     const loudnormOnly = concat.slice(loudnormAt, concat.indexOf("try {", loudnormAt));
-    expect(loudnormOnly).toContain("masterLoudnormAf()");
+    expect(loudnormOnly).toContain("masterDeliveryLoudnormAf(chain)");
     expect(loudnormOnly).not.toContain("voiceEq");
     expect(loudnormOnly).not.toContain("masterProfessionalAf");
+    expect(loudnormOnly).not.toContain("masterDeliveryAf");
   });
 });
 

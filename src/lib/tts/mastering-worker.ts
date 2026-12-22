@@ -32,8 +32,9 @@ import {
   masterBlendFilterComplex,
   masterDenoiseWet,
   masterEncodeArgs,
-  masterProfessionalAf,
+  masterDeliveryAf,
   type MasterableAudioFormat,
+  type MasterChain,
 } from "@/lib/tts/mastering";
 
 const DEFAULT_TIMEOUT_MS = 50 * 60 * 1000;
@@ -288,7 +289,8 @@ async function enhanceWav(
  */
 export async function enhanceConcatenatedAudiobook(
   buffer: Buffer,
-  format: MasterableAudioFormat
+  format: MasterableAudioFormat,
+  chain: MasterChain = "podcast"
 ): Promise<Buffer> {
   const ffmpeg = resolveFfmpegBin();
   const deepFilter = resolveDeepFilterBin();
@@ -357,7 +359,7 @@ export async function enhanceConcatenatedAudiobook(
           "-i",
           dryWav,
           "-filter_complex",
-          masterBlendFilterComplex(wet, 1 - wet),
+          masterBlendFilterComplex(wet, 1 - wet, chain),
           "-map",
           "[out]",
           "-ac",
@@ -377,7 +379,7 @@ export async function enhanceConcatenatedAudiobook(
           "-ac",
           "1",
           "-af",
-          masterProfessionalAf(),
+          masterDeliveryAf(chain),
           ...encodeArgs(format),
           outPath,
         ],
@@ -405,7 +407,8 @@ export async function enhanceConcatenatedAudiobook(
 export async function remasterAudioFile(
   inputWav: string,
   outMp3: string,
-  jobId?: string
+  jobId?: string,
+  chain: MasterChain = "podcast"
 ): Promise<void> {
   const ffmpeg = resolveFfmpegBin();
   const deepFilter = resolveDeepFilterBin();
@@ -443,7 +446,7 @@ export async function remasterAudioFile(
           "-i",
           dryWav,
           "-filter_complex",
-          masterBlendFilterComplex(wet, 1 - wet),
+          masterBlendFilterComplex(wet, 1 - wet, chain),
           "-map",
           "[out]",
           "-ac",
@@ -469,7 +472,7 @@ export async function remasterAudioFile(
           "-ac",
           "1",
           "-af",
-          masterProfessionalAf(),
+          masterDeliveryAf(chain),
           "-ar",
           "44100",
           "-c:a",

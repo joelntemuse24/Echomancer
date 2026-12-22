@@ -53,15 +53,17 @@ import {
   MASTER_OUTPUT_MP3_BITRATE,
   MASTER_OUTPUT_SAMPLE_RATE,
   masterDenoiseWet,
-  masterProfessionalAf,
-  masterProfessionalLinearAf,
+  masterDeliveryAf,
+  masterDeliveryLinearAf,
   masterPreLoudnormAf,
-  masterProfessionalMeasureAf,
+  masterDeliveryMeasureAf,
   parseLoudnormProbe,
+  parseMasterChain,
   planSectionLoudness,
   sectionLoudnessTarget,
   shortSectionApplyAf,
   shortSectionGainDb,
+  type MasterChain,
 } from "@/lib/tts/mastering";
 import { createWavHeader, stripWavHeader } from "@/lib/tts/pcm-wav";
 import type { SectionJoinKind } from "@/lib/tts/types";
@@ -236,8 +238,9 @@ export async function masterSectionBuffer(
   audio: Buffer,
   extension: string,
   env: NodeJS.ProcessEnv = process.env,
-  _chain: "podcast" | "s2" = "podcast"
+  chain: MasterChain | string = "podcast"
 ): Promise<Buffer | null> {
+  const masterChain = parseMasterChain(chain);
   const deadline = Date.now() + 180_000;
   const remaining = () => {
     const ms = deadline - Date.now();
@@ -273,7 +276,7 @@ export async function masterSectionBuffer(
           "-ac",
           "1",
           "-af",
-          masterPreLoudnormAf("podcast", env),
+          masterPreLoudnormAf(masterChain, env),
           "-ar",
           String(SAMPLE_RATE),
           "-f",
@@ -295,14 +298,14 @@ export async function masterSectionBuffer(
             "-ac",
             "1",
             "-af",
-            masterProfessionalAf(env),
+            masterDeliveryAf(masterChain, env),
             ...mp3Args,
           ],
           env,
           remaining()
         );
       } else {
-        const target = sectionLoudnessTarget("podcast");
+        const target = sectionLoudnessTarget(masterChain);
         await runFfmpeg(
           [
             "-f",
@@ -322,7 +325,7 @@ export async function masterSectionBuffer(
         );
       }
     } else {
-      const measureAf = masterProfessionalMeasureAf();
+      const measureAf = masterDeliveryMeasureAf(masterChain, env);
       const measured = await withFfmpegSlot(() =>
         runChild(
           ffmpegBin(env),
@@ -332,8 +335,8 @@ export async function masterSectionBuffer(
       );
       const probe = parseLoudnormProbe(measured.stderr || "");
       const applyAf = probe
-        ? masterProfessionalLinearAf(probe)
-        : masterProfessionalAf();
+        ? masterDeliveryLinearAf(masterChain, probe, env)
+        : masterDeliveryAf(masterChain, env);
       await runFfmpeg(
         ["-i", src, "-ac", "1", "-af", applyAf, ...mp3Args],
         env,
@@ -395,7 +398,7 @@ export async function prepareSectionForStorage(
   extension: string,
   contentType: string,
   env: NodeJS.ProcessEnv = process.env,
-  chain: "podcast" | "s2" = "podcast"
+  chain: MasterChain | string = "podcast"
 ): Promise<{
   audio: Buffer;
   extension: string;

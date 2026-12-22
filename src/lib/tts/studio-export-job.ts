@@ -8,6 +8,7 @@ import { downloadFile, uploadFile } from "@/lib/storage";
 import { loadFrozenScript, sectionStartsPath } from "@/lib/tts/frozen-script";
 import { parseSegmentMap } from "@/lib/tts/section-index";
 import { concatReadySegments } from "@/lib/tts/concat-audio";
+import { masterChainForCatalogVoice } from "@/lib/tts/mastering";
 import {
   buildSrt,
   maybeWav,
@@ -43,8 +44,9 @@ export async function buildStudioExport(
     duration_seconds: number | null;
     status: string;
     total_sections: number | null;
+    catalog_voice_id: string | null;
   }>(
-    `SELECT book_title, segments_json, audio_storage_path, duration_seconds, status, total_sections
+    `SELECT book_title, segments_json, audio_storage_path, duration_seconds, status, total_sections, catalog_voice_id
      FROM jobs WHERE id = ? AND deleted_at IS NULL`,
     [input.jobId]
   );
@@ -54,6 +56,7 @@ export async function buildStudioExport(
   const title = safeExportStem(titleForDownload(String(job.book_title || "")));
   const frozen = await loadFrozenScript(input.jobId);
   const segments = parseSegmentMap(job.segments_json);
+  const chain = masterChainForCatalogVoice(job.catalog_voice_id);
   const wantSrt = input.format === "srt" || input.srt;
 
   if (input.format === "srt") {
@@ -85,6 +88,7 @@ export async function buildStudioExport(
     for (const [chapterIndex, chapterSegments] of [...chapters.entries()].sort((a, b) => a[0] - b[0])) {
       const built = await concatReadySegments(chapterSegments, `[Export ${input.jobId}]`, {
         allowHoles: true,
+        chain,
       });
       if (!built) continue;
       const mixed = await mixBedIfNeeded(input.jobId, built.buffer);
@@ -108,6 +112,7 @@ export async function buildStudioExport(
       const built = await concatReadySegments(segments, `[Export ${input.jobId}]`, {
         total: typeof job.total_sections === "number" ? job.total_sections : segments.length,
         requireAllIndexes: job.status === "ready",
+        chain,
       });
       bytes = built?.buffer ?? null;
     }

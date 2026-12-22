@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { masterLoudnormAf } from "@/lib/tts/mastering";
+import { masterArthurLoudnormAf, masterLoudnormAf } from "@/lib/tts/mastering";
 import {
   KOKORO_BUNDLE_CONTENT_TYPE,
   kokoroContainerMasterEnabled,
@@ -64,6 +64,20 @@ describe("kokoro container mastering", () => {
     expect(recipe.sampleRate).toBe(44100);
     expect(recipe.bitrate).toBe("128k");
     expect(recipe.shortSeconds).toBeGreaterThan(0);
+  });
+
+  it("sends Arthur the gentle loudnorm recipe and leaves Drew on the podcast chain", () => {
+    const arthur = kokoroMasterRecipe(process.env, "arthur");
+    expect(arthur.loudnorm).toBe(masterArthurLoudnormAf());
+    expect(arthur.targetTp).toBe(-1);
+    expect(arthur.measureAf).toContain(`${masterArthurLoudnormAf()}:print_format=json`);
+    expect(arthur.fallbackAf).not.toContain("highpass");
+    expect(arthur.fallbackAf).not.toContain("equalizer");
+    expect(arthur.preAf).toBe("aresample=44100");
+    const drew = kokoroMasterRecipe();
+    expect(drew.loudnorm).toBe(masterLoudnormAf());
+    expect(drew.targetTp).toBe(-1.5);
+    expect(drew.fallbackAf).toContain("highpass=f=80");
   });
 
   it("returns a plain wav body unchanged", () => {

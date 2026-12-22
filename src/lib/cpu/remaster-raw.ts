@@ -13,6 +13,7 @@ import { fileExists, uploadFile } from "@/lib/storage";
 import { execute, query, queryOne } from "@/lib/turso";
 import { cpuTaskId, ensureCpuTaskTable, getCpuTask, reopenCpuTaskForRaw } from "@/lib/cpu/tasks";
 import { sectionObjectName } from "@/lib/tts/section-index";
+import { masterChainForJob } from "@/lib/tts/master-chain";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import type { JobSegment } from "@/lib/tts/types";
 
@@ -155,7 +156,7 @@ export async function applyRawRemaster(input: {
       const dot = rawPath.lastIndexOf(".");
       payload.extension = dot >= 0 ? rawPath.slice(dot + 1) : "mp3";
     }
-    payload.chain = "podcast";
+    payload.chain = await masterChainForJob(input.jobId);
     await reopenCpuTaskForRaw({
       id: taskId,
       kind: "master",

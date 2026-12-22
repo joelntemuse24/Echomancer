@@ -58,10 +58,12 @@ import {
   MASTER_OUTPUT_MP3_BITRATE,
   MASTER_OUTPUT_SAMPLE_RATE,
   masterDenoiseWet,
-  masterLoudnormAf,
-  masterProfessionalAf,
+  masterDeliveryAf,
+  masterDeliveryLoudnormAf,
+  type MasterChain,
   type MasterEnhanceFn,
 } from "@/lib/tts/mastering";
+import { masterChainForJob } from "@/lib/tts/master-chain";
 import { mapPool } from "@/lib/async-pool";
 
 export { ConcatAssembleError };
@@ -197,7 +199,8 @@ export type DeliveryEncode = {
  */
 export async function encodeWavToMp3(
   wav: Buffer,
-  mode: "delivery" | "join" | "loudnorm" = "delivery"
+  mode: "delivery" | "join" | "loudnorm" = "delivery",
+  chain: MasterChain = "podcast"
 ): Promise<DeliveryEncode> {
   const dir = await mkdtemp(path.join(await ensureJobScratchRoot(), "ec-encode-"));
   const started = Date.now();
@@ -230,7 +233,7 @@ export async function encodeWavToMp3(
     }
 
     if (mode === "loudnorm") {
-      const buffer = await encode(masterLoudnormAf(), "out.mp3");
+      const buffer = await encode(masterDeliveryLoudnormAf(chain), "out.mp3");
       console.log(
         `[concat] loudnorm encode ${Date.now() - started}ms (${buffer.length} bytes)`
       );
@@ -238,7 +241,7 @@ export async function encodeWavToMp3(
     }
 
     try {
-      const buffer = await encode(masterProfessionalAf(), "out.mp3");
+      const buffer = await encode(masterDeliveryAf(chain), "out.mp3");
       console.log(
         `[concat] delivery encode ${Date.now() - started}ms (${buffer.length} bytes)`
       );
@@ -248,7 +251,7 @@ export async function encodeWavToMp3(
         "[concat] delivery chain failed, loudnorm-only encode:",
         err instanceof Error ? err.message : err
       );
-      const buffer = await encode(masterLoudnormAf(), "fallback.mp3");
+      const buffer = await encode(masterDeliveryLoudnormAf(chain), "fallback.mp3");
       console.log(
         `[concat] loudnorm fallback encode ${Date.now() - started}ms (${buffer.length} bytes)`
       );
@@ -275,7 +278,8 @@ export async function remuxCompressedSections(
   parts: Buffer[],
   extension: "mp3" | "ogg" | "wav",
   joins: SectionJoinKind[],
-  fadeMs: number
+  fadeMs: number,
+  chain: MasterChain = "podcast"
 ): Promise<RemuxedAudio> {
   if (parts.length === 0) {
     throw new ConcatAssembleError("no sections to remux");
@@ -291,7 +295,7 @@ export async function remuxCompressedSections(
       extension === "wav"
         ? parts[0]!
         : await decodeSectionToWav(parts[0]!, extension);
-    return encodeWavToMp3(wav, encodeMode);
+    return encodeWavToMp3(wav, encodeMode, chain);
   }
 
   const pcmParts: Buffer[] = [];
@@ -313,7 +317,7 @@ export async function remuxCompressedSections(
     createWavHeader(acc.length, { sampleRate: OUTPUT_SAMPLE_RATE }),
     acc,
   ]);
-  return encodeWavToMp3(wav, encodeMode);
+  return encodeWavToMp3(wav, encodeMode, chain);
 }
 
 async function zipSectionBuffers(
@@ -340,6 +344,7 @@ export async function concatReadySegments(
     crossfadeMs?: number;
     joinKinds?: Array<SectionJoinKind | undefined>;
     remux?: RemuxFn;
+    chain?: MasterChain;
   }
 ): Promise<{
   buffer: Buffer;
@@ -442,7 +447,7 @@ export async function concatReadySegments(
   const remux: RemuxFn =
     opts?.remux ??
     (async (p, j, ms) => {
-      const out = await remuxCompressedSections(p, format.extension, j, ms);
+      const out = await remuxCompressedSections(p, format.extension, j, ms, opts?.chain);
       deliveryMastered = out.deliveryMastered;
       return out.buffer;
     });
@@ -597,6 +602,7 @@ export async function materializeFullAudiobook(
   const leaseToken = opts?.leaseToken;
   const timingPrefix = opts?.attemptTiming ? outputPrefix : `audiobooks/${jobId}`;
   const expected = total ?? readySegmentsSorted(segments).length;
+  const chain = await masterChainForJob(jobId);
   if (!opts?.remux && !opts?.enhance && ffmpegConcatAvailable()) {
     const ready = readySegmentsSorted(segments);
     const format = ready[0] ? getSegmentFormat(ready[0]) : null;
@@ -794,6 +800,7 @@ export async function materializeFullAudiobook(
         crossfadeMs: opts?.crossfadeMs,
         joinKinds: opts?.joinKinds,
         remux: opts?.remux,
+        chain,
       }
     );
   } catch (err) {
@@ -835,6 +842,7 @@ export async function materializeFullAudiobook(
     alreadyMastered: opts?.alreadyMastered || inlineMastered,
     enhance: opts?.enhance,
     logPrefix: `[Job ${jobId}]`,
+    chain,
   });
   if (mastered.mastered && !mastered.buffer.equals(built.buffer)) {
     await putAudiobookObject(jobId, () =>

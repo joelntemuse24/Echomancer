@@ -22,7 +22,7 @@
 import {
   type KokoroTake,
   kokoroContainerMasterEnabled,
-  kokoroMasterRecipe,
+  kokoroMasterRecipeForProvider,
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
@@ -394,7 +394,7 @@ async function oneGpuPiece(opts: {
       speed: opts.speed,
       voice: opts.voice,
       ...(opts.prosody ? { prosody: opts.prosody } : {}),
-      ...(opts.master ? { master: kokoroMasterRecipe(opts.env) } : {}),
+      ...(opts.master ? { master: kokoroMasterRecipeForProvider(opts.providerId, opts.env) } : {}),
       ...(opts.jobId ? { jobId: opts.jobId } : {}),
       ...(opts.sectionIndex != null ? { sectionIndex: opts.sectionIndex } : {}),
     }),

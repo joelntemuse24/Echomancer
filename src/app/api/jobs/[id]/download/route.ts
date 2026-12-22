@@ -12,6 +12,7 @@ import {
   isSectionStoragePath,
   materializeFullAudiobook,
 } from "@/lib/tts/concat-audio";
+import { masterChainForCatalogVoice } from "@/lib/tts/mastering";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -94,6 +95,9 @@ export async function GET(
         total,
         requireAllIndexes: job.status === "ready" || total > 0,
         crossfadeMs,
+        chain: masterChainForCatalogVoice(
+          typeof job.catalog_voice_id === "string" ? job.catalog_voice_id : null
+        ),
       });
     } catch (err) {
       joinError = err;

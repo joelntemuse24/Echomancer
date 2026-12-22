@@ -74,7 +74,7 @@ async function onePiece(
             speed,
             voice: ARTHUR_PROVIDER_VOICE_ID,
             ...(prosody ? { prosody } : {}),
-            ...(master ? { master: kokoroMasterRecipe() } : {}),
+            ...(master ? { master: kokoroMasterRecipe(process.env, "arthur") } : {}),
             ...(input.jobId ? { jobId: input.jobId } : {}),
             ...(input.sectionIndex != null ? { sectionIndex: input.sectionIndex } : {}),
           }),
