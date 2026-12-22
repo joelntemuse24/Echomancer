@@ -1230,6 +1230,52 @@ async function landMaster(jobId: string, index: number): Promise<void> {
 }
 
 describe("Kokoro Modal CPU masters during the rolling pool", () => {
+  it("recovers a held playNow section 0 from the stored MP3 and writes live.m3u8", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.TTS_SECTION_MASTER = "1";
+    const short = "The harbor was quiet after the rain. ".repeat(20);
+    await seedKokoroJob(JOB_ID, USER_A, "drew", short);
+    const sectionPath = `audiobooks/${JOB_ID}/sections/0000.mp3`;
+    await uploadFile(
+      `audiobooks/${JOB_ID}/sections`,
+      "0000.mp3",
+      fakeMp3(2048, 1),
+      "audio/mpeg"
+    );
+    await execute(`UPDATE jobs SET segments_json = ?, next_section_index = 1 WHERE id = ?`, [
+      JSON.stringify([
+        {
+          index: 0,
+          path: sectionPath,
+          status: "mastering",
+          contentType: "audio/mpeg",
+          mastered: true,
+        },
+      ]),
+      JOB_ID,
+    ]);
+    expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(false);
+    expect(await getCpuTask(`master:${JOB_ID}:0`)).toBeNull();
+
+    const fake = await installKokoroProvider(async () => ({
+      audio: fakeMp3(),
+      contentType: "audio/mpeg",
+    }));
+    await stubConcat();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 30_000 });
+
+    expect(fake.calls.every((call) => (call.sectionIndex ?? 0) !== 0)).toBe(true);
+    const row = await jobRow(JOB_ID);
+    const stored = segmentsOf(row);
+    expect(stored[0]).toMatchObject({ index: 0, status: "ready", path: sectionPath });
+    expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(true);
+    const playlist = (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString("utf8");
+    expect(playlist).toContain("live/0000.mp3");
+    expect(row?.first_section_at).toEqual(expect.any(Number));
+    expect(await getCpuTask(`master:${JOB_ID}:0`)).toBeNull();
+  }, 30_000);
+
   it("publishes Kokoro section 0 with playNow and does not enqueue a Modal CPU master", async () => {
     process.env.TTS_SECTION_MASTER = "1";
     process.env.WORKER = "1";

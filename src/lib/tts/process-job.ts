@@ -224,6 +224,7 @@ import {
   adoptLandedMasters,
   adoptPageMastersAsTheyLand,
   promoteFinishedSections,
+  recoverHeldPlayNowSections,
   recoverOrphanRawSections,
   repairReadySectionDurations,
   ROLLING_MASTER_ADOPT_BATCH,
@@ -2421,6 +2422,12 @@ async function runClaimedTick(
   };
   let firstAudioPlaylistWritten = false;
   let playlistRepairFlight: Promise<boolean> | null = null;
+  let playlistWaitTimedOut = false;
+  const playlistFirstAudioWaitMs = (): number => {
+    const raw = Number(process.env.LIVE_PLAYLIST_WAIT_MS);
+    if (Number.isFinite(raw) && raw >= 0) return Math.min(20_000, Math.floor(raw));
+    return 2000;
+  };
   const section0Playable = (list: JobSegment[]): boolean => {
     const first = list.find((segment) => segment.index === 0);
     if (!first || first.status !== "ready" || !first.path.endsWith(".mp3")) return false;
@@ -2453,15 +2460,15 @@ async function runClaimedTick(
       playlistRepairFlight = flight;
     }
     const flight = playlistRepairFlight;
-    if (flight) {
-      // Wait for the playlist itself. A 2s cap used to let `segments_json`
-      // advertise section 0 while `live.m3u8` was still missing, and the
-      // player then fetched a 404.
-      const wrote = await flight;
-      if (wrote) {
+    if (flight && !playlistWaitTimedOut) {
+      // Bound the wait so a hung R2 copy cannot stall `flushSegmentWrites`.
+      // Section 0 stays off the player-facing row until `live.m3u8` exists.
+      const wrote = await withDeadline(flight, playlistFirstAudioWaitMs());
+      if (wrote === true) {
         firstAudioPlaylistWritten = true;
         return true;
       }
+      if (isLiveJoinTimedOut(wrote)) playlistWaitTimedOut = true;
     }
     if (await fileExists(playlistPath)) {
       firstAudioPlaylistWritten = true;
@@ -2643,6 +2650,14 @@ async function runClaimedTick(
        WHERE id = ? AND processing_lease_token = ?`,
       [JSON.stringify(segments)]
     );
+  }
+  // A playNow opening held as `mastering` while `live.m3u8` was missing has
+  // no raw take and no master task. Promote it from the stored MP3 here;
+  // the flush still waits for the playlist before advertising section 0.
+  const heldPlayNow = await recoverHeldPlayNowSections(jobId, segments);
+  if (heldPlayNow.changed) {
+    segments = heldPlayNow.segments;
+    await flushSegmentWrites();
   }
   // A retry or failure that still has its take is remastered. Claiming it
   // would ask the removed modal engine to speak the section again.

@@ -266,6 +266,58 @@ def test_opener_mode_defaults_to_one_lane_and_four_threads() -> None:
     assert kept["OMP_NUM_THREADS"] == "3"
 
 
+def test_unset_kokoro_local_reads_fleet_mode_from_worker_env(tmp_path, monkeypatch) -> None:
+    worker_env = tmp_path / ".env.worker"
+    worker_env.write_text("KOKORO_LOCAL=1\nKOKORO_TOKEN=not-a-secret\n", encoding="utf-8")
+    monkeypatch.setenv("WORKER_ENV_FILE", str(worker_env))
+    monkeypatch.delenv("KOKORO_LOCAL", raising=False)
+    # Importing server.py pins opener thread defaults onto the process env.
+    monkeypatch.delenv("KOKORO_ONNX_THREADS", raising=False)
+    monkeypatch.delenv("KOKORO_LOCAL_CONCURRENCY", raising=False)
+    assert contract.local_fleet_mode() is True
+    assert onnx_threads() == 1
+    assert effective_workers(cores=6) == 5
+
+    worker_env.write_text("KOKORO_LOCAL=\n", encoding="utf-8")
+    assert contract.local_fleet_mode() is False
+    assert onnx_threads() == 4
+    assert effective_workers(cores=6) == 1
+
+    # An explicit test map does not consult the worker file.
+    assert contract.local_fleet_mode({}) is False
+
+
+def test_ecosystem_reads_kokoro_local_from_worker_env(tmp_path) -> None:
+    import json
+    import os
+    import subprocess
+
+    worker_env = tmp_path / ".env.worker"
+    worker_env.write_text("KOKORO_LOCAL=1\n", encoding="utf-8")
+    env = os.environ.copy()
+    env.pop("KOKORO_LOCAL", None)
+    env.pop("KOKORO_LOCAL_CONCURRENCY", None)
+    env.pop("KOKORO_ONNX_THREADS", None)
+    env["WORKER_ENV_FILE"] = str(worker_env)
+    script = (
+        "const cfg = require('./scripts/kokoro/ecosystem.config.cjs');"
+        "const env = cfg.apps[0].env;"
+        "process.stdout.write(JSON.stringify({"
+        "local: env.KOKORO_LOCAL, workers: env.KOKORO_LOCAL_CONCURRENCY,"
+        "threads: env.KOKORO_ONNX_THREADS}));"
+    )
+    fleet = json.loads(
+        subprocess.check_output(["node", "-e", script], cwd=ROOT, env=env, text=True)
+    )
+    assert fleet == {"local": "1", "workers": "5", "threads": "1"}
+
+    worker_env.write_text("KOKORO_LOCAL=\n", encoding="utf-8")
+    opener = json.loads(
+        subprocess.check_output(["node", "-e", script], cwd=ROOT, env=env, text=True)
+    )
+    assert opener == {"local": "", "workers": "1", "threads": "4"}
+
+
 def test_local_fleet_keeps_five_one_thread_lanes() -> None:
     fleet = {"KOKORO_LOCAL": "1"}
     assert onnx_threads(fleet) == 1

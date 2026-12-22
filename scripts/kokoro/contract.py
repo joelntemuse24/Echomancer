@@ -72,10 +72,49 @@ def env_int(env: dict | None, name: str, default: int) -> int:
     return value
 
 
+def worker_env_path() -> Path:
+    """`.env.worker` beside the checkout, or `WORKER_ENV_FILE` when set."""
+    override = str(os.environ.get("WORKER_ENV_FILE", "")).strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[2] / ".env.worker"
+
+
+def dotenv_value(path: Path, name: str) -> str:
+    """Read one key from a dotenv file. Missing files and other keys are empty."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[7:].strip()
+        if "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        if key.strip() != name:
+            continue
+        return value.strip().strip("'").strip('"')
+    return ""
+
+
 def local_fleet_mode(env: dict | None = None) -> bool:
-    """True when this host speaks every Kokoro section, not just the opener."""
+    """True when this host speaks every Kokoro section, not just the opener.
+
+    The take-home worker loads `KOKORO_LOCAL` from `.env.worker`. The daemon
+    is a separate pm2 process, so an unset process value still reads that
+    file. An explicit map passed by a test does not.
+    """
     source = env if env is not None else os.environ
-    return str(source.get("KOKORO_LOCAL", "")).strip() == "1"
+    raw = str(source.get("KOKORO_LOCAL", "")).strip()
+    if raw:
+        return raw == "1"
+    if env is None or env is os.environ:
+        return dotenv_value(worker_env_path(), "KOKORO_LOCAL") == "1"
+    return False
 
 
 def onnx_threads(env: dict | None = None) -> int:

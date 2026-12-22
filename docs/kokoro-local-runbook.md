@@ -48,9 +48,11 @@ cores of the six, which leaves one for the worker's own ffmpeg mastering and
 Node. Opener mode (Modal stays the fleet, `KOKORO_LOCAL_OPENER_URL` only)
 defaults to one lane × four threads: the worker sends one section-0 request,
 so those cores speed that forward. Explicit env overrides still win. The
-server clamps itself to `cores - 1`, so a value of 8 on the six-core box
-still serves 5 in local-fleet mode; the extra request gets the 429 the
-worker already retries.
+daemon reads `KOKORO_LOCAL` from its process env, or from `.env.worker` when
+that process value is unset, because pm2 starts `echomancer-kokoro`
+separately from the take-home worker. The server clamps itself to
+`cores - 1`, so a value of 8 on the six-core box still serves 5 in
+local-fleet mode; the extra request gets the 429 the worker already retries.
 
 This is the measured shape on this box: one ORT thread per lane, three lanes
 ran three 6.8 s sections in 2.8 s wall (about 2.4× realtime each) with peak RSS
@@ -138,24 +140,30 @@ pm2 save
 curl -s -H "Authorization: Bearer $KOKORO_TOKEN" http://127.0.0.1:8794/health
 ```
 
-`/health` is the check:
+`ecosystem.config.cjs` reads `KOKORO_LOCAL` from the pm2 shell, or from
+`.env.worker` when that shell did not export it. Restart `echomancer-kokoro`
+after changing that flag so the daemon boots in the matching mode.
+
+`/health` is the check. Production opener mode (`KOKORO_LOCAL` unset) reports:
 
 ```json
-{"ok": true, "runtime": "onnx", "threads": 1, "workers": 5,
+{"ok": true, "runtime": "onnx", "threads": 4, "workers": 1,
  "voices": ["af_heart", "am_sowell"], "drew": true, "arthur": true,
  "drewError": null, "arthurError": null, "rssMb": 1900}
 ```
 
-That payload is local-fleet mode (`KOKORO_LOCAL=1`). Opener mode reports
-`"threads": 4, "workers": 1`. `ok` means the graph sessions are open and
-calls can be served. In local-fleet mode, `workers` is the lane count — make
-the worker's `KOKORO_LOCAL_CONCURRENCY` the same number.
+Local-fleet mode (`KOKORO_LOCAL=1` in `.env.worker` or the daemon env)
+reports `"threads": 1, "workers": 5`. `ok` means the graph sessions are open
+and calls can be served. In local-fleet mode, `workers` is the lane count —
+make the worker's `KOKORO_LOCAL_CONCURRENCY` the same number.
 
-A boot writes one line with the load time and the plan:
+A boot writes one line with the load time and the plan. Opener mode:
 
 ```
-[kokoro-local] cores=6 threads=1 workers=5 load_s=3.5 drew=True
+[kokoro-local] cores=6 threads=4 workers=1 load_s=3.5 drew=True
 ```
+
+Local-fleet mode writes `threads=1 workers=5`.
 
 The server refuses to bind anything but loopback (`KOKORO_HOST` must be
 `127.0.0.1`, `localhost`, or `::1`), and `ecosystem.config.cjs` never passes
@@ -194,7 +202,9 @@ HEART_TOKEN=<the KOKORO_TOKEN value>
 refuses one under `WORKER=1`. It also makes the lane count come from
 `KOKORO_LOCAL_CONCURRENCY` instead of the Modal fleet, so the `kokoro`
 provider-slot cap is five and the worker cannot ask for more calls than the
-server has lanes.
+server has lanes. After writing that flag, restart both
+`echomancer-takehome` and `echomancer-kokoro`. The daemon reads
+`KOKORO_LOCAL` from `.env.worker` and then boots five one-thread lanes.
 
 **Leave alone:**
 `KOKORO_STREAMS_PER_CONTAINER`, `SOWELL_BOOK_LANES`, `DREW_PROSODY_RULES`.
@@ -244,8 +254,10 @@ line looks the same as it did on Modal, with `x-kokoro-runtime=onnx`.
 ## Rollback to Modal
 
 Put the four URLs and tokens back to the Modal hosts, remove `KOKORO_LOCAL`,
-and restart the worker. No code change and no cache change: the Modal ONNX app
-reports the same `x-kokoro-runtime` and the same pronunciation id.
+and restart the worker and the Kokoro daemon. No code change and no cache
+change: the Modal ONNX app reports the same `x-kokoro-runtime` and the same
+pronunciation id. With `KOKORO_LOCAL` unset, `echomancer-kokoro` boots back
+in opener mode (one lane, four threads).
 
 ```bash
 # In .env.worker
@@ -260,7 +272,8 @@ HEART_URL=https://<workspace>--echomancer-sowell-speaker-speak.modal.run
 
 ```bash
 pm2 restart echomancer-takehome
-pm2 stop echomancer-kokoro && pm2 save   # optional: frees five cores
+pm2 restart echomancer-kokoro   # opener mode: threads=4 workers=1
+# pm2 stop echomancer-kokoro && pm2 save   # optional: stop the daemon
 ```
 
 A book that was generating while you switch keeps its stored sections; only
@@ -275,5 +288,5 @@ the ones still to speak are made on the other host.
 | `drew: false` | `$MODELS/drew` has no `manifest.json`; run `setup-models.sh --drew`. |
 | `503 DREW_UNAVAILABLE` | Same as above. Drew is never swapped for another voice. |
 | Worker says "take-home VM is refused" | `KOKORO_LOCAL=1` is missing from `.env.worker`. |
-| Frequent `429 deferred` | The worker's `KOKORO_LOCAL_CONCURRENCY` is above the server's `workers`. Make them equal. |
-| A whole book slower than expected | `pm2 logs echomancer-kokoro` shows `workers=`; a value of 1 means `KOKORO_ONNX_THREADS` is eating the budget. |
+| Frequent `429 deferred` | The worker's `KOKORO_LOCAL_CONCURRENCY` is above the server's `workers`. Make them equal. After setting `KOKORO_LOCAL=1` in `.env.worker`, restart `echomancer-kokoro` so it boots five lanes. |
+| A whole book slower than expected | `pm2 logs echomancer-kokoro` shows `workers=`; a value of 1 with `KOKORO_LOCAL=1` means the daemon is still in opener mode. Restart it after the flag is in `.env.worker`. |

@@ -975,6 +975,48 @@ export async function recoverOrphanRawSections(input: {
   };
 }
 
+/**
+ * A playNow opening can be persisted as `mastering` while `live.m3u8` is
+ * still missing. That row has a mastered MP3, no `rawPath`, and no master
+ * `cpu_tasks` row. `claimableIndexes` skips `mastering`, and promotion
+ * looks for a raw take or a master task, so a later tick would leave the
+ * section parked. When the MP3 is already stored, put the row back to
+ * `ready` so the playlist can be repaired.
+ */
+export async function recoverHeldPlayNowSections(
+  jobId: string,
+  segments: JobSegment[]
+): Promise<{ segments: JobSegment[]; changed: boolean }> {
+  let changed = false;
+  const next: JobSegment[] = [];
+  for (const segment of segments) {
+    const held =
+      segment.status === "mastering" &&
+      !segment.rawPath &&
+      typeof segment.path === "string" &&
+      segment.path.endsWith(".mp3");
+    if (!held) {
+      next.push(segment);
+      continue;
+    }
+    const storedPath =
+      segment.path ||
+      `audiobooks/${jobId}/${sectionObjectName(segment.index, "mp3")}`;
+    if (await fileExists(storedPath)) {
+      changed = true;
+      next.push({
+        ...segment,
+        path: storedPath,
+        status: "ready",
+        mastered: segment.mastered ?? true,
+      });
+      continue;
+    }
+    next.push(segment);
+  }
+  return { segments: next, changed };
+}
+
 function extensionOf(storagePath: string): string {
   const dot = storagePath.lastIndexOf(".");
   if (dot < 0) return "mp3";

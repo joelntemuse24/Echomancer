@@ -2025,7 +2025,11 @@ cleared this process's lease, the take-home loop aborts the run and drops
 the job from `inflight` so the row can be claimed again. Claims are in-memory. Finished sections share one coalesced
 `segments_json` flush: a landed master is merged under that lock, so a
 retry or failed row written during the playlist wait is not replaced, and
-`next_section_index` only moves forward within the tick. The flush exists
+`next_section_index` only moves forward within the tick. That playlist wait
+is bounded (`LIVE_PLAYLIST_WAIT_MS`, default 2s). If `live.m3u8` is still
+missing, section 0 is persisted as `mastering` with the stored playNow MP3
+and no `rawPath`. The next tick promotes that row from the stored file,
+repairs the playlist, and publishes section 0 `ready`. The flush exists
 before the start-of-pass promotion, so a promoted section is stored before
 a workspace-disabled master stops the book. A restarted worker
 re-claims only the unfinished ones. Direct Fish keeps the batch barrier and uses `withFishSlot`.
@@ -2169,7 +2173,10 @@ books or doubling provider calls:
   `scripts/kokoro/test_contract.py`
   and `test_server.py` pin the contract offline against a fake engine;
   `src/lib/tts/kokoro-local.test.ts` pins the URL guard and the cap. See
-  `docs/kokoro-local-runbook.md`.
+  `docs/kokoro-local-runbook.md`. The daemon is a separate pm2 process, so
+  `ecosystem.config.cjs` and `contract.py` read `KOKORO_LOCAL` from the
+  process env or from `.env.worker`. Unset is opener mode (one lane, four
+  threads). `KOKORO_LOCAL=1` is local-fleet mode (five lanes, one thread).
 - **Section 0 can use that same daemon while Modal stays the fleet.**
   `KOKORO_LOCAL_OPENER_URL` (`src/lib/tts/kokoro-local-opener.ts`) is the
   origin of `scripts/kokoro/server.py`. Loopback is allowed without
