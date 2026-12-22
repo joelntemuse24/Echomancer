@@ -101,6 +101,7 @@ describe("arthur voice", () => {
   it("routes a new George or Ryan request onto Arthur once he is listed", () => {
     expect(coercePlainCatalogVoiceId("ryan", { arthur: true })).toBe("arthur");
     expect(coercePlainCatalogVoiceId("george", { arthur: true })).toBe("arthur");
+    expect(coercePlainCatalogVoiceId("bm_george", { arthur: true })).toBe("arthur");
     expect(coercePlainCatalogVoiceId("arthur", { arthur: true })).toBe("arthur");
   });
 

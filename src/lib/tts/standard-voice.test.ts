@@ -222,9 +222,11 @@ describe("standard voice identity", () => {
     expect(coercePlainCatalogVoiceId("drew")).toBe("drew");
     expect(coercePlainCatalogVoiceId("ryan")).toBe("george");
     expect(coercePlainCatalogVoiceId("george")).toBe("george");
+    expect(coercePlainCatalogVoiceId("bm_george")).toBe("george");
     expect(coercePlainCatalogVoiceId("arthur")).toBe("arthur");
     expect(coercePlainCatalogVoiceId("ryan", { arthur: true })).toBe("arthur");
     expect(coercePlainCatalogVoiceId("george", { arthur: true })).toBe("arthur");
+    expect(coercePlainCatalogVoiceId("bm_george", { arthur: true })).toBe("arthur");
     expect(coercePlainCatalogVoiceId("expressive")).toBe("drew");
     expect(coercePlainCatalogVoiceId("walter")).toBe("sowell");
     expect(coercePlainCatalogVoiceId("sowell")).toBe("sowell");

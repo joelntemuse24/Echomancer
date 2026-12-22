@@ -746,6 +746,37 @@ describe("plain stock job create", () => {
     delete process.env.ARTHUR_TOKEN;
   });
 
+  it("stores Arthur when a request names bm_george and no catalog id", async () => {
+    Object.assign(process.env, DREW_ENV, {
+      ARTHUR_ENABLED: "1",
+      ARTHUR_URL: "https://example.modal.run",
+      ARTHUR_TOKEN: "token",
+    });
+    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const response = await POST(
+      await buildRequest("/api/jobs", {
+        userId: USER_A,
+        body: {
+          mode: "stock",
+          jobKind: "takehome",
+          pdfStoragePath: upload.body.storagePath,
+          providerVoiceId: "bm_george",
+          voiceName: "George",
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    const row = await jobRow(body.jobId as string);
+    expect(row?.tts_provider).toBe("arthur");
+    expect(row?.provider_voice_id).toBe("arthur");
+    expect(row?.catalog_voice_id).toBe("arthur");
+    expect(row?.voice_name).toBe("Arthur");
+    delete process.env.ARTHUR_ENABLED;
+    delete process.env.ARTHUR_URL;
+    delete process.env.ARTHUR_TOKEN;
+  });
+
   it("leaves an existing George row exactly as it was stored", async () => {
     const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
     const { execute } = await import("@/lib/turso");

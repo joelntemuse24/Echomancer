@@ -397,6 +397,7 @@ const PLAIN_ID_ALIASES: Record<string, string> = {
   af_heart: KOKORO_HEART_VOICE_ID,
   ryan: "george",
   george: "george",
+  bm_george: "george",
   arthur: ARTHUR_VOICE_ID,
   sowell: "sowell",
   walter: "sowell",

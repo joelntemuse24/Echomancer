@@ -24,7 +24,11 @@ import {
   DREW_CATALOG_VOICE_ID,
   stripExpressiveLabel,
 } from "@/lib/tts/standard-voice";
-import { GEORGE_CATALOG_VOICE_ID, georgeReady } from "@/lib/tts/george-voice";
+import {
+  GEORGE_CATALOG_VOICE_ID,
+  GEORGE_PROVIDER_VOICE_ID,
+  georgeReady,
+} from "@/lib/tts/george-voice";
 import {
   ARTHUR_CATALOG_VOICE_ID,
   ARTHUR_DISPLAY_NAME,
@@ -225,14 +229,28 @@ export async function POST(request: NextRequest) {
       catalog = await getCatalogVoice(edgeId, { userId: session.userId, });
     }
 
+    // A body that names George's Kokoro pack and no catalog id is the
+    // British male, so a stale client that still says bm_george lands on
+    // Arthur once he is listed.
+    const namesBritishMale =
+      coercedVoiceId === GEORGE_CATALOG_VOICE_ID ||
+      coercedVoiceId === ARTHUR_CATALOG_VOICE_ID ||
+      requestedVoiceId === "ryan" ||
+      requestedVoiceId === "george" ||
+      requestedVoiceId === GEORGE_PROVIDER_VOICE_ID ||
+      parsed.providerVoiceId === RYAN_NEURAL_VOICE_ID ||
+      (!requestedVoiceId &&
+        parsed.providerVoiceId === GEORGE_PROVIDER_VOICE_ID);
+
     // Drew is the product default and lives on our own CPU app. A request
     // that names it (or a retired id coerce maps here: Andrew/`standard`,
     // Echomancer Andrew, or a Paradee body with no catalog id) fails closed
     // when the endpoint is unset, rather than inserting a row nothing can
     // speak — and rather than starting a new Paradee take. A request that
-    // already named Esther is not this default.
+    // already named Esther or the British male is not this default.
     const drewRequest =
       !namesHeart &&
+      !namesBritishMale &&
       (requestedVoiceId === DREW_CATALOG_VOICE_ID ||
         coercedVoiceId === DREW_CATALOG_VOICE_ID ||
         parsed.providerVoiceId === "drew" ||
@@ -270,12 +288,6 @@ export async function POST(request: NextRequest) {
         503
       );
     }
-    const namesBritishMale =
-      coercedVoiceId === GEORGE_CATALOG_VOICE_ID ||
-      coercedVoiceId === ARTHUR_CATALOG_VOICE_ID ||
-      requestedVoiceId === "ryan" ||
-      requestedVoiceId === "george" ||
-      parsed.providerVoiceId === RYAN_NEURAL_VOICE_ID;
     const arthurRequest = arthurLive && (explicitArthur || namesBritishMale);
     if (arthurRequest && catalog?.id !== ARTHUR_CATALOG_VOICE_ID) {
       catalog = await getCatalogVoice(ARTHUR_CATALOG_VOICE_ID, {
