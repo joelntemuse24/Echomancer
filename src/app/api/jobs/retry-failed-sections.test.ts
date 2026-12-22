@@ -249,4 +249,55 @@ describe("PATCH retry reopens failed sections", () => {
       }).kind
     ).toBe("blocked");
   });
+
+  it("refuses retry of a removed-engine book that still needs a section", async () => {
+    const pdfPath = await seedUpload({
+      id: JOB_ID,
+      userId: USER_A,
+      text: "A stored opening and a section that was never spoken.",
+    });
+    await seedJob({
+      id: JOB_ID,
+      userId: USER_A,
+      pdfStoragePath: pdfPath,
+      status: "failed",
+      ttsProvider: "fish",
+      catalogVoiceId: "clone:96a74157-aaaa-4bbb-8ccc-ddddeeeeffff",
+      providerVoiceId: "clone-ref",
+      model: "s2.1-pro-base",
+      totalSections: 2,
+      segments: [
+        {
+          index: 0,
+          path: `audiobooks/${JOB_ID}/sections/0000.mp3`,
+          status: "ready",
+        },
+        {
+          index: 1,
+          path: "",
+          status: "failed",
+          attempts: 1,
+          error: "This book's voice engine is no longer available. Make the audiobook again.",
+        },
+      ],
+    });
+    await execute(`UPDATE jobs SET provider_pin = 'modal' WHERE id = ?`, [JOB_ID]);
+
+    const response = await PATCH(
+      await buildRequest(`/api/jobs/${JOB_ID}`, {
+        userId: USER_A,
+        method: "PATCH",
+        body: { action: "retry" },
+      }),
+      routeParams({ id: JOB_ID })
+    );
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as { error?: string };
+    expect(body.error).toBe(
+      "This book's voice engine is no longer available. Make the audiobook again."
+    );
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("failed");
+    expect(row?.provider_pin).toBe("modal");
+  });
 });

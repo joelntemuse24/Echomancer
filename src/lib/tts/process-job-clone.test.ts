@@ -55,7 +55,7 @@ async function seedCloneJob(text: string) {
   await seedCloneVoice();
 }
 
-/** A stored clone row + its sample object, so `loadCloneReference` succeeds. */
+/** A stored clone row and its sample object. */
 async function seedCloneVoice() {
   const { uploadFile } = await import("@/lib/storage");
   const samplePath = "clones/saved/sample.wav";
@@ -708,6 +708,56 @@ describe("clone provider pinning", () => {
       process.off("unhandledRejection", onUnhandled);
       releaseJobFlights(JOB_ID, { resume: true });
     }
+  });
+
+  it("assembles a removed-engine book whose sections are already stored", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      throw new Error(`unexpected ${String(url)}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const text = "A sentence. ".repeat(40);
+    await seedCloneJob(text);
+    await fakeAdapter();
+    const pdfPath = String((await jobRow(JOB_ID))?.pdf_storage_path ?? "");
+    const frozen = await buildAndPersistFrozenScript(JOB_ID, {
+      pdfStoragePath: pdfPath,
+      rawText: text,
+      maxChars: 4000,
+    });
+    const segments = [];
+    for (let index = 0; index < frozen.sections.length; index += 1) {
+      const name = `${String(index).padStart(4, "0")}.mp3`;
+      await uploadTestFile(
+        `audiobooks/${JOB_ID}/sections`,
+        name,
+        fakeMp3(4096, index + 1),
+        "audio/mpeg"
+      );
+      segments.push({
+        index,
+        path: `audiobooks/${JOB_ID}/sections/${name}`,
+        status: "ready",
+        durationSeconds: 1,
+      });
+    }
+    await execute(
+      `UPDATE jobs SET provider_pin = 'modal', segments_json = ?, total_sections = ?,
+         next_section_index = ? WHERE id = ?`,
+      [JSON.stringify(segments), frozen.sections.length, frozen.sections.length, JOB_ID]
+    );
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const result = await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(result.done).toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(row?.status).toBe("ready");
+    expect(row?.provider_pin).toBe("modal");
+    expect(row?.error_message ?? null).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("fails an unfinished book pinned to the removed engine", async () => {

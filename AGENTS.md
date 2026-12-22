@@ -32,9 +32,11 @@
 > and `OMNIVOICE_TOKEN` are set, and otherwise direct Fish — never Drama 3, and
 > never a substitute voice. No webhooks.
 > A take-home book pins its clone engine once (`jobs.provider_pin`) and keeps it.
-> A stored `modal` pin is still readable. An unfinished book on that pin fails
-> with "This book's voice engine is no longer available. Make the audiobook again."
-> A ready book keeps its stored audio. Fish hosted model names such as
+> A stored `modal` pin is still readable. A book on that pin whose sections
+> are all stored still assembles. A book that still needs a section spoken
+> fails with "This book's voice engine is no longer available. Make the
+> audiobook again." Retry of that unfinished book is refused. A ready book
+> keeps its stored audio. Fish hosted model names such as
 > `s2.1-pro-free` and the `FISH_S2_PERFORMANCE` tags are the Fish API, not a
 > self-hosted clone engine.
 
@@ -853,7 +855,9 @@ A new book is never pinned to `modal`. The pin helpers live in
   long after that is kept. A take that is far too short, silent, or
   truncated is spoken again. `jobs.provider_pin` (`omnivoice` / `modal` /
   `fish`) is written once and wins over `CLONE_TTS_PROVIDER`. A book already
-  pinned `modal` is failed rather than spoken on another engine. An OmniVoice
+  pinned `modal` whose sections are all stored still assembles. A book on
+  that pin that still needs a section spoken is failed rather than spoken
+  on another engine. An OmniVoice
   failure fails the book with
   "The voice engine didn't start. Try again." The pin stays `omnivoice`.
   It does not move to Fish. A client
@@ -869,14 +873,10 @@ A new book is never pinned to `modal`. The pin helpers live in
 - **There is no substitute voice.** OmniVoice speaks a book pinned to
   OmniVoice, and direct Fish speaks a book pinned to Fish or requested with
   `CLONE_TTS_PROVIDER=fish`. Neither is a fallback for the other. A stored
-  `modal` pin fails an unfinished book. It is never handed to a different
+  `modal` pin fails a book that still needs a section spoken. A book whose
+  sections are all stored still assembles. It is never handed to a different
   voice. `src/lib/tts/providers/openrouter-clone.ts` is deleted, and
   `takehomeCacheVariant` has no `drama-3` branch.
-- **The reference download overlaps packing.** `loadCloneReference` starts as
-  soon as the voice id is known, beside `buildAndPersistFrozenScript`, so a
-  warm GPU does not wait on the sample. A book already pinned to Fish does not
-  download it. (A legacy `drama3` row is re-pinned before this point, so it
-  follows whichever real engine that resolves to.)
 - **The OmniVoice reference is built when the clone is saved and again when a take-home book is created.**
   `completeStoredClone` and `POST /api/jobs` call `prepareCloneReferenceForUse`.
   The worker builds it inline (`prepareOwnedOmniVoiceReference`). A serverless

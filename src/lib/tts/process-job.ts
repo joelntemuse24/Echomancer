@@ -1978,14 +1978,6 @@ async function runClaimedTick(
     ? effectiveClonePin(job.provider_pin, { env: process.env })
     : null;
   const omnivoiceBook = pinForPack === "omnivoice";
-  if (pinForPack === "modal") {
-    await failJob(jobId, lease, RETIRED_CLONE_ENGINE_MESSAGE);
-    return {
-      done: true,
-      nextIndex: job.next_section_index ?? 0,
-      total: job.total_sections ?? 0,
-    };
-  }
   const omnivoicePrepared: Promise<OmniVoicePrepared | Error> | null =
     cloneReferenceId && omnivoiceBook
       ? ensureOmniVoiceReference({
@@ -2366,6 +2358,16 @@ async function runClaimedTick(
   }
 
   let segments = parseSegments(job.segments_json);
+  // A stored modal pin cannot speak a missing section. Sections already
+  // stored stay, and a book whose sections are all ready still assembles.
+  if (pinForPack === "modal" && !allIndexesReady(segments, total)) {
+    await failJob(jobId, lease, RETIRED_CLONE_ENGINE_MESSAGE);
+    return {
+      done: true,
+      nextIndex: job.next_section_index ?? 0,
+      total,
+    };
+  }
   const readyAtTickStart = readyIndexSet(segments);
   const liveJoinOn =
     (!process.env.VITEST || process.env.TTS_LIVE_JOIN === "1") &&

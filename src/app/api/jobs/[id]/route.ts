@@ -34,11 +34,16 @@ import { releaseJobFlights } from "@/lib/remote/layer";
 import { advanceStuckExtract } from "@/lib/jobs/dispatch-extract";
 import { getUploadByStoragePath, uploadStatus } from "@/lib/turso/uploads";
 import {
+  allIndexesReady,
   lowestUnreadyIndex,
   parseSegmentMap,
   readyCount,
   reopenFailedSegments,
 } from "@/lib/tts/section-index";
+import {
+  parseCloneProviderPin,
+  RETIRED_CLONE_ENGINE_MESSAGE,
+} from "@/lib/tts/clone-provider-pin";
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import { isRetiredGoogleSynthesis } from "@/lib/tts/standard-voice";
 import { recoveryHoldReason } from "@/lib/modal/workspace-disabled";
@@ -289,6 +294,21 @@ export async function PATCH(
         { error: "Can only retry failed jobs" },
         { status: 400 }
       );
+    }
+    if (parseCloneProviderPin(job.provider_pin) === "modal") {
+      const stored = parseSegmentMap(
+        typeof job.segments_json === "string" ? job.segments_json : null
+      );
+      const storedTotal =
+        typeof job.total_sections === "number" && job.total_sections > 0
+          ? job.total_sections
+          : stored.length;
+      if (!allIndexesReady(stored, storedTotal)) {
+        return NextResponse.json(
+          { error: RETIRED_CLONE_ENGINE_MESSAGE },
+          { status: 409 }
+        );
+      }
     }
     const held = recoveryHoldReason(
       typeof job.error_message === "string" ? job.error_message : null

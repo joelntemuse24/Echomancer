@@ -37,9 +37,8 @@ daemon and section-0 opener), and
 [`docs/kokoro-onnx-runbook.md`](docs/kokoro-onnx-runbook.md) (ONNX CPU fleet).
 Playback/clip recovery is in
 [`docs/playback-clipping-reliability.md`](docs/playback-clipping-reliability.md),
-background playback in
-[`docs/mobile-background-playback.md`](docs/mobile-background-playback.md), and
-lane arithmetic in [`docs/s2-lane-budget.md`](docs/s2-lane-budget.md).
+and background playback in
+[`docs/mobile-background-playback.md`](docs/mobile-background-playback.md).
 
 ## How to read claims
 
@@ -84,10 +83,11 @@ here is not a live-host probe. Read each claim as one of these:
   (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`): L4 by default,
   A10G allowed, `min_containers=0`, scaledown default 10s with
   `OMNIVOICE_SCALEDOWN_SECONDS` clamped to at most 10.
-- A stored `modal` pin is still readable. An unfinished book on that pin
+- A stored `modal` pin is still readable. A book on that pin whose sections
+  are all stored still assembles. A book that still needs a section spoken
   fails with "This book's voice engine is no longer available. Make the
-  audiobook again." A ready book keeps its stored audio. New books are
-  never pinned to `modal`.
+  audiobook again." Retry of that unfinished book is refused. A ready book
+  keeps its stored audio. New books are never pinned to `modal`.
 - Pytest under `modal/` strips `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, and
   `MODAL_PROFILE`, points `MODAL_CONFIG_PATH` at an empty file, refuses DNS
   and connections to `*.modal.com` / `*.modal.run`, and makes
@@ -1370,7 +1370,7 @@ refuses that POST with `Drew prosody G needs the L4 or KOKORO_RUNTIME=torch`.
 | Piece | Role |
 |-------|------|
 | `FISH_API_KEY` | Native Fish API — create model + synthesize clones / Fish catalog |
-| `CLONE_TTS_PROVIDER` | `resolveCloneProviderPin` / `effectiveClonePin` (`src/lib/tts/clone-provider-pin.ts`) use Fish for `fish` or leftover `openrouter`. Unset, `omnivoice`, or unknown values select OmniVoice when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set, else Fish. An explicit `modal` value does not select a removed engine. OmniVoice is GPU-only (Modal L4 by default, A10G allowed, `min_containers` 0, `scaledown_window` default 10s, any `OMNIVOICE_SCALEDOWN_SECONDS` override clamped to at most 10). Opening the create page or the voice page with a saved clone posts `{warm:true}` only when the viewer is signed in. A clone book pins its engine once. A stored `modal` pin is readable; an unfinished book on that pin fails rather than changing narrator. There is no substitute voice. |
+| `CLONE_TTS_PROVIDER` | `resolveCloneProviderPin` / `effectiveClonePin` (`src/lib/tts/clone-provider-pin.ts`) use Fish for `fish` or leftover `openrouter`. Unset, `omnivoice`, or unknown values select OmniVoice when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set, else Fish. An explicit `modal` value does not select a removed engine. OmniVoice is GPU-only (Modal L4 by default, A10G allowed, `min_containers` 0, `scaledown_window` default 10s, any `OMNIVOICE_SCALEDOWN_SECONDS` override clamped to at most 10). Opening the create page or the voice page with a saved clone posts `{warm:true}` only when the viewer is signed in. A clone book pins its engine once. A stored `modal` pin is readable. A book on that pin whose sections are all stored still assembles. A book that still needs a section spoken fails rather than changing narrator. Retry of that unfinished book is refused. There is no substitute voice. |
 | `POST /api/tts/clones/upload` | JSON presign `{ fileName, contentType, byteSize }` → PUT URL for `clones/<id>/sample.<ext>`. Ownership in `clone_uploads`. |
 | `POST /api/tts/clones` | JSON `{ uploadId, title?, accent?, youtube?, acceptQualityRisk? }` → download stored sample → browser-metric gate (`analyzeCloneSampleBuffer` on 16-bit WAV; fail → 422 `SAMPLE_QUALITY`, no Fish) → worker reference gate (`POST $WORKER_URL/reference-quality`; fail → 409 `SAMPLE_RISKY`, upload stays pending) → `cleanupCloneSample` → Fish `POST /model` → `cloned_voices` (same id, `accent` default `american`). `acceptQualityRisk: true` continues a risky sample; echo clips then get one DeepFilterNet pass. Optional `youtube` `{ videoId, startSec, endSec, consent: true }` stores the source URL, range, and consent time. Multipart rejected (`USE_PRESIGN`). App max **32 MB**; Vercel body is JSON-only. `REFERENCE_QUALITY_GATE=0` skips the worker check. |
 | Catalog id | `clone:<uuid>` · provider `fish` · `providerVoiceId` = Fish reference id |
@@ -2199,18 +2199,9 @@ books or doubling provider calls:
   the table. Shutdown deletes slots owned by the leases this process still
   holds, so a restart does not inherit them for the rest of the TTL.
   Paradee sections share `TTS_PARADEE_FANOUT` (default 3). Any other stock
-  provider (OpenRouter, Gemini, Grok) shares a cap of 5. Fish take-home
-  still skips its Fish permit when the book is pinned to Modal, so a GPU
-  call does not spend a Fish seat.
+  provider (OpenRouter, Gemini, Grok) shares a cap of 5.
 - **The same permits cover the calls that used to skip them.**
-  `synthesizeModalClone` and a warm `synthesizeModalClonePreview` each hold
-  one Modal lane for the HTTP call and release it in `finally`. A full lane
-  throws `ProviderSlotBusyError` before `fetch`. A per-section fan-out still
-  holds one of those lanes around `renderModalCloneBatch`. A book wave does
-  not: the GPU row is the cap, and the wave is one lane. A batch does not
-  take two lanes. A full lane does not fall
-  through to Fish and does not substitute a voice. Live Fish
-  (`beginLiveFish`) holds one of the five account permits until the body
+  Live Fish (`beginLiveFish`) holds one of the five account permits until the body
   ends or the caller cancels, and renews both that permit and the
   `fish_inflight` row. A sixth live request throws. Saved previews stay
   storage reads. A preview or listen that has to synthesize holds the
@@ -3392,7 +3383,7 @@ OpenTelemetry). What exists:
 14. **`ready` means every section index.** A hole is `failed`, progress under 100, audio kept. `download_url` is ready-only.
 15. **No app character allowance on clones.** Usage accounting cannot refuse a book. Provider auth, quota, and billing errors still can.
 16. **Clone cache identity includes the engine variant.** An OmniVoice take is not stored under a Fish key.
-17. **A clone book does not change narrator.** Drama 3 is not called. Fish is a primary engine (`CLONE_TTS_PROVIDER=fish` or a stored `fish` pin), not a fallback. An unfinished book pinned to the removed engine fails without rewriting `provider_pin`.
+17. **A clone book does not change narrator.** Drama 3 is not called. Fish is a primary engine (`CLONE_TTS_PROVIDER=fish` or a stored `fish` pin), not a fallback. A book pinned to the removed engine whose sections are all stored still assembles. A book that still needs a section spoken fails without rewriting `provider_pin`, and retry of that unfinished book is refused.
 
 ---
 

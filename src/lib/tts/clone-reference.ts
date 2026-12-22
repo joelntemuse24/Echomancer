@@ -18,54 +18,6 @@ export interface CloneReference {
   catalogVoiceId: string;
 }
 
-const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
-
-/**
- * Load a clone's reference sample. Called once per book so each section
- * does not re-download it.
- */
-export async function loadCloneReference(
-  catalogVoiceId: string,
-  voiceId: string
-): Promise<CloneReference> {
-  const { queryOne } = await import("@/lib/turso");
-  const { downloadFile } = await import("@/lib/storage");
-  const clone = await queryOne<{
-    sample_storage_path: string | null;
-    reference_transcript: string | null;
-    user_id: string | null;
-  }>(
-    `SELECT sample_storage_path, reference_transcript, user_id FROM cloned_voices
-     WHERE id = ? AND fish_voice_id = ? AND deleted_at IS NULL LIMIT 1`,
-    [catalogVoiceId.slice("clone:".length), voiceId]
-  );
-  if (!clone?.sample_storage_path) {
-    throw new ModalCloneReferenceError("Clone reference sample is unavailable");
-  }
-  const audio = await downloadFile(clone.sample_storage_path);
-  if (!audio.length || audio.length > MAX_REFERENCE_BYTES) {
-    throw new ModalCloneReferenceError(
-      "Clone reference must be between 1 byte and 15 MiB"
-    );
-  }
-  let transcript = (clone.reference_transcript ?? "").trim();
-  if (!transcript) {
-    const { ensureCloneReferenceTranscript } = await import(
-      "@/lib/tts/clone-reference-transcript"
-    );
-    transcript = await ensureCloneReferenceTranscript({
-      cloneId: catalogVoiceId.slice("clone:".length),
-      audio,
-    });
-  }
-  return {
-    audio,
-    transcript,
-    userId: clone.user_id || "anonymous",
-    catalogVoiceId,
-  };
-}
-
 /** Product narration rate. 900 characters a minute. */
 export const CLONE_CHARS_PER_AUDIO_MINUTE = 900;
 
