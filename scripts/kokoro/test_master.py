@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import shutil
 import struct
 import sys
 import time
@@ -54,6 +55,7 @@ def test_peak_gain_only_attenuates_a_hot_take() -> None:
     assert peak_safe_gain_db(hot, -1.5) < -0.5
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required to encode")
 def test_fast_encode_writes_mp3_and_skips_loudnorm() -> None:
     wav = tone_wav(0.3, seconds=1.2)
     started = time.perf_counter()
@@ -66,6 +68,7 @@ def test_fast_encode_writes_mp3_and_skips_loudnorm() -> None:
     assert elapsed < 2.0
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required to encode")
 def test_two_lengths_share_the_same_peak_ceiling() -> None:
     short, _ = master_wav(tone_wav(0.4, seconds=0.6), 0.6, FAST_RECIPE)
     long, _ = master_wav(tone_wav(0.4, seconds=2.4), 2.4, FAST_RECIPE)
