@@ -59,13 +59,16 @@ export function arthurRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torc
 /**
  * Take-home cache identity with the worker's runtime and speed 1.0.
  * Length-bucketed lookup is the Kokoro default, so the key does not name a
- * pinned style row. Prosody G, when on, is appended by {@link arthurCacheVariant}.
+ * pinned style row. Track 8 is part of the identity (`-t8`). Prosody G, when
+ * on, is appended by {@link arthurCacheVariant}.
  */
 /** Gentle loudnorm-only mastering. Bumped so over-mastered takes are not replayed. */
 export const ARTHUR_MASTER_CACHE_SUFFIX = "-masterLoud";
+/** Track 8 duration and F0/N shaping. Pre-Track-8 takes must not replay. */
+export const ARTHUR_PROSODY_CACHE_SUFFIX = "-t8";
 
 export function arthurCacheIdentity(env: KokoroEnv = process.env): string {
-  return `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-${arthurRuntimeLabel(env)}-speed${ARTHUR_KOKORO_SPEED.toFixed(3)}${KOKORO_PRONUNCIATION_SUFFIX}${ARTHUR_MASTER_CACHE_SUFFIX}`;
+  return `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-${arthurRuntimeLabel(env)}-speed${ARTHUR_KOKORO_SPEED.toFixed(3)}${KOKORO_PRONUNCIATION_SUFFIX}${ARTHUR_MASTER_CACHE_SUFFIX}${ARTHUR_PROSODY_CACHE_SUFFIX}`;
 }
 
 export const ARTHUR_CACHE_VARIANT = arthurCacheIdentity({});

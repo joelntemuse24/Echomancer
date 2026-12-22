@@ -12,6 +12,7 @@ import { DREW_NATIVE_KOKORO_SPEED } from "@/lib/tts/drew-voice";
 import {
   ARTHUR_CACHE_VARIANT,
   ARTHUR_KOKORO_SPEED,
+  ARTHUR_PROSODY_CACHE_SUFFIX,
   ARTHUR_PROVIDER_VOICE_ID,
   ARTHUR_WEIGHTS_ID,
   arthurCacheIdentity,
@@ -89,14 +90,16 @@ describe("arthur voice", () => {
     expect(ARTHUR_KOKORO_SPEED).toBe(1);
     expect(arthurKokoroSpeed(1)).toBe(1);
     expect(arthurKokoroSpeed(1)).not.toBe(DREW_NATIVE_KOKORO_SPEED);
+    expect(ARTHUR_PROSODY_CACHE_SUFFIX).toBe("-t8");
     expect(ARTHUR_CACHE_VARIANT).toBe(
-      `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-masterLoud`
+      `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-masterLoud-t8`
     );
     expect(ARTHUR_CACHE_VARIANT).not.toContain("style");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("0.880");
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toContain(
-      "-onnx-speed1.000-g2plex1-masterLoud"
+      "-onnx-speed1.000-g2plex1-masterLoud-t8"
     );
+    expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toMatch(/-t8$/);
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(ARTHUR_CACHE_VARIANT);
     expect(sectionMasterChain(null, "arthur")).toBe("arthur");
     expect(sectionMasterChain(null, "drew")).toBe("podcast");
@@ -191,13 +194,24 @@ describe("arthur voice", () => {
     const arthur = readFileSync(path.join(process.cwd(), "scripts/sowell/arthur.py"), "utf8");
     expect(arthur).toContain('ARTHUR_LANG_CODE = "b"');
     expect(arthur).toContain("ARTHUR_SPEED = 1.0");
+    expect(arthur).toContain("def arthur_track8_forward");
+    expect(arthur).toContain("ARTHUR_TRACK8_SPEED_SCALE = 1.06");
     expect(arthur).not.toContain("0.88");
+    const onnxExport = readFileSync(
+      path.join(process.cwd(), "scripts/sowell/onnx_export.py"),
+      "utf8"
+    );
+    expect(onnxExport).toContain("class ArthurTrack8ForONNX");
+    expect(onnxExport).toContain("arthur_track8_forward");
+    expect(onnxExport).toContain('"prosody": ARTHUR_TRACK8_PROSODY');
     const style = readFileSync(path.join(process.cwd(), "scripts/sowell/style.py"), "utf8");
     expect(style).toContain("ARTHUR_VOICE_ID");
     expect(style).toContain("return None");
     const engine = readFileSync(path.join(process.cwd(), "scripts/sowell/engine.py"), "utf8");
     expect(engine).toContain("lang_code=ARTHUR_LANG_CODE");
     expect(engine).toContain("Length-bucketed lookup");
+    expect(engine).toContain("arthur_track8_forward");
+    expect(engine).toContain("voice == ARTHUR_VOICE_ID");
     const onnx = readFileSync(path.join(process.cwd(), "scripts/sowell/onnx_engine.py"), "utf8");
     expect(onnx).toContain('arthur_speed(speed), "b"');
     const gpu = readFileSync(path.join(process.cwd(), "modal/kokoro_gpu_worker.py"), "utf8");

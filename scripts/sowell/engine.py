@@ -56,7 +56,10 @@ from arthur import (
     ARTHUR_LANG_CODE,
     ARTHUR_VOICE_ID,
     ArthurPackError,
+    arthur_phoneme_input_ids,
     arthur_speed,
+    arthur_style_row,
+    arthur_track8_forward,
     check_arthur_assets,
     load_kmodel as load_arthur_kmodel,
     load_voice_pack as load_arthur_voice_pack,
@@ -465,10 +468,26 @@ class SowellEngine:
                 # No recipe: the stock infer, with nothing wrapped. That is
                 # the bit-identical path. A recipe edits F0 inside that same
                 # call and then puts the predictor methods back.
+                # Arthur's default forward is Track 8, the same graph
+                # `arthur.onnx` exports, so the L4 PyTorch take matches ONNX.
                 if recipe is None:
-                    output = pipeline_cls.infer(
-                        pipeline.model, phonemes, pack, kokoro_speed
-                    )
+                    if voice == ARTHUR_VOICE_ID:
+                        ids_t = arthur_phoneme_input_ids(pipeline.model, phonemes)
+                        audio, pred_dur = arthur_track8_forward(
+                            pipeline.model,
+                            ids_t,
+                            arthur_style_row(pack, phonemes),
+                            kokoro_speed,
+                        )
+                        output = type(
+                            "ArthurTrack8Output",
+                            (),
+                            {"audio": audio, "pred_dur": pred_dur},
+                        )()
+                    else:
+                        output = pipeline_cls.infer(
+                            pipeline.model, phonemes, pack, kokoro_speed
+                        )
                 else:
                     with prosody_hooks(
                         pipeline.model,

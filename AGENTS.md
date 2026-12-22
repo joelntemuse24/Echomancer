@@ -645,9 +645,14 @@ sends the requested pace and the container does **not** apply Drew's 0.88
 multiply (`scripts/sowell/arthur.py` → `arthur_speed`). His voice pack is
 length-bucketed `(510, 1, 256)` and is indexed with `pack[phoneme_count - 1]`.
 Do not pin Drew's style row 300. Phonemes are British (`lang_code='b'`) on
-the PyTorch GPU path, the Modal CPU ONNX path, and Contabo. The take-home
+the PyTorch GPU path, the Modal CPU ONNX path, and Contabo. Track 8
+(`scripts/sowell/arthur.py` → `arthur_track8_forward`) is the default
+Arthur forward on both the ONNX export and the L4 PyTorch path: duration
+is divided by `speed * 1.06`, punctuation is lengthened, long content
+phonemes are damped, and voiced F0/N are expanded. `ARTHUR_SPEED` and
+`x-kokoro-speed: 1.0` stay unchanged. The take-home
 cache key is `arthur-kokoro82m-ft-screwtape-ep6-` plus the runtime,
-`speed1.000`, the pronunciation suffix, and `-masterLoud`. Arthur stores a take only when
+`speed1.000`, the pronunciation suffix, `-masterLoud`, and `-t8`. Arthur stores a take only when
 `x-kokoro-speed` and `x-kokoro-runtime` match that key. Missing Arthur
 weights answer 503 `ARTHUR_UNAVAILABLE`. The L4 snapshot loads Arthur at
 boot with Drew.
