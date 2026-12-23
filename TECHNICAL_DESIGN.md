@@ -2039,7 +2039,9 @@ retry or failed row written during the playlist wait is not replaced, and
 is bounded (`LIVE_PLAYLIST_WAIT_MS`, default 2s). The first section-0
 publish copies the MP3 without a dest HEAD, and once this process has
 written `live.m3u8` the first-audio gate trusts that write instead of
-HEADing the playlist again. If `live.m3u8` is still
+HEADing the playlist again. A local playlist rewrite writes a sibling
+temp file and renames it over `live.m3u8`, so a reader never sees the
+empty file `writeFile` leaves while it replaces the previous body. If `live.m3u8` is still
 missing, section 0 is persisted as `mastering` with the stored playNow MP3
 and no `rawPath`. The next tick promotes that row from the stored file,
 repairs the playlist, and publishes section 0 `ready`. The flush exists
