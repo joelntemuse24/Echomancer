@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   kokoroFairQuota,
   lanesForSameWaves,
+  kokoroGpuOpeningLaneBudget,
   kokoroOpeningLaneBudget,
   planKokoroBookLanes,
   runRollingRenderPool,
@@ -572,6 +573,21 @@ describe("Kokoro opening lane budget", () => {
         section0Settled: true,
         section0Started: false,
         section1Started: false,
+      })
+    ).toBe(17);
+  });
+
+  it("holds one L4 lane until this tick's first L4 reply, then the full share", () => {
+    expect(
+      kokoroGpuOpeningLaneBudget({
+        full: 17,
+        l4ConfirmedThisTick: false,
+      })
+    ).toBe(1);
+    expect(
+      kokoroGpuOpeningLaneBudget({
+        full: 17,
+        l4ConfirmedThisTick: true,
       })
     ).toBe(17);
   });

@@ -13,10 +13,11 @@
  * the section again.
  *
  * This module is deliberately *not* a `TtsProviderAdapter`. The L4 is never
- * the narrator of a book: it renders sections once the warm probe is ready,
- * and the pool decides per section. A section it cannot serve
- * (busy, 5xx, cold, timeout) throws `KokoroGpuUnavailableError`, and the
- * caller renders that same section on the CPU fleet instead.
+ * the narrator of a book: the pool sends section 0 straight to this endpoint,
+ * which restores the GPU snapshot and returns that section's audio in the
+ * same request. A section it cannot serve (busy, 5xx, cold, timeout) throws
+ * `KokoroGpuUnavailableError`, and the caller renders that same section on
+ * the CPU fleet instead.
  */
 
 import {
@@ -92,10 +93,10 @@ export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | n
  *
  * The worker's `KOKORO_RUNTIME` does not gate this. The Contabo fleet runs
  * ONNX on Modal CPU (and the local section-0 opener), while the L4 class
- * serves the torch graph. When this returns true, every Kokoro book warms
- * the L4 and, once the probe reports ready, renders every section there,
- * including 0 and 1, for Drew, Esther, Walter, and Arthur. A failed warm
- * falls back to the CPU fleet and the local opener, except when
+ * serves the torch graph. When this returns true, every Kokoro book sends
+ * section 0 straight to the L4 and renders every later section there too,
+ * for Drew, Esther, Walter, and Arthur. A hard L4 miss falls back to the
+ * CPU fleet and the local opener, except when
  * `kokoroGpuRequiredForDrewProsody` is true. The L4 take is checked against
  * the L4 contract (`x-kokoro-engine: gpu`, torch runtime), not against the
  * worker's CPU runtime, so an ONNX worker can store it.
@@ -157,7 +158,7 @@ export function resetKokoroGpuBooksForTests(): void {
 }
 
 /**
- * Lanes this book may hold after the L4 is ready. The budget is the book's
+ * Lanes this book may hold on the L4. The budget is the book's
  * claim width, capped by this process's host in-flight bound.
  */
 export function kokoroGpuLaneBudget(
@@ -184,67 +185,6 @@ export function releaseKokoroGpuFleetSlot(): void {
 export function resetKokoroGpuFleetSlotsForTests(): void {
   kokoroGpuFleetInFlight = 0;
   kokoroGpuBooks.clear();
-}
-
-export type KokoroGpuProbe = {
-  /** The container answered, so it is serving now. */
-  ready: boolean;
-  /** It answered a warm ping without rendering, i.e. the model is loaded. */
-  warm: boolean;
-};
-
-/**
- * Ask the L4 whether it is serving. One light POST, no audio.
- *
- * This is the same `{warm:true}` the class answers without touching the
- * model, so it starts a restore rather than waiting for one.
- *
- * Pool start fires this unawaited with a 120s wait so a cold restore can
- * finish. CPU and the local opener stay idle while that probe is in flight.
- * Aborting the client does **not** cancel the Modal placement. `signal` is
- * the job's own cancel, so a stopped book aborts at once.
- */
-export async function probeKokoroGpu(opts: {
-  env?: NodeJS.ProcessEnv;
-  fetchImpl?: typeof fetch;
-  /**
-   * How long to hold the POST open, in milliseconds. Pool start uses 120s
-   * so a cold restore can finish. CPU and the local opener stay idle while
-   * that probe is in flight.
-   */
-  timeoutMs: number;
-  /** The job's cancel signal. A stopped book stops waiting immediately. */
-  signal?: AbortSignal;
-}): Promise<KokoroGpuProbe> {
-  const env = opts.env ?? process.env;
-  const url = kokoroGpuUrl(env);
-  const token = kokoroGpuToken(env);
-  if (!url || !token) return { ready: false, warm: false };
-  const fetchImpl = opts.fetchImpl ?? fetch;
-  const timeoutMs = Math.max(1_000, opts.timeoutMs);
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = opts.signal
-    ? AbortSignal.any([timeout, opts.signal])
-    : timeout;
-  try {
-    const response = await fetchImpl(url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ warm: true }),
-      signal,
-    });
-    if (!response.ok) return { ready: false, warm: false };
-    const payload = (await response.json().catch(() => null)) as
-      | { ok?: unknown; state?: unknown }
-      | null;
-    const warm = payload?.ok === true && payload?.state === "warm";
-    return { ready: warm, warm };
-  } catch {
-    return { ready: false, warm: false };
-  }
 }
 
 /**
