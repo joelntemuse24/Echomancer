@@ -708,7 +708,7 @@ describe("per-section live parts", () => {
     vi.restoreAllMocks();
   });
 
-  it("publishes section 0 without a dest HEAD after the copy", async () => {
+  it("publishes section 0 without a dest HEAD", async () => {
     const jobId = "live-section-first-publish-heads";
     const audio = Buffer.from("section-bytes");
     await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
@@ -727,10 +727,35 @@ describe("per-section live parts", () => {
         durationSeconds: 2,
       },
     ]);
-    expect(heads.filter((key) => key.endsWith("/live/0000.mp3"))).toHaveLength(1);
+    expect(heads.filter((key) => key.endsWith("/live/0000.mp3"))).toHaveLength(0);
     expect((await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")).toContain(
       "live/0000.mp3"
     );
+    vi.restoreAllMocks();
+  });
+
+  it("does not re-read live.m3u8 after this process has written it", async () => {
+    const jobId = "live-section-playlist-memory";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    const segments: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    await syncLiveSectionPlaylist(jobId, segments);
+    const downloads: string[] = [];
+    const originalDownload = storage.downloadFile;
+    vi.spyOn(storage, "downloadFile").mockImplementation(async (key) => {
+      downloads.push(key);
+      return originalDownload(key);
+    });
+    await syncLiveSectionPlaylist(jobId, segments);
+    expect(downloads.filter((key) => key.endsWith("/live.m3u8"))).toHaveLength(0);
     vi.restoreAllMocks();
   });
 

@@ -222,6 +222,76 @@ const builds = new Map<string, {
 }>();
 let preparingSelection = false;
 
+/**
+ * Prepared reference bytes for clones this process already loaded.
+ * Keyed by the stored row, so a rebuilt clip misses. Bounded because a
+ * worker stays up across many books.
+ */
+const PREPARED_REFERENCE_CACHE_MAX = 8;
+const preparedReferences = new Map<string, OmniVoicePrepared>();
+const preparedLoads = new Map<string, Promise<Buffer | null>>();
+
+function preparedReferenceKey(
+  cloneId: string,
+  voiceId: string,
+  row: Pick<StoredRef, "omnivoice_ref_path" | "omnivoice_ref_transcript" | "omnivoice_pace">
+): string {
+  return JSON.stringify([
+    cloneId,
+    voiceId,
+    row.omnivoice_ref_path,
+    (row.omnivoice_ref_transcript ?? "").trim(),
+    Number(row.omnivoice_pace),
+  ]);
+}
+
+function readPreparedReference(key: string): OmniVoicePrepared | null {
+  const hit = preparedReferences.get(key);
+  if (!hit) return null;
+  preparedReferences.delete(key);
+  preparedReferences.set(key, hit);
+  return hit;
+}
+
+function rememberPreparedReference(key: string, prepared: OmniVoicePrepared): void {
+  preparedReferences.delete(key);
+  preparedReferences.set(key, prepared);
+  while (preparedReferences.size > PREPARED_REFERENCE_CACHE_MAX) {
+    const oldest = preparedReferences.keys().next();
+    if (oldest.done) break;
+    preparedReferences.delete(oldest.value);
+  }
+}
+
+/** Drop cached reference bytes. Tests reuse clone ids across cases. */
+export function resetOmniVoiceReferenceCacheForTests(): void {
+  preparedReferences.clear();
+  preparedLoads.clear();
+}
+
+async function loadStoredReferenceAudio(
+  key: string,
+  path: string
+): Promise<Buffer | null> {
+  const pending = preparedLoads.get(key);
+  if (pending) return pending;
+  const load = (async () => {
+    try {
+      const audio = await downloadFile(path);
+      if (audio.length > 0 && audio.length <= MAX_REFERENCE_BYTES) return audio;
+      return null;
+    } catch {
+      return null;
+    }
+  })();
+  preparedLoads.set(key, load);
+  try {
+    return await load;
+  } finally {
+    if (preparedLoads.get(key) === load) preparedLoads.delete(key);
+  }
+}
+
 /** At most one speculative CPU reference build per worker. */
 export async function prepareOwnedOmniVoiceReference(userId: string, catalogVoiceId: string): Promise<void> {
   if (preparingSelection || !catalogVoiceId.startsWith("clone:")) return;
@@ -310,21 +380,31 @@ async function loadReference(
     row.omnivoice_ref_transcript
   ) {
     if (selectionOwner !== undefined) return;
-    try {
-      const audio = await downloadFile(row.omnivoice_ref_path);
-      if (audio.length > 0 && audio.length <= MAX_REFERENCE_BYTES) {
-        const pace = Number(row.omnivoice_pace);
-        return preparedFrom(
-          opts.catalogVoiceId,
-          userId,
-          audio,
-          row.omnivoice_ref_transcript.trim(),
-          Number.isFinite(pace) ? pace : null
-        );
-      }
-    } catch {
-      /* The stored clip is gone. Build it again from the sample. */
+    const cacheKey = preparedReferenceKey(cloneId, opts.voiceId, row);
+    const cached = readPreparedReference(cacheKey);
+    if (cached) {
+      return preparedFrom(
+        opts.catalogVoiceId,
+        userId,
+        cached.audio,
+        cached.transcript,
+        cached.pace
+      );
     }
+    const audio = await loadStoredReferenceAudio(cacheKey, row.omnivoice_ref_path);
+    if (audio) {
+      const pace = Number(row.omnivoice_pace);
+      const prepared = preparedFrom(
+        opts.catalogVoiceId,
+        userId,
+        audio,
+        row.omnivoice_ref_transcript.trim(),
+        Number.isFinite(pace) ? pace : null
+      );
+      rememberPreparedReference(cacheKey, prepared);
+      return prepared;
+    }
+    /* The stored clip is gone. Build it again from the sample. */
   }
 
   const key = JSON.stringify([cloneId, opts.voiceId, userId, samplePath, storedTranscript]);
@@ -484,7 +564,16 @@ async function buildReference(
       sourceTranscript: cut.transcript,
       fillTranscript: storedTranscript ? null : cut.transcript,
     });
-    return preparedFrom(opts.catalogVoiceId, userId, sample, cut.transcript, 1);
+    const prepared = preparedFrom(opts.catalogVoiceId, userId, sample, cut.transcript, 1);
+    rememberPreparedReference(
+      preparedReferenceKey(cloneId, opts.voiceId, {
+        omnivoice_ref_path: samplePath,
+        omnivoice_ref_transcript: cut.transcript,
+        omnivoice_pace: 1,
+      }),
+      prepared
+    );
+    return prepared;
   }
   if (cut.kind === "window") {
     // A clip that is the whole sample has no other pace to be compared with.
@@ -514,6 +603,22 @@ async function buildReference(
         sourceTranscript: cut.transcript || cut.clipTranscript,
         fillTranscript: storedTranscript ? null : cut.transcript || cut.clipTranscript,
       });
+      const prepared = preparedFrom(
+        opts.catalogVoiceId,
+        userId,
+        cut.audio,
+        cut.clipTranscript,
+        pace
+      );
+      rememberPreparedReference(
+        preparedReferenceKey(cloneId, opts.voiceId, {
+          omnivoice_ref_path: uploaded.path,
+          omnivoice_ref_transcript: cut.clipTranscript,
+          omnivoice_pace: pace,
+        }),
+        prepared
+      );
+      return prepared;
     }
     return preparedFrom(opts.catalogVoiceId, userId, cut.audio, cut.clipTranscript, pace);
   }
@@ -535,11 +640,20 @@ async function buildReference(
     sourceTranscript: source || cut.clipTranscript,
     fillTranscript: storedTranscript ? null : source || cut.clipTranscript || null,
   });
-  return preparedFrom(
+  const prepared = preparedFrom(
     opts.catalogVoiceId,
     userId,
     cut.audio,
     cut.clipTranscript || source,
     1
   );
+  rememberPreparedReference(
+    preparedReferenceKey(cloneId, opts.voiceId, {
+      omnivoice_ref_path: uploaded.path,
+      omnivoice_ref_transcript: cut.clipTranscript || source,
+      omnivoice_pace: 1,
+    }),
+    prepared
+  );
+  return prepared;
 }

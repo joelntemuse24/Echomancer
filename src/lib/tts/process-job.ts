@@ -213,6 +213,7 @@ import {
   liveJoinAwaitMs,
   liveJoinCovers,
   liveJoinIncludesSection,
+  livePlaylistWritten,
   playlistUsesSectionParts,
   resumeLiveJoin,
   sealLiveJoinUploads,
@@ -1085,6 +1086,7 @@ async function repairLivePlaylist(opts: {
       err instanceof Error ? err.message : err
     );
   });
+  if (!opts.flush && livePlaylistWritten(opts.jobId)) return true;
   if (!opts.flush && (await fileExists(playlistPath))) return true;
   await extendLiveJoin({
     jobId: opts.jobId,
@@ -1099,6 +1101,7 @@ async function repairLivePlaylist(opts: {
       err instanceof Error ? err.message : err
     );
   });
+  if (livePlaylistWritten(opts.jobId)) return true;
   return fileExists(playlistPath);
 }
 
@@ -1363,6 +1366,19 @@ async function stageOmniVoiceWave(opts: {
   }
   const refAt = Date.now();
   const warmAt = Date.now();
+  // The warm starts with the tick. Time it on its own clock: awaiting it
+  // beside the reference made both log lines report the slower of the two.
+  // An in-flight warm is joined again immediately before the POST.
+  const warm = opts.warm ?? awaitOmniVoiceWarm(opts.userId).catch(() => undefined);
+  let warmDoneAt: number | null = null;
+  void Promise.resolve(warm).then(
+    () => {
+      warmDoneAt = Date.now();
+    },
+    () => {
+      warmDoneAt = Date.now();
+    }
+  );
   let prepared: OmniVoicePrepared;
   try {
     const reference = opts.prepared
@@ -1371,10 +1387,7 @@ async function stageOmniVoiceWave(opts: {
           catalogVoiceId: opts.catalogVoiceId,
           voiceId: opts.voiceId,
         });
-    const [loaded] = await Promise.all([
-      reference,
-      (opts.warm ?? awaitOmniVoiceWarm(opts.userId)).catch(() => undefined),
-    ]);
+    const loaded = await reference;
     if (loaded instanceof Error) throw loaded;
     prepared = loaded;
   } catch (err) {
@@ -1399,8 +1412,9 @@ async function stageOmniVoiceWave(opts: {
   }
   const pace = omnivoiceTakehomeSpeed(opts.narrationSpeed, prepared.pace);
   opts.onPace?.(pace, prepared.pace, prepared);
+  const warmMs = warmDoneAt == null ? "pending" : String(warmDoneAt - warmAt);
   console.log(
-    `[Job ${opts.jobId}] omnivoice reference ready ms=${Date.now() - refAt} warm_ms=${Date.now() - warmAt} pace=${prepared.pace ?? "na"} speed=${pace.toFixed(2)}`
+    `[Job ${opts.jobId}] omnivoice reference ready ref_ms=${Date.now() - refAt} warm_ms=${warmMs} pace=${prepared.pace ?? "na"} speed=${pace.toFixed(2)}`
   );
   const cacheOn =
     process.env.TTS_SECTION_CACHE !== "0" &&
@@ -2449,6 +2463,10 @@ async function runClaimedTick(
     if (!liveJoinOn) return true;
     if (firstAudioPlaylistWritten) return true;
     const playlistPath = `audiobooks/${jobId}/live.m3u8`;
+    if (livePlaylistWritten(jobId)) {
+      firstAudioPlaylistWritten = true;
+      return true;
+    }
     if (await fileExists(playlistPath)) {
       firstAudioPlaylistWritten = true;
       return true;
@@ -2474,13 +2492,13 @@ async function runClaimedTick(
       // Bound the wait so a hung R2 copy cannot stall `flushSegmentWrites`.
       // Section 0 stays off the player-facing row until `live.m3u8` exists.
       const wrote = await withDeadline(flight, playlistFirstAudioWaitMs());
-      if (wrote === true) {
+      if (wrote === true || livePlaylistWritten(jobId)) {
         firstAudioPlaylistWritten = true;
         return true;
       }
       if (isLiveJoinTimedOut(wrote)) playlistWaitTimedOut = true;
     }
-    if (await fileExists(playlistPath)) {
+    if (livePlaylistWritten(jobId) || (await fileExists(playlistPath))) {
       firstAudioPlaylistWritten = true;
       return true;
     }

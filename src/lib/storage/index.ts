@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "fs/promises";
 import path from "path";
 import { createReadStream } from "fs";
@@ -12,6 +13,19 @@ import {
 } from "@/lib/storage/byte-range";
 
 const STORAGE_ROOT = process.env.STORAGE_PATH || (process.env.VERCEL ? "/tmp" : "./data/storage");
+
+/** Replace a local object without exposing a truncated file to readers. */
+async function writeLocalObject(filePath: string, buffer: Buffer): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(tmpPath, buffer);
+    await fs.rename(tmpPath, filePath);
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
+}
 
 // Ensure storage directories exist
 const DIRECTORIES = ["pdfs", "audiobooks", "previews", "clones", "tts-cache"];
@@ -64,10 +78,12 @@ export async function uploadFile(
       abortSignal: options?.abortSignal,
     });
   } else {
-    // Dev-only local fallback
+    // Dev-only local fallback. `writeFile` truncates first, so a reader
+    // during a playlist rewrite can observe an empty `live.m3u8`. Write a
+    // sibling temp file and rename it over the object, which replaces the
+    // previous bytes in one step.
     const filePath = path.join(STORAGE_ROOT, storagePath);
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, buffer);
+    await writeLocalObject(filePath, buffer);
   }
 
   return {
@@ -305,6 +321,10 @@ async function listLocalFiles(
       if (entry.isDirectory()) {
         return listLocalFiles(filesystemPath, storagePath);
       }
+      // In-progress local uploads land on a sibling `*.tmp` and are renamed
+      // into place. A list during that write must not treat the temp as an
+      // object.
+      if (entry.isFile() && entry.name.endsWith(".tmp")) return [];
       return entry.isFile() ? [storagePath] : [];
     })
   );

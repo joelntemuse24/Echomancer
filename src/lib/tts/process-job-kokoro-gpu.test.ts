@@ -1608,11 +1608,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
       expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(false);
       releaseSection0();
       await vi.waitFor(async () => {
-        expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(true);
         expect((await jobRow(JOB_ID))?.first_section_at).toEqual(expect.any(Number));
+        const playlist = (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString("utf8");
+        expect(playlist).toContain("live/0000.mp3");
       }, { timeout: 15_000, interval: 50 });
-      const playlist = (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString("utf8");
-      expect(playlist).toContain("live/0000.mp3");
     } finally {
       releaseSection0();
       await tick.catch(() => undefined);
