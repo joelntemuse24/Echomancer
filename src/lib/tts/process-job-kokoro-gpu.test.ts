@@ -7,6 +7,7 @@
  * not mocked: it is the production one, posting to `KOKORO_GPU_URL`.
  */
 
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   USER_A,
@@ -28,17 +29,17 @@ import {
 import { downloadFile, fileExists } from "@/lib/storage";
 import { resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { execute } from "@/lib/turso";
-import { wordCount } from "@/lib/tts/narration-pace";
 
-const JOB_ID = "dddddddd-0000-4000-8000-0000000000aa";
+/** Fresh id per case. A late tick from the previous case must not halt this one. */
+let JOB_ID = "dddddddd-0000-4000-8000-0000000000aa";
 const GPU_URL = "https://acme--echomancer-sowell-gpuspeaker.modal.run";
 
-/** Over 5,000 words, so a configured L4 is eligible. */
+/** Multi-section book used by the L4 handoff cases. */
 const BOOK_TEXT = Array.from({ length: 6 }, (_, i) =>
   `Chapter ${i + 1}. ${"The harbor was quiet after the rain. ".repeat(150)}`
 ).join("\n\n");
 
-/** Under 5,000 words, so the book stays on the CPU fleet. */
+/** Short book: still L4-eligible when the endpoint is configured. */
 const SHORT_BOOK_TEXT = "The harbor was quiet after the rain. ".repeat(40);
 
 /** A real 16-bit mono WAV, so the silence guard and the duration read work. */
@@ -122,8 +123,30 @@ function segmentsOf(row: { segments_json?: string | null } | null | undefined) {
   }>).sort((a, b) => a.index - b.index);
 }
 
+/**
+ * Drop only the lease this tick holds. Tests reuse one job id, and a late
+ * GPU callback from the previous case must not cancel the next case's row.
+ */
+async function cancelHeldLease(jobId: string, leaseToken: string): Promise<void> {
+  await execute(
+    `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
+       lease_expires_at = NULL
+     WHERE id = ? AND processing_lease_token = ?`,
+    [jobId, leaseToken]
+  );
+}
+
+async function heldLeaseToken(jobId: string): Promise<string> {
+  const token = (await jobRow(jobId))?.processing_lease_token;
+  if (typeof token !== "string" || token.length === 0) {
+    throw new Error(`job ${jobId} has no processing lease`);
+  }
+  return token;
+}
+
 beforeEach(async () => {
   vi.restoreAllMocks();
+  JOB_ID = randomUUID();
   await resetDatabase();
   process.env.TTS_SECTION_QA_ENABLED = "0";
   delete process.env.TTS_SECTIONS_PER_TICK;
@@ -263,11 +286,6 @@ function gpuFetch(opts: {
 
 
 describe("Kokoro L4 handoff through the real tick", () => {
-  it("uses a book over 5,000 words as the L4 eligibility line", () => {
-    expect(wordCount(BOOK_TEXT)).toBeGreaterThan(5_000);
-    expect(wordCount(SHORT_BOOK_TEXT)).toBeLessThanOrEqual(5_000);
-  });
-
   it("renders sections 0 and later on a warm L4", async () => {
     await seedKokoroJob();
     const cpu = await installCpuAdapter();
@@ -484,19 +502,61 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(fetchMock.mock.calls.filter((c) => String(c[0]) === GPU_URL)).toHaveLength(0);
   });
 
-  it("does not warm the L4 for a book of 5,000 words or fewer", async () => {
-    await seedKokoroJob({ text: SHORT_BOOK_TEXT });
-    const cpu = await installCpuAdapter();
-    await stubConcat();
-    const { gpuCalls } = gpuFetch({ warm: true });
+  it("warms the L4 for a short Kokoro book of any listed voice", async () => {
+    const cases: Array<{
+      id: string;
+      provider: "drew" | "heart" | "arthur" | "sowell";
+      providerVoiceId: string;
+    }> = [
+      {
+        id: "dddddddd-0000-4000-8000-0000000000d1",
+        provider: "drew",
+        providerVoiceId: "drew",
+      },
+      {
+        id: "dddddddd-0000-4000-8000-0000000000d2",
+        provider: "heart",
+        providerVoiceId: "af_heart",
+      },
+      {
+        id: "dddddddd-0000-4000-8000-0000000000d3",
+        provider: "arthur",
+        providerVoiceId: "arthur",
+      },
+      {
+        id: "dddddddd-0000-4000-8000-0000000000d4",
+        provider: "sowell",
+        providerVoiceId: "am_sowell",
+      },
+    ];
 
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    for (const c of cases) {
+      await resetDatabase();
+      await seedKokoroJob({
+        id: c.id,
+        provider: c.provider,
+        providerVoiceId: c.providerVoiceId,
+        text: SHORT_BOOK_TEXT,
+      });
+      const cpu = await installCpuAdapter(c.provider);
+      await stubConcat();
+      const { gpuCalls } = gpuFetch({ warm: true });
 
-    const row = await jobRow(JOB_ID);
-    const total = Number(row?.total_sections ?? 0);
-    expect(cpu.calls).toHaveLength(total);
-    expect(gpuCalls).toHaveLength(0);
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      await processTakehomeTick(c.id, { deadlineMs: Date.now() + 60_000 });
+
+      const row = await jobRow(c.id);
+      const total = Number(row?.total_sections ?? 0);
+      expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+      expect(gpuCalls.some((call) => call.warm)).toBe(true);
+      const gpuSections = gpuCalls
+        .filter((call) => !call.warm)
+        .map((call) => call.sectionIndex)
+        .filter((index): index is number => index != null);
+      expect(gpuSections).toContain(0);
+      expect(gpuSections).toHaveLength(total);
+      expect(cpu.calls).toHaveLength(0);
+    }
   });
 
   it("hands later sections of an ONNX worker to the L4 once the warm is ready", async () => {
@@ -812,7 +872,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     }
   });
 
-  it("does not use the local opener on a long book while the L4 is eligible", async () => {
+  it("does not use the local opener while the L4 is eligible", async () => {
     pinOnnx();
     process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
     await seedKokoroJob();
@@ -892,11 +952,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await vi.waitFor(() => {
       expect(gpuCalls.some((call) => call.warm)).toBe(true);
     });
-    await execute(
-      `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
-         lease_expires_at = NULL WHERE id = ?`,
-      [JOB_ID]
-    );
+    await cancelHeldLease(JOB_ID, await heldLeaseToken(JOB_ID));
     releaseCpu?.();
     await tick.catch(() => undefined);
 
@@ -919,15 +975,15 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const started = new Promise<void>((resolve) => {
       renderStarted = resolve;
     });
+    let claimedLease: string | null = null;
     gpuFetch({
       warm: true,
       render: async () => {
         renderStarted?.();
-        await execute(
-          `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
-             lease_expires_at = NULL WHERE id = ?`,
-          [JOB_ID]
-        );
+        await vi.waitFor(() => {
+          expect(claimedLease).toBeTruthy();
+        });
+        await cancelHeldLease(JOB_ID, claimedLease!);
         await renderGate;
         return new Response(new Uint8Array(toneWav()), {
           status: 200,
@@ -948,6 +1004,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
       JOB_ID,
       { deadlineMs: Date.now() + 60_000 }
     );
+    await vi.waitFor(async () => {
+      claimedLease = await heldLeaseToken(JOB_ID);
+    });
     await started;
     releaseRender?.();
     await tick.catch(() => undefined);
@@ -960,7 +1019,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(row?.status).toBe("cancelled");
   });
 
-  it("warms the L4 for a short Drew book when prosody G cannot run on ONNX CPU", async () => {
+  it("warms the L4 for a short Drew book, including when prosody G cannot run on ONNX CPU", async () => {
     pinOnnx();
     process.env.DREW_PROSODY_RULES = "1";
     await seedKokoroJob({ text: SHORT_BOOK_TEXT });
@@ -988,7 +1047,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
     const row = await jobRow(JOB_ID);
-    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const segments = segmentsOf(row);
+    expect(segments.length).toBeGreaterThan(0);
+    expect(segments.every((s) => s.status === "ready")).toBe(true);
     expect(gpuCalls.some((call) => call.warm)).toBe(true);
     expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
     expect(cpu.calls).toHaveLength(0);
@@ -1071,14 +1132,11 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const opener = await import("@/lib/tts/kokoro-local-opener");
     vi.spyOn(opener, "readyKokoroLocalOpener").mockResolvedValue(true);
     vi.spyOn(opener, "synthesizeKokoroLocalOpener").mockImplementation(async () => {
-      await execute(
-        `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
-           lease_expires_at = NULL WHERE id = ?`,
-        [JOB_ID]
-      );
+      await cancelHeldLease(JOB_ID, await heldLeaseToken(JOB_ID));
       throw new Error("local opener busy");
     });
-    const { gpuCalls } = gpuFetch({ warm: true });
+    // A failed L4 warm is what puts section 0 back on the local opener.
+    const { gpuCalls } = gpuFetch({ warm: false });
 
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 }).catch(
@@ -1159,11 +1217,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await vi.waitFor(() => {
       expect(gpuCalls.some((call) => call.warm)).toBe(true);
     });
-    await execute(
-      `UPDATE jobs SET status = 'cancelled', processing_lease_token = NULL,
-         lease_expires_at = NULL WHERE id = ?`,
-      [JOB_ID]
-    );
+    await cancelHeldLease(JOB_ID, await heldLeaseToken(JOB_ID));
     await tick.catch(() => undefined);
 
     const warmCall = fetchMock.mock.calls.find((call) => {

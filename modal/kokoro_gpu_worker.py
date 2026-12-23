@@ -1,4 +1,4 @@
-"""Kokoro on an L4, for the sections after a book's opener.
+"""Kokoro on an L4, for every section of a configured Kokoro book.
 
 Why this is its own app rather than a second class on `echomancer-sowell`:
 that app is CPU-only by construction. Its image asserts there are no CUDA
@@ -8,12 +8,13 @@ fails if the app source mentions a GPU at all. That invariant is worth keeping
 predictable. So the L4 lives here, on the **same image** and the **same
 contract**, and only the device and the Modal app name differ.
 
-What it is for. A warm Kokoro section is ~1.8 s on an L4 against ~18-21 s on
-CPU, but a cold start is a median 27 s and was 84-112 s on 4 of 10 measured
-starts. So the worker never puts this on the first-audio path: section 0 and
-section 1 always render on the CPU fleet, and later sections move here only
-when the book is over 5,000 words and the warm probe reports ready.
-A book whose GPU is not ready finishes on CPU and this app never runs.
+What it is for. A warm Kokoro section is well under a second on an L4 against
+~18-21 s on CPU. GPU snapshot restore is a few seconds, and `@modal.enter(snap=True)`
+runs a 1-word warmup so the first speak after restore does not pay CUDA kernel
+init. When `KOKORO_GPU_URL` is set, the worker warms this class for every
+Kokoro book and, once the probe reports ready, renders sections 0, 1, 2… here.
+A book whose GPU is not ready finishes on CPU (and the local opener, if
+configured), unless Drew or Arthur prosody G cannot run on the ONNX CPU fleet.
 
 fp32 only. fp16 on this model produced non-finite audio in the L4 probe, so
 the dtype is fixed here and the engine refuses to build a half graph.
@@ -348,9 +349,10 @@ def _authorized(request: Request) -> bool:
     timeout=180,
     min_containers=0,
     scaledown_window=scaledown_seconds(),
-    # The model load is the cold start. The worker warms this class beside
-    # the opener sections and keeps CPU rendering until the restore answers.
-    # A snapshot restores the load instead of reading the checkpoint again.
+    # The model load is the cold start. The worker warms this class and holds
+    # CPU and the local opener until the restore answers. A snapshot restores
+    # the load and the 1-word CUDA warmup instead of reading the checkpoint
+    # and compiling kernels again.
     # CPU snapshots block GPU access, and
     # `torch.cuda.is_available()` inside snap=True is False without a GPU
     # snapshot, so the class would refuse to boot. GPU snapshots keep the
@@ -393,18 +395,57 @@ class GpuSpeaker:
         self._snap_mono = time.monotonic()
         self.engine = SowellEngine()
         self.engine.load(Path(PACK), Path(MANIFEST), device=self.device)
-        if not self.engine.load_drew():
+        drew_ready = self.engine.load_drew()
+        if not drew_ready:
             print(
                 "[drew] weights unavailable at boot; the next Drew request loads them",
                 flush=True,
             )
         # Arthur is captured in the same GPU snapshot as Drew, so a restore
         # does not pay his disk read on the first British section.
-        if not self.engine.load_arthur():
+        arthur_ready = self.engine.load_arthur()
+        if not arthur_ready:
             print(
                 "[arthur] weights unavailable at boot; the next Arthur request loads them",
                 flush=True,
             )
+        # Load alone leaves CUDA kernels uncompiled. A 1-word forward on this
+        # lane bakes that init into the GPU memory snapshot.
+        self._warmup_cuda(drew_ready=drew_ready, arthur_ready=arthur_ready)
+
+    def _warmup_cuda(self, *, drew_ready: bool, arthur_ready: bool) -> None:
+        """Speak one word on each loaded kmodel, then drop the temporary take.
+
+        Heart and Walter share the stock graph. Drew and Arthur have their own
+        checkpoints, so each loaded voice runs once. `prosody=""` keeps Arthur
+        on Track 8, which is the default production forward.
+        """
+        import gc
+
+        import torch
+
+        from arthur import ARTHUR_VOICE_ID
+        from drew import DREW_VOICE_ID
+        from pack import HEART_VOICE_ID, SOWELL_VOICE_ID
+
+        voices = [HEART_VOICE_ID, SOWELL_VOICE_ID]
+        if drew_ready:
+            voices.append(DREW_VOICE_ID)
+        if arthur_ready:
+            voices.append(ARTHUR_VOICE_ID)
+        for voice in voices:
+            wav, report = self.engine.speak(
+                "Hi",
+                Path(PACK),
+                Path(MANIFEST),
+                voice=voice,
+                speed=1.0,
+                prosody="",
+            )
+            del wav
+            del report
+        torch.cuda.synchronize()
+        gc.collect()
 
     @modal.enter()
     def open_gate(self) -> None:

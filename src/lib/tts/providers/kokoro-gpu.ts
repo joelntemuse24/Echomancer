@@ -13,8 +13,8 @@
  * the section again.
  *
  * This module is deliberately *not* a `TtsProviderAdapter`. The L4 is never
- * the narrator of a book: it renders sections of a long book once the warm
- * probe is ready, and the pool decides per section. A section it cannot serve
+ * the narrator of a book: it renders sections once the warm probe is ready,
+ * and the pool decides per section. A section it cannot serve
  * (busy, 5xx, cold, timeout) throws `KokoroGpuUnavailableError`, and the
  * caller renders that same section on the CPU fleet instead.
  */
@@ -26,7 +26,6 @@ import {
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
-import { wordCount } from "@/lib/tts/narration-pace";
 import {
   DREW_MAX_CHARS,
   DREW_PROVIDER_VOICE_ID,
@@ -93,12 +92,13 @@ export function kokoroGpuToken(env: NodeJS.ProcessEnv = process.env): string | n
  *
  * The worker's `KOKORO_RUNTIME` does not gate this. The Contabo fleet runs
  * ONNX on Modal CPU (and the local section-0 opener), while the L4 class
- * serves the torch graph. A book over 5,000 words warms the L4 and, once
- * the probe reports ready, renders every section there, including 0 and 1.
- * A failed warm falls back to the CPU fleet and the local opener. The L4
- * take is checked against the L4 contract (`x-kokoro-engine: gpu`, torch
- * runtime), not against the worker's CPU runtime, so an ONNX worker can
- * store it.
+ * serves the torch graph. When this returns true, every Kokoro book warms
+ * the L4 and, once the probe reports ready, renders every section there,
+ * including 0 and 1, for Drew, Esther, Walter, and Arthur. A failed warm
+ * falls back to the CPU fleet and the local opener, except when
+ * `kokoroGpuRequiredForDrewProsody` is true. The L4 take is checked against
+ * the L4 contract (`x-kokoro-engine: gpu`, torch runtime), not against the
+ * worker's CPU runtime, so an ONNX worker can store it.
  */
 export function kokoroGpuEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.KOKORO_GPU === "0") return false;
@@ -110,21 +110,10 @@ export function kokoroGpuEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
 export const KOKORO_GPU_RUNTIME = "torch" as const;
 export const KOKORO_GPU_ENGINE = "gpu" as const;
 
-/** Books at or under this word count stay on the CPU fleet. */
-export const KOKORO_GPU_MIN_WORDS = 5_000;
-
-/** True when this book is long enough to warm the L4 and render there. */
-export function kokoroGpuEligible(
-  text: string,
-  env: NodeJS.ProcessEnv = process.env
-): boolean {
-  return kokoroGpuEnabled(env) && wordCount(text) > KOKORO_GPU_MIN_WORDS;
-}
-
 /**
  * Drew with prosody G on an ONNX CPU fleet can only be spoken on the L4.
- * Short books stay GPU-eligible in that case so a CPU fallback does not
- * POST G to a fleet that answers `prosody G needs KOKORO_RUNTIME=torch`.
+ * A CPU fallback must not POST G to a fleet that answers
+ * `prosody G needs KOKORO_RUNTIME=torch`.
  */
 export function kokoroGpuRequiredForDrewProsody(
   providerId: string,
@@ -211,16 +200,17 @@ export type KokoroGpuProbe = {
  * model, so it starts a restore rather than waiting for one.
  *
  * Pool start fires this unawaited with a 120s wait so a cold restore can
- * finish while CPU keeps rendering. Aborting the client does **not** cancel
- * the Modal placement. `signal` is the job's own cancel, so a stopped book
- * aborts at once.
+ * finish. CPU and the local opener stay idle while that probe is in flight.
+ * Aborting the client does **not** cancel the Modal placement. `signal` is
+ * the job's own cancel, so a stopped book aborts at once.
  */
 export async function probeKokoroGpu(opts: {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   /**
    * How long to hold the POST open, in milliseconds. Pool start uses 120s
-   * so a cold restore can finish while CPU keeps rendering.
+   * so a cold restore can finish. CPU and the local opener stay idle while
+   * that probe is in flight.
    */
   timeoutMs: number;
   /** The job's cancel signal. A stopped book stops waiting immediately. */

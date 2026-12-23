@@ -1,12 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   enterKokoroGpuBook,
-  kokoroGpuEligible,
   kokoroGpuEnabled,
   kokoroGpuRequiredForDrewProsody,
   kokoroGpuFleetLanes,
   kokoroGpuLaneBudget,
-  KOKORO_GPU_MIN_WORDS,
   leaveKokoroGpuBook,
   releaseKokoroGpuFleetSlot,
   resetKokoroGpuFleetSlotsForTests,
@@ -61,12 +59,9 @@ describe("L4 eligibility and lane budget", () => {
     resetKokoroGpuFleetSlotsForTests();
   });
 
-  it("hands a book over 5,000 words to the L4 when the endpoint is configured", () => {
-    const long = "word ".repeat(KOKORO_GPU_MIN_WORDS + 1);
-    const short = "word ".repeat(KOKORO_GPU_MIN_WORDS);
-    expect(kokoroGpuEligible(long, { ...BASE })).toBe(true);
-    expect(kokoroGpuEligible(short, { ...BASE })).toBe(false);
-    expect(kokoroGpuEligible(long, { ...BASE, KOKORO_GPU: "0" })).toBe(false);
+  it("hands every configured Kokoro book to the L4, regardless of length", () => {
+    expect(kokoroGpuEnabled({ ...BASE })).toBe(true);
+    expect(kokoroGpuEnabled({ ...BASE, KOKORO_GPU: "0" })).toBe(false);
   });
 
   it("requires the L4 for Drew when prosody G is on and the CPU fleet is ONNX", () => {
