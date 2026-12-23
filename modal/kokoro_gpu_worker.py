@@ -13,7 +13,7 @@ What it is for. A warm Kokoro section is well under a second on an L4 against
 runs a 1-word warmup so the first speak after restore does not pay CUDA kernel
 init. When `KOKORO_GPU_URL` is set, the worker sends section 0 straight to this
 class. That POST restores the GPU snapshot and returns section 0 audio.
-Later sections follow once section 0 has landed. A hard miss finishes the
+Later sections follow once this tick's first L4 reply has landed. A hard miss finishes the
 rest of the tick on CPU (and the local opener, if configured), unless Drew
 or Arthur prosody G cannot run on the ONNX CPU fleet.
 
@@ -35,8 +35,8 @@ Deploy:
 
 It stays `min_containers=0` with a short `scaledown_window`, so a book that
 does not end up using it leaves nothing running. One render at a time per
-container; a probe may share the container, which is what `max_inputs=2` is
-for. A second speak waits on the gate instead of returning 429 at once, so
+container; a second speak may share the container, which is what `max_inputs=2`
+is for. That second speak waits on the gate instead of returning 429 at once, so
 the occupied input slot makes Modal start another L4 rather than bouncing
 the burst. Modal scales the L4 fleet to the workspace account limit. There
 is no `max_containers` ceiling.
@@ -217,7 +217,7 @@ MAX_CHARS = 2000
 #: Same string as `KOKORO_BUNDLE_CONTENT_TYPE` in src/lib/tts/kokoro-master.ts.
 KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle"
 
-#: One probe and one render may share a container. A second render may not:
+#: Two speaks may share a container. A second render may not:
 #: the model is not reentrant, and the gate below serialises it.
 GPU_MAX_INPUTS = 2
 #: A second speak waits this long for the in-flight render. Returning 429
@@ -350,10 +350,10 @@ def _authorized(request: Request) -> bool:
     timeout=180,
     min_containers=0,
     scaledown_window=scaledown_seconds(),
-    # The model load is the cold start. The worker warms this class and holds
-    # CPU and the local opener until the restore answers. A snapshot restores
-    # the load and the 1-word CUDA warmup instead of reading the checkpoint
-    # and compiling kernels again.
+    # The model load is the cold start. Section 0 is the first POST, and that
+    # request restores the snapshot and returns the opening audio. A snapshot
+    # restores the load and the 1-word CUDA warmup instead of reading the
+    # checkpoint and compiling kernels again.
     # CPU snapshots block GPU access, and
     # `torch.cuda.is_available()` inside snap=True is False without a GPU
     # snapshot, so the class would refuse to boot. GPU snapshots keep the
@@ -387,7 +387,8 @@ class GpuSpeaker:
         # No silent CPU fallback. An L4 billed for a GPU must run on it, and a
         # CPU graph here would be slower than the fleet this feature exists to
         # beat — while looking like it worked. Failing the boot is the honest
-        # answer, and the worker's probe then keeps books on CPU.
+        # answer. A failed boot is a hard miss, and the worker finishes
+        # the book on CPU unless Drew or Arthur prosody G cannot run there.
         if not torch.cuda.is_available():
             raise RuntimeError(
                 "Kokoro on the L4 needs a CUDA torch build; this image has none"
@@ -450,8 +451,8 @@ class GpuSpeaker:
 
     @modal.enter()
     def open_gate(self) -> None:
-        # One render at a time. A probe may share the container, which is what
-        # `max_inputs=2` is for, but it must not start a second model pass.
+        # One render at a time. A second speak may share the container, which
+        # is what `max_inputs=2` is for, but it must not start a second model pass.
         # A second speak waits on this gate so the input stays in flight.
         snap = getattr(self, "_snap_mono", None)
         now = time.monotonic()
@@ -590,7 +591,7 @@ class GpuSpeaker:
                     from master import MasterError, master_wav
 
                     # The permit is the speech lane. Mastering is another process,
-                    # so release before it and let the probe in.
+                    # so release before it and let the next speak in.
                     release()
                     started = time.perf_counter()
                     try:

@@ -21,8 +21,8 @@
  * Until section 0 is playable the pool does not open every lane at once.
  * On the CPU fleet, section 0 goes first, section 1 follows once section 0's
  * render has started, and the remaining lanes open after section 1 has
- * started. On the L4, one lane is held until section 0 has landed, because
- * that first POST is also the cold restore.
+ * started. On the L4, one lane is held until this tick's first L4 reply
+ * lands, because that first POST is also the cold restore.
  */
 
 export type KokoroPoolEvent =
@@ -304,21 +304,21 @@ export function kokoroOpeningLaneBudget(input: {
 }
 
 /**
- * Lane width while an L4 book still has no playable section 0.
+ * Lane width while this tick has not yet had an L4 reply.
  *
- * The first POST is also the cold restore, so the pool holds one lane until
- * section 0 has landed. That keeps later sections from starting a second
- * cold container or 429-starving the opener. Once section 0 is stored, the
- * first container is warm and the book takes its full L4 share. A retry
- * whose section 0 is already stored keeps that full share.
+ * The first POST of a tick may restore a scaled-down GPU, so the pool holds
+ * one lane until that reply lands. A later tick, a retry, or a cache-hit
+ * section 0 does the same: one request restores the snapshot, then the book
+ * takes its full L4 share. Fanning out from a stored section 0 would start
+ * extra cold containers after the 5 s scale-down.
  */
 export function kokoroGpuOpeningLaneBudget(input: {
   full: number;
-  section0Settled: boolean;
+  l4ConfirmedThisTick: boolean;
 }): number {
   const full = Number.isFinite(input.full)
     ? Math.max(1, Math.floor(input.full) || 1)
     : 1;
-  if (input.section0Settled) return full;
+  if (input.l4ConfirmedThisTick) return full;
   return 1;
 }

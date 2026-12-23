@@ -577,17 +577,17 @@ describe("Kokoro opening lane budget", () => {
     ).toBe(17);
   });
 
-  it("holds one L4 lane until section 0 has landed, then the full share", () => {
+  it("holds one L4 lane until this tick's first L4 reply, then the full share", () => {
     expect(
       kokoroGpuOpeningLaneBudget({
         full: 17,
-        section0Settled: false,
+        l4ConfirmedThisTick: false,
       })
     ).toBe(1);
     expect(
       kokoroGpuOpeningLaneBudget({
         full: 17,
-        section0Settled: true,
+        l4ConfirmedThisTick: true,
       })
     ).toBe(17);
   });

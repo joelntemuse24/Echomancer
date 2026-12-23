@@ -414,6 +414,23 @@ export function sectionAttemptBudgetMs(providerId: string, text: string): number
   return fishAttemptBudgetMs(text.length);
 }
 
+/**
+ * First L4 attempt in a tick may restore a GPU snapshot, including a rebuild
+ * that has taken ~112s. A 350-character ONNX section budgets 95s, which is
+ * shorter than that restore and shorter than Modal's 180s function timeout.
+ * 150s covers the restore and still leaves headroom under that timeout.
+ */
+export const KOKORO_GPU_COLD_RESTORE_BUDGET_MS = 150_000;
+
+export function kokoroGpuSectionAttemptBudgetMs(
+  text: string,
+  l4ConfirmedThisTick: boolean
+): number {
+  const budgetMs = sectionAttemptBudgetMs("drew", text);
+  if (l4ConfirmedThisTick) return budgetMs;
+  return Math.max(budgetMs, KOKORO_GPU_COLD_RESTORE_BUDGET_MS);
+}
+
 function fishAttemptBudgetMs(chars: number): number {
   return Math.ceil(chars / FISH_ATTEMPT_CHARS_PER_SEC) * 1000 + FISH_ATTEMPT_SLACK_MS;
 }
@@ -469,8 +486,15 @@ export const SECTION_MASTER_LEASE_MS = 180_000;
  * retry backoff, then mastering, upload, and the segments write. A step that
  * ignores its own timeout still hits this ceiling.
  */
-export function sectionLifecycleCapMs(providerId: string, text: string): number {
-  const attempt = sectionAttemptBudgetMs(providerId, text);
+export function sectionLifecycleCapMs(
+  providerId: string,
+  text: string,
+  minAttemptMs?: number
+): number {
+  const attempt = Math.max(
+    sectionAttemptBudgetMs(providerId, text),
+    minAttemptMs ?? 0
+  );
   const backoff = Math.max(0, RETRY_BACKOFF_MS) * ((SECTION_ATTEMPTS * (SECTION_ATTEMPTS - 1)) / 2);
   return SECTION_ATTEMPTS * attempt + backoff + qaRegenerationBudgetMs(attempt) + SECTION_MASTER_LEASE_MS;
 }
@@ -478,9 +502,10 @@ export function sectionLifecycleCapMs(providerId: string, text: string): number 
 function openSectionLifecycle(
   jobId: string,
   providerId: string,
-  text: string
+  text: string,
+  minAttemptMs?: number
 ): { mastering: () => void; end: () => void } {
-  const ceiling = Date.now() + sectionLifecycleCapMs(providerId, text);
+  const ceiling = Date.now() + sectionLifecycleCapMs(providerId, text, minAttemptMs);
   const life = coverLeaseUntil(jobId, ceiling);
   return {
     mastering() {
@@ -2198,15 +2223,16 @@ async function runClaimedTick(
    *
    * Every Kokoro book sends section 0 straight to the L4. That POST restores
    * the GPU snapshot and returns section 0 audio in one request. Later
-   * sections follow once section 0 has landed. A hard miss falls back to the
-   * local opener and the CPU fleet, except Drew or Arthur with prosody G on
-   * an ONNX CPU fleet, which stays on the L4.
+   * sections follow once this tick's first L4 reply has landed. A hard miss
+   * falls back to the local opener and the CPU fleet, except Drew or Arthur
+   * with prosody G on an ONNX CPU fleet, which stays on the L4.
    */
   const gpuEligible = kokoroBook && kokoroGpuEnabled();
   // ONNX CPU cannot apply Drew prosody G. When the L4 is configured, a miss
   // stays on the L4 instead of POSTing G to a fleet that answers 400.
   const gpuRequired = kokoroGpuRequiredForDrewProsody(providerId);
   let gpuGaveUp = false;
+  let gpuConfirmedThisTick = false;
   let kokoroGpuBookLeft = false;
   const leaveKokoroGpuWarm = () => {
     if (!gpuEligible || kokoroGpuBookLeft) return;
@@ -3114,7 +3140,10 @@ async function runClaimedTick(
       const life = openSectionLifecycle(
         jobId,
         provider.id,
-        sections[index]!
+        sections[index]!,
+        kokoroGpu && !gpuConfirmedThisTick
+          ? KOKORO_GPU_COLD_RESTORE_BUDGET_MS
+          : undefined
       );
       let slotReleased = false;
       const releaseSlot = async () => {
@@ -3193,6 +3222,7 @@ async function runClaimedTick(
               segments.find((segment) => segment.index === index)?.status === "retry"
                 ? false
                 : undefined,
+            kokoroGpuColdRestore: kokoroGpu && !gpuConfirmedThisTick,
           };
         let synthesized: SynthesisSuccess | SynthesisFailure;
         if (kokoroGpu) {
@@ -3210,6 +3240,9 @@ async function runClaimedTick(
           }
           if (synthesized.ok) {
             usedGpu = true;
+            // A cache hit did not restore the GPU. Hold one lane until a
+            // real L4 reply lands on this tick.
+            if (!synthesized.fromCache) gpuConfirmedThisTick = true;
             // A take that arrived after cancel must not be stored, and must
             // not be spoken again on CPU.
             if (await takehomeLeaseStopped(jobId, lease)) {
@@ -3960,18 +3993,44 @@ async function runClaimedTick(
       // frees, exactly like the Edge pool above. Section 0 is claimed first
       // (ascending claimable order). On the CPU fleet, one lane is held until
       // that opener's render has started, then two so section 1 follows, then
-      // the full share. On the L4, one lane is held until section 0 has
-      // landed, because that first POST is also the cold restore. A claim is
-      // not enough: the lease write sits between `claimedSet.add` and the POST.
+      // the full share. On the L4, one lane is held until this tick's first
+      // L4 reply lands, because that first POST is also the cold restore. A
+      // claim is not enough: the lease write sits between `claimedSet.add`
+      // and the POST.
       //
       // Mastering is detached: `renderSection` releases the container permit
       // and returns a `store` step, which the pool runs on its own promise.
       // The next section's speech therefore overlaps the previous section's
       // ffmpeg pass and segment write. Every finished section still writes the
       // same `segments_json` row, so a restarted worker resumes from the DB.
+      //
+      // Parked L4 lanes do not enter claimNext, so a lease lost while the
+      // first section is still restoring would otherwise sit until that POST
+      // returned. This watch notices the lost lease and aborts the in-flight
+      // L4 call.
+      let gpuLeaseWatchStop = false;
+      let gpuLeaseWatch: Promise<void> | null = null;
+      const startGpuLeaseWatch = () => {
+        if (!gpuEligible || gpuLeaseWatch) return;
+        gpuLeaseWatch = (async () => {
+          while (!gpuLeaseWatchStop && !opts?.signal?.aborted) {
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              rollingMasterAdoptLeaseLost = new LeaseLostError(jobId);
+              return;
+            }
+            await sleepMs(100);
+          }
+        })();
+      };
+      const stopGpuLeaseWatch = async () => {
+        gpuLeaseWatchStop = true;
+        if (gpuLeaseWatch) await gpuLeaseWatch.catch(() => undefined);
+        gpuLeaseWatch = null;
+      };
       const claimedSet = new Set<number>();
       const sleepMs = (ms: number) =>
         new Promise<void>((resolve) => setTimeout(resolve, ms));
+      startGpuLeaseWatch();
       const waitForKokoroGpuSlot = async (): Promise<boolean> => {
         while (!gpuGaveUp && !opts?.signal?.aborted) {
           if (await takehomeLeaseStopped(jobId, lease)) {
@@ -4052,7 +4111,7 @@ async function runClaimedTick(
             if (onGpu) {
               return kokoroGpuOpeningLaneBudget({
                 full,
-                section0Settled: settled(first),
+                l4ConfirmedThisTick: gpuConfirmedThisTick,
               });
             }
             return kokoroOpeningLaneBudget({
@@ -4265,6 +4324,7 @@ async function runClaimedTick(
         } catch (err) {
           if (flushError === undefined) flushError = err;
         }
+        await stopGpuLeaseWatch();
         leaveKokoroGpuWarm();
         if (kokoroPoolError !== undefined) throw kokoroPoolError;
         if (flushError !== undefined) {
@@ -5103,6 +5163,8 @@ interface SynthesisSuccess {
   qaDeferred?: boolean;
   /** Podcast-chain MP3 mastered by the provider (Kokoro container). */
   mastered?: Buffer;
+  /** True when this take was replayed from the section cache. */
+  fromCache?: boolean;
 }
 
 /**
@@ -5167,6 +5229,7 @@ async function synthesizeChecked(
     omnivoiceReferencePace?: number | null;
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
+    kokoroGpuColdRestore?: boolean;
     abortSignal?: AbortSignal;
     studioSpeed?: number | null;
     pronunciationEntries?: readonly PronunciationEntry[];
@@ -5245,6 +5308,7 @@ async function synthesizeSettled(
     clonePin?: CloneProviderChoice | null;
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
+    kokoroGpuColdRestore?: boolean;
     abortSignal?: AbortSignal;
     studioSpeed?: number | null;
     pronunciationEntries?: readonly PronunciationEntry[];
@@ -5404,6 +5468,11 @@ async function synthesizeSection(args: {
   localOpenerOnly?: boolean;
   /** Speak this section on the Kokoro L4 only. A miss falls back to CPU. */
   kokoroGpuOnly?: boolean;
+  /**
+   * True until this tick has stored an L4 take. The first attempt then
+   * keeps the cold-restore budget instead of the short section clock.
+   */
+  kokoroGpuColdRestore?: boolean;
   /** Job cancel/drain signal. */
   abortSignal?: AbortSignal;
   /** Explicit Studio speed. Drew may use 0.75–1.5; default Drew stays 1.0. */
@@ -5504,6 +5573,7 @@ async function synthesizeSection(args: {
           audio: cachedMp3,
           contentType: "audio/mpeg",
           extension: "mp3",
+          fromCache: true,
         };
       }
       const cachedWav = await readSectionCache(mixedKey, "wav");
@@ -5513,6 +5583,7 @@ async function synthesizeSection(args: {
           audio: cachedWav,
           contentType: "audio/wav",
           extension: "wav",
+          fromCache: true,
         };
       }
     }
@@ -5561,7 +5632,10 @@ async function synthesizeSection(args: {
     if (attempt > 0) {
       // A rejected request will be rejected again; only retry transient faults.
       if (/40[0134]|invalid|bad request/i.test(lastError)) break;
-      const nextBudget = sectionAttemptBudgetMs(args.provider.id, synthText);
+      const nextBudget =
+        args.kokoroGpuOnly && args.kokoroGpuColdRestore
+          ? kokoroGpuSectionAttemptBudgetMs(synthText, false)
+          : sectionAttemptBudgetMs(args.provider.id, synthText);
       const gap = coverLeaseUntil(
         args.jobId,
         Date.now() + RETRY_BACKOFF_MS * attempt + nextBudget
@@ -5650,6 +5724,7 @@ async function synthesizeSection(args: {
           audio: cached,
           contentType: "audio/mpeg",
           extension: "mp3",
+          fromCache: opening == null,
         };
       }
       if (cacheEnabled && isKokoroCpuProvider(args.provider.id)) {
@@ -5660,6 +5735,7 @@ async function synthesizeSection(args: {
             audio: cachedWav,
             contentType: "audio/wav",
             extension: "wav",
+            fromCache: true,
           };
         }
       }
@@ -5669,7 +5745,10 @@ async function synthesizeSection(args: {
       // The signal is created inside the closure, after withFishSlot
       // acquires the account slot, so queue time is not on the clock.
       // Google Cloud TTS is not synthesized.
-      const budgetMs = sectionAttemptBudgetMs(args.provider.id, synthText);
+      const budgetMs =
+        args.kokoroGpuOnly && args.kokoroGpuColdRestore
+          ? kokoroGpuSectionAttemptBudgetMs(synthText, false)
+          : sectionAttemptBudgetMs(args.provider.id, synthText);
       const queuedMs =
         args.provider.id === "fish"
           ? Math.max(budgetMs, fishAttemptBudgetMs(FISH_HARD_MAX_CHARS))

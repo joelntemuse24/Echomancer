@@ -597,7 +597,8 @@ file is what keeps the L4 image from colliding with the cached CPU image.
 pins 2.14.1, and the class refuses to boot when `torch.cuda.is_available()`
 is false rather than falling back to the CPU graph. Every Kokoro book sends
 section 0 straight to the L4. That POST restores the GPU snapshot and
-returns section 0 audio. Later sections follow once section 0 has landed.
+returns section 0 audio. Later sections follow once this tick's first L4
+reply has landed.
 The local opener stays idle while the L4 is taking the book. A hard miss
 restores the CPU lane budget and the local opener. A book whose L4 call
 misses finishes on CPU. It is its own Modal app, not a class on `echomancer-sowell`,
@@ -612,10 +613,13 @@ host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
 CPU fleet is ONNX. Every Kokoro book sends section 0 straight to the L4.
 That POST restores the GPU snapshot and returns section 0 audio, so the
 tick does not spend a separate warm round-trip first. CPU and the local
-opener stay idle while the L4 is taking the book. Until section 0 has
-landed the pool holds one lane, so a later section cannot start a second
-cold container or 429-starve the opener. Once section 0 is stored, the
-book takes its L4 share. A claim is not a start: the lease write sits
+opener stay idle while the L4 is taking the book. Until this tick's first
+L4 reply has landed the pool holds one lane, so a later section cannot
+start a second cold container or 429-starve the opener. A later tick, a
+retry, or a cache-hit section 0 does the same: one request restores the
+snapshot, then the book takes its L4 share. The first unconfirmed L4
+attempt in a tick keeps at least 150 s, so a 350-character section 0
+cannot abort a snapshot restore. A claim is not a start: the lease write sits
 between the claim and the POST. The L4 keeps `max_inputs=2`; a second
 speak waits on the gate (45 s) instead of returning 429 at once, which
 keeps the input slot busy and lets Modal start another L4. A 429 waits and

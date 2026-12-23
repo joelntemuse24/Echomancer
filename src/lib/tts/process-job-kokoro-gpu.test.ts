@@ -184,6 +184,7 @@ afterEach(() => {
   delete process.env.KOKORO_GPU_MAX_CONTAINERS;
   delete process.env.KOKORO_LOCAL_OPENER_URL;
   delete process.env.DREW_PROSODY_RULES;
+  delete process.env.TTS_SECTION_CACHE;
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
   resetKokoroGpuFleetSlotsForTests();
@@ -191,6 +192,24 @@ afterEach(() => {
 
 function pinOnnx(): void {
   process.env.KOKORO_RUNTIME = "onnx";
+}
+
+function abortError(): DOMException {
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
+async function honorAbort<T>(
+  signal: AbortSignal | null | undefined,
+  work: Promise<T>
+): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) throw abortError();
+  return await Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(abortError()), { once: true });
+    }),
+  ]);
 }
 
 /** A faked L4 endpoint. Section 0 is the first POST; there is no warm probe. */
@@ -211,6 +230,7 @@ function gpuFetch(opts: {
   }> = [];
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     if (String(url) !== GPU_URL) throw new Error(`unexpected ${String(url)}`);
+    const signal = init?.signal ?? undefined;
     const body = JSON.parse(String(init?.body ?? "{}")) as {
       warm?: boolean;
       text?: string;
@@ -229,26 +249,29 @@ function gpuFetch(opts: {
       voice: body.voice,
       speed: body.speed,
     });
-    if (opts.render) return opts.render(body);
-    const voice = body.voice ?? "am_sowell";
-    const speed = voice === "drew" ? String(Math.round((body.speed ?? 1) * 0.88 * 1000) / 1000) : "1.0";
-    return new Response(new Uint8Array(toneWav()), {
-      status: 200,
-      headers: {
-        "content-type": "audio/wav",
-        "x-sowell-infer-ms": "1800",
-        "x-sowell-audio-ms": "18000",
-        "x-sowell-init": "0",
-        "x-kokoro-voice": voice,
-        "x-kokoro-speed": speed,
-        "x-kokoro-runtime": "torch",
-        "x-kokoro-engine": "gpu",
-        // The container names the lexicon its phonemes came from. A take
-        // without it is not stored, on either fleet.
-        "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-        ...(voice === "arthur" ? { "x-kokoro-arthur-prosody": "track8" } : {}),
-      },
+    const rendered = Promise.resolve().then(() => {
+      if (opts.render) return opts.render(body);
+      const voice = body.voice ?? "am_sowell";
+      const speed = voice === "drew" ? String(Math.round((body.speed ?? 1) * 0.88 * 1000) / 1000) : "1.0";
+      return new Response(new Uint8Array(toneWav()), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-sowell-infer-ms": "1800",
+          "x-sowell-audio-ms": "18000",
+          "x-sowell-init": "0",
+          "x-kokoro-voice": voice,
+          "x-kokoro-speed": speed,
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          // The container names the lexicon its phonemes came from. A take
+          // without it is not stored, on either fleet.
+          "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          ...(voice === "arthur" ? { "x-kokoro-arthur-prosody": "track8" } : {}),
+        },
+      });
     });
+    return honorAbort(signal, rendered);
   });
   vi.stubGlobal("fetch", fetchMock);
   return { fetchMock, gpuCalls };
@@ -369,6 +392,150 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const row = await jobRow(JOB_ID);
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
     expect(cpu.calls).toHaveLength(0);
+  });
+
+  it("floors an unconfirmed L4 attempt at the cold-restore budget", async () => {
+    const {
+      KOKORO_GPU_COLD_RESTORE_BUDGET_MS,
+      kokoroGpuSectionAttemptBudgetMs,
+      processTakehomeTick,
+      sectionAttemptBudgetMs,
+    } = await import("@/lib/tts/process-job");
+    const short = "a".repeat(350);
+    expect(sectionAttemptBudgetMs("drew", short)).toBe(95_000);
+    expect(KOKORO_GPU_COLD_RESTORE_BUDGET_MS).toBe(150_000);
+    expect(kokoroGpuSectionAttemptBudgetMs(short, false)).toBe(150_000);
+    expect(kokoroGpuSectionAttemptBudgetMs(short, true)).toBe(95_000);
+    const long = "a".repeat(2_000);
+    expect(kokoroGpuSectionAttemptBudgetMs(long, false)).toBe(
+      sectionAttemptBudgetMs("drew", long)
+    );
+
+    pinOnnx();
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    gpuFetch();
+    const seen: number[] = [];
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      seen.push(Number(ms));
+      return realTimeout(ms);
+    });
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    expect(seen.some((ms) => ms >= KOKORO_GPU_COLD_RESTORE_BUDGET_MS)).toBe(true);
+  });
+
+  it("holds one L4 lane on a later tick until that tick's first L4 reply", async () => {
+    pinOnnx();
+    process.env.SOWELL_MAX_CONTAINERS = "16";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
+      "ready"
+    );
+
+    let releaseLater!: () => void;
+    const laterHeld = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    const { gpuCalls } = gpuFetch({
+      render: async () => {
+        await laterHeld;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        });
+      },
+    });
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    await vi.waitFor(() => {
+      expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(cpu.calls).toHaveLength(0);
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(1);
+    releaseLater();
+    await tick;
+    expect(segmentsOf(await jobRow(JOB_ID)).every((s) => s.status === "ready")).toBe(
+      true
+    );
+  });
+
+  it("holds one L4 lane after a cached section 0 until a real L4 reply", async () => {
+    pinOnnx();
+    process.env.TTS_SECTION_CACHE = "1";
+    process.env.SOWELL_MAX_CONTAINERS = "16";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    const stored = JSON.parse(
+      String((await jobRow(JOB_ID))?.segments_json || "[]")
+    ) as Array<Record<string, unknown>>;
+    // Drop section 0 from the row so it is claimable again. A `pending`
+    // status is not claimable, and `retry` skips the section cache.
+    const reopened = stored.filter((segment) => segment.index !== 0);
+    await execute(
+      `UPDATE jobs SET status = 'queued', segments_json = ?, next_section_index = 0,
+         processing_lease_token = NULL, lease_expires_at = NULL
+       WHERE id = ?`,
+      [JSON.stringify(reopened), JOB_ID]
+    );
+
+    let releaseLater!: () => void;
+    const laterHeld = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    const { gpuCalls } = gpuFetch({
+      render: async (body) => {
+        if ((body.sectionIndex ?? 0) > 0) await laterHeld;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          },
+        });
+      },
+    });
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    await vi.waitFor(() => {
+      expect(gpuCalls.some((call) => (call.sectionIndex ?? 0) > 0)).toBe(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(cpu.calls).toHaveLength(0);
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(1);
+    releaseLater();
+    await tick;
+    expect(segmentsOf(await jobRow(JOB_ID)).every((s) => s.status === "ready")).toBe(
+      true
+    );
   });
 
   it("falls back to CPU, including section 0, when the first L4 call misses", async () => {
@@ -1264,9 +1431,6 @@ describe("Kokoro L4 handoff through the real tick", () => {
       expect(gpuCalls.some((call) => call.sectionIndex === 0)).toBe(true);
     });
     await cancelHeldLease(JOB_ID, await heldLeaseToken(JOB_ID));
-    releaseSection0();
-    await tick.catch(() => undefined);
-
     const sectionCall = fetchMock.mock.calls.find((call) => {
       const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? "{}")) as {
         sectionIndex?: number;
@@ -1274,6 +1438,12 @@ describe("Kokoro L4 handoff through the real tick", () => {
       return body.sectionIndex === 0;
     });
     expect(sectionCall).toBeDefined();
+    await vi.waitFor(() => {
+      expect((sectionCall?.[1] as RequestInit | undefined)?.signal?.aborted).toBe(true);
+    });
+    releaseSection0();
+    await tick.catch(() => undefined);
+
     enterKokoroGpuBook("probe-after-lease-loss");
     expect(kokoroGpuLaneBudget(64)).toBeLessThanOrEqual(64);
     leaveKokoroGpuBook("probe-after-lease-loss");
