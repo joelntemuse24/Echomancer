@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFileMetadata, uploadFile } from "@/lib/storage";
+import * as storage from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { resetDatabase } from "@/test/harness";
 import { probeOmniVoiceAudioDuration } from "@/lib/tts/omnivoice-silence";
@@ -11,6 +12,7 @@ import {
   ensureOmniVoiceReference,
   prepareCloneReferenceForUse,
   prepareOwnedOmniVoiceReference,
+  resetOmniVoiceReferenceCacheForTests,
   setOmniVoicePaceMeasurerForTests,
   setOmniVoiceWordTranscriberForTests,
   type OmniVoicePrepared,
@@ -71,6 +73,8 @@ async function seed(id: string, filename: string, audio: Buffer, transcript: str
 afterEach(() => {
   setOmniVoiceWordTranscriberForTests(null);
   setOmniVoicePaceMeasurerForTests(null);
+  resetOmniVoiceReferenceCacheForTests();
+  vi.restoreAllMocks();
 });
 
 /** Five-word sentences, 0.35 s a word, a 0.8 s pause after each. */
@@ -407,6 +411,38 @@ describe("stored OmniVoice reference", () => {
       expect(measure).toHaveBeenCalledTimes(1);
       expect(second.pace).toBe(0.918);
       expect(second.speed).toBe(0.92);
+    });
+
+    it("reuses prepared reference bytes and shares one download across callers", async () => {
+      await resetDatabase();
+      await seedLong("cached-clone");
+      setOmniVoicePaceMeasurerForTests(async () => 0.91);
+      const first = await ensureOmniVoiceReference({
+        catalogVoiceId: "clone:cached-clone",
+        voiceId: VOICE,
+      });
+      const downloads: string[] = [];
+      const original = storage.downloadFile;
+      vi.spyOn(storage, "downloadFile").mockImplementation(async (key) => {
+        downloads.push(key);
+        return original(key);
+      });
+      const [again, shared] = await Promise.all([
+        ensureOmniVoiceReference({ catalogVoiceId: "clone:cached-clone", voiceId: VOICE }),
+        ensureOmniVoiceReference({ catalogVoiceId: "clone:cached-clone", voiceId: VOICE }),
+      ]);
+      expect(again.audio.equals(first.audio)).toBe(true);
+      expect(shared.transcript).toBe(first.transcript);
+      expect(downloads).toEqual([]);
+
+      resetOmniVoiceReferenceCacheForTests();
+      const [cold, joined] = await Promise.all([
+        ensureOmniVoiceReference({ catalogVoiceId: "clone:cached-clone", voiceId: VOICE }),
+        ensureOmniVoiceReference({ catalogVoiceId: "clone:cached-clone", voiceId: VOICE }),
+      ]);
+      expect(cold.audio.equals(first.audio)).toBe(true);
+      expect(joined.transcript).toBe(first.transcript);
+      expect(downloads.filter((key) => key.includes("omnivoice-ref-v"))).toHaveLength(1);
     });
 
     it("renders at the clip's own pace and measures again when the container cannot say", async () => {

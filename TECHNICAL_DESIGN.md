@@ -2036,7 +2036,10 @@ the job from `inflight` so the row can be claimed again. Claims are in-memory. F
 `segments_json` flush: a landed master is merged under that lock, so a
 retry or failed row written during the playlist wait is not replaced, and
 `next_section_index` only moves forward within the tick. That playlist wait
-is bounded (`LIVE_PLAYLIST_WAIT_MS`, default 2s). If `live.m3u8` is still
+is bounded (`LIVE_PLAYLIST_WAIT_MS`, default 2s). The first section-0
+publish copies the MP3 without a dest HEAD, and once this process has
+written `live.m3u8` the first-audio gate trusts that write instead of
+HEADing the playlist again. If `live.m3u8` is still
 missing, section 0 is persisted as `mastering` with the stored playNow MP3
 and no `rawPath`. The next tick promotes that row from the stored file,
 repairs the playlist, and publishes section 0 `ready`. The flush exists
@@ -3583,10 +3586,13 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   A WAV opening that cannot be mastered stays on the CPU master queue.
   Later sections still master on the CPU path.
   The reference download and
-  the GPU warm run together from the start of the tick. A restore that is
-  already in flight is waited on, including after the tab hid. A hold that
-  has ended posts one `{warm:true}` then, and the head section uses that
-  container. The next call starts once the previous body has been read
+  the GPU warm start together at the beginning of the tick. Prepared
+  reference bytes stay in a small in-process cache keyed by the stored
+  clip, so a later book for the same clone does not download that MP3
+  again. The reference log times `ref_ms` and `warm_ms` on separate
+  clocks. A restore that is already in flight is joined immediately
+  before the section POST, including after the tab hid, so the head
+  section uses that container. The next call starts once the previous body has been read
   and the rows are audio, before pause capping and the cache write. The
   download is not overlapped: `@modal.concurrent(max_inputs=1)` is still
   that input until the body arrives, and a second POST then opens another

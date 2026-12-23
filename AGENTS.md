@@ -534,7 +534,9 @@ written to `sections/NNNN.wav`. `storeSection` updates the in-memory
 and `progress` Turso writes plus `repairLivePlaylist`: a flush starts at once
 when none is in flight, and sections that land during a flush share the next
 single UPDATE. While the live join is on, `first_section_at` is written
-only once section 0 is ready and `live.m3u8` exists. The same flush waits
+only once section 0 is ready and `live.m3u8` exists. The first section-0
+publish copies that MP3 without a dest HEAD, and a playlist this process
+already wrote is not HEADed again before that stamp. The same flush waits
 up to 2s for that playlist (`LIVE_PLAYLIST_WAIT_MS`) and keeps section 0
 off the player-facing row until the object is stored, so the player does
 not fetch a missing `live.m3u8`. A hung copy does not stall the flush. If
@@ -834,7 +836,10 @@ A new book is never pinned to `modal`. The pin helpers live in
   (700) and finishes inside section 0's playback window. Sections 2+ pack
   at `omnivoiceSectionChars`.
   The reference download starts beside any browser GPU warm, and a warm
-  whose tab hid is still joined if that restore is in flight. When no
+  whose tab hid is still joined if that restore is in flight. Prepared
+  reference bytes stay in a small in-process cache, and the reference log
+  times `ref_ms` and `warm_ms` separately. Dispatch waits on the reference.
+  An in-flight warm is joined immediately before the section POST. When no
   browser prewarm is active, the book does not post a separate
   `{warm:true}`: section 0 itself restores the GPU.
   A long row is split by this worker, not by upstream, at **sentence**

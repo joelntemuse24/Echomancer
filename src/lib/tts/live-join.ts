@@ -664,6 +664,12 @@ function enqueuePlaylist<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
 const sectionPartSizes = new Map<string, number[]>();
 const SECTION_PART_SIZES_MAX_JOBS = 32;
 
+/** True when this process has already written `live.m3u8` for the job. */
+export function livePlaylistWritten(jobId: string): boolean {
+  const body = playlistBodies.get(jobId);
+  return typeof body === "string" && body.length > 0;
+}
+
 /** Drop in-process playlist memory. Tests wipe storage between cases that reuse a job id. */
 export function resetLiveJoinCachesForTests(): void {
   queues.clear();
@@ -755,14 +761,20 @@ async function publishSectionPart(
   const key = `audiobooks/${jobId}/${name}`;
   const cached = sectionPartSizes.get(jobId)?.[segment.index] ?? 0;
   if (cached > 0) return { name, size: cached };
-  // Source and dest HEADs are independent. Doing them together cuts one
-  // R2 round-trip off the first playlist write.
-  const [source, existing] = await Promise.all([
-    readObjectStat(segment.path),
-    readObjectStat(key),
-  ]);
+  // No playlist yet means this is the first publish, and section 0 has no
+  // earlier `live/0000.mp3` to keep. Skip that dest HEAD. Once a playlist
+  // exists, an aborted pass may have copied a part that was never listed,
+  // so the dest HEAD stays and that object is not copied again.
+  const destMayExist = livePlaylistWritten(jobId);
+  const sourcePromise = readObjectStat(segment.path);
+  const existingPromise = destMayExist ? readObjectStat(key) : Promise.resolve(null);
+  const [source, existing] = await Promise.all([sourcePromise, existingPromise]);
   if (existing && existing.size > 0 && (!source || existing.size === source.size)) {
     return { name, size: existing.size };
+  }
+  if (!destMayExist && (!source || !(source.size > 0))) {
+    const late = await readObjectStat(key);
+    if (late && late.size > 0) return { name, size: late.size };
   }
   try {
     await copyFile(segment.path, key, "audio/mpeg");
@@ -826,7 +838,7 @@ async function writeSectionPlaylist(
     const body = sectionPartsPlaylist(listed, bytes, complete);
     // A matching body in memory is not enough: the object itself has to
     // be there, or the player fetches a missing `live.m3u8`.
-    if (written === body && (await fileExists(`audiobooks/${jobId}/${PLAYLIST_FILE}`))) return;
+    if (written === body && livePlaylistWritten(jobId)) return;
     await uploadFile(
       `audiobooks/${jobId}`,
       PLAYLIST_FILE,
