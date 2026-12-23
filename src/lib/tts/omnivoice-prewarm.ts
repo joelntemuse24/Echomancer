@@ -439,13 +439,12 @@ export function joinOmniVoicePrewarm(userId: string | null | undefined): Promise
 }
 
 /**
- * Have a container up before section 0 is posted.
+ * Join a browser prewarm before section 0 is posted.
  *
  * A warm already restoring is waited on, including one whose tab hid and
  * stopped the pings. A container that answered inside the scaledown
- * window is held again. Otherwise one `{warm:true}` starts now. The
- * caller waits on this beside the reference download, then joins so the
- * section POST is the next input on that GPU.
+ * window is held again. When no browser prewarm is active, this returns
+ * without posting `{warm:true}`: section 0 itself restores the GPU.
  */
 export async function awaitOmniVoiceWarm(userId: string | null | undefined): Promise<void> {
   if (!userId) return;
@@ -478,7 +477,6 @@ export async function awaitOmniVoiceWarm(userId: string | null | undefined): Pro
   ) {
     return;
   }
-  await beginOmniVoicePrewarm(userId);
 }
 
 function sleepUntil(ms: number, slot: Slot): Promise<void> {

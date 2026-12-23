@@ -39,11 +39,24 @@ export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
 /**
  * Sentence-aligned target for the first render of a newly packed book.
  *
- * A short opening is what makes first audio early, but it is still a whole
- * passage: at the model's own pace this is roughly half a minute of speech,
- * so the listener has audio to play while the rest of the book renders.
+ * A short opening is what makes first audio early. 300 characters is about
+ * one OmniVoice piece (`OMNIVOICE_PIECE_TARGET_S`, 15 s), so section 0
+ * renders as a single pass instead of 2–3 pieces.
  */
-export const OMNIVOICE_OPENING_SECTION_CHARS = 600;
+export const OMNIVOICE_OPENING_SECTION_CHARS = 300;
+
+/**
+ * Sentence-aligned target for section 1 of a newly packed book.
+ *
+ * Section 0 is about 15 s of speech. Section 1 still renders alone, so it
+ * stays inside that playback window: 700 characters is about two OmniVoice
+ * pieces and finishes well before section 0 ends. Sections 2+ pack at
+ * `omnivoiceSectionChars`.
+ */
+export const OMNIVOICE_SECOND_SECTION_CHARS = 700;
+
+/** Bumped so a loudnormed OmniVoice take is not replayed as a fast encode. */
+export const OMNIVOICE_FAST_MP3_CACHE_SUFFIX = "-fastMp3";
 
 /**
  * Sections the opening calls of a tick render alone.
@@ -106,7 +119,7 @@ export function omnivoiceCacheVariant(
   // `-ref6` is the stored reference version. Moving it retires takes made
   // from a reference picked by the older rule, because the window decides
   // the pace and brightness the model copies.
-  return `omnivoice-fp16-step${step}-trim-ref${OMNIVOICE_REFERENCE_VERSION}-pe-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}`;
+  return `omnivoice-fp16-step${step}-trim-ref${OMNIVOICE_REFERENCE_VERSION}-pe-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}${OMNIVOICE_FAST_MP3_CACHE_SUFFIX}`;
 }
 
 /** The piece/join recipe, readable on purpose (see {@link omnivoiceCacheVariant}). */

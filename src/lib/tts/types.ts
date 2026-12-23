@@ -150,6 +150,12 @@ export interface SynthesizeInput {
    * stored, so those checks stay off this path.
    */
   audition?: boolean;
+  /**
+   * OmniVoice pause keep. Sparse keeps 0.5 s; anything else keeps 0.65 s.
+   * The wave path already sends this. The per-section path must send it too,
+   * or a cache miss recaps a sparse book as normal.
+   */
+  pauseStyle?: string | null;
 }
 
 export interface SynthesizeResult {

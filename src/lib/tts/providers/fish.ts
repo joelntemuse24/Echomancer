@@ -392,6 +392,12 @@ export async function openFishTtsStream(
 async function synthesizeFish(
   input: SynthesizeInput
 ): Promise<SynthesizeResult> {
+  const pin = pinnedCloneProvider(input);
+  const engine: CloneProviderChoice | null =
+    pin === "drama3" ? resolveLegacyDramaPin() : pin;
+  if (wantsOmniVoice(engine, input.catalogVoiceId)) {
+    return synthesizeOmniVoice(input);
+  }
   const run = async (): Promise<SynthesizeResult> => {
     const latency: FishLatency = input.latency ?? "balanced";
     const res = await openFishTtsStream(input, latency);

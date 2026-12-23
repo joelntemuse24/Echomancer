@@ -16,6 +16,8 @@ from omnivoice_contract import (
     JOIN_CROSSFADE_S,
     PIECE_MAX_S,
     PIECE_TARGET_S,
+    OPENING_SECTION_CHARS,
+    SECOND_SECTION_CHARS,
     STARTUP_TIMEOUT_S,
     GPU_DEFAULT,
     NUM_STEP_DEFAULT,
@@ -54,6 +56,8 @@ def _body(**overrides):
 def test_defaults_are_a_small_scale_to_zero_gpu():
     assert CONTAINER_TIMEOUT_S == 600
     assert STARTUP_TIMEOUT_S == 90
+    assert OPENING_SECTION_CHARS == 300
+    assert SECOND_SECTION_CHARS == 700
     worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
     assert "min_containers=0" in worker
     assert "min_containers=1" not in worker
@@ -74,10 +78,14 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert batch_limit({}) == BATCH_MAX
     assert batch_limit({"OMNIVOICE_BATCH_SIZE": "99"}) == BATCH_MAX
     assert "flashinfer-python==0.7.6" in worker
+    assert "scipy==1.14.1" in worker
     assert "whl/cu129" in worker
     assert "download-kernels --sm sm89 --sm sm86" in worker
     assert "enable_cuda_graph=True" in worker
     assert "enable_memory_snapshot=True" in worker
+    assert "deliver_pcm" in worker
+    assert "PromptLru" in worker
+    assert "omnivoice_delivery" in worker
     assert '"enable_gpu_snapshot": True' in worker
     assert worker.count("@modal.enter(snap=True)") == 1
     assert "snapshot_download('k2-fsa/OmniVoice')" in worker
@@ -123,6 +131,9 @@ def test_batch_requires_one_reference_and_a_transcript():
     assert parsed["items"][0]["key"] == "s0"
     assert "preprocess_prompt" not in parsed
     assert parsed["recipe"] == f"omnivoice-fp16-step16-trim-{piece_recipe_id()}"
+    assert parsed["pause_style"] == "normal"
+    assert parse_batch_request(_body(pause_style="sparse"))["pause_style"] == "sparse"
+    assert parse_batch_request(_body(pauseStyle="sparse"))["pause_style"] == "sparse"
 
     with pytest.raises(OmniVoiceRequestError):
         parse_batch_request(_body(reference_transcript="  "))

@@ -159,6 +159,7 @@ export async function synthesizeOmniVoice(
     seed: omnivoiceSeed(input.jobId ?? "preview", [key], input.seedEpoch ?? 0),
     speed: input.speed,
     signal: input.signal,
+    pauseStyle: input.pauseStyle,
   });
   const row = batch.items[0];
   if (!row) throw new OmniVoiceProviderError("OmniVoice returned no audio");
@@ -166,6 +167,7 @@ export async function synthesizeOmniVoice(
     audio: row.audio,
     contentType: "audio/mpeg",
     durationHintSeconds: row.durationSeconds,
+    ...(row.premastered ? { mastered: row.audio } : {}),
   };
 }
 
@@ -198,7 +200,13 @@ export async function synthesizeOmniVoiceBatch(opts: {
    */
   onResponse?: (status: number, indexes: number[]) => void;
 }): Promise<{
-  items: { key: string; audio: Buffer; durationSeconds: number }[];
+  items: {
+    key: string;
+    audio: Buffer;
+    durationSeconds: number;
+    pausesCapped: boolean;
+    premastered: boolean;
+  }[];
   recipe: string;
 }> {
   if (opts.items.length === 0) {
@@ -227,6 +235,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
     num_step: omnivoiceNumStep(),
   };
   if (typeof speed === "number" && Number.isFinite(speed)) requestBody.speed = speed;
+  if (opts.pauseStyle === "sparse") requestBody.pause_style = "sparse";
   const body = JSON.stringify(requestBody);
   const posted = await postOmniVoice(url, token, body, opts.signal, {
     jobId: opts.jobId,
@@ -242,6 +251,8 @@ export async function synthesizeOmniVoiceBatch(opts: {
     recipe?: unknown;
     items?: unknown;
     error?: unknown;
+    premastered?: unknown;
+    pauses_capped?: unknown;
   } | null;
   const bodyReadAt = Date.now();
   if (opts.jobId) lastOmniVoiceBodyAt.set(opts.jobId, bodyReadAt);
@@ -258,7 +269,16 @@ export async function synthesizeOmniVoiceBatch(opts: {
     throw new OmniVoiceProviderError(message);
   }
   const rows = Array.isArray(payload?.items) ? payload.items : [];
-  const decoded: { key: string; raw: Buffer; duration_s: unknown }[] = [];
+  const decoded: {
+    key: string;
+    raw: Buffer;
+    duration_s: unknown;
+    duration_ms: unknown;
+    pausesCapped: boolean;
+    premastered: boolean;
+  }[] = [];
+  const batchPaused = payload?.pauses_capped === true;
+  const batchPremastered = payload?.premastered === true;
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     const record = row as {
@@ -266,7 +286,10 @@ export async function synthesizeOmniVoiceBatch(opts: {
       audio_b64?: unknown;
       audio_base64?: unknown;
       duration_s?: unknown;
+      duration_ms?: unknown;
       error?: unknown;
+      pauses_capped?: unknown;
+      premastered?: unknown;
     };
     const key = typeof record.key === "string" ? record.key : "";
     if (typeof record.error === "string" && record.error) {
@@ -286,7 +309,14 @@ export async function synthesizeOmniVoiceBatch(opts: {
     if (raw.length < 16) {
       throw new OmniVoiceProviderError("OmniVoice row was empty");
     }
-    decoded.push({ key, raw, duration_s: record.duration_s });
+    decoded.push({
+      key,
+      raw,
+      duration_s: record.duration_s,
+      duration_ms: record.duration_ms,
+      pausesCapped: record.pauses_capped === true || batchPaused,
+      premastered: record.premastered === true || batchPremastered,
+    });
   }
   if (decoded.length === 0) {
     throw new OmniVoiceProviderError("OmniVoice returned no rows");
@@ -302,8 +332,20 @@ export async function synthesizeOmniVoiceBatch(opts: {
   // in it could be mastered, which is exactly the stall a listener hears
   // right after the opening.
   const items = await mapPool(decoded, OMNIVOICE_PAUSE_CAP_CONCURRENCY, async (row) => {
+    const reportedMs = Number(row.duration_ms);
+    const reported = Number.isFinite(reportedMs) && reportedMs > 0
+      ? reportedMs / 1000
+      : Number(row.duration_s);
+    if (row.pausesCapped) {
+      return {
+        key: row.key,
+        audio: row.raw,
+        durationSeconds: Number.isFinite(reported) && reported > 0 ? reported : 0,
+        pausesCapped: true,
+        premastered: row.premastered,
+      };
+    }
     const capped = await capOmniVoicePauses(row.raw, opts.pauseStyle);
-    const reported = Number(row.duration_s);
     const duration =
       capped.durationSec != null && capped.durationSec > 0
         ? capped.durationSec
@@ -314,6 +356,8 @@ export async function synthesizeOmniVoiceBatch(opts: {
       key: row.key,
       audio: capped.audio,
       durationSeconds: duration,
+      pausesCapped: false,
+      premastered: false,
     };
   });
   // Bill the rows that came back. The request length would charge again
