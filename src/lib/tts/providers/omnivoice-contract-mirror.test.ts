@@ -22,6 +22,7 @@ import {
   OMNIVOICE_BATCH_MAX,
   OMNIVOICE_JOIN_CROSSFADE_S,
   OMNIVOICE_PIECE_MAX_S,
+  OMNIVOICE_OPENING_SECTION_CHARS,
   OMNIVOICE_PIECE_TARGET_S,
   omnivoiceBatchRows,
   omnivoiceCacheVariant,
@@ -65,6 +66,7 @@ describe("the OmniVoice mirror matches the container", () => {
     // 172 s pass, must never be served under this key.
     expect(variant).toContain("p15-25j0.1-t");
     expect(omnivoicePieceRecipeId()).toContain("p15-25j0.1-t");
+    expect(variant).toContain("-fastMp3");
     // The tail trim is identity too: a take from before it carries a
     // 0.3–0.45 s breath at every non-final join.
     expect(omnivoicePieceRecipeId({ tail: false })).toBe("p15-25j0.1");
@@ -78,6 +80,11 @@ describe("the OmniVoice mirror matches the container", () => {
     expect(variant).not.toContain("-c1000");
     expect(variant).not.toContain("-c45");
     expect(omnivoicePieceRecipeId()).not.toContain("-c");
+  });
+
+  it("keeps the opening inside one OmniVoice piece", () => {
+    expect(OMNIVOICE_OPENING_SECTION_CHARS).toBe(pythonNumber("OPENING_SECTION_CHARS"));
+    expect(OMNIVOICE_OPENING_SECTION_CHARS).toBe(300);
   });
 
   it("never asks the container for more rows than it accepts", () => {

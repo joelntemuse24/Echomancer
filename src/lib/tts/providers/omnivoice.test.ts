@@ -10,6 +10,7 @@ import {
   omnivoiceTimeoutHoldSec,
   omnivoiceTimeoutMs,
 } from "./omnivoice-config";
+import * as omniSilence from "@/lib/tts/omnivoice-silence";
 import {
   OmniVoiceProviderError,
   setOmniVoiceCallCancellerForTests,
@@ -331,6 +332,106 @@ describe("OmniVoice is the default clone engine", () => {
       expect(call[1]?.[13]).toBeNull();
     }
     expect(updates[1]?.[1]?.[0]).toBeGreaterThan(inserts[1]?.[1]?.[10] as number);
+  });
+
+  it("skips Contabo pause-capping when the worker already capped pauses", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]);
+    vi.mocked(queryOne).mockResolvedValue({
+      sample_storage_path: "clones/saved/sample.wav",
+      reference_transcript: "the spoken text of the sample",
+      user_id: "user_a",
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
+    const cap = vi.spyOn(omniSilence, "capOmniVoicePauses");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async () =>
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                key: "0",
+                audio_b64: audio.toString("base64"),
+                duration_s: 1.25,
+                duration_ms: 1250,
+                pauses_capped: true,
+                premastered: true,
+              },
+            ],
+            pauses_capped: true,
+            premastered: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+
+    const batch = await synthesizeOmniVoiceBatch({
+      catalogVoiceId: "clone:saved-id",
+      voiceId: "private-fish-id",
+      items: [{ key: "0", text: "One." }],
+      seed: 1,
+      reference: {
+        userId: "user_a",
+        catalogVoiceId: "clone:saved-id",
+        audio: Buffer.from("reference-bytes"),
+        transcript: "sample",
+      },
+    });
+    expect(cap).not.toHaveBeenCalled();
+    expect(batch.items[0]).toMatchObject({
+      pausesCapped: true,
+      premastered: true,
+      durationSeconds: 1.25,
+    });
+
+    const taken = await synthesizeOmniVoice({
+      text: "One.",
+      voiceId: "private-fish-id",
+      catalogVoiceId: "clone:saved-id",
+      sectionIndex: 0,
+    });
+    expect(taken.mastered?.equals(audio)).toBe(true);
+  });
+
+  it("still pause-caps a take from a worker that omits the delivery flags", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]);
+    const capped = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(24, 2)]);
+    const cap = vi
+      .spyOn(omniSilence, "capOmniVoicePauses")
+      .mockResolvedValue({ audio: capped, durationSec: 0.9 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            items: [{ key: "0", audio_b64: audio.toString("base64"), duration_s: 1.5 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+
+    const batch = await synthesizeOmniVoiceBatch({
+      catalogVoiceId: "clone:saved-id",
+      voiceId: "private-fish-id",
+      items: [{ key: "0", text: "One." }],
+      seed: 1,
+      reference: {
+        userId: "user_a",
+        catalogVoiceId: "clone:saved-id",
+        audio: Buffer.from("reference-bytes"),
+        transcript: "sample",
+      },
+    });
+    expect(cap).toHaveBeenCalledTimes(1);
+    expect(batch.items[0]?.audio.equals(capped)).toBe(true);
+    expect(batch.items[0]?.pausesCapped).toBe(false);
+    expect(batch.items[0]?.premastered).toBe(false);
   });
 
   it("posts OmniVoice once and does not continue on Fish", async () => {

@@ -17,6 +17,7 @@ import {
   claimOmniVoicePrewarm,
   dispatchOmniVoicePrewarm,
   finishOmniVoicePrewarm,
+  awaitOmniVoiceWarm,
   joinOmniVoicePrewarm,
   omnivoicePrewarmDelays,
   omnivoicePrewarmTracked,
@@ -214,6 +215,32 @@ describe("omnivoice prewarm", () => {
     );
     expect(result.result).toBe("unconfigured");
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("does not post a job-start warm when no browser prewarm is active", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("job start must not warm");
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    await awaitOmniVoiceWarm("user_cold");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("joins an in-flight browser prewarm instead of posting another", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchImpl = vi.fn(async () => {
+      await gate;
+      return new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 });
+    });
+    const started = beginOmniVoicePrewarm("user_join", ENV, fetchImpl as typeof fetch);
+    const joined = awaitOmniVoiceWarm("user_join");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([started, joined]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it("waits for the open warm POST and does not send another", async () => {

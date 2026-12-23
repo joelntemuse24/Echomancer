@@ -53,7 +53,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import wave
 from typing import Any, Callable
 
 import modal
@@ -63,6 +62,7 @@ try:  # present in the Modal image; absent on a bare deploy host
 except ImportError:  # pragma: no cover
     Request = Any  # type: ignore[assignment,misc]
 
+from omnivoice_delivery import PromptLru, deliver_pcm, prompt_cache_key
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
     BATCH_MAX,
@@ -143,7 +143,7 @@ image = (
     )
     # The contract is a sibling module. Without this, the container imports
     # only the worker file and dies before it loads the model.
-    .add_local_python_source("omnivoice_contract", copy=True)
+    .add_local_python_source("omnivoice_contract", "omnivoice_delivery", copy=True)
 )
 
 app = modal.App(APP_NAME)
@@ -365,44 +365,6 @@ def join_pieces(audios: list[Any], sample_rate: int, trim_tails: bool = True) ->
     return out
 
 
-def _pcm_to_mp3(samples: Any, sample_rate: int) -> tuple[bytes, float]:
-    import numpy as np
-
-    mono = np.asarray(samples, dtype=np.float32).reshape(-1)
-    duration = float(mono.size) / float(sample_rate) if sample_rate else 0.0
-    clipped = np.clip(mono, -1.0, 1.0)
-    pcm = (clipped * 32767.0).astype(np.int16)
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as handle:
-        handle.setnchannels(1)
-        handle.setsampwidth(2)
-        handle.setframerate(sample_rate)
-        handle.writeframes(pcm.tobytes())
-    proc = subprocess.run(
-        [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-i",
-            "pipe:0",
-            "-codec:a",
-            "libmp3lame",
-            "-b:a",
-            "128k",
-            "-f",
-            "mp3",
-            "pipe:1",
-        ],
-        input=buf.getvalue(),
-        capture_output=True,
-        check=False,
-        timeout=60,
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError("mp3 encode failed")
-    return proc.stdout, duration
-
-
 def _apply_flashinfer(model: Any) -> str:
     try:
         import flashinfer
@@ -582,6 +544,7 @@ class OmniVoiceWorker:
             )
         else:
             self._lane.submit(lambda: _touch_cuda(), timeout=60)
+        self._prompt_cache = PromptLru()
         self.restore_s = round(time.perf_counter() - started, 3)
         print(
             f"[omnivoice] boot={self.boot} restore_s={self.restore_s} "
@@ -679,8 +642,12 @@ class OmniVoiceWorker:
     def _render(self, body: dict[str, Any]) -> dict[str, Any]:
         # The cap is the contract max, not how many containers the app may open.
         parsed = parse_batch_request(body, batch_max=BATCH_MAX)
-        waveform, sr = _load_reference(parsed["reference_audio"])
         started = time.perf_counter()
+        cache = getattr(self, "_prompt_cache", None)
+        if cache is None:
+            cache = PromptLru()
+            self._prompt_cache = cache
+        cache_key = prompt_cache_key(parsed["reference_audio"], parsed["reference_transcript"])
 
         def _speak() -> list[Any]:
             import numpy as np
@@ -689,11 +656,15 @@ class OmniVoiceWorker:
             torch.manual_seed(parsed["seed"])
             if torch.cuda.is_available():
                 torch.cuda.manual_seed_all(parsed["seed"])
-            prompt = self.model.create_voice_clone_prompt(
-                ref_audio=(waveform, sr),
-                ref_text=parsed["reference_transcript"],
-                preprocess_prompt=True,
-            )
+            prompt = cache.get(cache_key)
+            if prompt is None:
+                waveform, sr = _load_reference(parsed["reference_audio"])
+                prompt = self.model.create_voice_clone_prompt(
+                    ref_audio=(waveform, sr),
+                    ref_text=parsed["reference_transcript"],
+                    preprocess_prompt=True,
+                )
+                cache.put(cache_key, prompt)
             speed = parsed["speed"]
             # One row per piece, so a long section is several short passes
             # inside the coherent window and they render in the same call.
@@ -756,14 +727,21 @@ class OmniVoiceWorker:
         rows = []
         audio_s = 0.0
         for item, audio in zip(parsed["items"], audios):
-            mp3, duration = _pcm_to_mp3(audio, int(self.model.sampling_rate))
+            delivered = deliver_pcm(
+                audio, int(self.model.sampling_rate), parsed.get("pause_style")
+            )
+            mp3 = delivered["mp3"]
+            duration = float(delivered["duration_s"])
             audio_s += duration
             rows.append(
                 {
                     "key": item["key"],
                     "audio_b64": base64.b64encode(mp3).decode("ascii"),
-                    "duration_s": round(duration, 3),
+                    "duration_s": delivered["duration_s"],
+                    "duration_ms": delivered["duration_ms"],
                     "content_type": "audio/mpeg",
+                    "premastered": delivered["premastered"],
+                    "pauses_capped": delivered["pauses_capped"],
                 }
             )
         print(
@@ -781,6 +759,8 @@ class OmniVoiceWorker:
             "infer_s": round(infer_s, 3),
             "audio_s": round(audio_s, 3),
             "items": rows,
+            "premastered": all(row.get("premastered") is True for row in rows),
+            "pauses_capped": all(row.get("pauses_capped") is True for row in rows),
         }
 
     def _preprocessed_prompt_size(

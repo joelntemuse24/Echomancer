@@ -270,8 +270,10 @@ import {
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import {
   readSectionCache,
+  sectionCacheIsPremastered,
   sectionCacheKey,
   writeSectionCache,
+  writeSectionCachePremastered,
 } from "@/lib/tts/section-cache";
 import {
   FISH_ACCOUNT_CONCURRENCY,
@@ -1261,7 +1263,7 @@ type OmniVoiceWaveResult =
   | "park"
   | null
   | { holdSec: number; queued?: boolean }
-  | { staged: number[]; openingAudio?: Buffer };
+  | { staged: number[]; openingAudio?: Buffer; openingPremastered?: boolean };
 
 /** A clone GPU call is in flight. The per-user slot ignores this row. */
 async function noteCloneGpuWait(
@@ -1510,9 +1512,15 @@ async function renderOmniVoiceMisses(
       pauseStyle: opts.pauseStyle,
       onResponse: opts.onResponse,
     });
-    const writeTake = (index: number, audio: Buffer, abortSignal?: AbortSignal) =>
+    const writeTake = (
+      index: number,
+      audio: Buffer,
+      abortSignal?: AbortSignal,
+      premastered = false
+    ) =>
       writeSectionCache(cacheKeyFor(index), "mp3", audio, "audio/mpeg", abortSignal)
-        .then(() => {
+        .then(async () => {
+          if (premastered) await writeSectionCachePremastered(cacheKeyFor(index));
           opts.knownMiss?.delete(index);
           opts.knownHit?.add(index);
         })
@@ -1530,17 +1538,23 @@ async function renderOmniVoiceMisses(
         // This content-addressed copy owns no lease and cannot delay later
         // sections or cancellation. Skip silence so a retry can cache good audio.
         if (!isEmptyOrSilentAudio(opening.audio)) {
-          void writeTake(0, opening.audio, AbortSignal.timeout(30_000));
+          void writeTake(0, opening.audio, AbortSignal.timeout(30_000), opening.premastered);
         }
-        return { staged: misses, openingAudio: opening.audio };
+        return {
+          staged: misses,
+          openingAudio: opening.audio,
+          openingPremastered: opening.premastered,
+        };
       }
     }
     if (cacheOn) {
-      for (const row of batch.items) {
-        const index = Number(row.key);
-        if (!misses.includes(index)) continue;
-        await writeTake(index, row.audio);
-      }
+      await Promise.all(
+        batch.items.map(async (row) => {
+          const index = Number(row.key);
+          if (!misses.includes(index)) return;
+          await writeTake(index, row.audio, undefined, row.premastered);
+        })
+      );
     }
     return { staged: misses };
   } catch (err) {
@@ -2161,12 +2175,11 @@ async function runClaimedTick(
       // so only the hard max is passed here.
       ...(omnivoiceBook
           ? {
-              // A short opening is what makes first audio early, and it is
-              // still a whole passage: the packer closes it on a sentence
-              // boundary, so it is ~30 s of speech rather than a one-line
-              // title. Section 1 then uses the steady target, and the
-              // opening dispatches render one section at a time so the
-              // listener never waits on a page.
+              // A short opening is what makes first audio early. 300
+              // characters is about one 15 s OmniVoice piece, so section 0
+              // renders as a single pass. Section 1 then uses the steady
+              // target, and the opening dispatches render one section at a
+              // time so the listener never waits on a page.
               firstSectionMaxChars: Math.min(
                 OMNIVOICE_OPENING_SECTION_CHARS,
                 packChars
@@ -3103,7 +3116,8 @@ async function runClaimedTick(
        * Holding the slot through that fallback would park an L4 lane this
        * section is no longer using.
        */
-      releaseKokoroGpu?: () => void
+      releaseKokoroGpu?: () => void,
+      openingPremastered?: boolean
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
@@ -3225,6 +3239,7 @@ async function runClaimedTick(
             defaultVoiceId: job.catalog_voice_id,
             userId: job.user_id,
             openingAudio,
+            openingPremastered,
             clonePin: sectionClonePin,
             omnivoiceReferencePace:
               sectionClonePin === "omnivoice" ? omnivoiceReferencePace : undefined,
@@ -3682,9 +3697,17 @@ async function runClaimedTick(
     const processSection = async (
       index: number,
       nextWriteIndex: () => number,
-      openingAudio?: Buffer
+      openingAudio?: Buffer,
+      openingPremastered?: boolean
     ): Promise<SynthesisSuccess | SynthesisFailure> => {
-      const rendered = await renderSection(index, nextWriteIndex, openingAudio);
+      const rendered = await renderSection(
+        index,
+        nextWriteIndex,
+        openingAudio,
+        undefined,
+        undefined,
+        openingPremastered
+      );
       await rendered.store();
       return rendered.result;
     };
@@ -3692,10 +3715,16 @@ async function runClaimedTick(
     const workSection = async (
       index: number,
       nextWriteIndex: () => number,
-      openingAudio?: Buffer
+      openingAudio?: Buffer,
+      openingPremastered?: boolean
     ): Promise<SynthesisSuccess | SynthesisFailure> => {
       try {
-        return await processSection(index, nextWriteIndex, openingAudio);
+        return await processSection(
+          index,
+          nextWriteIndex,
+          openingAudio,
+          openingPremastered
+        );
       } catch (err) {
         if (!(err instanceof ProviderSlotBusyError)) throw err;
         // Do not mark the section failed. The pool keeps the sections that
@@ -3757,7 +3786,13 @@ async function runClaimedTick(
           await runWithMasterSlots(
             jobId,
             indexes,
-            (index) => workSection(index, () => nextUnclaimed, staged?.openingAudio),
+            (index) =>
+              workSection(
+                index,
+                () => nextUnclaimed,
+                staged?.openingAudio,
+                staged?.openingPremastered
+              ),
             masterSlotCap()
           );
           // A placement is accepted before the container writes its object.
@@ -5173,6 +5208,7 @@ async function synthesizeChecked(
     modelSlug?: string;
     ttsOptions: TtsOptions;
     openingAudio?: Buffer;
+    openingPremastered?: boolean;
     clonePin?: CloneProviderChoice | null;
     squeakGuard?: SqueakGuardContext | null;
     /** Measured pace the OmniVoice wave used for this book's pace. */
@@ -5254,6 +5290,7 @@ async function synthesizeSettled(
     modelSlug?: string;
     ttsOptions: TtsOptions;
     openingAudio?: Buffer;
+    openingPremastered?: boolean;
     clonePin?: CloneProviderChoice | null;
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
@@ -5330,8 +5367,12 @@ async function synthesizeSettled(
         settled.contentType
       );
     }
+    const kept =
+      settled.audio === first.audio
+        ? first
+        : { ...first, mastered: undefined };
     return {
-      ...first,
+      ...kept,
       audio: settled.audio,
       contentType: settled.contentType,
       extension: extensionForContentType(settled.contentType),
@@ -5383,8 +5424,10 @@ async function synthesizeSettled(
       settled.contentType
     );
   }
+  const kept =
+    settled.audio === first.audio ? first : { ...first, mastered: undefined };
   return {
-    ...first,
+    ...kept,
     audio: settled.audio,
     contentType: settled.contentType,
     extension: extensionForContentType(settled.contentType),
@@ -5405,6 +5448,7 @@ async function synthesizeSection(args: {
   modelSlug?: string;
   ttsOptions: TtsOptions;
   openingAudio?: Buffer;
+  openingPremastered?: boolean;
   /** Engine this book is pinned to, when it has a clone voice. */
   clonePin?: CloneProviderChoice | null;
   useCache?: boolean;
@@ -5657,11 +5701,16 @@ async function synthesizeSection(args: {
 
       const cached = opening ?? (cacheEnabled ? await readSectionCache(cacheKey, "mp3") : null);
       if (cached && !isEmptyOrSilentAudio(cached)) {
+        const premastered =
+          args.clonePin === "omnivoice" &&
+          (args.openingPremastered === true ||
+            (cacheEnabled && (await sectionCacheIsPremastered(cacheKey))));
         return {
           ok: true,
           audio: cached,
           contentType: "audio/mpeg",
           extension: "mp3",
+          ...(premastered ? { mastered: cached } : {}),
         };
       }
       if (cacheEnabled && isKokoroCpuProvider(args.provider.id)) {
@@ -5783,6 +5832,9 @@ async function synthesizeSection(args: {
             result.audio,
             result.contentType
           );
+          if (args.clonePin === "omnivoice" && result.mastered) {
+            await writeSectionCachePremastered(cacheKey);
+          }
         }
 
         return {

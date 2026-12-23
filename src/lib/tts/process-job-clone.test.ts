@@ -277,11 +277,12 @@ describe("clone provider pinning", () => {
     expect(row?.status).toBe("queued");
     expect(row?.processing_lease_token).toBeNull();
     expect(Number(row?.sched_not_before ?? 0)).toBeGreaterThan(Math.floor(Date.now() / 1000));
-    // One warm ping beside the reference download, then the render call.
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // No browser prewarm is active, so the cold render is the only POST.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const bodies = fetchMock.mock.calls.map((call) =>
       JSON.parse(String((call[1] as RequestInit | undefined)?.body))
     );
+    expect(bodies.some((body) => body.warm === true)).toBe(false);
     const renderBody = bodies.find((body) => Array.isArray(body.items));
     expect(renderBody).toMatchObject({
       items: [expect.objectContaining({ key: "0", text: expect.any(String) })],
@@ -372,8 +373,9 @@ describe("clone provider pinning", () => {
     // sentence boundary at the opening target, so it is real listening time
     // while the rest of the book renders.
     expect(first.text).toMatch(/[.?!]$/);
-    expect(first.text.length).toBeGreaterThan(400);
+    expect(first.text.length).toBeGreaterThan(80);
     expect(first.text.length).toBeLessThanOrEqual(OMNIVOICE_OPENING_SECTION_CHARS);
+    expect(OMNIVOICE_OPENING_SECTION_CHARS).toBe(300);
     // Every word of the book is still spoken exactly once, in order.
     expect(`${first.text} ${next.text}`).toBe(`${prose}\n\n${paragraph}`);
   });
@@ -585,7 +587,7 @@ describe("clone provider pinning", () => {
         expect(row?.processing_lease_token).toBeNull();
       });
       expect(enterMaster.mock.calls.map(([section]) => section.index)).toEqual([0, 1]);
-      // One warm ping, then one render per section.
+      // One render per opening section. No job-start warm when none is active.
       const renders = fetchMock.mock.calls
         .map((call) => JSON.parse(String((call[1] as RequestInit | undefined)?.body)))
         .filter((body) => Array.isArray(body.items));
@@ -1156,5 +1158,123 @@ describe("a master that lands during the OmniVoice page", () => {
     const stored = await downloadFile(`audiobooks/${JOB_ID}/sections/0001.mp3`);
     expect(played.equals(stored)).toBe(true);
     expect(played.equals(fakeMp3(4096, 4))).toBe(false);
+  });
+
+  it("publishes a premastered OmniVoice take without Contabo mastering", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    vi.stubEnv("TTS_SECTION_CACHE", "1");
+    vi.stubEnv("OMNIVOICE_SECTION_QA", "0");
+    await seedCloneJob("A sentence. ".repeat(40));
+    await fakeAdapter();
+    const audio = fakeMp3(2048, 13);
+    const cap = vi.spyOn(omniSilence, "capOmniVoicePauses");
+    const enterMaster = vi.spyOn(sectionPublish, "commitSectionAudio");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return Response.json({
+          items: (body.items ?? []).map(({ key }: { key: string }) => ({
+            key,
+            audio_b64: audio.toString("base64"),
+            duration_s: 4,
+            duration_ms: 4000,
+            pauses_capped: true,
+            premastered: true,
+          })),
+          pauses_capped: true,
+          premastered: true,
+        });
+      })
+    );
+
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    expect(cap).not.toHaveBeenCalled();
+    expect(enterMaster).toHaveBeenCalled();
+    expect(enterMaster.mock.calls[0]?.[0]).toMatchObject({
+      index: 0,
+      premastered: audio,
+    });
+    const row = await jobRow(JOB_ID);
+    const segments = JSON.parse(String(row?.segments_json)) as Array<{
+      index: number;
+      status: string;
+      mastered?: boolean;
+    }>;
+    expect(segments.find((segment) => segment.index === 0)).toMatchObject({
+      status: "ready",
+      mastered: true,
+    });
+  });
+
+  it("writes a batched OmniVoice page into the section cache in parallel", { timeout: 20_000 }, async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    vi.stubEnv("OMNIVOICE_SECTION_CHARS", "800");
+    vi.stubEnv("TTS_SECTION_CACHE", "1");
+    vi.stubEnv("OMNIVOICE_BATCH_SIZE", "6");
+    vi.stubEnv("OMNIVOICE_SECTION_QA", "0");
+    const paragraph = Array<string>(9).fill(
+      "Mara stopped at the bridge and listened to the water as it passed through the reeds."
+    ).join(" ");
+    await seedCloneJob(Array<string>(10).fill(paragraph).join("\n\n"));
+    await fakeAdapter();
+    const audio = fakeMp3(2048, 13);
+    vi.spyOn(omniSilence, "capOmniVoicePauses").mockImplementation(async (buf) => ({
+      audio: buf,
+      durationSec: null,
+    }));
+    const originalWrite = sectionCache.writeSectionCache;
+    let inflight = 0;
+    let peak = 0;
+    vi.spyOn(sectionCache, "writeSectionCache").mockImplementation(async (...args) => {
+      inflight += 1;
+      peak = Math.max(peak, inflight);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      try {
+        await originalWrite(...args);
+      } finally {
+        inflight -= 1;
+      }
+    });
+    vi.spyOn(sectionPublish, "commitSectionAudio").mockImplementation(
+      async ({ jobId, index, audio, contentType }) => {
+        const filename = `${String(index).padStart(4, "0")}.mp3`;
+        const uploaded = await uploadTestFile(
+          `audiobooks/${jobId}`,
+          `sections/${filename}`,
+          audio,
+          contentType
+        );
+        return {
+          ready: true,
+          path: uploaded.path,
+          contentType,
+          durationSeconds: 4,
+          mastered: true,
+        };
+      }
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return Response.json({
+          items: (body.items ?? []).map(({ key, text }: { key: string; text: string }) => ({
+            key,
+            audio_b64: audio.toString("base64"),
+            duration_s: Math.max(1, text.length / 15),
+          })),
+        });
+      })
+    );
+
+    await processTakehomeTick(JOB_ID);
+
+    expect(peak).toBeGreaterThan(1);
   });
 });

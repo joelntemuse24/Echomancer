@@ -67,7 +67,7 @@ NUM_STEP_MAX = 64
 SECTION_CHARS_DEFAULT = 2500
 SECTION_CHARS_MIN = 800
 SECTION_CHARS_MAX = 4000
-OPENING_SECTION_CHARS = 1000
+OPENING_SECTION_CHARS = 300
 ITEM_TEXT_MAX_CHARS = 4000
 
 REFERENCE_MAX_BYTES = 15 * 1024 * 1024
@@ -544,6 +544,8 @@ def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, A
     seed = body.get("seed")
     seed_int = int(seed) if isinstance(seed, int) and not isinstance(seed, bool) else 0
     speed = _parse_speed(body.get("speed")) if "speed" in body else None
+    pause_raw = body.get("pause_style", body.get("pauseStyle"))
+    pause_style = "sparse" if pause_raw == "sparse" else "normal"
 
     return {
         "reference_audio": audio,
@@ -553,6 +555,7 @@ def parse_batch_request(body: Any, *, batch_max: int = BATCH_MAX) -> dict[str, A
         "seed": seed_int & 0x7FFFFFFF,
         "speed": speed,
         "recipe": recipe_id(num_step=step),
+        "pause_style": pause_style,
     }
 
 

@@ -62,6 +62,30 @@ export async function readSectionCache(
   }
 }
 
+function premasteredCachePath(key: string): string {
+  return `tts-cache/${key}.premastered`;
+}
+
+/** Marks a cached take as already pause-capped and fast-encoded. */
+export async function writeSectionCachePremastered(key: string): Promise<void> {
+  try {
+    await uploadFile("tts-cache", `${key}.premastered`, Buffer.from("1"), "text/plain");
+  } catch (err) {
+    console.warn(
+      "[section-cache] premastered mark failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function sectionCacheIsPremastered(key: string): Promise<boolean> {
+  try {
+    return await fileExists(premasteredCachePath(key));
+  } catch {
+    return false;
+  }
+}
+
 export async function writeSectionCache(
   key: string,
   extension: string,

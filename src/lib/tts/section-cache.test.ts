@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { fakeMp3 } from "@/test/harness";
 import {
   readSectionCache,
+  sectionCacheIsPremastered,
   sectionCacheKey,
   writeSectionCache,
+  writeSectionCachePremastered,
 } from "@/lib/tts/section-cache";
 
 describe("sectionCacheKey", () => {
@@ -37,5 +39,8 @@ describe("section cache storage", () => {
     await writeSectionCache(key, "mp3", audio, "audio/mpeg");
     const hit = await readSectionCache(key, "mp3");
     expect(hit?.equals(audio)).toBe(true);
+    expect(await sectionCacheIsPremastered(key)).toBe(false);
+    await writeSectionCachePremastered(key);
+    expect(await sectionCacheIsPremastered(key)).toBe(true);
   });
 });
