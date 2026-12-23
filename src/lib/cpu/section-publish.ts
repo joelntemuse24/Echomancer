@@ -45,6 +45,8 @@ import {
   applyStudioToStoredSection,
 } from "@/lib/tts/studio-publish";
 import { recordPublishedSectionTake } from "@/lib/tts/studio-requeue";
+import { deferWrite } from "@/lib/async-write";
+import type { JobSectionOverride } from "@/lib/tts/studio-sections";
 
 /** A Xing/Info or WAV header fits in this prefix. The rest of the file stays put. */
 const DURATION_PREFIX_BYTES = 256 * 1024;
@@ -131,12 +133,15 @@ export async function commitSectionAudio(
 ): Promise<SectionCommit> {
   const result = await commitSectionAudioInner(input);
   if (result.ready && result.path) {
-    await recordPublishedSectionTake({
-      jobId: input.jobId,
-      sectionIndex: input.index,
-      path: result.path,
-      text: input.sourceText,
-    }).catch(() => undefined);
+    deferWrite(
+      "recordPublishedSectionTake",
+      recordPublishedSectionTake({
+        jobId: input.jobId,
+        sectionIndex: input.index,
+        path: result.path,
+        text: input.sourceText,
+      })
+    );
   }
   return result;
 }
@@ -170,15 +175,19 @@ async function commitSectionAudioInner(input: {
    * the loudnorm chain, so the opening is not held behind two-pass mastering.
    */
   kokoroFastEncode?: boolean;
+  /** Studio overrides already loaded for this tick. */
+  studioOverrides?: Map<number, JobSectionOverride>;
 }): Promise<SectionCommit> {
-  if (await jobAudiobookClosed(input.jobId)) {
-    return {
-      ready: false,
-      path: "",
-      contentType: input.contentType,
-      mastered: false,
-    };
-  }
+  // Lease and cancel are checked by the tick before synthesis. This read
+  // overlaps mastering and is awaited again before any object is stored.
+  const closed = jobAudiobookClosed(input.jobId);
+  const studio = { overrides: input.studioOverrides };
+  const closedCommit = (): SectionCommit => ({
+    ready: false,
+    path: "",
+    contentType: input.contentType,
+    mastered: false,
+  });
   const premasteredMp3 =
     input.premastered &&
     (input.chain === "podcast" || input.chain === "arthur") &&
@@ -192,8 +201,10 @@ async function commitSectionAudioInner(input: {
       const published = await applyStudioToSectionAudio(
         input.jobId,
         input.index,
-        premasteredMp3
+        premasteredMp3,
+        studio
       );
+      if (await closed) return closedCommit();
       const uploaded = await uploadFile(
         `audiobooks/${input.jobId}`,
         sectionObjectName(input.index, "mp3"),
@@ -222,8 +233,10 @@ async function commitSectionAudioInner(input: {
           const published = await applyStudioToSectionAudio(
             input.jobId,
             input.index,
-            mastered
+            mastered,
+            studio
           );
+          if (await closed) return closedCommit();
           const uploaded = await uploadFile(
             `audiobooks/${input.jobId}`,
             sectionObjectName(input.index, "mp3"),
@@ -247,8 +260,10 @@ async function commitSectionAudioInner(input: {
       const published = await applyStudioToSectionAudio(
         input.jobId,
         input.index,
-        input.audio
+        input.audio,
+        studio
       );
+      if (await closed) return closedCommit();
       const uploaded = await uploadFile(
         `audiobooks/${input.jobId}`,
         sectionObjectName(input.index, "mp3"),
@@ -274,6 +289,7 @@ async function commitSectionAudioInner(input: {
   ) {
     const encoded = await encodeKokoroWavFast(input.audio, input.chain);
     if (encoded && !isEmptyOrSilentAudio(encoded) && looksLikeMp3(encoded)) {
+      if (await closed) return closedCommit();
       const raw = await uploadFile(
         `audiobooks/${input.jobId}`,
         `raw/${padSectionIndex(input.index)}.${input.extension}`,
@@ -283,8 +299,10 @@ async function commitSectionAudioInner(input: {
       const published = await applyStudioToSectionAudio(
         input.jobId,
         input.index,
-        encoded
+        encoded,
+        studio
       );
+      if (await closed) return closedCommit();
       const uploaded = await uploadFile(
         `audiobooks/${input.jobId}`,
         sectionObjectName(input.index, "mp3"),
@@ -303,6 +321,7 @@ async function commitSectionAudioInner(input: {
   }
 
   if (premasteredMp3) {
+    if (await closed) return closedCommit();
     const raw = await uploadFile(
       `audiobooks/${input.jobId}`,
       `raw/${padSectionIndex(input.index)}.${input.extension}`,
@@ -312,8 +331,10 @@ async function commitSectionAudioInner(input: {
     const published = await applyStudioToSectionAudio(
       input.jobId,
       input.index,
-      premasteredMp3
+      premasteredMp3,
+      studio
     );
+    if (await closed) return closedCommit();
     const uploaded = await uploadFile(
       `audiobooks/${input.jobId}`,
       sectionObjectName(input.index, "mp3"),
@@ -337,8 +358,10 @@ async function commitSectionAudioInner(input: {
     const published = await applyStudioToSectionAudio(
       input.jobId,
       input.index,
-      input.audio
+      input.audio,
+      studio
     );
+    if (await closed) return closedCommit();
     const uploaded = await uploadFile(
       `audiobooks/${input.jobId}`,
       sectionObjectName(input.index, input.extension),
@@ -354,6 +377,7 @@ async function commitSectionAudioInner(input: {
     };
   }
 
+  if (await closed) return closedCommit();
   const raw = await uploadFile(
     `audiobooks/${input.jobId}`,
     `raw/${padSectionIndex(input.index)}.${input.extension}`,
@@ -406,8 +430,10 @@ async function commitSectionAudioInner(input: {
     const published = await applyStudioToSectionAudio(
       input.jobId,
       input.index,
-      input.audio
+      input.audio,
+      studio
     );
+    if (await closed) return closedCommit();
     const uploaded = await uploadFile(
       `audiobooks/${input.jobId}`,
       sectionObjectName(input.index, input.extension),
@@ -455,7 +481,8 @@ async function commitSectionAudioInner(input: {
       mastered: false,
     };
   }
-  await applyStudioToStoredSection(input.jobId, input.index, output);
+  if (await closed) return closedCommit();
+  await applyStudioToStoredSection(input.jobId, input.index, output, studio);
   return {
     ready: true,
     path: output,
@@ -652,11 +679,14 @@ async function landedMasterFor(
   if (!landed) return null;
   noteCpuMasterWarm();
   await applyStudioToStoredSection(jobId, segment.index, output);
-  await recordPublishedSectionTake({
-    jobId,
-    sectionIndex: segment.index,
-    path: output,
-  }).catch(() => undefined);
+  deferWrite(
+    "recordPublishedSectionTake",
+    recordPublishedSectionTake({
+      jobId,
+      sectionIndex: segment.index,
+      path: output,
+    })
+  );
   const durationSeconds = sectionDurationForStore({
     hinted: segment.durationSeconds,
     measured: await durationOfStoredAudio(output),
@@ -839,11 +869,14 @@ export async function promoteFinishedSections(
     if (landedThisAttempt && master?.output_path) {
       noteCpuMasterWarm();
       await applyStudioToStoredSection(jobId, segment.index, master.output_path);
-      await recordPublishedSectionTake({
-        jobId,
-        sectionIndex: segment.index,
-        path: master.output_path,
-      }).catch(() => undefined);
+      deferWrite(
+        "recordPublishedSectionTake",
+        recordPublishedSectionTake({
+          jobId,
+          sectionIndex: segment.index,
+          path: master.output_path,
+        })
+      );
       changed = true;
       const durationSeconds = sectionDurationForStore({
         hinted: segment.durationSeconds,
@@ -887,11 +920,14 @@ export async function promoteFinishedSections(
         published,
         "application/octet-stream"
       );
-      await recordPublishedSectionTake({
-        jobId,
-        sectionIndex: segment.index,
-        path: uploaded.path,
-      }).catch(() => undefined);
+      deferWrite(
+        "recordPublishedSectionTake",
+        recordPublishedSectionTake({
+          jobId,
+          sectionIndex: segment.index,
+          path: uploaded.path,
+        })
+      );
       changed = true;
       next.push({
         index: segment.index,
@@ -930,6 +966,27 @@ function foldPromote(
     waiting,
     changed,
   };
+}
+
+/**
+ * A brand-new book has not packed, published, or advanced. Nothing can
+ * have been orphaned yet, so the tick skips the cpu_tasks read and the
+ * raw HEADs. A crash after packing writes `total_sections` before any
+ * section is spoken, so recovery still runs on that resume. A row that
+ * already has segments, a later cursor, or a first-section stamp also
+ * recovers.
+ */
+export function jobMayHaveOrphanRawSections(input: {
+  segments: readonly { index: number }[];
+  totalSections?: number | null;
+  nextSectionIndex?: number | null;
+  firstSectionAt?: number | null;
+}): boolean {
+  if (input.segments.length > 0) return true;
+  if ((input.nextSectionIndex ?? 0) > 0) return true;
+  if (input.firstSectionAt != null && Number(input.firstSectionAt) > 0) return true;
+  if ((input.totalSections ?? 0) > 0) return true;
+  return false;
 }
 
 /**

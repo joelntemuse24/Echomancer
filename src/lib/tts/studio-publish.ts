@@ -42,9 +42,14 @@ export async function applyStudioToSectionAudio(
   jobId: string,
   index: number,
   audio: Buffer,
-  opts?: { providerId?: string | null }
+  opts?: {
+    providerId?: string | null;
+    /** Already loaded for this tick. Skips the Turso read when present. */
+    overrides?: Map<number, JobSectionOverride>;
+  }
 ): Promise<Buffer> {
-  const overrides = await jobSectionMap(jobId).catch(() => new Map());
+  const overrides =
+    opts?.overrides ?? (await jobSectionMap(jobId).catch(() => new Map()));
   const override = overrides.get(index);
   const tempo = studioTempoForProvider(opts?.providerId, override?.speed ?? null);
   if (!studioAudioNeeded(override, tempo)) return audio;
@@ -65,9 +70,13 @@ export async function applyStudioToStoredSection(
   jobId: string,
   index: number,
   path: string,
-  opts?: { providerId?: string | null }
+  opts?: {
+    providerId?: string | null;
+    overrides?: Map<number, JobSectionOverride>;
+  }
 ): Promise<void> {
-  const overrides = await jobSectionMap(jobId).catch(() => new Map());
+  const overrides =
+    opts?.overrides ?? (await jobSectionMap(jobId).catch(() => new Map()));
   const override = overrides.get(index);
   const tempo = studioTempoForProvider(opts?.providerId, override?.speed ?? null);
   if (!studioAudioNeeded(override, tempo)) return;

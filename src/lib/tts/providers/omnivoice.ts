@@ -20,6 +20,7 @@ import type { SynthesizeInput, SynthesizeResult } from "@/lib/tts/types";
 import { ensureOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { capOmniVoicePauses } from "@/lib/tts/omnivoice-silence";
 import { logUsage } from "@/lib/turso/jobs";
+import { deferWrite } from "@/lib/async-write";
 import {
   OMNIVOICE_PAUSE_CAP_CONCURRENCY,
   OMNIVOICE_USAGE_ACTION,
@@ -264,7 +265,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
       typeof payload?.error === "string" && payload.error
         ? payload.error
         : `OmniVoice HTTP ${response.status}`;
-    await settleOmniVoiceCall(posted.flight, "failure", message, modalCallId(response));
+    settleOmniVoiceCall(posted.flight, "failure", message, modalCallId(response));
     if (response.status === 422) throw new ModalCloneReferenceError(message);
     throw new OmniVoiceProviderError(message);
   }
@@ -293,7 +294,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
     };
     const key = typeof record.key === "string" ? record.key : "";
     if (typeof record.error === "string" && record.error) {
-      await settleOmniVoiceCall(posted.flight, "failure", record.error, posted.callId);
+      settleOmniVoiceCall(posted.flight, "failure", record.error, posted.callId);
       throw new OmniVoiceProviderError(record.error);
     }
     const b64 =
@@ -368,13 +369,16 @@ export async function synthesizeOmniVoiceBatch(opts: {
     0
   );
   const seconds = items.reduce((sum, item) => sum + item.durationSeconds, 0);
-  await settleOmniVoiceCall(posted.flight, "success", undefined, posted.callId);
-  await logUsage({
-    userId: reference.userId,
-    action: OMNIVOICE_USAGE_ACTION,
-    charsProcessed: chars,
-    durationSeconds: seconds > 0 ? seconds : undefined,
-  });
+  settleOmniVoiceCall(posted.flight, "success", undefined, posted.callId);
+  deferWrite(
+    "logUsage",
+    logUsage({
+      userId: reference.userId,
+      action: OMNIVOICE_USAGE_ACTION,
+      charsProcessed: chars,
+      durationSeconds: seconds > 0 ? seconds : undefined,
+    })
+  );
   return {
     items,
     recipe:
@@ -384,18 +388,18 @@ export async function synthesizeOmniVoiceBatch(opts: {
   };
 }
 
-type OmniVoiceFlight = { id: string; startedAt: number };
+type OmniVoiceFlight = { id: string; startedAt: number; opened: Promise<void> };
 
-async function openOmniVoiceCall(
+function openOmniVoiceCall(
   note: { jobId?: string; sections: string[] } | undefined
-): Promise<OmniVoiceFlight | null> {
+): OmniVoiceFlight | null {
   const jobId = note?.jobId?.trim();
   if (!jobId) return null;
   const sections = [...(note?.sections ?? [])].sort();
   const flightKey = `omnivoice|${jobId}|${sections.join(",")}`;
   const id = randomUUID();
   const startedAt = Date.now();
-  await persistRemoteEvent({
+  const opened = persistRemoteEvent({
     id,
     flightKey,
     idempotencyKey: flightKey,
@@ -405,24 +409,35 @@ async function openOmniVoiceCall(
     section: sections.join(","),
     outcome: "started",
     startedAt,
-  }).catch(() => undefined);
-  return { id, startedAt };
+  }).then(
+    () => undefined,
+    () => undefined
+  );
+  deferWrite("openOmniVoiceCall", opened);
+  return { id, startedAt, opened };
 }
 
-async function settleOmniVoiceCall(
+function settleOmniVoiceCall(
   flight: OmniVoiceFlight | null,
   outcome: RemoteOutcome,
   error?: string,
   callId?: string
-): Promise<void> {
+): void {
   if (!flight) return;
-  await settleRemoteEvent({
-    id: flight.id,
-    outcome,
-    endedAt: Date.now(),
-    error,
-    callId,
-  }).catch(() => undefined);
+  // The start row has to land before the settle update, and the UUID is
+  // minted before either write so the pair stays matched without waiting.
+  deferWrite(
+    "settleOmniVoiceCall",
+    flight.opened.then(() =>
+      settleRemoteEvent({
+        id: flight.id,
+        outcome,
+        endedAt: Date.now(),
+        error,
+        callId,
+      })
+    )
+  );
 }
 
 function modalCallId(response: Response): string | undefined {
@@ -457,7 +472,7 @@ async function postOmniVoice(
     for (let attempt = 0; attempt < 2; attempt++) {
       if (stopped()) throw new OmniVoiceCancelledError();
       if (signal?.aborted) throw signal.reason ?? new Error("aborted");
-      const flight = await openOmniVoiceCall(note);
+      const flight = openOmniVoiceCall(note);
       try {
         const response = await fetch(url, {
           method: "POST",
@@ -471,12 +486,12 @@ async function postOmniVoice(
         });
         const callId = modalCallId(response);
         if (response.status === 429) {
-          await settleOmniVoiceCall(flight, "failure", "busy", callId);
+          settleOmniVoiceCall(flight, "failure", "busy", callId);
           throw new OmniVoiceBusyError("OmniVoice is busy");
         }
         if (response.status === 502 || response.status === 503 || response.status === 504) {
           last = new OmniVoiceColdError(`OmniVoice HTTP ${response.status}`);
-          await settleOmniVoiceCall(flight, "failure", `HTTP ${response.status}`, callId);
+          settleOmniVoiceCall(flight, "failure", `HTTP ${response.status}`, callId);
           if (attempt === 0) {
             await delay(2000, linkedSignal(signal, cancel.signal));
             continue;
@@ -495,7 +510,7 @@ async function postOmniVoice(
         }
         if (signal?.aborted) throw err;
         if (isTimeout(err)) {
-          await settleOmniVoiceCall(
+          settleOmniVoiceCall(
             flight,
             "timeout",
             err instanceof Error ? err.message : "OmniVoice timed out",
@@ -514,7 +529,7 @@ async function postOmniVoice(
           );
         }
         last = err;
-        await settleOmniVoiceCall(
+        settleOmniVoiceCall(
           flight,
           "failure",
           err instanceof Error ? err.message : "OmniVoice failed"

@@ -33,7 +33,7 @@ describe("shouldPollJob", () => {
 describe("nextJobPollDelay", () => {
   it("uses a two second interval once audio is playable", () => {
     expect(JOB_POLL_MIN_MS).toBe(2_000);
-    expect(JOB_POLL_FIRST_AUDIO_MS).toBe(750);
+    expect(JOB_POLL_FIRST_AUDIO_MS).toBe(350);
   });
 
   it("polls faster until audio is playable, however long it waits", () => {
@@ -88,5 +88,16 @@ describe("nextJobPollDelay", () => {
     expect(
       nextJobPollDelay({ delay: JOB_POLL_MAX_MS, changed: false, hasPlayableAudio: true })
     ).toBe(JOB_POLL_MAX_MS);
+  });
+
+  it("backs off after a failed poll instead of staying at the first-audio interval", () => {
+    expect(
+      nextJobPollDelay({
+        delay: JOB_POLL_FIRST_AUDIO_MS,
+        changed: false,
+        hasPlayableAudio: false,
+        failed: true,
+      })
+    ).toBe(JOB_POLL_MIN_MS);
   });
 });

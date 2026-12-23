@@ -836,8 +836,8 @@ async function writeSectionPlaylist(
   const publish = async (complete: boolean) => {
     const bytes = sizes.reduce((sum, size) => sum + (size > 0 ? size : 0), 0);
     const body = sectionPartsPlaylist(listed, bytes, complete);
-    // A matching body in memory is not enough: the object itself has to
-    // be there, or the player fetches a missing `live.m3u8`.
+    // This process already stored this body. Trust that write instead of
+    // reading the object again; a later pass still publishes a changed body.
     if (written === body && livePlaylistWritten(jobId)) return;
     await uploadFile(
       `audiobooks/${jobId}`,

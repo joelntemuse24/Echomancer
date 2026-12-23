@@ -943,49 +943,41 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpuIndexes).toHaveLength(0);
   });
 
-  it("passes the book voice to the L4 for Drew, Esther/Heart, and Arthur", async () => {
-    const cases: Array<{
-      provider: "drew" | "heart" | "arthur";
-      providerVoiceId: string;
-      expectedVoice: string;
-    }> = [
-      {
-        provider: "drew",
-        providerVoiceId: "drew",
-        expectedVoice: "drew",
-      },
-      {
-        provider: "heart",
-        providerVoiceId: "af_heart",
-        expectedVoice: "af_heart",
-      },
-      {
-        provider: "arthur",
-        providerVoiceId: "arthur",
-        expectedVoice: "arthur",
-      },
-    ];
+  it.each([
+    {
+      provider: "drew" as const,
+      providerVoiceId: "drew",
+      expectedVoice: "drew",
+    },
+    {
+      provider: "heart" as const,
+      providerVoiceId: "af_heart",
+      expectedVoice: "af_heart",
+    },
+    {
+      provider: "arthur" as const,
+      providerVoiceId: "arthur",
+      expectedVoice: "arthur",
+    },
+  ])("passes the book voice to the L4 for $provider", async (c) => {
+    const id = randomUUID();
+    await resetDatabase();
+    await seedKokoroJob({
+      id,
+      provider: c.provider,
+      providerVoiceId: c.providerVoiceId,
+    });
+    await installCpuAdapter(c.provider);
+    await stubConcat();
+    const { gpuCalls } = gpuFetch();
 
-    for (const c of cases) {
-      const id = randomUUID();
-      await resetDatabase();
-      await seedKokoroJob({
-        id,
-        provider: c.provider,
-        providerVoiceId: c.providerVoiceId,
-      });
-      await installCpuAdapter(c.provider);
-      await stubConcat();
-      const { gpuCalls } = gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(id, { deadlineMs: Date.now() + 60_000 });
 
-      const { processTakehomeTick } = await import("@/lib/tts/process-job");
-      await processTakehomeTick(id, { deadlineMs: Date.now() + 60_000 });
-
-      const renders = gpuCalls.filter((call) => !call.warm);
-      expect(renders.length).toBeGreaterThan(0);
-      for (const render of renders) {
-        expect(render.voice).toBe(c.expectedVoice);
-      }
+    const renders = gpuCalls.filter((call) => !call.warm);
+    expect(renders.length).toBeGreaterThan(0);
+    for (const render of renders) {
+      expect(render.voice).toBe(c.expectedVoice);
     }
   });
 

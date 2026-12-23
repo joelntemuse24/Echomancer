@@ -30,8 +30,11 @@ export async function POST(request: NextRequest) {
   try {
     const session = await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
     if (!session) throw new SessionRequiredError();
-    await ensureTtsJobColumns();
-    const body = (await request.json().catch(() => ({}))) as {
+    const [, rawBody] = await Promise.all([
+      ensureTtsJobColumns(),
+      request.json().catch(() => ({})),
+    ]);
+    const body = rawBody as {
       voiceId?: unknown;
       hold?: unknown;
       release?: unknown;

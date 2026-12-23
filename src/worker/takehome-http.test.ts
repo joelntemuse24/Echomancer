@@ -210,6 +210,46 @@ describe("takehome worker HTTP routes", () => {
     await worker.waitIdle(1_000);
   });
 
+  it("POST /jobs drops the accept snapshot when enqueue refuses the book", async () => {
+    setSecret("s3cret");
+    const gate = deferred<{ status: string }>();
+    const worker = loop(() => gate.promise);
+    const commitAcceptedJob = vi.fn();
+    const dropAcceptedJob = vi.fn();
+    const first = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/jobs",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ jobId: "j1" }),
+      loop: worker,
+      startedAt: Date.now(),
+      acceptJob: async () => "ok",
+      commitAcceptedJob,
+      dropAcceptedJob,
+    });
+    expect(first.body).toMatchObject({ started: true });
+    expect(commitAcceptedJob).toHaveBeenCalledWith("j1");
+    expect(dropAcceptedJob).not.toHaveBeenCalled();
+
+    const second = await routeTakehomeWorkerRequest({
+      method: "POST",
+      url: "/jobs",
+      authorization: "Bearer s3cret",
+      bodyText: JSON.stringify({ jobId: "j1" }),
+      loop: worker,
+      startedAt: Date.now(),
+      acceptJob: async () => "ok",
+      commitAcceptedJob,
+      dropAcceptedJob,
+    });
+    expect(second.status).toBe(202);
+    expect(second.body).toMatchObject({ started: false });
+    expect(dropAcceptedJob).toHaveBeenCalledWith("j1");
+    worker.stop();
+    gate.resolve({ status: "ready" });
+    await worker.waitIdle(1_000);
+  });
+
   it("POST /jobs is 404 when acceptJob rejects the id", async () => {
     setSecret("s3cret");
     const result = await routeTakehomeWorkerRequest({

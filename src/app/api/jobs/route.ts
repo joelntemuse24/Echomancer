@@ -7,7 +7,7 @@ import {
   createRateLimiter,
   rateLimitIdentity,
 } from "@/lib/rate-limit";
-import { execute, query, queryOne } from "@/lib/turso";
+import { execute, executeBatch, query, queryOne } from "@/lib/turso";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { getCatalogVoice, getDefaultCatalogVoice } from "@/lib/tts/catalog";
 import {
@@ -72,7 +72,6 @@ import {
 import {
   abortTakehomeCreate,
   beginTakehomeCreate,
-  commitTakehomeCreate,
   TakehomeCreateBusyError,
 } from "@/lib/jobs/takehome-identity";
 
@@ -107,10 +106,33 @@ export async function POST(request: NextRequest) {
 
     // The browser supplies `pdfStoragePath`, so it is only trustworthy after we
     // confirm this session is the one that uploaded it.
-    const upload = await getOwnedUploadByPath(
+    const requestedVoiceId = parsed.catalogVoiceId;
+    // Esther replaces Ava and Libby only once her endpoint is set. Until
+    // then those ids stay on Edge, so a merge before rollout does not 503
+    // the live picker. A request that names no voice is Drew.
+    const heartLive = heartReady();
+    const arthurLive = arthurReady();
+    const coercedVoiceId = requestedVoiceId
+      ? coercePlainCatalogVoiceId(requestedVoiceId, {
+          heart: heartLive,
+          arthur: arthurLive,
+        })
+      : undefined;
+    const uploadPromise = getOwnedUploadByPath(
       session.userId,
       parsed.pdfStoragePath
     );
+    const catalogPromise = coercedVoiceId
+      ? getCatalogVoice(coercedVoiceId, { userId: session.userId })
+      : Promise.resolve(
+          parsed.ttsProvider && parsed.providerVoiceId
+            ? undefined
+            : getDefaultCatalogVoice()
+        );
+    // Upload validation can throw before this promise is awaited. A Turso
+    // error on a clone id must not become an unhandled rejection.
+    void catalogPromise.catch(() => {});
+    const upload = await uploadPromise;
     if (!upload) {
       throw new AppError(
         "UPLOAD_NOT_FOUND",
@@ -143,18 +165,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const requestedVoiceId = parsed.catalogVoiceId;
-    // Esther replaces Ava and Libby only once her endpoint is set. Until
-    // then those ids stay on Edge, so a merge before rollout does not 503
-    // the live picker. A request that names no voice is Drew.
-    const heartLive = heartReady();
-    const arthurLive = arthurReady();
-    const coercedVoiceId = requestedVoiceId
-      ? coercePlainCatalogVoiceId(requestedVoiceId, {
-          heart: heartLive,
-          arthur: arthurLive,
-        })
-      : undefined;
     // A stale client that names Paradee (provider plus voice id, no catalog
     // id) is Drew. Without a voice id the default narrator is Drew. One that
     // names Arthur, Walter, or Drew keeps that id.
@@ -162,11 +172,7 @@ export async function POST(request: NextRequest) {
       !requestedVoiceId &&
       parsed.ttsProvider === "paradee" &&
       Boolean(parsed.providerVoiceId);
-    let catalog = coercedVoiceId
-      ? await getCatalogVoice(coercedVoiceId, { userId: session.userId, })
-      : parsed.ttsProvider && parsed.providerVoiceId
-        ? undefined
-        : getDefaultCatalogVoice();
+    let catalog = await catalogPromise;
     // A stale or someone else's `clone:` id used to fall through to the
     // default narrator while the row kept the clone id. Reject it instead.
     if (
@@ -461,11 +467,14 @@ export async function POST(request: NextRequest) {
     // A take-home book is what a monthly allowance counts. Refused here, before
     // a row exists, so an over-limit request cannot leave a parked book behind.
     if (jobKind === "takehome") {
-      const plan = await getPlan(session.userId);
+      const [plan, usage] = await Promise.all([
+        getPlan(session.userId),
+        monthlyUsage(session.userId),
+      ]);
       if (plan.monthlyHours != null) {
         const refusal = refusalForBook({
           plan,
-          usage: await monthlyUsage(session.userId),
+          usage,
           charCount,
         });
         if (refusal) {
@@ -540,8 +549,8 @@ export async function POST(request: NextRequest) {
       jobKind === "takehome" && extract !== "ready" ? "waiting" : "queued";
 
     try {
-      await execute(
-        `INSERT INTO jobs (
+      const insert = {
+        sql: `INSERT INTO jobs (
            id, user_id, book_title, voice_name, status, progress,
            pdf_storage_path,
            generation_mode, job_kind, tts_provider, provider_voice_id,
@@ -549,7 +558,7 @@ export async function POST(request: NextRequest) {
            price_estimate_eur, stream_max_chars, stream_cursor, stream_chars_used,
            next_section_index
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
+        args: [
           jobId,
           session.userId,
           parsed.bookTitle,
@@ -570,9 +579,21 @@ export async function POST(request: NextRequest) {
           0,
           0,
           0,
-        ]
-      );
-      if (takehomeKey) await commitTakehomeCreate(takehomeKey, jobId);
+        ] as (string | number | null)[],
+      };
+      if (takehomeKey) {
+        await executeBatch([
+          insert,
+          {
+            sql: `UPDATE takehome_create_keys
+                  SET committed = 1, reserved_until = 0
+                  WHERE idem_key = ? AND job_id = ? AND committed = 0`,
+            args: [takehomeKey, jobId],
+          },
+        ]);
+      } else {
+        await execute(insert.sql, insert.args);
+      }
     } catch (err) {
       if (takehomeKey) await abortTakehomeCreate(takehomeKey, jobId);
       throw err;
@@ -580,7 +601,18 @@ export async function POST(request: NextRequest) {
 
     // Generation is *enqueued*, never run here. The VM worker picks take-homes up.
     if (jobKind === "takehome") {
-      await enqueueTakehomeAdvance(jobId);
+      const wake = () =>
+        enqueueTakehomeAdvance(jobId).catch((err) => {
+          console.error(`[jobs] take-home wake failed for ${jobId}`, err);
+        });
+      try {
+        // Start the worker wake after the insert commits, and do not hold
+        // the HTTP response for that POST. The drain still picks up a
+        // queued row if the wake is dropped.
+        after(wake);
+      } catch {
+        void wake();
+      }
       // The reference cut is about half a minute of CPU. Start it when the
       // book is created so it overlaps extract and the queue, instead of
       // sitting in front of section 0 when the script is split. The worker

@@ -30,6 +30,7 @@
  */
 
 import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { deferWrite, flushDeferredWrites } from "@/lib/async-write";
 import { execute, query, queryOne } from "@/lib/turso";
 import { isWorkerLoopFatal } from "@/lib/transient-error";
 import { logUsage } from "@/lib/turso/jobs";
@@ -228,6 +229,7 @@ import {
   adoptPageMastersAsTheyLand,
   promoteFinishedSections,
   recoverHeldPlayNowSections,
+  jobMayHaveOrphanRawSections,
   recoverOrphanRawSections,
   repairReadySectionDurations,
   ROLLING_MASTER_ADOPT_BATCH,
@@ -794,6 +796,64 @@ export interface StockJobRow {
   error_message?: string | null;
 }
 
+const TAKEHOME_JOB_SELECT = `SELECT id, user_id, created_at, status, pdf_storage_path, book_title, voice_name,
+            tts_provider, provider_voice_id, catalog_voice_id, tts_options,
+            segments_json, next_section_index, total_sections, char_count,
+            job_kind, generation_mode, audio_storage_path, provider_pin,
+            clone_wait_started_at, first_section_at, warning, error_message
+     FROM jobs WHERE id = ? AND deleted_at IS NULL`;
+
+/**
+ * Row loaded by POST /jobs accept. It stays pending until that POST's
+ * enqueue actually starts the book. A drain tick, a later wave, or a
+ * rejected enqueue must not consume it.
+ */
+const pendingAcceptedTakehomeRows = new Map<string, StockJobRow>();
+const acceptedTakehomeRows = new Map<string, { row: StockJobRow; at: number }>();
+const ACCEPTED_TAKEHOME_ROW_TTL_MS = 2_000;
+
+/**
+ * Worker POST /jobs existence check. Loads the same row `processTakehomeTick`
+ * needs, and holds it until {@link commitAcceptedTakehomeJob} or
+ * {@link dropAcceptedTakehomeJob}.
+ */
+export async function acceptTakehomeJob(
+  jobId: string
+): Promise<"ok" | "missing" | "wrong-kind"> {
+  await ensureTtsJobColumns();
+  pendingAcceptedTakehomeRows.delete(jobId);
+  acceptedTakehomeRows.delete(jobId);
+  const row = await queryOne<StockJobRow>(TAKEHOME_JOB_SELECT, [jobId]);
+  if (!row) return "missing";
+  if (row.job_kind && row.job_kind !== "takehome") return "wrong-kind";
+  pendingAcceptedTakehomeRows.set(jobId, row);
+  return "ok";
+}
+
+/** The enqueue started this book. The immediate tick may reuse the accept row. */
+export function commitAcceptedTakehomeJob(jobId: string): void {
+  const row = pendingAcceptedTakehomeRows.get(jobId);
+  pendingAcceptedTakehomeRows.delete(jobId);
+  if (!row) return;
+  acceptedTakehomeRows.set(jobId, { row, at: Date.now() });
+}
+
+/** Enqueue refused the book, or accept failed. Drop any held snapshot. */
+export function dropAcceptedTakehomeJob(jobId: string): void {
+  pendingAcceptedTakehomeRows.delete(jobId);
+  acceptedTakehomeRows.delete(jobId);
+}
+
+function takeAcceptedTakehomeJob(jobId: string): StockJobRow | null {
+  const held = acceptedTakehomeRows.get(jobId);
+  acceptedTakehomeRows.delete(jobId);
+  if (!held) return null;
+  // A later drain must read the current row, not a snapshot that outlived
+  // the enqueue that stored it.
+  if (Date.now() - held.at > ACCEPTED_TAKEHOME_ROW_TTL_MS) return null;
+  return held.row;
+}
+
 function newLeaseToken(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -1303,14 +1363,17 @@ async function noteCloneGpuWait(
   if (Number(job.clone_wait_started_at ?? 0) > 0) return;
   const now = Math.floor(Date.now() / 1000);
   job.clone_wait_started_at = now;
-  await writeWithLease(
-    jobId,
-    lease,
-    `UPDATE jobs SET clone_wait_started_at = COALESCE(clone_wait_started_at, ?),
-       updated_at = unixepoch()
-     WHERE id = ? AND processing_lease_token = ?`,
-    [now]
-  ).catch(() => undefined);
+  deferWrite(
+    "noteCloneGpuWait",
+    writeWithLease(
+      jobId,
+      lease,
+      `UPDATE jobs SET clone_wait_started_at = COALESCE(clone_wait_started_at, ?),
+         updated_at = unixepoch()
+       WHERE id = ? AND processing_lease_token = ?`,
+      [now]
+    )
+  );
 }
 
 /** One OmniVoice call for the uncached prefix. A failure moves the pin. */
@@ -1517,9 +1580,6 @@ async function renderOmniVoiceMisses(
     if (!loaded) {
       throw new ModalCloneReferenceError("Clone reference sample is unavailable");
     }
-    if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
-      throw new LeaseLostError(opts.jobId);
-    }
     await noteCloneGpuWait(opts.jobId, opts.lease, {
       clone_wait_started_at: opts.waitStartedAt,
     });
@@ -1527,6 +1587,7 @@ async function renderOmniVoiceMisses(
     // Joining an existing warm avoids racing it for another container.
     const warmAt = Date.now();
     await joinOmniVoicePrewarm(opts.userId).catch(() => undefined);
+    // Pre-dispatch boundary: cancel or lease loss during prepare must not POST.
     if (await takehomeLeaseStopped(opts.jobId, opts.lease)) {
       throw new LeaseLostError(opts.jobId);
     }
@@ -1818,15 +1879,9 @@ export async function processTakehomeTick(
 }> {
   await ensureTtsJobColumns();
 
-  const job = await queryOne<StockJobRow>(
-    `SELECT id, user_id, created_at, status, pdf_storage_path, book_title, voice_name,
-            tts_provider, provider_voice_id, catalog_voice_id, tts_options,
-            segments_json, next_section_index, total_sections, char_count,
-            job_kind, generation_mode, audio_storage_path, provider_pin,
-            clone_wait_started_at, first_section_at, warning, error_message
-     FROM jobs WHERE id = ? AND deleted_at IS NULL`,
-    [jobId]
-  );
+  const job =
+    takeAcceptedTakehomeJob(jobId) ??
+    (await queryOne<StockJobRow>(TAKEHOME_JOB_SELECT, [jobId]));
 
   if (!job) throw new Error("Job not found");
   if (
@@ -1938,6 +1993,7 @@ export async function processTakehomeTick(
     // An upload that started before the delete can land after the route's
     // purge. This removes that prefix only when the row is already deleted.
     await purgeDeletedAudiobookIfNeeded(jobId);
+    await flushDeferredWrites();
   }
 }
 
@@ -1982,9 +2038,16 @@ async function runClaimedTick(
   // not `queued` or `processing`. Both leave the lease clean. The path was
   // owner-checked when the job was
   // created (`getOwnedUploadByPath`); this lookup does not re-check.
-  const upload = job.pdf_storage_path
-    ? await getUploadByStoragePath(job.pdf_storage_path).catch(() => null)
-    : null;
+  const uploadPromise = job.pdf_storage_path
+    ? getUploadByStoragePath(job.pdf_storage_path).catch(() => null)
+    : Promise.resolve(null);
+  const frozenPromise = loadFrozenScript(jobId).catch(() => null);
+  const catalogPromise = job.catalog_voice_id
+    ? getCatalogVoice(job.catalog_voice_id, { userId: job.user_id }).catch(
+        () => undefined
+      )
+    : Promise.resolve(undefined);
+  const upload = await uploadPromise;
   if (upload) {
     const uploadState = uploadStatus(upload);
     if (uploadState === "failed") {
@@ -2037,17 +2100,10 @@ async function runClaimedTick(
     };
   }
 
-  let catalog: Awaited<ReturnType<typeof getCatalogVoice>>;
-  let existingFrozen: Awaited<ReturnType<typeof loadFrozenScript>> = null;
-  const frozenPromise = loadFrozenScript(jobId).catch(() => null);
-  try {
-    catalog = job.catalog_voice_id
-      ? await getCatalogVoice(job.catalog_voice_id, { userId: job.user_id, })
-      : undefined;
-  } catch {
-    catalog = undefined;
-  }
-  existingFrozen = await frozenPromise;
+  const [catalog, existingFrozen] = await Promise.all([
+    catalogPromise,
+    frozenPromise,
+  ]);
 
   const voiceId = job.provider_voice_id || catalog?.providerVoiceId;
   if (!voiceId) {
@@ -2382,14 +2438,17 @@ async function runClaimedTick(
     };
   }
 
+  const pinOnThisWrite =
+    cloneVoice && !storedPin && Boolean(pinForPack) ? pinForPack : null;
   if (
     job.total_sections !== total ||
     job.char_count !== text.length ||
-    job.tts_options !== JSON.stringify(ttsOptions)
+    job.tts_options !== JSON.stringify(ttsOptions) ||
+    pinOnThisWrite
   ) {
     // The job was created before the text existed, so its stored size and
     // price came from zero characters. The first tick that sees the real
-    // text corrects both.
+    // text corrects both. A clone pin known on this same tick rides along.
     const price = catalog
       ? estimatePriceEur({ charCount: text.length, voice: catalog })
       : null;
@@ -2398,10 +2457,24 @@ async function runClaimedTick(
       lease,
       `UPDATE jobs SET total_sections = ?, char_count = ?, tts_options = ?,
          price_estimate_eur = COALESCE(?, price_estimate_eur),
+         provider_pin = CASE
+           WHEN ? IS NOT NULL AND provider_pin IS NULL THEN ?
+           ELSE provider_pin
+         END,
          updated_at = unixepoch()
        WHERE id = ? AND processing_lease_token = ?`,
-      [total, text.length, JSON.stringify(ttsOptions), price?.suggestedPriceEur ?? null]
+      [
+        total,
+        text.length,
+        JSON.stringify(ttsOptions),
+        price?.suggestedPriceEur ?? null,
+        pinOnThisWrite,
+        pinOnThisWrite,
+      ]
     );
+    if (pinOnThisWrite) {
+      job.provider_pin = pinOnThisWrite;
+    }
   }
 
   let segments = parseSegments(job.segments_json);
@@ -2663,12 +2736,19 @@ async function runClaimedTick(
   // A crash can leave raw takes on disk with an empty segments_json, so
   // orphan recovery still lists storage. Promotion only has work when a
   // segment row already exists.
-  const recovered = await recoverOrphanRawSections({
-    jobId,
+  const recovered = jobMayHaveOrphanRawSections({
     segments,
-    total,
-    sectionText: (index) => sections[index] ?? "",
-  });
+    totalSections: job.total_sections,
+    nextSectionIndex: job.next_section_index,
+    firstSectionAt: job.first_section_at,
+  })
+    ? await recoverOrphanRawSections({
+        jobId,
+        segments,
+        total,
+        sectionText: (index) => sections[index] ?? "",
+      })
+    : { segments, recovered: 0 };
   if (recovered.recovered > 0) {
     segments = recovered.segments;
     await writeWithLease(
@@ -2832,11 +2912,14 @@ async function runClaimedTick(
     ).catch(() => undefined);
   }
   if (cloneVoice && !storedPin && clonePin) {
-    await execute(
-      `UPDATE jobs SET provider_pin = ?, updated_at = unixepoch()
-       WHERE id = ? AND processing_lease_token = ? AND provider_pin IS NULL`,
-      [clonePin, jobId, lease]
-    ).catch(() => undefined);
+    if (job.provider_pin !== clonePin) {
+      await execute(
+        `UPDATE jobs SET provider_pin = ?, updated_at = unixepoch()
+         WHERE id = ? AND processing_lease_token = ? AND provider_pin IS NULL`,
+        [clonePin, jobId, lease]
+      ).catch(() => undefined);
+      job.provider_pin = clonePin;
+    }
     pinnedAt = Date.now();
     console.log(`[Job ${jobId}] clone provider pinned to ${clonePin}`);
   }
@@ -3615,6 +3698,7 @@ async function runClaimedTick(
           premastered: synthesized.mastered,
           playNow: openingPlaysBeforeMaster(index),
           kokoroFastEncode: kokoroBook,
+          studioOverrides,
         });
         if (!stored.ready) {
           const durationSeconds = sectionDurationForStore({
@@ -5056,11 +5140,14 @@ async function runClaimedTick(
       ).catch(() => undefined);
     }
 
-    await logUsage({
-      userId: job.user_id,
-      action: "takehome_complete",
-      charsProcessed: text.length,
-    });
+    deferWrite(
+      "logUsage",
+      logUsage({
+        userId: job.user_id,
+        action: "takehome_complete",
+        charsProcessed: text.length,
+      })
+    );
 
     return { done: true, nextIndex: total, total };
   }
@@ -5959,6 +6046,19 @@ async function synthesizeSection(args: {
               contentType: result.contentType,
               premastered: Boolean(result.mastered),
             });
+          } else if (isKokoroCpuProvider(args.provider.id)) {
+            // Same as the OmniVoice opening: the reusable copy must not hold
+            // section publish. A failed upload is logged and the next miss
+            // speaks again.
+            deferWrite(
+              "kokoro section cache",
+              writeSectionCache(
+                cacheKey,
+                extension,
+                result.audio,
+                result.contentType
+              )
+            );
           } else {
             await writeSectionCache(
               cacheKey,

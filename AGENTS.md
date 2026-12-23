@@ -150,7 +150,7 @@ sign-in (Auth.js v5) upgrades the same `ec_session` cookie to a durable
   ready book's `download_url` (on `GET /api/jobs` and `/api/jobs/[id]`) is a
   presigned R2 attachment link. The player does not use Web Audio, because a
   cross-origin `<audio>` source would play silence through it.
-- Vercel Hobby budget: job/library polls back off (player 0.75s until first audio, then 2s→20s, library
+- Vercel Hobby budget: job/library polls back off (player 0.35s until first audio, then 2s→20s, library
   5s→30s, live stream 10s). A hidden tab does not poll, except the player
   while audio is playing or the next section is not ready yet. Document-extract
   polls every 2s, and `src/proxy.ts` skips static public files. A media error

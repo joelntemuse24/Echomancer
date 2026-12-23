@@ -450,6 +450,13 @@ describe("take-home worker dispatch", () => {
     expect(response.status).toBe(200);
     expect(body.status).toBe("queued");
     expectNoExternalQueue();
+    await vi.waitFor(() => {
+      expect(
+        restFetch.mock.calls.some(([url]) =>
+          String(url).includes("https://worker.example.com/jobs")
+        )
+      ).toBe(true);
+    });
     const workerCall = restFetch.mock.calls.find(([url]) =>
       String(url).includes("https://worker.example.com/jobs")
     );
@@ -522,9 +529,11 @@ describe("take-home worker dispatch", () => {
     expect(body.jobId).toBeTruthy();
     expect(body.error).toBeUndefined();
     expectNoExternalQueue();
-    expect(
-      calledUrls().some((url) => url.includes("https://worker.example.com/jobs"))
-    ).toBe(true);
+    await vi.waitFor(() => {
+      expect(
+        calledUrls().some((url) => url.includes("https://worker.example.com/jobs"))
+      ).toBe(true);
+    });
 
     const row = await jobRow(body.jobId as string);
     expect(row?.status).toBe("queued");

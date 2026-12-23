@@ -27,6 +27,10 @@ export interface RouteTakehomeWorkerInput {
   acceptJob?: (
     jobId: string
   ) => Promise<"ok" | "missing" | "wrong-kind">;
+  /** Keep the accept snapshot only when this POST starts the book. */
+  commitAcceptedJob?: (jobId: string) => void;
+  /** Drop the accept snapshot when enqueue refuses the book. */
+  dropAcceptedJob?: (jobId: string) => void;
   startExtract?: (
     uploadId: string
   ) =>
@@ -162,13 +166,17 @@ export async function routeTakehomeWorkerRequest(
     if (input.acceptJob) {
       const accept = await input.acceptJob(jobId);
       if (accept === "missing" || accept === "wrong-kind") {
+        input.dropAcceptedJob?.(jobId);
         return json(404, { ok: false, error: "Job not found" });
       }
     }
     if (bodyRequestsResume(input.bodyText)) input.resumeJob?.(jobId);
     const started = input.loop.enqueue(jobId);
-    if (!started) {
-      // Full slot table or already running — Turso still has the queued row.
+    if (started) input.commitAcceptedJob?.(jobId);
+    else {
+      // Full slot table or already running. A later drain must read Turso,
+      // not the row this POST loaded before enqueue refused it.
+      input.dropAcceptedJob?.(jobId);
       void input.loop.drain();
     }
     return json(202, {

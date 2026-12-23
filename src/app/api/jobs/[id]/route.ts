@@ -90,13 +90,20 @@ export async function GET(
     });
     const current = nudged ? (await requireOwnedJob(request, id)).job : job;
 
+    const resumePromise = getPlaybackPosition(String(current.user_id), id).catch(
+      (error: unknown) => {
+        console.error("resume position unavailable:", error);
+        return null;
+      }
+    );
+    const waitPromise = mayBeWaitingForText(current)
+      ? advanceWaitingText(current)
+      : Promise.resolve({ waitingForText: false } as WaitingTextState);
     let serialized = await withDirectDownloadUrl(
       serializeJob(current),
       current
     );
-    const wait = mayBeWaitingForText(current)
-      ? await advanceWaitingText(current)
-      : { waitingForText: false };
+    const wait = await waitPromise;
     if (wait.failedMessage) {
       serialized = {
         ...serialized,
@@ -118,12 +125,7 @@ export async function GET(
       }
       chapters = await chaptersForReadyJob(current);
     }
-    let resume = null;
-    try {
-      resume = await getPlaybackPosition(String(current.user_id), id);
-    } catch (error) {
-      console.error("resume position unavailable:", error);
-    }
+    const resume = await resumePromise;
     const ownerId = typeof current.user_id === "string" ? current.user_id : "";
     return NextResponse.json({
       job: {
@@ -161,7 +163,7 @@ interface WaitingTextState {
 function mayBeWaitingForText(job: Record<string, unknown>): boolean {
   if (job.job_kind !== "takehome") return false;
   const status = typeof job.status === "string" ? job.status : "";
-  if (status !== "queued" && status !== "waiting" && status !== "processing") {
+  if (status !== "queued" && status !== "waiting") {
     return false;
   }
   return typeof job.pdf_storage_path === "string" && job.pdf_storage_path !== "";

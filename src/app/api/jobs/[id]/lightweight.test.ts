@@ -85,8 +85,7 @@ describe("GET /api/jobs/[id] on a poll", () => {
     const pdfPath = await seedOwnedJob({ status: "processing" });
     const storage = await import("@/lib/storage");
     const download = vi.spyOn(storage, "downloadFile");
-    // A processing row still gets a status check on its upload; that is not a
-    // chapter read, and the book text must not be offered as ready.
+    // A processing row is already past extract. Chapter files stay unread.
     void pdfPath;
     const { body } = await get();
 
@@ -133,6 +132,18 @@ describe("GET /api/jobs/[id] on a poll", () => {
 
     const { body } = await get();
 
+    expect(body.job.waiting_for_text).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("does no upload lookup while a book is already processing", async () => {
+    await seedOwnedJob({ status: "processing" });
+    const uploads = await import("@/lib/turso/uploads");
+    const lookup = vi.spyOn(uploads, "getUploadByStoragePath");
+
+    const { body } = await get();
+
+    expect(body.job.status).toBe("processing");
     expect(body.job.waiting_for_text).toBeUndefined();
     expect(lookup).not.toHaveBeenCalled();
   });

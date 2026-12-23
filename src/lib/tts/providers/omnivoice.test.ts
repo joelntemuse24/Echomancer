@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { downloadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { logUsage } from "@/lib/turso/jobs";
+import { flushDeferredWrites } from "@/lib/async-write";
 import { startFishHttpStream } from "./fish";
 import { resolveCloneProviderPin } from "@/lib/tts/clone-provider-pin";
 import {
@@ -35,7 +36,8 @@ vi.mock("@/lib/turso/jobs", () => ({ logUsage: vi.fn(async () => undefined) }));
 
 const HOST = "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
 
-afterEach(() => {
+afterEach(async () => {
+  await flushDeferredWrites();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -119,6 +121,7 @@ describe("OmniVoice is the default clone engine", () => {
     expect(body).not.toHaveProperty("preprocess_prompt");
     expect(body.num_step).toBe(16);
     expect(body.speed).toBe(1);
+    await flushDeferredWrites();
     expect(
       vi.mocked(execute).mock.calls.some((call) => {
         const params = call[1] as unknown[] | undefined;
@@ -250,6 +253,7 @@ describe("OmniVoice is the default clone engine", () => {
       seed: 1,
     });
 
+    await flushDeferredWrites();
     expect(vi.mocked(logUsage)).toHaveBeenCalledWith(
       expect.objectContaining({ action: "omnivoice_clone", charsProcessed: 4 })
     );
@@ -362,6 +366,7 @@ describe("OmniVoice is the default clone engine", () => {
         transcript: "sample",
       },
     });
+    await flushDeferredWrites();
     const inserts = vi
       .mocked(execute)
       .mock.calls.filter((call) => String(call[0]).includes("INSERT INTO remote_calls"));
@@ -544,5 +549,118 @@ describe("OmniVoice is the default clone engine", () => {
     ).rejects.toThrow(/timed out|aborted/i);
     expect(seen).toEqual([undefined]);
     setOmniVoiceCallCancellerForTests(null);
+  });
+
+  it("returns before the remote-call row lands, and settle uses the same id", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    vi.mocked(queryOne).mockResolvedValue({
+      sample_storage_path: "clones/saved/sample.wav",
+      reference_transcript: "the spoken text of the sample",
+      user_id: "user_a",
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(execute).mockImplementation(async (sql: unknown) => {
+      const text = String(sql);
+      if (text.includes("INSERT INTO remote_calls") || text.includes("UPDATE remote_calls")) {
+        await held;
+      }
+      return { rowsAffected: 1 };
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                key: "0",
+                audio_b64: Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]).toString(
+                  "base64"
+                ),
+                duration_s: 1,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+
+    const pending = synthesizeOmniVoice({
+      text: "A short sentence.",
+      voiceId: "private-fish-id",
+      catalogVoiceId: "clone:saved-id",
+      sectionIndex: 0,
+      jobId: "job-pair",
+    });
+    const result = await pending;
+    expect(result.contentType).toBe("audio/mpeg");
+    release?.();
+    await flushDeferredWrites();
+    const inserts = vi
+      .mocked(execute)
+      .mock.calls.filter((call) => String(call[0]).includes("INSERT INTO remote_calls"));
+    const updates = vi
+      .mocked(execute)
+      .mock.calls.filter((call) => String(call[0]).includes("UPDATE remote_calls"));
+    expect(inserts).toHaveLength(1);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.[1]?.at(-1)).toBe(inserts[0]?.[1]?.[0]);
+  });
+
+  it("logs a failed telemetry write instead of rejecting the synth", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    vi.mocked(queryOne).mockResolvedValue({
+      sample_storage_path: "clones/saved/sample.wav",
+      reference_transcript: "the spoken text of the sample",
+      user_id: "user_a",
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
+    vi.mocked(execute).mockImplementation(async (sql: unknown) => {
+      const text = String(sql);
+      if (text.includes("INSERT INTO remote_calls") || text.includes("UPDATE remote_calls")) {
+        throw new Error("remote_calls unavailable");
+      }
+      return { rowsAffected: 1 };
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                key: "0",
+                audio_b64: Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]).toString(
+                  "base64"
+                ),
+                duration_s: 1,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+    const result = await synthesizeOmniVoice({
+      text: "A short sentence.",
+      voiceId: "private-fish-id",
+      catalogVoiceId: "clone:saved-id",
+      sectionIndex: 0,
+      jobId: "job-telemetry",
+    });
+    expect(result.contentType).toBe("audio/mpeg");
+    await flushDeferredWrites();
+    expect(warn.mock.calls.some((call) => String(call[0]).includes("[defer-write]"))).toBe(
+      true
+    );
+    warn.mockRestore();
   });
 });
