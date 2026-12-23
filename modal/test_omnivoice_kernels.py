@@ -102,10 +102,13 @@ def test_bake_downloads_the_collected_revisions(monkeypatch):
 def test_image_bake_reads_the_installed_mapping_instead_of_a_pinned_activation_v1():
     worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
     baker = Path(__file__).with_name("omnivoice_kernels.py").read_text(encoding="utf-8")
-    assert "bake_hub_kernels" in worker
-    assert "omnivoice_kernels" in worker
+    # Modal image RUN cwd is / and /root is not on PYTHONPATH. The copied
+    # module lives at /root/omnivoice_kernels.py.
+    assert "python /root/omnivoice_kernels.py" in worker
+    assert "from omnivoice_kernels import" not in worker
     assert "kernels-community/activation','v1'" not in worker
     assert "get_kernel_mapping_transformers" in baker
     assert "_HUB_KERNEL_MAPPING" in baker
+    assert 'if __name__ == "__main__":' in baker
     for repo in OMNIVOICE_KERNEL_REPOS:
         assert repo in baker

@@ -92,7 +92,7 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert "HF_HUB_OFFLINE" in worker
     # A volume mount on the snapshot class fails at startup
     # ("cannot mount volume on non-empty path"). Kernels stay in the image.
-    assert "bake_hub_kernels" in worker
+    assert "python /root/omnivoice_kernels.py" in worker
     assert "omnivoice_kernels" in worker
     baker = Path(__file__).with_name("omnivoice_kernels.py").read_text(encoding="utf-8")
     assert "kernels-community/liger-kernels" in baker

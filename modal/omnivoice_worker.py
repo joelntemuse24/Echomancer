@@ -127,8 +127,10 @@ image = (
         # CUDA load resolves hub kernels that a CPU load never touches. Read the
         # installed transformers mapping so a rebuild cannot bake yesterday's
         # activation/rotary/liger revisions and then fail under HF_HUB_OFFLINE.
-        "HF_HOME=/opt/omnivoice/hf HF_HUB_ENABLE_HF_TRANSFER=0 python -c \""
-        "from omnivoice_kernels import bake_hub_kernels; bake_hub_kernels()\"",
+        # Image RUN steps start in / and do not put /root on PYTHONPATH, while
+        # add_local_python_source copies this module to /root.
+        "HF_HOME=/opt/omnivoice/hf HF_HUB_ENABLE_HF_TRANSFER=0 "
+        "python /root/omnivoice_kernels.py",
     )
     .env(
         {
