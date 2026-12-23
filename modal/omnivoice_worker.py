@@ -27,6 +27,10 @@ GPU after restore; the default also snapshots GPU memory, including the
 FlashInfer graphs. `load()` also imports the prompt-preprocess and delivery
 modules the first book would otherwise page in, and keeps the tiny warmup
 waveform so `open_after_restore()` can touch those pages without `espeak-ng`.
+On the GPU snapshot that restore pass generates the same `"Hello."` phrase
+twice and delivers the generated take at `model.sampling_rate`. The CPU
+snapshot rollback skips that second pass because `_move_to_gpu()` already
+ran `_warmup_graphs()`.
 A missing FlashInfer package logs and stays on PyTorch.
 The reference always goes through upstream's silence trim
 (`preprocess_prompt=True`). `postprocess_output=False` turns off upstream's
@@ -432,7 +436,7 @@ class _GpuLane:
 
 
 _WARMUP_TEXT = "Hello."
-_RESTORE_WARM_TEXT = "Hi"
+_WARMUP_DELIVERY_MIN_S = 0.4
 
 
 def _bake_snapshot_modules() -> None:
@@ -469,6 +473,37 @@ def _as_mono_f32(audio: Any) -> Any:
     if hasattr(audio, "detach"):
         audio = audio.detach().float().cpu().numpy()
     return np.asarray(audio, dtype=np.float32).reshape(-1)
+
+
+def _resample_mono(wave: Any, src_sr: int, dst_sr: int) -> Any:
+    """Linear resample so a kept espeak clip can be delivered at model rate."""
+    import numpy as np
+
+    samples = np.asarray(wave, dtype=np.float32).reshape(-1)
+    if src_sr == dst_sr or samples.size == 0 or src_sr <= 0 or dst_sr <= 0:
+        return samples
+    duration = float(samples.size) / float(src_sr)
+    count = max(1, int(round(duration * dst_sr)))
+    old_x = np.linspace(0.0, 1.0, samples.size, endpoint=False)
+    new_x = np.linspace(0.0, 1.0, count, endpoint=False)
+    return np.interp(new_x, old_x, samples).astype(np.float32)
+
+
+def _restore_delivery_samples(
+    spoken: Any, kept_wave: Any, kept_sr: int, model_sr: int
+) -> Any:
+    """Prefer the generated take; fall back to the kept clip when it is short or silent."""
+    import numpy as np
+
+    generated = _as_mono_f32(spoken)
+    kept = _resample_mono(_as_mono_f32(kept_wave), int(kept_sr), int(model_sr))
+    min_samples = int(model_sr * _WARMUP_DELIVERY_MIN_S)
+    generated_ok = generated.size >= min_samples and float(np.max(np.abs(generated))) > 1e-4
+    if generated_ok:
+        return generated
+    if kept.size > generated.size:
+        return kept
+    return generated if generated.size else kept
 
 
 def _warmup_generate_kwargs(prompt: Any, text: str) -> dict[str, Any]:
@@ -601,10 +636,13 @@ class OmniVoiceWorker:
         else:
             self._lane.submit(lambda: _touch_cuda(), timeout=60)
         warm_started = time.perf_counter()
-        try:
-            self._restore_warm()
-        except Exception as err:
-            print(f"[omnivoice] restore warm failed: {err}", flush=True)
+        # CPU snapshot already warmed graphs and delivery inside `_move_to_gpu`.
+        # GPU snapshot restore still needs the two tiny generates from #491.
+        if _GPU_SNAPSHOT:
+            try:
+                self._restore_warm()
+            except Exception as err:
+                print(f"[omnivoice] restore warm failed: {err}", flush=True)
         self.restore_warm_s = round(time.perf_counter() - warm_started, 3)
         # Fresh cache after the synthetic warmup, so that clip cannot occupy
         # an LRU slot or collide with a real clone reference.
@@ -627,8 +665,10 @@ class OmniVoiceWorker:
     def _restore_warm(self) -> None:
         """Touch restored pages once, off the `{warm:true}` request path.
 
-        Uses the waveform kept from snapshot warmup. Does not call espeak-ng
-        and does not write the synthetic prompt into `_prompt_cache`.
+        Uses the waveform kept from snapshot warmup, generates the same
+        `"Hello."` phrase twice, and delivers that take at the model rate.
+        Does not call espeak-ng and does not write the synthetic prompt into
+        `_prompt_cache`.
         """
         wave = getattr(self, "_warmup_wave", None)
         sr = getattr(self, "_warmup_sr", None)
@@ -643,11 +683,16 @@ class OmniVoiceWorker:
                 ref_text=text,
                 preprocess_prompt=True,
             )
-            self.model.generate(**_warmup_generate_kwargs(prompt, _RESTORE_WARM_TEXT))
-            # Second tiny generate so a restored CUDA graph is replayed, not
-            # only recaptured, before section 0.
-            self.model.generate(**_warmup_generate_kwargs(prompt, _RESTORE_WARM_TEXT))
-            deliver_pcm(_as_mono_f32(wave), int(sr), "normal")
+            self.model.generate(**_warmup_generate_kwargs(prompt, text))
+            # Second tiny generate of the same phrase so a restored CUDA graph
+            # is replayed, not only recaptured, before section 0.
+            audios = self.model.generate(**_warmup_generate_kwargs(prompt, text))
+            model_sr = int(self.model.sampling_rate)
+            deliver_pcm(
+                _restore_delivery_samples(audios[0], wave, int(sr), model_sr),
+                model_sr,
+                "normal",
+            )
 
         self._lane.submit(_warm, timeout=CONTAINER_TIMEOUT_S)
 
