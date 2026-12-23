@@ -803,31 +803,53 @@ const TAKEHOME_JOB_SELECT = `SELECT id, user_id, created_at, status, pdf_storage
             clone_wait_started_at, first_section_at, warning, error_message
      FROM jobs WHERE id = ? AND deleted_at IS NULL`;
 
-/** Row loaded by POST /jobs accept. The tick that starts immediately reuses it. */
+/**
+ * Row loaded by POST /jobs accept. It stays pending until that POST's
+ * enqueue actually starts the book. A drain tick, a later wave, or a
+ * rejected enqueue must not consume it.
+ */
+const pendingAcceptedTakehomeRows = new Map<string, StockJobRow>();
 const acceptedTakehomeRows = new Map<string, { row: StockJobRow; at: number }>();
 const ACCEPTED_TAKEHOME_ROW_TTL_MS = 2_000;
 
 /**
  * Worker POST /jobs existence check. Loads the same row `processTakehomeTick`
- * needs, so a free slot does not SELECT the job twice.
+ * needs, and holds it until {@link commitAcceptedTakehomeJob} or
+ * {@link dropAcceptedTakehomeJob}.
  */
-export async function acceptAndRememberTakehomeJob(
+export async function acceptTakehomeJob(
   jobId: string
 ): Promise<"ok" | "missing" | "wrong-kind"> {
   await ensureTtsJobColumns();
+  pendingAcceptedTakehomeRows.delete(jobId);
+  acceptedTakehomeRows.delete(jobId);
   const row = await queryOne<StockJobRow>(TAKEHOME_JOB_SELECT, [jobId]);
   if (!row) return "missing";
   if (row.job_kind && row.job_kind !== "takehome") return "wrong-kind";
-  acceptedTakehomeRows.set(jobId, { row, at: Date.now() });
+  pendingAcceptedTakehomeRows.set(jobId, row);
   return "ok";
+}
+
+/** The enqueue started this book. The immediate tick may reuse the accept row. */
+export function commitAcceptedTakehomeJob(jobId: string): void {
+  const row = pendingAcceptedTakehomeRows.get(jobId);
+  pendingAcceptedTakehomeRows.delete(jobId);
+  if (!row) return;
+  acceptedTakehomeRows.set(jobId, { row, at: Date.now() });
+}
+
+/** Enqueue refused the book, or accept failed. Drop any held snapshot. */
+export function dropAcceptedTakehomeJob(jobId: string): void {
+  pendingAcceptedTakehomeRows.delete(jobId);
+  acceptedTakehomeRows.delete(jobId);
 }
 
 function takeAcceptedTakehomeJob(jobId: string): StockJobRow | null {
   const held = acceptedTakehomeRows.get(jobId);
   acceptedTakehomeRows.delete(jobId);
   if (!held) return null;
-  // A slot that was full leaves the row queued. A later drain must read
-  // the current status, not the snapshot from the earlier accept.
+  // A later drain must read the current row, not a snapshot that outlived
+  // the enqueue that stored it.
   if (Date.now() - held.at > ACCEPTED_TAKEHOME_ROW_TTL_MS) return null;
   return held.row;
 }

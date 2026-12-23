@@ -155,6 +155,18 @@ function hasPlayableAudio(job: Job | null | undefined): boolean {
   return (job.segments || []).some((segment) => Boolean(segment.path));
 }
 
+/**
+ * `live.m3u8` is written only for the prefix that starts at section 0.
+ * A later section with a path is not enough to fetch the playlist.
+ */
+function sectionZeroReady(job: Job | null | undefined): boolean {
+  if (!job) return false;
+  if (job.audio_url) return true;
+  return (job.segments || []).some(
+    (segment) => segment.index === 0 && Boolean(segment.path)
+  );
+}
+
 /** Live stream: budget/status only. */
 const STREAM_POLL_MS = 10_000;
 /** Live stream with the transcript open: pick up measured window lengths quickly. */
@@ -1539,7 +1551,7 @@ function PlayerPageInner({ id }: { id: string }) {
           generating &&
           !forceSegments &&
           shouldFetchLivePlaylist({
-            hasPlayableAudio: hasPlayableAudio(jobRef.current),
+            section0Ready: sectionZeroReady(jobRef.current),
             attached: liveSessionAttached(audio),
           })
         ) {
@@ -2281,7 +2293,7 @@ function PlayerPageInner({ id }: { id: string }) {
     const attached = liveSessionAttached(audio);
     if (
       !shouldFetchLivePlaylist({
-        hasPlayableAudio: hasPlayableAudio(job),
+        section0Ready: sectionZeroReady(job),
         attached,
       })
     ) {
@@ -2376,7 +2388,7 @@ function PlayerPageInner({ id }: { id: string }) {
     if (!job || !playlistUrl || isStreamMode || forceStream) return false;
     if (
       !shouldFetchLivePlaylist({
-        hasPlayableAudio: hasPlayableAudio(job),
+        section0Ready: sectionZeroReady(job),
         attached: liveSessionAttached(audio),
       })
     ) {

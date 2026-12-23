@@ -129,6 +129,9 @@ export async function POST(request: NextRequest) {
             ? undefined
             : getDefaultCatalogVoice()
         );
+    // Upload validation can throw before this promise is awaited. A Turso
+    // error on a clone id must not become an unhandled rejection.
+    void catalogPromise.catch(() => {});
     const upload = await uploadPromise;
     if (!upload) {
       throw new AppError(

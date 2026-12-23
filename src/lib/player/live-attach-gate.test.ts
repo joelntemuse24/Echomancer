@@ -2,21 +2,21 @@ import { describe, expect, it } from "vitest";
 import { shouldFetchLivePlaylist } from "./live-attach-gate";
 
 describe("shouldFetchLivePlaylist", () => {
-  it("does not fetch live.m3u8 before a section is playable", () => {
+  it("does not fetch live.m3u8 before section 0 is playable", () => {
     expect(
-      shouldFetchLivePlaylist({ hasPlayableAudio: false, attached: false })
+      shouldFetchLivePlaylist({ section0Ready: false, attached: false })
     ).toBe(false);
   });
 
-  it("fetches once a section path exists", () => {
+  it("fetches once section 0 has a path", () => {
     expect(
-      shouldFetchLivePlaylist({ hasPlayableAudio: true, attached: false })
+      shouldFetchLivePlaylist({ section0Ready: true, attached: false })
     ).toBe(true);
   });
 
   it("keeps fetching an already attached session", () => {
     expect(
-      shouldFetchLivePlaylist({ hasPlayableAudio: false, attached: true })
+      shouldFetchLivePlaylist({ section0Ready: false, attached: true })
     ).toBe(true);
   });
 });

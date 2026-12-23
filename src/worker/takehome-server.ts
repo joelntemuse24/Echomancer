@@ -18,7 +18,9 @@ import {
   runTakehomeUntilSettled,
   resolveCloneProviderPin,
   takehomeLeaseStillHeld,
-  acceptAndRememberTakehomeJob,
+  acceptTakehomeJob,
+  commitAcceptedTakehomeJob,
+  dropAcceptedTakehomeJob,
 } from "@/lib/tts/process-job";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
@@ -93,10 +95,10 @@ async function readBody(
   return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
 }
 
-async function acceptTakehomeJob(
+async function acceptWorkerTakehomeJob(
   jobId: string
 ): Promise<"ok" | "missing" | "wrong-kind"> {
-  return acceptAndRememberTakehomeJob(jobId);
+  return acceptTakehomeJob(jobId);
 }
 
 async function tursoReady(): Promise<boolean> {
@@ -337,7 +339,9 @@ async function handle(
       loop,
       startedAt,
       ready: tursoReady,
-      acceptJob: acceptTakehomeJob,
+      acceptJob: acceptWorkerTakehomeJob,
+      commitAcceptedJob: commitAcceptedTakehomeJob,
+      dropAcceptedJob: dropAcceptedTakehomeJob,
       resumeJob: (jobId) => {
         releaseJobFlights(jobId, { resume: true });
       },
