@@ -1564,8 +1564,10 @@ OmniVoice is `modal/omnivoice_worker.py`, `modal/omnivoice_delivery.py`,
 `modal/omnivoice_kernels.py`, and `modal/omnivoice_contract.py`
 (`echomancer-omnivoice`). `load()` snapshots the model plus the
 `scipy.signal`, `torchaudio`, and prompt-preprocess imports, and keeps the
-tiny warmup waveform. After restore, `open_after_restore()` touches CUDA and
-runs one tiny warm generate and `deliver_pcm` on that clip; `{warm:true}`
+tiny warmup waveform. After a GPU snapshot restore, `open_after_restore()`
+touches CUDA, generates the same `"Hello."` phrase twice, and delivers that
+take at `model.sampling_rate`. The CPU-snapshot rollback skips that restore
+pass because `_move_to_gpu()` already ran `_warmup_graphs()`. `{warm:true}`
 still returns immediately. The pace call stores the clip prompt in
 `PromptLru` under the same key `_render` reads. The container pause-caps raw PCM and fast-encodes
 one delivery MP3, returning `premastered` and `pauses_capped`. The image

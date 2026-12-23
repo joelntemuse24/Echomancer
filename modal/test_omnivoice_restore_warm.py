@@ -6,8 +6,11 @@ No GPU and no live Modal. The worker is imported against the Modal stub.
 from __future__ import annotations
 
 import base64
+import importlib
 import importlib.util
 import io
+import shutil
+import subprocess
 import sys
 import types
 import wave
@@ -16,7 +19,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from omnivoice_delivery import PromptLru, prompt_cache_key
+import omnivoice_delivery
+from omnivoice_delivery import PromptLru, deliver_pcm, prompt_cache_key
 
 MODAL_DIR = Path(__file__).resolve().parent
 RATE = 24000
@@ -141,8 +145,11 @@ class _Model:
 
     def generate(self, **kwargs):
         self.generate_calls.append(kwargs)
-        rows = kwargs.get("text") or ["Hi"]
-        return [np.zeros(RATE // 5, dtype=np.float32) for _ in rows]
+        rows = kwargs.get("text") or ["Hello."]
+        count = int(RATE * 0.6)
+        t = np.arange(count, dtype=np.float32) / float(RATE)
+        tone = (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+        return [tone.copy() for _ in rows]
 
 
 def _wav_bytes(seconds: float = 0.25) -> bytes:
@@ -240,13 +247,11 @@ def test_restore_warm_keeps_the_synthetic_clip_out_of_the_prompt_cache(
 ):
     model = _Model()
     worker = _ready_worker(worker_mod, model)
-    worker._keep_warmup(
-        {
-            "wave": np.zeros(RATE // 4, dtype=np.float32),
-            "sr": RATE,
-            "text": "Hello.",
-        }
-    )
+    kept_sr = 22050
+    kept = (
+        0.2 * np.sin(2 * np.pi * 180 * np.arange(int(kept_sr * 0.6)) / kept_sr)
+    ).astype(np.float32)
+    worker._keep_warmup({"wave": kept, "sr": kept_sr, "text": "Hello."})
     monkeypatch.setattr(worker_mod, "_GPU_SNAPSHOT", True)
     monkeypatch.setattr(worker_mod, "_touch_cuda", lambda: None)
 
@@ -277,8 +282,8 @@ def test_restore_warm_keeps_the_synthetic_clip_out_of_the_prompt_cache(
     assert len(worker._prompt_cache) == 0
     assert worker._prompt_cache.get(prompt_cache_key(b"Hello.", "Hello.")) is None
     assert [call["preprocess_prompt"] for call in model.prompt_calls] == [True]
-    assert [call["text"] for call in model.generate_calls] == [["Hi"], ["Hi"]]
-    assert delivered == [(RATE // 4, RATE, "normal")]
+    assert [call["text"] for call in model.generate_calls] == [["Hello."], ["Hello."]]
+    assert delivered == [(int(RATE * 0.6), RATE, "normal")]
     log = capsys.readouterr().out
     assert "restore_warm_s=" in log
     assert worker_mod.is_warm_request({"warm": True}) is True
@@ -312,40 +317,32 @@ def test_restore_warm_failure_logs_and_still_opens(worker_mod, monkeypatch, caps
     assert "restore warm failed: warmup graphs missing" in capsys.readouterr().out
 
 
-def test_cpu_snapshot_restore_still_warms_without_caching_the_clip(
-    worker_mod, monkeypatch
-):
+def test_cpu_snapshot_restore_skips_the_second_warm(worker_mod, monkeypatch):
     model = _Model()
     worker = _ready_worker(worker_mod, model)
     kept = {
-        "wave": np.zeros(RATE // 4, dtype=np.float32),
+        "wave": np.zeros(int(RATE * 0.6), dtype=np.float32),
         "sr": RATE,
         "text": "Hello.",
     }
+    moved: list[str] = []
     monkeypatch.setattr(worker_mod, "_GPU_SNAPSHOT", False)
-    monkeypatch.setattr(
-        worker_mod,
-        "_move_to_gpu",
-        lambda current: (current, "pytorch", kept),
-    )
-    monkeypatch.setattr(
-        worker_mod,
-        "deliver_pcm",
-        lambda samples, sample_rate, pause_style=None: {
-            "mp3": b"ID3",
-            "duration_s": 0.25,
-            "duration_ms": 250,
-            "premastered": True,
-            "pauses_capped": True,
-        },
-    )
+
+    def _move(current):
+        moved.append("gpu")
+        return current, "pytorch", kept
+
+    monkeypatch.setattr(worker_mod, "_move_to_gpu", _move)
+    restore_calls: list[str] = []
+    monkeypatch.setattr(worker, "_restore_warm", lambda: restore_calls.append("warm"))
 
     worker.open_after_restore()
+    assert moved == ["gpu"]
+    assert restore_calls == []
     assert worker.kernel == "pytorch"
     assert worker._warmup_text == "Hello."
     assert len(worker._prompt_cache) == 0
-    assert model.generate_calls
-    assert all(call["preprocess_prompt"] is True for call in model.generate_calls)
+    assert model.generate_calls == []
 
 
 def test_warmup_graphs_uses_production_preprocess_and_pages_delivery(
@@ -379,26 +376,119 @@ def test_warmup_graphs_uses_production_preprocess_and_pages_delivery(
     assert delivered == [RATE]
 
 
-def test_bake_snapshot_modules_imports_the_first_book_paths(worker_mod, monkeypatch):
-    scipy = types.ModuleType("scipy")
-    signal = types.ModuleType("scipy.signal")
-    scipy.signal = signal
-    torchaudio = types.ModuleType("torchaudio")
-    omnivoice = types.ModuleType("omnivoice")
-    utils = types.ModuleType("omnivoice.utils")
-    audio = types.ModuleType("omnivoice.utils.audio")
-    text = types.ModuleType("omnivoice.utils.text")
-    audio.remove_silence = lambda *a, **k: None
-    text.add_punctuation = lambda value: value
-    monkeypatch.setitem(sys.modules, "scipy", scipy)
-    monkeypatch.setitem(sys.modules, "scipy.signal", signal)
-    monkeypatch.setitem(sys.modules, "torchaudio", torchaudio)
-    monkeypatch.setitem(sys.modules, "omnivoice", omnivoice)
-    monkeypatch.setitem(sys.modules, "omnivoice.utils", utils)
-    monkeypatch.setitem(sys.modules, "omnivoice.utils.audio", audio)
-    monkeypatch.setitem(sys.modules, "omnivoice.utils.text", text)
+def test_restore_warm_falls_back_to_the_kept_clip_when_generate_is_short(
+    worker_mod, monkeypatch
+):
+    model = _Model()
 
-    worker_mod._bake_snapshot_modules()
+    def _short(**kwargs):
+        model.generate_calls.append(kwargs)
+        return [np.zeros(RATE // 10, dtype=np.float32)]
+
+    model.generate = _short  # type: ignore[method-assign]
+    worker = _ready_worker(worker_mod, model)
+    kept_sr = 22050
+    kept = (
+        0.2 * np.sin(2 * np.pi * 180 * np.arange(int(kept_sr * 0.6)) / kept_sr)
+    ).astype(np.float32)
+    worker._keep_warmup({"wave": kept, "sr": kept_sr, "text": "Hello."})
+    delivered: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        worker_mod,
+        "deliver_pcm",
+        lambda samples, sample_rate, pause_style=None: delivered.append(
+            (int(np.asarray(samples).reshape(-1).size), int(sample_rate))
+        )
+        or {
+            "mp3": b"ID3",
+            "duration_s": 0.6,
+            "duration_ms": 600,
+            "premastered": True,
+            "pauses_capped": True,
+        },
+    )
+
+    worker._restore_warm()
+    assert [call["text"] for call in model.generate_calls] == [["Hello."], ["Hello."]]
+    assert len(delivered) == 1
+    samples, sample_rate = delivered[0]
+    assert sample_rate == RATE
+    assert samples >= int(RATE * 0.4)
+
+
+def test_deliver_pcm_warmup_runs_ffmpeg_and_sosfilt_when_available(monkeypatch):
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not on PATH")
+
+    rate = 24000
+    seconds = 0.6
+    t = np.arange(int(rate * seconds), dtype=np.float32) / float(rate)
+    samples = (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+    ffmpeg_calls: list[object] = []
+    real_run = subprocess.run
+
+    def _run(cmd, *args, **kwargs):
+        head = cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd
+        if isinstance(head, str) and head.endswith("ffmpeg"):
+            ffmpeg_calls.append(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(omnivoice_delivery.subprocess, "run", _run)
+
+    sosfilt_calls: list[int] = []
+    try:
+        import scipy.signal as signal
+    except ImportError:
+        signal = None
+    if signal is not None:
+        real_sosfilt = signal.sosfilt
+
+        def _sosfilt(*args, **kwargs):
+            sosfilt_calls.append(1)
+            return real_sosfilt(*args, **kwargs)
+
+        monkeypatch.setattr(signal, "sosfilt", _sosfilt)
+
+    delivered = deliver_pcm(samples, rate, "normal")
+    assert delivered["pauses_capped"] is True
+    assert delivered["premastered"] is True
+    assert delivered["duration_s"] >= 0.4
+    assert ffmpeg_calls
+    if signal is not None:
+        assert sosfilt_calls
+
+
+def test_bake_snapshot_modules_imports_the_first_book_paths(worker_mod):
     source = (MODAL_DIR / "omnivoice_worker.py").read_text(encoding="utf-8")
     load = source[source.index("    def load(self)") : source.index("    def open_after_restore")]
     assert "_bake_snapshot_modules()" in load
+    expected = {
+        "scipy.signal": "import scipy.signal",
+        "torchaudio": "import torchaudio",
+        "omnivoice.utils.audio": "from omnivoice.utils.audio import remove_silence",
+        "omnivoice.utils.text": "from omnivoice.utils.text import add_punctuation",
+    }
+    for statement in expected.values():
+        assert statement in source
+
+    imported: dict[str, object] = {}
+    missing: list[str] = []
+    for name in expected:
+        try:
+            imported[name] = importlib.import_module(name)
+        except ImportError:
+            missing.append(name)
+
+    for name, module in imported.items():
+        assert module is not None
+        assert sys.modules[name] is module
+
+    if missing:
+        return
+
+    worker_mod._bake_snapshot_modules()
+    for name in expected:
+        assert name in sys.modules
+    assert hasattr(sys.modules["omnivoice.utils.audio"], "remove_silence")
+    assert hasattr(sys.modules["omnivoice.utils.text"], "add_punctuation")

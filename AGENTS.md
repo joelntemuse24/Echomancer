@@ -797,8 +797,10 @@ A new book is never pinned to `modal`. The pin helpers live in
   memory-snapshots that load
   (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). `load()` also imports
   the prompt-preprocess and delivery modules, and `open_after_restore()`
-  runs one tiny warm pass on the kept warmup clip so section 0 does not
-  page those modules in. `{warm:true}` still returns immediately. The pace
+  generates the same `"Hello."` warmup phrase twice and delivers that take
+  at the model sample rate so section 0 does not page those modules in.
+  The CPU-snapshot rollback skips that restore pass because moving the
+  model to the GPU already warmed it. `{warm:true}` still returns immediately. The pace
   call stores the clip prompt in the container LRU under the same key
   section 0 reads. Opening the create
   page or the voice page with a saved clone posts one `{warm:true}` only
