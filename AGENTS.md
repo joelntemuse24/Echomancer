@@ -785,8 +785,9 @@ A new book is never pinned to `modal`. The pin helpers live in
   `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set (GPU serverless, L4 or
   A10G, `min_containers` 0, idle `scaledown_window` default 10s and clamped
   to at most 10). Modal scales the GPU fleet to the workspace account limit.
-  The image bakes the weights, the FlashInfer kernels, and the CUDA hub
-  kernels named by the installed transformers mapping, and the class
+  The image bakes the weights, the FlashInfer kernels, and the activation,
+  rotary, and liger-kernels revisions named by the installed transformers
+  mapping, and the class
   memory-snapshots that load
   (GPU snapshot unless `OMNIVOICE_GPU_SNAPSHOT=0`). Opening the create
   page or the voice page with a saved clone posts one `{warm:true}` only
