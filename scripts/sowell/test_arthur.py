@@ -93,6 +93,9 @@ class ArthurTrack8Constants(unittest.TestCase):
             ARTHUR_TRACK8_N_EXPAND,
             ARTHUR_TRACK8_N_MAX,
             ARTHUR_TRACK8_N_MIN,
+            ARTHUR_TRACK8_ELLIPSIS_ID,
+            ARTHUR_TRACK8_FULL_STOP_BOOST,
+            ARTHUR_TRACK8_FULL_STOP_IDS,
             ARTHUR_TRACK8_PAD_ID,
             ARTHUR_TRACK8_PROSODY,
             ARTHUR_TRACK8_PUNCT_BOOST,
@@ -104,13 +107,16 @@ class ArthurTrack8Constants(unittest.TestCase):
 
         self.assertEqual(ARTHUR_SPEED, 1.0)
         self.assertEqual(arthur_speed(1.0), 1.0)
-        self.assertEqual(ARTHUR_TRACK8_PROSODY, "track8")
+        self.assertEqual(ARTHUR_TRACK8_PROSODY, "track8p")
         from arthur import ARTHUR_TRACK8_HEADER
 
         self.assertEqual(ARTHUR_TRACK8_HEADER, "x-kokoro-arthur-prosody")
         self.assertEqual(ARTHUR_TRACK8_SPEED_SCALE, 1.06)
-        self.assertEqual(ARTHUR_TRACK8_PUNCT_IDS, (1, 2, 3, 4, 5, 6, 9))
+        self.assertEqual(ARTHUR_TRACK8_PUNCT_IDS, (1, 2, 3, 9))
         self.assertEqual(ARTHUR_TRACK8_PUNCT_BOOST, 1.40)
+        self.assertEqual(ARTHUR_TRACK8_FULL_STOP_IDS, (4, 5, 6))
+        self.assertEqual(ARTHUR_TRACK8_FULL_STOP_BOOST, 2.00)
+        self.assertEqual(ARTHUR_TRACK8_ELLIPSIS_ID, 10)
         self.assertEqual(ARTHUR_TRACK8_SPACE_ID, 16)
         self.assertEqual(ARTHUR_TRACK8_PAD_ID, 0)
         self.assertEqual(ARTHUR_TRACK8_CONTENT_DUR_THRESHOLD, 6.0)
@@ -139,6 +145,8 @@ class ArthurTrack8Constants(unittest.TestCase):
         self.assertNotIn("[mask]", body)
         self.assertIn("torch.where", body)
         self.assertIn("effective_speed", body)
+        self.assertIn("ARTHUR_TRACK8_FULL_STOP_BOOST", body)
+        self.assertIn("ARTHUR_TRACK8_PUNCT_BOOST", body)
 
 
 def _torch():
@@ -269,20 +277,38 @@ class ArthurTrack8Forward(unittest.TestCase):
         audio, pred_dur = arthur_track8_forward(model, input_ids, _style(), speed)
         return model, audio, pred_dur
 
-    def test_punctuation_duration_is_boosted(self) -> None:
-        # pad, content, period, pad. Same raw duration on content and punct.
-        tokens = [0, 43, 4, 0]
-        # 8 bins * 0.5 = 4.0 frames before speed, 4/1.06 ≈ 3.77 after.
+    def test_mid_sentence_punctuation_keeps_the_original_boost(self) -> None:
+        # `;` `:` `,` `—` stay at 1.40. Same raw duration as the content token.
+        expected_content = max(1, round(4.0 / 1.06))
+        expected_mid = max(1, round((4.0 / 1.06) * 1.40))
+        for mark in (1, 2, 3, 9):
+            tokens = [0, 43, mark, 0]
+            _model, _audio, pred_dur = self._wide(
+                tokens, bins=8, fill=0.5, f0=[0.0] * 16, noise=[0.0] * 16
+            )
+            self.assertEqual(int(pred_dur[1]), expected_content, mark)
+            self.assertEqual(int(pred_dur[2]), expected_mid, mark)
+            self.assertGreater(int(pred_dur[2]), int(pred_dur[1]), mark)
+
+    def test_full_stops_get_the_longer_boost(self) -> None:
+        # `.` `!` `?` use 2.00. `…` (id 10) stays at the unboosted duration.
+        expected_content = max(1, round(4.0 / 1.06))
+        expected_stop = max(1, round((4.0 / 1.06) * 2.00))
+        expected_mid = max(1, round((4.0 / 1.06) * 1.40))
+        self.assertGreater(expected_stop, expected_mid)
+        for mark in (4, 5, 6):
+            tokens = [0, 43, mark, 0]
+            _model, _audio, pred_dur = self._wide(
+                tokens, bins=8, fill=0.5, f0=[0.0] * 16, noise=[0.0] * 16
+            )
+            self.assertEqual(int(pred_dur[1]), expected_content, mark)
+            self.assertEqual(int(pred_dur[2]), expected_stop, mark)
+        tokens = [0, 43, 10, 0]
         _model, _audio, pred_dur = self._wide(
             tokens, bins=8, fill=0.5, f0=[0.0] * 16, noise=[0.0] * 16
         )
-        content = int(pred_dur[1])
-        punct = int(pred_dur[2])
-        self.assertGreater(punct, content)
-        expected_content = max(1, round(4.0 / 1.06))
-        expected_punct = max(1, round((4.0 / 1.06) * 1.40))
-        self.assertEqual(content, expected_content)
-        self.assertEqual(punct, expected_punct)
+        self.assertEqual(int(pred_dur[2]), expected_content)
+        self.assertNotEqual(int(pred_dur[2]), expected_stop)
 
     def test_long_content_phoneme_is_damped(self) -> None:
         tokens = [0, 43, 0]
@@ -591,7 +617,7 @@ class ArthurTrack8Engine(unittest.TestCase):
         )
         self.assertEqual(seen["track8"], 1)
         self.assertEqual(seen["infer"], 0)
-        self.assertEqual(unruled["arthurProsody"], "track8")
+        self.assertEqual(unruled["arthurProsody"], "track8p")
 
 
 if __name__ == "__main__":

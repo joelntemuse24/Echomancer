@@ -59,16 +59,16 @@ export function arthurRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torc
 /**
  * Take-home cache identity with the worker's runtime and speed 1.0.
  * Length-bucketed lookup is the Kokoro default, so the key does not name a
- * pinned style row. Track 8 is part of the identity (`-t8`) unless prosody
+ * pinned style row. Track 8 is part of the identity (`-t8p`) unless prosody
  * G is on: G stays on stock infer, so {@link arthurCacheVariant} omits
- * `-t8` and appends `-prosodyG`.
+ * `-t8p` and appends `-prosodyG`.
  */
 /** Fast loudness-matched MP3 encode. Bumped so loudnormed takes are not replayed. */
 export const ARTHUR_MASTER_CACHE_SUFFIX = KOKORO_FAST_MP3_CACHE_SUFFIX;
-/** Track 8 duration and F0/N shaping. Pre-Track-8 takes must not replay. */
-export const ARTHUR_PROSODY_CACHE_SUFFIX = "-t8";
+/** Track 8 with the longer full-stop pause. Earlier `-t8` takes must not replay. */
+export const ARTHUR_PROSODY_CACHE_SUFFIX = "-t8p";
 /** Header a Track 8 container returns. Same value as the ONNX manifest. */
-export const ARTHUR_TRACK8_PROSODY = "track8";
+export const ARTHUR_TRACK8_PROSODY = "track8p";
 export const ARTHUR_TRACK8_HEADER = "x-kokoro-arthur-prosody";
 
 export function arthurCacheIdentity(env: KokoroEnv = process.env): string {
@@ -100,7 +100,7 @@ export function arthurCacheVariant(env: KokoroEnv = process.env): string {
   // Prosody G captures durations from `duration_proj` at the request speed
   // and maps F0 frames with those durations. Track 8 reshapes duration
   // after that capture, so G would edit the wrong frames. A G take stays
-  // on stock infer, and `-t8` is omitted so that G-only audio is never
+  // on stock infer, and `-t8p` is omitted so that G-only audio is never
   // stored under the Track 8 key.
   const identity = arthurCacheIdentity(env);
   const base = identity.endsWith(ARTHUR_PROSODY_CACHE_SUFFIX)
@@ -138,8 +138,9 @@ export function arthurTakeMismatch(
   if (runtime !== expectedRuntime) {
     return `Arthur endpoint runtime was ${runtime ?? "unknown"}, not ${expectedRuntime}. The audio was not stored.`;
   }
-  // `-t8` is on the cache key only when G is off. A missing or stale
-  // Track 8 header must not store pre-Track-8 audio under that key.
+  // `-t8p` is on the cache key only when G is off. A missing or stale
+  // Track 8 header, including the previous `track8` proof, must not store
+  // that audio under this key.
   if (!arthurProsodyRulesEnabled(env)) {
     const track8 = headers.get(ARTHUR_TRACK8_HEADER);
     if (track8 !== ARTHUR_TRACK8_PROSODY) {

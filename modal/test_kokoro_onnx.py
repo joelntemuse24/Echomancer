@@ -121,11 +121,20 @@ def test_arthur_manifest_prosody_is_the_track8_proof(tmp_path: Path, monkeypatch
         for path in (npy, graph)
     }
     (tmp_path / "manifest.json").write_text(
-        json.dumps({"files": files, "prosody": "track8"})
+        json.dumps({"files": files, "prosody": "track8p"})
     )
     assert engine.ensure_arthur() is True
-    assert engine.voice_prosody("arthur") == "track8"
-    assert engine.arthur_prosody == "track8"
+    assert engine.voice_prosody("arthur") == "track8p"
+    assert engine.arthur_prosody == "track8p"
+
+    previous = mod.OnnxEngine()
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"files": files, "prosody": "track8"})
+    )
+    assert previous.ensure_arthur() is True
+    # The previous graph still loads, and the header stays `track8` so the
+    # take-home worker refuses to store it under the `-t8p` cache key.
+    assert previous.voice_prosody("arthur") == "track8"
     assert engine.voice_prosody("drew") is None
 
     stale = mod.OnnxEngine()

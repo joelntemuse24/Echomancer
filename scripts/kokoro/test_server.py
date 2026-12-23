@@ -70,7 +70,7 @@ class FakeEngine:
             "seconds": 1.0,
             "chars": len(text),
             "prosody": None,
-            "arthurProsody": "track8" if voice == "arthur" else None,
+            "arthurProsody": "track8p" if voice == "arthur" else None,
         }
 
 

@@ -668,19 +668,23 @@ Do not pin Drew's style row 300. Phonemes are British (`lang_code='b'`) on
 the PyTorch GPU path, the Modal CPU ONNX path, and Contabo. Track 8
 (`scripts/sowell/arthur.py` → `arthur_track8_forward`) is the default
 Arthur forward on both the ONNX export and the L4 PyTorch path: duration
-is divided by `speed * 1.06`, punctuation is lengthened, long content
-phonemes are damped, and voiced F0/N are expanded. `ARTHUR_SPEED` and
+is divided by `speed * 1.06`, mid-sentence punctuation (`;` `:` `,` `—`)
+is lengthened by 1.40, full stops (`.` `!` `?`) by 2.00, long content
+phonemes are damped, and voiced F0/N are expanded. `…` is vocab id 10 and
+stays at the model's own duration. `ARTHUR_SPEED` and
 `x-kokoro-speed: 1.0` stay unchanged. The take-home
 cache key is `arthur-kokoro82m-ft-screwtape-ep6-` plus the runtime,
-`speed1.000`, the pronunciation suffix, `-fastMp3`, and `-t8`. Arthur stores a take only when
-`x-kokoro-speed`, `x-kokoro-runtime`, and `x-kokoro-arthur-prosody: track8`
-match that key. A missing Track 8 header is a stale container, and that
-audio is not stored under `-t8`. Missing Arthur
-weights answer 503 `ARTHUR_UNAVAILABLE`. The L4 snapshot loads Arthur at
+`speed1.000`, the pronunciation suffix, `-fastMp3`, and `-t8p`. Arthur stores a take only when
+`x-kokoro-speed`, `x-kokoro-runtime`, and `x-kokoro-arthur-prosody: track8p`
+match that key. A missing Track 8 header, or the previous `track8` proof,
+is a stale container, and that audio is not stored under `-t8p`. The ONNX
+graph is traced from `arthur_track8_forward`, so a production CPU fleet on
+`KOKORO_RUNTIME=onnx` needs `export_arthur_onnx` again after this change.
+Missing Arthur weights answer 503 `ARTHUR_UNAVAILABLE`. The L4 snapshot loads Arthur at
 boot with Drew. Prosody G does not compose with Track 8: G captures stock
 durations from `duration_proj`, and Track 8 reshapes duration after that
 capture. While G is on, Arthur stays on stock infer and the cache key
-omits `-t8`.
+omits `-t8p`.
 
 **Kokoro pronunciation:** `scripts/sowell/pronounce.py` runs before misaki
 on every Kokoro path (ONNX and torch). It folds typographic quotes

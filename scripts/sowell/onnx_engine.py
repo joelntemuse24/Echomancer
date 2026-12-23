@@ -320,9 +320,9 @@ class OnnxEngine:
     def voice_prosody(self, voice: str) -> str | None:
         """Arthur's loaded ONNX manifest `prosody`, or None for other voices.
 
-        A Track 8 export records `"prosody": "track8"`. An older export omits
-        the field, and the HTTP layer then omits `x-kokoro-arthur-prosody`,
-        so the worker refuses to store that take under the `-t8` cache key.
+        A Track 8 export records `"prosody": "track8p"`. An older export omits
+        the field or still says `"track8"`, and the HTTP layer then reports
+        that value, so the worker refuses to store the take under `-t8p`.
         """
         if voice != ARTHUR_VOICE_ID:
             return None

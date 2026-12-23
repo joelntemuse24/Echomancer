@@ -11,7 +11,7 @@ The body is `{text, voice?, speed?, prosody?, master?, jobId?, sectionIndex?}`
 or `{warm: true}`. The answer is `audio/wav`, or the mastered-MP3-then-WAV
 bundle with `x-kokoro-mp3-bytes` / `x-kokoro-wav-bytes`, plus the same
 `x-sowell-*` timing headers and the same `x-kokoro-*` identity headers,
-including `x-kokoro-arthur-prosody: track8` when Arthur's loaded ONNX
+including `x-kokoro-arthur-prosody: track8p` when Arthur's loaded ONNX
 manifest records Track 8. The rules live in `contract.py` so they can be
 tested without a framework.
 

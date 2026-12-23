@@ -41,13 +41,29 @@ PACK_SHAPE = (510, 1, 256)
 # reports `x-kokoro-speed` as the requested Kokoro pace (`ARTHUR_SPEED` /
 # `arthur_speed`). The 1.06 multiply lives only inside the forward so a
 # user speed such as 1.2 still scales proportionally.
-ARTHUR_TRACK8_PROSODY = "track8"
-#: Proof header. A take stored under `-t8` must carry this value, so a
-#: container still running the pre-Track-8 graph cannot poison that key.
+# Bumped from "track8" when full stops gained their own duration boost.
+# A container still reporting "track8" is the previous graph.
+ARTHUR_TRACK8_PROSODY = "track8p"
+#: Proof header. A take stored under `-t8p` must carry this value, so a
+#: container still running the previous Track 8 graph cannot poison that key.
 ARTHUR_TRACK8_HEADER = "x-kokoro-arthur-prosody"
 ARTHUR_TRACK8_SPEED_SCALE = 1.06
-ARTHUR_TRACK8_PUNCT_IDS = (1, 2, 3, 4, 5, 6, 9)  # ; : , . ! ? —
+# Kokoro-82M vocab, pinned hexgrad/Kokoro-82M config.json:
+# `;` 1, `:` 2, `,` 3, `.` 4, `!` 5, `?` 6, `—` 9, `…` 10, space 16.
+# Mid-sentence marks keep the original Track 8 boost. Full stops are
+# separate so a sentence end can hold a little longer. `…` is in the
+# vocab and is a sentence end in the phoneme splitter, but Track 8 never
+# boosted it; this change leaves id 10 at the model's own duration.
+ARTHUR_TRACK8_PUNCT_IDS = (1, 2, 3, 9)  # ; : , —
 ARTHUR_TRACK8_PUNCT_BOOST = 1.40
+ARTHUR_TRACK8_FULL_STOP_IDS = (4, 5, 6)  # . ! ?
+# One pred_dur frame is 600 samples at 24 kHz = 25 ms. On stock Kokoro
+# with the Track 8 speed scale, a sentence-final stop is about 7.3 frames
+# before the boost. 1.40 rounds that to about 10 frames (250 ms). 1.80
+# adds only about 75 ms after rounding. 2.00 rounds the same stop to
+# about 14–15 frames and adds a median 100 ms.
+ARTHUR_TRACK8_FULL_STOP_BOOST = 2.00
+ARTHUR_TRACK8_ELLIPSIS_ID = 10  # …, not boosted
 ARTHUR_TRACK8_SPACE_ID = 16
 ARTHUR_TRACK8_PAD_ID = 0
 ARTHUR_TRACK8_CONTENT_DUR_THRESHOLD = 6.0
@@ -216,14 +232,16 @@ def arthur_track8_forward(kmodel, input_ids, ref_s, speed):
     duration = kmodel.predictor.duration_proj(hidden)
     duration = torch.sigmoid(duration).sum(axis=-1) / effective_speed
 
-    is_punct = input_ids == ARTHUR_TRACK8_PUNCT_IDS[0]
-    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[1])
-    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[2])
-    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[3])
-    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[4])
-    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[5])
-    is_punct = is_punct | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[6])
-    duration = torch.where(is_punct, duration * ARTHUR_TRACK8_PUNCT_BOOST, duration)
+    is_mid = input_ids == ARTHUR_TRACK8_PUNCT_IDS[0]
+    is_mid = is_mid | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[1])
+    is_mid = is_mid | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[2])
+    is_mid = is_mid | (input_ids == ARTHUR_TRACK8_PUNCT_IDS[3])
+    is_stop = input_ids == ARTHUR_TRACK8_FULL_STOP_IDS[0]
+    is_stop = is_stop | (input_ids == ARTHUR_TRACK8_FULL_STOP_IDS[1])
+    is_stop = is_stop | (input_ids == ARTHUR_TRACK8_FULL_STOP_IDS[2])
+    duration = torch.where(is_mid, duration * ARTHUR_TRACK8_PUNCT_BOOST, duration)
+    duration = torch.where(is_stop, duration * ARTHUR_TRACK8_FULL_STOP_BOOST, duration)
+    is_punct = is_mid | is_stop
 
     space_id = ARTHUR_TRACK8_SPACE_ID
     vocab = getattr(kmodel, "vocab", None)
