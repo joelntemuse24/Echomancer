@@ -1562,7 +1562,12 @@ still use `GET /api/tts/live`.
 
 OmniVoice is `modal/omnivoice_worker.py`, `modal/omnivoice_delivery.py`,
 `modal/omnivoice_kernels.py`, and `modal/omnivoice_contract.py`
-(`echomancer-omnivoice`). The container pause-caps raw PCM and fast-encodes
+(`echomancer-omnivoice`). `load()` snapshots the model plus the
+`scipy.signal`, `torchaudio`, and prompt-preprocess imports, and keeps the
+tiny warmup waveform. After restore, `open_after_restore()` touches CUDA and
+runs one tiny warm generate and `deliver_pcm` on that clip; `{warm:true}`
+still returns immediately. The pace call stores the clip prompt in
+`PromptLru` under the same key `_render` reads. The container pause-caps raw PCM and fast-encodes
 one delivery MP3, returning `premastered` and `pauses_capped`. The image
 installs `scipy` so K-weighting runs in C `sosfilt`; when scipy is absent,
 one fused Python biquad pass matches that filter. The image build reads the

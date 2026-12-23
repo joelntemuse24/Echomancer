@@ -24,7 +24,10 @@ whichever activation, rotary, and liger revisions that mapping names.
 Runtime is offline, so a container does not download weights or kernels. The class memory-snapshots the load.
 `OMNIVOICE_GPU_SNAPSHOT=0` keeps the CPU snapshot and moves the model to the
 GPU after restore; the default also snapshots GPU memory, including the
-FlashInfer graphs. A missing FlashInfer package logs and stays on PyTorch.
+FlashInfer graphs. `load()` also imports the prompt-preprocess and delivery
+modules the first book would otherwise page in, and keeps the tiny warmup
+waveform so `open_after_restore()` can touch those pages without `espeak-ng`.
+A missing FlashInfer package logs and stays on PyTorch.
 The reference always goes through upstream's silence trim
 (`preprocess_prompt=True`). `postprocess_output=False` turns off upstream's
 silence *removal* only. Upstream's `fade_and_pad_audio` would still ramp each
@@ -428,12 +431,24 @@ class _GpuLane:
         return box.get("value")
 
 
-def _warmup_graphs(model: Any) -> None:
-    """One short public-domain take so the CUDA graphs exist before the snapshot."""
+_WARMUP_TEXT = "Hello."
+_RESTORE_WARM_TEXT = "Hi"
+
+
+def _bake_snapshot_modules() -> None:
+    """Import the first-book modules so the snapshot already holds them."""
+    import scipy.signal  # noqa: F401
+    import torchaudio  # noqa: F401
+    from omnivoice.utils.audio import remove_silence  # noqa: F401
+    from omnivoice.utils.text import add_punctuation  # noqa: F401
+
+
+def _warmup_reference() -> tuple[Any, int, str]:
+    """Public-domain espeak clip used only to warm graphs and restored pages."""
     with tempfile.TemporaryDirectory() as tmp:
         wav_path = os.path.join(tmp, "warm.wav")
         subprocess.run(
-            ["espeak-ng", "-w", wav_path, "-s", "150", "Hello."],
+            ["espeak-ng", "-w", wav_path, "-s", "150", _WARMUP_TEXT],
             check=True,
             capture_output=True,
             timeout=30,
@@ -445,34 +460,66 @@ def _warmup_graphs(model: Any) -> None:
         import torch
 
         wave_t = torch.from_numpy(np.ascontiguousarray(data.mean(axis=1)))
+    return wave_t, int(sr), _WARMUP_TEXT
+
+
+def _as_mono_f32(audio: Any) -> Any:
+    import numpy as np
+
+    if hasattr(audio, "detach"):
+        audio = audio.detach().float().cpu().numpy()
+    return np.asarray(audio, dtype=np.float32).reshape(-1)
+
+
+def _warmup_generate_kwargs(prompt: Any, text: str) -> dict[str, Any]:
+    return {
+        "text": [text],
+        "language": ["English"],
+        "voice_clone_prompt": prompt,
+        "num_step": num_step(),
+        "preprocess_prompt": True,
+        "postprocess_output": False,
+        "fade_duration": 0.0,
+        "pad_duration": 0.0,
+    }
+
+
+def _warmup_graphs(model: Any) -> dict[str, Any]:
+    """One short public-domain take so the CUDA graphs exist before the snapshot."""
+    wave_t, sr, text = _warmup_reference()
     prompt = model.create_voice_clone_prompt(
-        ref_audio=(wave_t, int(sr)),
-        ref_text="Hello.",
-        preprocess_prompt=False,
+        ref_audio=(wave_t, sr),
+        ref_text=text,
+        preprocess_prompt=True,
     )
-    model.generate(
-        text=["Hello."],
-        language=["English"],
-        voice_clone_prompt=prompt,
-        num_step=num_step(),
-        preprocess_prompt=False,
-        postprocess_output=False,
+    audios = model.generate(**_warmup_generate_kwargs(prompt, text))
+    ref_text = getattr(prompt, "ref_text", None) or text
+    tokens = getattr(prompt, "ref_audio_tokens", None)
+    ref_len = int(tokens.size(-1)) if tokens is not None and hasattr(tokens, "size") else 25
+    model.duration_estimator.estimate_duration(
+        text,
+        ref_text,
+        ref_len,
+        low_threshold=None,
     )
+    spoken = _as_mono_f32(audios[0])
+    deliver_pcm(spoken, int(model.sampling_rate), "normal")
+    return {"wave": wave_t, "sr": sr, "text": text}
 
 
-def _load_omnivoice(device: str) -> tuple[Any, str]:
+def _load_omnivoice(device: str) -> tuple[Any, str, dict[str, Any] | None]:
     import torch
     from omnivoice import OmniVoice
 
     model = OmniVoice.from_pretrained(_MODEL_ID, device_map=device, dtype=torch.float16)
     if not str(device).startswith("cuda"):
-        return model, "cpu"
+        return model, "cpu", None
     kernel = _apply_flashinfer(model)
-    _warmup_graphs(model)
-    return model, kernel
+    warmup = _warmup_graphs(model)
+    return model, kernel, warmup
 
 
-def _move_to_gpu(model: Any) -> tuple[Any, str]:
+def _move_to_gpu(model: Any) -> tuple[Any, str, dict[str, Any]]:
     """CPU-snapshot path: the weights are already in memory. Move, then patch."""
     import torch
 
@@ -481,8 +528,8 @@ def _move_to_gpu(model: Any) -> tuple[Any, str]:
     model.to("cuda")
     torch.cuda.synchronize()
     kernel = _apply_flashinfer(model)
-    _warmup_graphs(model)
-    return model, kernel
+    warmup = _warmup_graphs(model)
+    return model, kernel, warmup
 
 
 def _touch_cuda() -> None:
@@ -521,12 +568,15 @@ class OmniVoiceWorker:
         # thread that the snapshot restores. CPU snapshot: weights stay on
         # CPU here, and the plain enter moves them after restore.
         device = "cuda:0" if _GPU_SNAPSHOT else "cpu"
-        self.model, self.kernel = self._lane.submit(
+        _bake_snapshot_modules()
+        self.model, self.kernel, warmup = self._lane.submit(
             lambda: _load_omnivoice(device),
             timeout=CONTAINER_TIMEOUT_S,
         )
+        self._keep_warmup(warmup)
         self.load_s = round(time.perf_counter() - started, 3)
         self.restore_s = 0.0
+        self.restore_warm_s = 0.0
         self.boot = "created"
         print(
             f"[omnivoice] snapshot load {self.load_s}s device={device} "
@@ -543,19 +593,63 @@ class OmniVoiceWorker:
         restored = isinstance(snap, float) and now + 0.5 < snap
         self.boot = "restored" if restored else "created"
         if not _GPU_SNAPSHOT:
-            self.model, self.kernel = self._lane.submit(
+            self.model, self.kernel, warmup = self._lane.submit(
                 lambda: _move_to_gpu(self.model),
                 timeout=CONTAINER_TIMEOUT_S,
             )
+            self._keep_warmup(warmup)
         else:
             self._lane.submit(lambda: _touch_cuda(), timeout=60)
+        warm_started = time.perf_counter()
+        try:
+            self._restore_warm()
+        except Exception as err:
+            print(f"[omnivoice] restore warm failed: {err}", flush=True)
+        self.restore_warm_s = round(time.perf_counter() - warm_started, 3)
+        # Fresh cache after the synthetic warmup, so that clip cannot occupy
+        # an LRU slot or collide with a real clone reference.
         self._prompt_cache = PromptLru()
         self.restore_s = round(time.perf_counter() - started, 3)
         print(
             f"[omnivoice] boot={self.boot} restore_s={self.restore_s} "
+            f"restore_warm_s={self.restore_warm_s} "
             f"kernel={self.kernel} load_s={self.load_s}",
             flush=True,
         )
+
+    def _keep_warmup(self, warmup: dict[str, Any] | None) -> None:
+        if not warmup:
+            return
+        self._warmup_wave = warmup["wave"]
+        self._warmup_sr = int(warmup["sr"])
+        self._warmup_text = str(warmup["text"])
+
+    def _restore_warm(self) -> None:
+        """Touch restored pages once, off the `{warm:true}` request path.
+
+        Uses the waveform kept from snapshot warmup. Does not call espeak-ng
+        and does not write the synthetic prompt into `_prompt_cache`.
+        """
+        wave = getattr(self, "_warmup_wave", None)
+        sr = getattr(self, "_warmup_sr", None)
+        text = getattr(self, "_warmup_text", None)
+        if wave is None or not sr or not text:
+            print("[omnivoice] restore warm skipped: no kept warmup reference", flush=True)
+            return
+
+        def _warm() -> None:
+            prompt = self.model.create_voice_clone_prompt(
+                ref_audio=(wave, int(sr)),
+                ref_text=text,
+                preprocess_prompt=True,
+            )
+            self.model.generate(**_warmup_generate_kwargs(prompt, _RESTORE_WARM_TEXT))
+            # Second tiny generate so a restored CUDA graph is replayed, not
+            # only recaptured, before section 0.
+            self.model.generate(**_warmup_generate_kwargs(prompt, _RESTORE_WARM_TEXT))
+            deliver_pcm(_as_mono_f32(wave), int(sr), "normal")
+
+        self._lane.submit(_warm, timeout=CONTAINER_TIMEOUT_S)
 
     def _plan_pieces(self, text: str, prompt: Any, speed: float | None) -> list[str]:
         """Sentence-aligned pieces inside OmniVoice's coherent window.
@@ -819,8 +913,15 @@ class OmniVoiceWorker:
         clip_wave, clip_sr = _load_reference(parsed["reference_audio"])
         sample_wave, sample_sr = _load_reference(parsed["sample_audio"])
         started = time.perf_counter()
+        cache = getattr(self, "_prompt_cache", None)
+        if cache is None:
+            cache = PromptLru()
+            self._prompt_cache = cache
+        # Same key and preprocess_prompt=True as `_render`, so section 0 of a
+        # brand-new clone hits this prompt instead of encoding the clip again.
+        cache_key = prompt_cache_key(parsed["reference_audio"], parsed["reference_transcript"])
 
-        def _measure() -> tuple[int, int, float]:
+        def _measure() -> tuple[Any, int, int, float]:
             clip = self.model.create_voice_clone_prompt(
                 ref_audio=(clip_wave, clip_sr),
                 ref_text=parsed["reference_transcript"],
@@ -836,11 +937,12 @@ class OmniVoiceWorker:
                 sample_tokens,
                 low_threshold=None,
             )
-            return clip_tokens, sample_tokens, float(at_sample_pace)
+            return clip, clip_tokens, sample_tokens, float(at_sample_pace)
 
-        clip_tokens, sample_tokens, at_sample_pace = self._lane.submit(
+        clip, clip_tokens, sample_tokens, at_sample_pace = self._lane.submit(
             _measure, timeout=CONTAINER_TIMEOUT_S
         )
+        cache.put(cache_key, clip)
         pace = pace_from_estimate(clip_tokens, at_sample_pace)
         print(
             f"[omnivoice] pace={pace:.4f} clip_tokens={clip_tokens} "
@@ -895,6 +997,7 @@ class OmniVoiceWorker:
             "kernel": self.kernel,
             "load_s": self.load_s,
             "restore_s": self.restore_s,
+            "restore_warm_s": getattr(self, "restore_warm_s", 0.0),
             "gpu_snapshot": _GPU_SNAPSHOT,
         }
 
@@ -940,6 +1043,7 @@ class OmniVoiceWorker:
             "boot": self.boot,
             "load_s": self.load_s,
             "restore_s": self.restore_s,
+            "restore_warm_s": getattr(self, "restore_warm_s", 0.0),
             "gpu_snapshot": _GPU_SNAPSHOT,
             "recipe": single["recipe"],
             "opening_section_chars": OPENING_SECTION_CHARS,

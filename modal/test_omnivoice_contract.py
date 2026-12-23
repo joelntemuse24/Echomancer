@@ -169,7 +169,10 @@ def test_the_reference_trim_is_not_a_request_option():
     assert parsed["recipe"] == f"omnivoice-fp16-step32-trim-{piece_recipe_id()}"
     src = (Path(__file__).parent / "omnivoice_worker.py").read_text()
     assert 'preprocess_prompt=True' in src
+    assert "preprocess_prompt=False" not in src
     assert 'parsed["preprocess_prompt"]' not in src
+    assert "restore_warm_s" in src
+    assert "scipy.signal" in src
 
 
 def _pace_body(**overrides):
