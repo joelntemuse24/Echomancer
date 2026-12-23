@@ -7,6 +7,7 @@
  * not mocked: it is the production one, posting to `KOKORO_GPU_URL`.
  */
 
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   USER_A,
@@ -29,7 +30,8 @@ import { downloadFile, fileExists } from "@/lib/storage";
 import { resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { execute } from "@/lib/turso";
 
-const JOB_ID = "dddddddd-0000-4000-8000-0000000000aa";
+/** Fresh id per case. A late tick from the previous case must not halt this one. */
+let JOB_ID = "dddddddd-0000-4000-8000-0000000000aa";
 const GPU_URL = "https://acme--echomancer-sowell-gpuspeaker.modal.run";
 
 /** Multi-section book used by the L4 handoff cases. */
@@ -144,6 +146,7 @@ async function heldLeaseToken(jobId: string): Promise<string> {
 
 beforeEach(async () => {
   vi.restoreAllMocks();
+  JOB_ID = randomUUID();
   await resetDatabase();
   process.env.TTS_SECTION_QA_ENABLED = "0";
   delete process.env.TTS_SECTIONS_PER_TICK;
