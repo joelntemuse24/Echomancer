@@ -186,6 +186,7 @@ import {
   noteKokoroTakeOk,
 } from "@/lib/tts/kokoro-inflight";
 import {
+  kokoroGpuOpeningLaneBudget,
   kokoroOpeningLaneBudget,
   planKokoroBookLanes,
   runRollingRenderPool,
@@ -284,7 +285,6 @@ import {
   kokoroGpuRequiredForDrewProsody,
   kokoroGpuLaneBudget,
   leaveKokoroGpuBook,
-  probeKokoroGpu,
   releaseKokoroGpuFleetSlot,
   synthesizeKokoroGpu,
   tryAcquireKokoroGpuFleetSlot,
@@ -2196,40 +2196,21 @@ async function runClaimedTick(
   /**
    * Kokoro L4 handoff for this tick.
    *
-   * Every Kokoro book warms the L4 as soon as the speakable text is known,
-   * overlapping studio hydrate and packing follow-up. Once the probe
-   * reports ready, the pool renders sections 0, 1, 2… on the L4. A failed
-   * warm falls back to the local opener and the CPU fleet, except Drew or
-   * Arthur with prosody G on an ONNX CPU fleet, which stays on the L4.
+   * Every Kokoro book sends section 0 straight to the L4. That POST restores
+   * the GPU snapshot and returns section 0 audio in one request. Later
+   * sections follow once section 0 has landed. A hard miss falls back to the
+   * local opener and the CPU fleet, except Drew or Arthur with prosody G on
+   * an ONNX CPU fleet, which stays on the L4.
    */
   const gpuEligible = kokoroBook && kokoroGpuEnabled();
   // ONNX CPU cannot apply Drew prosody G. When the L4 is configured, a miss
   // stays on the L4 instead of POSTing G to a fleet that answers 400.
   const gpuRequired = kokoroGpuRequiredForDrewProsody(providerId);
-  let gpuReady = false;
   let gpuGaveUp = false;
-  let gpuReadyLogged = false;
-  let gpuFailLogged = false;
-  const gpuWarmAbort = gpuEligible ? new AbortController() : null;
-  const logGpuReady = () => {
-    if (gpuReadyLogged) return;
-    gpuReadyLogged = true;
-    console.log(`[Job ${jobId}] Kokoro L4 ready; switching new claims to GPU`);
-  };
-  const logGpuWarmFailed = () => {
-    if (gpuFailLogged) return;
-    gpuFailLogged = true;
-    console.log(
-      gpuRequired
-        ? `[Job ${jobId}] Kokoro L4 warm failed; Drew prosody G stays off the ONNX CPU fleet`
-        : `[Job ${jobId}] Kokoro L4 warm failed; finishing on CPU`
-    );
-  };
-  let kokoroGpuWarmLeft = false;
+  let kokoroGpuBookLeft = false;
   const leaveKokoroGpuWarm = () => {
-    if (!gpuEligible || kokoroGpuWarmLeft) return;
-    kokoroGpuWarmLeft = true;
-    if (!gpuReady) gpuWarmAbort?.abort();
+    if (!gpuEligible || kokoroGpuBookLeft) return;
+    kokoroGpuBookLeft = true;
     leaveKokoroGpuBook(jobId);
   };
   // The playlist catch-up is detached during the pool so a section store
@@ -2238,30 +2219,8 @@ async function runClaimedTick(
   let playlistRepairDirty = false;
   let playlistRepairLoop: Promise<void> | null = null;
   try {
-  if (gpuEligible && gpuWarmAbort) {
+  if (gpuEligible) {
     enterKokoroGpuBook(jobId);
-    const warmSignal = opts?.signal
-      ? AbortSignal.any([opts.signal, gpuWarmAbort.signal])
-      : gpuWarmAbort.signal;
-    void probeKokoroGpu({
-      timeoutMs: 120_000,
-      signal: warmSignal,
-    })
-      .then((probe) => {
-        if (warmSignal.aborted) return;
-        if (probe.ready) {
-          gpuReady = true;
-          logGpuReady();
-          return;
-        }
-        gpuGaveUp = true;
-        logGpuWarmFailed();
-      })
-      .catch(() => {
-        if (warmSignal.aborted) return;
-        gpuGaveUp = true;
-        logGpuWarmFailed();
-      });
   }
   const awaitFrozenPersist = async (): Promise<void> => {
     if (!frozenPersist) return;
@@ -3294,38 +3253,69 @@ async function runClaimedTick(
             console.warn(
               `[Job ${jobId}] section ${index} fell back to CPU from the Kokoro L4: ${synthesized.error}`
             );
-            let modalSlot: Awaited<ReturnType<typeof holdNamedProviderSlot>> | null = null;
-            try {
-              modalSlot =
-                index === 0
-                  ? null
-                  : await holdNamedProviderSlot(
-                      "kokoro",
-                      kokoroFleetCap,
-                      KOKORO_SLOT_WAIT_MS
-                    );
-            } catch (err) {
-              if (err instanceof ProviderSlotBusyError && gpuMiss) {
-                err.gpuMiss = gpuMiss;
-                err.gpuBusy = /Kokoro L4 is busy/i.test(gpuMiss);
+            let spokeOpener = false;
+            if (
+              index === 0 &&
+              kokoroLocalOpenerConfigured() &&
+              kokoroLocalOpenerEnvSkipReason(provider.id) == null &&
+              claimKokoroLocalOpenerSlot()
+            ) {
+              localOpenerHeld = true;
+              if (await readyKokoroLocalOpener(provider.id)) {
+                synthesized = await synthesizeChecked(
+                  { ...synthArgs, localOpenerOnly: true },
+                  speechRate
+                );
+                spokeOpener = synthesized.ok;
               }
-              throw err;
-            }
-            try {
-              // The slot wait can outlive a cancel. Do not POST Modal for a
-              // book whose lease is already gone.
-              if (opts?.signal?.aborted) {
+              if (!spokeOpener) {
+                if (opts?.signal?.aborted) {
+                  await stopIfLeaseLost();
+                  return {
+                    result: synthesized,
+                    store: async () => {},
+                    ...gpuMissFields(),
+                  };
+                }
                 await stopIfLeaseLost();
-                return {
-                  result: synthesized,
-                  store: async () => {},
-                  ...gpuMissFields(),
-                };
+                releaseKokoroLocalOpenerSlot();
+                localOpenerHeld = false;
               }
-              await stopIfLeaseLost();
-              synthesized = await synthesizeChecked(synthArgs, speechRate);
-            } finally {
-              await modalSlot?.release();
+            }
+            if (!spokeOpener) {
+              let modalSlot: Awaited<ReturnType<typeof holdNamedProviderSlot>> | null = null;
+              try {
+                modalSlot =
+                  index === 0
+                    ? null
+                    : await holdNamedProviderSlot(
+                        "kokoro",
+                        kokoroFleetCap,
+                        KOKORO_SLOT_WAIT_MS
+                      );
+              } catch (err) {
+                if (err instanceof ProviderSlotBusyError && gpuMiss) {
+                  err.gpuMiss = gpuMiss;
+                  err.gpuBusy = /Kokoro L4 is busy/i.test(gpuMiss);
+                }
+                throw err;
+              }
+              try {
+                // The slot wait can outlive a cancel. Do not POST Modal for a
+                // book whose lease is already gone.
+                if (opts?.signal?.aborted) {
+                  await stopIfLeaseLost();
+                  return {
+                    result: synthesized,
+                    store: async () => {},
+                    ...gpuMissFields(),
+                  };
+                }
+                await stopIfLeaseLost();
+                synthesized = await synthesizeChecked(synthArgs, speechRate);
+              } finally {
+                await modalSlot?.release();
+              }
             }
           }
         } else if (localOpenerHeld && (await readyKokoroLocalOpener(provider.id))) {
@@ -3968,11 +3958,11 @@ async function runClaimedTick(
       // section of its pair finished — more than three of nine minutes on the
       // measured book. Here a lane claims the next section the moment it
       // frees, exactly like the Edge pool above. Section 0 is claimed first
-      // (ascending claimable order). Until that opener's render has started
-      // the pool holds one lane, then two so section 1 follows, then the
-      // full share so later sections cannot 429-starve section 0 on a
-      // single L4. A claim is not enough: the lease write sits between
-      // `claimedSet.add` and the POST.
+      // (ascending claimable order). On the CPU fleet, one lane is held until
+      // that opener's render has started, then two so section 1 follows, then
+      // the full share. On the L4, one lane is held until section 0 has
+      // landed, because that first POST is also the cold restore. A claim is
+      // not enough: the lease write sits between `claimedSet.add` and the POST.
       //
       // Mastering is detached: `renderSection` releases the container permit
       // and returns a `store` step, which the pool runs on its own promise.
@@ -4046,10 +4036,10 @@ async function runClaimedTick(
         await runRollingRenderPool({
           lanes: maxClaim,
           laneBudget: async () => {
-            const full =
-              gpuEligible && gpuReady && !gpuGaveUp
-                ? kokoroGpuLaneBudget(maxClaim)
-                : await kokoroLaneBudget();
+            const onGpu = gpuEligible && !gpuGaveUp;
+            const full = onGpu
+              ? kokoroGpuLaneBudget(maxClaim)
+              : await kokoroLaneBudget();
             const first = segments.find((segment) => segment.index === 0);
             const second = segments.find((segment) => segment.index === 1);
             const settled = (segment: JobSegment | undefined) =>
@@ -4059,6 +4049,12 @@ async function runClaimedTick(
                     segment.status === "mastering" ||
                     Boolean(segment.path))
               );
+            if (onGpu) {
+              return kokoroGpuOpeningLaneBudget({
+                full,
+                section0Settled: settled(first),
+              });
+            }
             return kokoroOpeningLaneBudget({
               full,
               section0Settled: settled(first),
@@ -4094,15 +4090,7 @@ async function runClaimedTick(
               }
               const index = nextClaimableIndex(segments, total, claimedSet);
               if (index === null) return null;
-              // While the L4 is warming, do not claim onto CPU or the local
-              // opener. Sections 0+ wait so the L4 can take them once the
-              // probe reports ready, or so CPU can take them if the warm fails.
-              if (gpuEligible && !gpuReady && !gpuGaveUp) {
-                if (Number.isFinite(claimsLeft)) claimsLeft += 1;
-                await sleepMs(40);
-                continue;
-              }
-              // G on an ONNX CPU fleet cannot finish there. A failed warm
+              // G on an ONNX CPU fleet cannot finish there. A hard L4 miss
               // leaves the section for the next tick instead of POSTing CPU.
               if (gpuRequired && gpuGaveUp) {
                 if (Number.isFinite(claimsLeft)) claimsLeft += 1;
@@ -4136,10 +4124,10 @@ async function runClaimedTick(
             // parked lanes do not treat the earlier claim as a start.
             if (index === 0) section0Started = true;
             if (index === 1) section1Started = true;
-            let onGpu = gpuEligible && gpuReady && !gpuGaveUp;
-            // A lane can claim while the L4 is ready, then start render after
-            // another lane's miss set gpuGaveUp. G on ONNX CPU must not take
-            // that claimed section.
+            let onGpu = gpuEligible && !gpuGaveUp;
+            // A lane can claim while the L4 is still serving, then start
+            // render after another lane's miss set gpuGaveUp. G on ONNX CPU
+            // must not take that claimed section.
             if (gpuRequired && gpuEligible && !onGpu) {
               return {
                 result: {

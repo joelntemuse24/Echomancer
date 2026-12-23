@@ -11,10 +11,11 @@ contract**, and only the device and the Modal app name differ.
 What it is for. A warm Kokoro section is well under a second on an L4 against
 ~18-21 s on CPU. GPU snapshot restore is a few seconds, and `@modal.enter(snap=True)`
 runs a 1-word warmup so the first speak after restore does not pay CUDA kernel
-init. When `KOKORO_GPU_URL` is set, the worker warms this class for every
-Kokoro book and, once the probe reports ready, renders sections 0, 1, 2… here.
-A book whose GPU is not ready finishes on CPU (and the local opener, if
-configured), unless Drew or Arthur prosody G cannot run on the ONNX CPU fleet.
+init. When `KOKORO_GPU_URL` is set, the worker sends section 0 straight to this
+class. That POST restores the GPU snapshot and returns section 0 audio.
+Later sections follow once section 0 has landed. A hard miss finishes the
+rest of the tick on CPU (and the local opener, if configured), unless Drew
+or Arthur prosody G cannot run on the ONNX CPU fleet.
 
 fp32 only. fp16 on this model produced non-finite audio in the L4 probe, so
 the dtype is fixed here and the engine refuses to build a half graph.
@@ -481,8 +482,9 @@ class GpuSpeaker:
 
         if not _authorized(request):
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
-        # A warm probe starts the container and answers without audio, so the
-        # worker can tell "serving" from "still restoring".
+        # `{warm:true}` still answers without audio. The take-home worker no
+        # longer sends that ping: section 0 restores the snapshot and returns
+        # the opening audio in the same request.
         if item.get("warm") is True:
             return {"ok": True, "state": "warm", "device": self.device}
         text = str(item.get("text") or "")
