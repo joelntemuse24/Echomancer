@@ -349,7 +349,7 @@ class SowellEngine:
             "prosody": prosody_name,
             # Track 8 ran only on Arthur's unruled forward. A G take stays
             # on stock infer, so this field is absent and the cache key
-            # omits `-t8`.
+            # omits `-t8p`.
             "arthurProsody": (
                 ARTHUR_TRACK8_PROSODY
                 if voice_id == ARTHUR_VOICE_ID and prosody_name is None
@@ -485,7 +485,7 @@ class SowellEngine:
                 # Track 8 then reshapes duration (`speed * 1.06`, punctuation
                 # boost, content damp) before alignment, so G would edit the
                 # wrong frames. Arthur + G therefore stays on stock infer,
-                # and the take-home cache key omits `-t8` while G is on.
+                # and the take-home cache key omits `-t8p` while G is on.
                 if recipe is None:
                     if voice == ARTHUR_VOICE_ID:
                         ids_t = arthur_phoneme_input_ids(pipeline.model, phonemes)

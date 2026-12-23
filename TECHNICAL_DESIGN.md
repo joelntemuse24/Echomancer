@@ -1353,13 +1353,18 @@ on the length index: Walter's pack was not in the repo or on a volume, so
 Arthur stays on the length-bucketed pack lookup. His default forward is
 Track 8 (`arthur_track8_forward` in `scripts/sowell/arthur.py`) on both
 `arthur.onnx` and the L4 PyTorch engine, and the take-home cache identity
-ends in `-t8` so a pre-Track-8 section is not replayed. The container
-returns `x-kokoro-arthur-prosody: track8` (from Arthur's ONNX manifest, or
-from the torch report when Track 8 ran). A missing or different header is
-not stored under `-t8`. Prosody G does not compose with Track 8, because G
+ends in `-t8p` so a `-t8` section is not replayed. Mid-sentence marks
+(`;` `:` `,` `—`) stay at duration boost 1.40. Full stops (`.` `!` `?`)
+use 2.00. One Kokoro duration frame is 25 ms, and 2.00 adds about 100 ms
+on a typical sentence-final stop after rounding. The container
+returns `x-kokoro-arthur-prosody: track8p` (from Arthur's ONNX manifest, or
+from the torch report when Track 8 ran). A missing header, or the previous
+`track8` proof, is not stored under `-t8p`. The ONNX graph bakes that
+forward, so the CPU ONNX fleet needs `export_arthur_onnx` again. Prosody G
+does not compose with Track 8, because G
 maps F0 frames with durations captured from `duration_proj` before Track 8
 reshapes them. While G is on, Arthur stays on stock infer and the cache
-key omits `-t8`. Arthur G is `ARTHUR_PROSODY_RULES` only; Drew's flag does
+key omits `-t8p`. Arthur G is `ARTHUR_PROSODY_RULES` only; Drew's flag does
 not turn it on. `DREW_PROSODY_RULES` (default
 off, take-home worker only) appends `-prosodyG` via `drewCacheVariant` and
 sends `prosody: "G"` on the Drew POST. The container edits F0 inside that

@@ -57,6 +57,11 @@ def test_the_l4_class_serves_the_cpu_fleet_contract() -> None:
     assert 'headers["x-kokoro-engine"] = "gpu"' in block
     assert 'headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID' in block
     assert 'headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])' in block
+    arthur = (Path(__file__).resolve().parents[1] / "scripts" / "sowell" / "arthur.py").read_text()
+    assert 'ARTHUR_TRACK8_PROSODY = "track8p"' in arthur
+    assert "ARTHUR_TRACK8_FULL_STOP_BOOST = 2.00" in arthur
+    assert "ARTHUR_TRACK8_PUNCT_BOOST = 1.40" in arthur
+    assert "ARTHUR_TRACK8_SPEED_SCALE = 1.06" in arthur
     # Same mastered bundle, so the app's mastering path is unchanged.
     assert "KOKORO_BUNDLE_CONTENT_TYPE" in block
     assert "master_wav" in block

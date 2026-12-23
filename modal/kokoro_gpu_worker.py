@@ -564,7 +564,7 @@ class GpuSpeaker:
                 headers["x-kokoro-pronunciation"] = PRONUNCIATION_ID
                 if report.get("prosody"):
                     headers["x-kokoro-prosody"] = str(report["prosody"])
-                # Track 8 proof. The L4 torch engine reports `track8` only
+                # Track 8 proof. The L4 torch engine reports `track8p` only
                 # when `arthur_track8_forward` ran. A G take stays on stock
                 # infer and omits this header.
                 if report.get("arthurProsody"):

@@ -78,7 +78,7 @@ class FakeEngine:
             "seconds": 1.5,
             "chars": len(text),
             "prosody": None,
-            "arthurProsody": "track8" if voice == "arthur" else None,
+            "arthurProsody": "track8p" if voice == "arthur" else None,
         }
 
 
@@ -178,7 +178,7 @@ def test_an_arthur_take_proves_track8_from_the_loaded_manifest() -> None:
     result = handle_speak(engine, {"text": "The harbor was quiet.", "voice": "arthur", "speed": 1})
     assert result.status == 200
     assert result.headers["x-kokoro-voice"] == "arthur"
-    assert result.headers["x-kokoro-arthur-prosody"] == "track8"
+    assert result.headers["x-kokoro-arthur-prosody"] == "track8p"
     stale = FakeEngine()
 
     def speak(text: str, voice: str, speed: float):

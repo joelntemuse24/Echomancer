@@ -117,18 +117,19 @@ describe("arthur voice", () => {
     expect(ARTHUR_KOKORO_SPEED).toBe(1);
     expect(arthurKokoroSpeed(1)).toBe(1);
     expect(arthurKokoroSpeed(1)).not.toBe(DREW_NATIVE_KOKORO_SPEED);
-    expect(ARTHUR_PROSODY_CACHE_SUFFIX).toBe("-t8");
+    expect(ARTHUR_PROSODY_CACHE_SUFFIX).toBe("-t8p");
+    expect(ARTHUR_TRACK8_PROSODY).toBe("track8p");
     expect(ARTHUR_CACHE_VARIANT).toBe(
-      `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-fastMp3-t8`
+      `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-fastMp3-t8p`
     );
     expect(ARTHUR_CACHE_VARIANT).not.toContain("style");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("0.880");
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toContain(
-      "-onnx-speed1.000-g2plex1-fastMp3-t8"
+      "-onnx-speed1.000-g2plex1-fastMp3-t8p"
     );
-    expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toMatch(/-t8$/);
+    expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toMatch(/-t8p$/);
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(ARTHUR_CACHE_VARIANT);
-    expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-t8$/);
+    expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-t8p$/);
     expect(sectionMasterChain(null, "arthur")).toBe("arthur");
     expect(sectionMasterChain(null, "drew")).toBe("podcast");
     expect(sectionMasterChain(null, "heart")).toBe("podcast");
@@ -160,7 +161,18 @@ describe("arthur voice", () => {
         return null;
       },
     };
-    expect(arthurTakeMismatch(headers, 1)).toMatch(/track8/);
+    expect(arthurTakeMismatch(headers, 1)).toMatch(/track8p/);
+    const previous = {
+      get(name: string) {
+        if (name === "x-kokoro-speed") return "1.0";
+        if (name === "x-kokoro-runtime") return "torch";
+        if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
+        if (name === ARTHUR_TRACK8_HEADER) return "track8";
+        return null;
+      },
+    };
+    expect(arthurTakeMismatch(previous, 1)).toMatch(/track8/);
+    expect(arthurTakeMismatch(previous, 1)).toMatch(/track8p/);
     const stale = {
       get(name: string) {
         if (name === "x-kokoro-speed") return "1.0";
@@ -173,8 +185,8 @@ describe("arthur voice", () => {
     expect(arthurTakeMismatch(stale, 1)).toMatch(/stock/);
   });
 
-  it("omits -t8 from the cache key while prosody G is on", () => {
-    expect(arthurCacheVariant({})).toMatch(/-t8$/);
+  it("omits -t8p from the cache key while prosody G is on", () => {
+    expect(arthurCacheVariant({})).toMatch(/-t8p$/);
     const g = arthurCacheVariant({ ARTHUR_PROSODY_RULES: "1" });
     expect(g).toMatch(/-prosodyG$/);
     expect(g).not.toContain("-t8");
@@ -200,7 +212,7 @@ describe("arthur voice", () => {
       })
     ).toBe(false);
     const variant = arthurCacheVariant({ DREW_PROSODY_RULES: "1" });
-    expect(variant).toMatch(/-t8$/);
+    expect(variant).toMatch(/-t8p$/);
     expect(variant).not.toContain("-prosodyG");
     expect(arthurProsodyRulesEnabled({ ARTHUR_PROSODY_RULES: "1" })).toBe(true);
   });
@@ -293,7 +305,7 @@ describe("arthur voice", () => {
           voice: "arthur",
           speed: 1,
         })
-      ).rejects.toThrow(/track8/);
+      ).rejects.toThrow(/track8p/);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -324,7 +336,7 @@ describe("arthur voice", () => {
         env,
         fetchImpl: missing as typeof fetch,
       })
-    ).rejects.toThrow(/track8/);
+    ).rejects.toThrow(/track8p/);
 
     const stale = async () =>
       new Response(new Uint8Array(arthurWav()), {
@@ -388,6 +400,9 @@ describe("arthur voice", () => {
     expect(arthur).toContain("ARTHUR_SPEED = 1.0");
     expect(arthur).toContain("def arthur_track8_forward");
     expect(arthur).toContain("ARTHUR_TRACK8_SPEED_SCALE = 1.06");
+    expect(arthur).toContain("ARTHUR_TRACK8_FULL_STOP_BOOST = 2.00");
+    expect(arthur).toContain("ARTHUR_TRACK8_PUNCT_BOOST = 1.40");
+    expect(arthur).toContain('ARTHUR_TRACK8_PROSODY = "track8p"');
     expect(arthur).not.toContain("0.88");
     const onnxExport = readFileSync(
       path.join(process.cwd(), "scripts/sowell/onnx_export.py"),
@@ -412,7 +427,7 @@ describe("arthur voice", () => {
     const contract = readFileSync(path.join(process.cwd(), "scripts/kokoro/contract.py"), "utf8");
     expect(contract).toContain('headers["x-kokoro-arthur-prosody"]');
     const server = readFileSync(path.join(process.cwd(), "scripts/kokoro/server.py"), "utf8");
-    expect(server).toContain("x-kokoro-arthur-prosody: track8");
+    expect(server).toContain("x-kokoro-arthur-prosody: track8p");
     const worker = readFileSync(path.join(process.cwd(), "modal/sowell_worker.py"), "utf8");
     expect(worker).toContain('headers["x-kokoro-arthur-prosody"]');
     expect(worker).toContain("export_arthur_onnx");
