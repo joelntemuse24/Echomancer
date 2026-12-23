@@ -899,6 +899,9 @@ describe("raw audio is not spoken again", () => {
       ttsProvider: "openrouter",
       providerVoiceId: "Achernar",
       catalogVoiceId: "standard",
+      // Packing writes total_sections before any section is spoken. A crash
+      // that left a raw take is a resume, so recovery still runs.
+      totalSections: 1,
     });
     const { uploadFile } = await import("@/lib/storage");
     await uploadFile(
@@ -932,6 +935,48 @@ describe("raw audio is not spoken again", () => {
     expect(segments[0]?.rawPath).toBe("audiobooks/job-orphan/raw/0000.wav");
     expect(await fileExists(String(segments[0]?.path))).toBe(true);
     expect(await fileExists(String(segments[0]?.rawPath))).toBe(true);
+  }, 90_000);
+
+  it("does not treat a brand-new book as an orphan recovery", async () => {
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    process.env.TTS_SECTION_QA_ENABLED = "0";
+    const text = "The harbor was quiet after the rain.";
+    const uploadId = "77777777-7777-4777-8777-777777777778";
+    const pdfPath = await seedUpload({
+      id: uploadId,
+      userId: USER_A,
+      text,
+    });
+    await seedJob({
+      id: "job-fresh",
+      userId: USER_A,
+      pdfStoragePath: pdfPath,
+      ttsProvider: "openrouter",
+      providerVoiceId: "Achernar",
+      catalogVoiceId: "standard",
+    });
+    const { uploadFile } = await import("@/lib/storage");
+    await uploadFile(
+      "audiobooks/job-fresh/raw",
+      "0000.wav",
+      toneWav(),
+      "audio/wav"
+    );
+    const providers = await import("@/lib/tts/providers");
+    const fake = createFakeProvider(() => ({
+      audio: fakeMp3(2048, 3),
+      contentType: "audio/mpeg",
+    }));
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(fake);
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick("job-fresh", {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    // Nothing had been packed yet, so the planted raw take is not adopted.
+    // The section is spoken on this first tick.
+    expect(fake.calls.length).toBeGreaterThan(0);
   }, 90_000);
 });
 

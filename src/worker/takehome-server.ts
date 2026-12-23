@@ -9,7 +9,6 @@ import "@/worker/load-env";
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
-import { queryOne } from "@/lib/turso";
 import { assertTakehomeWorkerSecrets } from "@/lib/jobs/worker-secrets";
 import {
   DEFAULT_VM_WAVE_BUDGET_MS,
@@ -19,6 +18,7 @@ import {
   runTakehomeUntilSettled,
   resolveCloneProviderPin,
   takehomeLeaseStillHeld,
+  acceptAndRememberTakehomeJob,
 } from "@/lib/tts/process-job";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
@@ -96,13 +96,7 @@ async function readBody(
 async function acceptTakehomeJob(
   jobId: string
 ): Promise<"ok" | "missing" | "wrong-kind"> {
-  const row = await queryOne<{ job_kind: string | null }>(
-    `SELECT job_kind FROM jobs WHERE id = ? AND deleted_at IS NULL`,
-    [jobId]
-  );
-  if (!row) return "missing";
-  if (row.job_kind && row.job_kind !== "takehome") return "wrong-kind";
-  return "ok";
+  return acceptAndRememberTakehomeJob(jobId);
 }
 
 async function tursoReady(): Promise<boolean> {

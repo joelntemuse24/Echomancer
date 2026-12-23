@@ -38,6 +38,7 @@ import {
   startAudiobookDownload,
 } from "@/lib/download-client";
 import { JOB_POLL_FIRST_AUDIO_MS, JOB_POLL_MIN_MS, nextJobPollDelay, shouldPollJob } from "@/lib/player/poll-schedule";
+import { shouldFetchLivePlaylist } from "@/lib/player/live-attach-gate";
 import { advanceAfterSection, continuePastPublishedPrefix, readySnapshotHandoff } from "@/lib/player/section-advance";
 import { growingFileDuration } from "@/lib/player/growing-file";
 import { chooseLivePart, liveAttachResumeAt, liveChapterSeek, liveEdgeSeconds, liveReadyTransition, restoreLiveEdge, seekTargetIfCovered } from "@/lib/player/live-playlist";
@@ -972,6 +973,7 @@ function PlayerPageInner({ id }: { id: string }) {
     let delay = isStream ? STREAM_POLL_MS : JOB_POLL_FIRST_AUDIO_MS;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
+    let pollFailed = false;
 
     const schedule = () => {
       if (stopped) return;
@@ -995,6 +997,7 @@ function PlayerPageInner({ id }: { id: string }) {
       ) {
         return;
       }
+      pollFailed = false;
       const changed = await poll();
       if (isStream) {
         streamIdlePollsRef.current = changed ? 0 : streamIdlePollsRef.current + 1;
@@ -1007,6 +1010,7 @@ function PlayerPageInner({ id }: { id: string }) {
         delay = nextJobPollDelay({
           delay,
           changed,
+          failed: pollFailed,
           hasPlayableAudio: hasPlayableAudio(jobRef.current),
           waitingAtGap: waitingForNextRef.current || atEnd,
           urgent:
@@ -1043,7 +1047,10 @@ function PlayerPageInner({ id }: { id: string }) {
           cache: "no-store",
           signal: AbortSignal.timeout(12_000),
         });
-        if (!response.ok) return false;
+        if (!response.ok) {
+          pollFailed = true;
+          return false;
+        }
         const data = await response.json();
         if (stopped) return false;
         const prev = jobRef.current;
@@ -1102,7 +1109,7 @@ function PlayerPageInner({ id }: { id: string }) {
           armPlayback(seeded, next.status);
         }
       } catch {
-        // Ignore polling errors
+        pollFailed = true;
       }
       return changed;
     };
@@ -1528,7 +1535,14 @@ function PlayerPageInner({ id }: { id: string }) {
             rememberBookRef.current(bookEnd, "track", current);
           }
         };
-        if (generating && !forceSegments) {
+        if (
+          generating &&
+          !forceSegments &&
+          shouldFetchLivePlaylist({
+            hasPlayableAudio: hasPlayableAudio(jobRef.current),
+            attached: liveSessionAttached(audio),
+          })
+        ) {
           void syncLivePlayback({
             audio,
             playlistUrl: `/api/storage/audiobooks/${id}/live.m3u8`,
@@ -2265,6 +2279,14 @@ function PlayerPageInner({ id }: { id: string }) {
     const audio = audioRef.current;
     if (!audio) return;
     const attached = liveSessionAttached(audio);
+    if (
+      !shouldFetchLivePlaylist({
+        hasPlayableAudio: hasPlayableAudio(job),
+        attached,
+      })
+    ) {
+      return;
+    }
     if (job.status === "ready" && !attached) return;
     if (
       job.status !== "processing" &&
@@ -2352,6 +2374,14 @@ function PlayerPageInner({ id }: { id: string }) {
   liveRecoveryRef.current = (audio) => {
     const playlistUrl = job ? `/api/storage/audiobooks/${job.id}/live.m3u8` : null;
     if (!job || !playlistUrl || isStreamMode || forceStream) return false;
+    if (
+      !shouldFetchLivePlaylist({
+        hasPlayableAudio: hasPlayableAudio(job),
+        attached: liveSessionAttached(audio),
+      })
+    ) {
+      return false;
+    }
     const onSection = Boolean(
       (audio.getAttribute("src") || audioUrlRef.current || "").includes("/sections/")
     );

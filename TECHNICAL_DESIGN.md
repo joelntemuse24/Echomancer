@@ -1702,12 +1702,12 @@ use the same helper, so the stored `jobs.book_title` and every surface agree.
 1. Session required (401)
 2. Rate limit fail-closed
 3. Zod parse
-4. `getOwnedUploadByPath` — wrong path → 404
+4. `getOwnedUploadByPath` and the catalog lookup start together. A missing upload is still 404.
 5. Resolve catalog / default voice; allowlist; HD gate (403)
 6. Price estimate; reject non-takehome-friendly voices for full books
 7. Dedupe: ready take-home with same user + PDF + `catalog_voice_id`
-8. Insert `queued` row with `tts_options` JSON (model, stylePrompt, …)
-9. Return ids + optional `stream_url`
+8. Insert `queued` row with `tts_options` JSON (model, stylePrompt, …). A take-home create key is committed in the same batch.
+9. Return ids + optional `stream_url`. The VM wake runs in `after()`, so the response does not wait on that POST.
 
 ### `GET /api/jobs`
 
@@ -1730,6 +1730,11 @@ URL only for `job_kind === "stream"`. **Hides** `pdf_storage_path`,
 ### `GET /api/jobs/[id]`
 
 `requireOwnedJob` → `nudgeStaleTakehomeJobIfNeeded` → reload → `serializeJob`.
+The resume position is read beside that serialize. A `processing` poll does
+not look up the upload; only `queued` and `waiting` take-homes can still be
+waiting for text. The player polls every 350ms until a section path exists,
+and a failed poll backs off. `live.m3u8` is fetched only after a section
+path is present, or when a live session is already attached.
 
 ### `POST /api/jobs/[id]/cancel`
 
@@ -3119,9 +3124,10 @@ published `full.mp3`. That file is the published prefix and it ends.
 The page points the element at a Media Source only when `audio/mpeg` can
 be appended (Managed Media Source on iOS, else MediaSource). Safari, whose
 `canPlayType("application/vnd.apple.mpegurl")` is non-empty, is assigned
-`live.m3u8` as soon as the book is still being written. The playlist is
+`live.m3u8` once a section path is present. The playlist is
 the one written when the first section is mastered; the page does not
-wait for `full.mp3`. A 404 leaves the section file, so the first audio
+wait for `full.mp3`, and it does not fetch the playlist before that
+section exists. A 404 leaves the section file, so the first audio
 is not held. Chrome and Firefox append that playlist into one Media
 Source. A playhead past the short prefix starts at the section that
 contains it, and the buffer is placed at that section's book time, so
