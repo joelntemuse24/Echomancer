@@ -595,13 +595,13 @@ hashes those Dockerfile commands and ignores `build_args`, so the rewritten
 file is what keeps the L4 image from colliding with the cached CPU image.
 **No CUDA wheel exists for the CPU fleet's torch 2.15.0**, so the GPU image
 pins 2.14.1, and the class refuses to boot when `torch.cuda.is_available()`
-is false rather than falling back to the CPU graph. Every Kokoro book warms the L4 as soon
-as the speakable text is known. While that warm is in flight the pool does
-not claim sections onto CPU or the local opener. Once the warm reports
-ready, the L4 renders sections 0, 1, 2… for Drew, Esther, Walter, and
-Arthur, at any book length. A failed warm restores the CPU
-lane budget and the local opener. A book whose GPU is not ready finishes
-on CPU. It is its own Modal app, not a class on `echomancer-sowell`,
+is false rather than falling back to the CPU graph. Every Kokoro book sends
+section 0 straight to the L4. That POST restores the GPU snapshot and
+returns section 0 audio. Later sections follow once this tick's first L4
+reply has landed.
+The local opener stays idle while the L4 is taking the book. A hard miss
+restores the CPU lane budget and the local opener. A book whose L4 call
+misses finishes on CPU. It is its own Modal app, not a class on `echomancer-sowell`,
 because that app is CPU-only by construction (its image has no CUDA wheels and
 `modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
 same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio
@@ -610,20 +610,22 @@ GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it
 on a torch or ONNX worker (`KOKORO_LOCAL=1` keeps every section on this
 host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
 `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`, even if the
-CPU fleet is ONNX. Every Kokoro book warms the L4 as soon as the
-speakable text is known (`probeKokoroGpu` with a 120s wait, unawaited).
-While that probe is in flight `claimNext` does not take a section, so
-CPU and the local opener stay idle. After the L4 is ready, new claims
-including sections 0 and 1 go to the L4. Until section 0's render has
-started the pool holds one lane, then two so section 1 follows, then the
-book's own claim width, so a 17-lane burst cannot 429-starve the opener.
-A claim is not a start: the lease write sits between the claim and the POST.
-The L4 keeps `max_inputs=2` so a warm probe can share a container; a second
+CPU fleet is ONNX. Every Kokoro book sends section 0 straight to the L4.
+That POST restores the GPU snapshot and returns section 0 audio, so the
+tick does not spend a separate warm round-trip first. CPU and the local
+opener stay idle while the L4 is taking the book. Until this tick's first
+L4 reply has landed the pool holds one lane, so a later section cannot
+start a second cold container or 429-starve the opener. A later tick, a
+retry, or a cache-hit section 0 does the same: one request restores the
+snapshot, then the book takes its L4 share. The first unconfirmed L4
+attempt in a tick keeps at least 150 s, so a 350-character section 0
+cannot abort a snapshot restore. A claim is not a start: the lease write sits
+between the claim and the POST. The L4 keeps `max_inputs=2`; a second
 speak waits on the gate (45 s) instead of returning 429 at once, which
-keeps the input slot busy and lets Modal start another L4. A failed
-warm restores the CPU lane budget and the local opener. A 429 waits and
+keeps the input slot busy and lets Modal start another L4. A 429 waits and
 retries the L4. A hard miss (5xx, timeout, network, header mismatch)
-keeps the rest of the tick on CPU and restores the CPU lane budget.
+keeps the rest of the tick on CPU, tries the local opener for section 0
+when that daemon is configured, and restores the CPU lane budget.
 Rolling master adoption loads that job's master `cpu_tasks` in one
 query, publishes only `done` rows while the pool is speaking, and walks
 the lowest indexes first in passes of 32. Claimed tasks are not HEADed
@@ -632,7 +634,7 @@ after `started_at`.
 Drew `DREW_PROSODY_RULES` still needs a torch path: Modal ONNX refuses G,
 and the local opener skips Drew while G is on. The L4 can apply G. With
 the flag on and `KOKORO_RUNTIME=onnx`, a configured L4 takes every Drew
-book. A failed warm or a hard L4
+book. A hard L4
 miss does not fall back to the ONNX CPU fleet. The CPU Drew adapter
 refuses to POST G there.
 
