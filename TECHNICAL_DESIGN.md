@@ -1556,13 +1556,16 @@ still use `GET /api/tts/live`.
 ### The clone GPU engine (`modal/`)
 
 OmniVoice is `modal/omnivoice_worker.py`, `modal/omnivoice_delivery.py`,
-and `modal/omnivoice_contract.py` (`echomancer-omnivoice`). The container
-pause-caps raw PCM and fast-encodes one delivery MP3, returning
-`premastered` and `pauses_capped`. The image installs `scipy` so
-K-weighting runs in C `sosfilt`; when scipy is absent, one fused Python
-biquad pass matches that filter. The direct Fish API speaks a clone when
-that endpoint is unset, or when the book is pinned to `fish`. A stored
-`modal` pin fails an unfinished book.
+`modal/omnivoice_kernels.py`, and `modal/omnivoice_contract.py`
+(`echomancer-omnivoice`). The container pause-caps raw PCM and fast-encodes
+one delivery MP3, returning `premastered` and `pauses_capped`. The image
+installs `scipy` so K-weighting runs in C `sosfilt`; when scipy is absent,
+one fused Python biquad pass matches that filter. The image build reads the
+installed transformers hub-kernel mapping and bakes every CUDA
+`kernels-community` revision that mapping names, so `HF_HUB_OFFLINE=1`
+cannot miss a bumped activation, rotary, or liger version. The direct Fish
+API speaks a clone when that endpoint is unset, or when the book is pinned
+to `fish`. A stored `modal` pin fails an unfinished book.
 
 ---
 

@@ -18,8 +18,10 @@ The container loads k2-fsa/OmniVoice in fp16, encodes the reference once,
 and calls `generate` on the whole batch (the `omnivoice-infer-batch` path).
 The image installs flashinfer-python 0.7.6 for torch 2.8 CUDA 12.9, with
 the sm89 and sm86 kernels already downloaded, and bakes the OmniVoice and
-Higgs tokenizer weights under `/opt/omnivoice/hf`. Runtime is offline, so a
-container does not download weights. The class memory-snapshots the load.
+Higgs tokenizer weights under `/opt/omnivoice/hf`. The same cache holds the
+hub kernels the installed transformers mapping requests for CUDA, including
+whichever activation, rotary, and liger revisions that mapping names.
+Runtime is offline, so a container does not download weights or kernels. The class memory-snapshots the load.
 `OMNIVOICE_GPU_SNAPSHOT=0` keeps the CPU snapshot and moves the model to the
 GPU after restore; the default also snapshots GPU memory, including the
 FlashInfer graphs. A missing FlashInfer package logs and stays on PyTorch.
@@ -105,6 +107,8 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("ffmpeg", "libsndfile1", "espeak-ng", "git")
     .pip_install("fastapi[standard]==0.115.6")
+    # Copied before the bake so the online build can read transformers' mapping.
+    .add_local_python_source("omnivoice_kernels", copy=True)
     .run_commands(
         # CUDA 12.9 matches flashinfer-python 0.7.6. The package is a shim;
         # the next command downloads the L4 (sm89) and A10G (sm86) kernels
@@ -120,12 +124,11 @@ image = (
         "from huggingface_hub import snapshot_download; "
         "snapshot_download('k2-fsa/OmniVoice'); "
         "snapshot_download('bosonai/higgs-audio-v2-tokenizer')\"",
-        # CUDA load resolves hub kernels that a CPU load never touches. Bake the
-        # ones this model asks for (RoPE, RMSNorm, SiLU) so HF_HUB_OFFLINE holds.
+        # CUDA load resolves hub kernels that a CPU load never touches. Read the
+        # installed transformers mapping so a rebuild cannot bake yesterday's
+        # activation/rotary/liger revisions and then fail under HF_HUB_OFFLINE.
         "HF_HOME=/opt/omnivoice/hf HF_HUB_ENABLE_HF_TRANSFER=0 python -c \""
-        "from huggingface_hub import snapshot_download; "
-        "specs=[('kernels-community/rotary','v2'),('kernels-community/liger-kernels','v4'),('kernels-community/activation','v1')]; "
-        "[snapshot_download(repo, repo_type='kernel', revision=rev, allow_patterns=['build/*']) for repo, rev in specs]\"",
+        "from omnivoice_kernels import bake_hub_kernels; bake_hub_kernels()\"",
     )
     .env(
         {
@@ -143,7 +146,7 @@ image = (
     )
     # The contract is a sibling module. Without this, the container imports
     # only the worker file and dies before it loads the model.
-    .add_local_python_source("omnivoice_contract", "omnivoice_delivery", copy=True)
+    .add_local_python_source("omnivoice_contract", "omnivoice_delivery", "omnivoice_kernels", copy=True)
 )
 
 app = modal.App(APP_NAME)
