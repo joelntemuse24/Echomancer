@@ -10,6 +10,8 @@ import numpy as np
 from omnivoice_delivery import (
     PROMPT_CACHE_SIZE,
     PromptLru,
+    _k_weight,
+    _k_weight_lists,
     cap_pauses_wav,
     deliver_pcm,
     pause_keep_sec,
@@ -107,6 +109,14 @@ def test_prompt_lru_hits_and_evicts():
     assert same == prompt_cache_key(b"abc", "hello")
     assert same != prompt_cache_key(b"abd", "hello")
     assert same != prompt_cache_key(b"abc", "hello!")
+
+
+def test_fused_k_weight_matches_the_two_pass_filter():
+    samples = _tone([(1.2, 440), (0.4, 0), (0.8, 330)], rate=24000)
+    fused = _k_weight_lists(samples, 24000)
+    two_pass = _k_weight(samples, 24000)
+    assert fused.shape == two_pass.shape
+    assert float(np.max(np.abs(fused.astype(np.float64) - two_pass.astype(np.float64)))) < 1e-4
 
 
 def test_plain_wav_roundtrip_duration():

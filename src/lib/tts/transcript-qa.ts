@@ -540,7 +540,12 @@ export async function transcribeWithOpenRouter(
   });
 }
 
-type Take = { audio: Buffer; contentType: string; durationSec: number | null };
+type Take = {
+  audio: Buffer;
+  contentType: string;
+  durationSec: number | null;
+  premastered?: boolean;
+};
 
 type Judged = Take & {
   wer: number;
@@ -607,6 +612,8 @@ export type CheapTake = {
    * fake MP3 is not walked.
    */
   durationSec?: number | null;
+  /** True when this take is already pause-capped and fast-encoded. */
+  premastered?: boolean;
 };
 
 /**
@@ -627,7 +634,12 @@ export async function settleTakeWithoutTranscript(opts: {
   /** True when this duration is an obvious truncated take. */
   truncated?: (durationSec: number | null) => boolean;
   env?: NodeJS.ProcessEnv;
-}): Promise<{ audio: Buffer; contentType: string; durationSec: number | null }> {
+}): Promise<{
+  audio: Buffer;
+  contentType: string;
+  durationSec: number | null;
+  premastered?: boolean;
+}> {
   const env = opts.env ?? process.env;
   logNoTranscript(opts.jobId, opts.why);
   const durationOf = (take: CheapTake): number | null => {
@@ -652,7 +664,12 @@ export async function settleTakeWithoutTranscript(opts: {
   const firstDuration = durationOf(opts.first);
   if (!bad(opts.first, firstDuration)) {
     noteSpeechRate(opts.rate, spokenCharCount(opts.sourceText), firstDuration);
-    return { audio: opts.first.audio, contentType: opts.first.contentType, durationSec: firstDuration };
+    return {
+      audio: opts.first.audio,
+      contentType: opts.first.contentType,
+      durationSec: firstDuration,
+      premastered: opts.first.premastered,
+    };
   }
   let second: CheapTake | null = null;
   try {
@@ -664,7 +681,12 @@ export async function settleTakeWithoutTranscript(opts: {
     console.log(
       `[Job ${opts.jobId}] section ${opts.index} retake action=keep`
     );
-    return { audio: opts.first.audio, contentType: opts.first.contentType, durationSec: firstDuration };
+    return {
+      audio: opts.first.audio,
+      contentType: opts.first.contentType,
+      durationSec: firstDuration,
+      premastered: opts.first.premastered,
+    };
   }
   const secondDuration = durationOf(second);
   if (!bad(second, secondDuration)) {
@@ -672,7 +694,12 @@ export async function settleTakeWithoutTranscript(opts: {
     console.log(
       `[Job ${opts.jobId}] section ${opts.index} retake action=retry`
     );
-    return { audio: second.audio, contentType: second.contentType, durationSec: secondDuration };
+    return {
+      audio: second.audio,
+      contentType: second.contentType,
+      durationSec: secondDuration,
+      premastered: second.premastered,
+    };
   }
   // When both takes are intact, non-truncated, and agree on duration (within 20%),
   // the drift came from a stale seed rate rather than a bad take. Calibrate from
@@ -699,7 +726,12 @@ export async function settleTakeWithoutTranscript(opts: {
   console.log(
     `[Job ${opts.jobId}] section ${opts.index} retake action=keep`
   );
-  return { audio: opts.first.audio, contentType: opts.first.contentType, durationSec: firstDuration };
+  return {
+    audio: opts.first.audio,
+    contentType: opts.first.contentType,
+    durationSec: firstDuration,
+    premastered: opts.first.premastered,
+  };
 }
 
 /**
@@ -716,7 +748,12 @@ export async function settleSectionTake(opts: {
   regenerationBudgetMs?: number;
   rate: SpeechRate;
   env?: NodeJS.ProcessEnv;
-}): Promise<{ audio: Buffer; contentType: string; durationSec: number | null }> {
+}): Promise<{
+  audio: Buffer;
+  contentType: string;
+  durationSec: number | null;
+  premastered?: boolean;
+}> {
   const env = opts.env ?? process.env;
   if (qaExplicitlyDisabled(env)) {
     logQaDisabled(opts.jobId);
@@ -762,14 +799,15 @@ export async function settleSectionTake(opts: {
     });
   }
 
-  let fallback: { audio: Buffer; contentType: string; durationSec: number | null } = {
+  let fallback: Take = {
     ...opts.first,
     durationSec: null,
   };
   try {
     const judged = async (
       audio: Buffer,
-      contentType: string
+      contentType: string,
+      premastered?: boolean
     ): Promise<Judged> => {
       const transcript = await bounded(async (ms) => {
         if (provider !== "local") {
@@ -802,6 +840,7 @@ export async function settleSectionTake(opts: {
         audio,
         contentType,
         durationSec,
+        premastered,
         wer: aligned.wer,
         flags,
         problemWord: aligned.problemWord,
@@ -809,7 +848,11 @@ export async function settleSectionTake(opts: {
       };
     };
 
-    const first = await judged(opts.first.audio, opts.first.contentType);
+    const first = await judged(
+      opts.first.audio,
+      opts.first.contentType,
+      opts.first.premastered
+    );
     fallback = first;
     if (first.flags.length === 0) {
       noteSpeechRate(opts.rate, spokenCharCount(opts.sourceText), first.durationSec);
@@ -822,7 +865,11 @@ export async function settleSectionTake(opts: {
       logQa(opts.jobId, opts.index, first.wer, first.flags, "open", provider, Date.now() - started);
       return first;
     }
-    const second = await judged(secondAudio.audio, secondAudio.contentType);
+    const second = await judged(
+      secondAudio.audio,
+      secondAudio.contentType,
+      secondAudio.premastered
+    );
     fallback = second.score < first.score ? second : first;
     if (second.flags.length === 0) {
       noteSpeechRate(opts.rate, spokenCharCount(opts.sourceText), second.durationSec);
@@ -843,7 +890,7 @@ export async function settleSectionTake(opts: {
         const assembled = await bounded((ms) => assembleSectionTakes(
           [left, right], Math.min(ms, QA_ASSEMBLY_BUDGET_MS), env
         ));
-        const joined = await judged(assembled.audio, assembled.contentType);
+        const joined = await judged(assembled.audio, assembled.contentType, false);
         fallback = joined.score < best.score ? joined : best;
         if (joined.score < best.score) {
           best = joined;

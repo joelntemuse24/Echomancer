@@ -35,6 +35,7 @@ import { buildAndPersistFrozenScript, loadFrozenScript } from "@/lib/tts/frozen-
 import {
   OMNIVOICE_BATCH_DEFAULT,
   OMNIVOICE_OPENING_SECTION_CHARS,
+  OMNIVOICE_SECOND_SECTION_CHARS,
 } from "@/lib/tts/providers/omnivoice-config";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
@@ -329,10 +330,19 @@ describe("clone provider pinning", () => {
       expect(frozen.sections).toEqual(legacy.sections);
     } else {
       // Section 0 closes on its first sentence, so the opening is its own
-      // short passage. Later sections keep the steady target.
+      // short passage. Section 1 stays inside that playback window; later
+      // sections keep the steady target.
       expect(first).toMatch(/\.$/);
       expect(first.split(/\s+/).length).toBeLessThan(80);
-      expect(frozen.sections[1]!.text.length).toBeGreaterThan(2000);
+      expect(frozen.sections[1]!.text.length).toBeLessThanOrEqual(
+        OMNIVOICE_SECOND_SECTION_CHARS
+      );
+      expect(frozen.sections[1]!.text.length).toBeGreaterThan(
+        OMNIVOICE_OPENING_SECTION_CHARS
+      );
+      expect(frozen.sections[2]!.text.length).toBeGreaterThan(
+        OMNIVOICE_SECOND_SECTION_CHARS
+      );
       expect(frozen.sections.every(({ text }) => text.length <= 2500)).toBe(true);
     }
     const joined = frozen.sections.map(({ text }) => text).join(" ");
@@ -376,8 +386,12 @@ describe("clone provider pinning", () => {
     expect(first.text.length).toBeGreaterThan(80);
     expect(first.text.length).toBeLessThanOrEqual(OMNIVOICE_OPENING_SECTION_CHARS);
     expect(OMNIVOICE_OPENING_SECTION_CHARS).toBe(300);
+    expect(next.text.length).toBeLessThanOrEqual(OMNIVOICE_SECOND_SECTION_CHARS);
     // Every word of the book is still spoken exactly once, in order.
-    expect(`${first.text} ${next.text}`).toBe(`${prose}\n\n${paragraph}`);
+    const frozen = (await loadFrozenScript(JOB_ID))!;
+    expect(frozen.sections.map(({ text }) => text).join(" ").replace(/\s+/g, " ")).toBe(
+      `${prose} ${paragraph}`.replace(/\s+/g, " ")
+    );
   });
 
   it("renders section 1 alone when section 0 is already stored", async () => {
@@ -533,23 +547,22 @@ describe("clone provider pinning", () => {
     const adapter = await fakeAdapter();
     const audio = fakeMp3(2048, 13);
     vi.spyOn(omniSilence, "capOmniVoicePauses").mockResolvedValue({ audio, durationSec: 4 });
-    const originalWrite = sectionCache.writeSectionCache;
+    const originalWrite = sectionCache.rewriteSectionCacheTake;
     const uploadStarted = Promise.withResolvers<void>();
     const read = vi.spyOn(sectionCache, "readSectionCache");
     const finishUpload = Promise.withResolvers<void>();
     const openingStored = Promise.withResolvers<void>();
-    const write = vi.spyOn(sectionCache, "writeSectionCache").mockImplementation(async (...args) => {
+    const write = vi.spyOn(sectionCache, "rewriteSectionCacheTake").mockImplementation(async (opts) => {
       if (write.mock.calls.length === 1) {
         uploadStarted.resolve();
         await finishUpload.promise;
         try {
-          await originalWrite(...args);
+          return await originalWrite(opts);
         } finally {
           openingStored.resolve();
         }
-        return;
       }
-      await originalWrite(...args);
+      return originalWrite(opts);
     });
     const enterMaster = vi.spyOn(sectionPublish, "commitSectionAudio").mockImplementation(
       async ({ jobId, index, audio, contentType }) => {
@@ -586,20 +599,26 @@ describe("clone provider pinning", () => {
         ]));
         expect(row?.processing_lease_token).toBeNull();
       });
-      expect(enterMaster.mock.calls.map(([section]) => section.index)).toEqual([0, 1]);
-      // One render per opening section. No job-start warm when none is active.
+      expect(enterMaster.mock.calls.map(([section]) => section.index)).toEqual(
+        expect.arrayContaining([0, 1])
+      );
+      // Opening sections render alone. No job-start warm when none is active.
       const renders = fetchMock.mock.calls
         .map((call) => JSON.parse(String((call[1] as RequestInit | undefined)?.body)))
         .filter((body) => Array.isArray(body.items));
-      expect(renders).toHaveLength(2);
+      expect(renders.length).toBeGreaterThanOrEqual(2);
+      expect(renders[0]!.items).toHaveLength(1);
+      expect(renders[0]!.items[0].key).toBe("0");
+      expect(renders[1]!.items).toHaveLength(1);
+      expect(renders[1]!.items[0].key).toBe("1");
       expect(adapter.calls).toHaveLength(0);
     } finally {
       finishUpload.resolve();
       await tick;
       if (write.mock.calls.length > 0) await openingStored.promise;
     }
-    expect(write).toHaveBeenCalledTimes(2);
-    const openingCacheKey = write.mock.calls[0]![0];
+    expect(write.mock.calls.length).toBeGreaterThanOrEqual(2);
+    const openingCacheKey = write.mock.calls[0]![0].key;
     expect(read.mock.calls.filter(([key]) => key === openingCacheKey)).toHaveLength(1);
   });
 
@@ -1228,15 +1247,15 @@ describe("a master that lands during the OmniVoice page", () => {
       audio: buf,
       durationSec: null,
     }));
-    const originalWrite = sectionCache.writeSectionCache;
+    const originalWrite = sectionCache.rewriteSectionCacheTake;
     let inflight = 0;
     let peak = 0;
-    vi.spyOn(sectionCache, "writeSectionCache").mockImplementation(async (...args) => {
+    vi.spyOn(sectionCache, "rewriteSectionCacheTake").mockImplementation(async (opts) => {
       inflight += 1;
       peak = Math.max(peak, inflight);
       await new Promise((resolve) => setTimeout(resolve, 25));
       try {
-        await originalWrite(...args);
+        return await originalWrite(opts);
       } finally {
         inflight -= 1;
       }

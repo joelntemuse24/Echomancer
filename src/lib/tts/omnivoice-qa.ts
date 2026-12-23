@@ -23,7 +23,7 @@ import os from "node:os";
 import { downloadFile, uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
-import { writeSectionCache } from "@/lib/tts/section-cache";
+import { rewriteSectionCacheTake } from "@/lib/tts/section-cache";
 import { transcribeWithLocalWhisper } from "@/lib/tts/stt/local-whisper";
 import { checkTranscriptAlignment, skipsOpeningWhisperQa } from "@/lib/tts/transcript-qa";
 
@@ -31,6 +31,8 @@ export type OmniVoiceQaAudio = {
   audio: Buffer;
   contentType: string;
   durationSec?: number | null;
+  /** True when the replacement is already pause-capped and fast-encoded. */
+  premastered?: boolean;
 };
 
 export type OmniVoiceQaRender = OmniVoiceQaAudio | { busy: true } | null;
@@ -235,9 +237,13 @@ async function swapAudio(job: OmniVoiceQaJob, take: OmniVoiceQaAudio): Promise<b
   }
   if (!replaced) return false;
   if (job.cacheKey) {
-    await writeSectionCache(job.cacheKey, "mp3", take.audio, take.contentType).catch(
-      () => undefined
-    );
+    await rewriteSectionCacheTake({
+      key: job.cacheKey,
+      extension: "mp3",
+      audio: take.audio,
+      contentType: take.contentType,
+      premastered: take.premastered === true,
+    }).catch(() => undefined);
   }
   return true;
 }

@@ -17,6 +17,7 @@ from omnivoice_contract import (
     PIECE_MAX_S,
     PIECE_TARGET_S,
     OPENING_SECTION_CHARS,
+    SECOND_SECTION_CHARS,
     STARTUP_TIMEOUT_S,
     GPU_DEFAULT,
     NUM_STEP_DEFAULT,
@@ -56,6 +57,7 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert CONTAINER_TIMEOUT_S == 600
     assert STARTUP_TIMEOUT_S == 90
     assert OPENING_SECTION_CHARS == 300
+    assert SECOND_SECTION_CHARS == 700
     worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
     assert "min_containers=0" in worker
     assert "min_containers=1" not in worker
@@ -76,6 +78,7 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     assert batch_limit({}) == BATCH_MAX
     assert batch_limit({"OMNIVOICE_BATCH_SIZE": "99"}) == BATCH_MAX
     assert "flashinfer-python==0.7.6" in worker
+    assert "scipy==1.14.1" in worker
     assert "whl/cu129" in worker
     assert "download-kernels --sm sm89 --sm sm86" in worker
     assert "enable_cuda_graph=True" in worker

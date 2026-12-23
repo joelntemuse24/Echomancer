@@ -159,6 +159,7 @@ export async function synthesizeOmniVoice(
     seed: omnivoiceSeed(input.jobId ?? "preview", [key], input.seedEpoch ?? 0),
     speed: input.speed,
     signal: input.signal,
+    pauseStyle: input.pauseStyle,
   });
   const row = batch.items[0];
   if (!row) throw new OmniVoiceProviderError("OmniVoice returned no audio");

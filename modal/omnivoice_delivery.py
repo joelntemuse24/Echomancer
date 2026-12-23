@@ -5,9 +5,9 @@ Contabo, then master with two-pass ``loudnorm`` and the podcast EQ. This
 module does the same pause cap on the raw float32 take and encodes one
 delivery MP3 with the Kokoro fast path: gated BS.1770 loudness, a clamped
 pre-limiter gain toward −16.0 LUFS (delivery lands near −16.7), and
-``alimiter`` at −1.5 dBTP. numpy is enough; scipy is optional for the
-K-weighting filter. The OmniVoice image already has numpy via torch and
-ffmpeg; it has no scipy, matching the Kokoro fast-encode fallback.
+``alimiter`` at −1.5 dBTP. The OmniVoice image installs scipy so
+K-weighting runs in C ``sosfilt``. When scipy is absent, one fused Python
+pass applies both biquads instead of two sample loops.
 """
 
 from __future__ import annotations
@@ -184,9 +184,10 @@ def cap_pauses_wav(wav: bytes, pause_style: str | None = None, timeout: float = 
 
 def _biquad(x: np.ndarray, b0: float, b1: float, b2: float, a1: float, a2: float) -> np.ndarray:
     try:
-        from scipy.signal import lfilter  # type: ignore
+        from scipy.signal import sosfilt  # type: ignore
 
-        return lfilter([b0, b1, b2], [1.0, a1, a2], x).astype(np.float32)
+        sos = np.array([[b0, b1, b2, 1.0, a1, a2]], dtype=np.float64)
+        return sosfilt(sos, x).astype(np.float32)
     except ImportError:
         x1 = x2 = y1 = y2 = 0.0
         out = [0.0] * int(x.size)
@@ -217,10 +218,45 @@ def _k_weight(samples: np.ndarray, rate: int) -> np.ndarray:
     return _biquad(shelved, 1 / a0, -2 / a0, 1 / a0, 2 * (k * k - 1) / a0, (1 - k / hp_q + k * k) / a0)
 
 
+def _k_weight_lists(samples: np.ndarray, rate: int) -> np.ndarray:
+    """Same K-weighting as ``_k_weight``, one Python pass when scipy is absent."""
+    shelf_f, shelf_g, shelf_q = 1681.974450955533, 3.999843853973347, 0.7071752369554196
+    k = math.tan(math.pi * shelf_f / rate)
+    vh = 10 ** (shelf_g / 20)
+    vb = vh**0.4996667741545416
+    a0 = 1 + k / shelf_q + k * k
+    sb0 = (vh + vb * k / shelf_q + k * k) / a0
+    sb1 = 2 * (k * k - vh) / a0
+    sb2 = (vh - vb * k / shelf_q + k * k) / a0
+    sa1 = 2 * (k * k - 1) / a0
+    sa2 = (1 - k / shelf_q + k * k) / a0
+    hp_f, hp_q = 38.13547087602444, 0.5003270373238773
+    k = math.tan(math.pi * hp_f / rate)
+    a0 = 1 + k / hp_q + k * k
+    hb0, hb1, hb2 = 1 / a0, -2 / a0, 1 / a0
+    ha1 = 2 * (k * k - 1) / a0
+    ha2 = (1 - k / hp_q + k * k) / a0
+    sx1 = sx2 = sy1 = sy2 = 0.0
+    hx1 = hx2 = hy1 = hy2 = 0.0
+    out = [0.0] * int(samples.size)
+    for i, x0 in enumerate(samples.astype(np.float64, copy=False).tolist()):
+        shelf = sb0 * x0 + sb1 * sx1 + sb2 * sx2 - sa1 * sy1 - sa2 * sy2
+        sx2, sx1, sy2, sy1 = sx1, x0, sy1, shelf
+        y0 = hb0 * shelf + hb1 * hx1 + hb2 * hx2 - ha1 * hy1 - ha2 * hy2
+        hx2, hx1, hy2, hy1 = hx1, shelf, hy1, y0
+        out[i] = y0
+    return np.asarray(out, dtype=np.float32)
+
+
 def integrated_lufs(samples: np.ndarray, rate: int) -> float | None:
     if samples.size < rate * 0.4 or rate < 1000:
         return None
-    weighted = _k_weight(samples.astype(np.float32), rate).astype(np.float64)
+    try:
+        import scipy.signal  # noqa: F401  # type: ignore
+
+        weighted = _k_weight(samples.astype(np.float32), rate).astype(np.float64)
+    except ImportError:
+        weighted = _k_weight_lists(samples.astype(np.float32), rate).astype(np.float64)
     block, hop = round(0.4 * rate), round(0.1 * rate)
     sq = np.concatenate([[0.0], np.cumsum(weighted * weighted)])
     starts = np.arange(0, weighted.size - block + 1, hop)

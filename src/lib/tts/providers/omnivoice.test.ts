@@ -115,6 +115,7 @@ describe("OmniVoice is the default clone engine", () => {
       Buffer.from("reference-bytes").toString("base64")
     );
     expect(body.items).toEqual([{ key: "0", text: "A short sentence." }]);
+    expect(body).not.toHaveProperty("pause_style");
     expect(body).not.toHaveProperty("preprocess_prompt");
     expect(body.num_step).toBe(16);
     expect(body.speed).toBe(1);
@@ -124,6 +125,50 @@ describe("OmniVoice is the default clone engine", () => {
         return String(call[0]).includes("remote_calls") && params?.includes("job-f549a711");
       })
     ).toBe(true);
+  });
+
+  it("forwards sparse pause style on the per-section path", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    vi.mocked(queryOne).mockResolvedValue({
+      sample_storage_path: "clones/saved/sample.wav",
+      reference_transcript: "the spoken text of the sample",
+      user_id: "user_a",
+    });
+    vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              key: "1",
+              audio_b64: Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]).toString(
+                "base64"
+              ),
+              duration_s: 1.5,
+              pauses_capped: true,
+              premastered: true,
+            },
+          ],
+          pauses_capped: true,
+          premastered: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await synthesizeOmniVoice({
+      text: "A short sentence.",
+      voiceId: "private-fish-id",
+      catalogVoiceId: "clone:saved-id",
+      sectionIndex: 1,
+      jobId: "job-f549a711",
+      pauseStyle: "sparse",
+    });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body));
+    expect(body.pause_style).toBe("sparse");
   });
 
   it("sends a caller speed with the reference it was given", async () => {

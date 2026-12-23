@@ -61,6 +61,7 @@ import {
 } from "@/lib/tts/omnivoice-dispatch";
 import {
   OMNIVOICE_OPENING_SECTION_CHARS,
+  OMNIVOICE_SECOND_SECTION_CHARS,
   omnivoicePlaysBeforeMaster,
   omnivoiceMissLimit,
   omnivoiceConfigured,
@@ -270,10 +271,10 @@ import {
 import { narrationProgressPercent } from "@/lib/tts/narration-progress";
 import {
   readSectionCache,
+  rewriteSectionCacheTake,
   sectionCacheIsPremastered,
   sectionCacheKey,
   writeSectionCache,
-  writeSectionCachePremastered,
 } from "@/lib/tts/section-cache";
 import {
   FISH_ACCOUNT_CONCURRENCY,
@@ -1518,9 +1519,19 @@ async function renderOmniVoiceMisses(
       abortSignal?: AbortSignal,
       premastered = false
     ) =>
-      writeSectionCache(cacheKeyFor(index), "mp3", audio, "audio/mpeg", abortSignal)
-        .then(async () => {
-          if (premastered) await writeSectionCachePremastered(cacheKeyFor(index));
+      rewriteSectionCacheTake({
+        key: cacheKeyFor(index),
+        extension: "mp3",
+        audio,
+        contentType: "audio/mpeg",
+        premastered,
+        abortSignal,
+      })
+        .then((wrote) => {
+          if (!wrote) {
+            console.warn(`[Job ${opts.jobId}] OmniVoice cache write failed`);
+            return;
+          }
           opts.knownMiss?.delete(index);
           opts.knownHit?.add(index);
         })
@@ -2177,11 +2188,15 @@ async function runClaimedTick(
           ? {
               // A short opening is what makes first audio early. 300
               // characters is about one 15 s OmniVoice piece, so section 0
-              // renders as a single pass. Section 1 then uses the steady
-              // target, and the opening dispatches render one section at a
-              // time so the listener never waits on a page.
+              // renders as a single pass. Section 1 still renders alone, so
+              // it stays inside that playback window (700 characters).
+              // Sections 2+ pack at the steady target.
               firstSectionMaxChars: Math.min(
                 OMNIVOICE_OPENING_SECTION_CHARS,
+                packChars
+              ),
+              secondSectionMaxChars: Math.min(
+                OMNIVOICE_SECOND_SECTION_CHARS,
                 packChars
               ),
             }
@@ -3030,7 +3045,11 @@ async function runClaimedTick(
     const rerenderOmniVoiceSection = async (
       index: number,
       spoken: string
-    ): Promise<{ audio: Buffer; contentType: string } | { busy: true } | null> => {
+    ): Promise<
+      | { audio: Buffer; contentType: string; premastered?: boolean }
+      | { busy: true }
+      | null
+    > => {
       if (!omnivoicePrepared || !voiceId || !catalog) return null;
       if (!(await takehomeLeaseHeld(jobId, lease))) return null;
       const loaded = await omnivoicePrepared;
@@ -3048,7 +3067,13 @@ async function runClaimedTick(
           pauseStyle: ttsOptions.pauseStyle,
         });
         const row = batch.items.find((item) => item.key === String(index));
-        return row ? { audio: row.audio, contentType: "audio/mpeg" } : null;
+        return row
+          ? {
+              audio: row.audio,
+              contentType: "audio/mpeg",
+              premastered: row.premastered === true,
+            }
+          : null;
       } catch (err) {
         if (err instanceof OmniVoiceBusyError) return { busy: true };
         throw err;
@@ -5324,6 +5349,7 @@ async function synthesizeSettled(
       first: {
         audio: first.audio,
         contentType: first.contentType,
+        premastered: Boolean(first.mastered),
         ...(first.durationHintSeconds && first.durationHintSeconds > 0
           ? { durationSec: first.durationHintSeconds }
           : {}),
@@ -5352,6 +5378,7 @@ async function synthesizeSettled(
           ? {
               audio: again.audio,
               contentType: again.contentType,
+              premastered: Boolean(again.mastered),
               ...(again.durationHintSeconds && again.durationHintSeconds > 0
                 ? { durationSec: again.durationHintSeconds }
                 : {}),
@@ -5360,17 +5387,21 @@ async function synthesizeSettled(
       },
     });
     if (settled.audio !== first.audio && first.cacheKey) {
-      await writeSectionCache(
-        first.cacheKey,
-        extensionForContentType(settled.contentType),
-        settled.audio,
-        settled.contentType
-      );
+      await rewriteSectionCacheTake({
+        key: first.cacheKey,
+        extension: extensionForContentType(settled.contentType),
+        audio: settled.audio,
+        contentType: settled.contentType,
+        premastered: settled.premastered === true,
+      });
     }
     const kept =
       settled.audio === first.audio
         ? first
-        : { ...first, mastered: undefined };
+        : {
+            ...first,
+            mastered: settled.premastered === true ? settled.audio : undefined,
+          };
     return {
       ...kept,
       audio: settled.audio,
@@ -5389,6 +5420,7 @@ async function synthesizeSettled(
         audio: first.audio,
         contentType: first.contentType,
         durationSec: usableSectionDuration(first.durationHintSeconds),
+        premastered: Boolean(first.mastered),
       },
       rate,
       regenerationBudgetMs: qaRegenerationBudgetMs(sectionAttemptBudgetMs(args.provider.id, args.sectionText)),
@@ -5406,6 +5438,7 @@ async function synthesizeSettled(
               audio: again.audio,
               contentType: again.contentType,
               durationSec: usableSectionDuration(again.durationHintSeconds),
+              premastered: Boolean(again.mastered),
             }
           : null;
       },
@@ -5417,15 +5450,21 @@ async function synthesizeSettled(
     throw err;
   }
   if (settled.audio !== first.audio && first.cacheKey) {
-    await writeSectionCache(
-      first.cacheKey,
-      extensionForContentType(settled.contentType),
-      settled.audio,
-      settled.contentType
-    );
+    await rewriteSectionCacheTake({
+      key: first.cacheKey,
+      extension: extensionForContentType(settled.contentType),
+      audio: settled.audio,
+      contentType: settled.contentType,
+      premastered: settled.premastered === true,
+    });
   }
   const kept =
-    settled.audio === first.audio ? first : { ...first, mastered: undefined };
+    settled.audio === first.audio
+      ? first
+      : {
+          ...first,
+          mastered: settled.premastered === true ? settled.audio : undefined,
+        };
   return {
     ...kept,
     audio: settled.audio,
@@ -5788,6 +5827,7 @@ async function synthesizeSection(args: {
             chunkLength: TAKEHOME_FISH_CHUNK_LENGTH,
             speed,
             signal,
+            pauseStyle: ttsOptions.pauseStyle,
             // Once the engine is pinned, a failure must be visible instead of
             // silently switching narrator. `seedEpoch` makes a retry a
             // different take, so a duplicate attempt is not billed twice for
@@ -5826,14 +5866,21 @@ async function synthesizeSection(args: {
 
         const extension = extensionForContentType(result.contentType);
         if (cacheEnabled) {
-          await writeSectionCache(
-            cacheKey,
-            extension,
-            result.audio,
-            result.contentType
-          );
-          if (args.clonePin === "omnivoice" && result.mastered) {
-            await writeSectionCachePremastered(cacheKey);
+          if (args.clonePin === "omnivoice") {
+            await rewriteSectionCacheTake({
+              key: cacheKey,
+              extension,
+              audio: result.audio,
+              contentType: result.contentType,
+              premastered: Boolean(result.mastered),
+            });
+          } else {
+            await writeSectionCache(
+              cacheKey,
+              extension,
+              result.audio,
+              result.contentType
+            );
           }
         }
 

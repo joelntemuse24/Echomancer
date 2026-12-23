@@ -23,6 +23,7 @@ import {
   OMNIVOICE_JOIN_CROSSFADE_S,
   OMNIVOICE_PIECE_MAX_S,
   OMNIVOICE_OPENING_SECTION_CHARS,
+  OMNIVOICE_SECOND_SECTION_CHARS,
   OMNIVOICE_PIECE_TARGET_S,
   omnivoiceBatchRows,
   omnivoiceCacheVariant,
@@ -85,6 +86,8 @@ describe("the OmniVoice mirror matches the container", () => {
   it("keeps the opening inside one OmniVoice piece", () => {
     expect(OMNIVOICE_OPENING_SECTION_CHARS).toBe(pythonNumber("OPENING_SECTION_CHARS"));
     expect(OMNIVOICE_OPENING_SECTION_CHARS).toBe(300);
+    expect(OMNIVOICE_SECOND_SECTION_CHARS).toBe(pythonNumber("SECOND_SECTION_CHARS"));
+    expect(OMNIVOICE_SECOND_SECTION_CHARS).toBe(700);
   });
 
   it("never asks the container for more rows than it accepts", () => {

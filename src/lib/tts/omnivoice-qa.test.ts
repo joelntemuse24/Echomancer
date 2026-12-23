@@ -3,6 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MIN_AUDIBLE_BYTES } from "@/lib/tts/audio-guard";
 import { omnivoiceSpokenSection } from "@/lib/tts/narration-script";
 import {
+  readSectionCache,
+  sectionCacheIsPremastered,
+  sectionCacheKey,
+  writeSectionCachePremastered,
+  writeSectionCache,
+} from "@/lib/tts/section-cache";
+import {
   enqueueOmniVoiceSectionQa,
   omnivoiceQaDepth,
   omnivoiceQaIdle,
@@ -366,6 +373,59 @@ describe("enqueueOmniVoiceSectionQa", () => {
     );
     await omnivoiceQaIdle();
     expect(replace).toHaveBeenCalledWith(AUDIBLE, "audio/mpeg", 18);
+  });
+
+  it("keeps the premastered sidecar when a QA rerender rewrites the cache", async () => {
+    const cacheKey = sectionCacheKey({
+      text: SOURCE,
+      voiceId: "clone",
+      model: "omnivoice",
+      latency: "normal",
+    });
+    await writeSectionCache(cacheKey, "mp3", Buffer.from("old-take"), "audio/mpeg");
+    await writeSectionCachePremastered(cacheKey);
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 14,
+        cacheKey,
+        transcribe: async () => "entirely different words from the page",
+        rerender: async () => ({
+          audio: AUDIBLE,
+          contentType: "audio/mpeg",
+          premastered: true,
+        }),
+        replaceable: async () => true,
+        replace: async () => true,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
+    expect((await readSectionCache(cacheKey, "mp3"))?.equals(AUDIBLE)).toBe(true);
+    expect(await sectionCacheIsPremastered(cacheKey)).toBe(true);
+  });
+
+  it("drops a leftover premastered sidecar when the QA rerender is unmastered", async () => {
+    const cacheKey = sectionCacheKey({
+      text: `${SOURCE} unmastered`,
+      voiceId: "clone",
+      model: "omnivoice",
+      latency: "normal",
+    });
+    await writeSectionCache(cacheKey, "mp3", Buffer.from("old-take"), "audio/mpeg");
+    await writeSectionCachePremastered(cacheKey);
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 15,
+        cacheKey,
+        transcribe: async () => "entirely different words from the page",
+        rerender: async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }),
+        replaceable: async () => true,
+        replace: async () => true,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
+    expect(await sectionCacheIsPremastered(cacheKey)).toBe(false);
   });
 
   it("refuses the swap when the rolling file already contains the section", async () => {

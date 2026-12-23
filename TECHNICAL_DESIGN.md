@@ -1935,10 +1935,14 @@ voice is not an OmniVoice clone. An OmniVoice book packs at
 `omnivoiceSectionChars`, with a shorter opening
 (`OMNIVOICE_OPENING_SECTION_CHARS`, 300 characters, about one 15 s piece). Edge stays on catalog character limits and
 `edgeGoogleTakehomeTargetChars` (`ceil(chars / 8)`, floor 1,500, cap the
-catalog max). Section 0 is capped near 1,500 characters for every provider except Kokoro,
-including even packing, so the first audio is about a minute (Live Listen
-still uses ~480-character windows). Later sections stay near the even target
-on the Fish path, and on the clone schedule (1,500, then the length plan) on the clone path.
+catalog max). Section 0 is capped near 1,500 characters for Fish, Edge, and
+Google, including even packing, so the first audio is about a minute (Live
+Listen still uses ~480-character windows). Kokoro opens at 400 characters
+and ramps section 1 to 550. An OmniVoice clone opens at 300 characters
+(`OMNIVOICE_OPENING_SECTION_CHARS`) and ramps section 1 to 700
+(`OMNIVOICE_SECOND_SECTION_CHARS`) so that solo render finishes inside
+section 0's playback window; sections 2+ pack at `omnivoiceSectionChars`.
+Later sections stay near the even target on the Fish path.
 A chapter heading does not close a section until the open one holds about
 1,500 characters; a shorter heading is a `chapterMarks` offset inside the
 section, and finalize times it from that offset. A leading copyright,

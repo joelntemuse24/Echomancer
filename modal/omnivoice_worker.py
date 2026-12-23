@@ -112,7 +112,7 @@ image = (
         "pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu129",
         "pip install "
         f"'omnivoice @ git+https://github.com/k2-fsa/OmniVoice.git@{UPSTREAM_COMMIT}' "
-        "soundfile==0.13.1 'flashinfer-python==0.7.6'",
+        "soundfile==0.13.1 'flashinfer-python==0.7.6' scipy==1.14.1",
         "python -m flashinfer download-kernels --sm sm89 --sm sm86",
         # Public weights, baked into the image. A container must not fetch them.
         "mkdir -p /opt/omnivoice/hf && "

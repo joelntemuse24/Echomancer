@@ -7,7 +7,7 @@
  */
 
 import { createHash } from "crypto";
-import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
 
 export function sectionCacheKey(opts: {
   text: string;
@@ -86,13 +86,27 @@ export async function sectionCacheIsPremastered(key: string): Promise<boolean> {
   }
 }
 
+/** Drops a leftover premastered mark so a later hit remasters an unmastered take. */
+export async function clearSectionCachePremastered(key: string): Promise<void> {
+  try {
+    if (await fileExists(premasteredCachePath(key))) {
+      await deleteFile(premasteredCachePath(key));
+    }
+  } catch (err) {
+    console.warn(
+      "[section-cache] premastered clear failed:",
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
 export async function writeSectionCache(
   key: string,
   extension: string,
   audio: Buffer,
   contentType: string,
   abortSignal?: AbortSignal
-): Promise<void> {
+): Promise<boolean> {
   try {
     await uploadFile(
       "tts-cache",
@@ -101,10 +115,38 @@ export async function writeSectionCache(
       contentType,
       abortSignal ? { abortSignal } : undefined
     );
+    return true;
   } catch (err) {
     console.warn(
       "[section-cache] write failed:",
       err instanceof Error ? err.message : err
     );
+    return false;
   }
+}
+
+/**
+ * Rewrite a cached take and keep the premastered sidecar in step with it.
+ * The sidecar is written only after the audio upload succeeds, and a take
+ * that is no longer premastered drops any leftover mark.
+ */
+export async function rewriteSectionCacheTake(opts: {
+  key: string;
+  extension: string;
+  audio: Buffer;
+  contentType: string;
+  premastered: boolean;
+  abortSignal?: AbortSignal;
+}): Promise<boolean> {
+  const wrote = await writeSectionCache(
+    opts.key,
+    opts.extension,
+    opts.audio,
+    opts.contentType,
+    opts.abortSignal
+  );
+  if (!wrote) return false;
+  if (opts.premastered) await writeSectionCachePremastered(opts.key);
+  else await clearSectionCachePremastered(opts.key);
+  return true;
 }
