@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  KOKORO_ARTHUR_LIGHT_PLAN,
   KOKORO_BUNDLE_CONTENT_TYPE,
   kokoroContainerMasterEnabled,
+  kokoroMasterPlanForProvider,
   kokoroMasterRecipe,
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
@@ -65,14 +67,21 @@ describe("kokoro container mastering", () => {
     expect(recipe.targetTp).toBe(-1.5);
     expect(recipe).not.toHaveProperty("loudnorm");
     expect(recipe).not.toHaveProperty("measureAf");
+    expect(recipe).not.toHaveProperty("chain");
   });
 
-  it("sends Arthur and Drew the same −1.5 dBTP ceiling", () => {
+  it("sends Arthur the light-curve chain and leaves Drew on the fast encode", () => {
     const arthur = kokoroMasterRecipe(process.env, "arthur");
     expect(arthur.encode).toBe("fast");
     expect(arthur.targetTp).toBe(-1.5);
+    expect(arthur.chain).toBe("arthur");
+    expect(kokoroMasterPlanForProvider("arthur")).toBe(KOKORO_ARTHUR_LIGHT_PLAN);
     const drew = kokoroMasterRecipe();
     expect(drew.targetTp).toBe(-1.5);
+    expect(drew).not.toHaveProperty("chain");
+    expect(kokoroMasterPlanForProvider("drew")).toBe(KOKORO_FAST_ENCODE_PLAN);
+    expect(kokoroMasterPlanForProvider("heart")).toBe(KOKORO_FAST_ENCODE_PLAN);
+    expect(kokoroMasterPlanForProvider("sowell")).toBe(KOKORO_FAST_ENCODE_PLAN);
   });
 
   it("returns a plain wav body unchanged", () => {
@@ -94,6 +103,26 @@ describe("kokoro container mastering", () => {
     const take = parseKokoroBody(body, headers);
     expect(take.mastered?.equals(mp3)).toBe(true);
     expect(take.wav.equals(audio)).toBe(true);
+  });
+
+  it("keeps the WAV when an older Arthur container still returns fast-encode", () => {
+    const mp3 = Buffer.from("mp3-bytes");
+    const audio = wav();
+    const body = Buffer.concat([mp3, audio]);
+    const headers = new Headers({
+      "content-type": KOKORO_BUNDLE_CONTENT_TYPE,
+      "x-kokoro-mp3-bytes": String(mp3.length),
+      "x-kokoro-wav-bytes": String(audio.length),
+      "x-kokoro-master": KOKORO_FAST_ENCODE_PLAN,
+    });
+    const stale = parseKokoroBody(body, headers, KOKORO_ARTHUR_LIGHT_PLAN);
+    expect(stale.mastered).toBeUndefined();
+    expect(stale.wav.equals(audio)).toBe(true);
+    headers.set("x-kokoro-master", KOKORO_ARTHUR_LIGHT_PLAN);
+    const fresh = parseKokoroBody(body, headers, KOKORO_ARTHUR_LIGHT_PLAN);
+    expect(fresh.mastered?.equals(mp3)).toBe(true);
+    const drew = parseKokoroBody(body, headers);
+    expect(drew.mastered).toBeUndefined();
   });
 
   it("keeps the WAV and drops a loudnormed MP3 from an older container", () => {

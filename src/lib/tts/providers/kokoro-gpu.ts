@@ -23,6 +23,7 @@
 import {
   type KokoroTake,
   kokoroContainerMasterEnabled,
+  kokoroMasterPlanForProvider,
   kokoroMasterRecipeForProvider,
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
@@ -414,7 +415,11 @@ async function oneGpuPiece(opts: {
     const pronunciation = kokoroPronunciationMismatch(response.headers);
     if (pronunciation) throw new KokoroGpuUnavailableError(pronunciation);
   }
-  const take = parseKokoroBody(Buffer.from(await response.arrayBuffer()), response.headers);
+  const take = parseKokoroBody(
+    Buffer.from(await response.arrayBuffer()),
+    response.headers,
+    kokoroMasterPlanForProvider(opts.providerId)
+  );
   if (take.wav.length < 44) {
     throw new KokoroGpuUnavailableError("Kokoro L4 returned empty audio");
   }

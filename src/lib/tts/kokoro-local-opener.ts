@@ -17,6 +17,7 @@
 import {
   type KokoroTake,
   kokoroContainerMasterEnabled,
+  kokoroMasterPlanForProvider,
   kokoroMasterRecipeForProvider,
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
@@ -256,7 +257,11 @@ async function oneLocalPiece(
       throw new Error(`local opener runtime was ${runtime ?? "unknown"}, not onnx`);
     }
   }
-  const take = parseKokoroBody(Buffer.from(await response.arrayBuffer()), response.headers);
+  const take = parseKokoroBody(
+    Buffer.from(await response.arrayBuffer()),
+    response.headers,
+    kokoroMasterPlanForProvider(providerId)
+  );
   if (take.wav.length < 44) throw new Error("local opener returned empty audio");
   return take;
 }
