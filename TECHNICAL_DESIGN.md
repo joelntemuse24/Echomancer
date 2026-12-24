@@ -1008,9 +1008,18 @@ silence share at **194 speech WPM**. No ffmpeg / atempo.
 
 First section is not stuck at 1.0: `initialNarrationSpeed` starts clones and
 dense academic at **0.85** (typical Fish speech ~190 WPM). Stock Narrator on
-conversational prose stays **1.0**. Live Listen / Live Stream pass the same
-speed (`latency: "balanced"`). Persist `narrationSpeed` on `tts_options` and
-recalibrate after measured sections.
+conversational prose stays **1.0**. Every Kokoro voice (Drew, Arthur,
+Esther, Walter) stays at **1.0**, including on dense academic text, and is
+not recalibrated from measured WPM. An explicit `narrationSpeed` or Studio
+speed is kept inside that voice's range. Drew's container still multiplies
+by 0.88 once. Live Listen / Live Stream pass the same speed
+(`latency: "balanced"`). Persist `narrationSpeed` on `tts_options` and
+recalibrate Fish after measured sections. Turso reads retry for about 30
+seconds on HTTP 502/503/504 and dropped connections. Writes are not retried
+automatically, because a lost response can follow a committed insert or
+counter update. SQL errors and 401/403 fail immediately. The expired-lease
+sweeps retry because their `WHERE` clause no longer matches after a
+successful update.
 
 Player speed cycle (`src/lib/player/playback-speed.ts`) is listen-time
 `playbackRate` (not Fish generation speed): **0.8–1.5** in **0.05** steps,

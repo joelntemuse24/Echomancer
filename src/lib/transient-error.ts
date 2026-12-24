@@ -88,3 +88,87 @@ export function isTransientWorkerError(err: unknown): boolean {
   }
   return false;
 }
+
+/**
+ * Waits between Turso read retries. The nominal sum is 29.5s, and ±10%
+ * jitter still leaves at least 26s, which covers a 16–30s gateway blip.
+ */
+export const TRANSIENT_DB_DELAYS_MS = [500, 1000, 2000, 4000, 6000, 8000, 8000] as const;
+
+/** Attempts for one Turso read, including the first try. */
+export const TRANSIENT_DB_ATTEMPTS = TRANSIENT_DB_DELAYS_MS.length + 1;
+
+export function transientDbBackoffTotalMs(
+  delays: readonly number[] = TRANSIENT_DB_DELAYS_MS
+): number {
+  return delays.reduce((sum, delay) => sum + delay, 0);
+}
+
+function transientDelayMs(attempt: number, delays: readonly number[]): number {
+  return delays[Math.min(attempt, delays.length - 1)] ?? 0;
+}
+
+function jitterDelayMs(ms: number, random: () => number): number {
+  if (ms <= 0) return 0;
+  const spread = Math.round(ms * 0.1);
+  const offset = Math.floor(random() * (spread * 2 + 1)) - spread;
+  return Math.max(1, ms + offset);
+}
+
+function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    if (!signal) return;
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Retry a Turso call while the failure is a gateway blip, a timeout, or a
+ * dropped connection. SQL errors, 401, and 403 fail on the first throw.
+ * The wait is bounded, and an abort ends the wait instead of holding shutdown.
+ */
+export async function withTransientDbRetry<T>(
+  work: () => Promise<T>,
+  opts?: {
+    attempts?: number;
+    delaysMs?: readonly number[];
+    jitter?: boolean;
+    random?: () => number;
+    signal?: AbortSignal;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  }
+): Promise<T> {
+  const delays = opts?.delaysMs ?? TRANSIENT_DB_DELAYS_MS;
+  const attempts = Math.max(1, opts?.attempts ?? delays.length + 1);
+  const sleep = opts?.sleep ?? sleepMs;
+  const random = opts?.random ?? Math.random;
+  const jitter = opts?.jitter ?? opts?.sleep == null;
+  let last: unknown;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (opts?.signal?.aborted) {
+      throw opts.signal.reason ?? new Error("aborted");
+    }
+    try {
+      return await work();
+    } catch (err) {
+      last = err;
+      if (!isTransientWorkerError(err) || attempt === attempts - 1) throw err;
+      const base = transientDelayMs(attempt, delays);
+      await sleep(jitter ? jitterDelayMs(base, random) : base, opts?.signal);
+    }
+  }
+  throw last;
+}

@@ -10,6 +10,7 @@ import {
   drewSpeedForRequest,
   initialNarrationSpeed,
   keepsOwnPace,
+  kokoroSpeedForRequest,
 } from "./narration-pace";
 
 const ACADEMIC = [
@@ -37,6 +38,14 @@ describe("initialNarrationSpeed", () => {
         text: ACADEMIC,
       })
     ).toBe(1);
+  });
+
+  it("keeps Arthur, Esther, and Walter at 1.0 on academic text", () => {
+    for (const catalogVoiceId of ["arthur", "heart", "sowell"]) {
+      expect(
+        initialNarrationSpeed({ catalogVoiceId, text: ACADEMIC })
+      ).toBe(1);
+    }
   });
 
   it("keeps Drew at app speed 1.0 on academic text", () => {
@@ -67,9 +76,22 @@ describe("initialNarrationSpeed", () => {
 describe("Drew pace", () => {
   it("marks the voices whose pace must not be re-calibrated", () => {
     expect(keepsOwnPace("drew")).toBe(true);
+    expect(keepsOwnPace("arthur")).toBe(true);
+    expect(keepsOwnPace("heart")).toBe(true);
+    expect(keepsOwnPace("sowell")).toBe(true);
     expect(keepsOwnPace("echomancer-andrew")).toBe(true);
     expect(keepsOwnPace("ava")).toBe(false);
     expect(keepsOwnPace(null)).toBe(false);
+  });
+
+  it("clamps an explicit Kokoro speed without applying Drew's 0.88", () => {
+    expect(kokoroSpeedForRequest("arthur", undefined)).toBe(1);
+    expect(kokoroSpeedForRequest("heart", 0.9)).toBe(0.9);
+    expect(kokoroSpeedForRequest("sowell", 1.2)).toBe(1.2);
+    expect(kokoroSpeedForRequest("arthur", 0.2)).toBe(0.5);
+    expect(kokoroSpeedForRequest("drew", 1)).toBe(1);
+    expect(kokoroSpeedForRequest("drew", 1.2)).toBe(1);
+    expect(kokoroSpeedForRequest("drew", 0.9)).toBe(0.9);
   });
 
   it("clamps the app speed and leaves 1.0 exactly at 1.0", () => {

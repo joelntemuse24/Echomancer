@@ -28,6 +28,7 @@ import {
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
+import { kokoroSpeedForRequest } from "@/lib/tts/narration-pace";
 import {
   DREW_MAX_CHARS,
   DREW_PROVIDER_VOICE_ID,
@@ -259,13 +260,7 @@ export async function synthesizeKokoroGpu(input: {
   if (pieces.length === 0) {
     throw new KokoroGpuUnavailableError("Kokoro L4 received empty text");
   }
-  const speed =
-    (input.providerId === "drew" || input.providerId === "arthur") &&
-    typeof input.speed === "number" &&
-    Number.isFinite(input.speed) &&
-    input.speed > 0
-      ? input.speed
-      : 1;
+  const speed = kokoroSpeedForRequest(input.providerId, input.speed);
   const prosody =
     input.providerId === "drew"
       ? drewProsodyField(env)

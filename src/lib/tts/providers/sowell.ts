@@ -34,6 +34,7 @@ import {
   sowellEndpoint,
 } from "@/lib/tts/sowell-voice";
 import { fetchKokoroUntilReady } from "@/lib/tts/kokoro-busy";
+import { kokoroSpeedForRequest } from "@/lib/tts/narration-pace";
 import { noteKokoroBusy, noteKokoroTakeOk } from "@/lib/tts/kokoro-inflight";
 import {
   formatSowellRequestLog,
@@ -168,7 +169,7 @@ async function onePiece(
           },
           body: JSON.stringify({
             text,
-            speed: 1,
+            speed: kokoroSpeedForRequest("sowell", input.speed),
             ...(kokoroFujisakiField() ? { prosody: kokoroFujisakiField() } : {}),
             // The container masters this take too (one section, one call).
             ...(master ? { master: kokoroMasterRecipe() } : {}),

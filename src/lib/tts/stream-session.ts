@@ -30,7 +30,9 @@ import {
 import {
   fishSpeedForRequest,
   initialNarrationSpeed,
+  kokoroSpeedForRequest,
 } from "@/lib/tts/narration-pace";
+import { isKokoroCpuProvider } from "@/lib/tts/section-size";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   holdListenerSlot,
@@ -195,15 +197,16 @@ export async function createStreamAudioIterator(
     model: modelSlug,
     catalogVoiceId: job.catalog_voice_id,
   });
+  const streamStartSpeed = initialNarrationSpeed({
+    catalogVoiceId: job.catalog_voice_id,
+    text,
+  });
   const streamSpeed =
     provider.id === "paradee"
       ? undefined
-      : fishSpeedForRequest(
-          initialNarrationSpeed({
-            catalogVoiceId: job.catalog_voice_id,
-            text,
-          })
-        );
+      : isKokoroCpuProvider(provider.id)
+        ? kokoroSpeedForRequest(provider.id, streamStartSpeed)
+        : fishSpeedForRequest(streamStartSpeed);
 
   // The plan is written with the claim so the player can map this connection's
   // audio to text from the first window on. Seconds fill in as windows finish.
