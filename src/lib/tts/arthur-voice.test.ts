@@ -457,7 +457,7 @@ describe("arthur voice", () => {
       path.join(process.cwd(), "src/lib/tts/providers/kokoro-gpu.ts"),
       "utf8"
     );
-    expect(gpuAdapter).toContain('input.providerId === "drew" || input.providerId === "arthur"');
+    expect(gpuAdapter).toContain("kokoroSpeedForRequest(input.providerId, input.speed)");
     const opener = readFileSync(
       path.join(process.cwd(), "src/lib/tts/kokoro-local-opener.ts"),
       "utf8"
