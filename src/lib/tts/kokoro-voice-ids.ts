@@ -13,7 +13,7 @@ export const DREW_VOICE_ID = "drew";
  * books and picks already name it; only the listed name changed.
  */
 export const WALTER_VOICE_ID = "sowell";
-/** Arthur — fine-tuned British male Kokoro. */
+/** Arthur — stock Kokoro-82M, British male, own voice pack. */
 export const ARTHUR_VOICE_ID = "arthur";
 /** Heart — stock Kokoro `af_heart`. */
 export const KOKORO_HEART_VOICE_ID = "heart";

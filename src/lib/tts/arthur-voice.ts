@@ -1,10 +1,10 @@
 /**
- * Arthur is a fine-tuned Kokoro-82M (StyleTTS2) model with its own full
- * kmodel weights and its own voice pack. He is the British male narrator.
- * He is not Drew's American fine-tune, not stock Kokoro, and not Edge Ryan.
+ * Arthur speaks stock Kokoro-82M (`kokoro-v1_0`) with his own voice pack.
+ * He is the British male narrator. He is not Drew's American fine-tune
+ * and not Edge Ryan.
  *
- * The weights are private and are not in this repository. The Modal CPU app
- * reads them from the `andrew-distill` volume.
+ * The voice pack is private and is not in this repository. The Modal CPU
+ * app reads it from the `andrew-distill` volume.
  *
  * Speed is plain 1.0. Do not apply Drew's 0.88 native-speed mapping.
  * The voice pack is length-bucketed `(510, 1, 256)` and is indexed with
@@ -46,11 +46,11 @@ export const ARTHUR_MAX_CHARS = 2000;
 export const ARTHUR_IN_FLIGHT = 2;
 
 /**
- * Which checkpoint the takes came from. Part of the cache identity: a new
- * Screwtape epoch is a different model, so its audio must never be replayed
- * from a take recorded under this one. Bump with the volume paths.
+ * Which checkpoint the takes came from. Part of the cache identity: stock
+ * `kokoro-v1_0` is a different model from the Screwtape fine-tune, so audio
+ * recorded under `screwtape-ep6` must never be replayed.
  */
-export const ARTHUR_WEIGHTS_ID = "screwtape-ep6";
+export const ARTHUR_WEIGHTS_ID = "kokoro-v1_0";
 
 type KokoroEnv = NodeJS.ProcessEnv | {
   KOKORO_RUNTIME?: string;
@@ -80,7 +80,7 @@ export const ARTHUR_TRACK8_PROSODY = "track8p";
 export const ARTHUR_TRACK8_HEADER = "x-kokoro-arthur-prosody";
 
 export function arthurCacheIdentity(env: KokoroEnv = process.env): string {
-  return `arthur-kokoro82m-ft-${ARTHUR_WEIGHTS_ID}-${arthurRuntimeLabel(env)}-speed${ARTHUR_KOKORO_SPEED.toFixed(3)}${KOKORO_PRONUNCIATION_SUFFIX}${ARTHUR_MASTER_CACHE_SUFFIX}${ARTHUR_PROSODY_CACHE_SUFFIX}`;
+  return `arthur-kokoro82m-${ARTHUR_WEIGHTS_ID}-${arthurRuntimeLabel(env)}-speed${ARTHUR_KOKORO_SPEED.toFixed(3)}${KOKORO_PRONUNCIATION_SUFFIX}${ARTHUR_MASTER_CACHE_SUFFIX}${ARTHUR_PROSODY_CACHE_SUFFIX}`;
 }
 
 export const ARTHUR_CACHE_VARIANT = arthurCacheIdentity({});
@@ -175,7 +175,6 @@ export function arthurProsodyField(env: KokoroEnv = process.env): "G" | "fujisak
 }
 
 export const ARTHUR_VOLUME_NAME = "andrew-distill";
-export const ARTHUR_KMODEL_PATH = "/kokoro/arthur/arthur_kmodel.pth";
 export const ARTHUR_VOICE_PACK_PATH = "/kokoro/arthur/arthur_voice.pt";
 
 export function arthurEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

@@ -21,8 +21,8 @@
 #                      Walter. Without it Walter is simply absent.
 #   DREW_KMODEL        Drew checkpoint, with --drew.
 #   DREW_VOICE_PACK    Drew voice pack, with --drew.
-#   ARTHUR_KMODEL      Arthur checkpoint, with --arthur.
-#   ARTHUR_VOICE_PACK  Arthur voice pack, with --arthur.
+#   ARTHUR_VOICE_PACK  Arthur voice pack, with --arthur. The graph is the
+#                      pinned stock kokoro-v1_0 checkpoint.
 #
 # Every pinned download is checked against scripts/kokoro/models.json before
 # the exporter reads it, and every export writes a manifest.json whose SHA-256s
@@ -80,12 +80,10 @@ if [[ "$WITH_DREW" == "1" ]]; then
 fi
 
 if [[ "$WITH_ARTHUR" == "1" ]]; then
-  : "${ARTHUR_KMODEL:?set ARTHUR_KMODEL to the Arthur checkpoint path}"
   : "${ARTHUR_VOICE_PACK:?set ARTHUR_VOICE_PACK to the Arthur voice pack path}"
   echo
   echo "== exporting Arthur to $ARTHUR_DIR"
-  ARTHUR_VOLUME_MOUNT="$(dirname "$(dirname "$ARTHUR_KMODEL")")" \
-  ARTHUR_KMODEL_RELATIVE_PATH="/$(basename "$(dirname "$ARTHUR_KMODEL")")/$(basename "$ARTHUR_KMODEL")" \
+  ARTHUR_VOLUME_MOUNT="$(dirname "$(dirname "$ARTHUR_VOICE_PACK")")" \
   ARTHUR_VOICE_RELATIVE_PATH="/$(basename "$(dirname "$ARTHUR_VOICE_PACK")")/$(basename "$ARTHUR_VOICE_PACK")" \
   ARTHUR_ONNX_DIR="$ARTHUR_DIR" \
     "$PYTHON" "$ROOT/scripts/sowell/onnx_export.py" arthur --out "$ARTHUR_DIR" >/dev/null

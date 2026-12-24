@@ -279,6 +279,42 @@ class DrewSpeedMultiply(unittest.TestCase):
         self.assertEqual(golds["thiel"], "tˈil")
         self.assertEqual(golds["Thiel"], "tˈil")
 
+    def test_arthur_reuses_the_stock_model(self) -> None:
+        eng = SowellEngine()
+        stock = object()
+        eng._pipelines = {"a": type("Stock", (), {"model": stock})()}
+        seen: list[tuple[str, object]] = []
+        saved = {
+            "check_arthur_assets": engine_module.check_arthur_assets,
+            "load_arthur_voice_pack": engine_module.load_arthur_voice_pack,
+            "pin_style": engine_module.pin_style,
+            "fixed_style_index": engine_module.fixed_style_index,
+            "KPipeline": getattr(engine_module, "KPipeline", None),
+        }
+
+        def restore() -> None:
+            for name, value in saved.items():
+                setattr(engine_module, name, value)
+
+        self.addCleanup(restore)
+
+        class Pipe:
+            def __init__(self, lang_code: str, repo_id: str, model: object) -> None:
+                del repo_id
+                seen.append((lang_code, model))
+                self.model = model
+                self.g2p = None
+
+        engine_module.check_arthur_assets = lambda: type("Assets", (), {"voice": "v"})()
+        engine_module.load_arthur_voice_pack = lambda path: torch.zeros(1)
+        engine_module.pin_style = lambda pack, index: pack
+        engine_module.fixed_style_index = lambda voice: None
+        engine_module.KPipeline = Pipe
+        self.assertTrue(eng.load_arthur())
+        self.assertEqual(seen, [("b", stock)])
+        self.assertIs(eng._arthur_pipes["b"].model, stock)
+        self.assertIs(eng._pipelines["a"].model, stock)
+
 
 class ThreadBudget(unittest.TestCase):
     """`SOWELL_TORCH_THREADS` is the knob; the old name still works."""

@@ -35,7 +35,7 @@ export type StockProvider =
    */
   | "drew"
   /**
-   * Arthur, a fine-tuned Kokoro-82M with its own kmodel. British phonemes,
+   * Arthur, stock Kokoro-82M with his own voice pack. British phonemes,
    * length-bucketed voice pack, speed 1.0.
    */
   | "arthur"

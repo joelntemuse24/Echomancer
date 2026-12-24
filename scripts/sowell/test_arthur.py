@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from arthur import (  # noqa: E402
-    ARTHUR_KMODEL_PATH,
     ARTHUR_LANG_CODE,
     ARTHUR_SPEED,
     ARTHUR_VOICE_ID,
     ARTHUR_VOICE_PACK_PATH,
     ARTHUR_VOLUME_MOUNT,
-    arthur_kmodel_path,
+    arthur_assets_present,
     arthur_speed,
     arthur_voice_pack_path,
+    check_arthur_assets,
 )
 
 
@@ -45,23 +46,33 @@ class ArthurPaths(unittest.TestCase):
         self.assertEqual(ARTHUR_VOICE_ID, "arthur")
         self.assertEqual(ARTHUR_VOLUME_MOUNT, "/andrew-distill")
         self.assertEqual(ARTHUR_LANG_CODE, "b")
-        self.assertEqual(ARTHUR_KMODEL_PATH, "/kokoro/arthur/arthur_kmodel.pth")
         self.assertEqual(ARTHUR_VOICE_PACK_PATH, "/kokoro/arthur/arthur_voice.pt")
 
     def test_env_can_move_the_volume_or_the_paths(self) -> None:
         env = {
             "ARTHUR_VOLUME_MOUNT": "/mnt/weights/",
-            "ARTHUR_KMODEL_RELATIVE_PATH": "/custom/model.pth",
             "ARTHUR_VOICE_RELATIVE_PATH": "voice.pt",
         }
-        self.assertEqual(arthur_kmodel_path(env), Path("/mnt/weights/custom/model.pth"))
         self.assertEqual(arthur_voice_pack_path(env), Path("/mnt/weights/voice.pt"))
 
     def test_defaults_do_not_double_the_leading_slash(self) -> None:
         self.assertEqual(
-            arthur_kmodel_path({}), Path("/andrew-distill" + ARTHUR_KMODEL_PATH)
+            arthur_voice_pack_path({}), Path("/andrew-distill" + ARTHUR_VOICE_PACK_PATH)
         )
-        self.assertNotIn("//", str(arthur_kmodel_path({})))
+        self.assertNotIn("//", str(arthur_voice_pack_path({})))
+
+    def test_the_voice_pack_is_enough(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            pack = Path(folder) / "arthur_voice.pt"
+            pack.write_bytes(b"pack")
+            env = {
+                "ARTHUR_VOLUME_MOUNT": folder,
+                "ARTHUR_VOICE_RELATIVE_PATH": "arthur_voice.pt",
+            }
+            self.assertTrue(arthur_assets_present(env))
+            self.assertEqual(check_arthur_assets(env).voice, pack)
+            pack.unlink()
+            self.assertFalse(arthur_assets_present(env))
 
 
 class ArthurStyle(unittest.TestCase):

@@ -100,7 +100,7 @@ plays on Edge. Do not point Esther at OpenRouter.
 ## Cache
 
 Esther's sections use `kokoro82m-a-af_heart-f3ff3571791e-g2plex1`. Arthur's key is
-the fine-tune id `arthur-kokoro82m-ft-…`. Drew's key is the fine-tune id
+the stock-weights id `arthur-kokoro82m-kokoro-v1_0-…`. Drew's key is the fine-tune id
 `drew-kokoro82m-ft-…`. Ava's and Libby's Edge takes stay under the Edge
 key. They are not replayed as Esther.
 

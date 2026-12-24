@@ -418,9 +418,11 @@ class GpuSpeaker:
     def _warmup_cuda(self, *, drew_ready: bool, arthur_ready: bool) -> None:
         """Speak one word on each loaded kmodel, then drop the temporary take.
 
-        Heart and Walter share the stock graph. Drew and Arthur have their own
-        checkpoints, so each loaded voice runs once. `prosody=""` keeps Arthur
-        on Track 8, which is the default production forward.
+        Heart, Walter, and Arthur share the stock graph. Drew has his own
+        checkpoint, so each loaded voice runs once. Arthur still runs once
+        because his British pipeline and length-bucketed pack are separate.
+        `prosody=""` keeps Arthur on Track 8, which is the default production
+        forward.
         """
         import gc
 
