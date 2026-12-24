@@ -328,8 +328,12 @@ def test_the_engine_moves_the_model_and_packs_to_the_device() -> None:
     # The CPU fleet is unchanged: no device means CPU.
     assert 'self._device = "cpu"' in engine
     assert "self._device = device or \"cpu\"" in engine
-    # Both the stock kmodel and Drew's kmodel move once, at load, in fp32.
-    assert engine.count("model = model.to(device=self._device, dtype=torch.float32)") == 3
+    # The stock kmodel and Drew's kmodel move once, at load, in fp32.
+    # Arthur wraps that stock model, so he does not move a second checkpoint.
+    assert engine.count("model = model.to(device=self._device, dtype=torch.float32)") == 2
+    arthur_load = engine.split("def _load_arthur_locked", 1)[1].split("def speak", 1)[0]
+    assert 'model = self._pipelines["a"].model' in arthur_load
+    assert "model.to(" not in arthur_load
     # Packs move with it, so a render does not copy per call.
     assert ".to(self._device)" in engine
 
