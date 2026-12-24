@@ -6,6 +6,19 @@ import { config } from "dotenv";
 if (process.env.NODE_ENV !== "production") config({ path: ".env.local" });
 import { createClient, Client } from "@libsql/client";
 import { withTransientDbRetry } from "@/lib/transient-error";
+import { isReadOnlySql } from "@/lib/turso-read";
+
+/** Worker shutdown aborts an in-flight Turso read retry. */
+let retrySignal: AbortSignal | undefined;
+
+export function setTursoRetrySignal(signal: AbortSignal | undefined): void {
+  retrySignal = signal;
+}
+
+function retryRead<T>(sql: string, work: () => Promise<T>): Promise<T> {
+  if (!isReadOnlySql(sql)) return work();
+  return withTransientDbRetry(work, { signal: retrySignal });
+}
 
 // Create singleton client
 let client: Client | null = null;
@@ -39,7 +52,7 @@ export async function query<T = unknown>(
   args?: (string | number | boolean | null)[]
 ): Promise<T[]> {
   const db = getTursoClient();
-  const result = await withTransientDbRetry(() =>
+  const result = await retryRead(sql, () =>
     db.execute({ sql, args: args || [] })
   );
   return result.rows as T[];
@@ -58,9 +71,9 @@ export async function execute(
   args?: (string | number | boolean | null)[]
 ): Promise<{ rowsAffected: number; lastInsertRowid: bigint | undefined }> {
   const db = getTursoClient();
-  const result = await withTransientDbRetry(() =>
-    db.execute({ sql, args: args || [] })
-  );
+  // Writes are not retried here. A 502 can arrive after Turso committed,
+  // and a second INSERT or counter update would apply twice.
+  const result = await db.execute({ sql, args: args || [] });
   return {
     rowsAffected: result.rowsAffected,
     lastInsertRowid: result.lastInsertRowid,
@@ -72,11 +85,9 @@ export async function executeBatch(
 ) {
   if (statements.length === 0) return [];
   const db = getTursoClient();
-  return withTransientDbRetry(() =>
-    db.batch(
-      statements.map((s) => ({ sql: s.sql, args: s.args || [] })),
-      "write"
-    )
+  return db.batch(
+    statements.map((s) => ({ sql: s.sql, args: s.args || [] })),
+    "write"
   );
 }
 
@@ -89,31 +100,29 @@ export async function transaction<T>(
   }) => Promise<T>
 ): Promise<T> {
   const db = getTursoClient();
-  return withTransientDbRetry(async () => {
-    const tx = await db.transaction("write");
-    try {
-      const result = await callback({
-        execute: async (sql, args) => {
-          const r = await tx.execute({ sql, args: args || [] });
-          return {
-            rowsAffected: r.rowsAffected,
-            lastInsertRowid: r.lastInsertRowid,
-          };
-        },
-        query: async <T = unknown>(sql: string, args?: (string | number | boolean | null)[]) => {
-          const r = await tx.execute({ sql, args: args || [] });
-          return r.rows as T[];
-        },
-        queryOne: async <T = unknown>(sql: string, args?: (string | number | boolean | null)[]) => {
-          const r = await tx.execute({ sql, args: args || [] });
-          return (r.rows as T[])[0] || null;
-        },
-      });
-      await tx.commit();
-      return result;
-    } catch (error) {
-      await tx.rollback().catch(() => {});
-      throw error;
-    }
-  });
+  const tx = await db.transaction("write");
+  try {
+    const result = await callback({
+      execute: async (sql, args) => {
+        const r = await tx.execute({ sql, args: args || [] });
+        return {
+          rowsAffected: r.rowsAffected,
+          lastInsertRowid: r.lastInsertRowid,
+        };
+      },
+      query: async <T = unknown>(sql: string, args?: (string | number | boolean | null)[]) => {
+        const r = await tx.execute({ sql, args: args || [] });
+        return r.rows as T[];
+      },
+      queryOne: async <T = unknown>(sql: string, args?: (string | number | boolean | null)[]) => {
+        const r = await tx.execute({ sql, args: args || [] });
+        return (r.rows as T[])[0] || null;
+      },
+    });
+    await tx.commit();
+    return result;
+  } catch (error) {
+    await tx.rollback().catch(() => {});
+    throw error;
+  }
 }

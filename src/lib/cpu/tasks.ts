@@ -9,6 +9,7 @@
  */
 
 import { execute, query, queryOne } from "@/lib/turso";
+import { withTransientDbRetry } from "@/lib/transient-error";
 
 export const CPU_TASK_MAX_ATTEMPTS = 3;
 export const CPU_TASK_LEASE_SECONDS = 90;
@@ -520,7 +521,8 @@ export async function cancelCpuTasksForJob(jobId: string): Promise<void> {
  */
 export async function requeueExpiredCpuTasks(): Promise<number> {
   await ensureCpuTaskTable();
-  const result = await execute(
+  // Safe to retry: a committed sweep no longer matches `status = 'claimed'`.
+  const result = await withTransientDbRetry(() => execute(
     `UPDATE cpu_tasks SET
        status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'queued' END,
        owner_token = NULL,
@@ -535,7 +537,7 @@ export async function requeueExpiredCpuTasks(): Promise<number> {
        AND lease_expires_at IS NOT NULL
        AND lease_expires_at <= unixepoch()`,
     [CPU_TASK_MAX_ATTEMPTS, CPU_TASK_MAX_ATTEMPTS, CPU_TASK_MAX_ATTEMPTS]
-  );
+  ));
   return result.rowsAffected;
 }
 

@@ -1014,9 +1014,12 @@ not recalibrated from measured WPM. An explicit `narrationSpeed` or Studio
 speed is kept inside that voice's range. Drew's container still multiplies
 by 0.88 once. Live Listen / Live Stream pass the same speed
 (`latency: "balanced"`). Persist `narrationSpeed` on `tts_options` and
-recalibrate Fish after measured sections. Turso reads and writes retry a
-bounded number of times on HTTP 502/503/504 and dropped connections; SQL
-errors and 401/403 fail immediately.
+recalibrate Fish after measured sections. Turso reads retry for about 30
+seconds on HTTP 502/503/504 and dropped connections. Writes are not retried
+automatically, because a lost response can follow a committed insert or
+counter update. SQL errors and 401/403 fail immediately. The expired-lease
+sweeps retry because their `WHERE` clause no longer matches after a
+successful update.
 
 Player speed cycle (`src/lib/player/playback-speed.ts`) is listen-time
 `playbackRate` (not Fish generation speed): **0.8–1.5** in **0.05** steps,

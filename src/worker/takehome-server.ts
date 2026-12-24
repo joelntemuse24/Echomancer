@@ -22,6 +22,7 @@ import {
   commitAcceptedTakehomeJob,
   dropAcceptedTakehomeJob,
 } from "@/lib/tts/process-job";
+import { setTursoRetrySignal } from "@/lib/turso";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   beginOmniVoicePrewarm,
@@ -247,8 +248,12 @@ async function main(): Promise<void> {
   }, Number.isFinite(DRAIN_INTERVAL_MS) ? DRAIN_INTERVAL_MS : 15_000);
   drainTimer.unref?.();
 
+  const retryAbort = new AbortController();
+  setTursoRetrySignal(retryAbort.signal);
+
   const shutdown = async (signal: string) => {
     console.info(`[takehome-worker] ${signal} — draining in-flight jobs`);
+    retryAbort.abort();
     loop.stop();
     stopNodeExtracts();
     clearInterval(drainTimer);
