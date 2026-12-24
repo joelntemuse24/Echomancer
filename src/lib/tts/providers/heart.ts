@@ -30,6 +30,7 @@ import {
   heartEndpoint,
 } from "@/lib/tts/heart-voice";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
+import { kokoroSpeedForRequest } from "@/lib/tts/narration-pace";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
 import { fetchKokoroUntilReady } from "@/lib/tts/kokoro-busy";
 import { noteKokoroBusy, noteKokoroTakeOk } from "@/lib/tts/kokoro-inflight";
@@ -64,7 +65,7 @@ async function onePiece(
           },
           body: JSON.stringify({
             text,
-            speed: 1,
+            speed: kokoroSpeedForRequest("heart", input.speed),
             voice: HEART_PROVIDER_VOICE_ID,
             ...(kokoroFujisakiField() ? { prosody: kokoroFujisakiField() } : {}),
             // The container masters this take too (one section, one call).

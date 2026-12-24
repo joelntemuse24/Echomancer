@@ -8,6 +8,11 @@
 
 import { isFishCloneCatalogId } from "@/lib/tts/fish-clone";
 import {
+  ARTHUR_KOKORO_SPEED_MAX,
+  ARTHUR_KOKORO_SPEED_MIN,
+} from "@/lib/tts/arthur-voice";
+import { isKokoroCpuVoiceId } from "@/lib/tts/kokoro-voice-ids";
+import {
   DREW_CATALOG_VOICE_ID,
   ECHOMANCER_ANDREW_CATALOG_VOICE_ID,
 } from "@/lib/tts/standard-voice";
@@ -126,15 +131,15 @@ export function isDenseAcademicText(text: string): boolean {
  * once. This is the module whose calibration drifted Andrew's later sections
  * down to ~0.85; Drew must not inherit that, and the app must not also send
  * 0.88. 1.0 here means "Drew at his own pace".
+ *
+ * Arthur, Esther (`heart`), and Walter (`sowell`) stay at 1.0 as well.
+ * Their natural pace is 1.0, and the Fish academic start would slow them.
  */
 export function initialNarrationSpeed(input: {
   catalogVoiceId?: string | null;
   text?: string | null;
 }): number {
-  if (input.catalogVoiceId === ECHOMANCER_ANDREW_CATALOG_VOICE_ID) {
-    return DEFAULT_NARRATION_SPEED;
-  }
-  if (input.catalogVoiceId === DREW_CATALOG_VOICE_ID) {
+  if (keepsOwnPace(input.catalogVoiceId)) {
     return DEFAULT_NARRATION_SPEED;
   }
   const clone = isFishCloneCatalogId(input.catalogVoiceId);
@@ -145,14 +150,40 @@ export function initialNarrationSpeed(input: {
 
 /**
  * True for a voice whose pace is fixed by its own engine and must not be
- * re-calibrated from a measured duration. Paradee and Drew both take their
- * speed in their own native units, and a later measurement would move the
- * take away from the pace the voice was built for.
+ * re-calibrated from a measured duration. Paradee and every Kokoro voice
+ * take speed in their own native units. A later Fish WPM measurement would
+ * move the take away from the pace the voice was built for.
  */
 export function keepsOwnPace(catalogVoiceId?: string | null): boolean {
   return (
-    catalogVoiceId === DREW_CATALOG_VOICE_ID ||
+    isKokoroCpuVoiceId(catalogVoiceId) ||
     catalogVoiceId === ECHOMANCER_ANDREW_CATALOG_VOICE_ID
+  );
+}
+
+/**
+ * App speed for a Kokoro request. Missing or non-finite speed is the
+ * voice's natural pace, 1.0. Drew stays inside 0.75–1.0; the container
+ * applies 0.88 once. Arthur stays inside 0.5–2.0. Esther and Walter use
+ * that same Kokoro range. This does not apply Drew's 0.88 multiplier.
+ */
+export function kokoroSpeedForRequest(
+  providerId: string,
+  speed?: number | null
+): number {
+  if (providerId === DREW_CATALOG_VOICE_ID) {
+    return drewSpeedForRequest(
+      typeof speed === "number" ? speed : undefined
+    );
+  }
+  const base =
+    typeof speed === "number" && Number.isFinite(speed) && speed > 0
+      ? speed
+      : DEFAULT_NARRATION_SPEED;
+  return (
+    Math.round(
+      clamp(base, ARTHUR_KOKORO_SPEED_MIN, ARTHUR_KOKORO_SPEED_MAX) * 1000
+    ) / 1000
   );
 }
 

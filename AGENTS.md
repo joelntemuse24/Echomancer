@@ -651,9 +651,12 @@ set, Arthur Track 8, and stock Heart and Walter.
 for natural pace and the container applies 0.88 **once**
 (`scripts/sowell/drew.py` → `drew_speed`, `DREW_NATIVE_KOKORO_SPEED`).
 `DREW_APP_SPEED_MAX` stays 1.0 so the slowdown is not applied twice.
-`initialNarrationSpeed` returns 1.0 for Drew, and the per-section
-`calibrateNarrationSpeed` step is skipped for `provider: "drew"`
-(the same exemption Paradee has). Do not apply 0.88 in TypeScript as well —
+`initialNarrationSpeed` returns 1.0 for every Kokoro voice (Drew, Arthur,
+Esther/`heart`, Walter/`sowell`), including on dense academic text, and the
+per-section `calibrateNarrationSpeed` step is skipped for those providers
+(the same exemption Paradee has). Arthur, Esther, and Walter stay at 1.0.
+Drew's container still applies 0.88 once. An explicit `narrationSpeed` or
+Studio `studioSpeed` is kept, clamped to that voice's range. Do not apply 0.88 in TypeScript as well —
 `drewKokoroSpeed` exists for tests and the `x-kokoro-speed` check, not as a
 second multiplier on the request. On the ONNX graph, 0.88 is only about
 5–6% longer than 1.0.

@@ -88,3 +88,67 @@ export function isTransientWorkerError(err: unknown): boolean {
   }
   return false;
 }
+
+/** Attempts for one Turso call, including the first try. */
+export const TRANSIENT_DB_ATTEMPTS = 6;
+const TRANSIENT_DB_BASE_MS = 400;
+const TRANSIENT_DB_CAP_MS = 4_000;
+
+function transientDelayMs(attempt: number, baseMs: number, capMs: number): number {
+  return Math.min(capMs, baseMs * 2 ** attempt);
+}
+
+function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted"));
+    };
+    if (!signal) return;
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Retry a Turso call while the failure is a gateway blip, a timeout, or a
+ * dropped connection. SQL errors, 401, and 403 fail on the first throw.
+ * The wait is bounded, and an abort ends the wait instead of holding shutdown.
+ */
+export async function withTransientDbRetry<T>(
+  work: () => Promise<T>,
+  opts?: {
+    attempts?: number;
+    baseMs?: number;
+    capMs?: number;
+    signal?: AbortSignal;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  }
+): Promise<T> {
+  const attempts = Math.max(1, opts?.attempts ?? TRANSIENT_DB_ATTEMPTS);
+  const baseMs = opts?.baseMs ?? TRANSIENT_DB_BASE_MS;
+  const capMs = opts?.capMs ?? TRANSIENT_DB_CAP_MS;
+  const sleep = opts?.sleep ?? sleepMs;
+  let last: unknown;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (opts?.signal?.aborted) {
+      throw opts.signal.reason ?? new Error("aborted");
+    }
+    try {
+      return await work();
+    } catch (err) {
+      last = err;
+      if (!isTransientWorkerError(err) || attempt === attempts - 1) throw err;
+      await sleep(transientDelayMs(attempt, baseMs, capMs), opts?.signal);
+    }
+  }
+  throw last;
+}

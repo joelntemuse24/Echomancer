@@ -127,9 +127,9 @@ import {
 import {
   DEFAULT_NARRATION_SPEED,
   calibrateNarrationSpeed,
-  drewSpeedForRequest,
   fishSpeedForRequest,
   initialNarrationSpeed,
+  kokoroSpeedForRequest,
   wordCount,
 } from "@/lib/tts/narration-pace";
 import type { FrozenSection, JobSegment, SectionJoinKind } from "@/lib/tts/types";
@@ -1348,8 +1348,40 @@ export function narrationSpeedStaysPut(
   return (
     clonePin === "omnivoice" ||
     providerId === "paradee" ||
-    providerId === "drew"
+    isKokoroCpuProvider(providerId)
   );
+}
+
+/**
+ * Speed sent to the synthesizer for one take-home section.
+ * Kokoro voices keep their own pace. Fish WPM recalibration does not
+ * apply, and Drew's 0.88 multiply stays in the container.
+ */
+export function takehomeSynthSpeed(input: {
+  clonePin: CloneProviderChoice | null;
+  providerId: string;
+  narrationSpeed?: number | null;
+  studioSpeed?: number | null;
+  omnivoiceReferencePace?: number | null;
+}): number | undefined {
+  const studioSpeed =
+    typeof input.studioSpeed === "number" && Number.isFinite(input.studioSpeed)
+      ? Math.min(1.5, Math.max(0.75, input.studioSpeed))
+      : null;
+  if (input.clonePin === "omnivoice") {
+    return omnivoiceTakehomeSpeed(
+      studioSpeed ?? input.narrationSpeed,
+      input.omnivoiceReferencePace
+    );
+  }
+  if (input.providerId === "paradee") return undefined;
+  if (isKokoroCpuProvider(input.providerId)) {
+    return kokoroSpeedForRequest(
+      input.providerId,
+      studioSpeed ?? input.narrationSpeed
+    );
+  }
+  return studioSpeed ?? fishSpeedForRequest(input.narrationSpeed ?? undefined);
 }
 
 type OmniVoiceWaveResult =
@@ -5852,24 +5884,15 @@ async function synthesizeSection(args: {
     // trigger for empty Gemini audio. Silent takes stay at Fish `normal`.
     const useDirection = supportsDirection && attempt === 0;
     // Paradee takes speed in its own 1.0-native units, not Fish prosody.
-    // Drew takes the app speed and multiplies it by 1.0 in the container, so
-    // 1.0 here is Drew's natural pace — `drewSpeedForRequest` only clamps it
-    // and keeps it out of the unset-Fish-prosody path.
-    const studioSpeed =
-      typeof args.studioSpeed === "number" && Number.isFinite(args.studioSpeed)
-        ? Math.min(1.5, Math.max(0.75, args.studioSpeed))
-        : null;
-    const speed =
-      args.clonePin === "omnivoice"
-        ? omnivoiceTakehomeSpeed(
-            studioSpeed ?? ttsOptions.narrationSpeed,
-            args.omnivoiceReferencePace
-          )
-        : args.provider.id === "paradee"
-          ? undefined
-          : args.provider.id === "drew"
-            ? studioSpeed ?? drewSpeedForRequest(ttsOptions.narrationSpeed)
-            : studioSpeed ?? fishSpeedForRequest(ttsOptions.narrationSpeed);
+    // Kokoro voices keep their own pace. Drew's container multiplies the
+    // app speed by 0.88 once, so 1.0 here is Drew's natural pace.
+    const speed = takehomeSynthSpeed({
+      clonePin: args.clonePin ?? null,
+      providerId: args.provider.id,
+      narrationSpeed: ttsOptions.narrationSpeed,
+      studioSpeed: args.studioSpeed,
+      omnivoiceReferencePace: args.omnivoiceReferencePace,
+    });
     const cacheSource =
       args.clonePin === "omnivoice"
         ? synthText

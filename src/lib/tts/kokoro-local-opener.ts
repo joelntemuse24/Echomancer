@@ -30,7 +30,7 @@ import {
   drewRuntimeLabel,
   drewTakeMismatch,
 } from "@/lib/tts/drew-voice";
-import { drewSpeedForRequest as drewAppSpeed } from "@/lib/tts/narration-pace";
+import { kokoroSpeedForRequest } from "@/lib/tts/narration-pace";
 import {
   ARTHUR_MAX_CHARS,
   ARTHUR_PROVIDER_VOICE_ID,
@@ -204,15 +204,7 @@ async function oneLocalPiece(
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch
 ): Promise<KokoroTake> {
-  const speed =
-    providerId === "drew"
-      ? drewAppSpeed(input.speed)
-      : providerId === "arthur" &&
-          typeof input.speed === "number" &&
-          Number.isFinite(input.speed) &&
-          input.speed > 0
-        ? input.speed
-        : 1;
+  const speed = kokoroSpeedForRequest(providerId, input.speed);
   const voice = spokenVoice(providerId);
   const response = await fetchImpl(url, {
     method: "POST",

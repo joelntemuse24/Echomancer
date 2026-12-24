@@ -5,6 +5,7 @@
 import { config } from "dotenv";
 if (process.env.NODE_ENV !== "production") config({ path: ".env.local" });
 import { createClient, Client } from "@libsql/client";
+import { withTransientDbRetry } from "@/lib/transient-error";
 
 // Create singleton client
 let client: Client | null = null;
@@ -38,7 +39,9 @@ export async function query<T = unknown>(
   args?: (string | number | boolean | null)[]
 ): Promise<T[]> {
   const db = getTursoClient();
-  const result = await db.execute({ sql, args: args || [] });
+  const result = await withTransientDbRetry(() =>
+    db.execute({ sql, args: args || [] })
+  );
   return result.rows as T[];
 }
 
@@ -55,7 +58,9 @@ export async function execute(
   args?: (string | number | boolean | null)[]
 ): Promise<{ rowsAffected: number; lastInsertRowid: bigint | undefined }> {
   const db = getTursoClient();
-  const result = await db.execute({ sql, args: args || [] });
+  const result = await withTransientDbRetry(() =>
+    db.execute({ sql, args: args || [] })
+  );
   return {
     rowsAffected: result.rowsAffected,
     lastInsertRowid: result.lastInsertRowid,
@@ -67,9 +72,11 @@ export async function executeBatch(
 ) {
   if (statements.length === 0) return [];
   const db = getTursoClient();
-  return db.batch(
-    statements.map((s) => ({ sql: s.sql, args: s.args || [] })),
-    "write"
+  return withTransientDbRetry(() =>
+    db.batch(
+      statements.map((s) => ({ sql: s.sql, args: s.args || [] })),
+      "write"
+    )
   );
 }
 
@@ -82,30 +89,31 @@ export async function transaction<T>(
   }) => Promise<T>
 ): Promise<T> {
   const db = getTursoClient();
-  const tx = await db.transaction("write");
-  
-  try {
-    const result = await callback({
-      execute: async (sql, args) => {
-        const r = await tx.execute({ sql, args: args || [] });
-        return {
-          rowsAffected: r.rowsAffected,
-          lastInsertRowid: r.lastInsertRowid,
-        };
-      },
-      query: async <T = unknown>(sql: string, args?: (string | number | boolean | null)[]) => {
-        const r = await tx.execute({ sql, args: args || [] });
-        return r.rows as T[];
-      },
-      queryOne: async <T = unknown>(sql: string, args?: (string | number | boolean | null)[]) => {
-        const r = await tx.execute({ sql, args: args || [] });
-        return (r.rows as T[])[0] || null;
-      },
-    });
-    await tx.commit();
-    return result;
-  } catch (error) {
-    await tx.rollback();
-    throw error;
-  }
+  return withTransientDbRetry(async () => {
+    const tx = await db.transaction("write");
+    try {
+      const result = await callback({
+        execute: async (sql, args) => {
+          const r = await tx.execute({ sql, args: args || [] });
+          return {
+            rowsAffected: r.rowsAffected,
+            lastInsertRowid: r.lastInsertRowid,
+          };
+        },
+        query: async <T = unknown>(sql: string, args?: (string | number | boolean | null)[]) => {
+          const r = await tx.execute({ sql, args: args || [] });
+          return r.rows as T[];
+        },
+        queryOne: async <T = unknown>(sql: string, args?: (string | number | boolean | null)[]) => {
+          const r = await tx.execute({ sql, args: args || [] });
+          return (r.rows as T[])[0] || null;
+        },
+      });
+      await tx.commit();
+      return result;
+    } catch (error) {
+      await tx.rollback().catch(() => {});
+      throw error;
+    }
+  });
 }
