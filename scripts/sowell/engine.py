@@ -597,7 +597,7 @@ def _wants_fujisaki(prosody: str | None) -> bool:
 
 
 def _wav_bytes(audio: torch.Tensor) -> bytes:
-    pcm = (audio.clamp(-1, 1) * 32767.0).round().to(torch.int16).numpy()
+    pcm = (audio.detach().cpu().clamp(-1, 1) * 32767.0).round().to(torch.int16).numpy()
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as handle:
         handle.setnchannels(1)

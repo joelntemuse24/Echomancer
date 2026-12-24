@@ -203,7 +203,7 @@ def plan_durations(
     """
     import numpy as np
 
-    planned = np.array(durations, dtype=np.int64, copy=True).reshape(-1)
+    planned = _host_int64(durations)
     if planned.size == 0:
         return planned
     ids = _token_ids(phonemes, vocab, planned.size)
@@ -244,7 +244,7 @@ def edit_contour(f0, durations, phonemes: str, vocab: Mapping[str, int], text: s
     import numpy as np
 
     contour, shape = _as_contour(f0)
-    durs = np.maximum(np.asarray(durations, dtype=np.int64).reshape(-1), 1)
+    durs = np.maximum(_host_int64(durations), 1)
     if contour.size == 0 or durs.size == 0:
         return f0
     chars = _token_chars(phonemes, vocab)
@@ -605,6 +605,25 @@ def _token_chars(phonemes: str, vocab) -> list[int]:
     return [-1, *keep, len(phonemes)]
 
 
+def _host_int64(durations):
+    """Copy predictor durations to a host int64 vector.
+
+    ``np.asarray`` on a CUDA tensor raises ``can't convert cuda:0 device
+    type tensor to numpy``. The L4 forward keeps ``pred_dur`` on the model
+    device, so the planner has to ``detach().cpu()`` before that conversion.
+    """
+    import numpy as np
+
+    value = durations
+    if hasattr(value, "detach"):
+        value = value.detach()
+    if hasattr(value, "cpu"):
+        value = value.cpu()
+    if hasattr(value, "numpy"):
+        value = value.numpy()
+    return np.array(value, dtype=np.int64, copy=True).reshape(-1)
+
+
 def _as_contour(f0):
     import numpy as np
 
@@ -653,13 +672,15 @@ def fujisaki_forward(kmodel, input_ids, ref_s, speed, phonemes: str, text: str, 
     duration = torch.sigmoid(duration).sum(axis=-1) / effective
     pred = torch.round(duration).clamp(min=1).long().squeeze(0)
     planned = plan_durations(
-        pred.detach().cpu().numpy(),
+        pred,
         phonemes,
         kmodel.vocab,
         text,
         paragraph_end=paragraph_end,
         arthur_stops=arthur,
     )
+    # Alignment and the decoder stay on the model device. The contour edit
+    # reads a host copy, because NumPy cannot convert a CUDA duration tensor.
     pred_dur = torch.as_tensor(planned, device=input_ids.device, dtype=torch.long)
     indices = torch.repeat_interleave(
         torch.arange(input_ids.shape[1], device=kmodel.device), pred_dur
@@ -669,7 +690,7 @@ def fujisaki_forward(kmodel, input_ids, ref_s, speed, phonemes: str, text: str, 
     pred_aln = pred_aln.unsqueeze(0)
     aligned = encoded.transpose(-1, -2) @ pred_aln
     f0_pred, n_pred = kmodel.predictor.F0Ntrain(aligned, style)
-    f0_pred = edit_contour(f0_pred, pred_dur, phonemes, kmodel.vocab, text)
+    f0_pred = edit_contour(f0_pred, pred_dur.detach().cpu(), phonemes, kmodel.vocab, text)
     t_en = kmodel.text_encoder(input_ids, input_lengths, text_mask)
     asr = t_en @ pred_aln
     audio = kmodel.decoder(asr, f0_pred, n_pred, ref_s[:, :128]).squeeze()
