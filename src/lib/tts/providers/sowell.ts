@@ -16,6 +16,12 @@ import {
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
 import { mapPool } from "@/lib/async-pool";
+import {
+  KOKORO_FUJISAKI_CPU_BLOCKED,
+  kokoroFujisakiCpuBlocked,
+  kokoroFujisakiField,
+  kokoroFujisakiMismatch,
+} from "@/lib/tts/kokoro-fujisaki";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
 import type {
   SynthesizeInput,
@@ -34,7 +40,11 @@ import {
   readSowellTimingHeaders,
 } from "@/lib/tts/sowell-timing";
 export function splitSowellText(text: string, max = SOWELL_MAX_CHARS): string[] {
-  const cleaned = text.replace(/\s+/g, " ").trim();
+  const paragraphs = text
+    .split(/\n\s*\n/)
+    .map((part) => part.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const cleaned = paragraphs.join("\n\n");
   if (!cleaned) return [];
   if (cleaned.length <= max) return [cleaned];
   const pieces: string[] = [];
@@ -42,15 +52,30 @@ export function splitSowellText(text: string, max = SOWELL_MAX_CHARS): string[] 
   while (rest.length > max) {
     const window = rest.slice(0, max);
     let cut = -1;
+    let cutOnParagraph = false;
     const sentence = /[.!?…]["'”’)\]]*\s+/g;
     let match: RegExpExecArray | null;
-    while ((match = sentence.exec(window))) cut = match.index + match[0].length;
+    while ((match = sentence.exec(window))) {
+      cut = match.index + match[0].length;
+      // `\s` also matches the blank line. A cut that swallows `\n\n` must
+      // put the paragraph break back, or the planner sees one sentence pause.
+      cutOnParagraph = /\n\s*\n/.test(match[0]);
+    }
     if (cut <= 0) {
       const space = window.lastIndexOf(" ");
       cut = space > 40 ? space + 1 : max;
     }
-    pieces.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
+    let piece = rest.slice(0, cut).trim();
+    rest = rest.slice(cut);
+    // A cut on the paragraph break must keep the break. Trimming it turns
+    // the gap into an ordinary sentence pause on the next request.
+    if (cutOnParagraph || /^\n\s*\n/.test(rest)) {
+      piece = `${piece}\n\n`;
+      rest = rest.replace(/^\s+/, "");
+    } else {
+      rest = rest.trim();
+    }
+    pieces.push(piece);
   }
   if (rest) pieces.push(rest);
   return pieces.filter(Boolean);
@@ -102,6 +127,9 @@ async function onePiece(
   master = false
 ): Promise<KokoroTake> {
   const token = process.env.SOWELL_TOKEN?.trim() || "";
+  if (kokoroFujisakiCpuBlocked()) {
+    throw new Error(KOKORO_FUJISAKI_CPU_BLOCKED);
+  }
   const sentAt = Date.now();
   const { remoteFetch, remoteSectionKey } = await import("@/lib/remote/http");
   let busyAttempt = 0;
@@ -141,6 +169,7 @@ async function onePiece(
           body: JSON.stringify({
             text,
             speed: 1,
+            ...(kokoroFujisakiField() ? { prosody: kokoroFujisakiField() } : {}),
             // The container masters this take too (one section, one call).
             ...(master ? { master: kokoroMasterRecipe() } : {}),
             ...(input.jobId ? { jobId: input.jobId } : {}),
@@ -158,6 +187,8 @@ async function onePiece(
   if (!input.audition) {
     const pronunciation = kokoroPronunciationMismatch(res.headers);
     if (pronunciation) throw new Error(pronunciation);
+    const fujisaki = kokoroFujisakiMismatch(res.headers);
+    if (fujisaki) throw new Error(fujisaki);
   }
   const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
   const audio = take.wav;

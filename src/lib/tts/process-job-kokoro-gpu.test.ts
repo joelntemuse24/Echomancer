@@ -162,6 +162,7 @@ beforeEach(async () => {
   delete process.env.KOKORO_GPU;
   delete process.env.KOKORO_LOCAL_OPENER_URL;
   delete process.env.DREW_PROSODY_RULES;
+  delete process.env.KOKORO_FUJISAKI;
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
   resetKokoroGpuFleetSlotsForTests();
@@ -184,6 +185,7 @@ afterEach(() => {
   delete process.env.KOKORO_GPU_MAX_CONTAINERS;
   delete process.env.KOKORO_LOCAL_OPENER_URL;
   delete process.env.DREW_PROSODY_RULES;
+  delete process.env.KOKORO_FUJISAKI;
   delete process.env.TTS_SECTION_CACHE;
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
@@ -267,6 +269,7 @@ function gpuFetch(opts: {
           // The container names the lexicon its phonemes came from. A take
           // without it is not stored, on either fleet.
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           ...(voice === "arthur" ? { "x-kokoro-arthur-prosody": "track8p" } : {}),
         },
       });
@@ -326,6 +329,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -372,6 +376,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -459,6 +464,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -520,6 +526,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -540,6 +547,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
   it("falls back to CPU, including section 0, when the first L4 call misses", async () => {
     pinOnnx();
+    process.env.KOKORO_FUJISAKI = "0";
     process.env.SOWELL_MAX_CONTAINERS = "16";
     await seedKokoroJob();
     const cpu = await installCpuAdapter();
@@ -559,6 +567,25 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpu.calls).toHaveLength(total);
     expect(gpuCalls.some((call) => call.warm)).toBe(false);
     expect(gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)).toEqual([0]);
+    delete process.env.KOKORO_FUJISAKI;
+  });
+
+  it("does not fall back to ONNX CPU when Fujisaki cannot run there", async () => {
+    pinOnnx();
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    gpuFetch({
+      render: () =>
+        new Response(JSON.stringify({ ok: false, error: "boom" }), { status: 500 }),
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    expect(cpu.calls).toHaveLength(0);
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).some((s) => s.status === "ready")).toBe(false);
   });
 
   it("finishes a one-section book on the L4 without a warm probe", async () => {
@@ -599,6 +626,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -650,6 +678,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -782,6 +811,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -828,6 +858,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -882,6 +913,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -922,6 +954,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -996,6 +1029,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-speed": "0.88",
             "x-kokoro-runtime": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         }),
     });
@@ -1063,6 +1097,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
   it("falls back to the local opener when the first L4 call misses", async () => {
     pinOnnx();
+    process.env.KOKORO_FUJISAKI = "0";
     process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
     await seedKokoroJob();
     await stubConcat();
@@ -1122,6 +1157,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -1177,6 +1213,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -1218,8 +1255,8 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-speed": "0.88",
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
-            "x-kokoro-prosody": "G",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "fujisaki-v1",
           },
         }),
     });
@@ -1291,8 +1328,8 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-speed": "0.88",
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
-            "x-kokoro-prosody": "G",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "fujisaki-v1",
           },
         }),
     });
@@ -1308,6 +1345,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
   it("does not POST Modal after the lease is lost during the local opener", async () => {
     pinOnnx();
+    process.env.KOKORO_FUJISAKI = "0";
     process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
     await seedKokoroJob({ text: SHORT_BOOK_TEXT });
     await stubConcat();
@@ -1352,6 +1390,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -1412,6 +1451,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -1523,6 +1563,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },
@@ -1576,6 +1617,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
             "x-kokoro-runtime": "torch",
             "x-kokoro-engine": "gpu",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           },
         });
       },

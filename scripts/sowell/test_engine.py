@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import os
 import sys
+
+# These stubs exercise the previous forward. Fujisaki is covered in test_fujisaki.
+os.environ["KOKORO_FUJISAKI"] = "0"
 import threading
 import unittest
 from pathlib import Path

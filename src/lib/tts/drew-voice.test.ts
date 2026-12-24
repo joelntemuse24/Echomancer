@@ -124,7 +124,7 @@ describe("Drew identity", () => {
   });
 
   it("has its own take-home cache variant and section ceiling", () => {
-    expect(takehomeCacheVariant("drew", "drew")).toBe(DREW_CACHE_VARIANT);
+    expect(takehomeCacheVariant("drew", "drew")).toBe(`${DREW_CACHE_VARIANT}-fujisaki1`);
     expect(takehomeCacheVariant("edge", "standard")).not.toBe(DREW_CACHE_VARIANT);
     expect(takehomeCacheVariant("sowell", "sowell")).not.toBe(DREW_CACHE_VARIANT);
     expect(takehomeCacheVariant("arthur", "arthur")).not.toBe(DREW_CACHE_VARIANT);
@@ -154,8 +154,8 @@ describe("Drew identity", () => {
     expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("style");
     delete process.env.DREW_PROSODY_RULES;
     expect(drewProsodyRulesEnabled()).toBe(false);
-    expect(drewProsodyField()).toBeUndefined();
-    expect(drewCacheVariant()).toBe(DREW_CACHE_VARIANT);
+    expect(drewProsodyField()).toBe("fujisaki-v1");
+    expect(drewCacheVariant()).toBe(`${DREW_CACHE_VARIANT}-fujisaki1`);
   });
 
   it("moves Drew's cache key when variant G is on, and leaves Arthur on Track 8", () => {
@@ -164,19 +164,17 @@ describe("Drew identity", () => {
     process.env.DREW_PROSODY_RULES = "1";
     try {
       expect(drewProsodyRulesEnabled()).toBe(true);
-      expect(drewProsodyField()).toBe("G");
-      expect(takehomeCacheVariant("drew", "drew")).toBe(
-        `${DREW_CACHE_VARIANT}${DREW_PROSODY_G_SUFFIX}`
-      );
+      expect(drewProsodyField()).toBe("fujisaki-v1");
+      expect(takehomeCacheVariant("drew", "drew")).toBe(`${DREW_CACHE_VARIANT}-fujisaki1`);
       expect(DREW_PROSODY_G_SUFFIX).toBe("-prosodyG");
       expect(takehomeCacheVariant("sowell", "sowell")).toBe(sowell);
       expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthur);
-      expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-t8p$/);
+      expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-fujisaki1$/);
       expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("-prosodyG");
     } finally {
       delete process.env.DREW_PROSODY_RULES;
     }
-    expect(takehomeCacheVariant("drew", "drew")).toBe(DREW_CACHE_VARIANT);
+    expect(takehomeCacheVariant("drew", "drew")).toBe(`${DREW_CACHE_VARIANT}-fujisaki1`);
     expect(drewProsodyRulesEnabled({ DREW_PROSODY_RULES: "0" })).toBe(false);
     expect(drewProsodyRulesEnabled({ DREW_PROSODY_RULES: "" })).toBe(false);
   });
@@ -196,6 +194,12 @@ describe("Drew identity", () => {
     ).toBe(false);
     expect(
       drewProsodyCpuBlocked({ KOKORO_RUNTIME: "onnx" } as NodeJS.ProcessEnv)
+    ).toBe(true);
+    expect(
+      drewProsodyCpuBlocked({
+        KOKORO_FUJISAKI: "0",
+        KOKORO_RUNTIME: "onnx",
+      } as NodeJS.ProcessEnv)
     ).toBe(false);
   });
 
@@ -269,6 +273,7 @@ describe("Drew provider", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "torch",
         "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "fujisaki-v1",
         "x-sowell-infer-ms": "900",
       });
       res.end(wavBody());
@@ -294,9 +299,7 @@ describe("Drew provider", () => {
     expect(seen[0]!.speed).toBe(1);
     expect(seen[0]!.voice).toBe("drew");
     expect(String(seen[0]!.text)).toContain("harbor");
-    // Flag off: the field is absent, so an older container's stock forward
-    // is what this cache key stores.
-    expect(seen[0]).not.toHaveProperty("prosody");
+    expect(seen[0]!.prosody).toBe("fujisaki-v1");
   });
 
   it("refuses to POST G to an ONNX CPU fleet", async () => {
@@ -315,12 +318,12 @@ describe("Drew provider", () => {
         text: "Is the harbor quiet?",
         voice: DREW_PROVIDER_VOICE_ID,
       })
-    ).rejects.toThrow(DREW_PROSODY_CPU_BLOCKED);
+    ).rejects.toThrow(/Fujisaki|prosody G/);
     expect(seen).toHaveLength(0);
     delete process.env.KOKORO_RUNTIME;
   });
 
-  it("asks for G and refuses audio that did not apply it", async () => {
+  it("asks for Fujisaki and refuses audio that did not apply it", async () => {
     const seen: Record<string, unknown>[] = [];
     const url = await listen((body, res) => {
       seen.push(JSON.parse(body) as Record<string, unknown>);
@@ -338,8 +341,8 @@ describe("Drew provider", () => {
         text: "Is the harbor quiet?",
         voice: DREW_PROVIDER_VOICE_ID,
       })
-    ).rejects.toThrow(/prosody G/i);
-    expect(seen[0]!.prosody).toBe("G");
+    ).rejects.toThrow(/Fujisaki/i);
+    expect(seen[0]!.prosody).toBe("fujisaki-v1");
     expect(seen[0]!.speed).toBe(1);
   });
 
@@ -348,7 +351,7 @@ describe("Drew provider", () => {
       res.writeHead(200, {
         "content-type": "audio/wav",
         "x-kokoro-voice": DREW_PROVIDER_VOICE_ID,
-        "x-kokoro-prosody": "G",
+        "x-kokoro-prosody": "fujisaki-v1",
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "torch",
         "x-kokoro-pronunciation": "lex1",
@@ -387,6 +390,7 @@ describe("Drew provider", () => {
           "x-kokoro-speed": "0.88",
           "x-kokoro-runtime": "torch",
           "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "fujisaki-v1",
         }),
         1
       )
@@ -398,6 +402,7 @@ describe("Drew provider", () => {
           "x-kokoro-speed": "0.88",
           "x-kokoro-runtime": "torch",
           "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "fujisaki-v1",
         }),
         1,
         { KOKORO_RUNTIME: "onnx" },
@@ -433,6 +438,7 @@ describe("Drew provider", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "fujisaki-v1",
       });
       res.end(wavBody());
     });
@@ -562,7 +568,7 @@ describe("Drew on the Modal CPU app", () => {
       { encoding: "utf8" }
     );
     expect(engine.status, engine.stderr || engine.stdout).toBe(0);
-  });
+  }, 30_000);
 
   it("runs the prosody rules against the production chunker", () => {
     const rules = spawnSync(

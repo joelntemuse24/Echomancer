@@ -158,7 +158,7 @@ import {
   pronunciationCacheSuffix,
   type PronunciationEntry,
 } from "@/lib/tts/pronunciation-dict";
-import { HEART_CACHE_VARIANT } from "@/lib/tts/heart-voice";
+import { heartCacheVariant } from "@/lib/tts/heart-voice";
 import {
   drewCacheVariant,
   DREW_PROSODY_CPU_BLOCKED,
@@ -171,9 +171,13 @@ import {
   arthurCacheVariant,
   ARTHUR_PROSODY_CPU_BLOCKED,
 } from "@/lib/tts/arthur-voice";
+import {
+  KOKORO_FUJISAKI_CPU_BLOCKED,
+  kokoroFujisakiCpuBlocked,
+} from "@/lib/tts/kokoro-fujisaki";
 import { releaseJobFlights, RemoteCallRefused } from "@/lib/remote/layer";
 import {
-  SOWELL_CACHE_VARIANT,
+  sowellCacheVariant,
   sowellBookLanes,
   sowellCallCap,
 } from "@/lib/tts/sowell-voice";
@@ -660,9 +664,9 @@ export function takehomeCacheVariant(
   // Paragraph-level packing with trimmed joins. Bumped so takes from the
   // per-sentence pipeline are never replayed.
   if (providerId === "paradee") return "paradee-paragraph-v1";
-  if (providerId === "sowell") return SOWELL_CACHE_VARIANT;
+  if (providerId === "sowell") return sowellCacheVariant();
   if (providerId === "arthur") return arthurCacheVariant();
-  if (providerId === "heart") return HEART_CACHE_VARIANT;
+  if (providerId === "heart") return heartCacheVariant();
   if (providerId === "drew") return drewCacheVariant();
   return usesNarrationPauseScript(providerId) ? "fish-cues-oneshot-v1" : "";
 }
@@ -4353,8 +4357,9 @@ async function runClaimedTick(
               return {
                 result: {
                   ok: false as const,
-                  error:
-                    providerId === "arthur"
+                  error: kokoroFujisakiCpuBlocked()
+                    ? KOKORO_FUJISAKI_CPU_BLOCKED
+                    : providerId === "arthur"
                       ? ARTHUR_PROSODY_CPU_BLOCKED
                       : DREW_PROSODY_CPU_BLOCKED,
                 },
@@ -4376,10 +4381,11 @@ async function runClaimedTick(
                   return {
                     result: {
                       ok: false as const,
-                      error:
-                    providerId === "arthur"
-                      ? ARTHUR_PROSODY_CPU_BLOCKED
-                      : DREW_PROSODY_CPU_BLOCKED,
+                      error: kokoroFujisakiCpuBlocked()
+                        ? KOKORO_FUJISAKI_CPU_BLOCKED
+                        : providerId === "arthur"
+                          ? ARTHUR_PROSODY_CPU_BLOCKED
+                          : DREW_PROSODY_CPU_BLOCKED,
                     },
                     store: async () => {},
                   };
@@ -4394,10 +4400,11 @@ async function runClaimedTick(
                     return {
                       result: {
                         ok: false as const,
-                        error:
-                    providerId === "arthur"
-                      ? ARTHUR_PROSODY_CPU_BLOCKED
-                      : DREW_PROSODY_CPU_BLOCKED,
+                        error: kokoroFujisakiCpuBlocked()
+                        ? KOKORO_FUJISAKI_CPU_BLOCKED
+                        : providerId === "arthur"
+                          ? ARTHUR_PROSODY_CPU_BLOCKED
+                          : DREW_PROSODY_CPU_BLOCKED,
                       },
                       store: async () => {},
                     };

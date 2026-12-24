@@ -38,6 +38,14 @@ afterEach(() => {
 });
 
 describe("sowell voice", () => {
+  it("keeps a paragraph break through the Kokoro splitter", () => {
+    const pieces = splitSowellText("One stop.\n\nTwo starts.");
+    expect(pieces).toEqual(["One stop.\n\nTwo starts."]);
+    const cut = splitSowellText(`${"word ".repeat(30)}end.\n\n${"next ".repeat(30)}`, 80);
+    expect(cut.some((piece) => piece.endsWith("\n\n"))).toBe(true);
+    expect(cut.join("")).toContain("end.\n\nnext");
+  });
+
   beforeEach(() => {
     // Drew is the default and is only listed with its endpoint configured.
     process.env.DREW_ENABLED = "1";
@@ -142,6 +150,7 @@ describe("sowell voice", () => {
         res.writeHead(200, {
           "content-type": "audio/wav",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
         });
         res.end(Buffer.alloc(1200, 1));
       });
@@ -222,6 +231,7 @@ describe("sowell voice", () => {
           "x-kokoro-mp3-bytes": String(mp3.length),
           "x-kokoro-wav-bytes": String(wav.length),
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           "x-kokoro-master": "fast-encode",
         });
         res.end(body);
@@ -289,6 +299,7 @@ describe("sowell voice", () => {
           res.writeHead(200, {
             "content-type": "audio/wav",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
           });
           res.end(Buffer.concat([header, mark]));
         }, 80);

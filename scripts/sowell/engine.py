@@ -66,6 +66,7 @@ from arthur import (
     load_voice_pack as load_arthur_voice_pack,
 )
 from style import fixed_style_index, pin_style
+from fujisaki import FUJISAKI_ID, fujisaki_enabled, fujisaki_forward
 from prosody_rules import plan_chunks, prosody_hooks, resolve_prosody
 from phoneme_runs import PHONEME_CAP
 
@@ -425,6 +426,11 @@ class SowellEngine:
             raise PackError("empty text")
         if len(cleaned) > MAX_CHARS:
             raise PackError(f"{len(cleaned)} characters exceeds the {MAX_CHARS} cap")
+        use_fujisaki = _wants_fujisaki(prosody)
+        if not use_fujisaki:
+            # Rollback keeps the previous single stream. Paragraph marks are
+            # only a duration tier on the Fujisaki forward.
+            cleaned = " ".join(cleaned.split())
         if voice == DREW_VOICE_ID:
             pipeline = (self._drew_pipes or {}).get("a")
             pack = self._drew_pack
@@ -440,13 +446,17 @@ class SowellEngine:
             kokoro_speed = 1.0
         if pipeline is None or pack is None:
             raise PackError("runtime is not loaded")
-        try:
-            recipe = resolve_prosody(voice, prosody)
-        except ValueError as err:
-            raise PackError(str(err)) from err
+        recipe = None
+        if not use_fujisaki:
+            try:
+                recipe = resolve_prosody(voice, "" if prosody == FUJISAKI_ID else prosody)
+            except ValueError as err:
+                raise PackError(str(err)) from err
         pipeline_cls = kpipeline()
 
-        _, tokens = pipeline.g2p(cleaned)
+        trailing_paragraph = cleaned.endswith("\n\n")
+        paragraphs = [part for part in cleaned.split("\n\n") if part.strip()]
+        _, tokens = pipeline.g2p(" ".join(paragraphs))
         cover_empty_word_phonemes(
             tokens,
             getattr(pipeline, "g2p", None),
@@ -455,25 +465,38 @@ class SowellEngine:
         # Materialise the chunks before the forward. Planning a sentence
         # that crosses a 510-phoneme cut is string work, not a model pass.
         # With no recipe this list is what the loop below already walked.
-        runs: list[tuple[str, str]] = []
-        for graphemes, phonemes in iter_phoneme_runs(pipeline, tokens):
-            if not phonemes:
-                continue
-            if len(phonemes) > PHONEME_CAP:
-                raise PackError(
-                    f"phoneme run is {len(phonemes)}, over {PHONEME_CAP}; refusing to drop text"
+        runs: list[tuple[str, str, bool]] = []
+        for para_index, paragraph in enumerate(paragraphs):
+            _, para_tokens = pipeline.g2p(paragraph)
+            cover_empty_word_phonemes(
+                para_tokens,
+                getattr(pipeline, "g2p", None),
+                british=(voice == ARTHUR_VOICE_ID),
+            )
+            para_runs = []
+            for graphemes, phonemes in iter_phoneme_runs(pipeline, para_tokens):
+                if not phonemes:
+                    continue
+                if len(phonemes) > PHONEME_CAP:
+                    raise PackError(
+                        f"phoneme run is {len(phonemes)}, over {PHONEME_CAP}; refusing to drop text"
+                    )
+                para_runs.append((graphemes, phonemes))
+            for run_index, (graphemes, phonemes) in enumerate(para_runs):
+                paragraph_end = run_index == len(para_runs) - 1 and (
+                    para_index < len(paragraphs) - 1 or trailing_paragraph
                 )
-            runs.append((graphemes, phonemes))
+                runs.append((graphemes, phonemes, paragraph_end))
         if not spoken_words_match(pipeline, tokens):
             raise PackError("spoken text does not match the request")
-        plans = plan_chunks(runs) if recipe is not None else None
+        plans = plan_chunks([(g, p) for g, p, _end in runs]) if recipe is not None else None
         pieces: list[torch.Tensor] = []
         spoken: list[str] = []
         chunk_seconds: list[float] = []
         first_audio = 0.0
         render_started = time.perf_counter()
         with torch.inference_mode():
-            for index, (graphemes, phonemes) in enumerate(runs):
+            for index, (graphemes, phonemes, paragraph_end) in enumerate(runs):
                 # No recipe: the stock infer, with nothing wrapped. That is
                 # the bit-identical path. A recipe edits F0 inside that same
                 # call and then puts the predictor methods back.
@@ -486,7 +509,33 @@ class SowellEngine:
                 # boost, content damp) before alignment, so G would edit the
                 # wrong frames. Arthur + G therefore stays on stock infer,
                 # and the take-home cache key omits `-t8p` while G is on.
-                if recipe is None:
+                if use_fujisaki:
+                    # Same pad and vocab lookup as `KModel.forward`. The helper
+                    # is shared with Arthur's Track 8 path; it is not Arthur-only.
+                    ids_t = arthur_phoneme_input_ids(pipeline.model, phonemes)
+                    ref = (
+                        arthur_style_row(pack, phonemes)
+                        if voice == ARTHUR_VOICE_ID
+                        else pack[len(phonemes) - 1]
+                    )
+                    if getattr(ref, "dim", lambda: 1)() == 1:
+                        ref = ref.unsqueeze(0)
+                    audio, pred_dur = fujisaki_forward(
+                        pipeline.model,
+                        ids_t,
+                        ref,
+                        kokoro_speed,
+                        phonemes,
+                        graphemes,
+                        paragraph_end=paragraph_end,
+                        arthur=(voice == ARTHUR_VOICE_ID),
+                    )
+                    output = type(
+                        "FujisakiOutput",
+                        (),
+                        {"audio": audio, "pred_dur": pred_dur},
+                    )()
+                elif recipe is None:
                     if voice == ARTHUR_VOICE_ID:
                         ids_t = arthur_phoneme_input_ids(pipeline.model, phonemes)
                         audio, pred_dur = arthur_track8_forward(
@@ -530,7 +579,21 @@ class SowellEngine:
         audio = torch.cat(pieces)
         if audio.numel() < SAMPLE_RATE // 10 or not bool(torch.isfinite(audio).all()):
             raise PackError("audio is empty or non-finite")
-        return audio, joined, first_audio, chunk_seconds, (recipe.name if recipe else None)
+        prosody_name = FUJISAKI_ID if use_fujisaki else (recipe.name if recipe else None)
+        return audio, joined, first_audio, chunk_seconds, prosody_name
+
+
+def _wants_fujisaki(prosody: str | None) -> bool:
+    """The request field decides. ``None`` is the CLI and reads the env.
+
+    ``""`` forces the previous forward, so a rollback request cannot pick
+    up Fujisaki from the container environment.
+    """
+    if prosody == FUJISAKI_ID:
+        return True
+    if prosody is None:
+        return fujisaki_enabled()
+    return False
 
 
 def _wav_bytes(audio: torch.Tensor) -> bytes:

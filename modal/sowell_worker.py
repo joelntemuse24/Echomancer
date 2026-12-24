@@ -399,14 +399,21 @@ class Speaker:
             prosody = ""
         elif raw_prosody == "G":
             prosody = "G"
+        elif raw_prosody == "fujisaki-v1":
+            prosody = "fujisaki-v1"
         else:
             return JSONResponse(
                 {"ok": False, "error": "prosody is not supported"},
                 status_code=400,
             )
         if prosody and self.runtime == "onnx":
+            needed = (
+                "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
+                if prosody == "fujisaki-v1"
+                else "prosody G needs KOKORO_RUNTIME=torch"
+            )
             return JSONResponse(
-                {"ok": False, "error": "prosody G needs KOKORO_RUNTIME=torch"},
+                {"ok": False, "error": needed},
                 status_code=400,
             )
         recipe = item.get("master")

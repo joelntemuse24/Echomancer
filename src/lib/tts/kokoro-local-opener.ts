@@ -41,6 +41,7 @@ import { HEART_MAX_CHARS, HEART_PROVIDER_VOICE_ID } from "@/lib/tts/heart-voice"
 import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { KOKORO_SLOT_WAIT_MS } from "@/lib/tts/provider-slots";
+import { kokoroFujisakiEnabled } from "@/lib/tts/kokoro-fujisaki";
 import { isKokoroCpuProvider } from "@/lib/tts/section-size";
 import type { SynthesizeInput, SynthesizeResult } from "@/lib/tts/types";
 
@@ -134,6 +135,7 @@ export function kokoroLocalOpenerEnvSkipReason(
 ): string | null {
   if (!isKokoroCpuProvider(providerId)) return "not-kokoro";
   if (drewRuntimeLabel(env) !== "onnx") return "runtime";
+  if (kokoroFujisakiEnabled(env)) return "prosody";
   if (providerId === "drew" && drewProsodyRulesEnabled(env)) return "prosody";
   if (providerId === "arthur" && arthurProsodyRulesEnabled(env)) return "prosody";
   return null;

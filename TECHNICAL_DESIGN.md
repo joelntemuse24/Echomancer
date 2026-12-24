@@ -1351,35 +1351,24 @@ Deploy steps are in `docs/kokoro-onnx-runbook.md`. Walter stays
 on the length index: Walter's pack was not in the repo or on a volume, so
 `SOWELL_FIXED_STYLE_INDEX` stays unset and that cache key does not move.
 Arthur stays on the length-bucketed pack lookup. His default forward is
-Track 8 (`arthur_track8_forward` in `scripts/sowell/arthur.py`) on both
-`arthur.onnx` and the L4 PyTorch engine, and the take-home cache identity
-ends in `-fastMp3-alight1-t8p` so a `-t8` section, or an older `-fastMp3` take, is not replayed. Mid-sentence marks
-(`;` `:` `,` `—`) stay at duration boost 1.40. Full stops (`.` `!` `?`)
-use 2.00. One Kokoro duration frame is 25 ms, and 2.00 adds about 100 ms
-on a typical sentence-final stop after rounding. The container
-returns `x-kokoro-arthur-prosody: track8p` (from Arthur's ONNX manifest, or
-from the torch report when Track 8 ran). A missing header, or the previous
-`track8` proof, is not stored under `-t8p`. The ONNX graph bakes that
-forward, so the CPU ONNX fleet needs `export_arthur_onnx` again. Prosody G
-does not compose with Track 8, because G
-maps F0 frames with durations captured from `duration_proj` before Track 8
-reshapes them. While G is on, Arthur stays on stock infer and the cache
-key omits `-t8p`. Arthur G is `ARTHUR_PROSODY_RULES` only; Drew's flag does
-not turn it on. `DREW_PROSODY_RULES` (default
-off, take-home worker only) appends `-prosodyG` via `drewCacheVariant` and
-sends `prosody: "G"` on the Drew POST. The container edits F0 inside that
-same forward (`prosody_rules.py`, recipe G: accent 0.7, 3 st declination,
-exclamation register, yes/no final rise). Mr., Mrs., Ms., Dr., and etc.
-are not sentence breaks, because those phonemes have no period. A missing field is the stock
-forward and does not consult the container env, so an unruled cache key
-cannot store a ruled take. Walter and Heart never take the recipe. Unset
-the flag to roll back; the base key still finds the takes recorded before
-it. Deploy the app that returns `x-kokoro-prosody: G` before turning the
-flag on, or the worker rejects the audio instead of caching the stock take
-under the new key. With the flag on and `KOKORO_RUNTIME=onnx`, Drew
-sections stay on the L4. A hard L4 miss does not POST G to the ONNX CPU fleet, which
-answers `prosody G needs KOKORO_RUNTIME=torch`. The CPU Drew adapter
-refuses that POST with `Drew prosody G needs the L4 or KOKORO_RUNTIME=torch`.
+Fujisaki (`scripts/sowell/fujisaki.py`) on the L4 PyTorch engine. The
+take-home cache identity ends in `-fastMp3-alight1-fujisaki1`. Full stops
+keep the 2.00 duration boost. Commas are not lengthened. A paragraph-final
+stop is at least that full-stop pause plus 100 ms. The container returns
+`x-kokoro-prosody: fujisaki-v1`. Track 8 (`arthur_track8_forward`, proof
+`track8p`, suffix `-t8p`) is the rollback forward when `KOKORO_FUJISAKI=0`.
+The ONNX graph still bakes Track 8, and that runtime refuses
+`prosody: "fujisaki-v1"` because the export returns waveform and duration
+only. Drew, Heart, and Walter use the same Fujisaki forward and the same
+proof header. Their cache keys gain `-fujisaki1` and keep `-fastMp3`.
+`prepare_kokoro_text` keeps `\n\n`, and the duration planner treats a
+paragraph-final stop as its own pause tier. Yes/no questions rise on the
+last frames the predictor still marks above 110 Hz. wh-questions fall.
+An exclamation holds those frames within the 0.12 final drop.
+`KOKORO_FUJISAKI=0` restores Prosody G (`DREW_PROSODY_RULES`,
+`-prosodyG`, `x-kokoro-prosody: G`) and Arthur Track 8. With Fujisaki on
+and `KOKORO_RUNTIME=onnx`, every Kokoro voice stays on the L4. A hard L4
+miss does not POST the contour to the ONNX CPU fleet.
 
 ### Fish voice cloning + live HTTP stream
 
@@ -2214,9 +2203,10 @@ books or doubling provider calls:
   origin of `scripts/kokoro/server.py`. Loopback is allowed without
   `KOKORO_LOCAL=1`, so the four voice URLs stay on Modal. The path is off
   when `KOKORO_LOCAL=1`, because every section is already local. The worker
-  must be on `KOKORO_RUNTIME=onnx`: the local server is ONNX only. Drew
-  with `DREW_PROSODY_RULES` stays on Modal, because G is a torch hook the
-  local server refuses. `/health` must report the voice (`drew`, or
+  must be on `KOKORO_RUNTIME=onnx`: the local server is ONNX only. Fujisaki
+  stays on the L4, because the local ONNX server cannot edit F0. With
+  `KOKORO_FUJISAKI=0`, Drew with `DREW_PROSODY_RULES` stays on Modal,
+  because G is a torch hook the local server refuses. `/health` must report the voice (`drew`, or
   `af_heart` / `arthur` / `am_sowell`). The opener bearer is
   `KOKORO_TOKEN` when set; otherwise it uses that voice's Modal token.
   Only section 0 is spoken there, and it does not take a `kokoro` provider

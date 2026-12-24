@@ -16,6 +16,12 @@ import {
   KOKORO_PRONUNCIATION_SUFFIX,
   kokoroPronunciationMismatch,
 } from "@/lib/tts/kokoro-pronunciation";
+import {
+  KOKORO_FUJISAKI_SUFFIX,
+  kokoroFujisakiCpuBlocked,
+  kokoroFujisakiEnabled,
+  kokoroFujisakiMismatch,
+} from "@/lib/tts/kokoro-fujisaki";
 import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
 import {
   drewRuntimeLabel,
@@ -91,6 +97,7 @@ export function arthurProsodyRulesEnabled(env: KokoroEnv = process.env): boolean
 }
 
 export function arthurProsodyCpuBlocked(env: KokoroEnv = process.env): boolean {
+  if (kokoroFujisakiCpuBlocked(env)) return true;
   return arthurProsodyRulesEnabled(env) && arthurRuntimeLabel(env) === "onnx";
 }
 
@@ -98,6 +105,13 @@ export const ARTHUR_PROSODY_CPU_BLOCKED =
   "Arthur prosody G needs the L4 or KOKORO_RUNTIME=torch";
 
 export function arthurCacheVariant(env: KokoroEnv = process.env): string {
+  if (kokoroFujisakiEnabled(env)) {
+    const identity = arthurCacheIdentity(env);
+    const base = identity.endsWith(ARTHUR_PROSODY_CACHE_SUFFIX)
+      ? identity.slice(0, -ARTHUR_PROSODY_CACHE_SUFFIX.length)
+      : identity;
+    return `${base}${KOKORO_FUJISAKI_SUFFIX}`;
+  }
   if (!arthurProsodyRulesEnabled(env)) return arthurCacheIdentity(env);
   // Prosody G captures durations from `duration_proj` at the request speed
   // and maps F0 frames with those durations. Track 8 reshapes duration
@@ -143,7 +157,10 @@ export function arthurTakeMismatch(
   // `-t8p` is on the cache key only when G is off. A missing or stale
   // Track 8 header, including the previous `track8` proof, must not store
   // that audio under this key.
-  if (!arthurProsodyRulesEnabled(env)) {
+  if (kokoroFujisakiEnabled(env)) {
+    const fujisaki = kokoroFujisakiMismatch(headers, env);
+    if (fujisaki) return fujisaki;
+  } else if (!arthurProsodyRulesEnabled(env)) {
     const track8 = headers.get(ARTHUR_TRACK8_HEADER);
     if (track8 !== ARTHUR_TRACK8_PROSODY) {
       return `Arthur endpoint prosody was ${track8 ?? "unknown"}, not ${ARTHUR_TRACK8_PROSODY}. The audio was not stored.`;
@@ -152,7 +169,8 @@ export function arthurTakeMismatch(
   return kokoroPronunciationMismatch(headers);
 }
 
-export function arthurProsodyField(env: KokoroEnv = process.env): "G" | undefined {
+export function arthurProsodyField(env: KokoroEnv = process.env): "G" | "fujisaki-v1" | undefined {
+  if (kokoroFujisakiEnabled(env)) return "fujisaki-v1";
   return arthurProsodyRulesEnabled(env) ? "G" : undefined;
 }
 

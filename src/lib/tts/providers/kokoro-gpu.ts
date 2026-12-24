@@ -48,6 +48,12 @@ import {
   arthurProsodyRulesEnabled,
   arthurTakeMismatch,
 } from "@/lib/tts/arthur-voice";
+import {
+  kokoroFujisakiCpuBlocked,
+  kokoroFujisakiEnabled,
+  kokoroFujisakiField,
+  kokoroFujisakiMismatch,
+} from "@/lib/tts/kokoro-fujisaki";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
@@ -124,6 +130,7 @@ export function kokoroGpuRequiredForDrewProsody(
   if (!kokoroGpuEnabled(env)) return false;
   if (providerId === "drew") return drewProsodyCpuBlocked(env);
   if (providerId === "arthur") return arthurProsodyCpuBlocked(env);
+  if (providerId === "heart" || providerId === "sowell") return kokoroFujisakiCpuBlocked(env);
   return false;
 }
 
@@ -264,7 +271,7 @@ export async function synthesizeKokoroGpu(input: {
       ? drewProsodyField(env)
       : input.providerId === "arthur"
         ? arthurProsodyField(env)
-        : undefined;
+        : kokoroFujisakiField(env);
   // A split section is joined by the caller, so only a one-call section can
   // come back mastered — the same rule the CPU adapter uses.
   const master = pieces.length === 1 && kokoroContainerMasterEnabled(env);
@@ -305,7 +312,7 @@ async function oneGpuPiece(opts: {
   providerId: string;
   voice: string;
   speed: number;
-  prosody?: "G";
+  prosody?: "G" | "fujisaki-v1";
   master: boolean;
   env: NodeJS.ProcessEnv;
   jobId?: string;
@@ -379,7 +386,7 @@ async function oneGpuPiece(opts: {
       `Kokoro L4 runtime was ${runtime ?? "unknown"}, not ${KOKORO_GPU_RUNTIME}`
     );
   }
-  if (opts.providerId === "drew" || opts.providerId === "arthur") {
+  if (!kokoroFujisakiEnabled(opts.env) && (opts.providerId === "drew" || opts.providerId === "arthur")) {
     const ruled =
       opts.providerId === "drew"
         ? drewProsodyRulesEnabled(opts.env)
@@ -393,6 +400,8 @@ async function oneGpuPiece(opts: {
         "Kokoro L4 applied prosody G while the flag is off"
       );
     }
+  }
+  if (opts.providerId === "drew" || opts.providerId === "arthur") {
     // The L4 is torch even when this worker's CPU fleet is ONNX. Checking
     // the worker runtime here would reject every L4 Drew or Arthur take and
     // bounce the section back to CPU.
@@ -414,6 +423,8 @@ async function oneGpuPiece(opts: {
   } else {
     const pronunciation = kokoroPronunciationMismatch(response.headers);
     if (pronunciation) throw new KokoroGpuUnavailableError(pronunciation);
+    const fujisaki = kokoroFujisakiMismatch(response.headers, opts.env);
+    if (fujisaki) throw new KokoroGpuUnavailableError(fujisaki);
   }
   const take = parseKokoroBody(
     Buffer.from(await response.arrayBuffer()),

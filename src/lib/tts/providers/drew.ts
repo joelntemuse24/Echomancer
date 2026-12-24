@@ -28,9 +28,12 @@ import {
   DREW_PROSODY_CPU_BLOCKED,
   drewProsodyCpuBlocked,
   drewProsodyField,
-  drewProsodyRulesEnabled,
   drewTakeMismatch,
 } from "@/lib/tts/drew-voice";
+import {
+  KOKORO_FUJISAKI_CPU_BLOCKED,
+  kokoroFujisakiCpuBlocked,
+} from "@/lib/tts/kokoro-fujisaki";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
 import { fetchKokoroUntilReady } from "@/lib/tts/kokoro-busy";
@@ -44,7 +47,9 @@ async function onePiece(
 ): Promise<KokoroTake> {
   const token = process.env.DREW_TOKEN?.trim() || "";
   if (drewProsodyCpuBlocked()) {
-    throw new Error(DREW_PROSODY_CPU_BLOCKED);
+    throw new Error(
+      kokoroFujisakiCpuBlocked() ? KOKORO_FUJISAKI_CPU_BLOCKED : DREW_PROSODY_CPU_BLOCKED
+    );
   }
   // App speed. 1 is natural pace. The container multiplies by 0.88 once.
   const speed =
@@ -98,7 +103,12 @@ async function onePiece(
   }
   // The cache key already moved. Audio from a container that ignored the
   // field would be stored as G and replayed after the real rules ship.
-  if (drewProsodyRulesEnabled() && res.headers.get("x-kokoro-prosody") !== "G") {
+  if (drewProsodyField() === "fujisaki-v1" && res.headers.get("x-kokoro-prosody") !== "fujisaki-v1") {
+    throw new Error(
+      "Drew endpoint did not apply Fujisaki prosody. The audio was not stored."
+    );
+  }
+  if (drewProsodyField() === "G" && res.headers.get("x-kokoro-prosody") !== "G") {
     throw new Error(
       "Drew endpoint did not apply prosody G. The audio was not stored."
     );

@@ -188,11 +188,20 @@ def prepare_kokoro_text(text: str) -> str:
     """Quotes, outline headings, then glued tokens. Whitespace collapses last.
 
     Roman detection needs the line breaks, so it runs before the collapse.
+    A blank line stays as ``\\n\\n`` so the duration planner can give a
+    paragraph a longer pause than a full stop. Other whitespace still
+    collapses to one space.
     """
     folded = fold_quotes(str(text))
     headed = expand_roman_headings(folded)
     split = split_letter_number_tokens(headed)
-    return " ".join(split.split())
+    paragraphs = [" ".join(part.split()) for part in re.split(r"\n\s*\n", split)]
+    joined = "\n\n".join(part for part in paragraphs if part)
+    # A trailing blank line is the paragraph-end signal for a chunk that
+    # was cut on that break. Dropping it would leave only a full-stop pause.
+    if joined and re.search(r"\n\s*\n\s*$", split):
+        joined += "\n\n"
+    return joined
 
 
 def install_pronunciations(g2p: object) -> None:

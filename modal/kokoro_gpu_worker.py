@@ -506,6 +506,8 @@ class GpuSpeaker:
             prosody = ""
         elif raw_prosody == "G":
             prosody = "G"
+        elif raw_prosody == "fujisaki-v1":
+            prosody = "fujisaki-v1"
         else:
             return JSONResponse(
                 {"ok": False, "error": "prosody is not supported"},
