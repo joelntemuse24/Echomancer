@@ -38,6 +38,19 @@ REQUIRED = (
     "bitrate",
 )
 FAST_ENCODE_PLAN = "fast-encode"
+# Arthur-only proof. An older container still returns ``fast-encode``, and the
+# worker drops that MP3 so the new cache key is not filled with the old encode.
+ARTHUR_LIGHT_PLAN = "arthur-light-v1"
+ARTHUR_LIGHT_CHAIN = "arthur"
+# Approved light curve. It runs before the loudness gain: the compressor
+# attenuates speech peaks (makeup 1), so gain is measured on this output.
+ARTHUR_LIGHT_CURVE = (
+    "equalizer=f=120:t=q:w=0.8:g=2.0,"
+    "equalizer=f=260:t=q:w=1.2:g=-2.5,"
+    "equalizer=f=3000:t=q:w=0.8:g=1.5,"
+    "highshelf=f=7500:g=-2.0,"
+    "acompressor=threshold=-20dB:ratio=2.2:attack=15:release=140:knee=6:makeup=1"
+)
 DEFAULT_SAMPLE_RATE = 44100
 DEFAULT_BITRATE = "128k"
 DEFAULT_TARGET_TP = -1.5
@@ -308,6 +321,42 @@ def fast_encode_af(gain_db: float, true_peak_db: float) -> str:
     )
 
 
+def arthur_light_requested(recipe: dict) -> bool:
+    """True only when the recipe names the Arthur light curve."""
+    return recipe.get("chain") == ARTHUR_LIGHT_CHAIN
+
+
+def arthur_light_af(gain_db: float, true_peak_db: float) -> str:
+    """Approved Arthur curve, then the same gain and limiter as the fast encode."""
+    return f"{ARTHUR_LIGHT_CURVE},{fast_encode_af(gain_db, true_peak_db)}"
+
+
+def render_af_wav(wav: bytes, af: str, timeout: float) -> bytes:
+    """One ffmpeg pass that writes filtered 16-bit mono WAV bytes."""
+    with tempfile.TemporaryDirectory(prefix="kokoro-curve-") as tmp:
+        src, out = Path(tmp) / "in.wav", Path(tmp) / "out.wav"
+        src.write_bytes(wav)
+        _checked(
+            ["-i", str(src), "-af", af, "-ac", "1", "-c:a", "pcm_s16le", str(out)],
+            timeout,
+        )
+        data = out.read_bytes()
+    if len(data) < 44:
+        raise MasterError("filtered audio is empty")
+    return data
+
+
+def arthur_light_gain_db(wav: bytes, timeout: float = 120.0) -> float:
+    """Gain from loudness measured after the Arthur curve, not from the raw WAV.
+
+    The curve drops integrated loudness, so a gain taken from the raw take
+    would ship the book several LU quiet. The meter is the same gated
+    integrated loudness the fast encode uses.
+    """
+    curved = render_af_wav(wav, ARTHUR_LIGHT_CURVE, timeout)
+    return loudness_gain_db(curved)
+
+
 def master_wav(wav: bytes, seconds: float, recipe: dict, timeout: float = 120.0) -> tuple[bytes, dict]:
     """Delivery MP3 bytes and a small report. Raises MasterError.
 
@@ -318,7 +367,10 @@ def master_wav(wav: bytes, seconds: float, recipe: dict, timeout: float = 120.0)
     rate = str(int(recipe.get("sampleRate") or DEFAULT_SAMPLE_RATE))
     bitrate = _bitrate(recipe)
     target_tp = float(recipe.get("targetTp") if recipe.get("targetTp") is not None else DEFAULT_TARGET_TP)
-    gain_db = loudness_gain_db(wav)
+    arthur = arthur_light_requested(recipe)
+    gain_db = arthur_light_gain_db(wav, timeout) if arthur else loudness_gain_db(wav)
+    af = arthur_light_af(gain_db, target_tp) if arthur else fast_encode_af(gain_db, target_tp)
+    plan = ARTHUR_LIGHT_PLAN if arthur else FAST_ENCODE_PLAN
     with tempfile.TemporaryDirectory(prefix="kokoro-master-") as tmp:
         src, out = Path(tmp) / "in.wav", Path(tmp) / "out.mp3"
         src.write_bytes(wav)
@@ -328,7 +380,7 @@ def master_wav(wav: bytes, seconds: float, recipe: dict, timeout: float = 120.0)
             "-ac",
             "1",
             "-af",
-            fast_encode_af(gain_db, target_tp),
+            af,
             "-ar",
             rate,
             "-c:a",
@@ -345,4 +397,4 @@ def master_wav(wav: bytes, seconds: float, recipe: dict, timeout: float = 120.0)
         data = out.read_bytes()
     if len(data) < 1000:
         raise MasterError("mastered audio is empty")
-    return data, {"plan": FAST_ENCODE_PLAN, "gainDb": round(gain_db, 3)}
+    return data, {"plan": plan, "gainDb": round(gain_db, 3)}

@@ -17,7 +17,6 @@ import {
   kokoroPronunciationMismatch,
 } from "@/lib/tts/kokoro-pronunciation";
 import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
-import { KOKORO_FAST_MP3_CACHE_SUFFIX } from "@/lib/tts/kokoro-master";
 import {
   drewRuntimeLabel,
   isKokoroRuntimeMismatch,
@@ -63,8 +62,11 @@ export function arthurRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torc
  * G is on: G stays on stock infer, so {@link arthurCacheVariant} omits
  * `-t8p` and appends `-prosodyG`.
  */
-/** Fast loudness-matched MP3 encode. Bumped so loudnormed takes are not replayed. */
-export const ARTHUR_MASTER_CACHE_SUFFIX = KOKORO_FAST_MP3_CACHE_SUFFIX;
+/**
+ * Arthur light-curve delivery encode. Bumped off `-fastMp3` so an older
+ * loudness-matched take is not replayed under the new curve.
+ */
+export const ARTHUR_MASTER_CACHE_SUFFIX = "-fastMp3-alight1";
 /** Track 8 with the longer full-stop pause. Earlier `-t8` takes must not replay. */
 export const ARTHUR_PROSODY_CACHE_SUFFIX = "-t8p";
 /** Header a Track 8 container returns. Same value as the ONNX manifest. */

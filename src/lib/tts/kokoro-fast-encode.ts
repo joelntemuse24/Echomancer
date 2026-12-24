@@ -101,8 +101,36 @@ export function kokoroFastEncodeAf(gainDb: number, targetTp: number): string {
   return `volume=${gainDb.toFixed(3)}dB,alimiter=limit=${limit.toFixed(5)}:attack=5:release=50:level=false`;
 }
 
+/**
+ * Approved Arthur light curve. It runs before the loudness gain. The
+ * compressor uses makeup 1, so the gain is measured on this output.
+ */
+export const ARTHUR_LIGHT_CURVE =
+  "equalizer=f=120:t=q:w=0.8:g=2.0,equalizer=f=260:t=q:w=1.2:g=-2.5,equalizer=f=3000:t=q:w=0.8:g=1.5,highshelf=f=7500:g=-2.0,acompressor=threshold=-20dB:ratio=2.2:attack=15:release=140:knee=6:makeup=1";
+
+/** Arthur curve, then the same gain and limiter as {@link kokoroFastEncodeAf}. */
+export function arthurLightEncodeAf(gainDb: number, targetTp: number): string {
+  return `${ARTHUR_LIGHT_CURVE},${kokoroFastEncodeAf(gainDb, targetTp)}`;
+}
+
 function ffmpegBin(env: NodeJS.ProcessEnv = process.env): string {
   return env.FFMPEG_PATH?.trim() || env.FFMPEG_BIN?.trim() || "ffmpeg";
+}
+
+/** Filtered 16-bit mono WAV. Null when ffmpeg fails. */
+async function renderAfWav(
+  src: string,
+  af: string,
+  dest: string,
+  env: NodeJS.ProcessEnv
+): Promise<Buffer | null> {
+  try {
+    await runFfmpeg(["-i", src, "-af", af, "-ac", "1", "-c:a", "pcm_s16le", dest], 30_000, env);
+    const curved = await readFile(dest);
+    return curved.length >= 44 ? curved : null;
+  } catch {
+    return null;
+  }
 }
 
 function runFfmpeg(args: string[], timeoutMs: number, env: NodeJS.ProcessEnv): Promise<void> {
@@ -141,20 +169,28 @@ export async function encodeKokoroWavFast(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<Buffer | null> {
   if (wav.length < 44) return null;
-  void chain;
   const dir = await mkdtemp(path.join(tmpdir(), "kokoro-fast-"));
   const src = path.join(dir, "in.wav");
   const out = path.join(dir, "out.mp3");
   try {
     await writeFile(src, wav);
-    const gainDb = loudnessGainDb(wav);
+    const arthur = chain === "arthur";
+    let gainDb = loudnessGainDb(wav);
+    if (arthur) {
+      const curved = await renderAfWav(src, ARTHUR_LIGHT_CURVE, path.join(dir, "curve.wav"), env);
+      if (!curved) return null;
+      // Measure after the curve. A gain from the raw WAV ships Arthur quiet.
+      gainDb = loudnessGainDb(curved);
+    }
     const args = [
       "-i",
       src,
       "-ac",
       "1",
       "-af",
-      kokoroFastEncodeAf(gainDb, kokoroFastEncodeTargetTp()),
+      arthur
+        ? arthurLightEncodeAf(gainDb, kokoroFastEncodeTargetTp())
+        : kokoroFastEncodeAf(gainDb, kokoroFastEncodeTargetTp()),
       "-ar",
       String(MASTER_OUTPUT_SAMPLE_RATE),
       "-c:a",

@@ -11,6 +11,7 @@
 import {
   type KokoroTake,
   kokoroContainerMasterEnabled,
+  KOKORO_ARTHUR_LIGHT_PLAN,
   kokoroMasterRecipe,
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
@@ -101,7 +102,11 @@ async function onePiece(
     const mismatch = arthurTakeMismatch(res.headers, speed);
     if (mismatch) throw new Error(mismatch);
   }
-  const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
+  const take = parseKokoroBody(
+    Buffer.from(await res.arrayBuffer()),
+    res.headers,
+    KOKORO_ARTHUR_LIGHT_PLAN
+  );
   const audio = take.wav;
   if (audio.length < 44) throw new Error("Arthur returned empty audio");
   return take;

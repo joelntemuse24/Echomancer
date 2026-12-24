@@ -23,6 +23,10 @@ import {
 export const KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle";
 /** Container header value for a loudness-matched MP3, not a loudnorm pass. */
 export const KOKORO_FAST_ENCODE_PLAN = "fast-encode";
+/** Arthur light-curve proof. An older ``fast-encode`` MP3 is not stored. */
+export const KOKORO_ARTHUR_LIGHT_PLAN = "arthur-light-v1";
+/** Recipe indicator. Drew, Heart, and Walter recipes omit this field. */
+export const KOKORO_ARTHUR_MASTER_CHAIN = "arthur";
 /** Bumped so a loudnormed Kokoro take is not replayed as a fast encode. */
 export const KOKORO_FAST_MP3_CACHE_SUFFIX = "-fastMp3";
 
@@ -31,6 +35,8 @@ export type KokoroMasterRecipe = {
   targetTp: number;
   sampleRate: number;
   bitrate: string;
+  /** Present only for Arthur. Containers apply the light curve when this is set. */
+  chain?: typeof KOKORO_ARTHUR_MASTER_CHAIN;
 };
 
 /**
@@ -50,21 +56,29 @@ export function kokoroContainerMasterEnabled(env: NodeJS.ProcessEnv = process.en
 }
 
 /**
- * Loudness-matched MP3 encode. Every Kokoro voice, Arthur included, uses the
- * −1.5 dBTP ceiling. No loudnorm graphs are sent.
+ * Loudness-matched MP3 encode. Every Kokoro voice uses the −1.5 dBTP ceiling.
+ * Arthur also carries `chain: "arthur"` so the container applies the light
+ * curve. Drew, Heart, and Walter recipes stay the four-field fast encode.
+ * No loudnorm graphs are sent.
  */
 export function kokoroMasterRecipe(
   env: NodeJS.ProcessEnv = process.env,
   chain: string = "podcast"
 ): KokoroMasterRecipe {
   void env;
-  void chain;
-  return {
+  const recipe: KokoroMasterRecipe = {
     encode: "fast",
     targetTp: MASTER_LOUDNORM_TP,
     sampleRate: MASTER_OUTPUT_SAMPLE_RATE,
     bitrate: MASTER_OUTPUT_MP3_BITRATE,
   };
+  if (chain === KOKORO_ARTHUR_MASTER_CHAIN) recipe.chain = KOKORO_ARTHUR_MASTER_CHAIN;
+  return recipe;
+}
+
+/** Plan a container must return before its MP3 is stored for this voice. */
+export function kokoroMasterPlanForProvider(providerId: string): string {
+  return providerId === "arthur" ? KOKORO_ARTHUR_LIGHT_PLAN : KOKORO_FAST_ENCODE_PLAN;
 }
 
 /** Recipe for a Kokoro provider id (`arthur` vs Drew / Heart / Walter). */
@@ -83,8 +97,14 @@ export type KokoroTake = { wav: Buffer; mastered?: Buffer };
  * does not add up is an error, not a guess. An older container that still
  * ran loudnorm is ignored: the WAV is kept and this worker encodes it, so
  * section 0 and later sections stay on the same loudness.
+ * Arthur accepts only {@link KOKORO_ARTHUR_LIGHT_PLAN}. A stale container
+ * that still returns `fast-encode` keeps the WAV, and this worker encodes it.
  */
-export function parseKokoroBody(body: Buffer, headers: Headers): KokoroTake {
+export function parseKokoroBody(
+  body: Buffer,
+  headers: Headers,
+  expectedPlan: string = KOKORO_FAST_ENCODE_PLAN
+): KokoroTake {
   const type = (headers.get("content-type") || "").split(";")[0]!.trim();
   if (type !== KOKORO_BUNDLE_CONTENT_TYPE) return { wav: body };
   const mp3 = Number(headers.get("x-kokoro-mp3-bytes"));
@@ -99,7 +119,7 @@ export function parseKokoroBody(body: Buffer, headers: Headers): KokoroTake {
     throw new Error("Kokoro bundle lengths do not match its body");
   }
   const plan = (headers.get("x-kokoro-master") || "").trim();
-  const acceptMp3 = mp3 > 0 && plan === KOKORO_FAST_ENCODE_PLAN;
+  const acceptMp3 = mp3 > 0 && plan === expectedPlan;
   return {
     wav: body.subarray(mp3),
     ...(acceptMp3 ? { mastered: body.subarray(0, mp3) } : {}),
