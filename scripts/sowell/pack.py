@@ -30,7 +30,7 @@ SOWELL_VOICE_ID = "am_sowell"
 SOWELL_FIXED_STYLE_INDEX: int | None = None
 # Drew is its own fine-tuned kmodel, not a pack on stock Kokoro. See drew.py.
 DREW_VOICE_ID = "drew"
-# Arthur is its own fine-tuned kmodel, British phonemes. See arthur.py.
+# Arthur is stock Kokoro with his own pack and British phonemes. See arthur.py.
 ARTHUR_VOICE_ID = "arthur"
 _VOICE_ALIASES = {
     "sowell": SOWELL_VOICE_ID,

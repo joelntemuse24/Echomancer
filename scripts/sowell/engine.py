@@ -62,7 +62,6 @@ from arthur import (
     arthur_style_row,
     arthur_track8_forward,
     check_arthur_assets,
-    load_kmodel as load_arthur_kmodel,
     load_voice_pack as load_arthur_voice_pack,
 )
 from style import fixed_style_index, pin_style
@@ -251,7 +250,7 @@ class SowellEngine:
             return False
 
     def load_arthur(self) -> bool:
-        """Load Arthur's kmodel and pack now. False when the volume is absent."""
+        """Attach Arthur's British pipeline to the stock model. False when the pack is absent."""
         with self._lock:
             return self._load_arthur_locked()
 
@@ -259,14 +258,18 @@ class SowellEngine:
         if self._arthur_pipes is not None:
             return True
         try:
+            if not self._pipelines:
+                raise ArthurPackError("stock Kokoro is not loaded")
             assets = check_arthur_assets()
-            model = load_arthur_kmodel(assets.kmodel)
-            if self._device != "cpu":
-                model = model.to(device=self._device, dtype=torch.float32)
+            # Same stock KModel Walter and Heart already loaded, already on
+            # this engine's device and in eval mode. A second copy would
+            # double the snapshot. Speak holds `_lock`, so the shared graph
+            # is not reentered.
+            model = self._pipelines["a"].model
             pack = load_arthur_voice_pack(assets.voice)
             pipeline_cls = kpipeline()
 
-            # Arthur speaks British English.
+            # Arthur speaks British English. The American pipeline keeps lang_code "a".
             arthur_pipeline = pipeline_cls(
                 lang_code=ARTHUR_LANG_CODE, repo_id=PINNED_REPO, model=model
             )
@@ -311,12 +314,16 @@ class SowellEngine:
                     raise DrewPackError(self._drew_error or "Drew is not loaded")
                 voice_id = DREW_VOICE_ID
             elif voice == ARTHUR_VOICE_ID:
+                if self._arthur_pipes is None and not self._pipelines:
+                    self._load_locked(pack_path, manifest_file)
                 if not self._load_arthur_locked():
                     raise ArthurPackError(self._arthur_error or "Arthur is not loaded")
                 voice_id = ARTHUR_VOICE_ID
             else:
                 voice_id = canonical_kokoro_voice(voice)
                 if voice_id == ARTHUR_VOICE_ID:
+                    if self._arthur_pipes is None and not self._pipelines:
+                        self._load_locked(pack_path, manifest_file)
                     if not self._load_arthur_locked():
                         raise ArthurPackError(self._arthur_error or "Arthur is not loaded")
                 elif not self._pipelines or voice_id not in self._packs:
@@ -381,8 +388,8 @@ class SowellEngine:
             # fp32 only. fp16 on this model produced non-finite audio.
             model = model.to(device=self._device, dtype=torch.float32)
         self._threads = apply_thread_budget()
-        # One model. American phonemes for Walter and Heart. Arthur has his
-        # own British pipeline on the fine-tuned checkpoint.
+        # One stock model. American phonemes for Walter and Heart. Arthur
+        # wraps this same model in a British pipeline.
         self._pipelines = {
             "a": KPipeline(lang_code="a", repo_id=PINNED_REPO, model=model),
         }

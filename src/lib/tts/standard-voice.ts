@@ -3,7 +3,7 @@
  *
  *   Drew      → fine-tuned Kokoro-82M, own kmodel (catalog id `drew`, default)
  *   Esther    → Kokoro `af_heart` (catalog id `heart`) when that endpoint is set
- *   Arthur    → fine-tuned British male Kokoro when that endpoint is set
+ *   Arthur    → stock Kokoro-82M, British male, when that endpoint is set
  *
  * **Andrew is retired.** Catalog id `standard` was Edge
  * `en-US-AndrewNeural`. Drew replaced him: it is the default for new books

@@ -256,30 +256,40 @@ def _arthur_track8_wrapper():
 
 
 def export_arthur(out_dir: Path) -> Path:
-    """Arthur's checkpoint and pack from the mounted volume.
+    """Stock Kokoro weights and Arthur's pack.
 
     The pack is written length-bucketed (`pin_style` with index None), so
     ONNX indexes `pack[phoneme_count - 1]` the same way the torch engine does.
-    The graph is Track 8 (`arthur_track8_forward`), not stock
-    `KModel.forward_with_tokens`.
+    The graph is Track 8 (`arthur_track8_forward`) on the pinned
+    `kokoro-v1_0` checkpoint, not stock `KModel.forward_with_tokens`.
     """
+    from huggingface_hub import hf_hub_download
+
     from arthur import ARTHUR_TRACK8_PROSODY, check_arthur_assets, load_voice_pack
+    from pack import PINNED_REPO, PINNED_REVISION, PINNED_WEIGHTS
 
     assets = check_arthur_assets()
     pack = load_voice_pack(assets.voice)
     write_pack(pack, None, out_dir / "arthur.npy")
     export_kmodel(
-        str(assets.kmodel),
+        None,
         out_dir / ARTHUR_MODEL_FILE,
         pack[0],
         wrapper_cls=_arthur_track8_wrapper(),
+    )
+    stock = Path(
+        hf_hub_download(
+            repo_id=PINNED_REPO,
+            filename=PINNED_WEIGHTS,
+            revision=PINNED_REVISION,
+        )
     )
     return write_manifest(
         out_dir,
         [ARTHUR_MODEL_FILE, "arthur.npy"],
         {
             "kind": "arthur",
-            "kmodelSha256": sha256(assets.kmodel),
+            "kmodelSha256": sha256(stock),
             "voiceSha256": sha256(assets.voice),
             "styleIndex": None,
             "prosody": ARTHUR_TRACK8_PROSODY,
