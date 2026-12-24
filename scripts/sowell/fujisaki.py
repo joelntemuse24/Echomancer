@@ -21,8 +21,9 @@ from __future__ import annotations
 import hashlib
 import math
 import os
-import re
 from typing import Mapping, Sequence
+
+from prosody_rules import _split_sentences
 
 # Proof value. The take-home cache suffix and ``x-kokoro-prosody`` use this
 # same id, so a container that did not run this forward cannot fill the key.
@@ -58,11 +59,15 @@ STATEMENT_FINAL_VOWEL = 0.85
 # stretch every TGSpeechBox filter to twice its real time.
 FRAME_MS = 25.0
 FPS_F0 = 80.0
-# The predictor marks the release of a stop near 99 Hz and then 0. Frames
-# above this are the ones the decoder still voices, and the yes/no rise
-# has to land there. A rise written on the vowel token's collapsed tail
-# is not heard: Praat on "Does the current ever stop?" still fell.
-CLEAR_VOICED_HZ = 110.0
+# Voiced floor for the yes/no rise and the exclamation hold. 50 Hz sits
+# above unvoiced noise and below a male phrase end. Drew's median is about
+# 107 Hz, so a 110 Hz gate skipped his audible ending and rewrote an
+# earlier frame. Heart's stop release falls from about 140 Hz to 99 Hz;
+# that cliff is dropped separately, because 99 Hz is still above this floor.
+VOICED_FLOOR_HZ = 50.0
+# Heart "stop" drops about 6 st in one step (140 Hz to 99 Hz). A male
+# decline moves a fraction of a semitone per frame, down through 75–90 Hz.
+RELEASE_DROP_ST = 4.0
 
 # Gentle phrase-final lengthening. en-us nucleus scale 1.22 on a short vowel
 # is about this window; the cap keeps a long vowel from dragging.
@@ -300,11 +305,17 @@ def _edit_span(contour, accents, kind, clause, phonemes, chars, durs, frame_offs
 
 
 def _sentence_texts(text: str) -> list[str]:
+    """Sentence texts, using the same abbreviation breaks as Prosody G.
+
+    ``Mr.``, ``Mrs.``, ``Ms.``, ``Dr.``, and ``etc.`` have no period in the
+    misaki phonemes. Splitting the graphemes there made the text count
+    disagree with the phoneme stops, and the whole run was then classified
+    from its final punctuation.
+    """
     stripped = text.strip()
     if not stripped:
         return []
-    parts = re.findall(r".+?(?:[.!?]+|$)", stripped)
-    return [part.strip() for part in parts if part.strip()]
+    return [part.strip() for part in _split_sentences(stripped) if part.strip()]
 
 
 def _sentence_spans(text, phonemes, chars, durs, frame_count):
@@ -385,19 +396,44 @@ def _final_vowel_frames(phonemes, chars, durs, frame_count):
     return np.flatnonzero(token_at == last_vowel)
 
 
+def _audible_voiced_frames(original):
+    """Frames the decoder still voices, excluding a collapsed stop release.
+
+    The floor is 50 Hz so a male ending at 75–90 Hz stays in the tail.
+    A trailing cliff of at least ``RELEASE_DROP_ST`` is the Heart release
+    (about 140 Hz down to 99 Hz) and is left out: raising those frames
+    made Praat track the decoded ending near 80 Hz.
+    """
+    import numpy as np
+
+    voiced = np.flatnonzero(original > VOICED_FLOOR_HZ)
+    if voiced.size < 2:
+        return voiced
+    for index in range(voiced.size - 1, 0, -1):
+        previous = float(original[voiced[index - 1]])
+        current = float(original[voiced[index]])
+        if previous <= 1.0 or current <= 1.0:
+            continue
+        drop_st = 12.0 * float(np.log2(previous / current))
+        if drop_st >= RELEASE_DROP_ST:
+            return voiced[:index]
+    return voiced
+
+
 def _hold_question_rise(edited, original):
     """Rise across the last clearly voiced frames of the final syllable.
 
     Measured on Heart: the audible end of "stop" is the stress contour,
     which Kokoro already falls. The ``ɑ`` token is voiced for only its
-    first frames, then the release drops under 110 Hz and the ``/p/`` is
+    first frames, then the release drops in one cliff and the ``/p/`` is
     unvoiced. Raising those collapsed frames does not move the decoded
-    pitch. Raising the last clear frames does: Praat then tracks a
-    sustained rise through the end of the syllable.
+    pitch. Raising the last audible frames does: Praat then tracks a
+    sustained rise through the end of the syllable. The same tail is used
+    when the phrase sits under 110 Hz, which is Drew's median.
     """
     import numpy as np
 
-    clear = np.flatnonzero(original > CLEAR_VOICED_HZ)
+    clear = _audible_voiced_frames(original)
     if clear.size < 4:
         return edited
     # About 200 ms at 80 Hz. Shorter than that, the decoder smooths the
@@ -422,7 +458,7 @@ def _hold_exclaim_ending(edited, original):
     """
     import numpy as np
 
-    clear = np.flatnonzero(original > CLEAR_VOICED_HZ)
+    clear = _audible_voiced_frames(original)
     if clear.size < 4:
         return edited
     span = min(16, int(clear.size))

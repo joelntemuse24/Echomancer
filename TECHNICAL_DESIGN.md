@@ -1363,7 +1363,8 @@ only. Drew, Heart, and Walter use the same Fujisaki forward and the same
 proof header. Their cache keys gain `-fujisaki1` and keep `-fastMp3`.
 `prepare_kokoro_text` keeps `\n\n`, and the duration planner treats a
 paragraph-final stop as its own pause tier. Yes/no questions rise on the
-last frames the predictor still marks above 110 Hz. wh-questions fall.
+last frames above a 50 Hz voiced floor, after a collapsed stop release is
+dropped. A male ending under 110 Hz stays in that tail. wh-questions fall.
 An exclamation holds those frames within the 0.12 final drop.
 `KOKORO_FUJISAKI=0` restores Prosody G (`DREW_PROSODY_RULES`,
 `-prosodyG`, `x-kokoro-prosody: G`) and Arthur Track 8. With Fujisaki on

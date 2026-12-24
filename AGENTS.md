@@ -630,7 +630,10 @@ speak waits on the gate (45 s) instead of returning 429 at once, which
 keeps the input slot busy and lets Modal start another L4. A 429 waits and
 retries the L4. A hard miss (5xx, timeout, network, header mismatch)
 keeps the rest of the tick on CPU, tries the local opener for section 0
-when that daemon is configured, and restores the CPU lane budget.
+when that daemon is configured, and restores the CPU lane budget, but only
+when the CPU fleet can speak the same prosody. With Fujisaki on and
+`KOKORO_RUNTIME=onnx`, that miss does not fall back to ONNX CPU or the
+local opener.
 Rolling master adoption loads that job's master `cpu_tasks` in one
 query, publishes only `done` rows while the pool is speaking, and walks
 the lowest indexes first in passes of 32. Claimed tasks are not HEADed
