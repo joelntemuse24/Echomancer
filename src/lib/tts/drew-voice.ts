@@ -17,6 +17,12 @@ import {
   KOKORO_PRONUNCIATION_SUFFIX,
   kokoroPronunciationMismatch,
 } from "@/lib/tts/kokoro-pronunciation";
+import {
+  KOKORO_FUJISAKI_SUFFIX,
+  kokoroFujisakiCpuBlocked,
+  kokoroFujisakiEnabled,
+  kokoroFujisakiMismatch,
+} from "@/lib/tts/kokoro-fujisaki";
 import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
 import { KOKORO_FAST_MP3_CACHE_SUFFIX } from "@/lib/tts/kokoro-master";
 
@@ -103,6 +109,7 @@ export function drewProsodyRulesEnabled(env: KokoroEnv = process.env): boolean {
  * A CPU fallback in this state would 400 with `prosody G needs KOKORO_RUNTIME=torch`.
  */
 export function drewProsodyCpuBlocked(env: KokoroEnv = process.env): boolean {
+  if (kokoroFujisakiCpuBlocked(env)) return true;
   return drewProsodyRulesEnabled(env) && drewRuntimeLabel(env) === "onnx";
 }
 
@@ -116,6 +123,7 @@ export const DREW_PROSODY_CPU_BLOCKED =
  */
 export function drewCacheVariant(env: KokoroEnv = process.env): string {
   const base = drewCacheIdentity(env);
+  if (kokoroFujisakiEnabled(env)) return `${base}${KOKORO_FUJISAKI_SUFFIX}`;
   if (!drewProsodyRulesEnabled(env)) return base;
   return `${base}${DREW_PROSODY_G_SUFFIX}`;
 }
@@ -141,7 +149,9 @@ export function drewTakeMismatch(
   if (runtime !== expectedRuntime) {
     return `Drew endpoint runtime was ${runtime ?? "unknown"}, not ${expectedRuntime}. The audio was not stored.`;
   }
-  return kokoroPronunciationMismatch(headers);
+  const pronunciation = kokoroPronunciationMismatch(headers);
+  if (pronunciation) return pronunciation;
+  return kokoroFujisakiMismatch(headers, env);
 }
 
 /**
@@ -181,7 +191,8 @@ export function kokoroFaultGaveUp(detail: string | null | undefined): string {
 }
 
 /** The request field, or nothing. Omitting it is how the container stays stock. */
-export function drewProsodyField(env: KokoroEnv = process.env): "G" | undefined {
+export function drewProsodyField(env: KokoroEnv = process.env): "G" | "fujisaki-v1" | undefined {
+  if (kokoroFujisakiEnabled(env)) return "fujisaki-v1";
   return drewProsodyRulesEnabled(env) ? "G" : undefined;
 }
 

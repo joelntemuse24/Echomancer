@@ -57,7 +57,7 @@ class RomanHeadings(unittest.TestCase):
     def test_paragraph_start(self) -> None:
         self.assertEqual(
             prepare_kokoro_text("A paragraph.\n\nIV. Next"),
-            "A paragraph. Four. Next",
+            "A paragraph.\n\nFour. Next",
         )
 
     def test_pronoun_i_in_running_text_stays(self) -> None:

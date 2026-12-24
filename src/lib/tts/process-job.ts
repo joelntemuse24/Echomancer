@@ -158,7 +158,7 @@ import {
   pronunciationCacheSuffix,
   type PronunciationEntry,
 } from "@/lib/tts/pronunciation-dict";
-import { HEART_CACHE_VARIANT } from "@/lib/tts/heart-voice";
+import { heartCacheVariant } from "@/lib/tts/heart-voice";
 import {
   drewCacheVariant,
   DREW_PROSODY_CPU_BLOCKED,
@@ -171,9 +171,14 @@ import {
   arthurCacheVariant,
   ARTHUR_PROSODY_CPU_BLOCKED,
 } from "@/lib/tts/arthur-voice";
+import {
+  KOKORO_FUJISAKI_CPU_BLOCKED,
+  kokoroFujisakiCpuBlocked,
+  kokoroFujisakiEnabled,
+} from "@/lib/tts/kokoro-fujisaki";
 import { releaseJobFlights, RemoteCallRefused } from "@/lib/remote/layer";
 import {
-  SOWELL_CACHE_VARIANT,
+  sowellCacheVariant,
   sowellBookLanes,
   sowellCallCap,
 } from "@/lib/tts/sowell-voice";
@@ -660,9 +665,9 @@ export function takehomeCacheVariant(
   // Paragraph-level packing with trimmed joins. Bumped so takes from the
   // per-sentence pipeline are never replayed.
   if (providerId === "paradee") return "paradee-paragraph-v1";
-  if (providerId === "sowell") return SOWELL_CACHE_VARIANT;
+  if (providerId === "sowell") return sowellCacheVariant();
   if (providerId === "arthur") return arthurCacheVariant();
-  if (providerId === "heart") return HEART_CACHE_VARIANT;
+  if (providerId === "heart") return heartCacheVariant();
   if (providerId === "drew") return drewCacheVariant();
   return usesNarrationPauseScript(providerId) ? "fish-cues-oneshot-v1" : "";
 }
@@ -2322,12 +2327,15 @@ async function runClaimedTick(
    * Every Kokoro book sends section 0 straight to the L4. That POST restores
    * the GPU snapshot and returns section 0 audio in one request. Later
    * sections follow once this tick's first L4 reply has landed. A hard miss
-   * falls back to the local opener and the CPU fleet, except Drew or Arthur
-   * with prosody G on an ONNX CPU fleet, which stays on the L4.
+   * falls back to the local opener and the CPU fleet, except when the CPU
+   * fleet cannot speak the same prosody. Fujisaki on an ONNX CPU fleet
+   * stays on the L4, and so does Drew or Arthur prosody G on rollback.
    */
   const gpuEligible = kokoroBook && kokoroGpuEnabled();
-  // ONNX CPU cannot apply Drew prosody G. When the L4 is configured, a miss
-  // stays on the L4 instead of POSTing G to a fleet that answers 400.
+  // ONNX CPU cannot apply Fujisaki, or Drew prosody G on rollback. When the
+  // L4 is configured, a miss stays on the L4 instead of POSTing a contour
+  // the CPU fleet refuses.
+
   const gpuRequired = kokoroGpuRequiredForDrewProsody(providerId);
   let gpuGaveUp = false;
   let gpuConfirmedThisTick = false;
@@ -4353,8 +4361,9 @@ async function runClaimedTick(
               return {
                 result: {
                   ok: false as const,
-                  error:
-                    providerId === "arthur"
+                  error: kokoroFujisakiCpuBlocked()
+                    ? KOKORO_FUJISAKI_CPU_BLOCKED
+                    : providerId === "arthur"
                       ? ARTHUR_PROSODY_CPU_BLOCKED
                       : DREW_PROSODY_CPU_BLOCKED,
                 },
@@ -4376,10 +4385,11 @@ async function runClaimedTick(
                   return {
                     result: {
                       ok: false as const,
-                      error:
-                    providerId === "arthur"
-                      ? ARTHUR_PROSODY_CPU_BLOCKED
-                      : DREW_PROSODY_CPU_BLOCKED,
+                      error: kokoroFujisakiCpuBlocked()
+                        ? KOKORO_FUJISAKI_CPU_BLOCKED
+                        : providerId === "arthur"
+                          ? ARTHUR_PROSODY_CPU_BLOCKED
+                          : DREW_PROSODY_CPU_BLOCKED,
                     },
                     store: async () => {},
                   };
@@ -4394,10 +4404,11 @@ async function runClaimedTick(
                     return {
                       result: {
                         ok: false as const,
-                        error:
-                    providerId === "arthur"
-                      ? ARTHUR_PROSODY_CPU_BLOCKED
-                      : DREW_PROSODY_CPU_BLOCKED,
+                        error: kokoroFujisakiCpuBlocked()
+                        ? KOKORO_FUJISAKI_CPU_BLOCKED
+                        : providerId === "arthur"
+                          ? ARTHUR_PROSODY_CPU_BLOCKED
+                          : DREW_PROSODY_CPU_BLOCKED,
                       },
                       store: async () => {},
                     };
@@ -4436,7 +4447,7 @@ async function runClaimedTick(
                 gpuGaveUp = true;
                 console.log(
                   gpuRequired
-                    ? `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "gpu miss"}); Drew prosody G stays off the ONNX CPU fleet`
+                    ? `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "gpu miss"}); ${kokoroFujisakiEnabled() ? "Fujisaki" : "Drew prosody G"} stays off the ONNX CPU fleet`
                     : `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "cpu fallback"}); remaining sections stay on CPU`
                 );
               }
@@ -4453,7 +4464,7 @@ async function runClaimedTick(
                   gpuGaveUp = true;
                   console.log(
                     gpuRequired
-                      ? `[Job ${jobId}] Kokoro L4 missed (${miss || "gpu miss"}); Drew prosody G stays off the ONNX CPU fleet`
+                      ? `[Job ${jobId}] Kokoro L4 missed (${miss || "gpu miss"}); ${kokoroFujisakiEnabled() ? "Fujisaki" : "Drew prosody G"} stays off the ONNX CPU fleet`
                       : `[Job ${jobId}] Kokoro L4 missed (${miss || "cpu fallback"}); remaining sections stay on CPU`
                   );
                 }

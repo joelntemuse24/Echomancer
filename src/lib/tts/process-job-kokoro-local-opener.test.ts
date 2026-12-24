@@ -62,6 +62,8 @@ beforeEach(async () => {
   process.env.TTS_SECTION_QA_ENABLED = "0";
   process.env.KOKORO_RUNTIME = "onnx";
   process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
+  // These cases cover the opener rollback. Fujisaki stays on the L4.
+  process.env.KOKORO_FUJISAKI = "0";
 });
 
 afterEach(() => {
@@ -70,6 +72,7 @@ afterEach(() => {
   delete process.env.TTS_SECTION_QA_ENABLED;
   delete process.env.KOKORO_RUNTIME;
   delete process.env.KOKORO_LOCAL_OPENER_URL;
+  delete process.env.KOKORO_FUJISAKI;
 });
 
 describe("Kokoro local opener on the take-home tick", () => {

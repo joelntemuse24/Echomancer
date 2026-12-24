@@ -122,6 +122,9 @@ def test_prosody_g_is_refused_on_the_onnx_runtime() -> None:
     assert result.json()["error"] == "prosody G needs KOKORO_RUNTIME=torch"
     unknown = handle_speak(engine, {"text": "hello", "prosody": "Z"})
     assert unknown.status == 400 and unknown.json()["error"] == "prosody is not supported"
+    fujisaki = handle_speak(engine, {"text": "hello", "voice": "drew", "prosody": "fujisaki-v1"})
+    assert fujisaki.status == 400
+    assert fujisaki.json()["error"] == "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
     assert engine.calls == []
 
 

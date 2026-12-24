@@ -358,7 +358,12 @@ class OnnxEngine:
 
     def speak(self, text: str, voice: str = SOWELL_VOICE_ID, speed: float = 1.0, prosody: str | None = None):
         started = time.perf_counter()
-        cleaned = prepare_kokoro_text(text)
+        if prosody == "fujisaki-v1":
+            # The exported graph returns waveform and duration only. F0 is
+            # inside the graph, so this runtime cannot apply the Fujisaki
+            # edit. Refusing keeps a stock take out of the Fujisaki cache key.
+            raise OnnxEngineError("prosody fujisaki-v1 needs KOKORO_RUNTIME=torch")
+        cleaned = " ".join(prepare_kokoro_text(text).split())
         if not cleaned:
             raise OnnxEngineError("empty text")
         if len(cleaned) > MAX_CHARS:

@@ -85,6 +85,14 @@ describe("L4 eligibility and lane budget", () => {
         DREW_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",
       })
+    ).toBe(true);
+    expect(
+      kokoroGpuRequiredForDrewProsody("heart", {
+        ...BASE,
+        KOKORO_FUJISAKI: "0",
+        DREW_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
     ).toBe(false);
   });
 
@@ -109,10 +117,26 @@ describe("L4 eligibility and lane budget", () => {
         ARTHUR_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",
       })
+    ).toBe(true);
+    expect(
+      kokoroGpuRequiredForDrewProsody("sowell", {
+        ...BASE,
+        KOKORO_FUJISAKI: "0",
+        ARTHUR_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
     ).toBe(false);
     expect(
       kokoroGpuRequiredForDrewProsody("arthur", {
         ...BASE,
+        DREW_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
+    ).toBe(true);
+    expect(
+      kokoroGpuRequiredForDrewProsody("arthur", {
+        ...BASE,
+        KOKORO_FUJISAKI: "0",
         DREW_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",
       })

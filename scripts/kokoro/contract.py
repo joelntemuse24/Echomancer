@@ -310,11 +310,19 @@ def handle_speak(
         prosody = ""
     elif raw_prosody == "G":
         prosody = "G"
+    elif raw_prosody == "fujisaki-v1":
+        prosody = "fujisaki-v1"
     else:
         return _json(400, {"ok": False, "error": "prosody is not supported"})
     if prosody:
-        # Same refusal the ONNX container gives: G is a torch forward hook.
-        return _json(400, {"ok": False, "error": "prosody G needs KOKORO_RUNTIME=torch"})
+        # ONNX exposes neither F0 nor a writable pred_dur. G and Fujisaki
+        # both edit those tensors on the torch forward.
+        needed = (
+            "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
+            if prosody == "fujisaki-v1"
+            else "prosody G needs KOKORO_RUNTIME=torch"
+        )
+        return _json(400, {"ok": False, "error": needed})
     recipe = item.get("master")
     if recipe is not None and not isinstance(recipe, dict):
         return _json(400, {"ok": False, "error": "master is not an object"})

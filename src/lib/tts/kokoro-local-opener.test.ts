@@ -20,6 +20,7 @@ import {
 
 const ENV = {
   WORKER: "1",
+  KOKORO_FUJISAKI: "0",
   KOKORO_RUNTIME: "onnx",
   KOKORO_LOCAL_OPENER_URL: "http://127.0.0.1:8794",
   DREW_TOKEN: "local-token",
@@ -50,6 +51,7 @@ function wavBody(): Buffer {
 let server: Server | null = null;
 
 afterEach(async () => {
+  delete process.env.KOKORO_FUJISAKI;
   resetKokoroLocalOpenerForTests();
   if (server) {
     await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -94,6 +96,9 @@ describe("Kokoro local opener", () => {
       arthur: true,
     };
     expect(kokoroLocalOpenerSkipReason("drew", health, ENV)).toBeNull();
+    expect(
+      kokoroLocalOpenerSkipReason("drew", health, { ...ENV, KOKORO_FUJISAKI: undefined })
+    ).toBe("prosody");
     expect(kokoroLocalOpenerSkipReason("heart", health, ENV)).toBeNull();
     expect(kokoroLocalOpenerSkipReason("arthur", health, ENV)).toBeNull();
     expect(kokoroLocalOpenerSkipReason("sowell", health, ENV)).toBe("voice-missing");
@@ -125,11 +130,13 @@ describe("Kokoro local opener", () => {
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthurCacheVariant());
     expect(takehomeCacheVariant("sowell", "sowell")).toBe(SOWELL_CACHE_VARIANT);
     delete process.env.KOKORO_RUNTIME;
+    delete process.env.KOKORO_FUJISAKI;
     delete process.env.KOKORO_LOCAL_OPENER_URL;
   });
 
   it("speaks Drew on the local daemon with the same speed and runtime headers", async () => {
     process.env.KOKORO_RUNTIME = "onnx";
+    process.env.KOKORO_FUJISAKI = "0";
     const seen: Record<string, unknown>[] = [];
     const url = await listen((req, body, res) => {
       if (req.url === "/health") {
@@ -144,6 +151,7 @@ describe("Kokoro local opener", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "fujisaki-v1",
       });
       res.end(wavBody());
     });
@@ -168,6 +176,7 @@ describe("Kokoro local opener", () => {
         "x-kokoro-voice": "af_heart",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "fujisaki-v1",
       });
       res.end(wavBody());
     });
@@ -233,6 +242,7 @@ describe("Kokoro local opener", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "fujisaki-v1",
       });
       res.end(wavBody());
     });
@@ -259,6 +269,7 @@ describe("Kokoro local opener", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "fujisaki-v1",
       });
       res.end(wavBody());
     });
