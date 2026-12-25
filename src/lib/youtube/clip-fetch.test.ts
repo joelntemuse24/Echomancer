@@ -1049,3 +1049,212 @@ describe("downloadYoutubeSection segment actor", () => {
     }
   });
 });
+
+function abortError(): Error {
+  return Object.assign(new Error("aborted"), { name: "AbortError" });
+}
+
+function hangUntilAbort(init?: RequestInit): Promise<Response> {
+  return new Promise((_, reject) => {
+    const signal = init?.signal;
+    if (!signal) {
+      reject(new Error("missing abort signal"));
+      return;
+    }
+    if (signal.aborted) {
+      reject(abortError());
+      return;
+    }
+    signal.addEventListener("abort", () => reject(abortError()), { once: true });
+  });
+}
+
+describe("downloadYoutubeSection racing", () => {
+  it("starts both actors, keeps the first success, and aborts the loser", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-race-win-"));
+    const starts: string[] = [];
+    const aborts: string[] = [];
+    let releaseSegment: () => void = () => {};
+    const segmentStarted = new Promise<void>((resolve) => {
+      releaseSegment = resolve;
+    });
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      expect(url).not.toContain(TOKEN);
+      if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        starts.push("segment");
+        releaseSegment();
+        return json({
+          data: { id: "run-seg-race", status: "RUNNING", usageTotalUsd: 0.09 },
+        });
+      }
+      if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        starts.push("link");
+        await segmentStarted;
+        return json({
+          data: { id: "run-link-race", status: "SUCCEEDED", defaultDatasetId: "ds-race", usageTotalUsd: 0.02 },
+        });
+      }
+      if (url.includes("/actor-runs/run-seg-race/abort")) {
+        aborts.push("segment");
+        return json({ data: {} });
+      }
+      if (url.includes("/actor-runs/run-seg-race") && !url.includes("waitForFinish")) {
+        return json({ data: { id: "run-seg-race", usageTotalUsd: 0.09 } });
+      }
+      if (url.includes("/actor-runs/run-seg-race")) return hangUntilAbort(init);
+      if (url.includes("/items")) {
+        return json([{ downloadUrl: "https://cdn.example/race.wav", filename: "race.wav" }]);
+      }
+      return new Response(Buffer.from("race-audio"), { status: 200 });
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 20,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 20,
+        mayFallback: async () => true,
+      });
+      expect(starts.sort()).toEqual(["link", "segment"]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.actor).toBe("link");
+      expect(result.usd).toBeCloseTo(0.11);
+      expect(aborts).toEqual(["segment"]);
+      expect(JSON.stringify(result)).not.toContain(TOKEN);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps waiting when the first actor fails and the other succeeds", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-race-recover-"));
+    const onFallback = vi.fn(async () => {});
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        return json({
+          data: {
+            id: "run-link-fail",
+            status: "FAILED",
+            statusMessage: "Sign in to confirm you're not a bot",
+            usageTotalUsd: 0.01,
+          },
+        });
+      }
+      if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return json({
+          data: {
+            id: "run-seg-ok",
+            status: "SUCCEEDED",
+            defaultKeyValueStoreId: "kv-seg-ok",
+            usageTotalUsd: 0.09,
+          },
+        });
+      }
+      if (url.includes("/key-value-stores/kv-seg-ok/keys")) {
+        return json({ data: { items: [{ key: "audio.wav" }] } });
+      }
+      if (url.includes("/key-value-stores/kv-seg-ok/records/")) {
+        return new Response(Buffer.from("segment-audio"), { status: 200 });
+      }
+      if (url.endsWith("/log")) return new Response("nothing useful", { status: 200 });
+      return json({});
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 20,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 20,
+        mayFallback: async () => true,
+        onFallback,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.actor).toBe("segment");
+      expect(result.usd).toBeCloseTo(0.1);
+      expect(onFallback).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports both failures with actorsTried 2 and summed spend", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-race-fail-"));
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        return json({
+          data: { id: "run-link-bad", status: "FAILED", statusMessage: "timeout", usageTotalUsd: 0.02 },
+        });
+      }
+      if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        return json({
+          data: { id: "run-seg-bad", status: "FAILED", statusMessage: "Video not found", usageTotalUsd: 0.05 },
+        });
+      }
+      if (url.endsWith("/log")) return new Response("nothing useful", { status: 200 });
+      return json({});
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 20,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        mayFallback: async () => true,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.actorsTried).toBe(2);
+      expect(result.usd).toBeCloseTo(0.07);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs only the primary actor when mayFallback is false", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-race-budget-"));
+    const posts: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes("/runs")) {
+        posts.push(url);
+        return json({
+          data: { id: "run-primary", status: "FAILED", statusMessage: "timeout", usageTotalUsd: 0.02 },
+        });
+      }
+      if (url.endsWith("/log")) return new Response("nothing useful", { status: 200 });
+      return json({});
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 20,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        mayFallback: async () => false,
+      });
+      expect(posts).toHaveLength(1);
+      expect(posts[0]).toContain("utils~youtube-link");
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.actorsTried).toBe(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

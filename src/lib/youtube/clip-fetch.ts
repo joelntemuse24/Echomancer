@@ -8,9 +8,11 @@
  *             source length, but YouTube's bot check can block it where the
  *             link actor gets through.
  *
- * The source length picks the primary actor (`clipActorOrder`); a classified
- * failure falls back to the other actor once. APIFY_TOKEN is sent as a bearer
- * header and is never logged.
+ * The source length picks the primary actor (`clipActorOrder`). When the daily
+ * budget allows both actors, they start together and the first valid clip wins;
+ * the loser is aborted. A tight budget runs only the primary actor. Callers
+ * that omit the budget check keep the older sequential fallback. APIFY_TOKEN
+ * is sent as a bearer header and is never logged.
  *
  * Segment-actor gotchas (benched 2026-10-02): the run reports SUCCEEDED even
  * when the video failed — the audio and the failure detail (`FAILED_<id>.json`)
@@ -231,9 +233,11 @@ type AttemptOpts = {
   wallMs: number;
   videoSeconds: number | null;
   fetchImpl: typeof fetch;
+  abortFetch: typeof fetch;
   probe: (file: string) => Promise<number | null>;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  fileStem: string;
 };
 
 async function listKeyValueKeys(
@@ -397,7 +401,7 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
 
   const abortRun = async () => {
     if (!runId) return;
-    await fetchImpl(`${API}/actor-runs/${runId}/abort`, {
+    await opts.abortFetch(`${API}/actor-runs/${runId}/abort`, {
       method: "POST",
       headers,
       signal: AbortSignal.timeout(5_000),
@@ -548,7 +552,7 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
       return fail("transient", body.buf.length, true);
     }
     const ext = (audio.filename.split(".").pop() || "m4a").replace(/[^\w]/g, "") || "m4a";
-    const file = path.join(opts.cwd, `audio.${ext}`);
+    const file = path.join(opts.cwd, `${opts.fileStem}.${ext}`);
     await writeFile(file, body.buf);
 
     const asked = opts.endSec - opts.startSec;
@@ -563,6 +567,17 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
     return { ok: true, file, bytes: body.buf.length, runId, usd, actor: opts.actor };
   } catch (err) {
     await abortRun();
+    if (runId && usd <= 0) {
+      try {
+        const billed = await opts.abortFetch(`${API}/actor-runs/${runId}`, {
+          headers,
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (billed.ok) rememberUsd(asRun(await billed.json()));
+      } catch {
+        // Best-effort: the abort already happened.
+      }
+    }
     const text = err instanceof Error ? err.message : "";
     const timed = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     console.info(
@@ -582,7 +597,7 @@ export async function downloadYoutubeSection(opts: {
   videoSeconds?: number | null;
   /** False skips the second actor. The caller passes the daily cap, including this clip's spend so far. */
   mayFallback?: (spentUsd: number) => Promise<boolean>;
-  /** Called once the backup actor is about to start. */
+  /** Sequential: backup actor is about to start. Racing: the first actor failed and the other is still running. */
   onFallback?: () => Promise<void> | void;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
@@ -591,10 +606,18 @@ export async function downloadYoutubeSection(opts: {
   sleep?: (ms: number) => Promise<void>;
 }): Promise<SectionDownload> {
   const transport = opts.fetchImpl ?? fetch;
-  const fetchImpl: typeof fetch = (input, init) => {
-    opts.signal?.throwIfAborted();
-    const signals = [opts.signal, init?.signal].filter((signal): signal is AbortSignal => signal != null);
-    return transport(input, { ...init, signal: signals.length ? AbortSignal.any(signals) : undefined });
+  const wrapFetch = (extra?: AbortSignal): typeof fetch => {
+    return (input, init) => {
+      opts.signal?.throwIfAborted();
+      extra?.throwIfAborted();
+      const signals = [opts.signal, extra, init?.signal].filter(
+        (signal): signal is AbortSignal => signal != null
+      );
+      return transport(input, {
+        ...init,
+        signal: signals.length ? AbortSignal.any(signals) : undefined,
+      });
+    };
   };
   const probe = opts.probeImpl ?? probeMediaDurationSec;
   const now = opts.now ?? Date.now;
@@ -609,23 +632,13 @@ export async function downloadYoutubeSection(opts: {
   const startSec = opts.startSec;
   const endSec = startSec + length;
 
-  let last: Extract<SectionDownload, { ok: false }> | null = null;
-  let totalUsd = 0;
-  for (let i = 0; i < order.length; i += 1) {
-    const actor = order[i]!;
-    if (i > 0 && opts.mayFallback && !(await opts.mayFallback(totalUsd))) {
-      console.info(`[yt-clip] apify fallback skipped budget spent=${totalUsd}`);
-      if (last) last = { ...last, actorsTried: order.length };
-      break;
-    }
-    if (i > 0) await opts.onFallback?.();
-    const why =
-      i === 0
-        ? actor === "segment"
-          ? `long-source-${Math.round(videoSeconds ?? 0)}s`
-          : "short-source"
-        : `fallback-after-${last ? last.code : "unknown"}`;
-    const attempt = await runActorAttempt({
+  const attemptFor = (
+    actor: ClipActor,
+    why: string,
+    fetchImpl: typeof fetch,
+    fileStem: string
+  ): Promise<SectionDownload> =>
+    runActorAttempt({
       token: opts.token,
       videoId: opts.videoId,
       startSec,
@@ -636,10 +649,59 @@ export async function downloadYoutubeSection(opts: {
       wallMs: clipAttemptWallMs(actor, videoSeconds),
       videoSeconds,
       fetchImpl,
+      abortFetch: transport,
       probe,
       now,
       sleep,
+      fileStem,
+    }).catch((err) => {
+      const text = err instanceof Error ? err.message : "";
+      console.info(`[yt-clip] apify actor=${actor} error ${scrubToken(text, opts.token).slice(0, 160)}`);
+      return {
+        ok: false as const,
+        code: "unavailable" as ClipErrorCode,
+        bytes: 0,
+        runId: null,
+        usd: 0,
+        actor,
+        actorsTried: 1,
+      };
     });
+
+  const whyFor = (actor: ClipActor) =>
+    actor === "segment"
+      ? `long-source-${Math.round(videoSeconds ?? 0)}s`
+      : "short-source";
+
+  // Production always passes mayFallback. Omitting it keeps the sequential
+  // tests on the old path. A false budget check runs only the primary actor.
+  if (opts.mayFallback) {
+    const race = await opts.mayFallback(0);
+    if (!race) {
+      console.info("[yt-clip] apify race skipped budget");
+      const primary = order[0]!;
+      const attempt = await attemptFor(primary, whyFor(primary), wrapFetch(), "audio");
+      if (attempt.ok) return attempt;
+      return { ...attempt, actorsTried: order.length };
+    }
+    return raceActors({
+      order,
+      whyFor,
+      attemptFor,
+      wrapFetch,
+      onFallback: opts.onFallback,
+      parentSignal: opts.signal,
+    });
+  }
+
+  const fetchImpl = wrapFetch();
+  let last: Extract<SectionDownload, { ok: false }> | null = null;
+  let totalUsd = 0;
+  for (let i = 0; i < order.length; i += 1) {
+    const actor = order[i]!;
+    if (i > 0) await opts.onFallback?.();
+    const why = i === 0 ? whyFor(actor) : `fallback-after-${last ? last.code : "unknown"}`;
+    const attempt = await attemptFor(actor, why, fetchImpl, "audio");
     totalUsd += attempt.usd;
     if (attempt.ok) {
       return totalUsd > attempt.usd ? { ...attempt, usd: totalUsd } : attempt;
@@ -664,4 +726,95 @@ export async function downloadYoutubeSection(opts: {
     actorsTried: 0,
   };
   return out.usd !== totalUsd ? { ...out, usd: totalUsd } : out;
+}
+
+async function raceActors(opts: {
+  order: [ClipActor, ClipActor];
+  whyFor: (actor: ClipActor) => string;
+  attemptFor: (
+    actor: ClipActor,
+    why: string,
+    fetchImpl: typeof fetch,
+    fileStem: string
+  ) => Promise<SectionDownload>;
+  wrapFetch: (extra?: AbortSignal) => typeof fetch;
+  onFallback?: () => Promise<void> | void;
+  parentSignal?: AbortSignal;
+}): Promise<SectionDownload> {
+  const controllers = {
+    link: new AbortController(),
+    segment: new AbortController(),
+  };
+  const abortBoth = () => {
+    controllers.link.abort();
+    controllers.segment.abort();
+  };
+  opts.parentSignal?.addEventListener("abort", abortBoth, { once: true });
+  if (opts.parentSignal?.aborted) abortBoth();
+
+  const pending = new Map<ClipActor, Promise<SectionDownload>>();
+  for (const actor of opts.order) {
+    pending.set(
+      actor,
+      opts.attemptFor(
+        actor,
+        `race-${opts.whyFor(actor)}`,
+        opts.wrapFetch(controllers[actor].signal),
+        `audio-${actor}`
+      )
+    );
+  }
+
+  let totalUsd = 0;
+  const failures: Extract<SectionDownload, { ok: false }>[] = [];
+  try {
+    while (pending.size > 0) {
+      const winner = await Promise.race(
+        [...pending.entries()].map(async ([actor, task]) => ({ actor, result: await task }))
+      );
+      pending.delete(winner.actor);
+      totalUsd += winner.result.usd;
+      if (winner.result.ok) {
+        for (const [actor, task] of pending) {
+          controllers[actor].abort();
+          const loser = await task;
+          totalUsd += loser.usd;
+          console.info(
+            `[yt-clip] apify race winner=${winner.actor} aborted=${actor} loserUsd=${loser.usd}`
+          );
+        }
+        return totalUsd > winner.result.usd ? { ...winner.result, usd: totalUsd } : winner.result;
+      }
+      failures.push(winner.result);
+      if (pending.size > 0) {
+        console.info(
+          `[yt-clip] apify race actor=${winner.actor} failed=${winner.result.code} waiting for the other actor`
+        );
+        await opts.onFallback?.();
+      }
+    }
+  } finally {
+    opts.parentSignal?.removeEventListener("abort", abortBoth);
+    for (const [actor, task] of pending) {
+      controllers[actor].abort();
+      const leftover = await task;
+      totalUsd += leftover.usd;
+    }
+  }
+
+  const first = failures[0];
+  const last = failures[failures.length - 1] ?? first;
+  const code =
+    last && first && last.code === "unavailable" && first.code !== "unavailable"
+      ? first.code
+      : (last?.code ?? "unavailable");
+  return {
+    ok: false,
+    code,
+    bytes: last?.bytes ?? 0,
+    runId: last?.runId ?? first?.runId ?? null,
+    usd: totalUsd,
+    actor: last?.actor ?? opts.order[0],
+    actorsTried: 2,
+  };
 }

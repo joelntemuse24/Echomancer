@@ -1040,8 +1040,8 @@ as "Henry Kissinger") or from the uploaded file name, and the list shows
 that name without an accent. Accent stays on the stored row and defaults
 to American; there is no accent picker. "Use this clip" is
 the same on mobile and desktop: it queues the server clip. There is no tab
-share and no microphone step. The button says "Fetching", then "Trying backup source" if the
-other actor starts, then "Preparing", with a thin bar that stays short of
+share and no microphone step. The button says "Fetching", then "Trying backup source" if one
+actor fails while the other is still running, then "Preparing", with a thin bar that stays short of
 full until the clone is ready. Fish `enhance_audio_quality` stays on. A YouTube clip also
 sends a nova-3 transcript when that call returns within 3 seconds. An email
 in `YT_SERVER_CLIPS_EMAILS` can queue `POST /api/clips`. The queue-time
@@ -1053,10 +1053,12 @@ or more (`CLIP_SEGMENT_SOURCE_SEC`) go to the segment actor
 (`{ videos: [url], format: "wav", startTime, endTime, transcribe: false }`);
 shorter ones go to `utils/youtube-link`
 (`{ videos: [{ url, timeframe, audioQuality: "best" }] }`, original
-container). The start request does not send `maxTotalChargeUsd`. A classified failure — bot check,
-sabr-gapped, timeout, empty or invalid file, wrong duration, or a file past
-the 16 MiB cap — falls back to the other actor once; a 402 budget stop does
-not. Each attempt has its own wall clock (90s; 180s for the link actor on a
+container). The start request does not send `maxTotalChargeUsd`. When the
+daily budget allows both actors, `segment` and `link` start together. The
+first valid clip wins; the loser is aborted and both runs' spend is summed.
+If the first actor to finish fails, the other keeps running. A tight daily
+budget runs only the primary actor. A 402 budget stop does not start the
+other actor. Each attempt has its own wall clock (90s; 180s for the link actor on a
 long source), aborts its run on timeout, and logs actor, reason, and
 timings. The segment actor reports SUCCEEDED even when the video failed:
 its audio and `FAILED_<videoId>.json` live in the run's key-value store, not
@@ -1066,7 +1068,8 @@ clip in the key-value store and return a Console page as `downloadUrl`
 key-value store keys, prefers `item.filename`, and otherwise takes the first
 audio extension, then downloads `/key-value-stores/<id>/records/<key>`.
 The Apify bearer is sent only to `api.apify.com`. An HTML or JSON body is
-`transient`, so the other actor is tried once. It is not a bad range.
+`transient`. When the actors are racing, the other run is already in flight.
+It is not a bad range.
 An empty dataset with no status
 message is classified from the run log. Age, sign-in, bot-check, and
 "no usable connections" are restricted and are not retried.
