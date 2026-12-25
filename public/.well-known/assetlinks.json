@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "xyz.echomancer.twa",
+      "sha256_cert_fingerprints": [
+        "12:4D:23:1E:61:4C:D9:B2:AC:EF:3C:CC:5E:48:2E:CA:DA:A0:69:84:C3:D6:E9:D6:6E:8D:70:2A:CA:0C:D1:53"
+      ]
+    }
+  }
+]
