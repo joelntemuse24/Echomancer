@@ -486,7 +486,7 @@ export async function proxy(request: NextRequest) {
 }
 ```
 
-Matcher skips Next static assets / favicon.
+Matcher skips Next static assets, favicon, and `/.well-known/` so `assetlinks.json` is a static file with no session cookie.
 
 ---
 

@@ -31,6 +31,7 @@ describe("proxy matcher", () => {
     "/_next/static/chunks/x.js",
     "/_next/image",
     "/favicon.ico",
+    "/.well-known/assetlinks.json",
   ])("skips %s", (path) => {
     expect(matches(path)).toBe(false);
   });
