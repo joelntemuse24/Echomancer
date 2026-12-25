@@ -1396,10 +1396,13 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
       // the rolling pool returned.
       expect(tickSettled).toBe(false);
       expect(laterStarted).toBeGreaterThan(0);
-      const row = await jobRow(JOB_ID);
-      expect(row?.first_section_at).toEqual(expect.any(Number));
       const { readHlsPlaylist } = await import("@/lib/player/live-playlist");
+      // `first_section_at` is stamped only after section 0 is ready and
+      // `live.m3u8` exists. Section 2 can land in `segments_json` first, so
+      // wait for the stamp while the later lanes are still held.
       await vi.waitFor(async () => {
+        const row = await jobRow(JOB_ID);
+        expect(row?.first_section_at).toEqual(expect.any(Number));
         const playlist = readHlsPlaylist(
           (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString("utf8")
         );
@@ -1407,6 +1410,7 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
           expect.arrayContaining(["live/0000.mp3", "live/0001.mp3", "live/0002.mp3"])
         );
       }, { timeout: 8_000, interval: 50 });
+      expect(tickSettled).toBe(false);
     } finally {
       releaseLater();
       const row = await jobRow(JOB_ID);
