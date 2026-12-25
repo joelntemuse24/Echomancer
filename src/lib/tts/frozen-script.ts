@@ -104,7 +104,7 @@ export type BuildFrozenScriptInput = {
   /**
    * Cap every section after the opening from the sections already closed.
    * The clone ramp stays under 2,000 characters until that row fits the
-   * 1.5× buffer. When set, this wins over the fixed second and third caps.
+   * 2× buffer. When set, this wins over the fixed second and third caps.
    */
   fitNextSection?: (priorChars: number[]) => number;
   /**

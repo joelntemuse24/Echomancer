@@ -1239,11 +1239,13 @@ different book's source, and a book that may no longer play. Never on
   page must never re-point `src` or reload. Paused at the start of that same
   file still takes the stored resume, on the element's own URL.
 - The mini player appears only after playback has actually started
- (`started`) and the route no longer matches the book. It is a labelled
- `<section>` with its own measured height as a spacer, above the mobile tab
- bar (whose `[data-tab-bar]` height is also measured, not assumed). It
+  (`started`) and the route no longer matches the book. It is a labelled
+  `<section>` with its own measured height as a spacer, above the mobile tab
+  bar (whose `[data-tab-bar]` height is also measured, not assumed). It
   reads the playhead from the element, not from a 4 Hz provider state.
-  Its transport includes the same ±10s skip as the player page.
+  Its transport includes the same ±10s skip as the player page. After the
+  player page unmounts, a live book skips against the current published
+  length, not the length frozen when the page left.
 - Close pauses first, then drops `src` and sets `playbackState = "none"`, so
   the platform drops the notification instead of leaving a paused session.
   The publishers ignore events once the source is released.

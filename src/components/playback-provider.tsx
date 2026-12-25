@@ -33,6 +33,7 @@ import {
   liveBufferedSeconds,
   livePublishedSeconds,
   liveSessionAttached,
+  playbackMediaSeconds,
   retargetLiveResume,
   shellMediaClock,
 } from "@/lib/player/live-session";
@@ -430,6 +431,12 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         return;
       }
       const audio = audioRef.current;
+      // A live playlist keeps growing after the page unmounts. The length
+      // reported at unmount is stale; the published/buffered clock is not.
+      if (audio && liveSessionAttached(audio)) {
+        seekBookSeconds(clampSeekSeconds(bookClockNow(), delta, playbackMediaSeconds(audio)));
+        return;
+      }
       const fromParts = availableBookSeconds(partsRef.current, durationRef.current, false);
       const fromElement =
         audio && Number.isFinite(audio.duration) && audio.duration > 0
