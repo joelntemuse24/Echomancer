@@ -21,6 +21,7 @@ import {
   MIN_EXTRACTED_CHARS,
 } from "@/lib/text-extraction";
 import { resolveChaptersForBook } from "@/lib/tts/chapter-choice";
+import { chapterHintFromExtracted } from "@/lib/extract-hint";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
 import type { ExtractHost } from "@/lib/uploads/extract-route";
 
@@ -138,7 +139,6 @@ async function runClaimedExtract(
       row.fileName || sourcePath,
       row.contentType || undefined
     );
-    chapterHint = extracted.hint;
     extractedText = toSpeakableText(extracted.text, { normalizeTitles: false });
     // The hint's page offsets were measured against the extracted text.
     // Speakable rewriting moves them, so relocate rather than re-search.
@@ -149,7 +149,11 @@ async function runClaimedExtract(
         extracted.hint.pageStarts
       );
     }
-    chapters = await resolveChaptersForBook(extractedText, extracted.hint, { host });
+    chapterHint = chapterHintFromExtracted(
+      { ...extracted, hint: extracted.hint },
+      extractedText
+    );
+    chapters = await resolveChaptersForBook(extractedText, chapterHint, { host });
   } catch (err) {
     const message =
       err instanceof Error

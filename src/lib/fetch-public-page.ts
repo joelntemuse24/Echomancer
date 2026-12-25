@@ -28,6 +28,7 @@ import {
 import type { ChapterHint } from "@/lib/book-chapters";
 import { MIN_EXTRACTED_CHARS } from "@/lib/document-formats";
 import { extractDocument } from "@/lib/text-extraction";
+import { chapterHintFromExtracted } from "@/lib/extract-hint";
 import { normalizeSourceText } from "@/lib/source-text";
 import {
   findFullTextLink,
@@ -374,10 +375,11 @@ async function textFromResponse(
     }
     // Same cleanup the paste and upload paths run. The outline hint travels
     // with it for chapter detection only; it never changes the text.
+    const text = normalizeSourceText(extracted.text);
     return {
-      text: normalizeSourceText(extracted.text),
+      text,
       title: null,
-      chapterHint: extracted.hint,
+      chapterHint: chapterHintFromExtracted(extracted, text),
       html: null,
     };
   }

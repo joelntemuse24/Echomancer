@@ -126,6 +126,23 @@ function attrOf(node: Elementish, name: string): string {
   return (node.getAttribute?.(name) ?? "").trim();
 }
 
+/**
+ * TOC targets are `id`, then `name`. MOBI6 also writes empty
+ * `<a id="filepos…">` anchors; a bare `filepos` attribute is the same target
+ * when the element has no id of its own.
+ */
+function anchorIdOf(node: Elementish): string {
+  const id = attrOf(node, "id");
+  if (id) return id;
+  const named = attrOf(node, "name");
+  if (named) return named;
+  const filepos = attrOf(node, "filepos");
+  if (filepos && /^\d+$/.test(filepos) && !(node.textContent ?? "").trim()) {
+    return `filepos${filepos}`;
+  }
+  return "";
+}
+
 function children(node: Elementish): Elementish[] {
   return Array.from(node.childNodes ?? []);
 }
@@ -173,7 +190,13 @@ function flush(walk: Walk): void {
   const anchor = walk.anchor;
   walk.buffer = "";
   walk.anchor = null;
-  if (!raw) return;
+  // An empty `<a id="filepos…">` is a TOC target, not a block. Keep the id
+  // for the next block that actually has words.
+  if (!raw) {
+    if (anchor) walk.anchor = anchor;
+    return;
+  }
+  let pending = anchor;
   for (const part of raw.split(/\n\s*\n/)) {
     const text = part.replace(/[^\S\n]+/g, " ").trim();
     if (!text) continue;
@@ -181,9 +204,9 @@ function flush(walk: Walk): void {
       kind: walk.kind,
       ...(walk.kind === "heading" ? { level: walk.level } : {}),
       text,
-      ...(anchor ? { source: { id: anchor } } : {}),
+      ...(pending ? { source: { id: pending } } : {}),
     });
-    if (anchor) break;
+    pending = null;
   }
 }
 
@@ -196,7 +219,7 @@ function walkNode(node: Elementish, walk: Walk): void {
   const name = tagOf(node);
   if (DROP_TAGS.has(name)) return;
 
-  const id = attrOf(node, "id");
+  const id = anchorIdOf(node);
   if (id) walk.anchor = id;
 
   if (name === "br") {

@@ -38,6 +38,8 @@ export function hasValidChapterStructure(spoken: string, doc: ChaptersDocument):
       "html-heading",
       "heading-lines",
       "sections",
+      "mobi-toc",
+      "pdf-layout",
     ].includes(doc.source)
   ) {
     return false;

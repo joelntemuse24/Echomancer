@@ -11,10 +11,12 @@
  *
  * - the line reads like a heading shape (`isLayoutHeadingLine`,
  *   `isSpeakableHeading`), or
- * - it is taller than the page's body text and reads like a title.
+ * - it is taller than the document's modal body text and reads like a title, or
+ * - it is centered and set apart by extra vertical space.
  *
- * The blocks exist so an embedded outline can name a *block* instead of a
- * page offset that has to be re-found in the prose.
+ * Running heads, footers, page numbers, cataloging lines, and printed TOC rows
+ * are not headings. The blocks exist so an embedded outline can name a *block*
+ * instead of a page offset that has to be re-found in the prose.
  *
  * Lines are then joined into blocks: a heading is its own block, and body lines
  * are unwrapped with the same `unwrapPdfLines` the flat path uses, so the
@@ -22,36 +24,80 @@
  */
 
 import type { BookBlock } from "@/lib/blocks";
-import type { PdfPage } from "@/lib/pdf-furniture";
+import { isCatalogingLine } from "@/lib/front-matter";
+import type { PdfLine, PdfPage } from "@/lib/pdf-furniture";
 import { unwrapPdfLines } from "@/lib/pdf-line-unwrap";
-import { isLayoutHeadingLine, isSpeakableHeading } from "@/lib/tts/speakable-text";
+import {
+  isContentsEntryLine,
+  isLayoutHeadingLine,
+  isSpeakableHeading,
+} from "@/lib/tts/speakable-text";
 
-/** Lines this much taller than the page's body text read as headings. */
+/** Lines this much taller than the document body text read as headings. */
 const HEADING_HEIGHT_RATIO = 1.15;
-
-
-/**
- * A heading, from the extractor's own evidence: a heading shape, or a line set
- * larger than the page's body text.
- *
- * Deliberately conservative. A PDF has no markup to say which line is a title,
- * so guessing produces table rows and figure labels as chapters — which is
- * exactly what the corpus showed when a bare-title rule was tried here. The
- * embedded outline is the reliable answer for a PDF; this is only its fallback.
- */
-function looksLikeHeading(text: string, tall: boolean): boolean {
-  const t = text.trim();
-  if (!t) return false;
-  if (isLayoutHeadingLine(t) || isSpeakableHeading(t)) return true;
-  if (t.length > 120 || t.length > 80) return false;
-  if (!tall) return false;
-  return !/[.!?]$/.test(t) && !/^\p{Ll}/u.test(t);
-}
 
 function median(values: number[]): number {
   if (values.length === 0) return 11;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)] ?? 11;
+}
+
+function documentBodyHeight(pages: PdfPage[]): number {
+  const heights = pages
+    .map((page) => page.bodyH)
+    .filter((value): value is number => typeof value === "number" && value > 0);
+  if (heights.length > 0) return median(heights);
+  return median(pages.flatMap((page) => page.lines.map((line) => line.h)));
+}
+
+function documentSpacing(pages: PdfPage[]): number {
+  const values = pages
+    .map((page) => page.spacing)
+    .filter((value): value is number => typeof value === "number" && value > 0);
+  return values.length > 0 ? median(values) : 14;
+}
+
+function lineCentered(page: PdfPage, line: PdfLine): boolean {
+  const width = page.width ?? 0;
+  if (width <= 0 || line.x0 == null || line.x1 == null) return false;
+  const mid = (line.x0 + line.x1) / 2;
+  const left = line.x0;
+  const right = width - line.x1;
+  return Math.abs(mid - width / 2) <= width * 0.12 && left > 36 && right > 36;
+}
+
+function lineGap(page: PdfPage, index: number): number {
+  const line = page.lines[index]!;
+  if (typeof line.gap === "number") return line.gap;
+  const next = page.lines[index + 1];
+  const prev = page.lines[index - 1];
+  const below = next ? Math.abs(line.y - next.y) : 0;
+  const above = prev ? Math.abs(prev.y - line.y) : 0;
+  return Math.max(below, above);
+}
+
+/**
+ * A heading, from the extractor's own evidence: a heading shape, a line set
+ * larger than the document body, or a centered line with extra spacing.
+ *
+ * Deliberately conservative. A PDF has no markup to say which line is a title,
+ * so guessing produces table rows and figure labels as chapters. The embedded
+ * outline is the reliable answer for a PDF; this is only its fallback.
+ */
+function looksLikeHeading(
+  text: string,
+  tall: boolean,
+  centered: boolean,
+  spaced: boolean
+): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (isCatalogingLine(t) || isContentsEntryLine(t)) return false;
+  if (isLayoutHeadingLine(t) || isSpeakableHeading(t)) return true;
+  if (t.length > 120 || t.length > 80) return false;
+  if (/[.!?]$/.test(t) || /^\p{Ll}/u.test(t)) return false;
+  if (tall) return true;
+  return centered && spaced;
 }
 
 /**
@@ -61,16 +107,18 @@ function median(values: number[]): number {
  * uses, so a sentence that crosses a page break still joins and a heading keeps
  * its own line. Each block records the PDF page it started on, which is what an
  * outline destination needs.
+ *
+ * Call this after `markFurniture`, so running heads and page numbers already
+ * carry `role: "furniture"` and are skipped.
  */
 export function pdfBlocksFromPages(pages: PdfPage[]): BookBlock[] {
   const blocks: BookBlock[] = [];
-  const bodyHeights = pages.map((page) =>
-    median(page.lines.map((line) => line.h))
-  );
+  const bodyHeight = documentBodyHeight(pages) || 11;
+  const spacing = documentSpacing(pages);
   for (let p = 0; p < pages.length; p++) {
-    const lines = pages[p]!.lines;
+    const page = pages[p]!;
+    const lines = page.lines;
     if (lines.length === 0) continue;
-    const bodyHeight = bodyHeights[p] || 11;
     let run: string[] = [];
     const flushRun = () => {
       if (run.length === 0) return;
@@ -80,10 +128,14 @@ export function pdfBlocksFromPages(pages: PdfPage[]): BookBlock[] {
       }
       run = [];
     };
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      if (line.role === "furniture" || line.rule) continue;
       const text = line.text.trim();
       if (!text) continue;
-      if (looksLikeHeading(text, line.h > bodyHeight * HEADING_HEIGHT_RATIO)) {
+      const tall = line.h > bodyHeight * HEADING_HEIGHT_RATIO;
+      const spaced = lineGap(page, i) > spacing + 2;
+      if (looksLikeHeading(text, tall, lineCentered(page, line), spaced)) {
         flushRun();
         blocks.push({ kind: "heading", level: 1, text, source: { page: p } });
         continue;
@@ -110,20 +162,12 @@ export function blockForPdfPage(
 ): number {
   const first = blocks.findIndex((block) => block.source?.page === pageIndex);
   if (first < 0) {
-    // A destination can point past the last page with text (a blank closing
-    // page); snap to the last block rather than dropping the marker.
     return blocks.length > 0 ? blocks.length - 1 : -1;
   }
   const found = headingOnPage(blocks, first, title);
   return found >= 0 ? found : first;
 }
 
-/**
- * Two-column pages produce a heading line made of both columns' headings
- * ("Scaled Dot-Product Attention Multi-Head Attention"). The outline names them
- * separately, so a marker is matched to the printed line by substring rather
- * than equality.
- */
 function headingOnPage(blocks: BookBlock[], first: number, title: string): number {
   const wanted = normaliseTitle(title);
   if (!wanted) return -1;

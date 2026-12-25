@@ -8,7 +8,7 @@
 import { chaptersFromPrintedToc, looksLikeNarration } from "@/lib/printed-toc";
 import { chaptersFromBlockOutline } from "@/lib/block-chapters";
 import { chaptersFromLength, outlineLooksUnmarked } from "@/lib/length-parts";
-import { normaliseChapterLevels } from "@/lib/chapter-levels";
+import { isContainerLine, normaliseChapterLevels } from "@/lib/chapter-levels";
 import {
   classifierPromoteEnabled,
   refineHeadingIndexes,
@@ -28,6 +28,8 @@ import {
   toTitleCase,
 } from "@/lib/tts/normalize-speakable";
 import { paragraphSpans as splitParagraphSpans } from "@/lib/paragraph-spans";
+import { headingFlagsWithoutFrontMatter, isCatalogingLine } from "@/lib/front-matter";
+import { isHeuristicChapterSource, outlineLooksDegenerate } from "@/lib/chapter-guard";
 
 export const CHAPTERS_JSON_NAME = "chapters.json";
 export const CHAPTERS_VERSION = 1;
@@ -44,6 +46,10 @@ export type ChapterSource =
   | "heading-lines"
   | "printed-toc"
   | "ai"
+  /** Kindle MOBI6 / KF8 table of contents, resolved to HTML blocks. */
+  | "mobi-toc"
+  /** Bookmarkless PDF headings from font size, spacing, and centering. */
+  | "pdf-layout"
   /** Labelled length-based parts, for a book with no headings at all. */
   | "sections"
   | "none";
@@ -290,15 +296,25 @@ export function isDiscardedChapterTitle(title: string): boolean {
   if (isContentsEntryLine(t)) return true;
   if (isMidPhraseChapterTitle(t)) return true;
   if (t.length > 200) return false;
-  if (/^ISBN\b/i.test(t)) return true;
+  if (/^ISBN(?:-1[03])?\s*[:#]?\s*(?:97[89][-\s]?)?\d/i.test(t)) return true;
   if (/\bISBN(?:-1[03])?\b/i.test(t) && /\d(?:[-\s]?\d){8,}/.test(t) && t.length <= 100) {
     return true;
   }
   if (/\bcatalogu?ing[- ]in[- ]publication\b/i.test(t)) return true;
-  if (/\blibrary of congress\b/i.test(t) && t.length <= 180 && !/[.!?]/.test(t.slice(0, -1))) {
+  if (
+    /^library of congress\b/i.test(t) &&
+    t.length <= 180 &&
+    !/[.!?]/.test(t.slice(0, -1))
+  ) {
     return true;
   }
-  if (/^(?:copyright|©)\b/i.test(t) && t.length <= 160) return true;
+  if (
+    /^(?:copyright|©)\b/i.test(t) &&
+    t.length <= 160 &&
+    (/\b(?:19|20)\d{2}\b/.test(t) || /\b(?:©|by|all rights reserved)\b/i.test(t) || t.split(" ").length <= 3)
+  ) {
+    return true;
+  }
   if (/\ball rights reserved\b/i.test(t) && t.length < 120) return true;
   if (
     t.length <= 80 &&
@@ -399,10 +415,17 @@ export function chaptersForNarration(
     }
     // Styled headings (DOCX, EPUB nav, a validated outline) already passed
     // a source that names them. Shape filters must not drop "2.1 Subscriptions".
+    // Front-matter cataloging stripping stays off this path: a trusted outline
+    // may name a chapter "The Library of Congress". Packaging titles that are
+    // only an ISBN, a CIP block, or a copyright notice still drop.
     if (opts?.trusted) {
+      if (isDiscardedChapterTitle(raw)) {
+        continue;
+      }
       kept.push(chapter);
       continue;
     }
+    if (isCatalogingLine(raw) || isCatalogingLine(title)) continue;
     if (isDiscardedChapterTitle(raw)) continue;
     const following = chapterFollowing(spoken, chapter, chapters[i + 1]);
     if (!bodyStarted) {
@@ -912,7 +935,11 @@ export function chaptersFromHeadingLines(spoken: string): ChaptersDocument {
     ...span,
     para: span.text.replace(/\s+/g, " ").trim(),
   }));
-  const flags = playbackHeadingFlags(spans.map((span) => span.para));
+  const flags = headingFlagsWithoutFrontMatter(
+    text,
+    spans.map((span) => span.para),
+    playbackHeadingFlags(spans.map((span) => span.para))
+  );
   const chapters = headingChaptersFromSpans(spans, flags, text.length);
   const bounded = withPartContext(
     chaptersForNarration(dropRepeated(chapters, text.length), text)
@@ -943,7 +970,12 @@ export function headingLineCandidates(spoken: string): {
     ...span,
     para: span.text.replace(/\s+/g, " ").trim(),
   }));
-  return { spans, flags: playbackHeadingFlags(spans.map((span) => span.para)), textLength: text.length };
+  const paras = spans.map((span) => span.para);
+  return {
+    spans,
+    flags: headingFlagsWithoutFrontMatter(text, paras, playbackHeadingFlags(paras)),
+    textLength: text.length,
+  };
 }
 
 export function headingChaptersFromFlags(
@@ -956,7 +988,12 @@ export function headingChaptersFromFlags(
     ...span,
     para: span.text.replace(/\s+/g, " ").trim(),
   }));
-  const chapters = headingChaptersFromSpans(spans, flags, text.length);
+  const masked = headingFlagsWithoutFrontMatter(
+    text,
+    spans.map((span) => span.para),
+    flags
+  );
+  const chapters = headingChaptersFromSpans(spans, masked, text.length);
   const bounded = withPartContext(
     chaptersForNarration(dropRepeated(chapters, text.length), text)
   );
@@ -1170,7 +1207,7 @@ function resolveChaptersInner(spoken: string, hint: ChapterHint): ChaptersDocume
         hint.source,
         { blocks: hint.blocks }
       );
-      if (fromBlocks.chapters.length >= 2) return fromBlocks;
+      if (countChapterNodes(fromBlocks.chapters) >= 2) return fromBlocks;
     }
   }
 
@@ -1178,7 +1215,10 @@ function resolveChaptersInner(spoken: string, hint: ChapterHint): ChaptersDocume
   if (
     (hint.source === "epub-spine" ||
       hint.source === "pdf-outline" ||
-      hint.source === "docx-heading") &&
+      hint.source === "docx-heading" ||
+      hint.source === "mobi-toc" ||
+      hint.source === "html-heading" ||
+      hint.source === "pdf-layout") &&
     hint.titles.length > 0
   ) {
     const titles = hint.titles.map((title) => {
@@ -1190,6 +1230,12 @@ function resolveChaptersInner(spoken: string, hint: ChapterHint): ChaptersDocume
     });
     aligned = dropIfOneGiantTitle(alignTitles(spoken, titles, hint.source, hint.pageStarts));
     const alignedCount = countChapterNodes(aligned.chapters);
+    // A structured outline that resolved at least two chapters stays. Heading
+    // lines may add unlisted front/back matter; they never replace the source.
+    if (alignedCount >= 2) {
+      const fromLines = dropIfOneGiantTitle(chaptersFromHeadingLines(spoken));
+      return mergeUnlistedMatter(aligned, fromLines);
+    }
     if (alignedCount > 0 && alignedCount * 2 >= hint.titles.length) {
       const fromLines = dropIfOneGiantTitle(chaptersFromHeadingLines(spoken));
       return mergeUnlistedMatter(aligned, fromLines);
@@ -1318,7 +1364,10 @@ function legacyResolveChapters(spoken: string, hint: ChapterHint): ChaptersDocum
   if (
     (hint.source === "epub-spine" ||
       hint.source === "pdf-outline" ||
-      hint.source === "docx-heading") &&
+      hint.source === "docx-heading" ||
+      hint.source === "mobi-toc" ||
+      hint.source === "html-heading" ||
+      hint.source === "pdf-layout") &&
     hint.titles.length > 0
   ) {
     const aligned = dropIfOneGiantTitle(legacyAlignTitles(spoken, hint.titles, hint.source));
@@ -1344,7 +1393,14 @@ export function resolveChapters(spoken: string, hint: ChapterHint): ChaptersDocu
   // top level is the chapter list with the source's sub-headings under it.
   const titled = dropFurnitureTitles(doc.chapters);
   const kept = titled.length > 0 ? titled : doc.chapters;
-  return { ...doc, chapters: normaliseChapterLevels(kept) };
+  const leveled = { ...doc, chapters: unwrapSingleTitleRoot(normaliseChapterLevels(kept)) };
+  if (
+    isHeuristicChapterSource(leveled.source) &&
+    outlineLooksDegenerate(spoken, leveled.chapters)
+  ) {
+    return chaptersFromLength(spoken);
+  }
+  return leveled;
 }
 
 /**
@@ -1355,6 +1411,24 @@ export function resolveChapters(spoken: string, hint: ChapterHint): ChaptersDocu
  * volume repeats "Table Of Contents" on nineteen pages. A title that is *only*
  * furniture is dropped; one with more to it is kept.
  */
+/**
+ * A Kindle NCX often wraps the whole book in one title node. The player lists
+ * the top level, so that single title root is unwrapped and its letters or
+ * chapters become the chapter list. A lone Part or Book container stays.
+ */
+function unwrapSingleTitleRoot(chapters: BookChapter[]): BookChapter[] {
+  if (chapters.length !== 1) return chapters;
+  const root = chapters[0]!;
+  const children = root.children ?? [];
+  if (children.length < 2) return chapters;
+  if (isContainerLine(root.title) || isStructuralChapterTitle(root.title)) return chapters;
+  return children.map((child, index) => ({
+    ...child,
+    index,
+    level: 1,
+  }));
+}
+
 function dropFurnitureTitles(chapters: BookChapter[]): BookChapter[] {
   const keep = (nodes: BookChapter[]): BookChapter[] =>
     nodes.flatMap((node) => {
@@ -1446,6 +1520,8 @@ export function parseChaptersDocument(raw: string): ChaptersDocument | null {
       parsed.source === "heading-lines" ||
       parsed.source === "printed-toc" ||
       parsed.source === "ai" ||
+      parsed.source === "mobi-toc" ||
+      parsed.source === "pdf-layout" ||
       parsed.source === "none"
         ? parsed.source
         : "none";
