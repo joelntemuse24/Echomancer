@@ -21,16 +21,12 @@ function speechWav(): Buffer {
 describe("POST /api/tts/clones youtube source", () => {
   beforeEach(async () => {
     await resetDatabase();
-    process.env.FISH_API_KEY = "test-fish-key";
+    delete process.env.FISH_API_KEY;
   });
 
   it("stores the YouTube url and range with the private clone", async () => {
     const fish = await import("@/lib/tts/providers/fish");
-    const create = vi.spyOn(fish, "createFishVoiceClone").mockResolvedValue({
-      fishVoiceId: "fish-tab",
-      state: "trained",
-      title: "Lecture",
-    });
+    const create = vi.spyOn(fish, "createFishVoiceClone");
     const wav = speechWav();
     const stored = await uploadFile("clones/tab-1", "sample.wav", wav, "audio/wav");
     await insertPendingCloneUpload({
@@ -77,8 +73,20 @@ describe("POST /api/tts/clones youtube source", () => {
     expect(row?.source_end_sec).toBe(75);
     expect(row?.source_consented_at).toBeGreaterThan(0);
     expect(JSON.stringify(await response.json())).not.toContain("youtube.com");
-    expect(create).toHaveBeenCalled();
-    expect(create.mock.calls[0]?.[0].enhanceAudioQuality).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    const cloneRow = await queryOne<{ fish_voice_id: string; model: string }>(
+      `SELECT fish_voice_id, model FROM cloned_voices WHERE id = ?`,
+      ["tab-1"]
+    );
+    expect(cloneRow?.fish_voice_id).toBe("omni:tab-1");
+    expect(cloneRow?.model).toBe("omnivoice");
+
+    const { GET } = await import("@/app/api/tts/clones/route");
+    const listed = await GET(await buildRequest("/api/tts/clones", { userId: USER_A, method: "GET" }));
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as { configured: boolean; clones: { catalogVoiceId: string }[] };
+    expect(body.configured).toBe(true);
+    expect(body.clones.some((clone) => clone.catalogVoiceId === "clone:tab-1")).toBe(true);
   });
 
   it.each(["running", "failed"])("rejects direct paid completion for a clip-backed %s upload", async (status) => {

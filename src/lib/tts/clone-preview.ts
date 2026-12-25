@@ -17,10 +17,11 @@
  *
  * ## Engine
  *
- * The preview bake is one Fish render of `PREVIEW_TEXT` with this clone's
- * `reference_id`, stored under the `fish` key. Lookup reads that fish key,
- * then the legacy Fish 2.1 file, then an older `s2-pro` take. Drama 3 has
- * no key.
+ * A leftover Fish-id clone still bakes one Fish render of `PREVIEW_TEXT`
+ * with this clone's `reference_id`, stored under the `fish` key. A local
+ * `omni:` id has no Fish bake: Play serves the stored sample. Lookup reads
+ * the fish key, then the legacy Fish 2.1 file, then an older `s2-pro` take.
+ * Drama 3 has no key. OmniVoice does not bake clone previews.
  */
 
 import { createHash } from "crypto";
@@ -47,6 +48,8 @@ import {
   rememberClonePreviewMiss,
   rememberClonePreviewPath,
 } from "@/lib/tts/clone-preview-record";
+import { downloadFile } from "@/lib/storage";
+import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { isClonePreviewObjectPath } from "@/lib/tts/clone-preview-media";
 import {
   clonePreviewLookupPaths,
@@ -270,6 +273,48 @@ export function previewAudioResponse(
       ...previewAudioHeaders(clonePreviewEtag(storagePath || source, bytes), source),
     },
   });
+}
+
+function samplePreviewContentType(audio: Buffer, storagePath: string): string {
+  if (
+    audio.length >= 12 &&
+    audio.toString("ascii", 0, 4) === "RIFF" &&
+    audio.toString("ascii", 8, 12) === "WAVE"
+  ) {
+    return "audio/wav";
+  }
+  if (storagePath.endsWith(".wav")) return "audio/wav";
+  if (storagePath.endsWith(".ogg")) return "audio/ogg";
+  if (storagePath.endsWith(".m4a") || storagePath.endsWith(".mp4")) return "audio/mp4";
+  if (storagePath.endsWith(".webm")) return "audio/webm";
+  return "audio/mpeg";
+}
+
+/**
+ * Instant preview for a clone with no Fish-baked clip: the stored sample.
+ * Does not call Fish or OmniVoice.
+ */
+export async function respondCloneSamplePreview(
+  sampleStoragePath: string | null | undefined
+): Promise<Response | null> {
+  const path = sampleStoragePath?.trim() || "";
+  if (!path || path.includes("..")) return null;
+  try {
+    const audio = await downloadFile(path);
+    if (isEmptyOrSilentAudio(audio)) return null;
+    const bytes = new Uint8Array(audio);
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "Content-Type": samplePreviewContentType(audio, path),
+        "Content-Length": String(bytes.byteLength),
+        ...previewAudioHeaders(clonePreviewEtag(path, bytes), "stored"),
+        "X-Echomancer-Preview-Resolve": "sample",
+      },
+    });
+  } catch {
+    return null;
+  }
 }
 
 /** Headers that keep one person's clip in their browser and out of a shared cache. */

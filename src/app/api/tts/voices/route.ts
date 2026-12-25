@@ -6,10 +6,7 @@ import {
   formatFriendlyGenerationEta,
 } from "@/lib/tts/eta";
 import { handleApiError } from "@/lib/errors";
-import {
-  isFishConfigured,
-  isOpenRouterConfigured,
-} from "@/lib/tts/providers";
+import { isOpenRouterConfigured } from "@/lib/tts/providers";
 import { resolveSessionUserId } from "@/lib/auth/session";
 import {
   clientIp,
@@ -122,7 +119,7 @@ export async function GET(request: NextRequest) {
     });
 
     let clones: EnrichedCatalogVoice[] = [];
-    if (userId && isFishConfigured()) {
+    if (userId) {
       const rows = await listClonedVoicesForUser(userId);
       // The list does not warm a clone GPU. A preview is a stored MP3, and
       // a GPU restore belongs to the tick that is about to speak a clone book.
@@ -182,7 +179,7 @@ export async function GET(request: NextRequest) {
       vibes: vibes.map((id) => ({ id, label: VIBE_LABELS[id] })),
       source,
       openRouterKeyConfigured: isOpenRouterConfigured(),
-      fishCloneConfigured: isFishConfigured(),
+      fishCloneConfigured: true,
       slimCatalog,
       targetPriceEur: TARGET_PRICE_EUR,
     });

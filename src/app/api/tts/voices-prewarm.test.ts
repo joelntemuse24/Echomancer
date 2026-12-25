@@ -31,7 +31,7 @@ describe("voice list clone prewarm", () => {
   beforeEach(async () => {
     await resetDatabase();
     pending.length = 0;
-    process.env.FISH_API_KEY = "test-fish";
+    delete process.env.FISH_API_KEY;
     process.env.WORKER_URL = "https://worker.test";
     process.env.WORKER_SECRET = "s3cret";
     delete process.env.CLONE_TTS_PROVIDER;
@@ -76,6 +76,7 @@ describe("voice list clone prewarm", () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as { voices: { id: string }[] };
     expect(body.voices.some((voice) => voice.id.startsWith("clone:"))).toBe(true);
+    expect((body as { fishCloneConfigured?: boolean }).fishCloneConfigured).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
     const urls = fetchMock.mock.calls.map((call) => String(call[0]));
     expect(urls).not.toContain("https://worker.test/clone-prewarm");

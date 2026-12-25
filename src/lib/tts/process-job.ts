@@ -90,6 +90,7 @@ import {
 import { warmCpuForBookJoin } from "@/lib/capacity/warm";
 import {
   effectiveClonePin,
+  LOCAL_CLONE_OMNIVOICE_REQUIRED,
   parseCloneProviderPin,
   RETIRED_CLONE_ENGINE_MESSAGE,
   type CloneProviderChoice,
@@ -2162,8 +2163,24 @@ async function runClaimedTick(
   const cloneVoice = Boolean(cloneReferenceId?.startsWith("clone:"));
   // Decided before packing so the outline matches the engine that will speak.
   const pinForPack: CloneProviderChoice | null = cloneVoice
-    ? effectiveClonePin(job.provider_pin, { env: process.env })
+    ? effectiveClonePin(job.provider_pin, {
+        env: process.env,
+        providerVoiceId: voiceId,
+      })
     : null;
+  if (
+    cloneVoice &&
+    voiceId.startsWith("omni:") &&
+    pinForPack === "omnivoice" &&
+    !omnivoiceConfigured()
+  ) {
+    await failJob(jobId, lease, LOCAL_CLONE_OMNIVOICE_REQUIRED);
+    return {
+      done: true,
+      nextIndex: job.next_section_index ?? 0,
+      total: job.total_sections ?? 0,
+    };
+  }
   const omnivoiceBook = pinForPack === "omnivoice";
   const omnivoicePrepared: Promise<OmniVoicePrepared | Error> | null =
     cloneReferenceId && omnivoiceBook
@@ -2951,6 +2968,23 @@ async function runClaimedTick(
       [clonePin, jobId]
     ).catch(() => undefined);
   }
+  if (
+    cloneVoice &&
+    voiceId.startsWith("omni:") &&
+    (storedPin === "fish" || storedPin === "drama3") &&
+    clonePin === "omnivoice"
+  ) {
+    await execute(
+      `UPDATE jobs SET provider_pin = ?, updated_at = unixepoch()
+       WHERE id = ? AND processing_lease_token = ?
+         AND provider_pin IN ('fish', 'drama3')`,
+      [clonePin, jobId, lease]
+    ).catch(() => undefined);
+    job.provider_pin = clonePin;
+    console.warn(
+      `[Job ${jobId}] local omni clone re-pinned from ${storedPin} to omnivoice`
+    );
+  }
   if (cloneVoice && !storedPin && clonePin) {
     if (job.provider_pin !== clonePin) {
       await execute(
@@ -3368,7 +3402,9 @@ async function runClaimedTick(
             sectionVoiceId = resolved.providerVoiceId;
             sectionModelSlug = resolved.model;
             sectionClonePin = resolved.id.startsWith("clone:")
-              ? clonePin ?? (omnivoiceConfigured() ? "omnivoice" : "fish")
+              ? resolved.providerVoiceId?.startsWith("omni:")
+                ? "omnivoice"
+                : clonePin ?? (omnivoiceConfigured() ? "omnivoice" : "fish")
               : null;
           }
         }

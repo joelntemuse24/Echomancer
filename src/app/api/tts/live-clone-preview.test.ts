@@ -30,6 +30,7 @@ import {
   planClonePreview,
 } from "@/lib/tts/clone-preview";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
+import { pcmToWav } from "@/lib/tts/pcm-wav";
 
 /** Looks like an MP3 to the silence guard. */
 function fakeMp3(fill: number): Uint8Array {
@@ -147,6 +148,31 @@ describe("clone preview keys", () => {
 });
 
 describe("GET /api/tts/live never stores a clone preview", () => {
+  it("serves a local-id clone's stored sample instead of preparing a bake", async () => {
+    delete process.env.FISH_API_KEY;
+    const pcm = Buffer.alloc(800);
+    for (let i = 0; i < 400; i++) pcm.writeInt16LE(1200, i * 2);
+    const wav = pcmToWav(pcm, { sampleRate: 16_000, numChannels: 1, bitDepth: 16 });
+    const stored = await uploadFile("clones/local-live", "sample.wav", wav, "audio/wav");
+    const clone = await insertClonedVoice({
+      userId: USER_A,
+      fishVoiceId: "omni:local-live",
+      title: "Mine",
+      sampleStoragePath: stored.path,
+      state: "trained",
+      model: "omnivoice",
+    });
+    const fetchMock = fishOk(7);
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/tts/live/route");
+    const url = `/api/tts/live?catalogVoiceId=${catalogIdForClone(clone.id)}`;
+    const res = await GET(await buildRequest(url, { userId: USER_A, method: "GET" }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("audio/wav");
+    expect(Buffer.from(await res.arrayBuffer()).equals(wav)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("does not synthesize the stored one-liner when nothing is saved yet", async () => {
     const clone = await makeClone(USER_A);
     const fetchMock = fishOk(7);

@@ -9,10 +9,10 @@
  * LLM text. Preview and listen already have the full string.
  *
  * A saved clone's one-line preview is never synthesized here. A stored take is
- * replayed. A missing one is `202` and is baked by Play or by clone creation.
- * `GET /api/tts/clones/[id]/preview` is what the picker asks for. Both routes
- * derive the text and speed through `clone-preview.ts`, so the storage key
- * always matches.
+ * replayed. A local `omni:` id with no bake plays the stored sample. A leftover
+ * Fish id with nothing stored is `202`. `GET /api/tts/clones/[id]/preview` is
+ * what the picker asks for. Both routes derive the text and speed through
+ * `clone-preview.ts`, so the storage key always matches.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -40,7 +40,8 @@ import {
   type DeliveryUserInput,
 } from "@/lib/tts/delivery-settings";
 import { resolveSessionUserId } from "@/lib/auth/session";
-import { isFishCloneCatalogId } from "@/lib/tts/fish-clone";
+import { cloneRowIdFromCatalogId, isFishCloneCatalogId, isLocalCloneVoiceId } from "@/lib/tts/fish-clone";
+import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
 import {
   clonePreviewStatusHeaders,
   findStoredClonePreview,
@@ -49,6 +50,7 @@ import {
   noteStoredClonePreview,
   planClonePreview,
   previewAudioOrNotModified,
+  respondCloneSamplePreview,
 } from "@/lib/tts/clone-preview";
 import { z } from "zod";
 
@@ -142,16 +144,6 @@ async function parseLiveInput(
 
 async function handleLive(request: NextRequest): Promise<NextResponse | Response> {
   try {
-    if (!isFishConfigured()) {
-      return NextResponse.json(
-        {
-          error:
-            "This sample isn't available. Try again.",
-        },
-        { status: 503 }
-      );
-    }
-
     const userId = await resolveSessionUserId(request);
     const ip = clientIp(request);
     if (
@@ -184,7 +176,10 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
       );
     }
 
+    // Clone one-liners are stored MP3s. They do not need FISH_API_KEY.
+    // Leftover Fish catalog voices still require the key.
     if (
+      !isFishCloneCatalogId(catalog.id) &&
       !isFishLiveVoice({
         provider: catalog.provider,
         model: catalog.model,
@@ -223,18 +218,33 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
     const isClonePreview =
       isStorablePreview(input.text) && isFishCloneCatalogId(catalog.id);
     if (isClonePreview) {
-      // Any saved take answers: the fish bake, the legacy Fish 2.1 object, or
-      // an older s2-pro file. A missing one-liner is baked by Play or
-      // by clone creation, never by this stream, so a page that hits live
-      // cannot start Fish or a GPU.
+      // Any saved take answers: a leftover Fish bake, the legacy Fish 2.1
+      // object, or an older s2-pro file. A local-id clone with no cached
+      // bake plays its stored sample. This stream never starts Fish or a GPU.
       const stored = await findStoredClonePreview(catalog, plan, input.text);
       if (stored) {
         await noteStoredClonePreview(catalog.id, stored.path);
         return previewAudioOrNotModified(request, stored.audio, "stored", stored.path);
       }
+      if (isLocalCloneVoiceId(catalog.providerVoiceId) && userId) {
+        const rowId = cloneRowIdFromCatalogId(catalog.id);
+        const row = rowId ? await getClonedVoiceForUser(userId, rowId) : null;
+        const sample = await respondCloneSamplePreview(row?.sample_storage_path);
+        if (sample) return sample;
+      }
       return NextResponse.json(
         { error: "Preparing preview", code: "PREVIEW_PREPARING" },
         { status: 202, headers: clonePreviewStatusHeaders() }
+      );
+    }
+
+    if (!isFishConfigured()) {
+      return NextResponse.json(
+        {
+          error:
+            "This sample isn't available. Try again.",
+        },
+        { status: 503 }
       );
     }
 

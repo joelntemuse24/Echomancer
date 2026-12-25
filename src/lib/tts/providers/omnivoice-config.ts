@@ -3,7 +3,8 @@
  *
  * GPU serverless (Modal L4, or A10G). There is no CPU backend. The default
  * clone engine is OmniVoice once `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN`
- * are set. Until then a new book uses the direct Fish API.
+ * are set. A local `omni:` clone never falls back to Fish. A leftover
+ * Fish-id clone uses Fish only while OmniVoice is unset.
  * `jobs.provider_pin` still wins. A book already pinned to `modal` is
  * failed rather than spoken on another engine.
  */

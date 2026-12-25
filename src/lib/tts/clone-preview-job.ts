@@ -5,9 +5,10 @@
  * reference (`cloneProviderPin: "fish"`). The bytes are stored under the
  * `fish` v2 key, never under `s2-pro` and never as Drama 3.
  *
- * One user action (create, or Play when nothing is stored, or Retry) enqueues
- * one bake. Further reads do not. A failure is terminal until Retry, and
- * Retry waits out `CLONE_PREVIEW_BACKOFF_MS`.
+ * A leftover Fish-id clone enqueues one bake on Play when nothing is stored,
+ * or on Retry. A local `omni:` id never enqueues: Play serves the stored
+ * sample. Further reads do not start another bake. A failure is terminal
+ * until Retry, and Retry waits out `CLONE_PREVIEW_BACKOFF_MS`.
  *
  * Cost: the clone's model is `s2.1-pro-free` ($0 / million characters in the
  * catalog). At the paid Fish S2.1 Pro rate of $15 / million, the one-liner is
@@ -26,7 +27,12 @@ import {
 import { rememberClonePreviewPath } from "@/lib/tts/clone-preview-record";
 import { storeClonePreview, type ClonePreviewEngine } from "@/lib/tts/clone-preview-store";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
-import { catalogIdForClone, cloneRowIdFromCatalogId, isFishCloneCatalogId } from "@/lib/tts/fish-clone";
+import {
+  catalogIdForClone,
+  cloneRowIdFromCatalogId,
+  isFishCloneCatalogId,
+  isLocalCloneVoiceId,
+} from "@/lib/tts/fish-clone";
 import { fishTtsProvider } from "@/lib/tts/providers/fish";
 import { ProviderSlotBusyError } from "@/lib/tts/provider-slots";
 import { requestClonePreviewBake, takehomeWorkerUrl } from "@/lib/jobs/takehome-worker-client";
@@ -138,6 +144,13 @@ export async function claimClonePreviewBake(
   const rowId = rowIdOf(catalogIdOf(rawId));
   if (!rowId) return { kind: "failed", retryAfterMs: 0 };
   await ensureTtsJobColumns();
+  const local = await queryOne<{ fish_voice_id: string | null }>(
+    `SELECT fish_voice_id FROM cloned_voices WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+    [rowId]
+  );
+  if (isLocalCloneVoiceId(local?.fish_voice_id)) {
+    return { kind: "failed", retryAfterMs: 0 };
+  }
   const now = opts?.now ?? nowMs();
   const force = opts?.force === true;
   const runningUntil = now + RUNNING_HOLD_MS;
@@ -284,7 +297,16 @@ export async function enqueueClonePreviewBake(
   rawId: string,
   opts?: { force?: boolean }
 ): Promise<void> {
-  const claim = await claimClonePreviewBake(catalogIdOf(rawId), opts);
+  const catalogVoiceId = catalogIdOf(rawId);
+  const rowId = rowIdOf(catalogVoiceId);
+  if (rowId) {
+    const row = await queryOne<{ fish_voice_id: string | null }>(
+      `SELECT fish_voice_id FROM cloned_voices WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+      [rowId]
+    );
+    if (isLocalCloneVoiceId(row?.fish_voice_id)) return;
+  }
+  const claim = await claimClonePreviewBake(catalogVoiceId, opts);
   if (claim.kind !== "start") return;
   await dispatchClaimedClonePreviewBake(rawId, { ...opts, ifUnsent: "release" });
 }
@@ -347,6 +369,10 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
   if (!catalog) {
     await releaseClonePreviewBake(rowId);
     return { status: 404, json: { error: "That voice isn't available.", code: "NOT_FOUND" } };
+  }
+  if (isLocalCloneVoiceId(catalog.providerVoiceId)) {
+    await releaseClonePreviewBake(rowId);
+    return { status: 404, json: { error: "That sample isn't available.", code: "NOT_FOUND" } };
   }
   const plan = planClonePreview({ catalogVoiceId: catalog.id, text: PREVIEW_TEXT });
   const writePath = clonePreviewWritePath(

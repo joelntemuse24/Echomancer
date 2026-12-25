@@ -16,11 +16,11 @@
  *      written before the current fish key,
  *   3. an older s2-pro v2 key.
  *
- * Both are this clone's voice. When nothing is stored, Play asks the worker
- * for one Fish bake of `PREVIEW_TEXT` (the clone's own reference, never the
- * clone GPU). A bake already running answers `202 PREVIEW_PREPARING` and does
- * not start another. A failed bake answers `409 PREVIEW_BAKE_FAILED` until
- * Retry. This route does not synthesize.
+ * Those files are this clone's voice. A local `omni:` id with no cached bake
+ * plays `sample_storage_path` immediately. A leftover Fish id with nothing
+ * stored still asks the worker for one Fish bake of `PREVIEW_TEXT`. A bake
+ * already running answers `202 PREVIEW_PREPARING`. This route does not
+ * synthesize, and it never calls OmniVoice.
  *
  * ## POST: the Retry button
  *
@@ -38,13 +38,19 @@ import {
   rateLimitIdentity,
 } from "@/lib/rate-limit";
 import { isFishConfigured } from "@/lib/tts/providers/fish";
-import { isFishCloneCatalogId, cloneRowIdFromCatalogId, clonedVoiceToCatalog } from "@/lib/tts/fish-clone";
+import {
+  isFishCloneCatalogId,
+  cloneRowIdFromCatalogId,
+  clonedVoiceToCatalog,
+  isLocalCloneVoiceId,
+} from "@/lib/tts/fish-clone";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
 import {
   clonePreviewReadPaths,
   clonePreviewStatusHeaders,
   planClonePreview,
+  respondCloneSamplePreview,
   respondStoredClonePreview,
 } from "@/lib/tts/clone-preview";
 import {
@@ -138,18 +144,34 @@ async function answerUnstoredPreview(
   return bakePreparing();
 }
 
+async function answerMissingPreview(
+  row: { fish_voice_id: string; sample_storage_path: string | null },
+  catalogVoiceId: string,
+  poll: boolean,
+  force: boolean
+): Promise<NextResponse | Response> {
+  if (isLocalCloneVoiceId(row.fish_voice_id)) {
+    const sample = await respondCloneSamplePreview(row.sample_storage_path);
+    if (sample) return sample;
+    return storagePathOr404();
+  }
+  if (!isFishConfigured()) {
+    const sample = await respondCloneSamplePreview(row.sample_storage_path);
+    if (sample) return sample;
+    return NextResponse.json(
+      { error: "Cloning isn't available right now.", code: "FISH_NOT_CONFIGURED" },
+      { status: 503, headers: PRIVATE_JSON }
+    );
+  }
+  if (poll) return answerBakeStatus(catalogVoiceId);
+  return answerUnstoredPreview(catalogVoiceId, force);
+}
+
 export async function GET(
   request: NextRequest,
   ctx: { params: Promise<{ id: string }> }
 ) {
   try {
-    if (!isFishConfigured()) {
-      return NextResponse.json(
-        { error: "Cloning isn't available right now.", code: "FISH_NOT_CONFIGURED" },
-        { status: 503, headers: PRIVATE_JSON }
-      );
-    }
-
     const session = await requireSession(request);
     if (
       !(await previewCacheRateLimit(
@@ -188,11 +210,10 @@ export async function GET(
     });
     if (stored) return stored;
 
-    // Nothing stored yet. The first Play enqueues one Fish bake. A poll
-    // (`poll=1`) only reads the ledger, so it cannot start another.
+    // Local ids play the stored sample. Legacy Fish ids still bake when
+    // nothing is cached. A poll (`poll=1`) only reads the ledger.
     const poll = new URL(request.url).searchParams.get("poll") === "1";
-    if (poll) return answerBakeStatus(catalog.id);
-    return answerUnstoredPreview(catalog.id, false);
+    return answerMissingPreview(row, catalog.id, poll, false);
   } catch (error) {
     return handleApiError(error);
   }
@@ -204,13 +225,6 @@ export async function POST(
   ctx: { params: Promise<{ id: string }> }
 ) {
   try {
-    if (!isFishConfigured()) {
-      return NextResponse.json(
-        { error: "Cloning isn't available right now.", code: "FISH_NOT_CONFIGURED" },
-        { status: 503, headers: PRIVATE_JSON }
-      );
-    }
-
     const session = await requireSession(request);
     if (
       !(await previewRenderRateLimit(
@@ -256,7 +270,7 @@ export async function POST(
     } catch {
       force = false;
     }
-    return answerUnstoredPreview(catalog.id, force);
+    return answerMissingPreview(row, catalog.id, false, force);
   } catch (error) {
     return handleApiError(error);
   }

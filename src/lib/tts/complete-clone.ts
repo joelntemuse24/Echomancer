@@ -1,8 +1,8 @@
 /**
  * Finish a clone from a sample already in storage.
- * File uploads and YouTube clips both land here, then Fish `POST /model`.
- * YouTube rows store the source URL, range, and consent time. Fish
- * visibility stays private — the same call file uploads use.
+ * File uploads and YouTube clips both land here. The row is saved with a
+ * local `omni:` id. Fish `POST /model` is not called.
+ * YouTube rows store the source URL, range, and consent time.
  */
 
 import { AppError } from "@/lib/errors";
@@ -16,11 +16,12 @@ import { cleanupCloneSample } from "@/lib/tts/clone-sample-audio";
 import { analyzeCloneSampleBuffer } from "@/lib/tts/clone-sample-quality-analyze";
 import { requestReferenceCheck, type WorkerReferenceCheck } from "@/lib/tts/reference-quality/client";
 import type { CloneAccent } from "@/lib/tts/clone-accent";
-import { catalogIdForClone, type ClonedVoiceRow } from "@/lib/tts/fish-clone";
 import {
-  createFishVoiceClone,
-  FISH_NATIVE_FREE_MODEL,
-} from "@/lib/tts/providers/fish";
+  catalogIdForClone,
+  CLONE_MODEL_OMNIVOICE,
+  localCloneVoiceId,
+  type ClonedVoiceRow,
+} from "@/lib/tts/fish-clone";
 import { transcribeCloneReference } from "@/lib/tts/transcript-qa";
 import { prepareCloneReferenceForUse } from "@/lib/tts/omnivoice-reference";
 import { markCloneUploadCompleted, markCloneUploadFailed, type CloneUploadRow } from "@/lib/turso/clone-uploads";
@@ -140,7 +141,7 @@ export async function completeStoredClone(opts: {
     }
   }
 
-  const prepared = cleanupCloneSample(cloneBuf, cloneName, cloneType);
+  cleanupCloneSample(cloneBuf, cloneName, cloneType);
   const transcript =
     opts.transcript?.trim() || (heard ? (await heard).text || undefined : undefined);
 
@@ -148,25 +149,15 @@ export async function completeStoredClone(opts: {
     opts.signal?.throwIfAborted();
     await opts.beforeCreate?.();
     opts.signal?.throwIfAborted();
-    const fish = await createFishVoiceClone({
-      title: opts.title.slice(0, 80),
-      audio: prepared.audio,
-      filename: prepared.filename,
-      contentType: prepared.contentType,
-      transcript,
-      description: "Echomancer cloned narrator",
-      signal: opts.signal,
-    });
-
     const source = opts.source?.kind === "youtube" ? opts.source : null;
     const row = await insertClonedVoice({
       id: uploadId,
       userId: opts.userId,
-      fishVoiceId: fish.fishVoiceId,
-      title: fish.title.slice(0, 80),
+      fishVoiceId: localCloneVoiceId(uploadId),
+      title: opts.title.slice(0, 80),
       sampleStoragePath: samplePath,
-      state: fish.state,
-      model: FISH_NATIVE_FREE_MODEL,
+      state: "trained",
+      model: CLONE_MODEL_OMNIVOICE,
       accent: opts.accent,
       sourceKind: source?.kind ?? null,
       sourceUrl: source?.url ?? null,
@@ -176,17 +167,8 @@ export async function completeStoredClone(opts: {
       referenceTranscript: transcript ?? null,
     });
     await markCloneUploadCompleted(uploadId, row.id);
-    // One Fish preview of the standard line. A failed enqueue leaves the
-    // clone saved; the first Play bakes it then.
-    try {
-      const { enqueueClonePreviewBake } = await import("@/lib/tts/clone-preview-job");
-      await enqueueClonePreviewBake(catalogIdForClone(row.id));
-    } catch (err) {
-      console.warn(
-        "[clone-preview] create enqueue failed:",
-        err instanceof Error ? err.message : err
-      );
-    }
+    // Local ids have no Fish reference. Play serves the stored sample clip.
+    // Do not enqueue a Fish or OmniVoice preview bake.
     // Build the OmniVoice reference now, not on the first book.
     //
     // The reference is a cut, a transcript and a measured pace — about a

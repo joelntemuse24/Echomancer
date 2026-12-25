@@ -42,6 +42,7 @@ import {
 import { rememberClonePreviewPath } from "@/lib/tts/clone-preview-record";
 import { verifyClonePreviewMediaToken } from "@/lib/tts/clone-preview-media";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
+import { pcmToWav } from "@/lib/tts/pcm-wav";
 import * as storage from "@/lib/storage";
 import { uploadFile } from "@/lib/storage";
 
@@ -84,6 +85,27 @@ async function makeClone(userId = USER_A) {
     state: "trained",
     model: "s2.1-pro-free",
   });
+}
+
+function speechWav(): Buffer {
+  const pcm = Buffer.alloc(800);
+  for (let i = 0; i < 400; i++) pcm.writeInt16LE(1200, i * 2);
+  return pcmToWav(pcm, { sampleRate: 16_000, numChannels: 1, bitDepth: 16 });
+}
+
+async function makeLocalClone(userId = USER_A) {
+  const wav = speechWav();
+  const stored = await uploadFile(`clones/${CLONE_ID}`, "sample.wav", wav, "audio/wav");
+  const clone = await insertClonedVoice({
+    id: CLONE_ID,
+    userId,
+    fishVoiceId: `omni:${CLONE_ID}`,
+    title: "Tom Wolfe",
+    sampleStoragePath: stored.path,
+    state: "trained",
+    model: "omnivoice",
+  });
+  return { clone, wav };
 }
 
 async function putObject(storagePath: string, bytes: Buffer) {
@@ -315,16 +337,63 @@ describe("GET /api/tts/clones/[id]/preview", () => {
     expectSharedCacheOff(res);
   });
 
-  it("returns 503 when cloning is not configured", async () => {
+  it("returns 503 when a leftover Fish clone has no stored preview and Fish is unset", async () => {
     delete process.env.FISH_API_KEY;
     const clone = await makeClone();
     const { GET } = await import("@/app/api/tts/clones/[id]/preview/route");
     const res = await GET(await request(clone.id, USER_A), routeParams({ id: clone.id }));
     expect(res.status).toBe(503);
   });
+
+  it("serves a leftover Fish clone's cached preview without FISH_API_KEY", async () => {
+    delete process.env.FISH_API_KEY;
+    const clone = await makeClone();
+    const stored = fakeMp3(11);
+    await putObject(clonePreviewWritePath(voiceOf(clone), planFor(clone))!, stored);
+    const fetchMock = providerMock();
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/tts/clones/[id]/preview/route");
+    const res = await GET(await request(clone.id, USER_A), routeParams({ id: clone.id }));
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer()).equals(stored)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("serves a local-id clone's stored sample with no Fish key and no provider call", async () => {
+    delete process.env.FISH_API_KEY;
+    const { clone, wav } = await makeLocalClone();
+    const fetchMock = providerMock();
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/tts/clones/[id]/preview/route");
+    const res = await GET(await request(clone.id, USER_A), routeParams({ id: clone.id }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("audio/wav");
+    expect(res.headers.get("x-echomancer-preview-resolve")).toBe("sample");
+    expect(Buffer.from(await res.arrayBuffer()).equals(wav)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /api/tts/clones/[id]/preview", () => {
+  it("replays a local-id sample instead of enqueueing a bake", async () => {
+    delete process.env.FISH_API_KEY;
+    const { clone, wav } = await makeLocalClone();
+    const fetchMock = providerMock();
+    vi.stubGlobal("fetch", fetchMock);
+    const { POST } = await import("@/app/api/tts/clones/[id]/preview/route");
+    const res = await POST(
+      await buildRequest(`/api/tts/clones/${clone.id}/preview`, {
+        userId: USER_A,
+        method: "POST",
+        body: { retry: true },
+      }),
+      routeParams({ id: clone.id })
+    );
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer()).equals(wav)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   function render(id: string, userId: string) {
     return buildRequest(`/api/tts/clones/${id}/preview`, {
       userId,

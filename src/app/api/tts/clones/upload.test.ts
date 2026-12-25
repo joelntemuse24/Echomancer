@@ -17,13 +17,9 @@ import {
 
 const SAMPLE = fakeMp3(16 * 1024, 3);
 
-async function mockFishClone() {
+async function spyFishClone() {
   const fish = await import("@/lib/tts/providers/fish");
-  return vi.spyOn(fish, "createFishVoiceClone").mockResolvedValue({
-    fishVoiceId: "fish-ref-test",
-    state: "trained",
-    title: "Alex",
-  });
+  return vi.spyOn(fish, "createFishVoiceClone");
 }
 
 async function presignSample(
@@ -84,13 +80,13 @@ async function completeClone(
 
 beforeEach(async () => {
   vi.restoreAllMocks();
-  process.env.FISH_API_KEY = "test-fish-key";
+  delete process.env.FISH_API_KEY;
   await resetDatabase();
 });
 
 describe("POST /api/tts/clones/upload (presign)", () => {
   it("returns a PUT target without reading file bytes", async () => {
-    const fish = await mockFishClone();
+    const fish = await spyFishClone();
     const response = await presignSample();
     const body = await response.json();
 
@@ -164,7 +160,7 @@ describe("POST /api/tts/clones/upload (presign)", () => {
 
 describe("PUT + POST /api/tts/clones (create from stored object)", () => {
   it("creates the clone from storage, not from a request body", async () => {
-    const fish = await mockFishClone();
+    const fish = await spyFishClone();
     const presignRes = await presignSample();
     const presign = await presignRes.json();
     expect(presignRes.status).toBe(200);
@@ -186,10 +182,8 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
     expect(complete.clone.locale).toBe("en-US");
     expect(complete.clone.accent).toBe("american");
 
-    expect(fish).toHaveBeenCalledTimes(1);
-    const fishArg = fish.mock.calls[0]![0]!;
-    expect(fishArg.audio.equals(SAMPLE)).toBe(true);
-    expect(fishArg.filename).toMatch(/\.mp3$/);
+    expect(fish).not.toHaveBeenCalled();
+    expect(complete.clone.providerVoiceId).toBe(`omni:${presign.uploadId}`);
 
     const { downloadFile } = await import("@/lib/storage");
     const stored = await downloadFile(presign.sampleStoragePath);
@@ -197,7 +191,7 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
   });
 
   it("stores a chosen British accent on the clone card", async () => {
-    await mockFishClone();
+    await spyFishClone();
     const presignRes = await presignSample();
     const presign = await presignRes.json();
     await putSample(
@@ -220,7 +214,7 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
   });
 
   it("rejects an unknown clone accent", async () => {
-    await mockFishClone();
+    await spyFishClone();
     const presignRes = await presignSample();
     const presign = await presignRes.json();
     const completeRes = await completeClone(presign.uploadId, USER_A, {
@@ -231,7 +225,7 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
   });
 
   it("reports another session's sample as 404, never 403", async () => {
-    await mockFishClone();
+    await spyFishClone();
     const presignRes = await presignSample({ userId: USER_A });
     const presign = await presignRes.json();
     await putSample(
@@ -249,7 +243,7 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
   });
 
   it("rejects complete without a session", async () => {
-    await mockFishClone();
+    await spyFishClone();
     const presignRes = await presignSample();
     const presign = await presignRes.json();
     const response = await completeClone(presign.uploadId, null);
@@ -257,8 +251,8 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
     expect((await response.json()).code).toBe("SESSION_REQUIRED");
   });
 
-  it("returns the existing clone instead of calling Fish again", async () => {
-    const fish = await mockFishClone();
+  it("returns the existing clone instead of creating it again", async () => {
+    const fish = await spyFishClone();
     const presignRes = await presignSample();
     const presign = await presignRes.json();
     await putSample(
@@ -270,13 +264,13 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
     );
     const first = await completeClone(presign.uploadId, USER_A);
     expect(first.status).toBe(200);
-    expect(fish).toHaveBeenCalledTimes(1);
+    expect(fish).not.toHaveBeenCalled();
 
     const second = await completeClone(presign.uploadId, USER_A);
     const body = await second.json();
     expect(second.status).toBe(200);
     expect(body.clone.catalogVoiceId).toBe(`clone:${presign.uploadId}`);
-    expect(fish).toHaveBeenCalledTimes(1);
+    expect(fish).not.toHaveBeenCalled();
   });
 
   it("rejects the old multipart fat-body create path", async () => {
@@ -301,7 +295,7 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
   });
 
   it("lets a reverberant WAV reach the reference gate and clone when it is unavailable", async () => {
-    const fish = await mockFishClone();
+    const fish = await spyFishClone();
     const wet = syntheticSpeechWav({ wetRt60S: 2.4 });
     const presignRes = await presignSample({
       fileName: "phone.wav",
@@ -321,11 +315,11 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
     const body = await completeRes.json();
     expect(completeRes.status).toBe(200);
     expect(body.clone.catalogVoiceId).toBe(`clone:${presign.uploadId}`);
-    expect(fish).toHaveBeenCalledTimes(1);
+    expect(fish).not.toHaveBeenCalled();
   });
 
-  it("allows a dry Wolfe-like WAV through to Fish", async () => {
-    const fish = await mockFishClone();
+  it("allows a dry Wolfe-like WAV through to clone create", async () => {
+    const fish = await spyFishClone();
     const dry = syntheticSpeechWav({ wetRt60S: null });
     const presignRes = await presignSample({
       fileName: "wolfe.wav",
@@ -343,7 +337,7 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
 
     const completeRes = await completeClone(presign.uploadId, USER_A);
     expect(completeRes.status).toBe(200);
-    expect(fish).toHaveBeenCalledTimes(1);
+    expect(fish).not.toHaveBeenCalled();
   });
 });
 
