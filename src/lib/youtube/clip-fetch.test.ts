@@ -588,6 +588,211 @@ describe("downloadYoutubeSection segment actor", () => {
     await rm(dir, { recursive: true, force: true });
   }, 10_000);
 
+  it("resolves a link actor KV clip when the dataset points at the Console page", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-kv-link-"));
+    const calls: { url: string; auth: string }[] = [];
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      calls.push({ url, auth: headers.get("authorization") || "" });
+      if (url.includes(LINK_RUNS)) {
+        return json({
+          data: {
+            id: "run-kv",
+            status: "SUCCEEDED",
+            defaultDatasetId: "ds-kv",
+            defaultKeyValueStoreId: "IEU9H30LINYhas45K",
+            usageTotalUsd: 0.045,
+          },
+        });
+      }
+      if (url.includes("/datasets/ds-kv/items")) {
+        return json([
+          {
+            storedVia: "kv",
+            filename: "0TmGbz-qYeo.webm",
+            downloadUrl: "https://console.apify.com/storage/key-value-stores/IEU9H30LINYhas45K",
+          },
+        ]);
+      }
+      if (url.includes("/key-value-stores/IEU9H30LINYhas45K/keys")) {
+        return json({ data: { items: [{ key: "0TmGbz-qYeo.webm" }] } });
+      }
+      if (url.includes("/key-value-stores/IEU9H30LINYhas45K/records/0TmGbz-qYeo.webm")) {
+        return new Response(Buffer.from("webm-audio"), {
+          status: 200,
+          headers: { "content-type": "audio/webm", "content-length": "10" },
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 10,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 10.008,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.actor).toBe("link");
+      expect(result.bytes).toBe(10);
+      expect(await readFile(result.file, "utf8")).toBe("webm-audio");
+      expect(calls.some((call) => call.url.includes("console.apify.com"))).toBe(false);
+      const record = calls.find((call) =>
+        call.url.includes("/key-value-stores/IEU9H30LINYhas45K/records/0TmGbz-qYeo.webm")
+      );
+      expect(record?.auth).toBe(`Bearer ${TOKEN}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves a Console downloadUrl through the key-value store without sending the token there", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-console-"));
+    const calls: { url: string; auth: string }[] = [];
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, auth: new Headers(init?.headers).get("authorization") || "" });
+      if (url.includes(LINK_RUNS)) {
+        return json({
+          data: {
+            id: "run-console",
+            status: "SUCCEEDED",
+            defaultDatasetId: "ds-console",
+            defaultKeyValueStoreId: "kv-console",
+            usageTotalUsd: 0.015,
+          },
+        });
+      }
+      if (url.includes("/items")) {
+        return json([
+          {
+            filename: "clip.webm",
+            downloadUrl: "https://console.apify.com/storage/key-value-stores/kv-console",
+          },
+        ]);
+      }
+      if (url.includes("/key-value-stores/kv-console/keys")) {
+        return json({ data: { items: [{ key: "other.txt" }, { key: "clip.webm" }] } });
+      }
+      if (url.includes("/records/clip.webm")) {
+        return new Response(Buffer.from("webm"), {
+          status: 200,
+          headers: { "content-type": "video/webm" },
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 10,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 10,
+      });
+      expect(result.ok).toBe(true);
+      expect(calls.some((call) => call.url.includes("console.apify.com"))).toBe(false);
+      expect(calls.filter((call) => call.url.includes("console.apify.com") && call.auth).length).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("downloads a direct media URL without the Apify bearer token", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-cdn-"));
+    let mediaAuth = "missing";
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes(LINK_RUNS)) {
+        return json({
+          data: { id: "run-cdn", status: "SUCCEEDED", defaultDatasetId: "ds-cdn", usageTotalUsd: 0.015 },
+        });
+      }
+      if (url.includes("/items")) {
+        return json([{ downloadUrl: "https://cdn.example/talk.opus", filename: "talk.opus" }]);
+      }
+      if (url === "https://cdn.example/talk.opus") {
+        mediaAuth = new Headers(init?.headers).get("authorization") || "";
+        return new Response(Buffer.from("opus"), {
+          status: 200,
+          headers: { "content-type": "audio/ogg" },
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 10,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 10,
+      });
+      expect(result.ok).toBe(true);
+      expect(mediaAuth).toBe("");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an HTML body as unavailable instead of a bad range", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-html-"));
+    const html = `<!doctype html><html><body>${"console".repeat(1800)}</body></html>`;
+    expect(Buffer.byteLength(html)).toBeGreaterThan(12_000);
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        return json({
+          data: { id: "run-html", status: "SUCCEEDED", defaultDatasetId: "ds-html", usageTotalUsd: 0.045 },
+        });
+      }
+      if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        return json({
+          data: { id: "run-html-seg", status: "SUCCEEDED", defaultKeyValueStoreId: "kv-html", usageTotalUsd: 0 },
+        });
+      }
+      if (url.includes("/items")) {
+        return json([{ downloadUrl: "https://cdn.example/not-audio", filename: "audio.webm" }]);
+      }
+      if (url.includes("/key-value-stores/kv-html/keys")) {
+        return json({ data: { items: [] } });
+      }
+      if (url.endsWith("/log")) return new Response("nothing useful", { status: 200 });
+      return new Response(html, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 10,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => {
+          throw new Error("HTML must not be probed");
+        },
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.code).toBe("unavailable");
+      expect(result.bytes).toBe(Buffer.byteLength(html));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not fall back on a budget stop", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "apify-budget-"));
     const posts: string[] = [];
