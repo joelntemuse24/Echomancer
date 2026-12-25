@@ -3,8 +3,8 @@
 > Documents → audiobook. Shipped stock voices are **Drew** (catalog id
 > `drew`, a fine-tuned Kokoro-82M on our own CPU app, the app default),
 > **Esther** (Kokoro `af_heart`, American female, catalog id `heart`,
-> customer name `HEART_DISPLAY_NAME`), **Arthur** (`arthur`, stock Kokoro-82M
-> weights with his own voice pack, British male, length-bucketed pack, speed 1.0), and
+> customer name `HEART_DISPLAY_NAME`), **Arthur** (`arthur`, a 70/30 Screwtape-stock
+> Kokoro-82M blend with his own voice pack, British male, length-bucketed pack, speed 1.0), and
 > **Walter** (listed name for the `sowell` Kokoro pack). **Andrew is retired**: catalog
 > id `standard` (Edge `en-US-AndrewNeural`) is unlisted and still resolves,
 > so a book already made with Andrew keeps playing and is not re-spoken; a
@@ -382,11 +382,11 @@ default, listed only when `DREW_ENABLED`, `DREW_URL`, and `DREW_TOKEN` are set),
 **Esther** (`heart` → Kokoro `af_heart` on the same Modal CPU app, stock
 Kokoro-82M weights, American phonemes, listed only when `HEART_ENABLED`,
 `HEART_URL`, and `HEART_TOKEN` are set; the customer name is
-`HEART_DISPLAY_NAME`, which is Esther), **Arthur** (`arthur` → stock
-Kokoro-82M weights with his own voice pack, on the shared Modal CPU app;
-British phonemes `lang_code='b'`, length-bucketed pack lookup, speed 1.0,
-listed only when `ARTHUR_ENABLED`, `ARTHUR_URL`, and `ARTHUR_TOKEN` are
-set), and **Walter**
+`HEART_DISPLAY_NAME`, which is Esther), **Arthur** (`arthur` → a 70/30
+Screwtape-stock Kokoro-82M blend with his own voice pack, on the shared
+Modal CPU app; British phonemes `lang_code='b'`, length-bucketed pack
+lookup, speed 1.0, listed only when `ARTHUR_ENABLED`, `ARTHUR_URL`, and
+`ARTHUR_TOKEN` are set), and **Walter**
 (the listed name for the `sowell` Kokoro pack, listed only when
 `SOWELL_ENABLED`, `SOWELL_URL`, and `SOWELL_TOKEN` are set) plus user
 clones. **Andrew is retired.** Catalog id `standard` (Edge
@@ -681,7 +681,7 @@ the PyTorch GPU path, the Modal CPU ONNX path, and Contabo. The default
 Arthur forward is Fujisaki on the L4 torch path. It keeps the 1.06 speed
 scale and the 2.00 full-stop boost, and it does not lengthen commas.
 `ARTHUR_SPEED` and `x-kokoro-speed: 1.0` stay unchanged. The take-home
-cache key is `arthur-kokoro82m-kokoro-v1_0-` plus the runtime,
+cache key is `arthur-kokoro82m-blend-70-30-` plus the runtime,
 `speed1.000`, the pronunciation suffix, `-fastMp3-alight1`, and
 `-fujisaki1`. Arthur stores a take only when `x-kokoro-speed`,
 `x-kokoro-runtime`, `x-kokoro-prosody: fujisaki-v1`, and
@@ -693,8 +693,8 @@ the WAV with the light curve. A missing Track 8 header, or the previous `track8`
 is a stale container, and that audio is not stored under `-t8p`. The ONNX
 graph is traced from `arthur_track8_forward`, so a production CPU fleet on
 `KOKORO_RUNTIME=onnx` needs `export_arthur_onnx` again after this change.
-A missing Arthur voice pack answers 503 `ARTHUR_UNAVAILABLE`. The L4 snapshot loads Arthur at
-boot with Drew, on the same stock model as Walter and Heart. Prosody G does not compose with Track 8: G captures stock
+A missing Arthur blend or voice pack answers 503 `ARTHUR_UNAVAILABLE`. The L4 snapshot loads Arthur at
+boot with Drew, from `/kokoro/arthur/arthur_blend_70_30.pth`. Prosody G does not compose with Track 8: G captures stock
 durations from `duration_proj`, and Track 8 reshapes duration after that
 capture. While G is on, Arthur stays on stock infer and the cache key
 omits `-t8p`.

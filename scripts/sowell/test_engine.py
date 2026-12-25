@@ -279,13 +279,15 @@ class DrewSpeedMultiply(unittest.TestCase):
         self.assertEqual(golds["thiel"], "tˈil")
         self.assertEqual(golds["Thiel"], "tˈil")
 
-    def test_arthur_reuses_the_stock_model(self) -> None:
+    def test_arthur_loads_its_own_blend_model(self) -> None:
         eng = SowellEngine()
         stock = object()
+        blend = object()
         eng._pipelines = {"a": type("Stock", (), {"model": stock})()}
         seen: list[tuple[str, object]] = []
         saved = {
             "check_arthur_assets": engine_module.check_arthur_assets,
+            "load_arthur_kmodel": engine_module.load_arthur_kmodel,
             "load_arthur_voice_pack": engine_module.load_arthur_voice_pack,
             "pin_style": engine_module.pin_style,
             "fixed_style_index": engine_module.fixed_style_index,
@@ -305,14 +307,18 @@ class DrewSpeedMultiply(unittest.TestCase):
                 self.model = model
                 self.g2p = None
 
-        engine_module.check_arthur_assets = lambda: type("Assets", (), {"voice": "v"})()
+        engine_module.check_arthur_assets = lambda: type(
+            "Assets", (), {"kmodel": "k", "voice": "v"}
+        )()
+        engine_module.load_arthur_kmodel = lambda path: blend
         engine_module.load_arthur_voice_pack = lambda path: torch.zeros(1)
         engine_module.pin_style = lambda pack, index: pack
         engine_module.fixed_style_index = lambda voice: None
         engine_module.KPipeline = Pipe
         self.assertTrue(eng.load_arthur())
-        self.assertEqual(seen, [("b", stock)])
-        self.assertIs(eng._arthur_pipes["b"].model, stock)
+        self.assertEqual(seen, [("b", blend)])
+        self.assertIs(eng._arthur_pipes["b"].model, blend)
+        self.assertIsNot(eng._arthur_pipes["b"].model, stock)
         self.assertIs(eng._pipelines["a"].model, stock)
 
 

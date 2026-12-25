@@ -82,9 +82,9 @@ the ``andrew-distill`` volume, default mount ``/andrew-distill``:
     /kokoro/retrain_v3/stageA/step00900_voice.pt
 
 ``DREW_VOLUME_NAME`` and ``DREW_VOLUME_MOUNT`` override both. Arthur's
-voice pack lives on the same volume. He speaks the stock Kokoro
-checkpoint already loaded for Walter and Heart:
+blend and voice pack live on the same volume:
 
+    /kokoro/arthur/arthur_blend_70_30.pth
     /kokoro/arthur/arthur_voice.pt
 
 A container that has not been given the volume still serves Walter and
@@ -544,7 +544,7 @@ def export_drew_onnx() -> str:
     volumes={DREW_VOLUME_MOUNT: drew_volume},
 )
 def export_arthur_onnx() -> str:
-    """Export stock Kokoro and Arthur's pack to ONNX on the volume. Idempotent."""
+    """Export Arthur's blend checkpoint to ONNX next to it on the volume. Idempotent."""
     sys.path.insert(0, "/opt/sowell/scripts")
     from onnx_engine import arthur_onnx_dir
 

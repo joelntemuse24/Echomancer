@@ -35,7 +35,7 @@ export type StockProvider =
    */
   | "drew"
   /**
-   * Arthur, stock Kokoro-82M with his own voice pack. British phonemes,
+   * Arthur, a 70/30 Screwtape-stock Kokoro-82M blend with his own voice pack. British phonemes,
    * length-bucketed voice pack, speed 1.0.
    */
   | "arthur"
