@@ -7,7 +7,7 @@ const FINGERPRINT =
   "12:4D:23:1E:61:4C:D9:B2:AC:EF:3C:CC:5E:48:2E:CA:DA:A0:69:84:C3:D6:E9:D6:6E:8D:70:2A:CA:0C:D1:53";
 
 describe("Android TWA assets", () => {
-  it("publishes Digital Asset Links for xyz.echomancer.twa", () => {
+  it("publishes Digital Asset Links for xyz.echomancer.twa and xyz.echomancer.app", () => {
     const raw = readFileSync(
       path.join(process.cwd(), "public/.well-known/assetlinks.json"),
       "utf8"
@@ -20,11 +20,15 @@ describe("Android TWA assets", () => {
         sha256_cert_fingerprints: string[];
       };
     }>;
-    expect(parsed).toHaveLength(1);
+    expect(parsed).toHaveLength(2);
     expect(parsed[0]?.relation).toEqual(["delegate_permission/common.handle_all_urls"]);
     expect(parsed[0]?.target.namespace).toBe("android_app");
     expect(parsed[0]?.target.package_name).toBe("xyz.echomancer.twa");
     expect(parsed[0]?.target.sha256_cert_fingerprints).toEqual([FINGERPRINT]);
+    expect(parsed[1]?.relation).toEqual(["delegate_permission/common.handle_all_urls"]);
+    expect(parsed[1]?.target.namespace).toBe("android_app");
+    expect(parsed[1]?.target.package_name).toBe("xyz.echomancer.app");
+    expect(parsed[1]?.target.sha256_cert_fingerprints).toEqual([FINGERPRINT]);
   });
 
   it("keeps the existing icons and adds a maskable 512 icon", () => {
