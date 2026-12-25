@@ -45,7 +45,11 @@ public class MainActivity extends BridgeActivity {
     private final Runnable idleStop = new Runnable() {
         @Override
         public void run() {
-            if (!webAudioPlaying) PlaybackKeepAliveService.stop(MainActivity.this);
+            // A loaded native media session stays visible while paused. Only the
+            // fallback keep-alive (pages without PlaybackProvider) uses this timer.
+            if (!webAudioPlaying && !PlaybackKeepAliveService.isSessionActive()) {
+                PlaybackKeepAliveService.stop(MainActivity.this);
+            }
         }
     };
 
@@ -357,22 +361,77 @@ public class MainActivity extends BridgeActivity {
 
     /** Stop action on the playback notification: pause whatever the page is playing. */
     static void requestPauseFromNotification() {
+        requestMediaAction("pause", 0);
+    }
+
+    /**
+     * Forward a lock-screen / notification / headset action into the page.
+     * PlaybackProvider registers {@code window.__echomancerMediaAction}; pages
+     * without it fall back to the first audio/video element.
+     */
+    static void requestMediaAction(final String action, final double value) {
         final MainActivity activity = current.get();
-        if (activity == null) return;
+        if (activity == null || action == null) return;
+        if (!isMediaAction(action)) return;
+        final double safeValue = (Double.isNaN(value) || Double.isInfinite(value)) ? 0 : value;
         activity.handler.post(new Runnable() {
             @Override
             public void run() {
                 try {
-                    activity.getBridge().getWebView().evaluateJavascript(
-                        "(function(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){try{m[i].pause();}catch(e){}}})();",
-                        null
-                    );
+                    String js =
+                        "(function(){var a=" + jsonString(action) + ";var v=" + safeValue + ";" +
+                        "if(typeof window.__echomancerMediaAction==='function'){" +
+                        "var d={};if(a==='seekto')d.seekTime=v;" +
+                        "if(a==='seekbackward'||a==='seekforward')d.seekOffset=v;" +
+                        "window.__echomancerMediaAction(a,d);return;}" +
+                        "var m=document.querySelector('audio,video');if(!m)return;" +
+                        "try{if(a==='play'){m.play();}else if(a==='pause'||a==='stop'){m.pause();}" +
+                        "else if(a==='seekbackward'){m.currentTime=Math.max(0,(m.currentTime||0)-(v||15));}" +
+                        "else if(a==='seekforward'){m.currentTime=(m.currentTime||0)+(v||15);}" +
+                        "else if(a==='seekto'){m.currentTime=Math.max(0,v);}}catch(e){}" +
+                        "})();";
+                    activity.getBridge().getWebView().evaluateJavascript(js, null);
                 } catch (RuntimeException ignored) {
                 }
-                activity.webAudioPlaying = false;
-                PlaybackKeepAliveService.stop(activity);
             }
         });
+    }
+
+    private static boolean isMediaAction(String action) {
+        return "play".equals(action)
+            || "pause".equals(action)
+            || "stop".equals(action)
+            || "seekbackward".equals(action)
+            || "seekforward".equals(action)
+            || "seekto".equals(action)
+            || "previoustrack".equals(action)
+            || "nexttrack".equals(action);
+    }
+
+    private static String jsonString(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static String clip(String value, int max) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        if (trimmed.length() <= max) return trimmed;
+        return trimmed.substring(0, max);
+    }
+
+    private static String httpsArtwork(String url) {
+        if (url == null) return "";
+        String trimmed = url.trim();
+        if (trimmed.length() == 0 || trimmed.length() > 2048) return "";
+        Uri uri;
+        try {
+            uri = Uri.parse(trimmed);
+        } catch (RuntimeException e) {
+            return "";
+        }
+        if (!"https".equals(uri.getScheme())) return "";
+        if (uri.getHost() == null || uri.getHost().isEmpty()) return "";
+        return trimmed;
     }
 
     private void onWebPlaybackChanged(final boolean playing) {
@@ -381,6 +440,11 @@ public class MainActivity extends BridgeActivity {
             public void run() {
                 webAudioPlaying = playing;
                 handler.removeCallbacks(idleStop);
+                if (PlaybackKeepAliveService.isSessionActive()) {
+                    // PlaybackProvider owns the native session, including pause.
+                    if (playing) maybeAskNotificationPermission();
+                    return;
+                }
                 if (playing) {
                     PlaybackKeepAliveService.start(MainActivity.this);
                     maybeAskNotificationPermission();
@@ -429,6 +493,48 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void setMediaMetadata(String title, String artist, String album, String artworkUrl) {
+            PlaybackKeepAliveService.setMetadata(
+                MainActivity.this,
+                clip(title, 200),
+                clip(artist, 200),
+                clip(album, 200),
+                httpsArtwork(artworkUrl)
+            );
+        }
+
+        @JavascriptInterface
+        public void setMediaPlaybackState(String state) {
+            String next = state == null ? "" : state.trim();
+            if (!"playing".equals(next) && !"paused".equals(next) && !"none".equals(next)) return;
+            PlaybackKeepAliveService.setPlaybackState(MainActivity.this, next);
+            if ("playing".equals(next)) {
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        maybeAskNotificationPermission();
+                    }
+                });
+            }
+        }
+
+        @JavascriptInterface
+        public void setMediaPositionState(double durationSec, double positionSec, double playbackRate) {
+            if (Double.isNaN(durationSec) || Double.isInfinite(durationSec) || durationSec <= 0) return;
+            if (Double.isNaN(positionSec) || Double.isInfinite(positionSec) || positionSec < 0) return;
+            if (Double.isNaN(playbackRate) || Double.isInfinite(playbackRate) || playbackRate <= 0) return;
+            double duration = Math.min(durationSec, 24 * 60 * 60);
+            double position = Math.min(positionSec, duration);
+            double rate = Math.min(Math.max(playbackRate, 0.25), 4);
+            PlaybackKeepAliveService.setPositionState(MainActivity.this, duration, position, rate);
+        }
+
+        @JavascriptInterface
+        public void clearMediaSession() {
+            PlaybackKeepAliveService.clearSession(MainActivity.this);
+        }
     }
 
     /**
@@ -440,7 +546,7 @@ public class MainActivity extends BridgeActivity {
         "if(!/(^|\\.)echomancer\\.xyz$/.test(location.hostname))return;" +
         "var N=window.EchomancerNative;if(!N)return;" +
         "function isPlaying(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){var e=m[i];if(!e.paused&&!e.ended&&e.readyState>0)return true;}return false;}" +
-        "var last=null;function report(){var p=isPlaying();if(p!==last){last=p;try{N.setPlaying(p);}catch(e){}}}" +
+        "var last=null;function report(){if(window.__echomancerNativeMediaActive)return;var p=isPlaying();if(p!==last){last=p;try{N.setPlaying(p);}catch(e){}}}" +
         "if(!window.__echomancerNativeHooked){window.__echomancerNativeHooked=true;" +
         "['play','playing','pause','ended','emptied'].forEach(function(t){document.addEventListener(t,function(){setTimeout(report,50);},true);});" +
         "setInterval(report,3000);" +

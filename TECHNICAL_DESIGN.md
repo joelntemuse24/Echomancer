@@ -2994,7 +2994,14 @@ playhead (`setPositionState`), and play, pause, seekbackward,
 seekforward, seekto, and chapter skip. The page reports that state and its
 own transport to the shell (`reportSession`); the shell installs the
 handlers once in the root layout, so they outlive the page. See
-`docs/mobile-background-playback.md` for what each browser allows. The downloaded MP3 carries the same
+`docs/mobile-background-playback.md` for what each browser allows.
+The Capacitor APK cannot use that browser Media Session: Android WebView
+does not publish it to the lock screen. `PlaybackProvider` therefore also
+mirrors metadata, playback state, and the playhead onto
+`window.EchomancerNative` (`src/lib/player/native-media-session.ts`).
+`PlaybackKeepAliveService` owns a `MediaSessionCompat` and a MediaStyle
+notification with rewind/play/pause/forward and chapter skip. A paused book
+keeps that card until Close, swipe-dismiss, or Stop. The downloaded MP3 carries the same
 chapters as ID3v2.3 CHAP frames: finalize muxes an ffmetadata1 chapter file
 in with `-c copy` (one fast pass, no extra encode); a mux failure ships the
 plain file.

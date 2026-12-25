@@ -9,6 +9,19 @@ export const NATIVE_SIGN_IN_START_ERROR = "Could not start sign-in. Try again.";
 
 export type EchomancerNativeBridge = {
   openSignIn?: (url: string) => void;
+  setMediaMetadata?: (
+    title: string,
+    artist: string,
+    album: string,
+    artworkUrl: string
+  ) => void;
+  setMediaPlaybackState?: (state: "playing" | "paused" | "none") => void;
+  setMediaPositionState?: (
+    durationSec: number,
+    positionSec: number,
+    playbackRate: number
+  ) => void;
+  clearMediaSession?: () => void;
 };
 
 export type NativeGoogleSignInResult =

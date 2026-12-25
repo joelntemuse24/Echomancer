@@ -87,7 +87,13 @@ tracked (`src/lib/player/audio-graph.ts`) and resumed before a shell Play.
    (the shell keeps the book-clock offset). A finished book is one file and
    does not have this limit.
 
-For uninterrupted background playback over hours, an audio-book listener
-needs a native app or a downloaded file played by the platform's own media
-app. The web player is the best a page can do, and these are the pieces that
-made it materially better.
+The Capacitor APK is the native path. Android WebView does not expose
+`navigator.mediaSession` to the system player, so the shell mirrors the same
+book state onto `PlaybackKeepAliveService`. That service publishes a
+MediaStyle notification and lock-screen controls, and keeps a paused card
+visible until the listener dismisses it.
+
+For uninterrupted background playback over hours in a mobile browser, an
+audio-book listener needs a native app or a downloaded file played by the
+platform's own media app. The web player is the best a page can do, and
+these are the pieces that made it materially better.
