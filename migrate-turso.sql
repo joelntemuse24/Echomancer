@@ -185,10 +185,14 @@ CREATE TABLE IF NOT EXISTS usage_logs (
   action TEXT NOT NULL,
   chars_processed INTEGER DEFAULT 0,
   duration_seconds INTEGER,
-  created_at INTEGER DEFAULT (unixepoch())
+  created_at INTEGER DEFAULT (unixepoch()),
+  month_key TEXT,
+  job_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_logs_user_id ON usage_logs (user_id);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_month ON usage_logs (user_id, month_key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_logs_job_action ON usage_logs (job_id, action);
 
 -- ==================== CLONED VOICES ====================
 -- Fish Audio voice clones owned by a session. fish_voice_id is the Fish

@@ -14,6 +14,7 @@ import { Suspense, useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { customerBookStatus } from "@/lib/errors-ui";
+import { useViewerIdentity } from "@/components/viewer-identity";
 import { EditableBookTitle } from "@/components/editable-book-title";
 import { prepareNewAudiobook } from "@/lib/capacity/client";
 import { CREATE_HREF, LIBRARY_HREF, PREFETCH_SCREEN } from "@/lib/nav/routes";
@@ -136,6 +137,7 @@ async function loadJobsPage(folderId: string | null): Promise<JobsPage> {
 
 function QueuePage() {
   const router = useRouter();
+  const identity = useViewerIdentity();
   const searchParams = useSearchParams();
   const folderFromUrl = searchParams.get("folder");
   const [folderId, setFolderId] = useState<string | null>(folderFromUrl);
@@ -461,6 +463,10 @@ function QueuePage() {
 
   const handleRetry = async (e: React.MouseEvent, job: Job) => {
     e.stopPropagation();
+    if (!identity?.signedIn) {
+      router.push(`/sign-in?next=${encodeURIComponent("/dashboard/queue")}`);
+      return;
+    }
     await runLibraryAction(job.id, "retry", "Couldn't retry. Try again.", async () => {
       const response = await fetch(`/api/jobs/${job.id}`, {
         method: "PATCH",
@@ -470,6 +476,10 @@ function QueuePage() {
 
       if (!response.ok) {
         const data = await response.json();
+        if (response.status === 401 || data.code === "SIGN_IN_REQUIRED") {
+          router.push(`/sign-in?next=${encodeURIComponent("/dashboard/queue")}`);
+          return;
+        }
         throw new Error(data.error || "Couldn't retry. Try again.");
       }
 

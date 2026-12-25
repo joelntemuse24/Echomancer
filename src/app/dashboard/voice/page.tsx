@@ -1032,6 +1032,11 @@ export default function VoiceSelectionPage() {
   const createStockJob = async (voice: CatalogVoice) => {
     if (voice.id.startsWith("clone:")) requestOmniVoicePrewarm(voice.id, "action");
     else requestKokoroPrewarm(voice.id, "action");
+    if (!identity?.signedIn) {
+      const next = `${window.location.pathname}${window.location.search}`;
+      router.push(`/sign-in?next=${encodeURIComponent(next)}`);
+      return;
+    }
     if (!pdfPath) {
       rememberVoice(voice.id);
       router.push("/");
@@ -1062,9 +1067,13 @@ export default function VoiceSelectionPage() {
       // from the player returns to where the book came from, not here.
       router.replace(`/dashboard/player/${started.jobId}`);
     } catch (e: unknown) {
-      setStartError(
-        userFriendlyError(e instanceof Error ? e.message : "Couldn't start. Try again.")
-      );
+      const message = e instanceof Error ? e.message : "Couldn't start. Try again.";
+      if (message === "Sign in to make an audiobook.") {
+        const next = `${window.location.pathname}${window.location.search}`;
+        router.push(`/sign-in?next=${encodeURIComponent(next)}`);
+        return;
+      }
+      setStartError(userFriendlyError(message));
       setCreating(false);
     }
   };

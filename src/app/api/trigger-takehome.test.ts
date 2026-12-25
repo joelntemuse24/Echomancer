@@ -5,7 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  USER_A,
+  SIGNED_IN_A,
   buildRequest,
   createFakeProvider,
   jobRow,
@@ -36,7 +36,7 @@ function expectNoExternalQueue(): void {
 }
 
 async function uploadBook() {
-  return uploadBookViaApi(BOOK, { userId: USER_A });
+  return uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
 }
 
 async function putPendingBook() {
@@ -44,7 +44,7 @@ async function putPendingBook() {
   const { POST: presign } = await import("@/app/api/pdf/upload/route");
   const presignRes = await presign(
     await buildRequest("/api/pdf/upload", {
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       body: {
         fileName: "book.txt",
         contentType: "text/plain",
@@ -57,7 +57,7 @@ async function putPendingBook() {
   await PUT(
     await buildRequest(presignBody.putUrl, {
       method: "PUT",
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       headers: presignBody.putHeaders,
       rawBody: bytes,
     }),
@@ -70,7 +70,7 @@ async function pollUpload(uploadId: string) {
   const { GET } = await import("@/app/api/pdf/upload/[id]/route");
   return GET(
     await buildRequest(`/api/pdf/upload/${uploadId}`, {
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       method: "GET",
     }),
     routeParams({ id: uploadId })
@@ -132,7 +132,7 @@ describe("document extract", () => {
     const { POST: complete } = await import("@/app/api/pdf/upload/[id]/route");
     const completeRes = await complete(
       await buildRequest(`/api/pdf/upload/${uploadId}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {},
       }),
       routeParams({ id: uploadId })
@@ -159,7 +159,7 @@ describe("document extract", () => {
     const { POST: complete } = await import("@/app/api/pdf/upload/[id]/route");
     const completeRes = await complete(
       await buildRequest(`/api/pdf/upload/${uploadId}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {},
       }),
       routeParams({ id: uploadId })
@@ -179,7 +179,7 @@ describe("document extract", () => {
     const { POST: complete } = await import("@/app/api/pdf/upload/[id]/route");
     await complete(
       await buildRequest(`/api/pdf/upload/${uploadId}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {},
       }),
       routeParams({ id: uploadId })
@@ -207,7 +207,7 @@ describe("document extract", () => {
     const { POST: complete } = await import("@/app/api/pdf/upload/[id]/route");
     await complete(
       await buildRequest(`/api/pdf/upload/${uploadId}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {},
       }),
       routeParams({ id: uploadId })
@@ -246,7 +246,7 @@ describe("take-home worker dispatch", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -269,7 +269,7 @@ describe("take-home worker dispatch", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -304,7 +304,7 @@ describe("take-home worker dispatch", () => {
     const { POST: create } = await import("@/app/api/jobs/route");
     const stream = await create(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "stream",
@@ -319,7 +319,7 @@ describe("take-home worker dispatch", () => {
     const { POST } = await import("@/app/api/jobs/[id]/takehome/route");
     const response = await POST(
       await buildRequest(`/api/jobs/${streamBody.jobId}/takehome`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "POST",
       }),
       routeParams({ id: streamBody.jobId })
@@ -337,7 +337,7 @@ describe("take-home worker dispatch", () => {
     const { POST: create } = await import("@/app/api/jobs/route");
     const created = await create(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -368,7 +368,7 @@ describe("take-home worker dispatch", () => {
     const { PATCH } = await import("@/app/api/jobs/[id]/route");
     const response = await PATCH(
       await buildRequest(`/api/jobs/${jobId}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -397,7 +397,7 @@ describe("take-home worker dispatch", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -436,7 +436,7 @@ describe("take-home worker dispatch", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -485,7 +485,7 @@ describe("take-home worker dispatch", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -513,7 +513,7 @@ describe("take-home worker dispatch", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",

@@ -130,6 +130,8 @@ export function userFriendlyError(rawError: string | null): string {
     lower.includes("temporarily unavailable")
   )
     return "Narration was unavailable. Try again in a few minutes.";
+  if (lower.includes("sign in to make an audiobook") || lower.includes("sign_in_required"))
+    return "Sign in to make an audiobook.";
   if (lower.includes("401") || lower.includes("403") || lower.includes("unauthorized"))
     return "Couldn't authorize narration. Try again later.";
   if (lower.includes("could not find file in options"))

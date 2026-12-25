@@ -6,7 +6,11 @@ import { getCatalogVoice } from "@/lib/tts/catalog";
 import { estimatePriceEur, streamMaxChars } from "@/lib/tts/pricing";
 import { handleApiError } from "@/lib/errors";
 import { isHdVoice } from "@/lib/tts/premium";
-import { requireOwnedJob } from "@/lib/auth/guard";
+import { requireOwnedJob, requireSignedIn } from "@/lib/auth/guard";
+import { getPlan, monthlyUsage } from "@/lib/billing/store";
+import { refusalForBook } from "@/lib/billing/guard";
+import { storedBookCharCount } from "@/lib/billing/book-size";
+import { getUploadByStoragePath } from "@/lib/turso/uploads";
 import {
   clientIp,
   createRateLimiter,
@@ -39,6 +43,7 @@ export async function POST(
   try {
     await ensureTtsJobColumns();
     const { id } = await params;
+    await requireSignedIn(request);
     const { session, job: parent } = await requireOwnedJob(request, id);
 
     const identity = await rateLimitIdentity({
@@ -89,12 +94,42 @@ export async function POST(
       );
     }
 
-    const charCount =
-      typeof parent.char_count === "number" ? parent.char_count : 0;
+    const upload = await getUploadByStoragePath(
+      String(parent.pdf_storage_path ?? "")
+    );
+    const charCount = storedBookCharCount(
+      upload,
+      typeof parent.char_count === "number" ? parent.char_count : 0
+    );
     const price =
       catalog && charCount > 0
         ? estimatePriceEur({ charCount, voice: catalog })
         : null;
+
+    const [plan, usage] = await Promise.all([
+      getPlan(session.userId),
+      monthlyUsage(session.userId),
+    ]);
+    if (plan.monthlyHours != null) {
+      const refusal = refusalForBook({
+        plan,
+        usage,
+        charCount,
+        sizeKnown: charCount > 0,
+      });
+      if (refusal) {
+        return NextResponse.json(
+          {
+            error: refusal.message,
+            code: refusal.code,
+            plan: refusal.plan,
+            limitHours: refusal.limitHours,
+            usedHours: refusal.usedHours,
+          },
+          { status: 402 }
+        );
+      }
+    }
 
     let jobId: string = randomUUID();
     assertCanDispatchTakehome();

@@ -33,7 +33,9 @@ import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage"
 import { deferWrite, flushDeferredWrites } from "@/lib/async-write";
 import { execute, query, queryOne } from "@/lib/turso";
 import { isWorkerLoopFatal, withTransientDbRetry } from "@/lib/transient-error";
-import { logUsage } from "@/lib/turso/jobs";
+import { recordTakehomeUsage } from "@/lib/billing/usage";
+import { getPlan, monthlyUsage } from "@/lib/billing/store";
+import { refusalForBook } from "@/lib/billing/guard";
 import { getCatalogVoice } from "@/lib/tts/catalog";
 import { isStockProvider, resolveStockAdapter } from "@/lib/tts/providers";
 import {
@@ -2520,6 +2522,25 @@ async function runClaimedTick(
     await awaitFrozenPersist();
     await failJob(jobId, lease, "No text to synthesize");
     return { done: true, nextIndex: 0, total: 0 };
+  }
+
+  if (job.job_kind === "takehome" || job.job_kind == null) {
+    const [plan, usage] = await Promise.all([
+      getPlan(job.user_id),
+      monthlyUsage(job.user_id),
+    ]);
+    if (plan.monthlyHours != null) {
+      const refusal = refusalForBook({
+        plan,
+        usage,
+        charCount: text.length,
+        sizeKnown: text.length > 0,
+      });
+      if (refusal) {
+        await failJob(jobId, lease, refusal.message);
+        return { done: true, nextIndex: 0, total };
+      }
+    }
   }
 
   if (
@@ -5038,6 +5059,18 @@ async function runClaimedTick(
       );
       markedReady = true;
       if (keepLease) readyKeepsLease = true;
+      if (complete) {
+        await recordTakehomeUsage({
+          userId: job.user_id,
+          jobId,
+          charsProcessed: text.length,
+        }).catch((err) => {
+          console.warn(
+            `[Job ${jobId}] usage record failed:`,
+            err instanceof Error ? err.message : err
+          );
+        });
+      }
       console.log(
         keepLease
           ? `[Job ${jobId}] sections ready — joining the full file`
@@ -5339,14 +5372,16 @@ async function runClaimedTick(
       ).catch(() => undefined);
     }
 
-    deferWrite(
-      "logUsage",
-      logUsage({
-        userId: job.user_id,
-        action: "takehome_complete",
-        charsProcessed: text.length,
-      })
-    );
+    await recordTakehomeUsage({
+      userId: job.user_id,
+      jobId,
+      charsProcessed: text.length,
+    }).catch((err) => {
+      console.warn(
+        `[Job ${jobId}] usage record failed:`,
+        err instanceof Error ? err.message : err
+      );
+    });
 
     return { done: true, nextIndex: total, total };
   }
@@ -5443,6 +5478,16 @@ async function parkStoredGoogleJob(
        WHERE id = ? AND processing_lease_token = ?`,
       []
     );
+    await recordTakehomeUsage({
+      userId: job.user_id,
+      jobId: job.id,
+      charsProcessed: Number(job.char_count) || 0,
+    }).catch((err) => {
+      console.warn(
+        `[Job ${job.id}] usage record failed:`,
+        err instanceof Error ? err.message : err
+      );
+    });
     return {
       done: true,
       nextIndex: job.next_section_index ?? total,

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { PATCH } from "@/app/api/jobs/[id]/route";
 import {
-  USER_A,
+  SIGNED_IN_A,
   buildRequest,
   jobRow,
   resetDatabase,
@@ -32,12 +32,12 @@ describe("PATCH retry reopens failed sections", () => {
   it("keeps ready audio, reopens failed sections, and clears stale flights", async () => {
     const pdfPath = await seedUpload({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "A finished section and two that failed.",
     });
     await seedJob({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: pdfPath,
       status: "failed",
       ttsProvider: "drew",
@@ -83,7 +83,7 @@ describe("PATCH retry reopens failed sections", () => {
 
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -124,10 +124,10 @@ describe("PATCH retry reopens failed sections", () => {
   });
 
   it("measures retry ETA from new publications and counts all saved sections toward progress", async () => {
-    const pdfPath = await seedUpload({ id: JOB_ID, userId: USER_A, text: "An unfinished book." });
+    const pdfPath = await seedUpload({ id: JOB_ID, userId: SIGNED_IN_A, text: "An unfinished book." });
     await seedJob({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: pdfPath,
       status: "failed",
       totalSections: 8,
@@ -140,7 +140,7 @@ describe("PATCH retry reopens failed sections", () => {
     });
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -168,12 +168,12 @@ describe("PATCH retry reopens failed sections", () => {
   it("retries a failed section while an open flight on another section stays", async () => {
     const pdfPath = await seedUpload({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "A finished section and one hole.",
     });
     await seedJob({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: pdfPath,
       status: "failed",
       ttsProvider: "fish",
@@ -214,7 +214,7 @@ describe("PATCH retry reopens failed sections", () => {
 
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -253,12 +253,12 @@ describe("PATCH retry reopens failed sections", () => {
   it("refuses retry of a removed-engine book that still needs a section", async () => {
     const pdfPath = await seedUpload({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "A stored opening and a section that was never spoken.",
     });
     await seedJob({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: pdfPath,
       status: "failed",
       ttsProvider: "fish",
@@ -285,7 +285,7 @@ describe("PATCH retry reopens failed sections", () => {
 
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -304,12 +304,12 @@ describe("PATCH retry reopens failed sections", () => {
   it("requeues a removed-engine book whose takes are already mastering", async () => {
     const pdfPath = await seedUpload({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "Both sections were spoken and are waiting on the master.",
     });
     await seedJob({
       id: JOB_ID,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: pdfPath,
       status: "failed",
       ttsProvider: "fish",
@@ -336,7 +336,7 @@ describe("PATCH retry reopens failed sections", () => {
 
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),

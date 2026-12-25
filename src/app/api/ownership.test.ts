@@ -9,6 +9,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   UPLOAD_ID_A,
+  SIGNED_IN_A,
+  SIGNED_IN_B,
   USER_A,
   USER_B,
   buildRequest,
@@ -185,7 +187,7 @@ describe("PATCH /api/jobs/[id] (retry)", () => {
 
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_A}`, {
-        userId: USER_B,
+        userId: SIGNED_IN_B,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -377,7 +379,7 @@ describe("POST /api/jobs/[id]/takehome", () => {
 
     const response = await POST(
       await buildRequest(`/api/jobs/${JOB_A}/takehome`, {
-        userId: USER_B,
+        userId: SIGNED_IN_B,
         method: "POST",
       }),
       routeParams({ id: JOB_A })
@@ -522,13 +524,13 @@ describe("POST /api/jobs (create)", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "Someone else's book. ".repeat(20),
     });
 
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_B,
+        userId: SIGNED_IN_B,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -547,7 +549,7 @@ describe("POST /api/jobs (create)", () => {
 
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -564,7 +566,7 @@ describe("POST /api/jobs (create)", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "A book. ".repeat(20),
     });
 
@@ -580,7 +582,7 @@ describe("POST /api/jobs (create)", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "A book still being read. ".repeat(20),
     });
     await execute(
@@ -598,7 +600,7 @@ describe("POST /api/jobs (create)", () => {
       bookTitle: "Still reading",
     };
     const first = await POST(await buildRequest("/api/jobs", {
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       body,
     }));
     expect(first.status).toBe(200);
@@ -607,7 +609,7 @@ describe("POST /api/jobs (create)", () => {
     expect((await jobRow(firstBody.jobId))?.status).toBe("waiting");
 
     const second = await POST(await buildRequest("/api/jobs", {
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       body,
     }));
     expect(second.status).toBe(200);
@@ -618,7 +620,7 @@ describe("POST /api/jobs (create)", () => {
     const { query } = await import("@/lib/turso");
     const rows = await query<{ id: string }>(
       `SELECT id FROM jobs WHERE user_id = ? AND pdf_storage_path = ?`,
-      [USER_A, pdfPath]
+      [SIGNED_IN_A, pdfPath]
     );
     expect(rows).toHaveLength(1);
     delete process.env.DREW_ENABLED;
@@ -630,7 +632,7 @@ describe("POST /api/jobs (create)", () => {
     const { POST } = await import("@/app/api/jobs/route");
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "A book still being read. ".repeat(20),
     });
     await execute(
@@ -640,7 +642,7 @@ describe("POST /api/jobs (create)", () => {
 
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "stream",
@@ -661,20 +663,20 @@ describe("POST /api/jobs (create)", () => {
     const { query } = await import("@/lib/turso");
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "A book for a clone. ".repeat(20),
     });
     const cloneRowId = "11111111-1111-4111-8111-111111111111";
     await execute(
       `INSERT INTO cloned_voices (id, user_id, fish_voice_id, title, state, model)
        VALUES (?, ?, ?, ?, 'trained', 's2.1-pro-free')`,
-      [cloneRowId, USER_A, "fish-ref", "My clone"]
+      [cloneRowId, SIGNED_IN_A, "fish-ref", "My clone"]
     );
     const catalogVoiceId = `clone:${cloneRowId}`;
 
     const owned = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -693,13 +695,13 @@ describe("POST /api/jobs (create)", () => {
 
     const other = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_B,
+        userId: SIGNED_IN_B,
         body: {
           mode: "stock",
           jobKind: "takehome",
           pdfStoragePath: await seedUpload({
             id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-            userId: USER_B,
+            userId: SIGNED_IN_B,
             text: "Another person's book. ".repeat(20),
           }),
           catalogVoiceId,
@@ -712,7 +714,7 @@ describe("POST /api/jobs (create)", () => {
 
     const missing = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -731,7 +733,7 @@ describe("POST /api/jobs (create)", () => {
     );
     const deleted = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -744,7 +746,7 @@ describe("POST /api/jobs (create)", () => {
     expect(deleted.status).toBe(404);
     const jobs = await query<{ catalog_voice_id: string; tts_provider: string }>(
       `SELECT catalog_voice_id, tts_provider FROM jobs WHERE user_id = ?`,
-      [USER_A]
+      [SIGNED_IN_A]
     );
     expect(jobs).toHaveLength(1);
     expect(jobs[0]?.tts_provider).toBe("fish");
@@ -797,7 +799,7 @@ describe("worker routes", () => {
   it("rejects the cron drain without the cron secret", async () => {
     const { GET } = await import("@/app/api/cron/process-jobs/route");
     const response = await GET(
-      await buildRequest("/api/cron/process-jobs", { userId: USER_A })
+      await buildRequest("/api/cron/process-jobs", { userId: SIGNED_IN_A })
     );
     expect(response.status).toBe(401);
   });

@@ -31,6 +31,9 @@ import type {
 
 export const USER_A = "anon_" + "a".repeat(32);
 export const USER_B = "anon_" + "b".repeat(32);
+/** Durable ids for generation routes, which now require sign-in. */
+export const SIGNED_IN_A = "user_" + "a".repeat(32);
+export const SIGNED_IN_B = "user_" + "b".repeat(32);
 
 /**
  * Fresh database per test. `:memory:` is scoped to the client, so dropping the

@@ -170,8 +170,15 @@ CREATE TABLE IF NOT EXISTS usage_logs (
   action TEXT NOT NULL,
   chars_processed INTEGER DEFAULT 0,
   duration_seconds INTEGER,
-  created_at INTEGER DEFAULT (unixepoch())
+  created_at INTEGER DEFAULT (unixepoch()),
+  month_key TEXT,
+  job_id TEXT
 )`;
+
+const USAGE_COLUMNS: { name: string; def: string }[] = [
+  { name: "month_key", def: "TEXT" },
+  { name: "job_id", def: "TEXT" },
+];
 
 /**
  * Per-session Fish Audio voice clones. `fish_voice_id` is the Fish
@@ -372,7 +379,14 @@ const CPU_TASK_COLUMNS: { name: string; def: string }[] = [
 ];
 
 async function addMissingColumns(
-  table: "jobs" | "uploads" | "users" | "cloned_voices" | "youtube_clips" | "cpu_tasks",
+  table:
+    | "jobs"
+    | "uploads"
+    | "users"
+    | "cloned_voices"
+    | "youtube_clips"
+    | "cpu_tasks"
+    | "usage_logs",
   columns: { name: string; def: string }[]
 ): Promise<boolean> {
   const existingCols = await queryOne<{ cols: string }>(
@@ -410,6 +424,8 @@ const INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_uploads_storage_path ON uploads (storage_path)`,
   `CREATE INDEX IF NOT EXISTS idx_uploads_status ON uploads (status)`,
   `CREATE INDEX IF NOT EXISTS idx_usage_logs_user_id ON usage_logs (user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_usage_logs_month ON usage_logs (user_id, month_key)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_logs_job_action ON usage_logs (job_id, action)`,
   `CREATE INDEX IF NOT EXISTS idx_cloned_voices_user_id ON cloned_voices (user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_cloned_voices_user_created ON cloned_voices (user_id, created_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_clone_uploads_user_id ON clone_uploads (user_id)`,
@@ -693,6 +709,9 @@ SELECT
   (SELECT COUNT(*) FROM pragma_table_info('uploads') WHERE name IN (
     'extract_started_at', 'extract_host', 'extract_attempts', 'extract_accepted_at'
   )) AS uploads_col,
+  (SELECT COUNT(*) FROM pragma_table_info('usage_logs') WHERE name IN (
+    'month_key', 'job_id'
+  )) AS usage_col,
   (SELECT COUNT(*) FROM pragma_table_info('users') WHERE name IN (${USER_COLUMN_NAMES_SQL})) AS users_col,
   (SELECT COUNT(*) FROM pragma_table_info('cloned_voices')
     WHERE name IN (${CLONE_COLUMN_NAMES_SQL})) AS clones_col,
@@ -830,6 +849,7 @@ async function schemaAlreadyCurrent(): Promise<boolean> {
       tables_ok: number;
       jobs_col: number;
       uploads_col: number;
+      usage_col: number;
       users_col: number;
       clones_col: number;
       clips_phase: number;
@@ -843,6 +863,7 @@ async function schemaAlreadyCurrent(): Promise<boolean> {
       Number(row?.tables_ok || 0) >= 26 &&
       Number(row?.jobs_col || 0) >= JOB_COLUMNS.length &&
       Number(row?.uploads_col || 0) >= 4 &&
+      Number(row?.usage_col || 0) >= USAGE_COLUMNS.length &&
       Number(row?.users_col || 0) >= USER_COLUMNS.length &&
       Number(row?.clones_col || 0) >= CLONED_VOICE_COLUMNS.length &&
       Number(row?.clips_phase || 0) >= CLIP_COLUMNS.length &&
@@ -953,6 +974,8 @@ async function runSchemaEnsure(): Promise<"hot" | "migrated"> {
       (await addMissingColumns("jobs", JOB_COLUMNS)) && allOk;
     allOk =
       (await addMissingColumns("uploads", UPLOAD_COLUMNS)) && allOk;
+    allOk =
+      (await addMissingColumns("usage_logs", USAGE_COLUMNS)) && allOk;
     allOk =
       (await addMissingColumns("users", USER_COLUMNS)) && allOk;
     allOk =

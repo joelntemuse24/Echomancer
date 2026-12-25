@@ -7,6 +7,7 @@ import path from "path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   UPLOAD_ID_A,
+  SIGNED_IN_A,
   USER_A,
   USER_B,
   buildRequest,
@@ -408,7 +409,7 @@ describe("DELETE /api/jobs/[id] long book", () => {
 
     const retry = await PATCH(
       await buildRequest(`/api/jobs/${LONG_JOB}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),

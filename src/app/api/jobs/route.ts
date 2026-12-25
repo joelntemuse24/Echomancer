@@ -62,7 +62,8 @@ import { listPlaybackPositions, type PlaybackPosition } from "@/lib/turso/playba
 import { resolveSessionUserId } from "@/lib/auth/session";
 import { getPlan, monthlyUsage } from "@/lib/billing/store";
 import { refusalForBook } from "@/lib/billing/guard";
-import { NotFoundError, requireSession } from "@/lib/auth/guard";
+import { NotFoundError, requireSignedIn } from "@/lib/auth/guard";
+import { storedBookCharCount } from "@/lib/billing/book-size";
 import { z } from "zod";
 import { getOwnedUploadByPath, uploadStatus } from "@/lib/turso/uploads";
 import {
@@ -86,7 +87,7 @@ export async function POST(request: NextRequest) {
   try {
     await ensureTtsJobColumns();
 
-    const session = await requireSession(request);
+    const session = await requireSignedIn(request);
     const identity = await rateLimitIdentity({
       userId: session.userId,
       ip: clientIp(request),
@@ -457,7 +458,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const charCount = parsed.charCount || upload.char_count || 0;
+    // Client `charCount` is ignored. Price and quota use the stored upload.
+    const charCount = storedBookCharCount(upload);
     const price = estimatePriceEur({ charCount, voice: voiceForPrice });
 
     const jobKind = parsed.jobKind;
@@ -476,6 +478,7 @@ export async function POST(request: NextRequest) {
           plan,
           usage,
           charCount,
+          sizeKnown: charCount > 0,
         });
         if (refusal) {
           return NextResponse.json(

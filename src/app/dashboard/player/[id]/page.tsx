@@ -18,6 +18,7 @@ import {
 } from "@/lib/nav/screen-cache";
 import { useAudioProcessor } from "@/hooks/useAudioProcessor";
 import { usePlayback } from "@/components/playback-provider";
+import { useViewerIdentity } from "@/components/viewer-identity";
 import { customerBookStatus, userFriendlyError } from "@/lib/errors-ui";
 import {
   mediaSessionActive,
@@ -270,6 +271,7 @@ const PENDING_SEEK_LIMIT_MS = 12_000;
 
 function PlayerPageInner({ id }: { id: string }) {
   const router = useRouter();
+  const identity = useViewerIdentity();
   const pathname = usePathname();
   const searchParams = useClientSearchParams();
   const forceStream = searchParams.get("mode") === "stream";
@@ -1250,10 +1252,22 @@ function PlayerPageInner({ id }: { id: string }) {
   }, [job, segmentIndex]);
 
   const handleSpawnTakehome = async () => {
+    if (!identity?.signedIn) {
+      router.push(
+        `/sign-in?next=${encodeURIComponent(`/dashboard/player/${id}`)}`
+      );
+      return;
+    }
     setSpawningTakehome(true);
     try {
       const res = await fetch(`/api/jobs/${id}/takehome`, { method: "POST" });
       const data = await res.json();
+      if (res.status === 401 || data.code === "SIGN_IN_REQUIRED") {
+        router.push(
+          `/sign-in?next=${encodeURIComponent(`/dashboard/player/${id}`)}`
+        );
+        return;
+      }
       if (!res.ok) throw new Error(data.error || "Failed");
       setNotice(null);
       invalidateScreen(SCREEN_JOBS);

@@ -116,8 +116,10 @@ sign-in (Auth.js v5) upgrades the same `ec_session` cookie to a durable
 - The anonymous cookie still holds this browser's library until sign-in, and
   signing in still moves those books. That is stated on `/privacy` only.
   Home, `/sign-in`, Library, Voices, and the emailed confirm page do not
-  explain it. `POST /api/jobs` accepts that cookie, so Make audiobook does not ask
-  for Google or email.
+  explain it. Uploading a book still accepts that cookie. `POST /api/jobs`,
+  take-home promotion, and retry require a signed-in `user_*`. A signed-out
+  Generate tap goes to `/sign-in?next=…` instead of starting a book. Each
+  anonymous cookie is not a fresh 25-hour quota.
   `/` does not show Voices or Library in the bar. They are in the menu
   opened from Sign in, or from the account name once signed in. The plus
   for a new audiobook stays in the dashboard chrome and is absent from `/`.
@@ -167,7 +169,8 @@ sign sessions rather than minting a per-instance key, which would scatter
 identities across serverless instances and lose people their libraries.
 Google sign-in also needs `AUTH_GOOGLE_ID` + `AUTH_GOOGLE_SECRET` (and
 `AUTH_SECRET` or reuse `SESSION_SECRET`). Missing Google env fails closed on
-the sign-in route (503); anonymous upload / Live Listen still work.
+the sign-in route (503); anonymous upload and sample preview still work.
+Making an audiobook requires sign-in.
 
 Email sign-in is the second way in: a single-use link sent through Resend
 (`RESEND_API_KEY` + `AUTH_EMAIL_FROM`; `src/lib/auth/email-login.ts`,

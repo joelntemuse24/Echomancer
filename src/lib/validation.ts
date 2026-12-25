@@ -48,6 +48,10 @@ const stockJobSchema = z.object({
   ttsProvider: stockProviderSchema.optional(),
   providerVoiceId: z.string().min(1).max(200).optional(),
   voiceName: z.string().max(200).optional(),
+  /**
+   * Ignored. Price and the monthly quota use the stored upload size.
+   * Kept so an older client body still parses.
+   */
   charCount: z.coerce.number().min(0).optional(),
   ttsOptions: z
     .object({

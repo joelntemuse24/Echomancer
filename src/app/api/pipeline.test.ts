@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setPageDepsForTests } from "@/lib/fetch-public-page";
 import {
-  USER_A,
+  SIGNED_IN_A,
   buildRequest,
   createFakeProvider,
   emptyWav,
@@ -29,7 +29,7 @@ const BOOK_TEXT = "The lamps were lit along the quay. ".repeat(400);
 
 async function uploadBook(
   text = BOOK_TEXT,
-  opts: { userId?: string | null } = { userId: USER_A }
+  opts: { userId?: string | null } = { userId: SIGNED_IN_A }
 ) {
   return uploadBookViaApi(text, opts);
 }
@@ -130,7 +130,7 @@ describe("upload", () => {
       const { POST } = await import("@/app/api/pdf/upload/route");
       const response = await POST(
         await buildRequest("/api/pdf/upload", {
-          userId: USER_A,
+          userId: SIGNED_IN_A,
           body: {
             fileName: "book.txt",
             contentType: "text/plain",
@@ -315,7 +315,7 @@ describe("take-home generation", () => {
     const fake = await useFakeProvider();
 
     const created = await createJob({
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: upload.body.storagePath,
       catalogVoiceId: "drew",
     });
@@ -338,6 +338,23 @@ describe("take-home generation", () => {
     expect(finished?.status).toBe("ready");
     expect(finished?.progress).toBe(100);
     expect(fake.calls.length).toBeGreaterThan(1);
+
+    const { query } = await import("@/lib/turso");
+    const usage = await query<{ n: number; chars_processed: number }>(
+      `SELECT COUNT(*) AS n, MAX(chars_processed) AS chars_processed
+         FROM usage_logs WHERE job_id = ? AND action = 'takehome_complete'`,
+      [jobId]
+    );
+    expect(Number(usage[0]?.n)).toBe(1);
+    expect(Number(usage[0]?.chars_processed)).toBeGreaterThan(0);
+
+    const again = await runWorker(jobId);
+    expect(again.status).toBe(200);
+    const usageAgain = await query<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM usage_logs WHERE job_id = ? AND action = 'takehome_complete'`,
+      [jobId]
+    );
+    expect(Number(usageAgain[0]?.n)).toBe(1);
 
     // The lease is surrendered when the job finishes.
     expect(finished?.processing_lease_token).toBeNull();
@@ -363,7 +380,7 @@ describe("take-home generation", () => {
       "@/app/api/jobs/[id]/download/route"
     );
     const downloaded = await download(
-      await buildRequest(`/api/jobs/${jobId}/download`, { userId: USER_A }),
+      await buildRequest(`/api/jobs/${jobId}/download`, { userId: SIGNED_IN_A }),
       routeParams({ id: jobId })
     );
     expect(downloaded.status).toBe(200);
@@ -382,7 +399,7 @@ describe("take-home generation", () => {
     process.env.TTS_SECTIONS_PER_TICK = "1";
 
     const created = await createJob({
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: upload.body.storagePath,
     });
     const jobId = created.body.jobId as string;
@@ -394,7 +411,7 @@ describe("take-home generation", () => {
 
     const { GET } = await import("@/app/api/jobs/[id]/route");
     const detail = await GET(
-      await buildRequest(`/api/jobs/${jobId}`, { userId: USER_A }),
+      await buildRequest(`/api/jobs/${jobId}`, { userId: SIGNED_IN_A }),
       routeParams({ id: jobId })
     );
     const job = (await detail.json()).job;
@@ -412,7 +429,7 @@ describe("take-home generation", () => {
     const upload = await uploadBook();
     const fake = await useFakeProvider();
     const created = await createJob({
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: upload.body.storagePath,
     });
     const jobId = created.body.jobId as string;
@@ -437,7 +454,7 @@ describe("cron drain", () => {
     const upload = await uploadBook();
     await useFakeProvider();
     const created = await createJob({
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: upload.body.storagePath,
     });
     const jobId = created.body.jobId as string;
@@ -464,7 +481,7 @@ describe("silent provider responses", () => {
     }));
 
     const created = await createJob({
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: upload.body.storagePath,
     });
     const jobId = created.body.jobId as string;
@@ -493,7 +510,7 @@ describe("silent provider responses", () => {
     );
 
     const created = await createJob({
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: upload.body.storagePath,
     });
     const jobId = created.body.jobId as string;
@@ -511,7 +528,7 @@ describe("silent provider responses", () => {
     }));
 
     const created = await createJob({
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: upload.body.storagePath,
     });
     const jobId = created.body.jobId as string;
@@ -543,7 +560,7 @@ describe("premium HD gate", () => {
     });
 
     const created = await createJob({
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: upload.body.storagePath,
       catalogVoiceId: "or:minimax/speech-02-hd:English_CalmWoman",
     });
