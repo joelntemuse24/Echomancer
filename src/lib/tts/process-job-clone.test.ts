@@ -251,6 +251,52 @@ describe("clone provider pinning", () => {
     delete process.env.FISH_API_KEY;
   });
 
+  it("synthesizes a legacy Fish-id clone on OmniVoice with no FISH_API_KEY", async () => {
+    delete process.env.FISH_API_KEY;
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    vi.stubEnv("TTS_SECTION_CACHE", "1");
+    vi.stubEnv("OMNIVOICE_SECTION_QA", "0");
+    await seedCloneJob("A sentence. ".repeat(40));
+    await fakeAdapter();
+    const audio = fakeMp3(2048, 13);
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      const href = String(url);
+      if (href.includes("fish.audio")) {
+        throw new Error("Fish must not speak this clone");
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        items?: Array<{ key: string }>;
+      };
+      return Response.json({
+        items: (body.items ?? []).map(({ key }) => ({
+          key,
+          audio_b64: audio.toString("base64"),
+          duration_s: 4,
+          duration_ms: 4000,
+          pauses_capped: true,
+          premastered: true,
+        })),
+        pauses_capped: true,
+        premastered: true,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    const row = await jobRow(JOB_ID);
+    expect(row?.provider_pin).toBe("omnivoice");
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("omnivoice"))).toBe(
+      true
+    );
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("fish.audio"))).toBe(
+      false
+    );
+  });
+
   it("posts a cold OmniVoice render directly and keeps the pin on timeout", async () => {
     process.env.OMNIVOICE_TTS_URL =
       "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";

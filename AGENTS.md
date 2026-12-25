@@ -29,10 +29,11 @@
 > names Randolph or Google uses Drew. A book already
 > stored as Randolph keeps its audio and is not spoken again. Do not add rejected
 > Edge females (Jenny, Sonia, Aria) or Ava
-> Dragon HD. **Fish voice cloning** trains on the direct Fish API
-> (`FISH_API_KEY`). Clone synthesis uses OmniVoice when `OMNIVOICE_TTS_URL`
-> and `OMNIVOICE_TOKEN` are set, and otherwise direct Fish — never Drama 3, and
-> never a substitute voice. No webhooks.
+> Dragon HD. **Clone creation** stores the sample and a local `omni:<cloneId>`
+> id. It does not call Fish `POST /model` and does not need `FISH_API_KEY`.
+> Clone synthesis uses OmniVoice when `OMNIVOICE_TTS_URL` and
+> `OMNIVOICE_TOKEN` are set. A leftover Fish pin on an older book is still
+> readable. Never Drama 3, and never a substitute voice. No webhooks.
 > A take-home book pins its clone engine once (`jobs.provider_pin`) and keeps it.
 > A stored `modal` pin is still readable. A book on that pin whose sections
 > are all stored still assembles. A retry or failed section that still has
@@ -293,7 +294,8 @@ insert, a worker POST failure leaves the job `queued` for the VM drain loop
 and still returns 200.
 Missing Turso / R2 in the VM worker fails startup loudly rather
 than stalling `queued`. `FISH_API_KEY` is required only when the job uses a
-Fish clone, a curated Fish stock voice, or leftover `fish-narrator`. Edge stock
+curated Fish stock voice, leftover `fish-narrator`, or a book still pinned to
+Fish. A new clone book uses OmniVoice and does not need that key. Edge stock
 voices need no Fish key. A book already stored as Randolph plays and
 downloads that audio. It is not synthesized again.
 
@@ -795,12 +797,14 @@ new request that names Randolph or Google Cloud TTS uses Andrew. A book
 already stored as Randolph still plays and downloads. Those files are not
 rewritten and are not spoken again. Do not show `en-GB-Neural2-O` in the picker.
 
-**Fish voice cloning:** set `FISH_API_KEY` → upload a sample on `/dashboard/voice`
-→ Fish trains a private `reference_id` → clone appears in the picker (`clone:<uuid>`,
-provider `fish`). Synthesis for clones uses the **direct Fish API** (not OpenRouter),
-because private reference ids are account-scoped. Samples presign → PUT R2
-→ `POST /api/tts/clones` `{ uploadId }` (never a fat Vercel body). See
-`POST /api/tts/clones/upload`.
+**Voice cloning:** upload a sample on `/dashboard/voice`. `completeStoredClone`
+saves `cloned_voices` with `fish_voice_id` = `omni:<cloneId>` and model
+`omnivoice`. It does not call Fish and does not need `FISH_API_KEY`. Older
+rows keep their Fish `reference_id`; OmniVoice still loads those rows by that
+stored id. The clone appears in the picker as `clone:<uuid>`. Samples presign
+→ PUT R2 → `POST /api/tts/clones` `{ uploadId }` (never a fat Vercel body).
+See `POST /api/tts/clones/upload`. `FISH_API_KEY` remains for leftover Fish
+books, Clara, and `fish-narrator`.
 
 ### Clone synthesis
 
@@ -1098,9 +1102,9 @@ consent time, stay private, and are not shareable.
 TTS (`latency=balanced`) so previews progressive-play without buffering the whole
 clip. With `FISH_API_KEY`, Fish catalog voices also resolve to the direct Fish
 adapter for listen streams. A saved clone's preview is a **stored MP3** of `PREVIEW_TEXT` spoken by that
-clone's Fish reference. `GET /api/tts/clones/[id]/preview` replays a stored
+clone on OmniVoice. `GET /api/tts/clones/[id]/preview` replays a stored
 take and never synthesizes. A remembered `preview_storage_path` is streamed only when it is this clone's
-fish v2, legacy engine-free, or older s2-pro key. A 16-hex `v` token names
+omnivoice v2, leftover fish v2, legacy engine-free, or older s2-pro key. A 16-hex `v` token names
 one of those keys. The opening bytes must look like audio: a zero-filled or
 non-audio object is refused, and the walk still refuses a silent file. A
 token whose object is missing or refused still tries the remembered key
@@ -1125,13 +1129,12 @@ ask the worker to prewarm a clone GPU. The picker preloads the selected clip as
 metadata. On 4G it may fully preload that clip and metadata-preload up to
 8. Save-data, 2G, 3G, and a browser with no network hint (mobile Safari)
 do not preload the list. Selecting a clone does not POST `/api/capacity/warm`.
-The first list for an unknown clone stats storage (at most three keys, four
+The first list for an unknown clone stats storage (at most four keys, four
 clones at a time) and remembers the hit, or a miss for ten minutes. Later
 lists do not stat. The list does not bake. The picker says "Preparing preview…"
-only after a 202. A miss enqueues one Fish bake on the worker
-(`cloneProviderPin: "fish"`, `allowFallback: false`) and stores it only under
-the fish v2 key. A cold clone pool cannot block
-the preview and the bake does not start a GPU. Creating a clone enqueues that
+only after a 202. A miss enqueues one OmniVoice bake on the worker
+and stores it only under the omnivoice v2 key. Lookup still serves a leftover
+Fish, legacy, or s2-pro take. Creating a clone enqueues that
 same bake. An older clone with nothing stored bakes on the first Play, one
 at a time. A failure is terminal until Retry, which waits out a backoff.
 `GET /api/tts/live` for the same one-liner replays storage or answers
@@ -1487,7 +1490,7 @@ AUTH_EMAIL_FROM=... # e.g. Echomancer <login@echomancer.xyz> (domain verified in
 
 # ── TTS Providers ──────────────────────────────────────
 OPENROUTER_API_KEY=... # Leftover catalog and section transcript QA (same key on the VM)
-FISH_API_KEY=... # Required for Fish voice cloning + cloned-voice synthesis
+FISH_API_KEY=... # Leftover Fish books, Clara, and fish-narrator. Not used to create a clone.
 # FISH_API_BASE_URL=https://api.fish.audio # optional override
 # YOUTUBE_API_KEY=... # Data API v3 search on the Clone screen (Vercel). Signed-in users only. search.list is 100 quota units; videos.list is durations only. Not used to download audio.
 # YT_SERVER_CLIPS_EMAILS=you@gmail.com # Allowlist for server-side YouTube sections. APIFY_TOKEN stays on the worker only.

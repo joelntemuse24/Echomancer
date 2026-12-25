@@ -78,7 +78,7 @@ afterEach(() => {
 
 beforeEach(async () => {
   await resetDatabase();
-  process.env.FISH_API_KEY = "test-key";
+  delete process.env.FISH_API_KEY;
 });
 
 describe("clone preview keys", () => {
@@ -111,7 +111,7 @@ describe("clone preview keys", () => {
     expect(legacy).not.toBe(clonePreviewStoragePath(base, "fish"));
   });
 
-  it("looks up fish, then the legacy file, then s2-pro", () => {
+  it("looks up omnivoice, then fish, then the legacy file, then s2-pro", () => {
     // The engine argument does not change the lookup order.
     const plan = planClonePreview({
       catalogVoiceId: base.catalogVoiceId,
@@ -125,9 +125,10 @@ describe("clone preview keys", () => {
     const paths = clonePreviewReadPaths(voice, plan, PREVIEW_TEXT, "s2-pro");
     // Both engine keys are this voice; the legacy v1 object is too. Drama 3 has
     // no key at all, so a take from it can never be found here.
-    expect(paths).toHaveLength(3);
-    expect(paths[0]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish"));
-    expect(paths[1]).toBe(
+    expect(paths).toHaveLength(4);
+    expect(paths[0]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "omnivoice"));
+    expect(paths[1]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish"));
+    expect(paths[2]).toBe(
       legacyClonePreviewStoragePath({
         catalogVoiceId: voice.id,
         providerVoiceId: voice.providerVoiceId,
@@ -136,8 +137,8 @@ describe("clone preview keys", () => {
         speed: plan.speed,
       })
     );
-    expect(paths[2]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "s2-pro"));
-    expect(new Set(paths).size).toBe(3);
+    expect(paths[3]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "s2-pro"));
+    expect(new Set(paths).size).toBe(4);
     expect(paths.join()).not.toMatch(/drama/i);
   });
 

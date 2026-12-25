@@ -41,7 +41,7 @@ function requireTursoAndStorage(missing: string[]): void {
 
 /**
  * Whole-book Edge stock needs Turso + storage only.
- * FISH_API_KEY is required later, at the Fish adapter, for Clara and clone jobs.
+ * FISH_API_KEY is required later, at the Fish adapter, for Clara and leftover Fish books.
  */
 export function assertTakehomeWorkerSecrets(): void {
   const missing: string[] = [];

@@ -7,7 +7,6 @@ import {
   createRateLimiter,
   rateLimitIdentity,
 } from "@/lib/rate-limit";
-import { isFishConfigured } from "@/lib/tts/providers/fish";
 import {
   getClonedVoiceForUser,
   listClonedVoicesForUser,
@@ -69,13 +68,6 @@ export async function GET(request: NextRequest) {
   try {
     await ensureTtsJobColumns();
     const session = await requireSession(request);
-    if (!isFishConfigured()) {
-      return NextResponse.json({
-        clones: [],
-        configured: false,
-        error: "Cloning isn't available right now.",
-      });
-    }
     const rows = await listClonedVoicesForUser(session.userId);
     return NextResponse.json({
       configured: true,
@@ -111,14 +103,6 @@ export async function POST(request: NextRequest) {
     rejectOversizedFunctionBody(request);
 
     const session = await requireSession(request);
-
-    if (!isFishConfigured()) {
-      throw new AppError(
-        "FISH_NOT_CONFIGURED",
-        "Cloning isn't available right now.",
-        503
-      );
-    }
 
     const identity = await rateLimitIdentity({
       userId: session.userId,

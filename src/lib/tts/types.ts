@@ -11,7 +11,7 @@ export type StockProvider =
   | "grok"
   | "gemini"
   | "openrouter"
-  /** Direct Fish Audio — cloned voices (requires FISH_API_KEY) */
+  /** Direct Fish Audio — leftover Fish books, Clara, and fish-narrator */
   | "fish"
   /**
    * Microsoft Edge online TTS — stored Andrew, Ava, Libby, Ryan, and

@@ -11,22 +11,23 @@
  * non-audio opening is refused. A token that misses still tries the
  * remembered key. The walk below runs when those objects are missing:
  *
- *   1. the fish v2 key, which is where a new bake is stored,
- *   2. the legacy engine-free preview key, which holds the Fish 2.1 Pro MP3s
+ *   1. the omnivoice v2 key, which is where a new bake is stored,
+ *   2. a leftover fish v2 key from an earlier bake,
+ *   3. the legacy engine-free preview key, which holds the Fish 2.1 Pro MP3s
  *      written before the current fish key,
- *   3. an older s2-pro v2 key.
+ *   4. an older s2-pro v2 key.
  *
- * Both are this clone's voice. When nothing is stored, Play asks the worker
- * for one Fish bake of `PREVIEW_TEXT` (the clone's own reference, never the
- * clone GPU). A bake already running answers `202 PREVIEW_PREPARING` and does
- * not start another. A failed bake answers `409 PREVIEW_BAKE_FAILED` until
- * Retry. This route does not synthesize.
+ * Those files are this clone's voice. When nothing is stored, Play asks the
+ * worker for one OmniVoice bake of `PREVIEW_TEXT`. A bake already running
+ * answers `202 PREVIEW_PREPARING` and does not start another. A failed bake
+ * answers `409 PREVIEW_BAKE_FAILED` until Retry. This route does not
+ * synthesize.
  *
  * ## POST: the Retry button
  *
- * `{ retry: true }` asks for one more Fish bake after the backoff. A stored
- * take is still replayed, so Retry does not render a second time once the
- * clip exists.
+ * `{ retry: true }` asks for one more OmniVoice bake after the backoff. A
+ * stored take is still replayed, so Retry does not render a second time once
+ * the clip exists.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -37,7 +38,6 @@ import {
   createRateLimiter,
   rateLimitIdentity,
 } from "@/lib/rate-limit";
-import { isFishConfigured } from "@/lib/tts/providers/fish";
 import { isFishCloneCatalogId, cloneRowIdFromCatalogId, clonedVoiceToCatalog } from "@/lib/tts/fish-clone";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
@@ -114,14 +114,14 @@ function bakePreparing(): NextResponse {
   );
 }
 
-/** Polls only read the ledger. They do not reserve or start a Fish bake. */
+/** Polls only read the ledger. They do not reserve or start a bake. */
 async function answerBakeStatus(catalogVoiceId: string): Promise<NextResponse> {
   const claim = await readClonePreviewBakeStatus(catalogVoiceId);
   if (claim.kind === "preparing") return bakePreparing();
   return bakeFailed(claim.kind === "failed" ? claim.retryAfterMs : 0);
 }
 
-/** One Fish bake, or the ledger's answer when one is already running or failed. */
+/** One OmniVoice bake, or the ledger's answer when one is already running or failed. */
 async function answerUnstoredPreview(
   catalogVoiceId: string,
   force: boolean
@@ -143,13 +143,6 @@ export async function GET(
   ctx: { params: Promise<{ id: string }> }
 ) {
   try {
-    if (!isFishConfigured()) {
-      return NextResponse.json(
-        { error: "Cloning isn't available right now.", code: "FISH_NOT_CONFIGURED" },
-        { status: 503, headers: PRIVATE_JSON }
-      );
-    }
-
     const session = await requireSession(request);
     if (
       !(await previewCacheRateLimit(
@@ -188,7 +181,7 @@ export async function GET(
     });
     if (stored) return stored;
 
-    // Nothing stored yet. The first Play enqueues one Fish bake. A poll
+    // Nothing stored yet. The first Play enqueues one OmniVoice bake. A poll
     // (`poll=1`) only reads the ledger, so it cannot start another.
     const poll = new URL(request.url).searchParams.get("poll") === "1";
     if (poll) return answerBakeStatus(catalog.id);
@@ -198,19 +191,12 @@ export async function GET(
   }
 }
 
-/** Retry one Fish bake after a failed Play. A stored take is replayed as-is. */
+/** Retry one OmniVoice bake after a failed Play. A stored take is replayed as-is. */
 export async function POST(
   request: NextRequest,
   ctx: { params: Promise<{ id: string }> }
 ) {
   try {
-    if (!isFishConfigured()) {
-      return NextResponse.json(
-        { error: "Cloning isn't available right now.", code: "FISH_NOT_CONFIGURED" },
-        { status: 503, headers: PRIVATE_JSON }
-      );
-    }
-
     const session = await requireSession(request);
     if (
       !(await previewRenderRateLimit(

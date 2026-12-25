@@ -142,16 +142,6 @@ async function parseLiveInput(
 
 async function handleLive(request: NextRequest): Promise<NextResponse | Response> {
   try {
-    if (!isFishConfigured()) {
-      return NextResponse.json(
-        {
-          error:
-            "This sample isn't available. Try again.",
-        },
-        { status: 503 }
-      );
-    }
-
     const userId = await resolveSessionUserId(request);
     const ip = clientIp(request);
     if (
@@ -184,7 +174,10 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
       );
     }
 
+    // Clone one-liners are stored MP3s. They do not need FISH_API_KEY.
+    // Leftover Fish catalog voices still require the key.
     if (
+      !isFishCloneCatalogId(catalog.id) &&
       !isFishLiveVoice({
         provider: catalog.provider,
         model: catalog.model,
@@ -223,10 +216,10 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
     const isClonePreview =
       isStorablePreview(input.text) && isFishCloneCatalogId(catalog.id);
     if (isClonePreview) {
-      // Any saved take answers: the fish bake, the legacy Fish 2.1 object, or
-      // an older s2-pro file. A missing one-liner is baked by Play or
-      // by clone creation, never by this stream, so a page that hits live
-      // cannot start Fish or a GPU.
+      // Any saved take answers: an OmniVoice bake, a leftover Fish bake, the
+      // legacy Fish 2.1 object, or an older s2-pro file. A missing one-liner
+      // is baked by Play or by clone creation, never by this stream, so a
+      // page that hits live cannot start Fish or a GPU.
       const stored = await findStoredClonePreview(catalog, plan, input.text);
       if (stored) {
         await noteStoredClonePreview(catalog.id, stored.path);
@@ -235,6 +228,16 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
       return NextResponse.json(
         { error: "Preparing preview", code: "PREVIEW_PREPARING" },
         { status: 202, headers: clonePreviewStatusHeaders() }
+      );
+    }
+
+    if (!isFishConfigured()) {
+      return NextResponse.json(
+        {
+          error:
+            "This sample isn't available. Try again.",
+        },
+        { status: 503 }
       );
     }
 

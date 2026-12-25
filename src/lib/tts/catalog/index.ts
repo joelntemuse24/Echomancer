@@ -95,7 +95,7 @@ function isVoiceAvailable(voice: CatalogVoice): boolean {
  *   - Heart (`heart` → Kokoro `af_heart`, only when configured)
  *   - Arthur (`arthur`, stock Kokoro-82M British male, only when configured)
  *   - Plus Walter (`sowell`, Kokoro pack) when its endpoint is up
- *   - Plus user clones merged in `/api/tts/voices` when `FISH_API_KEY` is set
+ *   - Plus user clones merged in `/api/tts/voices` for the signed-in session
  *
  * Until Esther's endpoint is set, the list is Drew, Ava, Libby, and Arthur
  * when he is configured. After Esther is set, Ava and Libby leave and Esther

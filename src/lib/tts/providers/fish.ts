@@ -1,8 +1,8 @@
 /**
  * Direct Fish Audio TTS + voice cloning.
  *
- * Clone creation requires FISH_API_KEY. This adapter can synthesize saved clone
- * samples through OpenRouter, with direct Fish as the fallback.
+ * Leftover Fish books, Clara, and `fish-narrator` need FISH_API_KEY.
+ * Clone creation and clone preview baking do not call this adapter.
  *
  * Streaming: Fish `POST /v1/tts` returns chunked audio (HTTP streaming). Prefer
  * that for previews and live listen — lower time-to-first-byte than buffering

@@ -17,10 +17,10 @@
  *
  * ## Engine
  *
- * The preview bake is one Fish render of `PREVIEW_TEXT` with this clone's
- * `reference_id`, stored under the `fish` key. Lookup reads that fish key,
- * then the legacy Fish 2.1 file, then an older `s2-pro` take. Drama 3 has
- * no key.
+ * The preview bake is one OmniVoice render of `PREVIEW_TEXT` from this
+ * clone's stored sample, stored under the `omnivoice` key. Lookup reads that
+ * key, then a leftover Fish bake, then the legacy Fish 2.1 file, then an
+ * older `s2-pro` take. Drama 3 has no key.
  */
 
 import { createHash } from "crypto";
@@ -90,12 +90,13 @@ export type ClonePreviewPlan = {
  * Which engine renders this clone, for naming the stored take.
  *
  * Read from configuration only, so the answer is stable for the lifetime of a
- * request. New bakes are keyed `fish`. Lookup still tries fish, then legacy,
- * then an older `s2-pro` take, whatever this returns. New bakes pass `fish`
- * explicitly.
+ * request. New bakes are keyed `omnivoice`. Lookup still tries omnivoice,
+ * then fish, then legacy, then an older `s2-pro` take, whatever this
+ * returns. New bakes pass `omnivoice` explicitly.
  */
-export function clonePreviewEngine(_catalogVoiceId: string): ClonePreviewEngine {
-  return "fish";
+export function clonePreviewEngine(catalogVoiceId: string): ClonePreviewEngine {
+  void catalogVoiceId;
+  return "omnivoice";
 }
 
 /** The script and speed a preview request resolves to. */
@@ -192,9 +193,9 @@ export function clonePreviewWritePath(
 
 /** Kept for callers that only need the write path. */
 /**
- * Every key that may already hold this clone's preview, best first: the fish
- * bake, then the legacy engine-free key that holds the Fish 2.1 Pro MP3s,
- * then an older s2-pro take.
+ * Every key that may already hold this clone's preview, best first: the
+ * OmniVoice bake, then a leftover Fish bake, then the legacy engine-free
+ * key that holds the Fish 2.1 Pro MP3s, then an older s2-pro take.
  */
 export function clonePreviewReadPaths(
   voice: ClonePreviewVoice,

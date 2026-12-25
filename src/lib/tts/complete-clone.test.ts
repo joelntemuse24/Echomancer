@@ -11,6 +11,9 @@ const uploads = vi.hoisted(() => ({
 }));
 const transcript = vi.hoisted(() => ({ transcribeCloneReference: vi.fn(async () => ({ text: "", ms: 0 })) }));
 const referencePrep = vi.hoisted(() => ({ prepareCloneReferenceForUse: vi.fn(async () => true) }));
+const clones = vi.hoisted(() => ({
+  insertClonedVoice: vi.fn(async (row: { id: string }) => ({ id: row.id, state: "trained" })),
+}));
 
 vi.mock("@/lib/storage", () => storage);
 vi.mock("@/lib/tts/clone-sample-quality-analyze", () => ({ analyzeCloneSampleBuffer: () => null }));
@@ -21,9 +24,7 @@ vi.mock("@/lib/tts/providers/fish", () => ({ ...fish, FISH_NATIVE_FREE_MODEL: "s
 vi.mock("@/lib/tts/transcript-qa", () => transcript);
 vi.mock("@/lib/tts/omnivoice-reference", () => referencePrep);
 vi.mock("@/lib/turso/clone-uploads", () => uploads);
-vi.mock("@/lib/turso/cloned-voices", () => ({
-  insertClonedVoice: vi.fn(async (row: { id: string }) => ({ id: row.id, state: "trained" })),
-}));
+vi.mock("@/lib/turso/cloned-voices", () => clones);
 vi.mock("@/lib/tts/reference-quality/client", () => ({ requestReferenceCheck: vi.fn(async () => null) }));
 
 import { completeStoredClone } from "@/lib/tts/complete-clone";
@@ -59,6 +60,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   storage.getFileMetadata.mockResolvedValue({ size: ORIGINAL.byteLength });
   storage.downloadFile.mockImplementation(async (p: string) => (p.startsWith("clone-remastered/") ? CLEANED : ORIGINAL));
+  delete process.env.FISH_API_KEY;
   fish.createFishVoiceClone.mockResolvedValue({ fishVoiceId: "f1", title: "Me", state: "trained" });
   transcript.transcribeCloneReference.mockResolvedValue({ text: "", ms: 0 });
   referencePrep.prepareCloneReferenceForUse.mockResolvedValue(true);
@@ -80,6 +82,7 @@ describe("completeStoredClone with the reference gate", () => {
     expect(err.details).toMatchObject({ uploadId: "up1", quality: { verdict: "fail" } });
     expect(checkReference).toHaveBeenCalledWith({ uploadId: "up1", samplePath: upload.sample_storage_path, remasterFailing: false });
     expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    expect(clones.insertClonedVoice).not.toHaveBeenCalled();
     expect(uploads.markCloneUploadFailed).not.toHaveBeenCalled();
   });
 
@@ -88,9 +91,25 @@ describe("completeStoredClone with the reference gate", () => {
     await expect(completeStoredClone({ ...base, checkReference: async () => null, beforeCreate })).rejects.toThrow("Clip lease lost");
     expect(beforeCreate).toHaveBeenCalledOnce();
     expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    expect(clones.insertClonedVoice).not.toHaveBeenCalled();
   });
 
-  it("clones from the remastered sample after Continue anyway", async () => {
+  it("saves a local clone id with no Fish call and no FISH_API_KEY", async () => {
+    await completeStoredClone({ ...base, checkReference: async () => null });
+    expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    expect(clones.insertClonedVoice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "up1",
+        fishVoiceId: "omni:up1",
+        title: "Me",
+        sampleStoragePath: upload.sample_storage_path,
+        state: "trained",
+        model: "omnivoice",
+      })
+    );
+  });
+
+  it("still reads the remastered sample after Continue anyway", async () => {
     const checkReference = vi.fn(async () => ({
       report: failReport,
       remasteredPath: "clone-remastered/up1.wav",
@@ -98,12 +117,12 @@ describe("completeStoredClone with the reference gate", () => {
     }));
     await completeStoredClone({ ...base, checkReference, acceptQualityRisk: true });
     expect(checkReference).toHaveBeenCalledWith(expect.objectContaining({ remasterFailing: true }));
-    const call = fish.createFishVoiceClone.mock.calls[0]![0] as { audio: Buffer; contentType: string };
-    expect(call.audio).toBe(CLEANED);
-    expect(call.contentType).toBe("audio/wav");
+    expect(storage.downloadFile).toHaveBeenCalledWith("clone-remastered/up1.wav");
+    expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    expect(clones.insertClonedVoice).toHaveBeenCalledOnce();
   });
 
-  it("clones the original when the gate passes or is unavailable", async () => {
+  it("saves the clone when the gate passes or is unavailable", async () => {
     await completeStoredClone({ ...base, checkReference: async () => null });
     await completeStoredClone({
       ...base,
@@ -115,8 +134,8 @@ describe("completeStoredClone with the reference gate", () => {
         throw new Error("down");
       },
     });
-    expect(fish.createFishVoiceClone).toHaveBeenCalledTimes(3);
-    for (const [arg] of fish.createFishVoiceClone.mock.calls) expect((arg as { audio: Buffer }).audio).toBe(ORIGINAL);
+    expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    expect(clones.insertClonedVoice).toHaveBeenCalledTimes(3);
   });
 
   it("starts the YouTube transcript beside the reference check", async () => {
@@ -141,10 +160,13 @@ describe("completeStoredClone with the reference gate", () => {
       checkReference: async () => checkGate,
     });
     await vi.waitFor(() => expect(transcriptStarted).toBe(true));
-    expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    expect(clones.insertClonedVoice).not.toHaveBeenCalled();
     releaseCheck(null);
     await pending;
-    expect(fish.createFishVoiceClone.mock.calls[0]![0]).toMatchObject({ transcript: "spoken words" });
+    expect(clones.insertClonedVoice.mock.calls[0]![0]).toMatchObject({
+      referenceTranscript: "spoken words",
+    });
+    expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
   });
 
   it("still returns SAMPLE_RISKY when the parallel transcript rejects", async () => {
@@ -163,6 +185,7 @@ describe("completeStoredClone with the reference gate", () => {
     expect(err).toBeInstanceOf(AppError);
     expect(err.code).toBe("SAMPLE_RISKY");
     expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    expect(clones.insertClonedVoice).not.toHaveBeenCalled();
   });
 
   it("returns after the clone is saved when the worker does not wait for OmniVoice prep", async () => {

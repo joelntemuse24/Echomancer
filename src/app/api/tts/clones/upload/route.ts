@@ -2,7 +2,7 @@
  * POST /api/tts/clones/upload — mint a short-lived storage PUT for a sample.
  *
  * Tiny JSON only: { fileName, contentType, byteSize }. The browser PUTs the
- * audio to R2 (or a local object route in development). Fish clone create
+ * audio to R2 (or a local object route in development). Clone create
  * runs after complete — never over this function body.
  */
 
@@ -12,7 +12,6 @@ import { z } from "zod";
 import { AppError, handleApiError } from "@/lib/errors";
 import { requireSession } from "@/lib/auth/guard";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
-import { isFishConfigured } from "@/lib/tts/providers/fish";
 import { listClonedVoicesForUser } from "@/lib/turso/cloned-voices";
 import { insertPendingCloneUpload } from "@/lib/turso/clone-uploads";
 import { clientIp, rateLimitIdentity } from "@/lib/rate-limit";
@@ -58,14 +57,6 @@ export async function POST(request: NextRequest) {
     rejectOversizedFunctionBody(request);
 
     const session = await requireSession(request);
-
-    if (!isFishConfigured()) {
-      throw new AppError(
-        "FISH_NOT_CONFIGURED",
-        "Cloning isn't available right now.",
-        503
-      );
-    }
 
     if (
       !(await uploadRateLimit(

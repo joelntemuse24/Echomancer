@@ -7,10 +7,7 @@ import {
   enrichCatalogVoice,
   type EnrichedCatalogVoice,
 } from "@/lib/tts/voice-persona";
-import {
-  FISH_NATIVE_FREE_MODEL,
-  isFishConfigured,
-} from "@/lib/tts/providers/fish";
+import { FISH_NATIVE_FREE_MODEL } from "@/lib/tts/providers/fish";
 import { isCuratedFishStockVoice } from "@/lib/tts/curated-fish-stock";
 import { isBaselineStockCatalogId } from "@/lib/tts/standard-voice";
 import {
@@ -19,6 +16,18 @@ import {
 } from "@/lib/tts/clone-accent";
 
 export const CLONE_ID_PREFIX = "clone:";
+
+/** Stored in `cloned_voices.model` for clones created without Fish. */
+export const CLONE_MODEL_OMNIVOICE = "omnivoice";
+
+/**
+ * Local `fish_voice_id` for a new clone. The column stays NOT NULL, and
+ * OmniVoice still looks the row up by this value. It is not a Fish
+ * `reference_id`.
+ */
+export function localCloneVoiceId(cloneRowId: string): string {
+  return `omni:${cloneRowId}`;
+}
 
 export type ClonedVoiceRow = {
   id: string;
@@ -86,7 +95,7 @@ export function clonedVoiceToCatalog(row: ClonedVoiceRow): EnrichedCatalogVoice 
     locale: CLONE_ACCENT_LOCALE[accent],
     gender: "neutral",
     style: "cloned",
-    tags: ["cloned", "fish-audio", "custom"],
+    tags: ["cloned", "custom"],
     latencyClass: "balanced",
     model: row.model || FISH_NATIVE_FREE_MODEL,
     recommendedForLongForm: true,
@@ -94,10 +103,8 @@ export function clonedVoiceToCatalog(row: ClonedVoiceRow): EnrichedCatalogVoice 
     maxCharsPerRequest: 8000,
     usdPerMillionChars: 0,
     accentHint: accent,
-    qualityNotes: "Your Fish Audio cloned voice.",
+    qualityNotes: "Your cloned voice.",
     createdAt: row.created_at,
   };
   return enrichCatalogVoice(base);
 }
-
-export { isFishConfigured };

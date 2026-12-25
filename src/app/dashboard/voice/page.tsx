@@ -210,9 +210,9 @@ function bookLinkLabel(name: string): string {
 }
 
 function usesFishLivePreview(v: CatalogVoice, fishConfigured: boolean | null): boolean {
+  if (isClonedVoice(v)) return true;
   if (!fishConfigured) return false;
   if (isCuratedFishStockVoice(v)) return true;
-  if (isClonedVoice(v)) return true;
   if (v.model.toLowerCase().includes("fish-audio")) return true;
   return v.tags.some((t) => t.toLowerCase() === "fish-audio");
 }
@@ -952,9 +952,9 @@ export default function VoiceSelectionPage() {
     if (usesFishLivePreview(voice, fishCloneConfigured)) {
       setPreviewLoading(voice.id);
       if (isClonedVoice(voice)) {
-        // A saved clone plays its stored MP3. A miss is one Fish bake of the
-        // standard line. This screen does not stream that line, and it does
-        // not start a clone GPU.
+        // A saved clone plays its stored MP3. A miss is one OmniVoice bake of
+        // the standard line. This screen does not stream that line, and it
+        // does not start a clone GPU.
         const url = await clonedPreviewUrl(voice, token, { retry: retryingThis });
         if (stoppedDuringPreview()) return;
         if (!url) {
