@@ -86,6 +86,13 @@ describe("normalizeExtractedText", () => {
     const input = "One.\n\n\n\nTwo.";
     expect(normalizeExtractedText(input)).toBe("One.\n\nTwo.");
   });
+
+  it("expands typographic ligatures instead of dropping them", () => {
+    const input = "The ﬁrst diﬀerent ﬂag and the ﬃnal ﬄoor.";
+    expect(normalizeExtractedText(input)).toBe(
+      "The first different flag and the ffinal ffloor."
+    );
+  });
 });
 
 describe("unpdf pin", () => {
@@ -128,6 +135,26 @@ describe("extractTextFromDocument", () => {
       "application/epub+zip"
     );
     expect(text).toMatch(/lamps were lit along the quay/i);
+  });
+
+  it("keeps ActualText ligatures that pdf.js maps to a NUL", async () => {
+    const pdf = buildActualTextLigaturePdf();
+    const extracted = await extractDocument(pdf, "notes.pdf", "application/pdf");
+    const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
+    for (const word of [
+      "different",
+      "first",
+      "flag",
+      "office",
+      "waffle",
+    ]) {
+      expect(extracted.text).toContain(word);
+      expect(spoken).toContain(word);
+    }
+    expect(extracted.text).toMatch(/\bfirst\b/);
+    expect(extracted.text).not.toMatch(/diXerent|Yrst|Zag|oQce|waWe|Thefirst/);
+    expect(spoken).not.toMatch(/diXerent|Yrst|Zag|oQce|waWe|Thefirst/);
+    expect(extracted.text).not.toContain("\u0000");
   });
 
   it("extracts a tiny two-chapter PDF via getDocumentProxy even without a .pdf name", async () => {
@@ -667,6 +694,44 @@ function buildLinedPdf(pages: string[][]): Buffer {
   ordered[fontId - 1] =
     `${fontId} 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj`;
   return assemblePdf(ordered);
+}
+
+/**
+ * Helvetica PDF whose ligature glyphs are ordinary letters, replaced by
+ * ActualText. pdf.js ignores ActualText, so without the extract fix the
+ * shown letters stay and the replacement never appears. The shown letters
+ * are deliberately wrong (`diXerent`) so a passing extract must have read
+ * ActualText rather than the painted glyph.
+ */
+function buildActualTextLigaturePdf(): Buffer {
+  const filler =
+    " The lamps were lit along the quay and the tide was turning before midnight.";
+  const stream = [
+    "BT /F1 12 Tf 72 720 Td",
+    "(di) Tj",
+    "/Span << /ActualText (ff) >> BDC (X) Tj EMC",
+    "(erent words sit on the page.) Tj",
+    "0 -18 Td (The) Tj",
+    "/Span << /ActualText (fi) >> BDC ( ) Tj (Y) Tj EMC",
+    "(rst ) Tj",
+    "/Span << /ActualText (fl) >> BDC (Z) Tj EMC",
+    "(ag is raised.) Tj",
+    "0 -18 Td (An o) Tj",
+    "/Span << /ActualText (ffi) >> BDC (Q) Tj EMC",
+    "(ce and a wa) Tj",
+    "/Span << /ActualText (ffl) >> BDC (W) Tj EMC",
+    "(e.) Tj",
+    `0 -18 Td (${filler}) Tj`,
+    "ET",
+  ].join("\n");
+  const streamBytes = Buffer.byteLength(stream, "latin1");
+  return assemblePdf([
+    "1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj",
+    "2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj",
+    "3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj",
+    `4 0 obj<< /Length ${streamBytes} >>stream\n${stream}\nendstream\nendobj`,
+    "5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj",
+  ]);
 }
 
 function assemblePdf(objects: string[]): Buffer {
