@@ -22,11 +22,11 @@ import { capOmniVoicePauses } from "@/lib/tts/omnivoice-silence";
 import { logUsage } from "@/lib/turso/jobs";
 import { deferWrite } from "@/lib/async-write";
 import {
-  OMNIVOICE_EDGE_TRIM_ID,
   OMNIVOICE_PAUSE_CAP_CONCURRENCY,
   OMNIVOICE_USAGE_ACTION,
   omnivoiceCacheVariant,
   omnivoiceNumStep,
+  omnivoiceTakeMismatch,
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
 
@@ -285,7 +285,6 @@ export async function synthesizeOmniVoiceBatch(opts: {
   }[] = [];
   const batchPaused = payload?.pauses_capped === true;
   const batchPremastered = payload?.premastered === true;
-  const edgeTrimAttested = payload?.edge_trim === OMNIVOICE_EDGE_TRIM_ID;
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
     const record = row as {
@@ -328,6 +327,15 @@ export async function synthesizeOmniVoiceBatch(opts: {
   if (decoded.length === 0) {
     throw new OmniVoiceProviderError("OmniVoice returned no rows");
   }
+  // A pause-capped take is the container's own edge cut. An older recipe
+  // still cuts at −40 dB, and that audio must not be stored under `-edge55`.
+  if (decoded.some((row) => row.pausesCapped)) {
+    const mismatch = omnivoiceTakeMismatch(payload?.recipe, payload?.edge_trim);
+    if (mismatch) {
+      settleOmniVoiceCall(posted.flight, "failure", mismatch, posted.callId);
+      throw new OmniVoiceProviderError(mismatch);
+    }
+  }
   const indexes = decoded
     .map((row) => Number(row.key))
     .filter((index) => Number.isInteger(index));
@@ -350,9 +358,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
         durationSeconds: Number.isFinite(reported) && reported > 0 ? reported : 0,
         pausesCapped: true,
         premastered: row.premastered,
-        // An older container still cuts the edges at −40 dB and sets this
-        // flag. That audio must not be stored under the new `-edge55` key.
-        cacheable: edgeTrimAttested,
+        cacheable: true,
       };
     }
     const capped = await capOmniVoicePauses(row.raw, opts.pauseStyle);

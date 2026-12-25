@@ -35,7 +35,7 @@ EDGE_LEAD_SEC = 0.05
 EDGE_TAIL_SEC = 0.2
 # Returned on the batch response. A take is stored under `-edge55` only
 # when the container names this trim, or when this worker ran the graph.
-EDGE_TRIM_ID = "edge55"
+EDGE_TRIM_ID = "edge55"  # Same token `recipe_id` appends in omnivoice_contract.py.
 DELIVERY_SAMPLE_RATE = 44100
 DELIVERY_BITRATE = "128k"
 FAST_TARGET_LUFS = -16.0

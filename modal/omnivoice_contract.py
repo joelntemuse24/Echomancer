@@ -152,9 +152,13 @@ SPEED_MAX = 1.0
 # that did not finish starting.
 STARTUP_TIMEOUT_S = 90
 
-# Cache identity. fp16, the decode step count, and the upstream reference trim
-# (always on, so the id names it "trim"). Nothing else: a git SHA would throw
-# away paid audio on a comment-only deploy.
+# Cache identity. fp16, the decode step count, the upstream reference trim
+# (always on, so the id names it "trim"), and the edge trim. Nothing else: a
+# git SHA would throw away paid audio on a comment-only deploy.
+# `-edge55` is the −55 dB edge gate with the 50 ms lead and 200 ms release.
+EDGE_TRIM_ID = "edge55"
+
+
 def piece_recipe_id() -> str:
     """The piece/join recipe, readable on purpose (mirror of the TS variant).
 
@@ -170,7 +174,7 @@ def piece_recipe_id() -> str:
 
 def recipe_id(*, num_step: int) -> str:
     step = _clamp_int(num_step, NUM_STEP_DEFAULT, NUM_STEP_MIN, NUM_STEP_MAX)
-    return f"omnivoice-fp16-step{step}-trim-{piece_recipe_id()}"
+    return f"omnivoice-fp16-step{step}-trim-{piece_recipe_id()}-{EDGE_TRIM_ID}"
 
 
 class OmniVoiceRequestError(ValueError):

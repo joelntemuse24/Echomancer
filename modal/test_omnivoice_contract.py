@@ -111,7 +111,7 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
 
 def test_recipe_moves_when_the_step_count_changes():
     plain = recipe_id(num_step=16)
-    assert plain == f"omnivoice-fp16-step16-trim-{piece_recipe_id()}"
+    assert plain == f"omnivoice-fp16-step16-trim-{piece_recipe_id()}-edge55"
     assert recipe_id(num_step=32) != plain
 
 
@@ -123,7 +123,8 @@ def test_recipe_names_the_piece_and_join_recipe():
     audio from a sentence-split, equal-power join.
     """
     recipe = recipe_id(num_step=16)
-    assert recipe.endswith(f"-{piece_recipe_id()}")
+    assert recipe.endswith("-edge55")
+    assert f"-{piece_recipe_id()}-" in recipe
     # Neither the previous gate (1000 s) nor the old no-gate shape.
     assert "c1000" not in recipe
     assert not recipe.endswith("-raw")
@@ -134,7 +135,7 @@ def test_batch_requires_one_reference_and_a_transcript():
     assert parsed["reference_transcript"] == "hello there"
     assert parsed["items"][0]["key"] == "s0"
     assert "preprocess_prompt" not in parsed
-    assert parsed["recipe"] == f"omnivoice-fp16-step16-trim-{piece_recipe_id()}"
+    assert parsed["recipe"] == f"omnivoice-fp16-step16-trim-{piece_recipe_id()}-edge55"
     assert parsed["pause_style"] == "normal"
     assert parse_batch_request(_body(pause_style="sparse"))["pause_style"] == "sparse"
     assert parse_batch_request(_body(pauseStyle="sparse"))["pause_style"] == "sparse"
@@ -166,7 +167,7 @@ def test_the_reference_trim_is_not_a_request_option():
     parsed = parse_batch_request(_body(preprocess_prompt=False, num_step=32))
     assert "preprocess_prompt" not in parsed
     assert parsed["num_step"] == 32
-    assert parsed["recipe"] == f"omnivoice-fp16-step32-trim-{piece_recipe_id()}"
+    assert parsed["recipe"] == f"omnivoice-fp16-step32-trim-{piece_recipe_id()}-edge55"
     src = (Path(__file__).parent / "omnivoice_worker.py").read_text()
     assert 'preprocess_prompt=True' in src
     assert "preprocess_prompt=False" not in src
@@ -254,6 +255,9 @@ def test_render_splits_at_sentences_and_joins_without_a_dip():
     assert '"edge_trim": EDGE_TRIM_ID' in worker
     delivery = (Path(__file__).parent / "omnivoice_delivery.py").read_text()
     assert 'EDGE_TRIM_ID = "edge55"' in delivery
+    contract = (Path(__file__).parent / "omnivoice_contract.py").read_text()
+    assert 'EDGE_TRIM_ID = "edge55"' in contract
+    assert recipe_id(num_step=16).endswith("-edge55")
     assert '"pad_duration": 0.0' in worker
     # The pieces are planned by the contract, and joined by our own code
     # using the contract's equal-power gain curve (never a per-piece ramp).

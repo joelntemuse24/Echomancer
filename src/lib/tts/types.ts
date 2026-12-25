@@ -168,9 +168,9 @@ export interface SynthesizeResult {
    */
   mastered?: Buffer;
   /**
-   * OmniVoice only. False when the container pause-capped the take and did
-   * not attest the current edge trim. That audio can still play; it must
-   * not be stored under the `-edge55` cache key.
+   * OmniVoice only. False when this take must not be stored under the
+   * `-edge55` cache key. A pause-capped take from an older recipe is
+   * refused before it reaches this result.
    */
   cacheable?: boolean;
 }

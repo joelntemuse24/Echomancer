@@ -152,6 +152,33 @@ export function omnivoiceNumStep(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 /**
+ * The container's own recipe, mirrored from `recipe_id` in
+ * `modal/omnivoice_contract.py`. The take-home cache variant adds the
+ * reference, pace, and encode suffixes on top of this string.
+ */
+export function omnivoiceContainerRecipe(
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  return `omnivoice-fp16-step${omnivoiceNumStep(env)}-trim-${omnivoicePieceRecipeId()}-${OMNIVOICE_EDGE_TRIM_ID}`;
+}
+
+/**
+ * Null when a pause-capped take names the current edge trim. A string is the
+ * reason it must not be stored: an older container still cuts the edges at
+ * −40 dB, and that audio must not land under the `-edge55` key.
+ */
+export function omnivoiceTakeMismatch(
+  recipe: unknown,
+  edgeTrim: unknown,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const expected = omnivoiceContainerRecipe(env);
+  if (recipe === expected || edgeTrim === OMNIVOICE_EDGE_TRIM_ID) return null;
+  const spoken = typeof recipe === "string" && recipe ? recipe : "unknown";
+  return `OmniVoice endpoint recipe was ${spoken}, not ${expected}. The audio was not stored.`;
+}
+
+/**
  * Rows in one GPU call.
  *
  * `modal/omnivoice_contract.py` accepts up to `BATCH_MAX` rows in one

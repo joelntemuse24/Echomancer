@@ -1277,7 +1277,7 @@ describe("a master that lands during the OmniVoice page", () => {
     });
   });
 
-  it("plays a pause-capped take from an older container and does not cache it", async () => {
+  it("refuses a pause-capped take whose recipe does not name the edge trim", async () => {
     process.env.OMNIVOICE_TTS_URL =
       "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
     process.env.OMNIVOICE_TOKEN = "omni-token";
@@ -1292,6 +1292,7 @@ describe("a master that lands during the OmniVoice page", () => {
       vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
         const body = JSON.parse(String(init?.body ?? "{}"));
         return Response.json({
+          recipe: "omnivoice-fp16-step16-trim-p15-25j0.1-t",
           items: (body.items ?? []).map(({ key }: { key: string }) => ({
             key,
             audio_b64: audio.toString("base64"),
@@ -1309,11 +1310,11 @@ describe("a master that lands during the OmniVoice page", () => {
     await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
     const row = await jobRow(JOB_ID);
-    const segments = JSON.parse(String(row?.segments_json)) as Array<{
+    const segments = JSON.parse(String(row?.segments_json ?? "[]")) as Array<{
       index: number;
       status: string;
     }>;
-    expect(segments.find((segment) => segment.index === 0)?.status).toBe("ready");
+    expect(segments.find((segment) => segment.index === 0)?.status).not.toBe("ready");
     expect(write).not.toHaveBeenCalled();
   });
 
