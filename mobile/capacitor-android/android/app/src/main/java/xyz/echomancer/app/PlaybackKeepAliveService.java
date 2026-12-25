@@ -499,14 +499,16 @@ public class PlaybackKeepAliveService extends Service {
         int playback = PlaybackStateCompat.STATE_PAUSED;
         if ("playing".equals(state)) playback = PlaybackStateCompat.STATE_PLAYING;
         else if ("none".equals(state)) playback = PlaybackStateCompat.STATE_STOPPED;
+        // Android 13+ / One UI prefers standard rewind / fast-forward actions
+        // and then draws the system << / >> glyphs. Leaving those two flags
+        // off lets the numbered custom actions occupy the outer slots.
+        // onRewind / onFastForward and the headset key codes still skip 10s.
         long actions =
             PlaybackStateCompat.ACTION_PLAY
                 | PlaybackStateCompat.ACTION_PAUSE
                 | PlaybackStateCompat.ACTION_PLAY_PAUSE
                 | PlaybackStateCompat.ACTION_STOP
                 | PlaybackStateCompat.ACTION_SEEK_TO
-                | PlaybackStateCompat.ACTION_REWIND
-                | PlaybackStateCompat.ACTION_FAST_FORWARD
                 | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
                 | PlaybackStateCompat.ACTION_SKIP_TO_NEXT;
         PlaybackStateCompat playbackStateCompat = new PlaybackStateCompat.Builder()
@@ -730,20 +732,20 @@ public class PlaybackKeepAliveService extends Service {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(R.drawable.ic_media_rewind, "Rewind 10s", serviceIntent(1, ACTION_REWIND_10))
+            .addAction(R.drawable.ic_media_previous, "Previous", serviceIntent(4, ACTION_PREVIOUS))
             .addAction(
                 playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play,
                 playing ? "Pause" : "Play",
                 serviceIntent(2, playing ? ACTION_PAUSE : ACTION_PLAY)
             )
-            .addAction(R.drawable.ic_media_forward, "Forward 10s", serviceIntent(3, ACTION_FORWARD_10))
-            .addAction(R.drawable.ic_media_previous, "Previous", serviceIntent(4, ACTION_PREVIOUS))
-            .addAction(R.drawable.ic_media_next, "Next", serviceIntent(5, ACTION_NEXT));
+            .addAction(R.drawable.ic_media_next, "Next", serviceIntent(5, ACTION_NEXT))
+            .addAction(R.drawable.ic_media_forward, "Forward 10s", serviceIntent(3, ACTION_FORWARD_10));
         if (art != null) builder.setLargeIcon(art);
         if (mediaSession != null) {
             builder.setStyle(
                 new MediaStyle()
                     .setMediaSession(mediaSession.getSessionToken())
-                    .setShowActionsInCompactView(0, 1, 2)
+                    .setShowActionsInCompactView(0, 2, 4)
             );
         }
         return builder.build();

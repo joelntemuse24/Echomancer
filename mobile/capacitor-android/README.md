@@ -1,6 +1,6 @@
 # Echomancer Capacitor Android app
 
-This folder is the Capacitor Android shell for https://echomancer.xyz (`xyz.echomancer.app`, version 1.0.2).
+This folder is the Capacitor Android shell for https://echomancer.xyz (`xyz.echomancer.app`, version 1.0.3).
 
 The older Trusted Web Activity project, `echomancer-twa`, stays separate and is not part of this folder.
 
