@@ -2,8 +2,10 @@
  * Auth.js (NextAuth) v5 — Google OAuth broker only.
  *
  * Identity lives in `ec_session`. After a successful Google callback we mint a
- * `user_*` HMAC cookie and expire Auth.js session cookies so the two never
- * fight. CSRF stays with Auth.js (`authjs.csrf-token`).
+ * `user_*` HMAC cookie and expire Auth.js session-token cookies so the two never
+ * fight. CSRF stays with Auth.js (`authjs.csrf-token`). The Auth.js
+ * `callback-url` cookie is kept through `/csrf` and `/signin` so the Google
+ * callback can return to `/auth/app-handoff` or the web `next` path.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -20,9 +22,10 @@ import {
   SESSION_COOKIE,
   attachNameHint,
   attachSessionCookie,
+  expireAuthjsCallbackUrlCookies,
   getAuthSecret,
   mintSessionFor,
-  stripAuthjsSessionCookies,
+  stripAuthjsSessionTokenCookies,
   verifySessionToken,
 } from "@/lib/auth/session";
 
@@ -123,7 +126,39 @@ function isGoogleSignInPath(url: string): boolean {
   }
 }
 
-async function finalizeAuthResponse(res: Response): Promise<NextResponse> {
+function authActionPath(url: string): string {
+  try {
+    return new URL(url).pathname.replace(/\/$/, "");
+  } catch {
+    return "";
+  }
+}
+
+/** Keep the OAuth redirect cookie until Google returns or the user signs out. */
+export function shouldPreserveAuthjsCallbackUrl(url: string): boolean {
+  const path = authActionPath(url);
+  return (
+    path.endsWith("/api/auth/csrf") ||
+    path.endsWith("/auth/csrf") ||
+    path.includes("/api/auth/signin/") ||
+    path.includes("/auth/signin/")
+  );
+}
+
+export function shouldExpireAuthjsCallbackUrl(url: string): boolean {
+  const path = authActionPath(url);
+  return (
+    path.includes("/api/auth/callback/") ||
+    path.includes("/auth/callback/") ||
+    path.endsWith("/api/auth/signout") ||
+    path.endsWith("/auth/signout")
+  );
+}
+
+async function finalizeAuthResponse(
+  res: Response,
+  requestUrl: string
+): Promise<NextResponse> {
   const out = new NextResponse(res.body, {
     status: res.status,
     statusText: res.statusText,
@@ -137,7 +172,10 @@ async function finalizeAuthResponse(res: Response): Promise<NextResponse> {
     attachNameHint(out, pending?.name);
   }
 
-  stripAuthjsSessionCookies(out);
+  stripAuthjsSessionTokenCookies(out);
+  if (shouldExpireAuthjsCallbackUrl(requestUrl)) {
+    expireAuthjsCallbackUrlCookies(out);
+  }
   return out;
 }
 
@@ -156,7 +194,7 @@ export async function handleAuthRequest(
         method === "GET"
           ? await handlers.GET(request)
           : await handlers.POST(request);
-      return finalizeAuthResponse(res);
+      return finalizeAuthResponse(res, request.url);
     });
   } catch (error) {
     return handleApiError(error);

@@ -21,29 +21,49 @@ import {
   sessionCookieFor,
 } from "@/test/harness";
 import { NAME_HINT_COOKIE } from "@/lib/auth/auth-hint";
-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
+import {
+  shouldExpireAuthjsCallbackUrl,
+  shouldPreserveAuthjsCallbackUrl,
+} from "@/lib/auth/authjs";
 import { completeGoogleSignIn } from "@/lib/auth/google";
+import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
 import { signOutToAnonymous } from "@/lib/auth/sign-out";
 
 const JOB_A = "aaaaaaaa-0000-4000-8000-0000000000c1";
 const GOOGLE_SUB = "118000000000000000001";
 
+function setCookies(response: Response): string[] {
+  const header = response.headers.get("set-cookie");
+  return typeof response.headers.getSetCookie === "function"
+    ? response.headers.getSetCookie()
+    : header
+      ? [header]
+      : [];
+}
+
 function cookieMap(response: Response): Map<string, string> {
   const map = new Map<string, string>();
-  const header = response.headers.get("set-cookie");
-  const cookies =
-    typeof response.headers.getSetCookie === "function"
-      ? response.headers.getSetCookie()
-      : header
-        ? [header]
-        : [];
-  for (const raw of cookies) {
+  for (const raw of setCookies(response)) {
     const [pair] = raw.split(";");
     const eq = pair?.indexOf("=") ?? -1;
     if (eq < 0 || !pair) continue;
     map.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
   }
   return map;
+}
+
+function callbackUrlCookies(response: Response): string[] {
+  return setCookies(response).filter((raw) => {
+    const name = raw.split("=")[0]?.trim();
+    return name === "authjs.callback-url" || name === "__Secure-authjs.callback-url";
+  });
+}
+
+function cookieHeaderFrom(response: Response): string {
+  return setCookies(response)
+    .map((raw) => raw.split(";")[0])
+    .filter(Boolean)
+    .join("; ");
 }
 
 beforeEach(async () => {
@@ -59,6 +79,15 @@ describe("Auth.js CSRF", () => {
     expect(response.status).toBe(200);
     const body = (await response.json()) as { csrfToken?: string };
     expect(body.csrfToken).toMatch(/^[0-9a-f]+$/i);
+    for (const raw of callbackUrlCookies(response)) {
+      expect(raw).not.toMatch(/Max-Age=0/i);
+    }
+    expect(
+      setCookies(response).some(
+        (raw) =>
+          /authjs\.session-token=;/.test(raw) && /Max-Age=0/i.test(raw)
+      )
+    ).toBe(true);
   });
 
   it("rejects a Google sign-in POST without a csrf token", async () => {
@@ -87,6 +116,92 @@ describe("Auth.js CSRF", () => {
     expect(response.status).not.toBe(200);
     const session = await verifySessionToken(cookieMap(response).get(SESSION_COOKIE));
     expect(session?.userId.startsWith("user_")).toBeFalsy();
+    const expired = callbackUrlCookies(response);
+    expect(expired.length).toBeGreaterThan(0);
+    expect(expired.every((raw) => /Max-Age=0/i.test(raw))).toBe(true);
+  });
+
+  it("keeps callback-url on Google sign-in and resolves /auth/app-handoff", async () => {
+    const { GET, POST } = await import("@/app/api/auth/[...nextauth]/route");
+    const csrfResponse = await GET(
+      new NextRequest("http://localhost/api/auth/csrf")
+    );
+    const csrfBody = (await csrfResponse.json()) as { csrfToken?: string };
+    expect(csrfBody.csrfToken).toBeTruthy();
+
+    const handoff = "/auth/app-handoff";
+    const signInResponse = await POST(
+      new NextRequest("http://localhost/api/auth/signin/google", {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: cookieHeaderFrom(csrfResponse),
+        },
+        body: new URLSearchParams({
+          csrfToken: csrfBody.csrfToken ?? "",
+          callbackUrl: handoff,
+        }).toString(),
+      })
+    );
+    expect(signInResponse.status).toBeGreaterThanOrEqual(300);
+    expect(signInResponse.headers.get("location") ?? "").toContain(
+      "accounts.google.com"
+    );
+    const live = callbackUrlCookies(signInResponse);
+    expect(live.length).toBeGreaterThan(0);
+    for (const raw of live) {
+      expect(raw).not.toMatch(/Max-Age=0/i);
+      const value = decodeURIComponent(
+        raw.split(";")[0]?.split("=").slice(1).join("=") ?? ""
+      );
+      expect(value).toContain("/auth/app-handoff");
+    }
+
+    // Auth.js default redirect: a same-origin absolute cookie is kept, and a
+    // relative `/auth/app-handoff` is resolved against the request origin.
+    const redirect = ({ url, baseUrl }: { url: string; baseUrl: string }) => {
+      if (url.startsWith("/")) return `${baseUrl}${url}`;
+      if (new URL(url).origin === baseUrl) return url;
+      return baseUrl;
+    };
+    expect(
+      redirect({
+        url: "http://localhost/auth/app-handoff",
+        baseUrl: "http://localhost",
+      })
+    ).toBe("http://localhost/auth/app-handoff");
+    expect(
+      redirect({
+        url: "/auth/app-handoff",
+        baseUrl: "http://localhost",
+      })
+    ).toBe("http://localhost/auth/app-handoff");
+    expect(
+      redirect({
+        url: "http://localhost:3000/auth/app-handoff",
+        baseUrl: "http://localhost",
+      })
+    ).toBe("http://localhost");
+  });
+
+  it("classifies Auth.js paths that must keep or expire callback-url", () => {
+    expect(shouldPreserveAuthjsCallbackUrl("http://localhost/api/auth/csrf")).toBe(
+      true
+    );
+    expect(
+      shouldPreserveAuthjsCallbackUrl("http://localhost/api/auth/signin/google")
+    ).toBe(true);
+    expect(
+      shouldExpireAuthjsCallbackUrl(
+        "http://localhost/api/auth/callback/google?code=x"
+      )
+    ).toBe(true);
+    expect(
+      shouldExpireAuthjsCallbackUrl("http://localhost/api/auth/signout")
+    ).toBe(true);
+    expect(
+      shouldExpireAuthjsCallbackUrl("http://localhost/api/auth/csrf")
+    ).toBe(false);
   });
 });
 
@@ -169,6 +284,9 @@ describe("sign-out", () => {
     expect(session?.userId).toMatch(/^anon_[0-9a-f]{32}$/);
     expect(session?.userId).not.toBe(signedIn.userId);
     expect(response.cookies.get(NAME_HINT_COOKIE)?.value).toBe("");
+    const logoutCookies = setCookies(response).join("\n");
+    expect(logoutCookies).toMatch(/authjs\.callback-url=;/);
+    expect(logoutCookies).toMatch(/Max-Age=0/i);
 
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,

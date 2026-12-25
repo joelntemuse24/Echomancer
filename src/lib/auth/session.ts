@@ -314,19 +314,31 @@ export function attachSessionCookie<T extends NextResponse>(
 }
 
 /** Auth.js identity cookies — never the source of ownership. */
-export const AUTHJS_SESSION_COOKIE_NAMES = [
+export const AUTHJS_SESSION_TOKEN_COOKIE_NAMES = [
   "authjs.session-token",
   "__Secure-authjs.session-token",
+] as const;
+
+/**
+ * Auth.js stores the post-login redirect here for the OAuth round trip.
+ * Clearing it on `/signin` or `/csrf` makes the Google callback fall back to `/`.
+ */
+export const AUTHJS_CALLBACK_URL_COOKIE_NAMES = [
   "authjs.callback-url",
   "__Secure-authjs.callback-url",
 ] as const;
 
-/**
- * Expire Auth.js session cookies so they cannot diverge from `ec_session`.
- * CSRF cookies are left alone — they are not an identity.
- */
-export function stripAuthjsSessionCookies<T extends NextResponse>(response: T): T {
-  for (const name of AUTHJS_SESSION_COOKIE_NAMES) {
+/** Auth.js identity cookies — never the source of ownership. */
+export const AUTHJS_SESSION_COOKIE_NAMES = [
+  ...AUTHJS_SESSION_TOKEN_COOKIE_NAMES,
+  ...AUTHJS_CALLBACK_URL_COOKIE_NAMES,
+] as const;
+
+function expireAuthjsCookies<T extends NextResponse>(
+  response: T,
+  names: readonly string[]
+): T {
+  for (const name of names) {
     response.cookies.set(name, "", {
       httpOnly: true,
       sameSite: "lax",
@@ -336,4 +348,29 @@ export function stripAuthjsSessionCookies<T extends NextResponse>(response: T): 
     });
   }
   return response;
+}
+
+/**
+ * Expire Auth.js session-token cookies so they cannot diverge from `ec_session`.
+ * CSRF and callback-url cookies are left alone.
+ */
+export function stripAuthjsSessionTokenCookies<T extends NextResponse>(
+  response: T
+): T {
+  return expireAuthjsCookies(response, AUTHJS_SESSION_TOKEN_COOKIE_NAMES);
+}
+
+/** Expire the Auth.js post-login redirect cookie after callback or logout. */
+export function expireAuthjsCallbackUrlCookies<T extends NextResponse>(
+  response: T
+): T {
+  return expireAuthjsCookies(response, AUTHJS_CALLBACK_URL_COOKIE_NAMES);
+}
+
+/**
+ * Expire Auth.js session cookies so they cannot diverge from `ec_session`.
+ * CSRF cookies are left alone — they are not an identity.
+ */
+export function stripAuthjsSessionCookies<T extends NextResponse>(response: T): T {
+  return expireAuthjsCookies(response, AUTHJS_SESSION_COOKIE_NAMES);
 }

@@ -87,11 +87,24 @@ describe("GET /auth/app-start", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
 
-    const names = setCookies(response).map((raw) => raw.split("=")[0]?.trim());
+    const cookies = setCookies(response);
+    const names = cookies.map((raw) => raw.split("=")[0]?.trim());
     expect(names.some((name) => name?.includes("pkce"))).toBe(true);
     expect(names.some((name) => name?.includes("state"))).toBe(true);
     expect(names.some((name) => name?.includes("csrf"))).toBe(true);
     expect(names).toContain(APP_CHALLENGE_COOKIE);
+
+    const callbackCookies = cookies.filter((raw) => {
+      const name = raw.split("=")[0]?.trim();
+      return name === "authjs.callback-url" || name === "__Secure-authjs.callback-url";
+    });
+    expect(callbackCookies.length).toBeGreaterThan(0);
+    for (const raw of callbackCookies) {
+      expect(raw).not.toMatch(/Max-Age=0/i);
+      const value = decodeURIComponent(raw.split(";")[0]?.split("=").slice(1).join("=") ?? "");
+      expect(value).toContain("/auth/app-handoff");
+      expect(value.length).toBeGreaterThan(0);
+    }
 
     const challengeCookie = cookieMap(response).get(APP_CHALLENGE_COOKIE);
     expect(challengeCookie?.startsWith(`${challenge}.`)).toBe(true);
