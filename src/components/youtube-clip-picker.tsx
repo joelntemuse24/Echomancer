@@ -29,7 +29,7 @@ import {
   parseYoutubeVideoId,
   parseYoutubeStartSec,
   parseClipTime,
-  validateClipRange,
+  applyClipTimeEdit,
   youtubeThumbnailUrl,
 } from "@/lib/youtube/range";
 import { clipJson, clipPollDelay, readPendingClip, storePendingClip, waitForClipPoll, type ClipStatus, type PendingClip } from "@/lib/youtube/clip-client";
@@ -117,9 +117,20 @@ function loadYouTubeApi(): Promise<void> {
 }
 
 function waitLabel(phase: ClipWaitPhase): string {
-  if (phase === "preparing") return YOUTUBE_COPY.preparing;
-  if (phase === "starting") return YOUTUBE_COPY.starting;
-  return YOUTUBE_COPY.fetching;
+  switch (phase) {
+    case "preparing":
+      return YOUTUBE_COPY.preparing;
+    case "starting":
+      return YOUTUBE_COPY.starting;
+    case "fallback":
+      return YOUTUBE_COPY.fallback;
+    case "fetching":
+      return YOUTUBE_COPY.fetching;
+    default: {
+      const exhaustive: never = phase;
+      return exhaustive;
+    }
+  }
 }
 
 export function YoutubeClipPicker({
@@ -710,7 +721,7 @@ export function YoutubeClipPicker({
               />
               <div className="flex flex-wrap items-end justify-center gap-3">
                 {(["start", "end"] as const).map((edge) => (
-                  <label key={`${videoId}:${edge}:${edge === "start" ? shownStart : shownEnd}`} className="text-xs">
+                  <label key={`${videoId}:${edge}:${shownStart}:${shownEnd}`} className="text-xs">
                     {edge === "start" ? "Start time" : "End time"}
                     <input
                       aria-label={edge === "start" ? "Start time" : "End time"}
@@ -721,13 +732,17 @@ export function YoutubeClipPicker({
                       className="block min-h-12 w-28 bg-secondary px-2 text-sm outline-none"
                       onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }}
                       onBlur={(event) => {
-                        const value = parseClipTime(event.target.value);
-                        const next = { startSec: edge === "start" ? value ?? NaN : shownStart, endSec: edge === "end" ? value ?? NaN : shownEnd };
-                        const valid = validateClipRange(next.startSec, next.endSec, duration);
-                        if (!valid.ok) { setTimeError(valid.message); return; }
+                        const applied = applyClipTimeEdit({
+                          edge,
+                          typedSec: parseClipTime(event.target.value),
+                          startSec: shownStart,
+                          endSec: shownEnd,
+                          durationSec: duration,
+                        });
+                        if (!applied.ok) { setTimeError(applied.message); return; }
                         setTimeError(null);
-                        setRange(next);
-                        seek(next.startSec);
+                        setRange({ startSec: applied.startSec, endSec: applied.endSec });
+                        seek(applied.startSec);
                       }}
                     />
                   </label>

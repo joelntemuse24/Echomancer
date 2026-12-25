@@ -159,7 +159,7 @@ export async function heartbeatYoutubeClip(id: string, token: string): Promise<b
 }
 
 export async function setYoutubeClipPhase(
-  id: string, phase: "fetching" | "preparing", token: string
+  id: string, phase: "fetching" | "fallback" | "preparing", token: string
 ): Promise<void> {
   const result = await execute(`UPDATE youtube_clips SET phase = ? WHERE id = ? AND lease_token = ?
     AND status = 'running' AND lease_expires_at > unixepoch()`, [phase, id, token]);

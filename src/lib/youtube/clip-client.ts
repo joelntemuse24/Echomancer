@@ -66,7 +66,7 @@ export async function clipJson<T>(url: string, init: RequestInit = {}, signal?: 
 }
 
 export function clipPollDelay(attempt: number): number {
-  return Math.min(10_000, 1500 * 1.5 ** Math.min(attempt, 10));
+  return Math.min(4_000, 1500 * 1.5 ** Math.min(attempt, 10));
 }
 
 /** Visibility changes wake the wait, so returning to a tab checks immediately. */

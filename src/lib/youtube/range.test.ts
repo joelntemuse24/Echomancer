@@ -11,6 +11,7 @@ import {
   parseClipTime,
   canonicalYoutubeUrl,
   validateClipRange,
+  applyClipTimeEdit,
 } from "./range";
 
 describe("parseYoutubeVideoId", () => {
@@ -106,5 +107,76 @@ describe("clip range", () => {
   it("formats clocks", () => {
     expect(formatClock(65)).toBe("1:05");
     expect(formatClock(3723)).toBe("1:02:03");
+  });
+
+  it("shifts the other edge when a typed hour clock would invert the window", () => {
+    const duration = 2 * 3600 + 34 * 60 + 24;
+    expect(duration).toBe(9264);
+    expect(parseClipTime("1:07:50")).toBe(4070);
+    expect(formatClock(65)).toBe("1:05");
+    const shifted = applyClipTimeEdit({
+      edge: "start",
+      typedSec: 4070,
+      startSec: 45,
+      endSec: 65,
+      durationSec: duration,
+    });
+    expect(shifted).toEqual({ ok: true, startSec: 4070, endSec: 4090 });
+    expect(formatClock(4070)).toBe("1:07:50");
+    expect(formatClock(4090)).toBe("1:08:10");
+  });
+
+  it("clamps a preserved span when the typed start sits near the end of the video", () => {
+    const duration = 9264;
+    const shifted = applyClipTimeEdit({
+      edge: "start",
+      typedSec: 9250,
+      startSec: 45,
+      endSec: 65,
+      durationSec: duration,
+    });
+    expect(shifted).toEqual({ ok: true, startSec: 9244, endSec: 9264 });
+  });
+
+  it("keeps a typed edge that already makes a valid window", () => {
+    expect(
+      applyClipTimeEdit({
+        edge: "start",
+        typedSec: 50,
+        startSec: 45,
+        endSec: 65,
+        durationSec: 9264,
+      })
+    ).toEqual({ ok: true, startSec: 50, endSec: 65 });
+  });
+
+  it("errors cleanly for unparseable text, a time past the video, and a short video", () => {
+    expect(
+      applyClipTimeEdit({
+        edge: "start",
+        typedSec: parseClipTime("nope"),
+        startSec: 45,
+        endSec: 65,
+        durationSec: 9264,
+      })
+    ).toEqual({ ok: false, message: "The clip needs to be between 10 and 40 seconds." });
+    expect(
+      applyClipTimeEdit({
+        edge: "start",
+        typedSec: 10_000,
+        startSec: 45,
+        endSec: 65,
+        durationSec: 9264,
+      })
+    ).toEqual({ ok: false, message: "That range goes past the end of the video." });
+    expect(
+      applyClipTimeEdit({
+        edge: "end",
+        typedSec: 8,
+        startSec: 0,
+        endSec: 8,
+        durationSec: 8,
+      })
+    ).toEqual({ ok: false, message: "Shorter than 10 seconds. Pick another." });
   });
 });

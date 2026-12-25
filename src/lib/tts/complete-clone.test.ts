@@ -9,6 +9,8 @@ const uploads = vi.hoisted(() => ({
   markCloneUploadCompleted: vi.fn(async () => {}),
   markCloneUploadFailed: vi.fn(async () => {}),
 }));
+const transcript = vi.hoisted(() => ({ transcribeCloneReference: vi.fn(async () => ({ text: "", ms: 0 })) }));
+const referencePrep = vi.hoisted(() => ({ prepareCloneReferenceForUse: vi.fn(async () => true) }));
 
 vi.mock("@/lib/storage", () => storage);
 vi.mock("@/lib/tts/clone-sample-quality-analyze", () => ({ analyzeCloneSampleBuffer: () => null }));
@@ -16,7 +18,8 @@ vi.mock("@/lib/tts/clone-sample-audio", () => ({
   cleanupCloneSample: (audio: Buffer, filename: string, contentType: string) => ({ audio, filename, contentType }),
 }));
 vi.mock("@/lib/tts/providers/fish", () => ({ ...fish, FISH_NATIVE_FREE_MODEL: "s2" }));
-vi.mock("@/lib/tts/transcript-qa", () => ({ transcribeCloneReference: async () => ({ text: "" }) }));
+vi.mock("@/lib/tts/transcript-qa", () => transcript);
+vi.mock("@/lib/tts/omnivoice-reference", () => referencePrep);
 vi.mock("@/lib/turso/clone-uploads", () => uploads);
 vi.mock("@/lib/turso/cloned-voices", () => ({
   insertClonedVoice: vi.fn(async (row: { id: string }) => ({ id: row.id, state: "trained" })),
@@ -57,7 +60,10 @@ beforeEach(() => {
   storage.getFileMetadata.mockResolvedValue({ size: ORIGINAL.byteLength });
   storage.downloadFile.mockImplementation(async (p: string) => (p.startsWith("clone-remastered/") ? CLEANED : ORIGINAL));
   fish.createFishVoiceClone.mockResolvedValue({ fishVoiceId: "f1", title: "Me", state: "trained" });
+  transcript.transcribeCloneReference.mockResolvedValue({ text: "", ms: 0 });
+  referencePrep.prepareCloneReferenceForUse.mockResolvedValue(true);
   vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
 const base = { userId: "user_1", upload, title: "Me", accent: "irish" as const };
@@ -111,5 +117,85 @@ describe("completeStoredClone with the reference gate", () => {
     });
     expect(fish.createFishVoiceClone).toHaveBeenCalledTimes(3);
     for (const [arg] of fish.createFishVoiceClone.mock.calls) expect((arg as { audio: Buffer }).audio).toBe(ORIGINAL);
+  });
+
+  it("starts the YouTube transcript beside the reference check", async () => {
+    let releaseCheck!: (value: null) => void;
+    const checkGate = new Promise<null>((resolve) => {
+      releaseCheck = resolve;
+    });
+    let transcriptStarted = false;
+    transcript.transcribeCloneReference.mockImplementation(async () => {
+      transcriptStarted = true;
+      return { text: "spoken words", ms: 4 };
+    });
+    const pending = completeStoredClone({
+      ...base,
+      source: {
+        kind: "youtube",
+        url: "https://www.youtube.com/watch?v=abcdefghijk",
+        startSec: 0,
+        endSec: 20,
+        consentedAt: 1,
+      },
+      checkReference: async () => checkGate,
+    });
+    await vi.waitFor(() => expect(transcriptStarted).toBe(true));
+    expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    releaseCheck(null);
+    await pending;
+    expect(fish.createFishVoiceClone.mock.calls[0]![0]).toMatchObject({ transcript: "spoken words" });
+  });
+
+  it("still returns SAMPLE_RISKY when the parallel transcript rejects", async () => {
+    transcript.transcribeCloneReference.mockRejectedValue(new Error("asr down"));
+    const err = await completeStoredClone({
+      ...base,
+      source: {
+        kind: "youtube",
+        url: "https://www.youtube.com/watch?v=abcdefghijk",
+        startSec: 0,
+        endSec: 20,
+        consentedAt: 1,
+      },
+      checkReference: async () => ({ report: failReport, remasteredPath: null, ms: 10 }),
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(AppError);
+    expect(err.code).toBe("SAMPLE_RISKY");
+    expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+  });
+
+  it("returns after the clone is saved when the worker does not wait for OmniVoice prep", async () => {
+    let releasePrep!: (value: boolean) => void;
+    referencePrep.prepareCloneReferenceForUse.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releasePrep = resolve;
+        })
+    );
+    const row = await completeStoredClone({
+      ...base,
+      checkReference: async () => null,
+      waitForReferencePrep: false,
+    });
+    expect(row.id).toBe("up1");
+    expect(uploads.markCloneUploadCompleted).toHaveBeenCalledWith("up1", "up1");
+    expect(referencePrep.prepareCloneReferenceForUse).toHaveBeenCalledWith({
+      userId: "user_1",
+      catalogVoiceId: "clone:up1",
+      inline: true,
+    });
+    releasePrep(true);
+  });
+
+  it("still waits for OmniVoice prep by default", async () => {
+    let finished = false;
+    referencePrep.prepareCloneReferenceForUse.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      finished = true;
+      return true;
+    });
+    await completeStoredClone({ ...base, checkReference: async () => null });
+    expect(finished).toBe(true);
   });
 });

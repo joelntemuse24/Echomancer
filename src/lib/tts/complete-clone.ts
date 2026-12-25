@@ -52,6 +52,12 @@ export async function completeStoredClone(opts: {
   signal?: AbortSignal;
   /** Persist the paid-create boundary only after quality checks finish. */
   beforeCreate?: () => Promise<void>;
+  /**
+   * Default true so tests and the Vercel create route still wait.
+   * The Contabo clip worker sets false: the clone is already saved, the
+   * process stays alive, and the OmniVoice cut continues after ready.
+   */
+  waitForReferencePrep?: boolean;
 }): Promise<ClonedVoiceRow> {
   const uploadId = opts.upload.id;
   const samplePath = opts.upload.sample_storage_path;
@@ -95,6 +101,13 @@ export async function completeStoredClone(opts: {
     });
   }
 
+  const wantTranscript = opts.source?.kind === "youtube" && !opts.transcript?.trim();
+  // Both of these read the raw sample. Start the transcript beside the
+  // reference check. A sink keeps a later SAMPLE_RISKY throw from leaving
+  // an unhandled rejection if the transcript fails first.
+  const heard = wantTranscript ? transcribeCloneReference(buf, contentType) : null;
+  heard?.catch(() => {});
+
   // Scored on the worker (DNSMOS, phone band, speakers, pitch spread).
   // Null when the worker is unavailable: cloning goes ahead as before.
   const reference = await (opts.checkReference ?? requestReferenceCheck)({
@@ -127,8 +140,6 @@ export async function completeStoredClone(opts: {
     }
   }
 
-  const wantTranscript = opts.source?.kind === "youtube" && !opts.transcript?.trim();
-  const heard = wantTranscript ? transcribeCloneReference(buf, contentType) : null;
   const prepared = cleanupCloneSample(cloneBuf, cloneName, cloneType);
   const transcript =
     opts.transcript?.trim() || (heard ? (await heard).text || undefined : undefined);
@@ -183,18 +194,20 @@ export async function completeStoredClone(opts: {
     // pays that while they are still on the Clone screen, instead of paying
     // it at Make time in front of section 0. Best-effort: a failure leaves
     // the clone saved and the first use builds it again.
-    try {
-      await prepareCloneReferenceForUse({
-        userId: opts.userId,
-        catalogVoiceId: catalogIdForClone(row.id),
-        inline: opts.checkReference != null,
-      });
-    } catch (err) {
+    const prepare = prepareCloneReferenceForUse({
+      userId: opts.userId,
+      catalogVoiceId: catalogIdForClone(row.id),
+      inline: opts.checkReference != null,
+    }).catch((err) => {
       console.warn(
         "[clone-reference] create prepare failed:",
         err instanceof Error ? err.message : err
       );
-    }
+    });
+    // Vercel waits for the worker 202. The clip worker returns once the
+    // clone row is saved and keeps the inline cut running in this process.
+    if (opts.waitForReferencePrep !== false) await prepare;
+    else void prepare;
     return row;
   } catch (error) {
     const message =
