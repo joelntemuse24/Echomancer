@@ -680,7 +680,7 @@ The take-home cache key names the runtime, the Kokoro speed
 Arthur, Walter) also requires `x-kokoro-pronunciation` to equal
 `PRONUNCIATION_ID`. A missing header is an older image, and that audio
 is not stored under the new key. Style row 300 is unchanged. The listen
-speed picker (`ec-player-speed`, 0.8–1.5) is playback rate and is separate
+speed picker (`ec-player-speed`, 0.8–2.0) is playback rate and is separate
 from this generation speed.
 
 **Arthur speed and pack:** Arthur renders at Kokoro speed **1.0**. The app
@@ -1239,16 +1239,17 @@ different book's source, and a book that may no longer play. Never on
   page must never re-point `src` or reload. Paused at the start of that same
   file still takes the stored resume, on the element's own URL.
 - The mini player appears only after playback has actually started
-  (`started`) and the route no longer matches the book. It is a labelled
-  `<section>` with its own measured height as a spacer, above the mobile tab
-  bar (whose `[data-tab-bar]` height is also measured, not assumed). It
+ (`started`) and the route no longer matches the book. It is a labelled
+ `<section>` with its own measured height as a spacer, above the mobile tab
+ bar (whose `[data-tab-bar]` height is also measured, not assumed). It
   reads the playhead from the element, not from a 4 Hz provider state.
+  Its transport includes the same ±10s skip as the player page.
 - Close pauses first, then drops `src` and sets `playbackState = "none"`, so
   the platform drops the notification instead of leaving a paused session.
   The publishers ignore events once the source is released.
 - Listen-time speed is one `localStorage` key (`SPEED_PREF_KEY`,
   `ec-player-speed`) for every book: `src/hooks/use-playback-speed.ts` via
-  `readSpeedPref`. A stored value that is not a 0.8–1.5 preset is
+  `readSpeedPref`. A stored value that is not a 0.8–2.0 preset is
   snapped to the nearest one by `normalizePlaybackSpeed`.
 - What each browser allows, and the limits that cannot be fixed in a mobile
   browser, are in `docs/mobile-background-playback.md`.
@@ -1475,7 +1476,7 @@ src/lib/async-pool.ts # Bounded-concurrency map shared by every worker loop
 src/lib/paragraph-spans.ts # Blank-line paragraph offsets, one copy
 src/lib/source-text.ts # The one paragraph pass for paste, URL, and upload text
 src/lib/player/playback-chapters.ts # Player chapter list + measured timestamps
-src/lib/player/playback-speed.ts # Listen-time 0.8–1.5 in 0.05 steps, remembered per browser (not Fish speed)
+src/lib/player/playback-speed.ts # Listen-time 0.8–2.0 in 0.05 steps, remembered per browser (not Fish speed)
 src/lib/player/player-prefs.ts # The one localStorage preference store (read-along, precise seek, speed)
 src/lib/player/media-session.ts # Media Session metadata, action install, position state, source re-acquire rule
 src/lib/player/audio-graph.ts # Tracked AudioContexts, resumed before a shell Play

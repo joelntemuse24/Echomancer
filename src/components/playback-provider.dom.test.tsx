@@ -289,8 +289,52 @@ describe("playback provider", () => {
     const mini = screen.getByTestId("mini-player");
     expect(mini.getAttribute("aria-label")).toBe("Now playing");
     expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back 10 seconds" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Forward 10 seconds" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close player" })).toBeTruthy();
     expect(screen.getByRole("slider", { name: "Seek" })).toBeTruthy();
+  });
+
+  it("skips ten seconds from the mini player after the page unmounts", async () => {
+    installMediaSession();
+    let captured: HTMLAudioElement | null = null;
+    const view = render(
+      <PlaybackProvider>
+        <Harness
+          report={report({ position: 40, duration: 4000 })}
+          onAudio={(audio) => {
+            captured = audio;
+            rowOf(audio).duration = 4000;
+            rowOf(audio).time = 40;
+          }}
+        />
+      </PlaybackProvider>
+    );
+    await act(async () => {});
+    nav.pathname = "/dashboard/queue";
+    view.rerender(<PlaybackProvider>{null}</PlaybackProvider>);
+    await act(async () => {});
+    const audio = captured!;
+    expect(screen.getByTestId("mini-player")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(50);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(40);
+    rowOf(audio).time = 4;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(0);
+    rowOf(audio).time = 3995;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    });
+    expect(audio.currentTime).toBeGreaterThan(3990);
+    expect(audio.currentTime).toBeLessThanOrEqual(4000);
   });
 
   it("publishes metadata, playback state, and a position for the platform", async () => {

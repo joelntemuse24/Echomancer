@@ -59,7 +59,7 @@ export function cloneAudioMs(chars: number): number {
   return (Math.max(0, chars) / CLONE_CHARS_PER_AUDIO_MINUTE) * 60_000;
 }
 
-/** Listen buffer at 1.5× playback. */
+/** Listen buffer at 2× playback, the player's fastest rate. */
 export function clonePlanningBufferMs(deliveredMs: number): number {
-  return deliveredMs / 1.5;
+  return deliveredMs / 2;
 }

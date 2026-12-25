@@ -12,7 +12,7 @@ function ThinPause({ className }: { className?: string }) {
   );
 }
 
-function SkipTenIcon({ direction }: { direction: "back" | "forward" }) {
+export function SkipTenIcon({ direction }: { direction: "back" | "forward" }) {
   return (
     <span className="relative inline-flex h-6 w-6 items-center justify-center md:h-7 md:w-7">
       <svg

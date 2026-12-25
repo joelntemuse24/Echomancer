@@ -88,6 +88,17 @@ describe("clampSeekSeconds", () => {
     expect(clampSeekSeconds(295, 10, 300)).toBe(300);
     expect(clampSeekSeconds(100, 10, 300)).toBe(110);
   });
+
+  it("still skips when the book length is not known yet", () => {
+    expect(clampSeekSeconds(40, 10, 0)).toBe(50);
+    expect(clampSeekSeconds(4, -10, Number.NaN)).toBe(0);
+    expect(clampSeekSeconds(12, 10, Number.POSITIVE_INFINITY)).toBe(22);
+  });
+
+  it("lets a live book skip into audio that has just arrived", () => {
+    expect(clampSeekSeconds(118, 10, 120)).toBe(120);
+    expect(clampSeekSeconds(118, 10, 140)).toBe(128);
+  });
 });
 
 describe("formatPlayClock", () => {

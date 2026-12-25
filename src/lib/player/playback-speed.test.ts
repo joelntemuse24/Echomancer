@@ -15,12 +15,13 @@ describe("playback speed", () => {
     expect(formatPlaybackSpeed(DEFAULT_PLAYBACK_SPEED)).toBe("1×");
   });
 
-  it("steps the existing 0.8–1.5 range by exactly 0.05", () => {
+  it("steps the 0.8–2.0 range by exactly 0.05", () => {
     expect(PLAYBACK_SPEED_PRESETS[0]).toBe(0.8);
-    expect(PLAYBACK_SPEED_PRESETS.at(-1)).toBe(1.5);
+    expect(PLAYBACK_SPEED_PRESETS.at(-1)).toBe(2);
     expect(PLAYBACK_SPEED_PRESETS).toContain(0.95);
     expect(PLAYBACK_SPEED_PRESETS).toContain(1.35);
-    expect(PLAYBACK_SPEED_PRESETS).toHaveLength(15);
+    expect(PLAYBACK_SPEED_PRESETS).toContain(1.5);
+    expect(PLAYBACK_SPEED_PRESETS).toHaveLength(25);
     for (let i = 1; i < PLAYBACK_SPEED_PRESETS.length; i++) {
       const step = Math.round(
         (PLAYBACK_SPEED_PRESETS[i]! - PLAYBACK_SPEED_PRESETS[i - 1]!) * 100
@@ -46,6 +47,16 @@ describe("playback speed", () => {
       "1.4×",
       "1.45×",
       "1.5×",
+      "1.55×",
+      "1.6×",
+      "1.65×",
+      "1.7×",
+      "1.75×",
+      "1.8×",
+      "1.85×",
+      "1.9×",
+      "1.95×",
+      "2×",
     ]);
   });
 
@@ -57,8 +68,9 @@ describe("playback speed", () => {
       seen.push(speed);
     }
     expect(seen).toEqual([...PLAYBACK_SPEED_PRESETS]);
-    expect(nextPlaybackSpeed(1.5)).toBe(0.8);
-    expect(previousPlaybackSpeed(0.8)).toBe(1.5);
+    expect(nextPlaybackSpeed(2)).toBe(0.8);
+    expect(previousPlaybackSpeed(0.8)).toBe(2);
+    expect(nextPlaybackSpeed(1.5)).toBe(1.55);
     expect(nextPlaybackSpeed(0.95)).toBe(1);
     expect(previousPlaybackSpeed(1.35)).toBe(1.3);
   });
@@ -77,5 +89,9 @@ describe("playback speed", () => {
     expect(audio.preservesPitch).toBe(true);
     assignPlaybackRate(audio, DEFAULT_PLAYBACK_SPEED);
     expect(audio.playbackRate).toBe(1);
+    assignPlaybackRate(audio, 2);
+    expect(audio.playbackRate).toBe(2);
+    expect(audio.defaultPlaybackRate).toBe(2);
+    expect(audio.preservesPitch).toBe(true);
   });
 });
