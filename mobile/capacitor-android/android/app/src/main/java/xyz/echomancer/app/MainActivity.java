@@ -1,0 +1,475 @@
+package xyz.echomancer.app;
+
+import android.Manifest;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
+import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
+import java.lang.ref.WeakReference;
+import java.util.regex.Pattern;
+
+public class MainActivity extends BridgeActivity {
+    private static final String TAG = "EchomancerMain";
+    private static final String APP_HOST = "echomancer.xyz";
+    private static final long IDLE_STOP_DELAY_MS = 20_000L;
+    private static WeakReference<MainActivity> current = new WeakReference<>(null);
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private volatile boolean webAudioPlaying = false;
+    private boolean inForeground = false;
+    private boolean notificationAsked = false;
+    /** Auth callback URL waiting to be loaded, kept so the startup page cannot overwrite it. */
+    private String pendingAuthUrl = null;
+    private boolean authTargetStarted = false;
+    private boolean firstPageLoaded = false;
+    private boolean pendingAuthReapplied = false;
+    private boolean activityCreated = false;
+    private static final Pattern AUTH_CODE = Pattern.compile("^[A-Za-z0-9_-]{1,256}$");
+
+    private final Runnable idleStop = new Runnable() {
+        @Override
+        public void run() {
+            if (!webAudioPlaying) PlaybackKeepAliveService.stop(MainActivity.this);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        current = new WeakReference<>(this);
+        WebView webView = getBridge().getWebView();
+        configureWebView(webView);
+        installWebViewClient(webView);
+        installBackButton(webView);
+        ShareStore.capture(this, getIntent());
+        activityCreated = true;
+        // A restored activity already has its WebView state; replaying a one-time auth code would be wrong.
+        if (savedInstanceState == null) {
+            handleViewIntent(getIntent(), webView);
+        }
+    }
+
+    private void configureWebView(WebView webView) {
+        WebSettings s = webView.getSettings();
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(webView, true);
+        webView.setBackgroundColor(0xFF0A0A0A);
+        webView.addJavascriptInterface(new NativeBridge(), "EchomancerNative");
+    }
+
+    private void installWebViewClient(final WebView webView) {
+        getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse shared = ShareStore.intercept(request.getUrl());
+                if (shared != null) return shared;
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                if (request.isForMainFrame() && isExternalWebUrl(url)) {
+                    openExternal(url);
+                    return true;
+                }
+                return super.shouldOverrideUrlLoading(view, request);
+            }
+        });
+        getBridge().addWebViewListener(new com.getcapacitor.WebViewListener() {
+            @Override
+            public void onPageStarted(WebView view) {
+                noteAuthNavigation(view);
+            }
+
+            @Override
+            public void onPageLoaded(WebView view) {
+                view.evaluateJavascript(BRIDGE_JS, null);
+                restorePendingAuthIfStartupWon(view);
+                firstPageLoaded = true;
+            }
+        });
+    }
+
+    private static boolean isAppHost(String host) {
+        return host != null && (host.equals(APP_HOST) || host.endsWith("." + APP_HOST));
+    }
+
+    private static boolean isExternalWebUrl(Uri url) {
+        if (url == null) return false;
+        String scheme = url.getScheme();
+        if (!"https".equals(scheme) && !"http".equals(scheme)) return false;
+        return !isAppHost(url.getHost());
+    }
+
+    /** Open non-Echomancer pages (Google sign-in, Stripe, docs links…) in a Chrome Custom Tab. */
+    private void openExternal(Uri url) {
+        try {
+            CustomTabsIntent tab = new CustomTabsIntent.Builder().setShowTitle(true).build();
+            tab.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            tab.launchUrl(this, url);
+        } catch (RuntimeException e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException e2) {
+                Log.w(TAG, "No app can open " + url, e2);
+            }
+        }
+    }
+
+    private void installBackButton(final WebView webView) {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (webView.canGoBack()) {
+                    webView.goBack();
+                    return;
+                }
+                setEnabled(false);
+                getOnBackPressedDispatcher().onBackPressed();
+                setEnabled(true);
+            }
+        });
+    }
+
+    private void handleViewIntent(Intent intent, WebView webView) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
+        Uri data = intent.getData();
+        String target = authCallbackUrl(data);
+        if (target != null) {
+            openAuthUrl(target, webView);
+            return;
+        }
+        if ("https".equals(data.getScheme()) && isAppHost(data.getHost())) {
+            if (webView != null) webView.loadUrl(data.toString());
+        }
+    }
+
+    /**
+     * Map a handoff intent to the https URL that should load inside the WebView.
+     * Custom scheme: echomancer://auth/callback?code=...
+     * App links: https://echomancer.xyz/auth/app-callback... or /sign-in/confirm...
+     */
+    private static String authCallbackUrl(Uri data) {
+        if (data == null) return null;
+        String scheme = data.getScheme();
+        String host = data.getHost();
+        String path = data.getPath();
+        if ("echomancer".equals(scheme) && "auth".equals(host) && "/callback".equals(path)) {
+            String code = data.getQueryParameter("code");
+            if (code == null || !AUTH_CODE.matcher(code).matches()) return null;
+            return "https://" + APP_HOST + "/auth/app-callback?code=" + Uri.encode(code);
+        }
+        if ("https".equals(scheme) && APP_HOST.equals(host) && path != null
+                && (path.startsWith("/auth/app-callback") || path.startsWith("/sign-in/confirm"))) {
+            return data.toString();
+        }
+        return null;
+    }
+
+    private void openAuthUrl(String url, WebView webView) {
+        // Cold start: Capacitor is still loading the startup page, which can replace this navigation.
+        if (!firstPageLoaded) {
+            pendingAuthUrl = url;
+            authTargetStarted = false;
+            pendingAuthReapplied = false;
+        }
+        loadAuthUrl(webView, url);
+    }
+
+    private void loadAuthUrl(WebView webView, final String url) {
+        if (webView == null || url == null) return;
+        webView.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    webView.stopLoading();
+                    webView.loadUrl(url);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Could not load sign-in callback", e);
+                }
+            }
+        });
+    }
+
+    private void noteAuthNavigation(WebView view) {
+        String pending = pendingAuthUrl;
+        if (pending == null || view == null) return;
+        if (sameAuthTarget(view.getUrl(), pending)) authTargetStarted = true;
+    }
+
+    private void restorePendingAuthIfStartupWon(WebView view) {
+        String pending = pendingAuthUrl;
+        if (pending == null || view == null) return;
+        String current = view.getUrl();
+        if (sameAuthTarget(current, pending)) {
+            pendingAuthUrl = null;
+            return;
+        }
+        if (!authTargetStarted && isStartupUrl(current)) {
+            if (!pendingAuthReapplied) {
+                pendingAuthReapplied = true;
+                loadAuthUrl(view, pending);
+                return;
+            }
+            // Startup page is showing again after one retry. Stop, so a callback
+            // that redirects home cannot be reloaded forever.
+            pendingAuthUrl = null;
+            return;
+        }
+        if (authTargetStarted) {
+            // The callback started and then redirected, including to the home page.
+            pendingAuthUrl = null;
+        }
+    }
+
+    private static boolean sameAuthTarget(String current, String pending) {
+        if (current == null || pending == null) return false;
+        Uri a = Uri.parse(current);
+        Uri b = Uri.parse(pending);
+        String pathA = a.getPath() == null ? "" : a.getPath();
+        String pathB = b.getPath() == null ? "" : b.getPath();
+        String queryA = a.getQuery() == null ? "" : a.getQuery();
+        String queryB = b.getQuery() == null ? "" : b.getQuery();
+        return schemeEquals(a.getScheme(), b.getScheme())
+            && hostEquals(a.getHost(), b.getHost())
+            && pathA.equals(pathB)
+            && queryA.equals(queryB);
+    }
+
+    private static boolean schemeEquals(String a, String b) {
+        return a != null && a.equals(b);
+    }
+
+    private static boolean hostEquals(String a, String b) {
+        return a != null && a.equals(b);
+    }
+
+    private static boolean isStartupUrl(String current) {
+        if (current == null || current.isEmpty() || "about:blank".equals(current)) return true;
+        Uri uri = Uri.parse(current);
+        String host = uri.getHost();
+        String path = uri.getPath();
+        if (path == null || path.isEmpty()) path = "/";
+        boolean root = "/".equals(path) || "/index.html".equals(path);
+        if (!root) return false;
+        return APP_HOST.equals(host) || "localhost".equals(host);
+    }
+
+    private static Uri safeAppStartUri(String url) {
+        if (url == null || url.length() == 0 || url.length() > 2048) return null;
+        Uri uri;
+        try {
+            uri = Uri.parse(url);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (!"https".equals(uri.getScheme())) return null;
+        if (!APP_HOST.equals(uri.getHost())) return null;
+        if (uri.getUserInfo() != null) return null;
+        int port = uri.getPort();
+        if (port != -1 && port != 443) return null;
+        if (!"/auth/app-start".equals(uri.getPath())) return null;
+        return uri;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // Capacitor calls onNewIntent from load() during onCreate. Cold-start VIEW intents are handled there.
+        if (!activityCreated) return;
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            ShareStore.capture(this, intent);
+            webView.evaluateJavascript(BRIDGE_JS, null);
+            // If the share arrived while the user was elsewhere in the app, go to the upload screen.
+            String current = webView.getUrl();
+            if (ShareStore.hasPending() && current != null && !Uri.parse(current).getPath().equals("/")) {
+                webView.loadUrl("https://" + APP_HOST + "/");
+            }
+        } else {
+            handleViewIntent(intent, webView);
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        inForeground = true;
+        keepWebViewRunning();
+        if (webAudioPlaying) PlaybackKeepAliveService.start(this);
+        if (ShareStore.hasPending()) getBridge().getWebView().evaluateJavascript(BRIDGE_JS, null);
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        inForeground = false;
+        // Never let the WebView freeze while audio is (or may be) playing in the background.
+        keepWebViewRunning();
+        CookieManager.getInstance().flush();
+        if (webAudioPlaying) PlaybackKeepAliveService.start(this);
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        keepWebViewRunning();
+    }
+
+    private void keepWebViewRunning() {
+        try {
+            WebView webView = getBridge().getWebView();
+            webView.onResume();
+            webView.resumeTimers();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "keepWebViewRunning failed", e);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (isFinishing()) PlaybackKeepAliveService.stop(this);
+        super.onDestroy();
+    }
+
+    /** Stop action on the playback notification: pause whatever the page is playing. */
+    static void requestPauseFromNotification() {
+        final MainActivity activity = current.get();
+        if (activity == null) return;
+        activity.handler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    activity.getBridge().getWebView().evaluateJavascript(
+                        "(function(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){try{m[i].pause();}catch(e){}}})();",
+                        null
+                    );
+                } catch (RuntimeException ignored) {
+                }
+                activity.webAudioPlaying = false;
+                PlaybackKeepAliveService.stop(activity);
+            }
+        });
+    }
+
+    private void onWebPlaybackChanged(final boolean playing) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                webAudioPlaying = playing;
+                handler.removeCallbacks(idleStop);
+                if (playing) {
+                    PlaybackKeepAliveService.start(MainActivity.this);
+                    maybeAskNotificationPermission();
+                } else {
+                    handler.postDelayed(idleStop, IDLE_STOP_DELAY_MS);
+                }
+            }
+        });
+    }
+
+    private void maybeAskNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || notificationAsked || !inForeground) return;
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        notificationAsked = true;
+        ActivityCompat.requestPermissions(this, new String[] { Manifest.permission.POST_NOTIFICATIONS }, 4101);
+    }
+
+    private final class NativeBridge {
+        @JavascriptInterface
+        public void setPlaying(boolean playing) {
+            onWebPlaybackChanged(playing);
+        }
+
+        @JavascriptInterface
+        public String pendingShare() {
+            return ShareStore.peekJson();
+        }
+
+        @JavascriptInterface
+        public void clearShare(double id) {
+            ShareStore.clear((long) id);
+        }
+
+        /** Open the Google sign-in handoff in a Chrome Custom Tab. Called from the page as EchomancerNative.openSignIn(url). */
+        @JavascriptInterface
+        public void openSignIn(String url) {
+            final Uri uri = safeAppStartUri(url);
+            if (uri == null) {
+                Log.w(TAG, "Rejected sign-in URL");
+                return;
+            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    openExternal(uri);
+                }
+            });
+        }
+    }
+
+    /**
+     * Injected after every page load on echomancer.xyz. Reports <audio>/<video> playback to
+     * native code and hands any pending Android share to the page.
+     */
+    private static final String BRIDGE_JS =
+        "(function(){" +
+        "if(!/(^|\\.)echomancer\\.xyz$/.test(location.hostname))return;" +
+        "var N=window.EchomancerNative;if(!N)return;" +
+        "function isPlaying(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){var e=m[i];if(!e.paused&&!e.ended&&e.readyState>0)return true;}return false;}" +
+        "var last=null;function report(){var p=isPlaying();if(p!==last){last=p;try{N.setPlaying(p);}catch(e){}}}" +
+        "if(!window.__echomancerNativeHooked){window.__echomancerNativeHooked=true;" +
+        "['play','playing','pause','ended','emptied'].forEach(function(t){document.addEventListener(t,function(){setTimeout(report,50);},true);});" +
+        "setInterval(report,3000);" +
+        "document.addEventListener('visibilitychange',function(){setTimeout(report,50);});}" +
+        "report();" +
+        "function banner(msg){try{var b=document.createElement('div');b.setAttribute('role','status');b.textContent=msg;" +
+        "b.style.cssText='position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;background:#1c1c1c;color:#f5f5f5;border:1px solid #333;padding:10px 16px;border-radius:10px;font:14px sans-serif;max-width:90vw;box-shadow:0 4px 16px rgba(0,0,0,.4)';" +
+        "document.body.appendChild(b);setTimeout(function(){b.remove();},6000);}catch(e){}}" +
+        "function setNativeValue(el,value){var proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;" +
+        "var setter=Object.getOwnPropertyDescriptor(proto,'value').set;setter.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));}" +
+        "function clickButton(label){var bs=document.querySelectorAll('button');for(var i=0;i<bs.length;i++){if((bs[i].textContent||'').trim().toLowerCase()===label){bs[i].click();return true;}}return false;}" +
+        "function attempt(share,tries){" +
+        "if(share.kind==='file'){var input=document.querySelector('input[type=file]');" +
+        "if(!input){clickButton('upload');}" +
+        "input=document.querySelector('input[type=file]');" +
+        "if(input&&!input.disabled&&share.__file){try{var dt=new DataTransfer();dt.items.add(share.__file);input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));banner('Shared file added: '+(share.name||'file'));return true;}catch(e){}}}" +
+        "else{var isUrl=share.kind==='url';var field=isUrl?document.querySelector('input[aria-label=\"Link\"]'):document.querySelector('textarea[aria-label=\"Text\"]');" +
+        "if(!field){clickButton('paste');setTimeout(function(){clickButton(isUrl?'link':'text');},50);}" +
+        "else if(!field.disabled){setNativeValue(field,share.text);banner(isUrl?'Shared link added':'Shared text added');return true;}}" +
+        "if(tries>0){setTimeout(function(){attempt(share,tries-1);},400);return false;}" +
+        "banner('Shared item received. Open the upload screen to use it.');return false;}" +
+        "var raw=null;try{raw=N.pendingShare();}catch(e){}" +
+        "if(!raw)return;var share;try{share=JSON.parse(raw);}catch(e){return;}" +
+        "if(window.__echomancerDeliveredShare===share.id)return;window.__echomancerDeliveredShare=share.id;" +
+        "function deliver(){window.__echomancerPendingShare=share;" +
+        "try{window.dispatchEvent(new CustomEvent('echomancer-share',{detail:share}));}catch(e){}" +
+        "attempt(share,15);try{N.clearShare(share.id);}catch(e){}}" +
+        "if(share.kind==='file'){fetch(share.url,{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('share fetch '+r.status);return r.blob();}).then(function(b){" +
+        "share.__file=new File([b],share.name||'shared',{type:share.mime||b.type||'application/octet-stream'});deliver();}).catch(function(e){console.warn('Echomancer share',e);});}" +
+        "else{deliver();}" +
+        "})();";
+}
