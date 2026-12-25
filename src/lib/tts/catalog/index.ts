@@ -93,7 +93,7 @@ function isVoiceAvailable(voice: CatalogVoice): boolean {
  * is up, plus user clones:
  *   - Drew (`drew`, the default, fine-tuned Kokoro-82M on the CPU app)
  *   - Heart (`heart` → Kokoro `af_heart`, only when configured)
- *   - Arthur (`arthur`, stock Kokoro-82M British male, only when configured)
+ *   - Arthur (`arthur`, 70/30 Screwtape-stock Kokoro-82M blend, British male, only when configured)
  *   - Plus Walter (`sowell`, Kokoro pack) when its endpoint is up
  *   - Plus user clones merged in `/api/tts/voices` for the signed-in session
  *

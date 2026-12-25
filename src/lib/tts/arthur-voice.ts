@@ -1,7 +1,7 @@
 /**
- * Arthur speaks stock Kokoro-82M (`kokoro-v1_0`) with his own voice pack.
- * He is the British male narrator. He is not Drew's American fine-tune
- * and not Edge Ryan.
+ * Arthur speaks the 70/30 Screwtape-stock blend (`blend-70-30`) with his
+ * own voice pack. He is the British male narrator. He is not Drew's
+ * American fine-tune and not Edge Ryan.
  *
  * The voice pack is private and is not in this repository. The Modal CPU
  * app reads it from the `andrew-distill` volume.
@@ -46,11 +46,11 @@ export const ARTHUR_MAX_CHARS = 2000;
 export const ARTHUR_IN_FLIGHT = 2;
 
 /**
- * Which checkpoint the takes came from. Part of the cache identity: stock
- * `kokoro-v1_0` is a different model from the Screwtape fine-tune, so audio
- * recorded under `screwtape-ep6` must never be replayed.
+ * Which checkpoint the takes came from. Part of the cache identity: the
+ * 70/30 blend is a different model from stock `kokoro-v1_0` and from the
+ * Screwtape fine-tune, so audio recorded under those ids must never replay.
  */
-export const ARTHUR_WEIGHTS_ID = "kokoro-v1_0";
+export const ARTHUR_WEIGHTS_ID = "blend-70-30";
 
 type KokoroEnv = NodeJS.ProcessEnv | {
   KOKORO_RUNTIME?: string;

@@ -65,7 +65,17 @@ def export_kmodel(model_path: str | None, out: Path, style_row, wrapper_cls=None
         model_path = hf_hub_download(repo_id=PINNED_REPO, filename=PINNED_WEIGHTS, revision=PINNED_REVISION)
         kmodel = KModel(repo_id=PINNED_REPO, config=config, model=model_path, disable_complex=True)
     else:
-        kmodel = KModel(repo_id=PINNED_REPO, model=model_path, disable_complex=True)
+        from huggingface_hub import hf_hub_download
+
+        config = hf_hub_download(
+            repo_id=PINNED_REPO, filename="config.json", revision=PINNED_REVISION
+        )
+        kmodel = KModel(
+            repo_id=PINNED_REPO,
+            config=config,
+            model=model_path,
+            disable_complex=True,
+        )
     kmodel = kmodel.eval()
     torch.manual_seed(0)
     ids = torch.randint(1, 100, (1, 60), dtype=torch.long)
@@ -256,40 +266,30 @@ def _arthur_track8_wrapper():
 
 
 def export_arthur(out_dir: Path) -> Path:
-    """Stock Kokoro weights and Arthur's pack.
+    """Arthur's blend checkpoint and pack from the mounted volume.
 
     The pack is written length-bucketed (`pin_style` with index None), so
     ONNX indexes `pack[phoneme_count - 1]` the same way the torch engine does.
-    The graph is Track 8 (`arthur_track8_forward`) on the pinned
-    `kokoro-v1_0` checkpoint, not stock `KModel.forward_with_tokens`.
+    The graph is Track 8 (`arthur_track8_forward`) on
+    `arthur_blend_70_30.pth`, not stock `KModel.forward_with_tokens`.
     """
-    from huggingface_hub import hf_hub_download
-
     from arthur import ARTHUR_TRACK8_PROSODY, check_arthur_assets, load_voice_pack
-    from pack import PINNED_REPO, PINNED_REVISION, PINNED_WEIGHTS
 
     assets = check_arthur_assets()
     pack = load_voice_pack(assets.voice)
     write_pack(pack, None, out_dir / "arthur.npy")
     export_kmodel(
-        None,
+        str(assets.kmodel),
         out_dir / ARTHUR_MODEL_FILE,
         pack[0],
         wrapper_cls=_arthur_track8_wrapper(),
-    )
-    stock = Path(
-        hf_hub_download(
-            repo_id=PINNED_REPO,
-            filename=PINNED_WEIGHTS,
-            revision=PINNED_REVISION,
-        )
     )
     return write_manifest(
         out_dir,
         [ARTHUR_MODEL_FILE, "arthur.npy"],
         {
             "kind": "arthur",
-            "kmodelSha256": sha256(stock),
+            "kmodelSha256": sha256(assets.kmodel),
             "voiceSha256": sha256(assets.voice),
             "styleIndex": None,
             "prosody": ARTHUR_TRACK8_PROSODY,

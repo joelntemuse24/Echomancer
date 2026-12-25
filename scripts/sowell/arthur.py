@@ -1,11 +1,22 @@
-"""Arthur: stock Kokoro-82M weights and his own length-bucketed voice pack.
+"""Arthur: a 70/30 Screwtape-stock Kokoro-82M blend and his own voice pack.
 
-Arthur speaks with the same `kokoro-v1_0` checkpoint Walter and Heart use.
-The British pipeline (`lang_code='b'`) wraps that shared model. His pack is
-private and is **not** in this repository. It comes from a Modal Volume,
-default `andrew-distill`, mounted at `/andrew-distill`:
+Unlike Walter (a voice pack on stock Kokoro) this is a **different model**,
+the same shape as Drew. The container keeps Arthur's blend next to the
+stock checkpoint and Drew's:
 
-    /kokoro/arthur/arthur_voice.pt     voice pack
+* stock `kokoro-v1_0.pth` for Walter (`am_sowell`) and Heart (`af_heart`)
+* the Drew checkpoint for Drew
+* `/kokoro/arthur/arthur_blend_70_30.pth` for Arthur
+
+Each kmodel is ~330 MB fp32. Arthur speaks British English (`lang_code='b'`).
+
+The files are private and are **not** in this repository. They come from a
+Modal Volume, default `andrew-distill`, mounted at `/andrew-distill`:
+
+    /kokoro/arthur/arthur_blend_70_30.pth   70% Screwtape / 30% stock
+    /kokoro/arthur/arthur_voice.pt          voice pack
+
+`/kokoro/arthur/arthur_kmodel.pth` stays on the volume and is not loaded.
 
 The voice pack uses the Kokoro-82M v1.0 contract: shape `(510, 1, 256)`,
 float32, indexed with `pack[phoneme_count - 1]`. Arthur keeps that
@@ -73,11 +84,22 @@ ARTHUR_TRACK8_VAR_EPS = 1e-6
 
 DEFAULT_VOLUME_MOUNT = "/andrew-distill"
 ARTHUR_VOLUME_MOUNT = DEFAULT_VOLUME_MOUNT
+ARTHUR_KMODEL_PATH = "/kokoro/arthur/arthur_blend_70_30.pth"
+ARTHUR_BLEND_PATH = ARTHUR_KMODEL_PATH
 ARTHUR_VOICE_PACK_PATH = "/kokoro/arthur/arthur_voice.pt"
 
 
 class ArthurPackError(Exception):
     pass
+
+
+def arthur_kmodel_path(env: dict[str, str] | None = None) -> Path:
+    env = os.environ if env is None else env
+    mount = env.get("ARTHUR_VOLUME_MOUNT", env.get("DREW_VOLUME_MOUNT", DEFAULT_VOLUME_MOUNT)).rstrip(
+        "/"
+    )
+    relative = env.get("ARTHUR_KMODEL_RELATIVE_PATH", ARTHUR_KMODEL_PATH)
+    return Path(mount + "/" + relative.lstrip("/"))
 
 
 def arthur_voice_pack_path(env: dict[str, str] | None = None) -> Path:
@@ -90,8 +112,8 @@ def arthur_voice_pack_path(env: dict[str, str] | None = None) -> Path:
 
 
 def arthur_assets_present(env: dict[str, str] | None = None) -> bool:
-    """The voice pack exists. The stock checkpoint is loaded with Walter and Heart."""
-    return arthur_voice_pack_path(env).is_file()
+    """Both files exist. A partial volume is not Arthur's app to guess about."""
+    return arthur_kmodel_path(env).is_file() and arthur_voice_pack_path(env).is_file()
 
 
 def arthur_speed(requested: object) -> float:
@@ -107,14 +129,17 @@ def arthur_speed(requested: object) -> float:
 
 @dataclass(frozen=True)
 class ArthurAssets:
+    kmodel: Path
     voice: Path
 
 
 def check_arthur_assets(env: dict[str, str] | None = None) -> ArthurAssets:
+    kmodel = arthur_kmodel_path(env)
     voice = arthur_voice_pack_path(env)
-    if not voice.is_file():
-        raise ArthurPackError("Arthur weights missing: " + str(voice))
-    return ArthurAssets(voice=voice)
+    missing = [str(path) for path in (kmodel, voice) if not path.is_file()]
+    if missing:
+        raise ArthurPackError("Arthur weights missing: " + ", ".join(missing))
+    return ArthurAssets(kmodel=kmodel, voice=voice)
 
 
 def load_voice_pack(path: Path):
@@ -138,6 +163,38 @@ def load_voice_pack(path: Path):
     if not bool(torch.isfinite(pack).all()):
         raise ArthurPackError("Arthur voice pack has a non-finite value")
     return pack
+
+
+def pinned_config_path() -> str:
+    """Pinned Kokoro `config.json`. Does not ask the Hub for `main`."""
+    from huggingface_hub import hf_hub_download
+
+    from pack import PINNED_REPO, PINNED_REVISION
+
+    return hf_hub_download(
+        repo_id=PINNED_REPO,
+        filename="config.json",
+        revision=PINNED_REVISION,
+    )
+
+
+def load_kmodel(path: Path):
+    """Load the blend with the pinned config, in eval mode, on CPU."""
+    if not path.is_file():
+        raise ArthurPackError(f"Arthur kmodel missing: {path}")
+    from kokoro import KModel
+
+    from pack import PINNED_REPO
+
+    try:
+        model = KModel(
+            repo_id=PINNED_REPO,
+            config=pinned_config_path(),
+            model=str(path),
+        )
+    except Exception as err:
+        raise ArthurPackError(f"Arthur kmodel refused: {err}") from err
+    return model.eval()
 
 
 def arthur_phoneme_input_ids(model, phonemes: str):
