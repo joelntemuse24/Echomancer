@@ -58,6 +58,9 @@ export const OMNIVOICE_SECOND_SECTION_CHARS = 700;
 
 /** Bumped so a loudnormed OmniVoice take is not replayed as a fast encode. */
 export const OMNIVOICE_FAST_MP3_CACHE_SUFFIX = "-fastMp3";
+/** Bumped so a take whose edges were cut flush at −40 dB is not replayed. */
+export const OMNIVOICE_EDGE_TRIM_ID = "edge55";
+export const OMNIVOICE_EDGE_TRIM_CACHE_SUFFIX = `-${OMNIVOICE_EDGE_TRIM_ID}`;
 
 /**
  * Sections the opening calls of a tick render alone.
@@ -120,7 +123,7 @@ export function omnivoiceCacheVariant(
   // `-ref6` is the stored reference version. Moving it retires takes made
   // from a reference picked by the older rule, because the window decides
   // the pace and brightness the model copies.
-  return `omnivoice-fp16-step${step}-trim-ref${OMNIVOICE_REFERENCE_VERSION}-pe-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}${OMNIVOICE_FAST_MP3_CACHE_SUFFIX}`;
+  return `omnivoice-fp16-step${step}-trim-ref${OMNIVOICE_REFERENCE_VERSION}-pe-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}${OMNIVOICE_FAST_MP3_CACHE_SUFFIX}${OMNIVOICE_EDGE_TRIM_CACHE_SUFFIX}`;
 }
 
 /** The piece/join recipe, readable on purpose (see {@link omnivoiceCacheVariant}). */
@@ -146,6 +149,33 @@ export function omnivoiceSpeedLabel(speed?: number | null): string {
 
 export function omnivoiceNumStep(env: NodeJS.ProcessEnv = process.env): number {
   return clampInt(env.OMNIVOICE_NUM_STEP, OMNIVOICE_NUM_STEP_DEFAULT, 8, 64);
+}
+
+/**
+ * The container's own recipe, mirrored from `recipe_id` in
+ * `modal/omnivoice_contract.py`. The take-home cache variant adds the
+ * reference, pace, and encode suffixes on top of this string.
+ */
+export function omnivoiceContainerRecipe(
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  return `omnivoice-fp16-step${omnivoiceNumStep(env)}-trim-${omnivoicePieceRecipeId()}-${OMNIVOICE_EDGE_TRIM_ID}`;
+}
+
+/**
+ * Null when a pause-capped take names the current edge trim. A string is the
+ * reason it must not be stored: an older container still cuts the edges at
+ * −40 dB, and that audio must not land under the `-edge55` key.
+ */
+export function omnivoiceTakeMismatch(
+  recipe: unknown,
+  edgeTrim: unknown,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const expected = omnivoiceContainerRecipe(env);
+  if (recipe === expected || edgeTrim === OMNIVOICE_EDGE_TRIM_ID) return null;
+  const spoken = typeof recipe === "string" && recipe ? recipe : "unknown";
+  return `OmniVoice endpoint recipe was ${spoken}, not ${expected}. The audio was not stored.`;
 }
 
 /**

@@ -33,6 +33,8 @@ export type OmniVoiceQaAudio = {
   durationSec?: number | null;
   /** True when the replacement is already pause-capped and fast-encoded. */
   premastered?: boolean;
+  /** False when this replacement must not be stored under the `-edge55` key. */
+  cacheable?: boolean;
 };
 
 export type OmniVoiceQaRender = OmniVoiceQaAudio | { busy: true } | null;
@@ -236,7 +238,7 @@ async function swapAudio(job: OmniVoiceQaJob, take: OmniVoiceQaAudio): Promise<b
     ).catch(() => undefined);
   }
   if (!replaced) return false;
-  if (job.cacheKey) {
+  if (job.cacheKey && take.cacheable === true) {
     await rewriteSectionCacheTake({
       key: job.cacheKey,
       extension: "mp3",

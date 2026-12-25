@@ -393,6 +393,7 @@ describe("enqueueOmniVoiceSectionQa", () => {
           audio: AUDIBLE,
           contentType: "audio/mpeg",
           premastered: true,
+          cacheable: true,
         }),
         replaceable: async () => true,
         replace: async () => true,
@@ -418,7 +419,11 @@ describe("enqueueOmniVoiceSectionQa", () => {
         index: 15,
         cacheKey,
         transcribe: async () => "entirely different words from the page",
-        rerender: async () => ({ audio: AUDIBLE, contentType: "audio/mpeg" }),
+        rerender: async () => ({
+          audio: AUDIBLE,
+          contentType: "audio/mpeg",
+          cacheable: true,
+        }),
         replaceable: async () => true,
         replace: async () => true,
       }),
@@ -426,6 +431,34 @@ describe("enqueueOmniVoiceSectionQa", () => {
     );
     await omnivoiceQaIdle();
     expect(await sectionCacheIsPremastered(cacheKey)).toBe(false);
+  });
+
+  it("does not rewrite the cache when the QA rerender omits the edge trim", async () => {
+    const cacheKey = sectionCacheKey({
+      text: `${SOURCE} unattested`,
+      voiceId: "clone",
+      model: "omnivoice",
+      latency: "normal",
+    });
+    const oldTake = Buffer.from("old-take");
+    await writeSectionCache(cacheKey, "mp3", oldTake, "audio/mpeg");
+    enqueueOmniVoiceSectionQa(
+      job({
+        index: 16,
+        cacheKey,
+        transcribe: async () => "entirely different words from the page",
+        rerender: async () => ({
+          audio: AUDIBLE,
+          contentType: "audio/mpeg",
+          cacheable: false,
+        }),
+        replaceable: async () => true,
+        replace: async () => true,
+      }),
+      { OMNIVOICE_QA_CONCURRENCY: "1" } as NodeJS.ProcessEnv
+    );
+    await omnivoiceQaIdle();
+    expect((await readSectionCache(cacheKey, "mp3"))?.equals(oldTake)).toBe(true);
   });
 
   it("refuses the swap when the rolling file already contains the section", async () => {

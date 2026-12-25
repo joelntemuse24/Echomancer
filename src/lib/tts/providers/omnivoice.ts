@@ -26,6 +26,7 @@ import {
   OMNIVOICE_USAGE_ACTION,
   omnivoiceCacheVariant,
   omnivoiceNumStep,
+  omnivoiceTakeMismatch,
   omnivoiceTimeoutMs,
 } from "@/lib/tts/providers/omnivoice-config";
 
@@ -168,6 +169,7 @@ export async function synthesizeOmniVoice(
     audio: row.audio,
     contentType: "audio/mpeg",
     durationHintSeconds: row.durationSeconds,
+    cacheable: row.cacheable,
     ...(row.premastered ? { mastered: row.audio } : {}),
   };
 }
@@ -207,6 +209,8 @@ export async function synthesizeOmniVoiceBatch(opts: {
     durationSeconds: number;
     pausesCapped: boolean;
     premastered: boolean;
+    /** False when an older container already capped the edges and did not name this trim. */
+    cacheable: boolean;
   }[];
   recipe: string;
 }> {
@@ -254,6 +258,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
     error?: unknown;
     premastered?: unknown;
     pauses_capped?: unknown;
+    edge_trim?: unknown;
   } | null;
   const bodyReadAt = Date.now();
   if (opts.jobId) lastOmniVoiceBodyAt.set(opts.jobId, bodyReadAt);
@@ -322,6 +327,15 @@ export async function synthesizeOmniVoiceBatch(opts: {
   if (decoded.length === 0) {
     throw new OmniVoiceProviderError("OmniVoice returned no rows");
   }
+  // A pause-capped take is the container's own edge cut. An older recipe
+  // still cuts at −40 dB, and that audio must not be stored under `-edge55`.
+  if (decoded.some((row) => row.pausesCapped)) {
+    const mismatch = omnivoiceTakeMismatch(payload?.recipe, payload?.edge_trim);
+    if (mismatch) {
+      settleOmniVoiceCall(posted.flight, "failure", mismatch, posted.callId);
+      throw new OmniVoiceProviderError(mismatch);
+    }
+  }
   const indexes = decoded
     .map((row) => Number(row.key))
     .filter((index) => Number.isInteger(index));
@@ -344,6 +358,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
         durationSeconds: Number.isFinite(reported) && reported > 0 ? reported : 0,
         pausesCapped: true,
         premastered: row.premastered,
+        cacheable: true,
       };
     }
     const capped = await capOmniVoicePauses(row.raw, opts.pauseStyle);
@@ -359,6 +374,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
       durationSeconds: duration,
       pausesCapped: false,
       premastered: false,
+      cacheable: true,
     };
   });
   // Bill the rows that came back. The request length would charge again

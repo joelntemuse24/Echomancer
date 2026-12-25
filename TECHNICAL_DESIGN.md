@@ -1574,8 +1574,11 @@ touches CUDA, generates the same `"Hello."` phrase twice, and delivers that
 take at `model.sampling_rate`. The CPU-snapshot rollback skips that restore
 pass because `_move_to_gpu()` already ran `_warmup_graphs()`. `{warm:true}`
 still returns immediately. The pace call stores the clip prompt in
-`PromptLru` under the same key `_render` reads. The container pause-caps raw PCM and fast-encodes
-one delivery MP3, returning `premastered` and `pauses_capped`. The image
+`PromptLru` under the same key `_render` reads. The container pause-caps raw PCM (internal gaps at −40 dB, edges at −55 dB
+with a 50 ms lead and a 200 ms release) and fast-encodes
+one delivery MP3, returning `premastered`, `pauses_capped`, recipe
+`omnivoice-fp16-step16-trim-p15-25j0.1-t-edge55`, and `edge_trim: "edge55"`.
+A pause-capped take whose recipe and edge-trim marker both miss that name is refused, and the audio is not stored. The image
 installs `scipy` so K-weighting runs in C `sosfilt`; when scipy is absent,
 one fused Python biquad pass matches that filter. The image build reads the
 installed transformers hub-kernel mapping and bakes the activation, rotary,
@@ -3658,8 +3661,8 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   `join_pieces` joins them with an equal-power `cos`/`sin` crossfade
   (`crossfade_gains`) over the same 0.1 s window, so the boundary sums
   instead of dipping. Per-piece `fade_duration`/`pad_duration` are passed as
-  0 so a piece arrives at full level, and one fade covers the joined row's
-  outer edges. Upstream's gate (`audio_chunk_threshold`) is derived per call
+  0 so a piece arrives at full level, and one 8 ms de-click fade covers the
+  joined row's outer edges. The 0.1 s join window is unchanged. Upstream's gate (`audio_chunk_threshold`) is derived per call
   from the longest piece (`_no_split_threshold`), because its estimate is
   relative to the reference and a fixed value could let a piece reach its
   comma splitter. The piece recipe is `omnivoiceCacheVariant`'s

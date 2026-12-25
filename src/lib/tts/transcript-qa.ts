@@ -614,6 +614,8 @@ export type CheapTake = {
   durationSec?: number | null;
   /** True when this take is already pause-capped and fast-encoded. */
   premastered?: boolean;
+  /** OmniVoice: false when this take must not be stored under `-edge55`. */
+  cacheable?: boolean;
 };
 
 /**
@@ -639,6 +641,7 @@ export async function settleTakeWithoutTranscript(opts: {
   contentType: string;
   durationSec: number | null;
   premastered?: boolean;
+  cacheable?: boolean;
 }> {
   const env = opts.env ?? process.env;
   logNoTranscript(opts.jobId, opts.why);
@@ -669,6 +672,7 @@ export async function settleTakeWithoutTranscript(opts: {
       contentType: opts.first.contentType,
       durationSec: firstDuration,
       premastered: opts.first.premastered,
+      cacheable: opts.first.cacheable,
     };
   }
   let second: CheapTake | null = null;
@@ -686,6 +690,7 @@ export async function settleTakeWithoutTranscript(opts: {
       contentType: opts.first.contentType,
       durationSec: firstDuration,
       premastered: opts.first.premastered,
+      cacheable: opts.first.cacheable,
     };
   }
   const secondDuration = durationOf(second);
@@ -699,6 +704,7 @@ export async function settleTakeWithoutTranscript(opts: {
       contentType: second.contentType,
       durationSec: secondDuration,
       premastered: second.premastered,
+      cacheable: second.cacheable,
     };
   }
   // When both takes are intact, non-truncated, and agree on duration (within 20%),
@@ -731,6 +737,7 @@ export async function settleTakeWithoutTranscript(opts: {
     contentType: opts.first.contentType,
     durationSec: firstDuration,
     premastered: opts.first.premastered,
+    cacheable: opts.first.cacheable,
   };
 }
 

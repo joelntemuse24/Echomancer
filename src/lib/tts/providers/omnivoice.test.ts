@@ -155,6 +155,7 @@ describe("OmniVoice is the default clone engine", () => {
           ],
           pauses_capped: true,
           premastered: true,
+          recipe: "omnivoice-fp16-step16-trim-p15-25j0.1-t-edge55",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       )
@@ -412,6 +413,8 @@ describe("OmniVoice is the default clone engine", () => {
             ],
             pauses_capped: true,
             premastered: true,
+            recipe: "omnivoice-fp16-step16-trim-p15-25j0.1-t-edge55",
+            edge_trim: "edge55",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
@@ -435,6 +438,7 @@ describe("OmniVoice is the default clone engine", () => {
       pausesCapped: true,
       premastered: true,
       durationSeconds: 1.25,
+      cacheable: true,
     });
 
     const taken = await synthesizeOmniVoice({
@@ -482,6 +486,54 @@ describe("OmniVoice is the default clone engine", () => {
     expect(batch.items[0]?.audio.equals(capped)).toBe(true);
     expect(batch.items[0]?.pausesCapped).toBe(false);
     expect(batch.items[0]?.premastered).toBe(false);
+    expect(batch.items[0]?.cacheable).toBe(true);
+  });
+
+  it("refuses a pause-capped take whose recipe does not name the edge trim", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]);
+    const cap = vi.spyOn(omniSilence, "capOmniVoicePauses");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            recipe: "omnivoice-fp16-step16-trim-p15-25j0.1-t",
+            items: [
+              {
+                key: "0",
+                audio_b64: audio.toString("base64"),
+                duration_s: 1.25,
+                pauses_capped: true,
+                premastered: true,
+              },
+            ],
+            pauses_capped: true,
+            premastered: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+
+    await expect(
+      synthesizeOmniVoiceBatch({
+        catalogVoiceId: "clone:saved-id",
+        voiceId: "private-fish-id",
+        items: [{ key: "0", text: "One." }],
+        seed: 1,
+        reference: {
+          userId: "user_a",
+          catalogVoiceId: "clone:saved-id",
+          audio: Buffer.from("reference-bytes"),
+          transcript: "sample",
+        },
+      })
+    ).rejects.toThrow(
+      "OmniVoice endpoint recipe was omnivoice-fp16-step16-trim-p15-25j0.1-t, not omnivoice-fp16-step16-trim-p15-25j0.1-t-edge55. The audio was not stored."
+    );
+    expect(cap).not.toHaveBeenCalled();
   });
 
   it("posts OmniVoice once and does not continue on Fish", async () => {

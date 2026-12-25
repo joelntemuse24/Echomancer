@@ -167,6 +167,12 @@ export interface SynthesizeResult {
    * (Kokoro container, `KOKORO_CONTAINER_MASTER=1`). Absent everywhere else.
    */
   mastered?: Buffer;
+  /**
+   * OmniVoice only. False when this take must not be stored under the
+   * `-edge55` cache key. A pause-capped take from an older recipe is
+   * refused before it reaches this result.
+   */
+  cacheable?: boolean;
 }
 
 export interface TtsProviderAdapter {
