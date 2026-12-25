@@ -1055,7 +1055,14 @@ not. Each attempt has its own wall clock (90s; 180s for the link actor on a
 long source), aborts its run on timeout, and logs actor, reason, and
 timings. The segment actor reports SUCCEEDED even when the video failed:
 its audio and `FAILED_<videoId>.json` live in the run's key-value store, not
-the dataset, and a 40 s WAV is ~7.7 MB. An empty dataset with no status
+the dataset, and a 40 s WAV is ~7.7 MB. The link actor can also store the
+clip in the key-value store and return a Console page as `downloadUrl`
+(`storedVia: "kv"`). That page is not the audio: the worker lists the run
+key-value store keys, prefers `item.filename`, and otherwise takes the first
+audio extension, then downloads `/key-value-stores/<id>/records/<key>`.
+The Apify bearer is sent only to `api.apify.com`. An HTML or JSON body is
+`transient`, so the other actor is tried once. It is not a bad range.
+An empty dataset with no status
 message is classified from the run log. Age, sign-in, bot-check, and
 "no usable connections" are restricted and are not retried.
 `audio-download-failed` and `sabr-gapped` are transient and retry once.

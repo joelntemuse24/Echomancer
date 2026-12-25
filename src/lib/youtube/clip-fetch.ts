@@ -74,14 +74,86 @@ type DatasetItem = {
   downloadUrl?: string;
   filename?: string;
   error?: string;
+  /** `kv` when the link actor stored the file in the run key-value store. */
+  storedVia?: string;
   /** Whole video, in seconds. Not the cut file. */
   duration?: number;
 };
+
+const AUDIO_KEY = /\.(wav|mp3|m4a|opus|webm|ogg)$/i;
 
 type AudioPointer = { url: string; filename: string };
 
 function authHeaders(token: string): HeadersInit {
   return { authorization: `Bearer ${token}`, "content-type": "application/json" };
+}
+
+/** The bearer token stays on the Apify API. Console pages and CDNs do not get it. */
+function audioFetchHeaders(url: string, token: string): HeadersInit | undefined {
+  try {
+    return new URL(url).origin === "https://api.apify.com" ? authHeaders(token) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isApifyConsoleUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname === "console.apify.com";
+  } catch {
+    return false;
+  }
+}
+
+function redactedAudioTarget(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host}${parsed.pathname}`;
+  } catch {
+    return "invalid-url";
+  }
+}
+
+function textHead(buf: Buffer): string {
+  let text = buf.subarray(0, Math.min(buf.length, 256)).toString("utf8");
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  return text.trimStart();
+}
+
+function looksLikeHtml(buf: Buffer): boolean {
+  const head = textHead(buf).toLowerCase();
+  return head.startsWith("<!doctype html") || head.startsWith("<html");
+}
+
+/** A JSON error body is not audio. Parse only a small body so a clip cannot match by accident. */
+function looksLikeJson(buf: Buffer): boolean {
+  const head = textHead(buf);
+  if (!head.startsWith("{") && !head.startsWith("[")) return false;
+  if (buf.length > 256 * 1024) return true;
+  try {
+    const text = buf.toString("utf8").replace(/^\uFEFF/, "");
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function genericMediaType(type: string): boolean {
+  return (
+    !type ||
+    type === "application/octet-stream" ||
+    type === "binary/octet-stream" ||
+    type === "text/plain"
+  );
+}
+
+/** HTML or JSON is not a clip, even when the status is 200. */
+function isNonMediaResponse(contentType: string | null, buf: Buffer): boolean {
+  const type = (contentType || "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (type === "text/html" || type === "application/json" || type === "text/json") return true;
+  if (genericMediaType(type)) return looksLikeHtml(buf) || looksLikeJson(buf);
+  return false;
 }
 
 function asRun(body: unknown): RunData {
@@ -164,7 +236,63 @@ type AttemptOpts = {
   sleep: (ms: number) => Promise<void>;
 };
 
-/** The link actor puts `downloadUrl` in the dataset. */
+async function listKeyValueKeys(
+  opts: AttemptOpts,
+  storeId: string,
+  deadline: number
+): Promise<string[] | null> {
+  const keysRes = await opts
+    .fetchImpl(`${API}/key-value-stores/${storeId}/keys`, {
+      headers: authHeaders(opts.token),
+      signal: AbortSignal.timeout(Math.max(1_000, deadline - opts.now())),
+    })
+    .catch(() => null);
+  if (!keysRes?.ok) return null;
+  const body = (await keysRes.json().catch(() => null)) as {
+    data?: { items?: { key?: string }[] };
+  } | null;
+  return (body?.data?.items ?? [])
+    .map((item) => item.key)
+    .filter((key): key is string => Boolean(key));
+}
+
+function pickAudioKey(keys: string[], preferred?: string): string | null {
+  if (preferred && keys.includes(preferred)) return preferred;
+  return keys.find((key) => AUDIO_KEY.test(key)) ?? null;
+}
+
+function storeRecordPointer(storeId: string, key: string): AudioPointer {
+  return {
+    url: `${API}/key-value-stores/${storeId}/records/${encodeURIComponent(key)}`,
+    filename: key,
+  };
+}
+
+/** Audio stored in the run key-value store. `preferred` is the dataset filename when it is a real key. */
+async function readStoreAudio(
+  opts: AttemptOpts,
+  run: RunData,
+  deadline: number,
+  preferred?: string
+): Promise<AudioPointer | null> {
+  const storeId = run.defaultKeyValueStoreId;
+  if (!storeId) return null;
+  const keys = await listKeyValueKeys(opts, storeId, deadline);
+  if (!keys) return null;
+  const audioKey = pickAudioKey(keys, preferred);
+  return audioKey ? storeRecordPointer(storeId, audioKey) : null;
+}
+
+function linkNeedsStore(item: DatasetItem): boolean {
+  if (item.storedVia?.trim().toLowerCase() === "kv") return true;
+  if (!item.downloadUrl) return true;
+  return isApifyConsoleUrl(item.downloadUrl);
+}
+
+/**
+ * The link actor usually puts a direct `downloadUrl` in the dataset.
+ * `storedVia: "kv"` and a Console store page are not the audio file.
+ */
 async function readLinkAudio(
   opts: AttemptOpts,
   run: RunData,
@@ -180,9 +308,13 @@ async function readLinkAudio(
     .catch(() => null);
   if (!itemsRes?.ok) return { audio: null, item: null };
   const items = (await itemsRes.json()) as DatasetItem[];
-  const item = items.find((row) => row.downloadUrl) ?? items[0] ?? null;
-  if (!item?.downloadUrl) return { audio: null, item };
-  return { audio: { url: item.downloadUrl, filename: item.filename || "audio.m4a" }, item };
+  const item = items.find((row) => row.downloadUrl || row.filename || row.storedVia) ?? items[0] ?? null;
+  if (!item) return { audio: null, item: null };
+  if (!linkNeedsStore(item) && item.downloadUrl) {
+    return { audio: { url: item.downloadUrl, filename: item.filename || "audio.m4a" }, item };
+  }
+  const audio = await readStoreAudio(opts, run, deadline, item.filename);
+  return { audio, item };
 }
 
 /** Pull a failure reason out of the segment actor's `FAILED_<videoId>.json` record. */
@@ -212,29 +344,10 @@ async function readSegmentAudio(
   const storeId = run.defaultKeyValueStoreId;
   if (!storeId) return { audio: null, failure: "" };
   const headers = authHeaders(opts.token);
-  const keysRes = await opts
-    .fetchImpl(`${API}/key-value-stores/${storeId}/keys`, {
-      headers,
-      signal: AbortSignal.timeout(Math.max(1_000, deadline - opts.now())),
-    })
-    .catch(() => null);
-  if (!keysRes?.ok) return { audio: null, failure: "" };
-  const body = (await keysRes.json().catch(() => null)) as {
-    data?: { items?: { key?: string }[] };
-  } | null;
-  const keys = (body?.data?.items ?? [])
-    .map((item) => item.key)
-    .filter((key): key is string => Boolean(key));
-  const audioKey = keys.find((key) => /\.(wav|mp3|m4a|opus|webm|ogg)$/i.test(key));
-  if (audioKey) {
-    return {
-      audio: {
-        url: `${API}/key-value-stores/${storeId}/records/${encodeURIComponent(audioKey)}`,
-        filename: audioKey,
-      },
-      failure: "",
-    };
-  }
+  const keys = await listKeyValueKeys(opts, storeId, deadline);
+  if (!keys) return { audio: null, failure: "" };
+  const audioKey = pickAudioKey(keys);
+  if (audioKey) return { audio: storeRecordPointer(storeId, audioKey), failure: "" };
   const failedKey =
     keys.find((key) => new RegExp(`^FAILED_${opts.videoId}`, "i").test(key)) ??
     keys.find((key) => /^FAILED_/i.test(key));
@@ -395,7 +508,7 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
     const billStarted = now();
     const downloadStarted = now();
     const audioPromise = fetchImpl(audio.url, {
-      headers,
+      headers: audioFetchHeaders(audio.url, opts.token),
       signal: AbortSignal.timeout(Math.max(1_000, deadline - now())),
     }).then((res) => ({ res, downloadMs: now() - downloadStarted }));
     const billPromise = (async () => {
@@ -426,6 +539,14 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
     const body = await readCapped(res, CLIP_PROXY_BYTE_CAP);
     if (!body.ok) return fail(body.code, body.bytes, true);
     if (body.buf.length === 0) return fail("unavailable", 0, true);
+    const contentType = res.headers.get("content-type");
+    if (isNonMediaResponse(contentType, body.buf)) {
+      console.info(
+        `[yt-clip] apify actor=${opts.actor} why=${opts.why} run=${runId} non-media content-type=${contentType || "-"} target=${redactedAudioTarget(audio.url)}`
+      );
+      // `transient` tries the other actor. `unavailable` is a missing or blocked video.
+      return fail("transient", body.buf.length, true);
+    }
     const ext = (audio.filename.split(".").pop() || "m4a").replace(/[^\w]/g, "") || "m4a";
     const file = path.join(opts.cwd, `audio.${ext}`);
     await writeFile(file, body.buf);
