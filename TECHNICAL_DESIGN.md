@@ -2607,8 +2607,8 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe (#416):
   and first attaches older completion rows to ready books before inserting
   a missing one. Matching does not use `updated_at`, so a rename cannot
   count the same book twice. A leftover row attaches only in the same
-  month, and only when the size matches or the completion times nearly
-  coincide, so a deleted book's row is not stolen. Clone section logs stay
+  month, and only when the character count matches the ready book, so a
+  deleted book's row or another book's row is not stolen. Clone section logs stay
   telemetry and are not added on top of the finished book.
 - `POST /api/billing/checkout`, `POST /api/billing/portal`, and
   `POST /api/billing/webhook` (`src/lib/billing/stripe.ts`,

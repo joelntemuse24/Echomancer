@@ -147,7 +147,7 @@ describe("take-home usage", () => {
     expect((await monthlyUsage(SIGNED_IN_A)).hours).toBe(1);
   });
 
-  it("attaches a legacy row even when its character count differs", async () => {
+  it("does not attach a legacy row whose character count differs", async () => {
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,
       userId: SIGNED_IN_A,
@@ -167,17 +167,20 @@ describe("take-home usage", () => {
       [SIGNED_IN_A]
     );
     await reconcileReadyTakehomeUsage(SIGNED_IN_A);
-    const rows = await query<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM usage_logs WHERE user_id = ? AND action = 'takehome_complete'`,
+    const leftover = await queryOne<{
+      job_id: string | null;
+      chars_processed: number;
+    }>(
+      `SELECT job_id, chars_processed FROM usage_logs
+        WHERE user_id = ? AND chars_processed = 48000`,
       [SIGNED_IN_A]
     );
-    expect(Number(rows[0]?.n)).toBe(1);
-    const attached = await queryOne<{ job_id: string; chars_processed: number }>(
-      `SELECT job_id, chars_processed FROM usage_logs WHERE user_id = ? AND action = 'takehome_complete'`,
-      [SIGNED_IN_A]
+    expect(leftover?.job_id).toBeNull();
+    const filled = await queryOne<{ chars_processed: number; job_id: string }>(
+      `SELECT chars_processed, job_id FROM usage_logs WHERE job_id = ?`,
+      [JOB]
     );
-    expect(attached?.job_id).toBe(JOB);
-    expect(attached?.chars_processed).toBe(48_000);
+    expect(filled?.chars_processed).toBe(54_000);
   });
 
   it("does not attach a deleted book's leftover row from last month", async () => {
@@ -234,6 +237,108 @@ describe("take-home usage", () => {
     expect((await monthlyUsage(SIGNED_IN_A)).hours).toBe(10);
   });
 
+  it("does not attach a deleted book's leftover row from the same day", async () => {
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: SIGNED_IN_A,
+      text: "A finished book. ".repeat(20),
+    });
+    const deletedJob = "bbbbbbbb-2222-4222-8222-222222222222";
+    await seedJob({
+      id: deletedJob,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 54_000,
+    });
+    await seedJob({
+      id: JOB,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 540_000,
+    });
+    await execute(`UPDATE jobs SET deleted_at = unixepoch() WHERE id = ?`, [
+      deletedJob,
+    ]);
+    await execute(
+      `INSERT INTO usage_logs (user_id, action, chars_processed, created_at, month_key)
+       VALUES (?, 'takehome_complete', 54000, unixepoch(), strftime('%Y-%m', 'now'))`,
+      [SIGNED_IN_A]
+    );
+    await reconcileReadyTakehomeUsage(SIGNED_IN_A);
+    const leftover = await queryOne<{
+      job_id: string | null;
+      chars_processed: number;
+    }>(
+      `SELECT job_id, chars_processed FROM usage_logs
+        WHERE user_id = ? AND chars_processed = 54000`,
+      [SIGNED_IN_A]
+    );
+    expect(leftover?.job_id).toBeNull();
+    expect(leftover?.chars_processed).toBe(54_000);
+    const filled = await queryOne<{ chars_processed: number; job_id: string }>(
+      `SELECT chars_processed, job_id FROM usage_logs WHERE job_id = ?`,
+      [JOB]
+    );
+    expect(filled?.chars_processed).toBe(540_000);
+    expect((await monthlyUsage(SIGNED_IN_A)).hours).toBe(11);
+  });
+
+  it("does not let an earlier ready book take a later book's leftover row", async () => {
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: SIGNED_IN_A,
+      text: "A finished book. ".repeat(20),
+    });
+    const laterJob = "cccccccc-3333-4333-8333-333333333333";
+    const earlierAt = Math.floor(Date.now() / 1000) - 60;
+    const laterAt = earlierAt + 30;
+    await seedJob({
+      id: JOB,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 540_000,
+    });
+    await seedJob({
+      id: laterJob,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 54_000,
+    });
+    await execute(`UPDATE jobs SET created_at = ? WHERE id = ?`, [
+      earlierAt,
+      JOB,
+    ]);
+    await execute(`UPDATE jobs SET created_at = ? WHERE id = ?`, [
+      laterAt,
+      laterJob,
+    ]);
+    await execute(
+      `INSERT INTO usage_logs (user_id, action, chars_processed, created_at, month_key)
+       VALUES (?, 'takehome_complete', 54000, ?, strftime('%Y-%m', 'now'))`,
+      [SIGNED_IN_A, laterAt]
+    );
+    await reconcileReadyTakehomeUsage(SIGNED_IN_A);
+    const later = await queryOne<{ chars_processed: number; job_id: string }>(
+      `SELECT chars_processed, job_id FROM usage_logs WHERE job_id = ?`,
+      [laterJob]
+    );
+    expect(later?.chars_processed).toBe(54_000);
+    const earlier = await queryOne<{ chars_processed: number; job_id: string }>(
+      `SELECT chars_processed, job_id FROM usage_logs WHERE job_id = ?`,
+      [JOB]
+    );
+    expect(earlier?.chars_processed).toBe(540_000);
+    expect((await monthlyUsage(SIGNED_IN_A)).hours).toBe(11);
+  });
+
   it("does not recharge a previous-month book into the current month", async () => {
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,
@@ -261,7 +366,7 @@ describe("take-home usage", () => {
     );
     await execute(
       `INSERT INTO usage_logs (user_id, action, chars_processed, created_at, month_key)
-       VALUES (?, 'takehome_complete', 50000, ?, strftime('%Y-%m', ?, 'unixepoch'))`,
+       VALUES (?, 'takehome_complete', 54000, ?, strftime('%Y-%m', ?, 'unixepoch'))`,
       [SIGNED_IN_A, finishedAt, finishedAt]
     );
     await reconcileReadyTakehomeUsage(SIGNED_IN_A);
