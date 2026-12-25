@@ -369,11 +369,13 @@ class PdfFile {
     if (resolved.kind !== "dict") return;
     const formRef = resolved.value.get(name);
     if (!formRef) return;
-    const form = await this.resolve(formRef);
-    if (form.kind !== "dict") return;
-    if (nameOf(form.value.get("Subtype")) !== "Form") return;
+    // Image XObjects are often DCTDecode. Read the subtype from the dictionary
+    // and leave the stream undecoded unless this Do target is a Form.
+    const formDict = await this.peekObjectDict(formRef);
+    if (!formDict) return;
+    if (nameOf(formDict.get("Subtype")) !== "Form") return;
     const formResources =
-      (await this.dictOf(form.value.get("Resources"))) ?? resources;
+      (await this.dictOf(formDict.get("Resources"))) ?? resources;
     const bytes = await this.streamBytes(formRef);
     await this.walkContent(bytes, formResources, spans, depth);
   }
@@ -404,6 +406,38 @@ class PdfFile {
     if (!value) return null;
     const resolved = await this.resolve(value);
     return resolved.kind === "dict" ? resolved.value : null;
+  }
+
+  /** Dictionary of an indirect object, without decoding its stream. */
+  private async peekObjectDict(
+    value: PdfValue
+  ): Promise<Map<string, PdfValue> | null> {
+    if (value.kind === "dict") return value.value;
+    if (value.kind !== "ref") return null;
+    const cached = this.cache.get(value.num);
+    if (cached) return cached.kind === "dict" ? cached.value : null;
+    const entry = this.xref.get(value.num);
+    if (!entry) return null;
+    if (entry.kind === "compressed") {
+      await this.loadObjectStream(entry.stream);
+      const loaded = this.cache.get(value.num);
+      return loaded?.kind === "dict" ? loaded.value : null;
+    }
+    return this.parseIndirectDict(entry.offset);
+  }
+
+  private async parseIndirectDict(
+    offset: number
+  ): Promise<Map<string, PdfValue> | null> {
+    const lexer = new PdfLexer(this.bytes, offset);
+    const num = lexer.next();
+    const gen = lexer.next();
+    const obj = lexer.next();
+    if (num?.kind !== "num" || gen?.kind !== "num" || obj?.kind !== "op" || obj.value !== "obj") {
+      return null;
+    }
+    const value = lexer.nextValue();
+    return value?.kind === "dict" ? value.value : null;
   }
 
   private async streamBytes(value: PdfValue): Promise<Uint8Array> {
