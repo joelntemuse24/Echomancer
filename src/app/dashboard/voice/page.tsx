@@ -952,9 +952,9 @@ export default function VoiceSelectionPage() {
     if (usesFishLivePreview(voice, fishCloneConfigured)) {
       setPreviewLoading(voice.id);
       if (isClonedVoice(voice)) {
-        // A saved clone plays its stored MP3. A miss is one OmniVoice bake of
-        // the standard line. This screen does not stream that line, and it
-        // does not start a clone GPU.
+        // A saved clone plays its stored clip or, for a new local id, the
+        // sample already in storage. This screen does not stream that line,
+        // and it does not start a clone GPU.
         const url = await clonedPreviewUrl(voice, token, { retry: retryingThis });
         if (stoppedDuringPreview()) return;
         if (!url) {

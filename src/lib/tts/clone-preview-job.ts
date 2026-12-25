@@ -1,15 +1,19 @@
 /**
  * Bake a clone preview off the request path.
  *
- * The line is the shared `PREVIEW_TEXT`, spoken by OmniVoice from this
- * clone's stored sample. The bytes are stored under the `omnivoice` v2 key.
- * A leftover Fish, legacy, or s2-pro take is still replayed and is not
- * rewritten.
+ * The line is the shared `PREVIEW_TEXT`, spoken by this clone's own Fish
+ * reference (`cloneProviderPin: "fish"`). The bytes are stored under the
+ * `fish` v2 key, never under `s2-pro` and never as Drama 3.
  *
- * One user action (create, or Play when nothing is stored, or Retry) enqueues
- * one bake. Further reads do not. A failure is terminal until Retry, and
- * Retry waits out `CLONE_PREVIEW_BACKOFF_MS`. The request path does not
- * render: the worker bake may wait out an OmniVoice cold start.
+ * A leftover Fish-id clone enqueues one bake on Play when nothing is stored,
+ * or on Retry. A local `omni:` id never enqueues: Play serves the stored
+ * sample. Further reads do not start another bake. A failure is terminal
+ * until Retry, and Retry waits out `CLONE_PREVIEW_BACKOFF_MS`.
+ *
+ * Cost: the clone's model is `s2.1-pro-free` ($0 / million characters in the
+ * catalog). At the paid Fish S2.1 Pro rate of $15 / million, the one-liner is
+ * still under a tenth of a cent. Waking the H100 for the same line is a cold
+ * restore (about 68 s at $3.95 / hour, about $0.07) before any audio.
  */
 
 import { NextResponse } from "next/server";
@@ -23,19 +27,20 @@ import {
 import { rememberClonePreviewPath } from "@/lib/tts/clone-preview-record";
 import { storeClonePreview, type ClonePreviewEngine } from "@/lib/tts/clone-preview-store";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
-import { catalogIdForClone, cloneRowIdFromCatalogId, isFishCloneCatalogId } from "@/lib/tts/fish-clone";
 import {
-  OmniVoiceBusyError,
-  synthesizeOmniVoice,
-} from "@/lib/tts/providers/omnivoice";
-import { omnivoiceTimeoutMs } from "@/lib/tts/providers/omnivoice-config";
+  catalogIdForClone,
+  cloneRowIdFromCatalogId,
+  isFishCloneCatalogId,
+  isLocalCloneVoiceId,
+} from "@/lib/tts/fish-clone";
+import { fishTtsProvider } from "@/lib/tts/providers/fish";
 import { ProviderSlotBusyError } from "@/lib/tts/provider-slots";
 import { requestClonePreviewBake, takehomeWorkerUrl } from "@/lib/jobs/takehome-worker-client";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { execute, queryOne } from "@/lib/turso";
 
 /** The only engine a preview bake may render with, and the key it may write. */
-export const CLONE_PREVIEW_BAKE_ENGINE: ClonePreviewEngine = "omnivoice";
+export const CLONE_PREVIEW_BAKE_ENGINE: ClonePreviewEngine = "fish";
 
 /** Paid Fish S2.1 Pro list rate, USD per million characters. The free model is $0. */
 /**
@@ -47,8 +52,9 @@ export const CLONE_PREVIEW_BACKOFF_MS = [4_000, 12_000, 30_000] as const;
 export const CLONE_PREVIEW_MAX_ATTEMPTS = CLONE_PREVIEW_BACKOFF_MS.length;
 
 /** How long a dispatched bake keeps Play from enqueueing another. */
-/** Hold Play off a second bake while OmniVoice may still be restoring. */
-const RUNNING_HOLD_MS = 180_000;
+const RUNNING_HOLD_MS = 45_000;
+
+const PREVIEW_RENDER_BUDGET_MS = 25_000;
 
 type Ledger = {
   attempts: number;
@@ -138,6 +144,13 @@ export async function claimClonePreviewBake(
   const rowId = rowIdOf(catalogIdOf(rawId));
   if (!rowId) return { kind: "failed", retryAfterMs: 0 };
   await ensureTtsJobColumns();
+  const local = await queryOne<{ fish_voice_id: string | null }>(
+    `SELECT fish_voice_id FROM cloned_voices WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+    [rowId]
+  );
+  if (isLocalCloneVoiceId(local?.fish_voice_id)) {
+    return { kind: "failed", retryAfterMs: 0 };
+  }
   const now = opts?.now ?? nowMs();
   const force = opts?.force === true;
   const runningUntil = now + RUNNING_HOLD_MS;
@@ -284,7 +297,16 @@ export async function enqueueClonePreviewBake(
   rawId: string,
   opts?: { force?: boolean }
 ): Promise<void> {
-  const claim = await claimClonePreviewBake(catalogIdOf(rawId), opts);
+  const catalogVoiceId = catalogIdOf(rawId);
+  const rowId = rowIdOf(catalogVoiceId);
+  if (rowId) {
+    const row = await queryOne<{ fish_voice_id: string | null }>(
+      `SELECT fish_voice_id FROM cloned_voices WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+      [rowId]
+    );
+    if (isLocalCloneVoiceId(row?.fish_voice_id)) return;
+  }
+  const claim = await claimClonePreviewBake(catalogVoiceId, opts);
   if (claim.kind !== "start") return;
   await dispatchClaimedClonePreviewBake(rawId, { ...opts, ifUnsent: "release" });
 }
@@ -310,18 +332,24 @@ export async function readClonePreviewBakeStatus(
   return { kind: "failed", retryAfterMs: 0 };
 }
 
-async function renderOmniVoicePreview(input: {
+async function renderFishPreview(input: {
   script: string;
   voiceId: string;
   catalogVoiceId: string;
+  language?: string | null;
+  model?: string | null;
   speed?: number;
 }): Promise<{ audio: Buffer }> {
-  const result = await synthesizeOmniVoice({
+  const result = await fishTtsProvider.synthesize({
     text: input.script,
     voiceId: input.voiceId,
     catalogVoiceId: input.catalogVoiceId,
+    language: input.language ?? undefined,
+    model: input.model ?? undefined,
     speed: input.speed,
-    signal: AbortSignal.timeout(omnivoiceTimeoutMs()),
+    allowFallback: false,
+    cloneProviderPin: "fish",
+    signal: AbortSignal.timeout(PREVIEW_RENDER_BUDGET_MS),
   });
   return { audio: result.audio };
 }
@@ -341,6 +369,10 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
   if (!catalog) {
     await releaseClonePreviewBake(rowId);
     return { status: 404, json: { error: "That voice isn't available.", code: "NOT_FOUND" } };
+  }
+  if (isLocalCloneVoiceId(catalog.providerVoiceId)) {
+    await releaseClonePreviewBake(rowId);
+    return { status: 404, json: { error: "That sample isn't available.", code: "NOT_FOUND" } };
   }
   const plan = planClonePreview({ catalogVoiceId: catalog.id, text: PREVIEW_TEXT });
   const writePath = clonePreviewWritePath(
@@ -383,10 +415,12 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
   }
 
   try {
-    const result = await renderOmniVoicePreview({
+    const result = await renderFishPreview({
       script: plan.script,
       voiceId: catalog.providerVoiceId,
       catalogVoiceId: catalog.id,
+      language: catalog.locale,
+      model: catalog.model,
       speed: plan.speed,
     });
     const stored = await storeClonePreview(writePath, result.audio);
@@ -398,8 +432,7 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
     return { status: 200, audio: result.audio };
   } catch (err) {
     await noteBakeFailure(rowId, nowMs());
-    const busy =
-      err instanceof ProviderSlotBusyError || err instanceof OmniVoiceBusyError;
+    const busy = err instanceof ProviderSlotBusyError;
     console.error(
       `[clone-preview] bake failed for ${catalog.id} on ${CLONE_PREVIEW_BAKE_ENGINE}:`,
       err instanceof Error ? err.message : err
@@ -420,7 +453,7 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
 }
 
 /**
- * Render the preview line with OmniVoice and store it under the omnivoice key.
+ * Render the preview line with Fish and store it under the fish key.
  * A second call for the same clone joins the first.
  */
 export async function bakeClonePreview(

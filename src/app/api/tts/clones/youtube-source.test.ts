@@ -80,6 +80,13 @@ describe("POST /api/tts/clones youtube source", () => {
     );
     expect(cloneRow?.fish_voice_id).toBe("omni:tab-1");
     expect(cloneRow?.model).toBe("omnivoice");
+
+    const { GET } = await import("@/app/api/tts/clones/route");
+    const listed = await GET(await buildRequest("/api/tts/clones", { userId: USER_A, method: "GET" }));
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as { configured: boolean; clones: { catalogVoiceId: string }[] };
+    expect(body.configured).toBe(true);
+    expect(body.clones.some((clone) => clone.catalogVoiceId === "clone:tab-1")).toBe(true);
   });
 
   it.each(["running", "failed"])("rejects direct paid completion for a clip-backed %s upload", async (status) => {

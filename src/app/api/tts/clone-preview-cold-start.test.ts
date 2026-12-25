@@ -24,15 +24,6 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const omni = vi.hoisted(() => ({
-  synthesizeOmniVoice: vi.fn(),
-}));
-
-vi.mock("@/lib/tts/providers/omnivoice", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/tts/providers/omnivoice")>();
-  return { ...actual, synthesizeOmniVoice: omni.synthesizeOmniVoice };
-});
 import { USER_A, buildRequest, resetDatabase, routeParams } from "@/test/harness";
 import { insertClonedVoice } from "@/lib/turso/cloned-voices";
 import { catalogIdForClone } from "@/lib/tts/fish-clone";
@@ -115,6 +106,13 @@ function recordFetch(handler: (call: Call) => Response | Promise<Response>) {
   return { calls, fn, synthesisCalls: () => calls.filter((c) => c.method === "POST") };
 }
 
+function fishMp3(fill = 9) {
+  return new Response(fakeMp3(fill), {
+    status: 200,
+    headers: { "content-type": "audio/mpeg" },
+  });
+}
+
 function previewRequest(method: "GET" | "POST") {
   return buildRequest(`/api/tts/clones/${CLONE_ID}/preview`, {
     userId: USER_A,
@@ -129,12 +127,7 @@ async function route() {
 
 beforeEach(async () => {
   await resetDatabase();
-  delete process.env.FISH_API_KEY;
-  omni.synthesizeOmniVoice.mockReset();
-  omni.synthesizeOmniVoice.mockImplementation(async () => ({
-    audio: fakeMp3(13),
-    contentType: "audio/mpeg",
-  }));
+  process.env.FISH_API_KEY = "test-key";
 });
 
 afterEach(() => {
@@ -217,20 +210,20 @@ describe("a stored preview is a storage read", () => {
   });
 });
 
-describe("a leftover Fish preview still plays, and a new bake uses OmniVoice", () => {
-  function omniKey(clone: { id: string; fish_voice_id: string; model: string }) {
+describe("a cold clone GPU does not block the Fish preview", () => {
+  function fishKey(clone: { id: string; fish_voice_id: string; model: string }) {
     const voice = voiceOf(clone);
     const plan = planFor(clone);
-    return clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "omnivoice")!;
+    return clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish")!;
   }
 
-  it("bakes through OmniVoice and stores only the omnivoice key", async () => {
+  it("bakes through Fish and stores only the fish key", async () => {
     const clone = await makeClone();
     const { calls } = recordFetch((call) => {
-      if (call.url.includes("fish.audio")) {
-        throw new Error("Fish must not bake a clone preview");
+      if (call.url.includes("modal.run")) {
+        return new Response("upstream unavailable", { status: 503 });
       }
-      return new Response("unexpected", { status: 500 });
+      return fishMp3(13);
     });
 
     const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
@@ -239,25 +232,21 @@ describe("a leftover Fish preview still plays, and a new bake uses OmniVoice", (
     expect(res.headers.get("x-echomancer-preview")).toBe("generated");
     const bytes = Buffer.from(await res.arrayBuffer());
 
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
-    expect(omni.synthesizeOmniVoice.mock.calls[0]![0]).toMatchObject({
-      catalogVoiceId: catalogIdForClone(clone.id),
-      voiceId: "fish-ref-vdh",
-    });
-    expect(calls.every((call) => !call.url.includes("fish.audio"))).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://api.fish.audio/v1/tts");
+    expect((calls[0]!.body as { reference_id?: string }).reference_id).toBe("fish-ref-vdh");
+    expect(JSON.stringify(calls[0]!.body)).not.toMatch(/drama/i);
 
-    const omniPath = omniKey(clone);
-    const fishPath = clonePreviewWritePath(voiceOf(clone), planFor(clone), PREVIEW_TEXT, "fish")!;
+    const fishPath = fishKey(clone);
     const s2Path = clonePreviewWritePath(voiceOf(clone), planFor(clone), PREVIEW_TEXT, "s2-pro")!;
-    expect((await readStoredClonePreview(omniPath))?.equals(bytes)).toBe(true);
-    expect(await readStoredClonePreview(fishPath)).toBeNull();
+    expect((await readStoredClonePreview(fishPath))?.equals(bytes)).toBe(true);
     expect(await readStoredClonePreview(s2Path)).toBeNull();
 
     const { GET } = await route();
     const replay = await GET(await previewRequest("GET"), routeParams({ id: clone.id }));
     expect(replay.status).toBe(200);
     expect(replay.headers.get("x-echomancer-preview")).toBe("stored");
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
   });
 
   it("does not render on Play when a bake is already claimed", async () => {
@@ -276,25 +265,28 @@ describe("a leftover Fish preview still plays, and a new bake uses OmniVoice", (
     expect(calls[0]!.url).toBe("https://worker.test/clone-preview");
   });
 
-  it("shares one OmniVoice call across overlapping bakes", async () => {
+  it("shares one Fish call across overlapping bakes", async () => {
     const clone = await makeClone();
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    omni.synthesizeOmniVoice.mockImplementation(async () => {
+    const { calls } = recordFetch(async (call) => {
+      if (call.url.includes("modal.run")) {
+        return new Response("cold", { status: 503 });
+      }
       await gate;
-      return { audio: fakeMp3(17), contentType: "audio/mpeg" };
+      return fishMp3(17);
     });
     const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
     const first = bakeClonePreview(clone.id);
     const second = bakeClonePreview(clone.id);
-    await vi.waitFor(() => expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
     release();
     const [a, b] = await Promise.all([first, second]);
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
+    expect(calls.filter((call) => call.url.includes("fish.audio"))).toHaveLength(1);
   });
 
   it("stops after one failure until Retry's backoff has elapsed", async () => {
@@ -302,43 +294,44 @@ describe("a leftover Fish preview still plays, and a new bake uses OmniVoice", (
     let now = 1_700_000_000_000;
     setClonePreviewNowForTests(() => now);
     let attempts = 0;
-    omni.synthesizeOmniVoice.mockImplementation(async () => {
+    const { calls } = recordFetch(() => {
       attempts += 1;
-      if (attempts === 1) throw new Error("no");
-      return { audio: fakeMp3(4), contentType: "audio/mpeg" };
+      if (attempts === 1) return new Response("no", { status: 422 });
+      return fishMp3(4);
     });
     const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
     const failed = await bakeClonePreview(clone.id);
     expect(failed.status).toBe(409);
     expect((await failed.json()).code).toBe("PREVIEW_BAKE_FAILED");
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
 
     const again = await bakeClonePreview(clone.id);
     expect(again.status).toBe(409);
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
 
     const early = await bakeClonePreview(clone.id, { force: true });
     expect(early.status).toBe(409);
     expect((await early.json()).retryAfterMs).toBeGreaterThan(0);
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(1);
 
     now += CLONE_PREVIEW_BACKOFF_MS[0];
     const retried = await bakeClonePreview(clone.id, { force: true });
     expect(retried.status).toBe(200);
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveLength(2);
+    expect(calls.every((call) => call.url.includes("fish.audio"))).toBe(true);
     expect(
       await readStoredClonePreview(
         clonePreviewWritePath(voiceOf(clone), planFor(clone), PREVIEW_TEXT, "s2-pro")!
       )
     ).toBeNull();
-    expect(await readStoredClonePreview(omniKey(clone))).not.toBeNull();
+    expect(await readStoredClonePreview(fishKey(clone))).not.toBeNull();
   });
 
   it("answers Play with the failure and does not enqueue again", async () => {
     const clone = await makeClone();
     let now = 1_700_000_000_000;
     setClonePreviewNowForTests(() => now);
-    omni.synthesizeOmniVoice.mockRejectedValue(new Error("no"));
+    recordFetch(() => new Response("no", { status: 500 }));
     const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
     await bakeClonePreview(clone.id);
 
@@ -468,9 +461,9 @@ describe("a leftover Fish preview still plays, and a new bake uses OmniVoice", (
     process.env.WORKER_SECRET = "worker-secret";
     let now = 1_700_000_000_000;
     setClonePreviewNowForTests(() => now);
-    omni.synthesizeOmniVoice.mockRejectedValue(new Error("no"));
     const { calls } = recordFetch((call) => {
       if (call.url.includes("worker.test")) return new Response("{}", { status: 202 });
+      if (call.url.includes("modal.run")) return new Response("cold", { status: 503 });
       return new Response("no", { status: 422 });
     });
     const { bakeClonePreview, claimClonePreviewBake } = await import(
@@ -478,7 +471,7 @@ describe("a leftover Fish preview still plays, and a new bake uses OmniVoice", (
     );
     const failed = await bakeClonePreview(clone.id);
     expect(failed.status).toBe(409);
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
+    expect(calls.filter((call) => call.url.includes("fish.audio"))).toHaveLength(1);
 
     now += CLONE_PREVIEW_BACKOFF_MS[0];
     const claim = await claimClonePreviewBake(catalogIdForClone(clone.id), { force: true });
@@ -486,7 +479,7 @@ describe("a leftover Fish preview still plays, and a new bake uses OmniVoice", (
     now -= 1_000;
     const refused = await bakeClonePreview(clone.id, { force: true });
     expect(refused.status).toBe(409);
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
+    expect(calls.filter((call) => call.url.includes("fish.audio"))).toHaveLength(1);
 
     now += 1_000;
     const { GET } = await route();

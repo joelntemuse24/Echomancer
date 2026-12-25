@@ -167,17 +167,8 @@ export async function completeStoredClone(opts: {
       referenceTranscript: transcript ?? null,
     });
     await markCloneUploadCompleted(uploadId, row.id);
-    // One OmniVoice preview of the standard line. A failed enqueue leaves the
-    // clone saved; the first Play bakes it then.
-    try {
-      const { enqueueClonePreviewBake } = await import("@/lib/tts/clone-preview-job");
-      await enqueueClonePreviewBake(catalogIdForClone(row.id));
-    } catch (err) {
-      console.warn(
-        "[clone-preview] create enqueue failed:",
-        err instanceof Error ? err.message : err
-      );
-    }
+    // Local ids have no Fish reference. Play serves the stored sample clip.
+    // Do not enqueue a Fish or OmniVoice preview bake.
     // Build the OmniVoice reference now, not on the first book.
     //
     // The reference is a cut, a transcript and a measured pace — about a

@@ -21,15 +21,14 @@
  * stored under an S2 key and then served as "the S2 preview".
  *
  * Lookup therefore tries, in order:
- *   1. the omnivoice v2 key — every new bake is stored here,
- *   2. the fish v2 key, from a bake that still used Fish,
- *   3. the legacy engine-free v1 key, i.e. the older Fish 2.1 MP3,
- *   4. an older s2-pro v2 key, if one was written before bakes moved to fish.
+ *   1. the fish v2 key — every new bake is stored here,
+ *   2. the legacy engine-free v1 key, i.e. the older Fish 2.1 MP3,
+ *   3. an older s2-pro v2 key, if one was written before bakes moved to fish.
  *
- * A clip that exists is one read when it is an OmniVoice bake, and the next
- * read when it is a legacy Fish file. Write always goes to the omnivoice v2
- * key. Nothing is ever written to a key whose engine name does not match the
- * engine that produced the bytes.
+ * A clip that exists is one read when it is a fish bake, and the next read
+ * when it is a legacy file. Write always goes to the fish v2 key. Nothing is
+ * ever written to a key whose engine name does not match the engine that
+ * produced the bytes.
  */
 
 import { createHash } from "crypto";
@@ -45,11 +44,10 @@ import {
  * The engine a preview was rendered by. Recorded in the key, so a take cannot
  * be served under a different engine's name.
  *
- * `omnivoice` is the current bake. `fish`, `s2-pro`, and the legacy v1
- * object are leftover takes that lookup still serves. Drama 3 is absent:
- * it did not speak the clone, so it has no preview key.
+ * Only two values exist. Drama 3 is deliberately absent: it did not speak the
+ * clone, so it has no preview key and its takes are never stored.
  */
-export type ClonePreviewEngine = "s2-pro" | "fish" | "omnivoice";
+export type ClonePreviewEngine = "s2-pro" | "fish";
 
 /** Bump to regenerate every stored clone preview. */
 export const CLONE_PREVIEW_RECIPE = "clone-preview-v2";
@@ -141,23 +139,22 @@ export function legacyClonePreviewStoragePath(
 /**
  * Every key that may hold a usable preview for this clone, best first.
  *
- * All of these are **this voice**: OmniVoice speaks the stored sample, and
- * `s2-pro`, `fish`, and the legacy v1 object are earlier takes of the same
- * clone. Drama 3 has no key here at all, so a take from it can never be
- * found — that is the point.
+ * All of these are **this voice**: `s2-pro` and `fish` both speak the reference
+ * Fish trained, and the legacy v1 object is a Fish 2.1 Pro take. Drama 3 has no
+ * key here at all, so a take from it can never be found — that is the point.
  *
- * OmniVoice first: that is the key a new bake writes, so a stored clip is
- * one read. A leftover Fish bake, then legacy v1, then s2-pro, still play
- * rather than throwing. The `engine` argument is kept so callers do not
- * change; it does not reorder the reads.
+ * Fish first: that is the key a new bake writes, so a stored clip is one
+ * read. Legacy v1 is next, for clones baked before the engine suffix.
+ * s2-pro is last. It is still this voice, and it is still found. The
+ * `engine` argument is kept so callers do not change; it does not reorder
+ * the reads.
  */
 export function clonePreviewLookupPaths(
   input: ClonePreviewKeyInput,
-  engine: ClonePreviewEngine = "omnivoice"
+  engine: ClonePreviewEngine = "fish"
 ): string[] {
   void engine;
   const candidates = [
-    clonePreviewStoragePath(input, "omnivoice"),
     clonePreviewStoragePath(input, "fish"),
     legacyClonePreviewStoragePath(input),
     clonePreviewStoragePath(input, "s2-pro"),
@@ -220,7 +217,7 @@ export type StoredClonePreview = { path: string; audio: Buffer };
  */
 export async function readFirstStoredClonePreview(
   input: ClonePreviewKeyInput,
-  engine: ClonePreviewEngine = "omnivoice"
+  engine: ClonePreviewEngine = "fish"
 ): Promise<StoredClonePreview | null> {
   for (const path of clonePreviewLookupPaths(input, engine)) {
     const audio = await readStoredClonePreview(path);
@@ -245,7 +242,7 @@ export type LocatedClonePreview =
  */
 export async function locateClonePreview(
   input: ClonePreviewKeyInput,
-  engine: ClonePreviewEngine = "omnivoice"
+  engine: ClonePreviewEngine = "fish"
 ): Promise<LocatedClonePreview> {
   let sawError = false;
   for (const path of clonePreviewLookupPaths(input, engine)) {

@@ -11,6 +11,7 @@ const uploads = vi.hoisted(() => ({
 }));
 const transcript = vi.hoisted(() => ({ transcribeCloneReference: vi.fn(async () => ({ text: "", ms: 0 })) }));
 const referencePrep = vi.hoisted(() => ({ prepareCloneReferenceForUse: vi.fn(async () => true) }));
+const previewBake = vi.hoisted(() => ({ enqueueClonePreviewBake: vi.fn(async () => {}) }));
 const clones = vi.hoisted(() => ({
   insertClonedVoice: vi.fn(async (row: { id: string }) => ({ id: row.id, state: "trained" })),
 }));
@@ -23,6 +24,7 @@ vi.mock("@/lib/tts/clone-sample-audio", () => ({
 vi.mock("@/lib/tts/providers/fish", () => ({ ...fish, FISH_NATIVE_FREE_MODEL: "s2" }));
 vi.mock("@/lib/tts/transcript-qa", () => transcript);
 vi.mock("@/lib/tts/omnivoice-reference", () => referencePrep);
+vi.mock("@/lib/tts/clone-preview-job", () => previewBake);
 vi.mock("@/lib/turso/clone-uploads", () => uploads);
 vi.mock("@/lib/turso/cloned-voices", () => clones);
 vi.mock("@/lib/tts/reference-quality/client", () => ({ requestReferenceCheck: vi.fn(async () => null) }));
@@ -97,6 +99,7 @@ describe("completeStoredClone with the reference gate", () => {
   it("saves a local clone id with no Fish call and no FISH_API_KEY", async () => {
     await completeStoredClone({ ...base, checkReference: async () => null });
     expect(fish.createFishVoiceClone).not.toHaveBeenCalled();
+    expect(previewBake.enqueueClonePreviewBake).not.toHaveBeenCalled();
     expect(clones.insertClonedVoice).toHaveBeenCalledWith(
       expect.objectContaining({
         id: "up1",

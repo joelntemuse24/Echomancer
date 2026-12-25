@@ -13,15 +13,6 @@
 
 import { createHash } from "crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const omni = vi.hoisted(() => ({
-  synthesizeOmniVoice: vi.fn(),
-}));
-
-vi.mock("@/lib/tts/providers/omnivoice", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/tts/providers/omnivoice")>();
-  return { ...actual, synthesizeOmniVoice: omni.synthesizeOmniVoice };
-});
 import { USER_A, USER_B, buildRequest, resetDatabase, routeParams } from "@/test/harness";
 import { insertClonedVoice } from "@/lib/turso/cloned-voices";
 import { catalogIdForClone } from "@/lib/tts/fish-clone";
@@ -51,6 +42,7 @@ import {
 import { rememberClonePreviewPath } from "@/lib/tts/clone-preview-record";
 import { verifyClonePreviewMediaToken } from "@/lib/tts/clone-preview-media";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
+import { pcmToWav } from "@/lib/tts/pcm-wav";
 import * as storage from "@/lib/storage";
 import { uploadFile } from "@/lib/storage";
 
@@ -95,6 +87,27 @@ async function makeClone(userId = USER_A) {
   });
 }
 
+function speechWav(): Buffer {
+  const pcm = Buffer.alloc(800);
+  for (let i = 0; i < 400; i++) pcm.writeInt16LE(1200, i * 2);
+  return pcmToWav(pcm, { sampleRate: 16_000, numChannels: 1, bitDepth: 16 });
+}
+
+async function makeLocalClone(userId = USER_A) {
+  const wav = speechWav();
+  const stored = await uploadFile(`clones/${CLONE_ID}`, "sample.wav", wav, "audio/wav");
+  const clone = await insertClonedVoice({
+    id: CLONE_ID,
+    userId,
+    fishVoiceId: `omni:${CLONE_ID}`,
+    title: "Tom Wolfe",
+    sampleStoragePath: stored.path,
+    state: "trained",
+    model: "omnivoice",
+  });
+  return { clone, wav };
+}
+
 async function putObject(storagePath: string, bytes: Buffer) {
   const slash = storagePath.lastIndexOf("/");
   await uploadFile(
@@ -129,12 +142,7 @@ afterEach(() => {
 
 beforeEach(async () => {
   await resetDatabase();
-  delete process.env.FISH_API_KEY;
-  omni.synthesizeOmniVoice.mockReset();
-  omni.synthesizeOmniVoice.mockResolvedValue({
-    audio: fakeMp3(13),
-    contentType: "audio/mpeg",
-  });
+  process.env.FISH_API_KEY = "test-key";
 });
 
 describe("GET /api/tts/clones/[id]/preview", () => {
@@ -268,7 +276,10 @@ describe("GET /api/tts/clones/[id]/preview", () => {
 
   it("sends no-store on a failed bake", async () => {
     const clone = await makeClone();
-    omni.synthesizeOmniVoice.mockRejectedValue(new Error("reference not found"));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("reference not found", { status: 422 }))
+    );
     const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
     expect((await bakeClonePreview(clone.id)).status).toBe(409);
 
@@ -326,17 +337,63 @@ describe("GET /api/tts/clones/[id]/preview", () => {
     expectSharedCacheOff(res);
   });
 
-  it("enqueues a bake when FISH_API_KEY is unset", async () => {
+  it("returns 503 when a leftover Fish clone has no stored preview and Fish is unset", async () => {
     delete process.env.FISH_API_KEY;
     const clone = await makeClone();
     const { GET } = await import("@/app/api/tts/clones/[id]/preview/route");
     const res = await GET(await request(clone.id, USER_A), routeParams({ id: clone.id }));
-    expect(res.status).toBe(202);
-    expect((await res.json()).code).toBe("PREVIEW_PREPARING");
+    expect(res.status).toBe(503);
+  });
+
+  it("serves a leftover Fish clone's cached preview without FISH_API_KEY", async () => {
+    delete process.env.FISH_API_KEY;
+    const clone = await makeClone();
+    const stored = fakeMp3(11);
+    await putObject(clonePreviewWritePath(voiceOf(clone), planFor(clone))!, stored);
+    const fetchMock = providerMock();
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/tts/clones/[id]/preview/route");
+    const res = await GET(await request(clone.id, USER_A), routeParams({ id: clone.id }));
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer()).equals(stored)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("serves a local-id clone's stored sample with no Fish key and no provider call", async () => {
+    delete process.env.FISH_API_KEY;
+    const { clone, wav } = await makeLocalClone();
+    const fetchMock = providerMock();
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/tts/clones/[id]/preview/route");
+    const res = await GET(await request(clone.id, USER_A), routeParams({ id: clone.id }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("audio/wav");
+    expect(res.headers.get("x-echomancer-preview-resolve")).toBe("sample");
+    expect(Buffer.from(await res.arrayBuffer()).equals(wav)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
 describe("POST /api/tts/clones/[id]/preview", () => {
+  it("replays a local-id sample instead of enqueueing a bake", async () => {
+    delete process.env.FISH_API_KEY;
+    const { clone, wav } = await makeLocalClone();
+    const fetchMock = providerMock();
+    vi.stubGlobal("fetch", fetchMock);
+    const { POST } = await import("@/app/api/tts/clones/[id]/preview/route");
+    const res = await POST(
+      await buildRequest(`/api/tts/clones/${clone.id}/preview`, {
+        userId: USER_A,
+        method: "POST",
+        body: { retry: true },
+      }),
+      routeParams({ id: clone.id })
+    );
+    expect(res.status).toBe(200);
+    expect(Buffer.from(await res.arrayBuffer()).equals(wav)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   function render(id: string, userId: string) {
     return buildRequest(`/api/tts/clones/${id}/preview`, {
       userId,
@@ -355,13 +412,12 @@ describe("POST /api/tts/clones/[id]/preview", () => {
     expect(first.status).toBe(200);
     expect(first.headers.get("x-echomancer-preview")).toBe("generated");
     const firstBytes = Buffer.from(await first.arrayBuffer());
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     // The take is on disk under the key the GET route reads.
     const voice = voiceOf(clone);
     const plan = planFor(clone);
-    const writePath = clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "omnivoice")!;
+    const writePath = clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish")!;
     expect(
       await readStoredClonePreview(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "s2-pro")!)
     ).toBeNull();
@@ -379,8 +435,7 @@ describe("POST /api/tts/clones/[id]/preview", () => {
     );
     expect(second.status).toBe(200);
     expect(second.headers.get("x-echomancer-preview")).toBe("stored");
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not re-render when a take is already stored", async () => {
@@ -403,7 +458,6 @@ describe("POST /api/tts/clones/[id]/preview", () => {
     const clone = await makeClone();
     const fetchMock = vi.fn(async () => new Response("reference not found", { status: 422 }));
     vi.stubGlobal("fetch", fetchMock);
-    omni.synthesizeOmniVoice.mockRejectedValue(new Error("reference not found"));
 
     const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
     const res = await bakeClonePreview(clone.id);
@@ -425,12 +479,15 @@ describe("POST /api/tts/clones/[id]/preview", () => {
     );
   });
 
-  it("stores an OmniVoice take and does not call Fish", async () => {
+  it("stores a Fish take and does not call a clone GPU", async () => {
     const clone = await makeClone();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("fish.audio")) throw new Error("Fish must not bake a clone preview");
-      return new Response("unexpected", { status: 500 });
+      if (url.includes("modal.run")) return new Response("upstream unavailable", { status: 503 });
+      return new Response(fakeMp3(13), {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" },
+      });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -439,12 +496,9 @@ describe("POST /api/tts/clones/[id]/preview", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get("x-echomancer-preview")).toBe("generated");
-    expect(omni.synthesizeOmniVoice).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls.every(([url]) => !String(url).includes("fish.audio"))).toBe(true);
-    const omniPath = clonePreviewWritePath(voiceOf(clone), planFor(clone), PREVIEW_TEXT, "omnivoice")!;
-    expect(await readStoredClonePreview(omniPath)).not.toBeNull();
+    expect(fetchMock.mock.calls.every(([url]) => !String(url).includes("modal.run"))).toBe(true);
     const fishPath = clonePreviewWritePath(voiceOf(clone), planFor(clone), PREVIEW_TEXT, "fish")!;
-    expect(await readStoredClonePreview(fishPath)).toBeNull();
+    expect(await readStoredClonePreview(fishPath)).not.toBeNull();
   });
 
   it("is user-scoped", async () => {
@@ -477,7 +531,7 @@ describe("preview key derivation", () => {
     expect(legacyClonePreviewStoragePath(key)).not.toBe(s2);
   });
 
-  it("reads omnivoice, then fish, then the legacy file, then s2-pro", () => {
+  it("reads fish, then the legacy file, then s2-pro", () => {
     const clone = { id: CLONE_ID, fish_voice_id: "fish-ref-wolfe", model: "s2.1-pro-free" };
     const voice = voiceOf(clone);
     const plan = planFor(clone);
@@ -489,17 +543,16 @@ describe("preview key derivation", () => {
       speed: plan.speed,
     };
     const paths = clonePreviewReadPaths(voice, plan, PREVIEW_TEXT, "s2-pro");
-    // Asking for s2-pro does not put that key first. New bakes are OmniVoice.
-    expect(paths).toHaveLength(4);
-    expect(paths[0]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "omnivoice"));
-    expect(paths[1]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish"));
-    expect(paths[2]).toBe(legacyClonePreviewStoragePath(key));
-    expect(paths[3]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "s2-pro"));
-    expect(new Set(paths).size).toBe(4);
+    // Asking for s2-pro does not put that key first. New bakes are fish.
+    expect(paths).toHaveLength(3);
+    expect(paths[0]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish"));
+    expect(paths[1]).toBe(legacyClonePreviewStoragePath(key));
+    expect(paths[2]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "s2-pro"));
+    expect(new Set(paths).size).toBe(3);
     expect(paths.join()).not.toMatch(/drama/i);
   });
 
-  it("stops after the omnivoice object, and still reads a leftover fish take", async () => {
+  it("stops after the fish object, and reads legacy before s2-pro", async () => {
     const key = {
       catalogVoiceId: catalogIdForClone(CLONE_ID),
       providerVoiceId: "fish-ref-wolfe",
@@ -507,29 +560,21 @@ describe("preview key derivation", () => {
       script: PREVIEW_TEXT,
       speed: 1,
     };
-    const omniPath = clonePreviewStoragePath(key, "omnivoice")!;
     const fish = clonePreviewStoragePath(key, "fish")!;
     const legacy = legacyClonePreviewStoragePath(key)!;
     const s2 = clonePreviewStoragePath(key, "s2-pro")!;
-    await putObject(omniPath, fakeMp3(4));
+    await putObject(fish, fakeMp3(4));
     const download = vi.spyOn(storage, "downloadFile");
     const found = await readFirstStoredClonePreview(key, "s2-pro");
-    expect(found?.path).toBe(omniPath);
-    expect(download.mock.calls.map((call) => call[0])).toEqual([omniPath]);
-    download.mockClear();
-
-    await storage.deleteFile(omniPath);
-    await putObject(fish, fakeMp3(6));
-    const leftover = await readFirstStoredClonePreview(key, "s2-pro");
-    expect(leftover?.path).toBe(fish);
-    expect(download.mock.calls.map((call) => call[0])).toEqual([omniPath, fish]);
+    expect(found?.path).toBe(fish);
+    expect(download.mock.calls.map((call) => call[0])).toEqual([fish]);
     download.mockClear();
 
     await storage.deleteFile(fish);
     await putObject(legacy, fakeMp3(5));
     const older = await readFirstStoredClonePreview(key, "s2-pro");
     expect(older?.path).toBe(legacy);
-    expect(download.mock.calls.map((call) => call[0])).toEqual([omniPath, fish, legacy]);
+    expect(download.mock.calls.map((call) => call[0])).toEqual([fish, legacy]);
     expect(download.mock.calls.map((call) => call[0])).not.toContain(s2);
   });
 
@@ -716,7 +761,6 @@ describe("GET /api/tts/voices previewUrl", () => {
     const voice = voiceOf(clone);
     const plan = planFor(clone);
     const fish = clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish")!;
-    const omnivoice = clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "omnivoice")!;
     await putObject(fish, fakeMp3(9));
     const meta = vi.spyOn(storage, "readObjectStat");
     const fetchMock = vi.fn();
@@ -732,8 +776,7 @@ describe("GET /api/tts/voices previewUrl", () => {
     expect(listed?.previewUrl).toBe(clonePreviewPublicUrl(voice.id, fish));
     expect(listed?.previewUrl).not.toMatch(/[?&]_=/);
     const heads = meta.mock.calls.map((call) => call[0]);
-    expect(heads[0]).toBe(omnivoice);
-    expect(heads).toContain(fish);
+    expect(heads[0]).toBe(fish);
     expect(heads).not.toContain(
       clonePreviewStoragePath(
         {

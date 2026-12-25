@@ -1102,9 +1102,11 @@ consent time, stay private, and are not shareable.
 TTS (`latency=balanced`) so previews progressive-play without buffering the whole
 clip. With `FISH_API_KEY`, Fish catalog voices also resolve to the direct Fish
 adapter for listen streams. A saved clone's preview is a **stored MP3** of `PREVIEW_TEXT` spoken by that
-clone on OmniVoice. `GET /api/tts/clones/[id]/preview` replays a stored
-take and never synthesizes. A remembered `preview_storage_path` is streamed only when it is this clone's
-omnivoice v2, leftover fish v2, legacy engine-free, or older s2-pro key. A 16-hex `v` token names
+clone's Fish reference when a bake exists. A new clone has a local `omni:`
+id and no Fish bake: Play serves `sample_storage_path` immediately.
+`GET /api/tts/clones/[id]/preview` replays a stored take or that sample and
+never synthesizes. A remembered `preview_storage_path` is streamed only when it is this clone's
+fish v2, legacy engine-free, or older s2-pro key. A 16-hex `v` token names
 one of those keys. The opening bytes must look like audio: a zero-filled or
 non-audio object is refused, and the walk still refuses a silent file. A
 token whose object is missing or refused still tries the remembered key
@@ -1129,14 +1131,16 @@ ask the worker to prewarm a clone GPU. The picker preloads the selected clip as
 metadata. On 4G it may fully preload that clip and metadata-preload up to
 8. Save-data, 2G, 3G, and a browser with no network hint (mobile Safari)
 do not preload the list. Selecting a clone does not POST `/api/capacity/warm`.
-The first list for an unknown clone stats storage (at most four keys, four
+The first list for an unknown clone stats storage (at most three keys, four
 clones at a time) and remembers the hit, or a miss for ten minutes. Later
 lists do not stat. The list does not bake. The picker says "Preparing preview…"
-only after a 202. A miss enqueues one OmniVoice bake on the worker
-and stores it only under the omnivoice v2 key. Lookup still serves a leftover
-Fish, legacy, or s2-pro take. Creating a clone enqueues that
-same bake. An older clone with nothing stored bakes on the first Play, one
-at a time. A failure is terminal until Retry, which waits out a backoff.
+only after a 202. A leftover Fish-id clone with no stored take still enqueues
+one Fish bake on the worker and stores it only under the fish v2 key. A new
+clone with a local `omni:` id does not enqueue a bake. Play serves the stored
+sample. Lookup still serves a leftover Fish, legacy, or s2-pro take.
+Creating a clone does not enqueue a preview bake. An older Fish-id clone
+with nothing stored bakes on the first Play, one at a time. A failure is
+terminal until Retry, which waits out a backoff.
 `GET /api/tts/live` for the same one-liner replays storage or answers
 `202` and does not render. Both routes derive the text and speed from
 `tts/clone-preview.ts`, so the key always matches, and a clone's fixed

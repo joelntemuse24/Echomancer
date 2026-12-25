@@ -29,6 +29,11 @@ export function localCloneVoiceId(cloneRowId: string): string {
   return `omni:${cloneRowId}`;
 }
 
+/** True when `fish_voice_id` is a local OmniVoice id, not a Fish reference. */
+export function isLocalCloneVoiceId(voiceId: string | null | undefined): boolean {
+  return Boolean(voiceId?.startsWith("omni:"));
+}
+
 export type ClonedVoiceRow = {
   id: string;
   user_id: string;

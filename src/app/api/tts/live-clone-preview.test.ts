@@ -30,6 +30,7 @@ import {
   planClonePreview,
 } from "@/lib/tts/clone-preview";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
+import { pcmToWav } from "@/lib/tts/pcm-wav";
 
 /** Looks like an MP3 to the silence guard. */
 function fakeMp3(fill: number): Uint8Array {
@@ -78,7 +79,7 @@ afterEach(() => {
 
 beforeEach(async () => {
   await resetDatabase();
-  delete process.env.FISH_API_KEY;
+  process.env.FISH_API_KEY = "test-key";
 });
 
 describe("clone preview keys", () => {
@@ -111,7 +112,7 @@ describe("clone preview keys", () => {
     expect(legacy).not.toBe(clonePreviewStoragePath(base, "fish"));
   });
 
-  it("looks up omnivoice, then fish, then the legacy file, then s2-pro", () => {
+  it("looks up fish, then the legacy file, then s2-pro", () => {
     // The engine argument does not change the lookup order.
     const plan = planClonePreview({
       catalogVoiceId: base.catalogVoiceId,
@@ -125,10 +126,9 @@ describe("clone preview keys", () => {
     const paths = clonePreviewReadPaths(voice, plan, PREVIEW_TEXT, "s2-pro");
     // Both engine keys are this voice; the legacy v1 object is too. Drama 3 has
     // no key at all, so a take from it can never be found here.
-    expect(paths).toHaveLength(4);
-    expect(paths[0]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "omnivoice"));
-    expect(paths[1]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish"));
-    expect(paths[2]).toBe(
+    expect(paths).toHaveLength(3);
+    expect(paths[0]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "fish"));
+    expect(paths[1]).toBe(
       legacyClonePreviewStoragePath({
         catalogVoiceId: voice.id,
         providerVoiceId: voice.providerVoiceId,
@@ -137,8 +137,8 @@ describe("clone preview keys", () => {
         speed: plan.speed,
       })
     );
-    expect(paths[3]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "s2-pro"));
-    expect(new Set(paths).size).toBe(4);
+    expect(paths[2]).toBe(clonePreviewWritePath(voice, plan, PREVIEW_TEXT, "s2-pro"));
+    expect(new Set(paths).size).toBe(3);
     expect(paths.join()).not.toMatch(/drama/i);
   });
 
@@ -148,6 +148,31 @@ describe("clone preview keys", () => {
 });
 
 describe("GET /api/tts/live never stores a clone preview", () => {
+  it("serves a local-id clone's stored sample instead of preparing a bake", async () => {
+    delete process.env.FISH_API_KEY;
+    const pcm = Buffer.alloc(800);
+    for (let i = 0; i < 400; i++) pcm.writeInt16LE(1200, i * 2);
+    const wav = pcmToWav(pcm, { sampleRate: 16_000, numChannels: 1, bitDepth: 16 });
+    const stored = await uploadFile("clones/local-live", "sample.wav", wav, "audio/wav");
+    const clone = await insertClonedVoice({
+      userId: USER_A,
+      fishVoiceId: "omni:local-live",
+      title: "Mine",
+      sampleStoragePath: stored.path,
+      state: "trained",
+      model: "omnivoice",
+    });
+    const fetchMock = fishOk(7);
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/tts/live/route");
+    const url = `/api/tts/live?catalogVoiceId=${catalogIdForClone(clone.id)}`;
+    const res = await GET(await buildRequest(url, { userId: USER_A, method: "GET" }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("audio/wav");
+    expect(Buffer.from(await res.arrayBuffer()).equals(wav)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("does not synthesize the stored one-liner when nothing is saved yet", async () => {
     const clone = await makeClone(USER_A);
     const fetchMock = fishOk(7);
