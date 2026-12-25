@@ -467,6 +467,13 @@ describe("playback provider", () => {
 
     rowOf(audio).time = 130;
     await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    });
+    expect(audio.currentTime).toBeGreaterThan(130);
+    expect(audio.currentTime).toBeLessThanOrEqual(140);
+
+    rowOf(audio).time = 130;
+    await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
     });
     expect(audio.currentTime).toBe(120);
