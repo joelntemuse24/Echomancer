@@ -297,6 +297,23 @@ describe("anchorChapterTree", () => {
     expect(anchored.length).toBe(chapters.length);
     expect(anchored[0]?.children?.[0]?.title).toBe("Opening scene");
   });
+
+  it("anchors the same tree on a worker thread", async () => {
+    const chapters = [
+      { title: "Chapter 1", match: "Chapter 1", charStart: 0 },
+      { title: "Chapter 2", match: "Chapter 2", charStart: 80 },
+    ];
+    const text =
+      "Chapter 1\n\nThe opening continues for a paragraph.\n\nChapter 2\n\nThe next chapter continues.";
+    const previous = process.env.VITEST;
+    process.env.VITEST = "";
+    try {
+      const anchored = await anchorChapterTreeYielding(chapters, text);
+      expect(anchored).toEqual(anchorChapterTree(chapters, text));
+    } finally {
+      process.env.VITEST = previous;
+    }
+  });
 });
 
 afterEach(() => {

@@ -4,6 +4,7 @@ import {
   absorbSmallFanoutRemainder,
   hardMaxForTarget,
   packSpeakableSections,
+  packSpeakableSectionsYielding,
   splitTextForTts,
 } from "./split-text";
 import { toSpeakableText } from "./speakable-text";
@@ -24,6 +25,21 @@ describe("splitTextForTts", () => {
 
   it("keeps short text as one chunk", () => {
     expect(splitTextForTts("Hello world.", 500)).toEqual(["Hello world."]);
+  });
+
+  it("packs an opening prefix that matches the full pack", async () => {
+    const text = Array.from(
+      { length: 40 },
+      (_, index) => `Paragraph ${index} keeps a full sentence of narration for the opening pack.`
+    ).join("\n\n");
+    const full = packSpeakableSections(text, 400);
+    const opening = packSpeakableSections(text, 400, { maxSections: 8 });
+    expect(opening).toHaveLength(8);
+    expect(opening.map((section) => section.text)).toEqual(
+      full.slice(0, 8).map((section) => section.text)
+    );
+    const yielded = await packSpeakableSectionsYielding(text, 400);
+    expect(yielded.map((section) => section.text)).toEqual(full.map((section) => section.text));
   });
 
   it("splits on paragraphs under max", () => {

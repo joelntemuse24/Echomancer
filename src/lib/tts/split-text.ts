@@ -98,6 +98,12 @@ export type SplitTextOptions = {
    * absorbed into a section that can never reach 1,500.
    */
   minSectionChars?: number;
+  /**
+   * Stop after this many closed sections. The opening pack uses it so the
+   * first sections can be spoken before the rest of a long book is packed.
+   * The prefix matches a full pack of the same text.
+   */
+  maxSections?: number;
 };
 
 export function hardMaxForTarget(targetChars: number): number {
@@ -518,6 +524,41 @@ export function packSpeakableSections(
   maxChars: number,
   opts?: SplitTextOptions
 ): FrozenSection[] {
+  const steps = packSpeakableSectionSteps(text, maxChars, opts);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/**
+ * The same pack as {@link packSpeakableSections}, yielding to the event loop
+ * so a long book does not hold GPU replies while the rest is packed.
+ */
+export async function packSpeakableSectionsYielding(
+  text: string,
+  maxChars: number,
+  opts?: SplitTextOptions
+): Promise<FrozenSection[]> {
+  const steps = packSpeakableSectionSteps(text, maxChars, opts);
+  let n = 0;
+  let step = steps.next();
+  while (!step.done) {
+    n += 1;
+    if (n % 8 === 0) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    step = steps.next();
+  }
+  return step.value;
+}
+
+function* packSpeakableSectionSteps(
+  text: string,
+  maxChars: number,
+  opts?: SplitTextOptions
+): Generator<void, FrozenSection[], void> {
   if (maxChars < 10) maxChars = 10;
   const measure: SizeFn = opts?.measure ?? ((s) => s.length);
   const hardMax = opts?.hardMaxChars ?? hardMaxForTarget(maxChars);
@@ -559,6 +600,11 @@ export function packSpeakableSections(
   let open: OpenSection | null = null;
   let seenContent = false;
   let rampCache: { count: number; target: number } | null = null;
+  const sectionLimit =
+    typeof opts?.maxSections === "number" && opts.maxSections > 0
+      ? Math.floor(opts.maxSections)
+      : null;
+  let stopEarly = false;
 
   const nextRampTarget = (): number | null => {
     if (!opts?.fitNextSection || finished.length === 0) return null;
@@ -604,6 +650,7 @@ export function packSpeakableSections(
       const fitted = opts.fitThirdSection(measure(opening), measure(body));
       if (fitted >= 10) thirdTarget = Math.min(thirdTarget, fitted, maxChars);
     }
+    if (sectionLimit != null && finished.length >= sectionLimit) stopEarly = true;
   };
 
   const startOpen = (
@@ -683,6 +730,8 @@ export function packSpeakableSections(
   };
 
   for (const unit of units) {
+    yield;
+    if (stopEarly) return finished;
     if (unit.kind === "heading" && measure(unit.text) <= hardMax) {
       const title = unit.title ?? unit.text;
       const absorbing = open;
@@ -803,6 +852,7 @@ export function packSpeakableSections(
     }
   }
 
+  if (stopEarly) return finished;
   if (open) emit(open);
   return finished;
 }

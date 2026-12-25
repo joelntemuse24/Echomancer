@@ -42,7 +42,7 @@ import { shouldFetchLivePlaylist } from "@/lib/player/live-attach-gate";
 import { advanceAfterSection, continuePastPublishedPrefix, readySnapshotHandoff } from "@/lib/player/section-advance";
 import { growingFileDuration } from "@/lib/player/growing-file";
 import { chooseLivePart, liveAttachResumeAt, liveChapterSeek, liveEdgeSeconds, liveReadyTransition, restoreLiveEdge, seekTargetIfCovered } from "@/lib/player/live-playlist";
-import { extendLivePlayback, liveAttachToken, liveBufferedSeconds, liveSessionAttached, playbackMediaSeconds, releaseLiveSession, retargetLiveResume, setLivePlayIntent, syncLivePlayback } from "@/lib/player/live-session";
+import { extendLivePlayback, liveAttachToken, liveBufferedSeconds, livePublishedSeconds, liveSessionAttached, playbackMediaSeconds, releaseLiveSession, retargetLiveResume, setLivePlayIntent, syncLivePlayback } from "@/lib/player/live-session";
 import { acceptJobPoll, commitUserStop, generationStatus } from "@/lib/player/generation-status";
 import { nextPlayableIndex } from "@/lib/tts/section-index";
 import { shouldReloadStorageAfterError } from "@/lib/player/storage-reload";
@@ -1843,6 +1843,7 @@ function PlayerPageInner({ id }: { id: string }) {
         covered,
         sectionUrl: sectionUrl ?? "",
         playing: wasPlaying,
+        published: livePublishedSeconds(liveAudio),
       });
       if (choice.action === "seek") {
         rememberBookRef.current(bookSeconds, "seek", null);
@@ -1851,6 +1852,26 @@ function PlayerPageInner({ id }: { id: string }) {
         setCurrentTime(choice.at);
         confirmedPlayheadRef.current = choice.at;
         if (choice.play) void liveAudio.play().catch(() => {});
+        return;
+      }
+      if (choice.action === "extend") {
+        rememberBookRef.current(bookSeconds, "seek", null);
+        void syncLivePlayback({
+          audio: liveAudio,
+          playlistUrl: `/api/storage/audiobooks/${job?.id ?? ""}/live.m3u8`,
+          jobId: job?.id ?? "",
+          resumeAt: choice.at,
+          play: choice.play,
+          listenerPaused: !choice.play,
+        }).then(() => {
+          if (!liveSessionAttached(liveAudio)) return;
+          if (liveBufferedSeconds(liveAudio) + 0.05 < choice.at) return;
+          liveAudio.currentTime = choice.at;
+          retargetLiveResume(liveAudio, choice.at, true);
+          setCurrentTime(choice.at);
+          confirmedPlayheadRef.current = choice.at;
+          if (choice.play) void liveAudio.play().catch(() => {});
+        });
         return;
       }
       if (sectionUrl && seg && place) {
@@ -3004,9 +3025,19 @@ function PlayerPageInner({ id }: { id: string }) {
                                 covered,
                                 sectionUrl: nextUrl,
                                 playing: playingNow,
+                                published: livePublishedSeconds(audio),
                               })
                             : { action: "section" as const, url: nextUrl, release: true, play: playingNow };
-                          if (choice.action === "seek") {
+                          if (choice.action === "seek" || choice.action === "extend") {
+                            if (choice.action === "extend") {
+                              void syncLivePlayback({
+                                audio,
+                                playlistUrl: `/api/storage/audiobooks/${job.id}/live.m3u8`,
+                                jobId: job.id,
+                                resumeAt: choice.at,
+                                play: choice.play,
+                              });
+                            }
                             audio.currentTime = choice.at;
                             retargetLiveResume(audio, choice.at, true);
                             confirmedPlayheadRef.current = choice.at;

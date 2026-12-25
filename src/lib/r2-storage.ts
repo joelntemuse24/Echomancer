@@ -94,7 +94,7 @@ export async function uploadFile(
   key: string,
   data: Buffer | Uint8Array | string,
   contentType: string,
-  options?: { isPublic?: boolean; abortSignal?: AbortSignal }
+  options?: { isPublic?: boolean; abortSignal?: AbortSignal; cacheControl?: string }
 ): Promise<UploadResult> {
   const client = getR2Client();
 
@@ -105,6 +105,7 @@ export async function uploadFile(
         Key: key,
         Body: data,
         ContentType: contentType,
+        ...(options?.cacheControl ? { CacheControl: options.cacheControl } : {}),
       }),
       options?.abortSignal ? { abortSignal: options.abortSignal } : undefined
     );

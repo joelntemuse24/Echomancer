@@ -32,7 +32,11 @@ import {
   kokoroCpuSectionPlan,
 } from "@/lib/tts/section-size";
 import { stripNarrationFrontMatter } from "@/lib/tts/front-matter";
-import { absorbSmallFanoutRemainder, packSpeakableSections } from "@/lib/tts/split-text";
+import {
+  absorbSmallFanoutRemainder,
+  packSpeakableSections,
+  packSpeakableSectionsYielding,
+} from "@/lib/tts/split-text";
 import {
   anchorChapterTreeYielding,
   playbackChaptersFromSections,
@@ -64,7 +68,17 @@ export type FrozenScript = {
    * so a rejection cannot go unhandled before the tick awaits it.
    */
   persistError?: () => unknown;
+  /**
+   * Opening pack only. Resolves to the full script once the rest is packed
+   * and stored. Absent when this return is already the whole book.
+   */
+  finishPack?: Promise<FrozenScript>;
+  /** How many opening sections were returned before the rest finished packing. */
+  openingCount?: number;
 };
+
+/** Opening sections packed and dispatched before the rest of a long book. */
+export const OPENING_PACK_SECTIONS = 8;
 
 export type BuildFrozenScriptInput = {
   rawText?: string;
@@ -116,6 +130,11 @@ export type BuildFrozenScriptInput = {
    * has been dispatched.
    */
   deferPlaybackChapters?: boolean;
+  /**
+   * Pack and return the opening sections first. The rest of the book is
+   * packed on `finishPack`, with the same section text a full pack writes.
+   */
+  openingFirst?: boolean;
 };
 
 export function frozenScriptPrefix(jobId: string): string {
@@ -244,12 +263,18 @@ function resolvePackChars(
   };
 }
 
-function packFromSpeakable(
-  speakable: string,
+function packOptions(
+  spoken: string,
   input: BuildFrozenScriptInput,
   chapters?: { match: string; title: string }[]
-): FrozenScript {
-  const spoken = stripNarrationFrontMatter(speakable);
+): {
+  spoken: string;
+  maxChars: number;
+  hardMaxChars: number | undefined;
+  google: boolean;
+  pack: ReturnType<typeof resolvePackChars>;
+  chapters?: { match: string; title: string }[];
+} {
   const pack = resolvePackChars(spoken, input);
   const google = input.packProvider === "google";
   const hardMaxChars = google
@@ -261,25 +286,76 @@ function packFromSpeakable(
   const maxChars = google
     ? Math.min(pack.maxChars, hardMaxChars ?? GOOGLE_SSML_HARD_MAX_BYTES)
     : pack.maxChars;
-  let sections = packSpeakableSections(spoken, maxChars, {
-    hardMaxChars,
-    firstSectionMaxChars: pack.firstSectionMaxChars,
+  return { spoken, maxChars, hardMaxChars, google, pack, chapters };
+}
+
+function splitOpts(
+  packed: ReturnType<typeof packOptions>,
+  input: BuildFrozenScriptInput,
+  maxSections?: number
+) {
+  return {
+    hardMaxChars: packed.hardMaxChars,
+    firstSectionMaxChars: packed.pack.firstSectionMaxChars,
     fillFirstSection: input.fillFirstSection,
-    secondSectionMaxChars: pack.secondSectionMaxChars,
-    thirdSectionMaxChars: pack.thirdSectionMaxChars,
-    fitSecondSection: pack.fitSecondSection,
-    fitThirdSection: pack.fitThirdSection,
-    fitNextSection: pack.fitNextSection,
-    minSectionChars: pack.minSectionChars,
-    measure: google ? googleSynthesisSsmlUtf8Bytes : undefined,
-    chapters,
-  });
+    secondSectionMaxChars: packed.pack.secondSectionMaxChars,
+    thirdSectionMaxChars: packed.pack.thirdSectionMaxChars,
+    fitSecondSection: packed.pack.fitSecondSection,
+    fitThirdSection: packed.pack.fitThirdSection,
+    fitNextSection: packed.pack.fitNextSection,
+    minSectionChars: packed.pack.minSectionChars,
+    measure: packed.google ? googleSynthesisSsmlUtf8Bytes : undefined,
+    chapters: packed.chapters,
+    ...(maxSections != null ? { maxSections } : {}),
+  };
+}
+
+function finishPackedSections(
+  sections: FrozenSection[],
+  input: BuildFrozenScriptInput,
+  hardMaxChars: number | undefined
+): FrozenSection[] {
   if (input.evenFanout && input.packProvider !== "edge" && input.packProvider !== "google") {
-    sections = absorbSmallFanoutRemainder(sections, {
+    return absorbSmallFanoutRemainder(sections, {
       fanout: FISH_ACCOUNT_CONCURRENCY,
       hardMaxChars: hardMaxChars ?? FISH_HARD_MAX_CHARS,
     });
   }
+  return sections;
+}
+
+function packFromSpeakable(
+  speakable: string,
+  input: BuildFrozenScriptInput,
+  chapters?: { match: string; title: string }[],
+  maxSections?: number
+): FrozenScript {
+  const spoken = stripNarrationFrontMatter(speakable);
+  const packed = packOptions(spoken, input, chapters);
+  let sections = packSpeakableSections(packed.spoken, packed.maxChars, splitOpts(packed, input, maxSections));
+  // The remainder fold rewrites the tail. An opening prefix is not the tail.
+  if (maxSections == null) {
+    sections = finishPackedSections(sections, input, packed.hardMaxChars);
+  }
+  return {
+    speakable: spoken,
+    sections,
+    rebuilt: true,
+  };
+}
+
+async function packFromSpeakableYielding(
+  speakable: string,
+  input: BuildFrozenScriptInput,
+  chapters?: { match: string; title: string }[]
+): Promise<FrozenScript> {
+  const spoken = stripNarrationFrontMatter(speakable);
+  const packed = packOptions(spoken, input, chapters);
+  const sections = finishPackedSections(
+    await packSpeakableSectionsYielding(packed.spoken, packed.maxChars, splitOpts(packed, input)),
+    input,
+    packed.hardMaxChars
+  );
   return {
     speakable: spoken,
     sections,
@@ -711,7 +787,17 @@ export async function buildAndPersistFrozenScript(
   const speakable = toSpeakableText(cleaned, {
     normalizeTitles: input.normalizeTitles,
   });
-  const built = packFromSpeakable(speakable, input, chapterPairs);
+  const openingFirst = input.openingFirst === true;
+  const opening = openingFirst
+    ? packFromSpeakable(speakable, input, chapterPairs, OPENING_PACK_SECTIONS)
+    : packFromSpeakable(speakable, input, chapterPairs);
+  const openingComplete =
+    !openingFirst || opening.sections.length < OPENING_PACK_SECTIONS;
+  const built = openingComplete
+    ? openingFirst
+      ? packFromSpeakable(speakable, input, chapterPairs)
+      : opening
+    : opening;
   const pack = resolvePackChars(built.speakable, input);
   const first = built.sections[0]?.text.length ?? 0;
   const max = built.sections.reduce(
@@ -719,43 +805,65 @@ export async function buildAndPersistFrozenScript(
     0
   );
   console.log(
-    `[Job ${jobId}] pack evenFanout=${pack.evenFanout ?? "off"} sections=${built.sections.length} target=${pack.maxChars} first=${first} max=${max}`
+    `[Job ${jobId}] pack evenFanout=${pack.evenFanout ?? "off"} sections=${built.sections.length} target=${pack.maxChars} first=${first} max=${max}${openingComplete ? "" : " opening"}`
   );
   let persistFailure: unknown;
-  const persistWork = persistFrozenScript(jobId, built).then(() => {
-    const sectionsAt = Date.now();
-    console.log(`[Job ${jobId}] sections.json written sections=${built.sections.length}`);
-    // Synthesis continues on this turn. The lag line is how long the loop
-    // waited before it could turn again after the section file was stored.
-    setImmediate(() => {
-      console.log(
-        `[Job ${jobId}] event-loop lag after sections.json ms=${Date.now() - sectionsAt}`
-      );
+  const persistBuilt = (script: FrozenScript) =>
+    persistFrozenScript(jobId, script).then(() => {
+      const sectionsAt = Date.now();
+      console.log(`[Job ${jobId}] sections.json written sections=${script.sections.length}`);
+      // Synthesis continues on this turn. The lag line is how long the loop
+      // waited before it could turn again after the section file was stored.
+      setImmediate(() => {
+        console.log(
+          `[Job ${jobId}] event-loop lag after sections.json ms=${Date.now() - sectionsAt}`
+        );
+      });
     });
-  });
+  const finishPack = openingComplete
+    ? undefined
+    : packFromSpeakableYielding(speakable, input, chapterPairs).then(async (full) => {
+        const fullPack = resolvePackChars(full.speakable, input);
+        console.log(
+          `[Job ${jobId}] pack evenFanout=${fullPack.evenFanout ?? "off"} sections=${full.sections.length} target=${fullPack.maxChars} first=${full.sections[0]?.text.length ?? 0} max=${full.sections.reduce((n, s) => Math.max(n, s.text.length), 0)}`
+        );
+        await persistBuilt(full);
+        return full;
+      });
+  const persistWork = finishPack
+    ? finishPack.then(() => undefined)
+    : persistBuilt(built);
   // Attach immediately. Section 0 starts before anyone awaits this, and a
   // rejection with no handler crashes the worker on Node 22.
-  const persist = input.deferPersist
+  const persist = input.deferPersist || finishPack
     ? persistWork.catch((err: unknown) => {
         persistFailure = err;
       })
     : persistWork;
   const anchoredText = built.speakable;
-  const packedSections = built.sections;
   const sourceChapters = chaptersDoc?.chapters ?? [];
-  const schedule = () =>
+  const schedule = (sections: FrozenScript["sections"]) =>
     schedulePlaybackChapters(jobId, (token) =>
-      writeAnchoredPlaybackChapters(jobId, token, anchoredText, sourceChapters, packedSections)
+      writeAnchoredPlaybackChapters(jobId, token, anchoredText, sourceChapters, sections)
     );
-  if (!input.deferPersist) await persist;
+  if (!input.deferPersist && !finishPack) await persist;
   if (!input.deferPlaybackChapters) {
-    if (input.deferPersist) {
-      void persist.then(() => {
-        if (persistFailure === undefined) schedule();
+    const ready = finishPack ?? Promise.resolve(built);
+    if (input.deferPersist || finishPack) {
+      void ready.then((script) => {
+        if (persistFailure === undefined) schedule(script.sections);
       });
-    } else schedule();
+    } else schedule(built.sections);
   }
-  return input.deferPersist
-    ? { ...built, persist, persistError: () => persistFailure }
+  const deferred = input.deferPersist || Boolean(finishPack);
+  return deferred
+    ? {
+        ...built,
+        persist,
+        persistError: () => persistFailure,
+        ...(finishPack
+          ? { finishPack, openingCount: built.sections.length }
+          : {}),
+      }
     : built;
 }

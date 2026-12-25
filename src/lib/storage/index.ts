@@ -55,7 +55,7 @@ export async function uploadFile(
   filename: string,
   data: Buffer | ArrayBuffer | Uint8Array,
   contentType?: string,
-  options?: { abortSignal?: AbortSignal }
+  options?: { abortSignal?: AbortSignal; cacheControl?: string }
 ): Promise<{ path: string; size: number }> {
   let buffer: Buffer;
   if (Buffer.isBuffer(data)) {
@@ -76,6 +76,7 @@ export async function uploadFile(
   if (isR2Configured()) {
     await r2UploadFile(storagePath, buffer, contentType || "application/octet-stream", {
       abortSignal: options?.abortSignal,
+      cacheControl: options?.cacheControl,
     });
   } else {
     // Dev-only local fallback. `writeFile` truncates first, so a reader

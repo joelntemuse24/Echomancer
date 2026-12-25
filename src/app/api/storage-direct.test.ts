@@ -187,6 +187,8 @@ describe("GET /api/storage direct R2", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("application/vnd.apple.mpegurl");
     expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cdn-cache-control")).toBe("no-store");
+    expect(response.headers.get("vercel-cdn-cache-control")).toBe("no-store");
     const text = await response.text();
     expect(text).toContain("#EXTM3U");
     expect(text).toContain("live/0000.mp3");

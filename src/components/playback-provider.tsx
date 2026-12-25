@@ -29,6 +29,7 @@ import { elementIsPlaying } from "@/lib/player/element-playback";
 import {
   extendLivePlayback,
   liveBufferedSeconds,
+  livePublishedSeconds,
   liveSessionAttached,
   retargetLiveResume,
   shellMediaClock,
@@ -583,7 +584,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         live,
         elementSeconds: audio.currentTime,
         elementDuration: audio.duration,
-        bufferedSeconds: live ? liveBufferedSeconds(audio) : 0,
+        bufferedSeconds: live
+          ? Math.max(liveBufferedSeconds(audio), livePublishedSeconds(audio))
+          : 0,
         bookOffset: bookOffsetRef.current,
       });
       const report = reportRef.current;
@@ -695,7 +698,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       live,
       elementSeconds: audio.currentTime,
       elementDuration: audio.duration,
-      bufferedSeconds: live ? liveBufferedSeconds(audio) : 0,
+        bufferedSeconds: live
+          ? Math.max(liveBufferedSeconds(audio), livePublishedSeconds(audio))
+          : 0,
       bookOffset: bookOffsetRef.current,
     });
     publishSession(clock.position, clock.duration, elementIsPlaying(audio));
@@ -974,7 +979,9 @@ function MiniPlayer({
         live,
         elementSeconds: audio.currentTime,
         elementDuration: audio.duration,
-        bufferedSeconds: live ? liveBufferedSeconds(audio) : 0,
+        bufferedSeconds: live
+          ? Math.max(liveBufferedSeconds(audio), livePublishedSeconds(audio))
+          : 0,
         bookOffset: bookOffset(),
       });
       setClock((prev) =>

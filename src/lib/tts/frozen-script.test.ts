@@ -99,6 +99,35 @@ describe("frozen script", () => {
     }
   });
 
+  it("returns the opening pack before the rest of a long book is stored", async () => {
+    const jobId = "opening-first-pack";
+    const rawText = Array.from(
+      { length: 60 },
+      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
+    ).join("\n\n");
+    const built = await buildAndPersistFrozenScript(jobId, {
+      rawText,
+      maxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    });
+    expect(built.openingCount).toBe(8);
+    expect(built.sections).toHaveLength(8);
+    expect(built.finishPack).toBeDefined();
+    expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(false);
+    const full = await built.finishPack!;
+    expect(full.sections.length).toBeGreaterThan(8);
+    expect(full.sections.slice(0, 8).map((section) => section.text)).toEqual(
+      built.sections.map((section) => section.text)
+    );
+    await built.persist;
+    const stored = JSON.parse(
+      (await downloadFile(`audiobooks/${jobId}/sections.json`)).toString("utf8")
+    ) as { text: string }[];
+    expect(stored).toHaveLength(full.sections.length);
+  });
+
   it("returns packed sections before sections.json is stored when persist is deferred", async () => {
     const jobId = "defer-persist-section0";
     const rawText = "Opening words introduce the first part. ".repeat(40);
