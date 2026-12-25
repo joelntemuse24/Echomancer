@@ -26,9 +26,6 @@ import android.view.KeyEvent;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
-import androidx.media.AudioAttributesCompat;
-import androidx.media.AudioFocusRequestCompat;
-import androidx.media.AudioManagerCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
 import androidx.media.session.MediaButtonReceiver;
 import java.io.ByteArrayOutputStream;
@@ -54,17 +51,18 @@ public class PlaybackKeepAliveService extends Service {
     public static final String ACTION_DISMISS = "xyz.echomancer.app.playback.DISMISS";
     public static final String ACTION_PLAY = "xyz.echomancer.app.playback.PLAY";
     public static final String ACTION_PAUSE = "xyz.echomancer.app.playback.PAUSE";
-    public static final String ACTION_REWIND_15 = "xyz.echomancer.app.playback.REWIND_15";
-    public static final String ACTION_FORWARD_15 = "xyz.echomancer.app.playback.FORWARD_15";
+    public static final String ACTION_REWIND_10 = "xyz.echomancer.app.playback.REWIND_10";
+    public static final String ACTION_FORWARD_10 = "xyz.echomancer.app.playback.FORWARD_10";
     public static final String ACTION_PREVIOUS = "xyz.echomancer.app.playback.PREVIOUS";
     public static final String ACTION_NEXT = "xyz.echomancer.app.playback.NEXT";
     public static final String ACTION_SYNC = "xyz.echomancer.app.playback.SYNC";
 
     private static final String CHANNEL_ID = "echomancer_playback";
     private static final int NOTIFICATION_ID = 1001;
-    private static final int SKIP_SECONDS = 15;
+    private static final int SKIP_SECONDS = 10;
     private static final int ARTWORK_MAX_BYTES = 1_500_000;
     private static final int ARTWORK_MAX_EDGE = 512;
+    private static final int ARTWORK_MAX_REDIRECTS = 3;
     private static final int CONNECT_TIMEOUT_MS = 4000;
     private static final int READ_TIMEOUT_MS = 4000;
 
@@ -86,10 +84,6 @@ public class PlaybackKeepAliveService extends Service {
     private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
     private PowerManager.WakeLock wakeLock;
     private MediaSessionCompat mediaSession;
-    private AudioManager audioManager;
-    private AudioFocusRequestCompat focusRequest;
-    private boolean resumeOnFocusGain = false;
-    private boolean holdingFocus = false;
     private boolean noisyRegistered = false;
     private boolean foreground = false;
     private String loadedArtworkUrl = "";
@@ -103,7 +97,6 @@ public class PlaybackKeepAliveService extends Service {
                 return;
             }
             if ("playing".equals(playbackState)) {
-                resumeOnFocusGain = false;
                 MainActivity.requestMediaAction("pause", 0);
             }
         }
@@ -117,13 +110,11 @@ public class PlaybackKeepAliveService extends Service {
 
         @Override
         public void onPause() {
-            resumeOnFocusGain = false;
             MainActivity.requestMediaAction("pause", 0);
         }
 
         @Override
         public void onStop() {
-            resumeOnFocusGain = false;
             MainActivity.requestMediaAction("pause", 0);
             clearSession(PlaybackKeepAliveService.this);
         }
@@ -155,9 +146,9 @@ public class PlaybackKeepAliveService extends Service {
 
         @Override
         public void onCustomAction(String action, android.os.Bundle extras) {
-            if (ACTION_REWIND_15.equals(action)) {
+            if (ACTION_REWIND_10.equals(action)) {
                 onRewind();
-            } else if (ACTION_FORWARD_15.equals(action)) {
+            } else if (ACTION_FORWARD_10.equals(action)) {
                 onFastForward();
             }
         }
@@ -315,7 +306,6 @@ public class PlaybackKeepAliveService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = new WeakReference<>(this);
-        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         fallbackArtwork = decodeLauncher();
         ensureSession();
     }
@@ -343,9 +333,9 @@ public class PlaybackKeepAliveService extends Service {
             sessionCallback.onPlay();
         } else if (ACTION_PAUSE.equals(action)) {
             sessionCallback.onPause();
-        } else if (ACTION_REWIND_15.equals(action)) {
+        } else if (ACTION_REWIND_10.equals(action)) {
             sessionCallback.onRewind();
-        } else if (ACTION_FORWARD_15.equals(action)) {
+        } else if (ACTION_FORWARD_10.equals(action)) {
             sessionCallback.onFastForward();
         } else if (ACTION_PREVIOUS.equals(action)) {
             sessionCallback.onSkipToPrevious();
@@ -392,7 +382,6 @@ public class PlaybackKeepAliveService extends Service {
     private void enterPlaying(Notification notification) {
         startForegroundInternal(notification);
         acquireWakeLock();
-        requestFocus();
         registerNoisy();
     }
 
@@ -406,9 +395,6 @@ public class PlaybackKeepAliveService extends Service {
         foreground = false;
         releaseWakeLock();
         unregisterNoisy();
-        if (!resumeOnFocusGain) {
-            abandonFocus();
-        }
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.notify(NOTIFICATION_ID, notification);
     }
@@ -432,10 +418,8 @@ public class PlaybackKeepAliveService extends Service {
         sessionActive = false;
         fallbackPlaying = false;
         playbackState = "none";
-        resumeOnFocusGain = false;
         releaseWakeLock();
         unregisterNoisy();
-        abandonFocus();
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
@@ -530,15 +514,15 @@ public class PlaybackKeepAliveService extends Service {
             .setState(playback, Math.max(0, Math.round(position * 1000.0)), (float) (rate > 0 ? rate : 1))
             .addCustomAction(
                 new PlaybackStateCompat.CustomAction.Builder(
-                    ACTION_REWIND_15,
-                    "Rewind 15 seconds",
+                    ACTION_REWIND_10,
+                    "Rewind 10s",
                     R.drawable.ic_media_rewind
                 ).build()
             )
             .addCustomAction(
                 new PlaybackStateCompat.CustomAction.Builder(
-                    ACTION_FORWARD_15,
-                    "Forward 15 seconds",
+                    ACTION_FORWARD_10,
+                    "Forward 10s",
                     R.drawable.ic_media_forward
                 ).build()
             )
@@ -575,41 +559,55 @@ public class PlaybackKeepAliveService extends Service {
         HttpURLConnection connection = null;
         try {
             URL url = new URL(artworkUrl);
-            if (!"https".equals(url.getProtocol())) return null;
-            connection = (HttpURLConnection) url.openConnection();
-            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(READ_TIMEOUT_MS);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept", "image/*");
-            int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) return null;
-            InputStream in = connection.getInputStream();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int read;
-            int total = 0;
-            try {
-                while ((read = in.read(buf)) != -1) {
-                    total += read;
-                    if (total > ARTWORK_MAX_BYTES) return null;
-                    out.write(buf, 0, read);
+            for (int hop = 0; hop <= ARTWORK_MAX_REDIRECTS; hop++) {
+                if (!"https".equals(url.getProtocol())) return null;
+                if (connection != null) {
+                    connection.disconnect();
+                    connection = null;
                 }
-            } finally {
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                connection.setReadTimeout(READ_TIMEOUT_MS);
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("Accept", "image/*");
+                int status = connection.getResponseCode();
+                if (isArtworkRedirect(status)) {
+                    if (hop == ARTWORK_MAX_REDIRECTS) return null;
+                    String location = connection.getHeaderField("Location");
+                    if (location == null || location.isEmpty()) return null;
+                    url = new URL(url, location);
+                    continue;
+                }
+                if (status < 200 || status >= 300) return null;
+                InputStream in = connection.getInputStream();
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int read;
+                int total = 0;
                 try {
-                    in.close();
-                } catch (Exception ignored) {
+                    while ((read = in.read(buf)) != -1) {
+                        total += read;
+                        if (total > ARTWORK_MAX_BYTES) return null;
+                        out.write(buf, 0, read);
+                    }
+                } finally {
+                    try {
+                        in.close();
+                    } catch (Exception ignored) {
+                    }
                 }
+                byte[] bytes = out.toByteArray();
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                int sample = 1;
+                int edge = Math.max(bounds.outWidth, bounds.outHeight);
+                while (edge / sample > ARTWORK_MAX_EDGE) sample *= 2;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = Math.max(1, sample);
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
             }
-            byte[] bytes = out.toByteArray();
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-            int sample = 1;
-            int edge = Math.max(bounds.outWidth, bounds.outHeight);
-            while (edge / sample > ARTWORK_MAX_EDGE) sample *= 2;
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = Math.max(1, sample);
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            return null;
         } catch (Exception e) {
             Log.w(TAG, "Artwork download failed", e);
             return null;
@@ -618,63 +616,19 @@ public class PlaybackKeepAliveService extends Service {
         }
     }
 
+    private static boolean isArtworkRedirect(int status) {
+        return status == HttpURLConnection.HTTP_MOVED_PERM
+            || status == HttpURLConnection.HTTP_MOVED_TEMP
+            || status == HttpURLConnection.HTTP_SEE_OTHER
+            || status == 307
+            || status == 308;
+    }
+
     private Bitmap decodeLauncher() {
         try {
             return BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
         } catch (RuntimeException e) {
             return null;
-        }
-    }
-
-    private void requestFocus() {
-        if (audioManager == null || holdingFocus) return;
-        AudioAttributesCompat attrs = new AudioAttributesCompat.Builder()
-            .setUsage(AudioAttributesCompat.USAGE_MEDIA)
-            .setContentType(AudioAttributesCompat.CONTENT_TYPE_SPEECH)
-            .build();
-        focusRequest = new AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(attrs)
-            .setWillPauseWhenDucked(true)
-            .setOnAudioFocusChangeListener(this::onAudioFocusChange, handler)
-            .build();
-        int result = AudioManagerCompat.requestAudioFocus(audioManager, focusRequest);
-        holdingFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
-    }
-
-    private void abandonFocus() {
-        if (audioManager == null || focusRequest == null || !holdingFocus) {
-            holdingFocus = false;
-            return;
-        }
-        try {
-            AudioManagerCompat.abandonAudioFocusRequest(audioManager, focusRequest);
-        } catch (RuntimeException ignored) {
-        }
-        holdingFocus = false;
-    }
-
-    private void onAudioFocusChange(int change) {
-        if (change == AudioManager.AUDIOFOCUS_LOSS) {
-            resumeOnFocusGain = false;
-            holdingFocus = false;
-            if ("playing".equals(playbackState)) {
-                MainActivity.requestMediaAction("pause", 0);
-            }
-            return;
-        }
-        if (
-            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-                || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
-        ) {
-            if ("playing".equals(playbackState)) {
-                resumeOnFocusGain = true;
-                MainActivity.requestMediaAction("pause", 0);
-            }
-            return;
-        }
-        if (change == AudioManager.AUDIOFOCUS_GAIN && resumeOnFocusGain) {
-            resumeOnFocusGain = false;
-            MainActivity.requestMediaAction("play", 0);
         }
     }
 
@@ -775,13 +729,13 @@ public class PlaybackKeepAliveService extends Service {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(R.drawable.ic_media_rewind, "Rewind 15 seconds", serviceIntent(1, ACTION_REWIND_15))
+            .addAction(R.drawable.ic_media_rewind, "Rewind 10s", serviceIntent(1, ACTION_REWIND_10))
             .addAction(
                 playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play,
                 playing ? "Pause" : "Play",
                 serviceIntent(2, playing ? ACTION_PAUSE : ACTION_PLAY)
             )
-            .addAction(R.drawable.ic_media_forward, "Forward 15 seconds", serviceIntent(3, ACTION_FORWARD_15))
+            .addAction(R.drawable.ic_media_forward, "Forward 10s", serviceIntent(3, ACTION_FORWARD_10))
             .addAction(R.drawable.ic_media_previous, "Previous", serviceIntent(4, ACTION_PREVIOUS))
             .addAction(R.drawable.ic_media_next, "Next", serviceIntent(5, ACTION_NEXT));
         if (art != null) builder.setLargeIcon(art);
@@ -807,7 +761,6 @@ public class PlaybackKeepAliveService extends Service {
         running = false;
         releaseWakeLock();
         unregisterNoisy();
-        abandonFocus();
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();

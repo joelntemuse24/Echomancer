@@ -90,8 +90,9 @@ tracked (`src/lib/player/audio-graph.ts`) and resumed before a shell Play.
 The Capacitor APK is the native path. Android WebView does not expose
 `navigator.mediaSession` to the system player, so the shell mirrors the same
 book state onto `PlaybackKeepAliveService`. That service publishes a
-MediaStyle notification and lock-screen controls, and keeps a paused card
-visible until the listener dismisses it.
+MediaStyle notification and lock-screen controls with 10-second skip, leaves
+audio focus with the WebView player, and keeps a paused card visible until
+the listener dismisses it.
 
 For uninterrupted background playback over hours in a mobile browser, an
 audio-book listener needs a native app or a downloaded file played by the

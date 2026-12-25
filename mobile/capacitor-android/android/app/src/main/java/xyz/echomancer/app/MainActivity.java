@@ -386,8 +386,8 @@ public class MainActivity extends BridgeActivity {
                         "window.__echomancerMediaAction(a,d);return;}" +
                         "var m=document.querySelector('audio,video');if(!m)return;" +
                         "try{if(a==='play'){m.play();}else if(a==='pause'||a==='stop'){m.pause();}" +
-                        "else if(a==='seekbackward'){m.currentTime=Math.max(0,(m.currentTime||0)-(v||15));}" +
-                        "else if(a==='seekforward'){m.currentTime=(m.currentTime||0)+(v||15);}" +
+                        "else if(a==='seekbackward'){m.currentTime=Math.max(0,(m.currentTime||0)-(v||10));}" +
+                        "else if(a==='seekforward'){m.currentTime=(m.currentTime||0)+(v||10);}" +
                         "else if(a==='seekto'){m.currentTime=Math.max(0,v);}}catch(e){}" +
                         "})();";
                     activity.getBridge().getWebView().evaluateJavascript(js, null);

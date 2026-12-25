@@ -3000,7 +3000,8 @@ does not publish it to the lock screen. `PlaybackProvider` therefore also
 mirrors metadata, playback state, and the playhead onto
 `window.EchomancerNative` (`src/lib/player/native-media-session.ts`).
 `PlaybackKeepAliveService` owns a `MediaSessionCompat` and a MediaStyle
-notification with rewind/play/pause/forward and chapter skip. A paused book
+notification with 10-second rewind/forward, play/pause, and chapter skip.
+Audio focus stays with the WebView player. A paused book
 keeps that card until Close, swipe-dismiss, or Stop. The downloaded MP3 carries the same
 chapters as ID3v2.3 CHAP frames: finalize muxes an ffmetadata1 chapter file
 in with `-c copy` (one fast pass, no extra encode); a mux failure ships the

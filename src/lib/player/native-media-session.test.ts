@@ -161,12 +161,12 @@ describe("native media session bridge", () => {
     expect(typeof window.__echomancerMediaAction).toBe("function");
     window.__echomancerMediaAction?.("play", {});
     window.__echomancerMediaAction?.("seekto", { seekTime: 42 });
-    window.__echomancerMediaAction?.("seekforward", { seekOffset: 15 });
+    window.__echomancerMediaAction?.("seekforward", { seekOffset: 10 });
     window.__echomancerMediaAction?.("unknown", {});
     expect(seen).toEqual([
       { action: "play", detail: {} },
       { action: "seekto", detail: { seekTime: 42 } },
-      { action: "seekforward", detail: { seekOffset: 15 } },
+      { action: "seekforward", detail: { seekOffset: 10 } },
     ]);
     uninstall();
     expect(window.__echomancerMediaAction).toBeUndefined();
