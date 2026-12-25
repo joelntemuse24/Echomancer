@@ -64,6 +64,16 @@ describe("parseOutline", () => {
     expect(parsed?.pageStarts).toBeUndefined();
   });
 
+  it("keeps a structured block outline and its offsets", () => {
+    const hint: ChapterHint = {
+      source: "mobi-toc",
+      titles: [{ title: "Chapter One", level: 1 }],
+      blockOutline: [{ title: "Chapter One", level: 1, blockIndex: 3 }],
+      blockStart: [0, 12, 40, 88],
+    };
+    expect(roundTrip(hint)).toEqual(hint);
+  });
+
   it("accepts a minimal hint", () => {
     expect(roundTrip({ source: "heading-lines", titles: [] })).toEqual({
       source: "heading-lines",

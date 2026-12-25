@@ -36,6 +36,9 @@ export type PdfLine = {
   why?: string;
   /** Distance to the next line toward the body. Set before body lines are dropped. */
   gap?: number;
+  /** Left and right edges of the line, kept after items are compacted. */
+  x0?: number;
+  x1?: number;
   /** Every glyph on this line is rotated. */
   rotated?: boolean;
   /**
@@ -48,6 +51,7 @@ export type PdfLine = {
 
 export type PdfPage = {
   height: number;
+  width?: number;
   items: PdfTextItem[];
   lines: PdfLine[];
   /** Item-order text. Edge lines point at `lines`; body lines are inlined. */
@@ -69,7 +73,7 @@ export type FurnitureBlock = {
 type PdfDoc = {
   numPages: number;
   getPage: (n: number) => Promise<{
-    getViewport: (opts: { scale: number }) => { height: number };
+    getViewport: (opts: { scale: number }) => { height: number; width: number };
     getTextContent: () => Promise<{ items: unknown[] }>;
     cleanup?: () => void;
   }>;
@@ -273,6 +277,7 @@ export function compactPage(page: PdfPage): PdfPage {
   for (const line of page.lines) line.items = [];
   return {
     height: page.height,
+    ...(page.width != null ? { width: page.width } : {}),
     items: [],
     lines: page.lines,
     flow,
@@ -310,7 +315,8 @@ export function isRuleOrEmptyLine(text: string): boolean {
 
 export function pageFromItems(
   items: PdfTextItem[],
-  height: number
+  height: number,
+  width?: number
 ): PdfPage {
   const vis = items.filter((item) => item.s.trim()).sort((a, b) => b.y - a.y || a.x - b.x);
   const lines: PdfLine[] = [];
@@ -328,8 +334,12 @@ export function pageFromItems(
     line.text = line.items.map((item) => item.s).join(" ").replace(/\s+/g, " ").trim();
     line.rotated = line.items.length > 0 && line.items.every((item) => item.rotated);
     line.rule = isRuleOrEmptyLine(line.text);
+    const first = line.items[0];
+    const last = line.items[line.items.length - 1];
+    if (first) line.x0 = first.x;
+    if (last) line.x1 = last.x + Math.max(last.h, 1);
   }
-  return { height, items, lines };
+  return { height, ...(width != null ? { width } : {}), items, lines };
 }
 
 export async function extractPdfPages(pdf: PdfDoc): Promise<PdfPage[]> {
@@ -356,7 +366,7 @@ export async function extractPdfPages(pdf: PdfDoc): Promise<PdfPage[]> {
         ...(skew > 0.5 ? { rotated: true } : {}),
       }];
     });
-    const laid = pageFromItems(items, viewport.height);
+    const laid = pageFromItems(items, viewport.height, viewport.width);
     stampTallHeadings(laid);
     pages.push(compactPage(laid));
     page.cleanup?.();

@@ -28,6 +28,8 @@ import {
   toTitleCase,
 } from "@/lib/tts/normalize-speakable";
 import { paragraphSpans as splitParagraphSpans } from "@/lib/paragraph-spans";
+import { headingFlagsWithoutFrontMatter, isCatalogingLine } from "@/lib/front-matter";
+import { isHeuristicChapterSource, outlineLooksDegenerate } from "@/lib/chapter-guard";
 
 export const CHAPTERS_JSON_NAME = "chapters.json";
 export const CHAPTERS_VERSION = 1;
@@ -44,6 +46,10 @@ export type ChapterSource =
   | "heading-lines"
   | "printed-toc"
   | "ai"
+  /** Kindle MOBI6 / KF8 table of contents, resolved to HTML blocks. */
+  | "mobi-toc"
+  /** Bookmarkless PDF headings from font size, spacing, and centering. */
+  | "pdf-layout"
   /** Labelled length-based parts, for a book with no headings at all. */
   | "sections"
   | "none";
@@ -399,10 +405,16 @@ export function chaptersForNarration(
     }
     // Styled headings (DOCX, EPUB nav, a validated outline) already passed
     // a source that names them. Shape filters must not drop "2.1 Subscriptions".
+    // Cataloging and CIP lines are still packaging, even when a PDF outline
+    // listed them as bookmarks.
     if (opts?.trusted) {
+      if (isDiscardedChapterTitle(raw) || isCatalogingLine(raw) || isCatalogingLine(title)) {
+        continue;
+      }
       kept.push(chapter);
       continue;
     }
+    if (isCatalogingLine(raw) || isCatalogingLine(title)) continue;
     if (isDiscardedChapterTitle(raw)) continue;
     const following = chapterFollowing(spoken, chapter, chapters[i + 1]);
     if (!bodyStarted) {
@@ -912,7 +924,11 @@ export function chaptersFromHeadingLines(spoken: string): ChaptersDocument {
     ...span,
     para: span.text.replace(/\s+/g, " ").trim(),
   }));
-  const flags = playbackHeadingFlags(spans.map((span) => span.para));
+  const flags = headingFlagsWithoutFrontMatter(
+    text,
+    spans.map((span) => span.para),
+    playbackHeadingFlags(spans.map((span) => span.para))
+  );
   const chapters = headingChaptersFromSpans(spans, flags, text.length);
   const bounded = withPartContext(
     chaptersForNarration(dropRepeated(chapters, text.length), text)
@@ -943,7 +959,12 @@ export function headingLineCandidates(spoken: string): {
     ...span,
     para: span.text.replace(/\s+/g, " ").trim(),
   }));
-  return { spans, flags: playbackHeadingFlags(spans.map((span) => span.para)), textLength: text.length };
+  const paras = spans.map((span) => span.para);
+  return {
+    spans,
+    flags: headingFlagsWithoutFrontMatter(text, paras, playbackHeadingFlags(paras)),
+    textLength: text.length,
+  };
 }
 
 export function headingChaptersFromFlags(
@@ -956,7 +977,12 @@ export function headingChaptersFromFlags(
     ...span,
     para: span.text.replace(/\s+/g, " ").trim(),
   }));
-  const chapters = headingChaptersFromSpans(spans, flags, text.length);
+  const masked = headingFlagsWithoutFrontMatter(
+    text,
+    spans.map((span) => span.para),
+    flags
+  );
+  const chapters = headingChaptersFromSpans(spans, masked, text.length);
   const bounded = withPartContext(
     chaptersForNarration(dropRepeated(chapters, text.length), text)
   );
@@ -1178,7 +1204,10 @@ function resolveChaptersInner(spoken: string, hint: ChapterHint): ChaptersDocume
   if (
     (hint.source === "epub-spine" ||
       hint.source === "pdf-outline" ||
-      hint.source === "docx-heading") &&
+      hint.source === "docx-heading" ||
+      hint.source === "mobi-toc" ||
+      hint.source === "html-heading" ||
+      hint.source === "pdf-layout") &&
     hint.titles.length > 0
   ) {
     const titles = hint.titles.map((title) => {
@@ -1190,6 +1219,12 @@ function resolveChaptersInner(spoken: string, hint: ChapterHint): ChaptersDocume
     });
     aligned = dropIfOneGiantTitle(alignTitles(spoken, titles, hint.source, hint.pageStarts));
     const alignedCount = countChapterNodes(aligned.chapters);
+    // A structured outline that resolved at least two chapters stays. Heading
+    // lines may add unlisted front/back matter; they never replace the source.
+    if (alignedCount >= 2) {
+      const fromLines = dropIfOneGiantTitle(chaptersFromHeadingLines(spoken));
+      return mergeUnlistedMatter(aligned, fromLines);
+    }
     if (alignedCount > 0 && alignedCount * 2 >= hint.titles.length) {
       const fromLines = dropIfOneGiantTitle(chaptersFromHeadingLines(spoken));
       return mergeUnlistedMatter(aligned, fromLines);
@@ -1318,7 +1353,10 @@ function legacyResolveChapters(spoken: string, hint: ChapterHint): ChaptersDocum
   if (
     (hint.source === "epub-spine" ||
       hint.source === "pdf-outline" ||
-      hint.source === "docx-heading") &&
+      hint.source === "docx-heading" ||
+      hint.source === "mobi-toc" ||
+      hint.source === "html-heading" ||
+      hint.source === "pdf-layout") &&
     hint.titles.length > 0
   ) {
     const aligned = dropIfOneGiantTitle(legacyAlignTitles(spoken, hint.titles, hint.source));
@@ -1344,7 +1382,14 @@ export function resolveChapters(spoken: string, hint: ChapterHint): ChaptersDocu
   // top level is the chapter list with the source's sub-headings under it.
   const titled = dropFurnitureTitles(doc.chapters);
   const kept = titled.length > 0 ? titled : doc.chapters;
-  return { ...doc, chapters: normaliseChapterLevels(kept) };
+  const leveled = { ...doc, chapters: normaliseChapterLevels(kept) };
+  if (
+    isHeuristicChapterSource(leveled.source) &&
+    outlineLooksDegenerate(spoken, leveled.chapters)
+  ) {
+    return chaptersFromLength(spoken);
+  }
+  return leveled;
 }
 
 /**
@@ -1446,6 +1491,8 @@ export function parseChaptersDocument(raw: string): ChaptersDocument | null {
       parsed.source === "heading-lines" ||
       parsed.source === "printed-toc" ||
       parsed.source === "ai" ||
+      parsed.source === "mobi-toc" ||
+      parsed.source === "pdf-layout" ||
       parsed.source === "none"
         ? parsed.source
         : "none";

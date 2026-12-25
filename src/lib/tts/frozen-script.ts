@@ -779,9 +779,21 @@ export async function buildAndPersistFrozenScript(
       source: chaptersDoc?.source ?? "heading-lines",
       titles: hints(chaptersDoc?.chapters ?? []),
     });
-    // A stored outline that fails the check is still kept when the rebuild
-    // fails it too: the source's own labels beat a worsened guess.
-    if (!chaptersDoc || hasValidChapterStructure(rawText, rebuilt)) {
+    const structured = new Set([
+      "epub-spine",
+      "pdf-outline",
+      "docx-heading",
+      "html-heading",
+      "mobi-toc",
+    ]);
+    // A stored structured outline is never replaced by heading-line guesses.
+    if (
+      chaptersDoc &&
+      structured.has(chaptersDoc.source) &&
+      chaptersDoc.chapters.length >= 2
+    ) {
+      // keep the extract-time outline
+    } else if (!chaptersDoc || hasValidChapterStructure(rawText, rebuilt)) {
       chaptersDoc = rebuilt;
     }
   }

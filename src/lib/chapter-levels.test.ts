@@ -105,6 +105,23 @@ describe("demoteSubsections", () => {
     expect(levels["Book Two · Chapter I"]).toBe(2);
   });
 
+  it("nests Parts under Volume in a flat multi-volume list", () => {
+    const ranked = demoteSubsections([
+      entry("Volume One"),
+      entry("Part One"),
+      entry("Chapter 1"),
+      entry("Volume Two"),
+      entry("Notice"),
+      entry("Part One"),
+      entry("Part Two"),
+    ]);
+    expect(ranked[0]?.level).toBe(1);
+    expect(ranked[1]?.level).toBe(2);
+    expect(ranked[3]?.level).toBe(1);
+    expect(ranked[5]?.level).toBe(2);
+    expect(ranked[6]?.level).toBe(2);
+  });
+
   it("leaves a plain chapter list flat", () => {
     const entries = [entry("Chapter One"), entry("Chapter Two"), entry("Chapter Three")];
     expect(demoteSubsections(entries).every((item) => item.level === 1)).toBe(true);

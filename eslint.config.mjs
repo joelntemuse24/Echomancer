@@ -17,6 +17,7 @@ const eslintConfig = defineConfig([
     // A pm2 app file: CommonJS by contract, like scripts/oracle's. It is
     // config, not project source, and `require` is how pm2 loads it.
     "scripts/kokoro/*.cjs",
+    "src/lib/vendor/**",
   ]),
 ]);
 

@@ -26,6 +26,8 @@ const SOURCES: readonly ChapterSource[] = [
   "printed-toc",
   "ai",
   "sections",
+  "mobi-toc",
+  "pdf-layout",
   "none",
 ];
 
@@ -80,11 +82,24 @@ export function parseOutline(raw: string): ChapterHint | null {
     }
   }
 
+  const blockOutline: NonNullable<ChapterHint["blockOutline"]> = [];
+  if (Array.isArray(h.blockOutline)) {
+    for (const entry of h.blockOutline) {
+      if (!entry || typeof entry !== "object") continue;
+      const row = entry as Record<string, unknown>;
+      if (typeof row.title !== "string" || typeof row.level !== "number") continue;
+      if (typeof row.blockIndex !== "number" || !Number.isInteger(row.blockIndex)) continue;
+      blockOutline.push({ title: row.title, level: row.level, blockIndex: row.blockIndex });
+    }
+  }
+
   return {
     source: source as ChapterSource,
     titles,
     ...(isNumberArray(h.pageStarts) ? { pageStarts: h.pageStarts } : {}),
     ...(isStringArray(h.tocLines) ? { tocLines: h.tocLines } : {}),
     ...(isStringArray(h.pageProbes) ? { pageProbes: h.pageProbes } : {}),
+    ...(blockOutline.length > 0 ? { blockOutline } : {}),
+    ...(isNumberArray(h.blockStart) ? { blockStart: h.blockStart } : {}),
   };
 }

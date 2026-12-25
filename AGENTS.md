@@ -1281,9 +1281,20 @@ blocks and keeps the regexes.
 - HTML uses `@mozilla/readability` for region choice and keeps `h1`–`h6` as
   heading blocks, so a Wikipedia article or a Gutenberg HTML book gets chapters.
 - PDF uses the embedded `getOutline()` first, each destination resolved to the
-  block on its page whose heading matches. No PyMuPDF.
+  block on its page whose heading matches. No PyMuPDF. A flat outline that
+  prints `Volume Two` then `Part One` nests the Part under the Volume.
+  Bookmarkless PDFs fall back to layout headings (`pdf-layout`): a line taller
+  than the document body, or centered and set apart, after furniture, CIP, and
+  printed-TOC lines are excluded.
+- Kindle (`MOBI`/`AZW`/`AZW3`/`KF8`) is parsed natively from the vendored
+  foliate-js `mobi.js` (MIT). MOBI6 `a[filepos]` TOCs and KF8 NCX trees become
+  `mobi-toc` block markers. DRM-encrypted files fail with a clear error.
 - Plain text strips the Gutenberg header/footer, keeps the body's headings, and
-  a printed contents page may only CONFIRM them. A book with no markers at all
+  a printed contents page may only CONFIRM them. Copyright/CIP lines and a
+  dense printed contents region are masked before heading detection. A
+  heuristic outline that bunches in the first 0.5% of the book, or lets one
+  chapter swallow more than 75% while the rest sit in the last 10%, degrades
+  to labelled length parts. A book with no markers at all
   (Ulysses) gets labelled length parts (`source: "sections"`), never invented
   titles.
 - `CHAPTER_CLASSIFIER=1` adds a local zero-shot model
@@ -1296,7 +1307,7 @@ the model's effect.
 
 **A valid outline is never sent to the model.** `hasValidChapterStructure`
 accepts `epub-spine`, `pdf-outline`, `printed-toc`, `ai`, `docx-heading`,
-`html-heading`, `heading-lines` **and `sections`**, so a book the deterministic
+`html-heading`, `mobi-toc`, `pdf-layout`, `heading-lines` **and `sections`**, so a book the deterministic
 detector chapters correctly is not passed to the model. Pass `forceAi` to override (the rechapter script
 does). A book with fewer than two detected chapters has no valid structure, so
 AI chaptering still runs for genuinely unmarked prose. Printed-contents

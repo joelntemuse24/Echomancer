@@ -80,6 +80,18 @@ export function hasContainerLines(entries: BlockOutlineEntry[]): boolean {
 }
 
 /**
+ * Rank of a container. Volume and Book sit above Part, so a flat list that
+ * prints `Volume Two` then `Part One` nests the Part under the Volume instead
+ * of listing them as siblings.
+ */
+export function containerRank(title: string): number {
+  if (!isContainerLine(title)) return 0;
+  const t = title.trim();
+  if (/^(?:volume|book)\b/i.test(t)) return 1;
+  return 2;
+}
+
+/**
  * Re-level the entries so the top level is the chapter list.
  *
  * Returns a new array: `level: 1` entries are chapters and `level: 2` are their
@@ -125,10 +137,29 @@ export function demoteSubsections(
   }));
   if (byDepth.some((entry) => entry.level === 2)) return byDepth;
 
-  // 4. A flat list with Book/Part containers: the container is the chapter and
-  //    everything until the next container is its child. A leading chapter with
-  //    no container above it stays top-level (a Preface before Book One).
+  // 4. A flat list with Book/Part/Volume containers. Volume and Book are the
+  //    top level when both ranks appear (`Volume Two` then `Part One`). A
+  //    Book-only or Part-only list keeps the previous rule: the container is
+  //    the chapter and everything until the next container is its child.
+  //    A leading chapter with no container above it stays top-level.
   if (hasContainerLines(entries)) {
+    const ranks = entries.map((entry) => containerRank(entry.title));
+    const hasOuter = ranks.some((rank) => rank === 1);
+    const hasInner = ranks.some((rank) => rank === 2);
+    if (hasOuter && hasInner) {
+      let openOuter = false;
+      return entries.map((entry) => {
+        const rank = containerRank(entry.title);
+        if (rank === 1) {
+          openOuter = true;
+          return { ...entry, level: 1 };
+        }
+        if (rank === 2) {
+          return { ...entry, level: openOuter ? 2 : 1 };
+        }
+        return { ...entry, level: openOuter ? 2 : 1 };
+      });
+    }
     let inside = false;
     return entries.map((entry) => {
       if (isContainerLine(entry.title)) {

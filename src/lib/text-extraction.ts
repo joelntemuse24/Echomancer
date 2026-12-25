@@ -9,8 +9,7 @@
  *   - DOCX (via mammoth)
  *   - TXT  (raw UTF-8 read)
  *   - RTF  (stripped via regex — no external dep needed)
- *   - MOBI / AZW3 / AZW4 — not natively parseable in Node;
- *     requires Calibre's ebook-convert on the server. Falls back with a clear error.
+ *   - MOBI / AZW / AZW3 / KF8 — native parser (vendored foliate-js, MIT)
  */
 
 import type { ChapterHint } from "@/lib/book-chapters";
@@ -34,6 +33,7 @@ import {
 import { normalizeSourceText } from "@/lib/source-text";
 import { blockForPdfPage, pdfBlocksFromPages } from "@/lib/pdf-blocks";
 import { locateBlockStarts } from "@/lib/block-projection";
+import { extractKindle, KINDLE_DRM_MESSAGE, KINDLE_EMPTY_MESSAGE } from "@/lib/kindle-extract";
 
 export { MIN_EXTRACTED_CHARS } from "@/lib/document-formats";
 
@@ -200,12 +200,12 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
     const pdf = await getDocumentProxy(bytes);
     parsed = true;
     const laid = await extractPdfPages(pdf);
-    // The body text and the chapter blocks read the same laid-out pages, so an
-    // outline destination resolves to a block instead of a page offset that has
-    // to be re-searched in the prose. `blocksForPdfPages` only reads text and
-    // line heights; the heavy item records are already gone.
+    // Furniture is marked before blocks, so a running head or page number is
+    // not classified as a heading. The body text and the chapter blocks then
+    // read the same laid-out pages.
+    const furniture = markFurniture(laid);
     blocks = pdfBlocksFromPages(laid);
-    const pageTexts = bodyTextByPage(markFurniture(laid));
+    const pageTexts = bodyTextByPage(furniture);
     const unwrappedPages = unwrapPdfPagesDetailed(pageTexts);
     unwrapped = unwrappedPages.text;
     exactPageStarts = unwrappedPages.pageStarts;
@@ -249,22 +249,44 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
   // A PDF's embedded outline is its own chapter list. Resolve each destination
   // to the block it starts at, so the outline does not have to be re-found in
   // the prose — which is how a destination used to land on the contents page.
-  //
-  // No outline: the blocks stay unused and the existing printed-contents and
-  // heading-line paths run. A PDF has no markup saying which line is a title,
-  // so a heading list guessed from layout is not a substitute for the outline.
-  if (blocks && blocks.length > 0 && outline.length >= 2) {
+  if (blocks && blocks.length > 0) {
     const blockStart = locateBlockStarts(text, blocks);
-    const resolved: BlockOutlineEntry[] = [];
-    for (const entry of outline) {
-      if (typeof entry.pageIndex !== "number") continue;
-      const blockIndex = blockForPdfPage(blocks, entry.pageIndex, entry.title);
-      if (blockIndex < 0) continue;
-      resolved.push({ title: entry.title, level: entry.level, blockIndex });
+    if (outline.length >= 2) {
+      const resolved: BlockOutlineEntry[] = [];
+      for (const entry of outline) {
+        if (typeof entry.pageIndex !== "number") continue;
+        const blockIndex = blockForPdfPage(blocks, entry.pageIndex, entry.title);
+        if (blockIndex < 0) continue;
+        resolved.push({ title: entry.title, level: entry.level, blockIndex });
+      }
+      if (resolved.length >= 2) {
+        return { text, hint, blocks, outline: resolved, blockStart };
+      }
     }
-    if (resolved.length >= 2) {
-      return { text, hint, blocks, outline: resolved, blockStart };
+    // No usable outline: layout headings (taller, spaced, or centered lines)
+    // are the fallback. Printed TOC rows and cataloging lines were already
+    // refused when the blocks were built.
+    const layout = headingBlocks(blocks)
+      .filter((heading) => heading.title.trim().length > 0)
+      .map((heading) => ({
+        title: heading.title,
+        level: heading.level,
+        blockIndex: heading.blockIndex,
+      }));
+    if (layout.length >= 2) {
+      return {
+        text,
+        hint: {
+          ...hint,
+          source: "pdf-layout",
+          titles: layout.map((entry) => ({ title: entry.title, level: entry.level })),
+        },
+        blocks,
+        outline: layout,
+        blockStart,
+      };
     }
+    return { text, hint, blocks, blockStart };
   }
   return { text, hint };
 }
@@ -816,9 +838,12 @@ function extractRTF(bytes: Uint8Array): Promise<ExtractedDocument> {
 
 // ── MOBI / AZW ─────────────────────────────────────────────────────────
 
-async function extractMOBI(bytes: Uint8Array, fileName: string): Promise<ExtractedDocument> {
-  // Calibre is Node-only. Cloudflare Workers (and Vercel without
-  // ebook-convert) get a clear convert-first error — never child_process.
+async function extractMobiWithCalibre(
+  bytes: Uint8Array,
+  fileName: string
+): Promise<ExtractedDocument | null> {
+  // Last resort when the native parser cannot read the file. Calibre flattens
+  // the book to text, so this path has no TOC. DRM files never reach here.
   let exec: typeof import("child_process").exec;
   let promisify: typeof import("util").promisify;
   let fs: typeof import("fs");
@@ -831,47 +856,57 @@ async function extractMOBI(bytes: Uint8Array, fileName: string): Promise<Extract
     path = await import("path");
     os = await import("os");
   } catch {
-    throw new Error(
-      "Use EPUB or PDF."
-    );
+    return null;
   }
 
   const execAsync = promisify(exec);
-
-  // Check if ebook-convert is available
   try {
     await execAsync("ebook-convert --version", { timeout: 5_000 });
   } catch {
-    throw new Error(
-      "Use EPUB or PDF."
-    );
+    return null;
   }
 
   const tempDir = path.join(os.tmpdir(), `echomancer_mobi_${Date.now()}`);
   fs.mkdirSync(tempDir, { recursive: true });
-
   try {
     const inputPath = path.join(tempDir, fileName.replace(/[^a-zA-Z0-9._-]/g, "_"));
     const outputPath = path.join(tempDir, "output.txt");
-
     fs.writeFileSync(inputPath, Buffer.from(bytes));
-
     await execAsync(`ebook-convert "${inputPath}" "${outputPath}"`, {
       timeout: 60_000,
     });
-
     const text = fs.readFileSync(outputPath, "utf-8");
-    if (!text.trim()) {
-      throw new Error("ebook-convert produced empty output. The MOBI file may be DRM-protected.");
-    }
+    if (!text.trim()) return null;
     return {
       text: normalizeExtractedText(text),
       hint: headingLinesHint(),
     };
+  } catch {
+    return null;
   } finally {
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch {}
+    } catch {
+      // Temp cleanup is best-effort.
+    }
+  }
+}
+
+async function extractMOBI(bytes: Uint8Array, fileName: string): Promise<ExtractedDocument> {
+  try {
+    const extracted = await extractKindle(bytes);
+    return {
+      text: extracted.text,
+      hint: extracted.hint,
+      blocks: extracted.blocks,
+      outline: extracted.outline,
+      blockStart: extracted.blockStart,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message === KINDLE_DRM_MESSAGE) throw err;
+    const fallback = await extractMobiWithCalibre(bytes, fileName);
+    if (fallback) return fallback;
+    throw new Error(KINDLE_EMPTY_MESSAGE);
   }
 }
 
