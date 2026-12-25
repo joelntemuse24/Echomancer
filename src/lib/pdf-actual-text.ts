@@ -65,6 +65,8 @@ const PDF_DOC_ENCODING_80: Record<number, number> = {
  * Replace each marked-content span with its ActualText. `spans` is one entry
  * per BMC/BDC, in the same order pdf.js emits them. A count mismatch leaves
  * the text items unchanged so a partial parse cannot assign the wrong letters.
+ * Empty items and whitespace-only items stay in place, including an empty
+ * item whose `hasEOL` is the line break in front of a ligature.
  */
 export function applyMarkedActualText(
   items: unknown[],
@@ -86,9 +88,13 @@ export function applyMarkedActualText(
       frame.held = [];
       return;
     }
-    const first = frame.held[0];
-    const last = frame.held[frame.held.length - 1];
-    const original = frame.held
+    const glyphs = frame.held.filter((held) => !isSpacerItem(held));
+    if (glyphs.length === 0) {
+      out.push(...frame.held);
+      frame.held = [];
+      return;
+    }
+    const original = glyphs
       .map((held) =>
         held && typeof held === "object" && "str" in held && typeof held.str === "string"
           ? held.str
@@ -100,11 +106,23 @@ export function applyMarkedActualText(
     let text = frame.actual;
     if (lead && !/^\s/.test(text)) text = lead + text;
     if (trail && !/\s$/.test(text)) text += trail;
-    const eol =
-      last && typeof last === "object" && "hasEOL" in last ? Boolean(last.hasEOL) : false;
-    out.push(
-      first && typeof first === "object" ? { ...first, str: text, hasEOL: eol } : { str: text }
+    const anchor = glyphs[0];
+    const eol = glyphs.some(
+      (held) => held && typeof held === "object" && "hasEOL" in held && Boolean(held.hasEOL)
     );
+    const replacement =
+      anchor && typeof anchor === "object" ? { ...anchor, str: text, hasEOL: eol } : { str: text };
+    let placed = false;
+    for (const held of frame.held) {
+      if (isSpacerItem(held)) {
+        out.push(held);
+        continue;
+      }
+      if (!placed) {
+        out.push(replacement);
+        placed = true;
+      }
+    }
     frame.held = [];
   };
   for (const item of items) {
@@ -147,6 +165,14 @@ export function replaceNulGlyphsWithActualText(
   if (nuls !== letters.length) return pageText;
   let i = 0;
   return pageText.replace(/\u0000/g, () => letters[i++] ?? "");
+}
+
+/** Empty items and whitespace-only items carry line breaks and word spaces. */
+function isSpacerItem(item: unknown): boolean {
+  if (!item || typeof item !== "object" || !("str" in item) || typeof item.str !== "string") {
+    return false;
+  }
+  return item.str.trim() === "";
 }
 
 function markedKind(item: unknown): "begin" | "end" | null {

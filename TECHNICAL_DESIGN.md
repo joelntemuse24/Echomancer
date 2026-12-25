@@ -661,7 +661,7 @@ Shared by landing page and upload route:
 
 | Path | Library / tool |
 |------|----------------|
-| PDF | `unpdf` ≥ 1.8.1, per-page lines (`mergePages: false`) then line unwrap. pdf.js ignores `/ActualText` and emits U+0000 for a ligature glyph whose ToUnicode map is empty; extract reads each page’s marked-content `ActualText` before pdf.js takes the buffer, and replaces that span (keeping spaces that sat inside it). Unicode ligatures U+FB00–U+FB06 are expanded to letters in `normalizeSourceText`, `normalizePageText`, and `toSpeakableText`. |
+| PDF | `unpdf` ≥ 1.8.1, per-page lines (`mergePages: false`) then line unwrap. pdf.js ignores `/ActualText` and emits U+0000 for a ligature glyph whose ToUnicode map is empty; extract reads each page’s marked-content `ActualText` before pdf.js takes the buffer, and replaces that span (keeping spaces and `hasEOL` line breaks that sat on empty or whitespace-only items inside it). Unicode ligatures U+FB00–U+FB06 are expanded to letters in `normalizeSourceText`, `normalizePageText`, and `toSpeakableText`. |
 | EPUB | JSZip spine (`h1`–`h3` kept as chapter titles) |
 | DOCX | `mammoth` HTML (heading styles); raw text if HTML fails. Input is always `{ arrayBuffer }`; `{ buffer }` only when `Buffer.isBuffer` accepts it |
 | TXT | UTF-8 |

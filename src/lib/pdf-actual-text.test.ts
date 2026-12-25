@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { pdfMarkedActualTextByPage } from "./pdf-actual-text";
+import { applyMarkedActualText, pdfMarkedActualTextByPage } from "./pdf-actual-text";
+import { extractDocument } from "./text-extraction";
 
 function assemblePdf(objects: string[]): Uint8Array {
   let body = "%PDF-1.4\n";
@@ -70,4 +73,70 @@ describe("pdfMarkedActualTextByPage", () => {
   it("returns null for bytes that are not a PDF", async () => {
     expect(await pdfMarkedActualTextByPage(new Uint8Array([1, 2, 3]))).toBeNull();
   });
+});
+
+function spanText(items: unknown[]): string {
+  return items
+    .flatMap((item) => {
+      if (!item || typeof item !== "object" || !("str" in item) || typeof item.str !== "string") {
+        return [];
+      }
+      const eol = "hasEOL" in item && Boolean(item.hasEOL);
+      return [item.str + (eol ? "\n" : "")];
+    })
+    .join("");
+}
+
+describe("applyMarkedActualText", () => {
+  it("keeps an empty end-of-line item that opens an ActualText span", () => {
+    const items = [
+      { str: "inside the", hasEOL: false },
+      { type: "beginMarkedContentProps", tag: "Span" },
+      { str: "", hasEOL: true },
+      { str: "fi", hasEOL: false },
+      { type: "endMarkedContent" },
+      { str: "eld value.", hasEOL: false },
+    ];
+    expect(spanText(applyMarkedActualText(items, ["fi"]))).toBe(
+      "inside the\nfield value."
+    );
+  });
+
+  it("keeps a leading spacer inside an ActualText span", () => {
+    const items = [
+      { str: "the", hasEOL: false },
+      { type: "beginMarkedContentProps", tag: "Span" },
+      { str: " ", hasEOL: false },
+      { str: "fi", hasEOL: false },
+      { type: "endMarkedContent" },
+      { str: "eld", hasEOL: false },
+    ];
+    expect(spanText(applyMarkedActualText(items, ["fi"]))).toBe("the field");
+  });
+
+  it("keeps an empty end-of-line item inside an ActualText span", () => {
+    const items = [
+      { str: "in", hasEOL: false },
+      { type: "beginMarkedContentProps", tag: "Span" },
+      { str: "f", hasEOL: false },
+      { str: "", hasEOL: true },
+      { str: "i", hasEOL: false },
+      { type: "endMarkedContent" },
+      { str: "eld", hasEOL: false },
+    ];
+    expect(spanText(applyMarkedActualText(items, ["fi"]))).toBe("infi\neld");
+  });
+});
+
+describe("RFC 9110 ActualText line breaks", () => {
+  it("does not glue a line-broken ligature onto the previous word", async () => {
+    const bytes = readFileSync(
+      path.join(process.cwd(), "src/lib/fixtures/pdf/rfc9110.pdf")
+    );
+    const extracted = await extractDocument(bytes, "rfc9110.pdf", "application/pdf");
+    expect(extracted.text).toContain("inside the field");
+    expect(extracted.text).not.toMatch(
+      /thefield|thefirst|headerfields|subsequentfield/
+    );
+  }, 60_000);
 });
