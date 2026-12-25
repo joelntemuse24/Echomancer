@@ -19,6 +19,11 @@ describe("proxy matcher", () => {
     "/api/storage/audiobooks/j/full.mp3",
     "/api/storage/pdfs/u/content.txt",
     "/sign-in",
+    "/auth/app-start",
+    "/auth/app-handoff",
+    "/auth/app-return",
+    "/auth/app-callback",
+    "/api/auth/app/exchange",
   ])("runs on %s", (path) => {
     expect(matches(path)).toBe(true);
   });
@@ -34,6 +39,23 @@ describe("proxy matcher", () => {
     "/.well-known/assetlinks.json",
   ])("skips %s", (path) => {
     expect(matches(path)).toBe(false);
+  });
+});
+
+describe("app auth handoff paths", () => {
+  it.each([
+    "/auth/app-start",
+    "/auth/app-handoff",
+    "/auth/app-return",
+    "/auth/app-callback",
+    "/api/auth/app/exchange",
+  ])("issues a session on %s without redirecting", async (path) => {
+    const res = await proxy(new NextRequest(`https://echomancer.xyz${path}`));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.headers.get("x-middleware-override-headers") ?? "").toContain(
+      "x-ec-session"
+    );
   });
 });
 

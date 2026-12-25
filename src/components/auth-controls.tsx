@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { signInWithGoogle } from "@/lib/auth/actions";
+import { GoogleSignInButton } from "@/components/google-sign-in-button";
 import { applyDocumentAuthHint, hintedNameFromCookieHeader } from "@/lib/auth/auth-hint";
 import { publishAuthChangeFromHere } from "@/components/viewer-identity";
 import type { ViewerIdentity } from "@/lib/auth/identity";
@@ -147,15 +147,13 @@ function SignInAction({
     );
   }
   return (
-    <form
-      action={async () => {
-        await signInWithGoogle(callbackUrl);
-      }}
-    >
-      <button type="submit" role={role} className={className}>
-        {LANDING.signInCta}
-      </button>
-    </form>
+    <GoogleSignInButton
+      next={callbackUrl}
+      label={LANDING.signInCta}
+      className={className}
+      onClick={onClick}
+      role={role}
+    />
   );
 }
 

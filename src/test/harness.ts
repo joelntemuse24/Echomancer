@@ -21,6 +21,7 @@ import { resetRateLimitTableCache } from "@/lib/rate-limit";
 import { resetBillingSchemaCache } from "@/lib/billing/store";
 import { resetLiveJoinCachesForTests } from "@/lib/tts/live-join";
 import { resetOmniVoiceReferenceCacheForTests } from "@/lib/tts/omnivoice-reference";
+import { resetAppHandoffTableCache } from "@/lib/auth/app-handoff";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/session";
 import type {
   SynthesizeInput,
@@ -46,6 +47,7 @@ export async function resetDatabase(): Promise<void> {
   resetBillingSchemaCache();
   resetLiveJoinCachesForTests();
   resetOmniVoiceReferenceCacheForTests();
+  resetAppHandoffTableCache();
   await resetLocalStorageRoot();
   await ensureTtsJobColumns();
 }

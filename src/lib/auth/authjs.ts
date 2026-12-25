@@ -63,7 +63,7 @@ function createNextAuth() {
     session: { strategy: "jwt", maxAge: 60 },
     providers:
       clientId && clientSecret
-        ? [Google({ clientId, clientSecret })]
+        ? [Google({ clientId, clientSecret, checks: ["pkce", "state"] })]
         : [],
     callbacks: {
       async jwt({ token, account, profile }) {

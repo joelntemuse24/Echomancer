@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { EmailSignInForm } from "@/components/email-sign-in-form";
+import { GoogleSignInButton } from "@/components/google-sign-in-button";
 import { Wordmark } from "@/components/wordmark";
-import { signInWithGoogle } from "@/lib/auth/actions";
 import { safeNextPath } from "@/lib/auth/email-login";
 import { getViewerIdentity } from "@/lib/auth/identity";
 import { SIGN_IN } from "@/lib/ux-copy";
@@ -59,14 +59,11 @@ export default async function SignInPage({
         ) : null}
 
         {identity.googleEnabled ? (
-          <form action={signInWithGoogle.bind(null, next)}>
-            <button
-              type="submit"
-              className="inline-flex w-full items-center justify-center gap-2 bg-secondary px-5 py-2.5 text-sm text-foreground hover:bg-accent transition-colors"
-            >
-              {SIGN_IN.google}
-            </button>
-          </form>
+          <GoogleSignInButton
+            next={next}
+            label={SIGN_IN.google}
+            className="inline-flex w-full items-center justify-center gap-2 bg-secondary px-5 py-2.5 text-sm text-foreground hover:bg-accent transition-colors"
+          />
         ) : null}
 
         {identity.googleEnabled && identity.emailEnabled ? (
