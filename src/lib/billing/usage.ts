@@ -11,6 +11,10 @@ import { execute, query, queryOne } from "@/lib/turso";
 import { ensureBillingSchema, monthKey } from "@/lib/billing/store";
 
 const TAKEHOME_COMPLETE = "takehome_complete";
+/** Same-size legacy rows may sit a few days from the stored finish time. */
+const EXACT_SIZE_MATCH_SECONDS = 3 * 24 * 60 * 60;
+/** A size drift is the same book only when the completion times nearly coincide. */
+const SIZE_DRIFT_MATCH_SECONDS = 24 * 60 * 60;
 
 function utcMonthKeyFromUnix(seconds: number): string {
   const date = new Date(seconds * 1000);
@@ -87,7 +91,8 @@ export async function recordTakehomeUsage(input: {
  * Ready take-homes that never got a completion row still count. Older
  * completion rows have no `job_id`; attach those before inserting, so a
  * book that already logged usage is not counted twice. Matching does not
- * use `updated_at` or a two-day window: a rename must not mint a second row.
+ * use `updated_at`. A leftover row attaches only in the same month, and
+ * only when the size matches or the completion times nearly coincide.
  */
 export async function reconcileReadyTakehomeUsage(userId: string): Promise<void> {
   if (!userId) return;
@@ -180,8 +185,11 @@ function jobCompletionAt(job: {
 
 /**
  * Pair a ready book with an older completion row that has no `job_id`.
- * Exact size is preferred, then the closest timestamp. Any leftover row is
- * still attached: inserting beside it would count the same book twice.
+ * The row must be from the same UTC month. Exact size may sit within three
+ * days of the finish time. A different size attaches only when the times
+ * are within a day, which is the same-book drift case. A deleted book's
+ * leftover from another month or a distant mismatched size stays unmatched,
+ * and the ready book gets its own completion row.
  */
 function takeLegacyMatch(
   unmatched: {
@@ -198,15 +206,33 @@ function takeLegacyMatch(
       created_at: number | null;
     }
   | undefined {
+  const month = utcMonthKeyFromUnix(completedAt);
   const exact =
     chars > 0
       ? takeClosest(unmatched, completedAt, (row) => {
           const rowChars = Math.max(0, Math.floor(Number(row.chars_processed) || 0));
-          return rowChars === chars;
+          return (
+            rowChars === chars &&
+            legacyRowFits(row, completedAt, month, EXACT_SIZE_MATCH_SECONDS)
+          );
         })
       : undefined;
   if (exact) return exact;
-  return takeClosest(unmatched, completedAt, () => true);
+  return takeClosest(unmatched, completedAt, (row) =>
+    legacyRowFits(row, completedAt, month, SIZE_DRIFT_MATCH_SECONDS)
+  );
+}
+
+function legacyRowFits(
+  row: { created_at: number | null },
+  completedAt: number,
+  month: string,
+  windowSeconds: number
+): boolean {
+  const rowAt = Number(row.created_at) || 0;
+  if (!(rowAt > 0)) return false;
+  if (utcMonthKeyFromUnix(rowAt) !== month) return false;
+  return Math.abs(rowAt - completedAt) <= windowSeconds;
 }
 
 function takeClosest(

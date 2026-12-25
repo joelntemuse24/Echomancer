@@ -180,6 +180,60 @@ describe("take-home usage", () => {
     expect(attached?.chars_processed).toBe(48_000);
   });
 
+  it("does not attach a deleted book's leftover row from last month", async () => {
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: SIGNED_IN_A,
+      text: "A finished book. ".repeat(20),
+    });
+    const deletedJob = "bbbbbbbb-2222-4222-8222-222222222222";
+    await seedJob({
+      id: deletedJob,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 54_000,
+    });
+    await seedJob({
+      id: JOB,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 540_000,
+    });
+    const lastMonth = new Date();
+    lastMonth.setUTCMonth(lastMonth.getUTCMonth() - 1, 15);
+    const finishedAt = Math.floor(lastMonth.getTime() / 1000);
+    await execute(`UPDATE jobs SET deleted_at = unixepoch() WHERE id = ?`, [
+      deletedJob,
+    ]);
+    await execute(
+      `INSERT INTO usage_logs (user_id, action, chars_processed, created_at, month_key)
+       VALUES (?, 'takehome_complete', 54000, ?, strftime('%Y-%m', ?, 'unixepoch'))`,
+      [SIGNED_IN_A, finishedAt, finishedAt]
+    );
+    await reconcileReadyTakehomeUsage(SIGNED_IN_A);
+    const leftover = await queryOne<{
+      job_id: string | null;
+      chars_processed: number;
+      month_key: string;
+    }>(
+      `SELECT job_id, chars_processed, month_key FROM usage_logs
+        WHERE user_id = ? AND chars_processed = 54000`,
+      [SIGNED_IN_A]
+    );
+    expect(leftover?.job_id).toBeNull();
+    expect(leftover?.chars_processed).toBe(54_000);
+    const filled = await queryOne<{ chars_processed: number; job_id: string }>(
+      `SELECT chars_processed, job_id FROM usage_logs WHERE job_id = ?`,
+      [JOB]
+    );
+    expect(filled?.chars_processed).toBe(540_000);
+    expect((await monthlyUsage(SIGNED_IN_A)).hours).toBe(10);
+  });
+
   it("does not recharge a previous-month book into the current month", async () => {
     const pdfPath = await seedUpload({
       id: UPLOAD_ID_A,
