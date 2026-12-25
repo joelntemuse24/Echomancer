@@ -2063,8 +2063,9 @@ HEADing the playlist again. A local playlist rewrite writes a sibling
 temp file and renames it over `live.m3u8`, so a reader never sees the
 empty file `writeFile` leaves while it replaces the previous body.
 Section 0 is listed as soon as its `live/0000.mp3` copy lands. The rest
-of the unpublished contiguous prefix is copied together onto immutable
-`live/NNNN.mp3` keys, then the playlist is written once. A hole still
+of the unpublished contiguous prefix is copied onto immutable
+`live/NNNN.mp3` keys with at most 16 copies or cold size HEADs in flight,
+then the playlist is written once. A hole still
 stops the prefix. The playlist object and the `/api/storage` response
 both use `Cache-Control: no-store`. If `live.m3u8` is still
 missing, section 0 is persisted as `mastering` with the stored playNow MP3

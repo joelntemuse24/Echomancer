@@ -543,8 +543,9 @@ when none is in flight, and sections that land during a flush share the next
 single UPDATE. While the live join is on, `first_section_at` is written
 only once section 0 is ready and `live.m3u8` exists. Section 0 is listed
 as soon as `live/0000.mp3` lands. The rest of the unpublished contiguous
-prefix is copied together onto immutable `live/NNNN.mp3` keys, then the
-playlist is written once. A hole still stops that prefix. `live.m3u8` is
+prefix is copied onto immutable `live/NNNN.mp3` keys with at most
+`LIVE_SECTION_IO_CONCURRENCY` (16) copies or cold size HEADs in flight,
+then the playlist is written once. A hole still stops that prefix. `live.m3u8` is
 stored and served with `Cache-Control: no-store`. The first section-0
 publish copies that MP3 without a dest HEAD, and a playlist this process
 already wrote is not HEADed again before that stamp. The same flush waits

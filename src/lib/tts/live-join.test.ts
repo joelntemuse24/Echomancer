@@ -25,6 +25,8 @@ import {
   repairPublishedPlaylist,
   resumeLiveJoin,
   supersedeLiveJoin,
+  LIVE_SECTION_IO_CONCURRENCY,
+  resetLiveJoinCachesForTests,
   syncLiveSectionPlaylist,
   withDeadline,
 } from "@/lib/tts/live-join";
@@ -869,6 +871,61 @@ describe("per-section live parts", () => {
       Array.from({ length: 9 }, (_, index) => `live/${String(index).padStart(4, "0")}.mp3`)
     );
     expect(playlist.complete).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it("bounds live prefix copies and cold size HEADs", async () => {
+    const jobId = "live-section-io-bound";
+    const audio = Buffer.from("section-bytes");
+    const segments: JobSegment[] = [];
+    const count = LIVE_SECTION_IO_CONCURRENCY + 8;
+    for (let index = 0; index < count; index++) {
+      const name = `${String(index).padStart(4, "0")}.mp3`;
+      await uploadFile(`audiobooks/${jobId}/sections`, name, audio, "audio/mpeg");
+      segments.push({
+        index,
+        path: `audiobooks/${jobId}/sections/${name}`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      });
+    }
+
+    let copyInFlight = 0;
+    let copyPeak = 0;
+    const originalCopy = storage.copyFile;
+    vi.spyOn(storage, "copyFile").mockImplementation(async (source, dest, type) => {
+      copyInFlight += 1;
+      copyPeak = Math.max(copyPeak, copyInFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      try {
+        await originalCopy(source, dest, type);
+      } finally {
+        copyInFlight -= 1;
+      }
+    });
+    await syncLiveSectionPlaylist(jobId, segments);
+    expect(copyPeak).toBeGreaterThan(1);
+    expect(copyPeak).toBeLessThanOrEqual(LIVE_SECTION_IO_CONCURRENCY);
+
+    resetLiveJoinCachesForTests();
+    let headInFlight = 0;
+    let headPeak = 0;
+    const originalStat = storage.readObjectStat;
+    vi.spyOn(storage, "readObjectStat").mockImplementation(async (key) => {
+      if (!key.includes("/live/")) return originalStat(key);
+      headInFlight += 1;
+      headPeak = Math.max(headPeak, headInFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      try {
+        return await originalStat(key);
+      } finally {
+        headInFlight -= 1;
+      }
+    });
+    await syncLiveSectionPlaylist(jobId, segments);
+    expect(headPeak).toBeGreaterThan(1);
+    expect(headPeak).toBeLessThanOrEqual(LIVE_SECTION_IO_CONCURRENCY);
     vi.restoreAllMocks();
   });
 

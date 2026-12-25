@@ -2416,9 +2416,28 @@ async function runClaimedTick(
     sections = packed.map((s) => s.text);
     packComplete = true;
   };
+  let fullPackFlight: Promise<void> | null = null;
   const awaitFullPack = async (): Promise<void> => {
     if (!frozen.finishPack || packComplete) return;
-    applyFullPack(await frozen.finishPack);
+    if (!fullPackFlight) {
+      fullPackFlight = (async () => {
+        applyFullPack(await frozen.finishPack!);
+        const restudio = await hydrateStudioSections({
+          jobId,
+          sections: packed,
+          defaultVoiceId: job.catalog_voice_id,
+        }).catch(() => null);
+        if (restudio) {
+          packed = restudio.sections;
+          sections = packed.map((s) => s.text);
+          studioOverrides = restudio.overrides;
+          studioMixedVoices = restudio.mixedVoices;
+        }
+        total = packed.length;
+        if (kokoroBook) fanout = await kokoroLaneBudget();
+      })();
+    }
+    await fullPackFlight;
   };
   const othersPromise = kokoroBook
     ? countOtherKokoroBooks(jobId)
@@ -2440,20 +2459,10 @@ async function runClaimedTick(
     packed = studioHydrated.sections;
     sections = packed.map((s) => s.text);
   }
-  if (studioHydrated && frozen.finishPack) {
-    await awaitFullPack();
-    const restudio = await hydrateStudioSections({
-      jobId,
-      sections: packed,
-      defaultVoiceId: job.catalog_voice_id,
-    }).catch(() => null);
-    if (restudio) {
-      packed = restudio.sections;
-      sections = packed.map((s) => s.text);
-    }
-  }
-  const studioMixedVoices = Boolean(studioHydrated?.mixedVoices);
-  const studioOverrides = studioHydrated?.overrides ?? new Map();
+  // Opening sections are hydrated and claimed while the rest of the book
+  // is still packing. Studio is applied again when that full pack lands.
+  let studioMixedVoices = Boolean(studioHydrated?.mixedVoices);
+  let studioOverrides = studioHydrated?.overrides ?? new Map();
   const dictSuffix = pronunciationCacheSuffix(pronunciationEntries);
   let total = packed.length;
   /**
@@ -2467,11 +2476,17 @@ async function runClaimedTick(
       ? await countOtherKokoroBooks(jobId)
       : await othersPromise;
     kokoroOthersReady = true;
+    // The opening pack is only the first sections. Until the rest is packed,
+    // remaining work is unknown, so the lane plan must not treat that prefix
+    // as the whole book.
+    const remainingSections = packComplete
+      ? total
+      : Math.max(total, sowellCap, kokoroFleetCap, 1);
     const planned = planKokoroBookLanes({
       configured: sowellCap,
       fleet: kokoroFleetCap,
       activeBooks: others + 1,
-      remainingSections: total,
+      remainingSections,
       rank: kokoroRank,
     });
     return Math.max(1, Math.min(planned, kokoroLiveInFlightLimit()));
@@ -4039,13 +4054,22 @@ async function runClaimedTick(
           cover.end();
         }
       };
-      const stageOmniVoice = (hooks: OmniVoiceStageHooks) =>
-        stageOmniVoiceWave({
+      const stageOmniVoice = async (hooks: OmniVoiceStageHooks) => {
+        let pending = clonePendingIndexes(segments, total).filter(
+          (index) => !publishing.has(index)
+        );
+        // The opening pack is enough for the solo head sections. Later
+        // batches wait until the rest of the book is packed and stored.
+        if (pending.length === 0 && !packComplete) {
+          await awaitFullPack();
+          pending = clonePendingIndexes(segments, total).filter(
+            (index) => !publishing.has(index)
+          );
+        }
+        return stageOmniVoiceWave({
           jobId,
           lease,
-          pending: clonePendingIndexes(segments, total).filter(
-            (index) => !publishing.has(index)
-          ),
+          pending,
           sections,
           segments,
           voiceId,
@@ -4080,6 +4104,7 @@ async function runClaimedTick(
           knownHit,
           dictSuffix,
         });
+      };
       // The next GPU call starts once this body is read, before pause
       // capping and the cache write. Publishing still runs beside that
       // one follow-up. The download itself is not overlapped: the

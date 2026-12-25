@@ -700,6 +700,13 @@ function rememberSectionPartSizes(jobId: string, sizes: number[]): void {
 export const LIVE_PLAYLIST_CACHE_CONTROL = "no-store";
 
 /**
+ * Live playlist copies and cold size HEADs. The R2 client keeps 50
+ * keep-alive sockets; this stays below that so a long prefix cannot open
+ * one request per section.
+ */
+export const LIVE_SECTION_IO_CONCURRENCY = 16;
+
+/**
  * One `live/NNNN.mp3` per mastered section, appended in index order.
  * A later section that finished first stays out until the hole in front
  * of it is filled. Late CPU completions call this again.
@@ -827,7 +834,7 @@ async function writeSectionPlaylist(
   // once, keeps `#ECH-BYTES` truthful without touching the audio.
   const unsized = listed.map((_, index) => index).filter((index) => !(sizes[index]! > 0));
   if (unsized.length > 0) {
-    await mapPool(unsized, Math.max(1, unsized.length), async (index) => {
+    await mapPool(unsized, LIVE_SECTION_IO_CONCURRENCY, async (index) => {
       const stat = await readObjectStat(`audiobooks/${jobId}/${listed[index]!.uri}`);
       sizes[index] = stat?.size ?? 0;
     });
@@ -871,7 +878,7 @@ async function writeSectionPlaylist(
   }
   if (index < prefix.length) {
     const rest = prefix.slice(index);
-    const published = await mapPool(rest, Math.max(1, rest.length), (segment) =>
+    const published = await mapPool(rest, LIVE_SECTION_IO_CONCURRENCY, (segment) =>
       publishSectionPart(jobId, segment)
     );
     for (let offset = 0; offset < rest.length; offset++) {

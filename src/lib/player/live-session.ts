@@ -659,6 +659,37 @@ function resumeIfStalled(
 }
 
 /**
+ * Seek a live session. A target inside the buffer moves immediately.
+ * A target past the buffer waits until the extended playlist covers it,
+ * and leaves the playhead alone if that buffer never arrives.
+ */
+export async function seekAttachedLivePart(opts: {
+  audio: HTMLAudioElement;
+  jobId: string;
+  at: number;
+  play: boolean;
+  extend: boolean;
+  listenerPaused?: boolean;
+}): Promise<boolean> {
+  if (!opts.extend) {
+    opts.audio.currentTime = opts.at;
+    return true;
+  }
+  await syncLivePlayback({
+    audio: opts.audio,
+    playlistUrl: `/api/storage/audiobooks/${opts.jobId}/live.m3u8`,
+    jobId: opts.jobId,
+    resumeAt: opts.at,
+    play: opts.play,
+    listenerPaused: opts.listenerPaused,
+  });
+  if (!liveSessionAttached(opts.audio)) return false;
+  if (liveBufferedSeconds(opts.audio) + 0.05 < opts.at) return false;
+  opts.audio.currentTime = opts.at;
+  return true;
+}
+
+/**
  * One media source for the whole generation. New sections are appended by
  * a single chain, and a segment URI is reserved before that append so a
  * second poll cannot play it again. The element src is set once.

@@ -80,6 +80,13 @@ export type FrozenScript = {
 /** Opening sections packed and dispatched before the rest of a long book. */
 export const OPENING_PACK_SECTIONS = 8;
 
+/** Held by tests so section 0 can be observed before the rest of the pack finishes. */
+let finishPackGateForTests: Promise<void> | null = null;
+
+export function setFinishPackGateForTests(gate: Promise<void> | null): void {
+  finishPackGateForTests = gate;
+}
+
 export type BuildFrozenScriptInput = {
   rawText?: string;
   maxChars: number;
@@ -822,14 +829,16 @@ export async function buildAndPersistFrozenScript(
     });
   const finishPack = openingComplete
     ? undefined
-    : packFromSpeakableYielding(speakable, input, chapterPairs).then(async (full) => {
+    : (async () => {
+        if (finishPackGateForTests) await finishPackGateForTests;
+        const full = await packFromSpeakableYielding(speakable, input, chapterPairs);
         const fullPack = resolvePackChars(full.speakable, input);
         console.log(
           `[Job ${jobId}] pack evenFanout=${fullPack.evenFanout ?? "off"} sections=${full.sections.length} target=${fullPack.maxChars} first=${full.sections[0]?.text.length ?? 0} max=${full.sections.reduce((n, s) => Math.max(n, s.text.length), 0)}`
         );
         await persistBuilt(full);
         return full;
-      });
+      })();
   const persistWork = finishPack
     ? finishPack.then(() => undefined)
     : persistBuilt(built);

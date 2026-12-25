@@ -13,6 +13,7 @@ import {
   playbackMediaSeconds,
   releaseLiveSession,
   retargetLiveResume,
+  seekAttachedLivePart,
   setLivePlayIntent,
   shellMediaClock,
   syncLivePlayback,
@@ -164,6 +165,37 @@ describe("playlist segment URLs", () => {
         "https://echomancer.xyz/dashboard/player/job"
       )
     ).toBe("https://echomancer.xyz/api/storage/audiobooks/job/live/0000.mp3");
+  });
+});
+
+describe("seekAttachedLivePart", () => {
+  it("moves a buffered seek immediately and leaves an uncovered extend alone", async () => {
+    const audio = fakeAudio();
+    audio.buffered = { length: 1, end: () => 12 };
+    audio.currentTime = 3;
+    await expect(
+      seekAttachedLivePart({
+        audio,
+        jobId: "job",
+        at: 8,
+        play: true,
+        extend: false,
+      })
+    ).resolves.toBe(true);
+    expect(audio.currentTime).toBe(8);
+
+    audio.currentTime = 8;
+    vi.stubGlobal("fetch", async () => new Response("missing", { status: 404 }));
+    await expect(
+      seekAttachedLivePart({
+        audio,
+        jobId: "job",
+        at: 40,
+        play: true,
+        extend: true,
+      })
+    ).resolves.toBe(false);
+    expect(audio.currentTime).toBe(8);
   });
 });
 
