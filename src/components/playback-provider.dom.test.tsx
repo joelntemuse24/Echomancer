@@ -354,6 +354,44 @@ describe("playback provider", () => {
     expect(audio.currentTime).toBeLessThanOrEqual(4000);
   });
 
+  it("updates the mini-player timestamp immediately after skip, before timeupdate", async () => {
+    installMediaSession();
+    let captured: HTMLAudioElement | null = null;
+    const view = render(
+      <PlaybackProvider>
+        <Harness
+          report={report({ position: 40, duration: 4000 })}
+          onAudio={(audio) => {
+            captured = audio;
+            rowOf(audio).duration = 4000;
+            rowOf(audio).time = 40;
+          }}
+        />
+      </PlaybackProvider>
+    );
+    await act(async () => {});
+    nav.pathname = "/dashboard/queue";
+    view.rerender(<PlaybackProvider>{null}</PlaybackProvider>);
+    await act(async () => {});
+    const audio = captured!;
+    const mini = screen.getByTestId("mini-player");
+    expect(mini.textContent).toContain("0:40");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(50);
+    expect(mini.textContent).toContain("0:50");
+    expect(mini.textContent).not.toContain("0:40");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(40);
+    expect(mini.textContent).toContain("0:40");
+    expect(mini.textContent).not.toContain("0:50");
+  });
+
   it("skips into live audio that arrived after the player page unmounted", async () => {
     installMediaSession();
     let playlist = hlsEventPlaylist([{ uri: "live/0000.mp3", seconds: 120 }], 10, false);

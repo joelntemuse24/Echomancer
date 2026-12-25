@@ -43,7 +43,7 @@ The streamed audio body currently carries bytes directly, so timing metadata nee
 
 The reviewer should either complete a measured-clock stream mapping in this PR or explicitly propose an actionable follow-up before merge. The unsynchronized fallback does not fulfill the user's final synchronization goal. Keep the fallback as the error state when reliable timing is unavailable.
 
-Acceptance checks: pause leaves highlight stationary; buffering never jumps ahead; 0.8–1.5x playback follows media time; reconnect maps the resumed text origin; seeks and chapter jumps map both directions; partial-to-full handoff preserves passage; cleaned speech and original text offsets agree. Compare actual audio to visible sentences on representative stock and cloned voices. Measure alignment CPU/RAM/time, extra provider cost, first-audio latency, and metadata size.
+Acceptance checks: pause leaves highlight stationary; buffering never jumps ahead; 0.8–2.0x playback follows media time; reconnect maps the resumed text origin; seeks and chapter jumps map both directions; partial-to-full handoff preserves passage; cleaned speech and original text offsets agree. Compare actual audio to visible sentences on representative stock and cloned voices. Measure alignment CPU/RAM/time, extra provider cost, first-audio latency, and metadata size.
 
 ## Independent review priorities
 
