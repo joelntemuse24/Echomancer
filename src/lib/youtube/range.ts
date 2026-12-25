@@ -172,6 +172,73 @@ export function validateClipRange(
 }
 
 /**
+ * Apply a typed start or end. A parseable time inside the video is kept:
+ * when it would invert the window or push the length outside 10–40s, the
+ * other edge moves so the current span stays, clamped to the video.
+ * Unparseable text, a time past the video, and a video shorter than 10s
+ * stay errors.
+ */
+export function applyClipTimeEdit(input: {
+  edge: "start" | "end";
+  typedSec: number | null;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+}):
+  | { ok: true; startSec: number; endSec: number }
+  | { ok: false; message: string } {
+  if (!Number.isFinite(input.durationSec) || input.durationSec < MIN_CLIP_SEC) {
+    return { ok: false, message: YOUTUBE_COPY.tooShortVideo };
+  }
+  if (input.typedSec == null || !Number.isFinite(input.typedSec)) {
+    return { ok: false, message: YOUTUBE_COPY.rangeInvalid };
+  }
+  const typed = roundClipSec(input.typedSec);
+  if (typed < 0) {
+    return { ok: false, message: YOUTUBE_COPY.rangeInvalid };
+  }
+  if (typed > input.durationSec + 0.25) {
+    return { ok: false, message: YOUTUBE_COPY.pastEnd };
+  }
+
+  const start = input.edge === "start" ? typed : input.startSec;
+  const end = input.edge === "end" ? typed : input.endSec;
+  const direct = validateClipRange(start, end, input.durationSec);
+  if (direct.ok) return direct;
+
+  const currentLen = roundClipSec(input.endSec - input.startSec);
+  const span = Math.min(
+    MAX_CLIP_SEC,
+    Math.max(
+      MIN_CLIP_SEC,
+      Number.isFinite(currentLen) && currentLen > 0 ? currentLen : DEFAULT_CLIP_SEC
+    ),
+    input.durationSec
+  );
+
+  let nextStart = input.edge === "start" ? typed : typed - span;
+  let nextEnd = input.edge === "start" ? typed + span : typed;
+  if (nextStart < 0) {
+    nextEnd -= nextStart;
+    nextStart = 0;
+  }
+  if (nextEnd > input.durationSec) {
+    nextStart -= nextEnd - input.durationSec;
+    nextEnd = input.durationSec;
+  }
+  if (nextStart < 0) nextStart = 0;
+  if (nextEnd - nextStart > MAX_CLIP_SEC) {
+    if (input.edge === "start") nextEnd = Math.min(input.durationSec, nextStart + MAX_CLIP_SEC);
+    else nextStart = Math.max(0, nextEnd - MAX_CLIP_SEC);
+  }
+  if (nextEnd - nextStart < MIN_CLIP_SEC) {
+    nextEnd = Math.min(input.durationSec, nextStart + MIN_CLIP_SEC);
+    nextStart = Math.max(0, nextEnd - MIN_CLIP_SEC);
+  }
+  return validateClipRange(nextStart, nextEnd, input.durationSec);
+}
+
+/**
  * Keep a two-handle drag inside 10–40s and inside the video.
  * `anchor` is the handle the person is moving.
  */

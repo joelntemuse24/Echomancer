@@ -582,6 +582,8 @@ export async function downloadYoutubeSection(opts: {
   videoSeconds?: number | null;
   /** False skips the second actor. The caller passes the daily cap, including this clip's spend so far. */
   mayFallback?: (spentUsd: number) => Promise<boolean>;
+  /** Called once the backup actor is about to start. */
+  onFallback?: () => Promise<void> | void;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   probeImpl?: (file: string) => Promise<number | null>;
@@ -616,6 +618,7 @@ export async function downloadYoutubeSection(opts: {
       if (last) last = { ...last, actorsTried: order.length };
       break;
     }
+    if (i > 0) await opts.onFallback?.();
     const why =
       i === 0
         ? actor === "segment"

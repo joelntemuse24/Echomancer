@@ -299,6 +299,31 @@ describe("youtube clip queue", () => {
     expect(await claimYoutubeClip()).toBeNull();
   });
 
+  it("marks fallback while the backup actor is running", async () => {
+    await resetDatabase();
+    await queue("backup");
+    const row = await claimYoutubeClip();
+    let phaseDuringFallback: string | null = null;
+    await runClaimedClip(row!, {
+      token: "test-token",
+      download: async (opts) => {
+        await opts.onFallback?.();
+        phaseDuringFallback = (await getYoutubeClipForUser(USER, "backup"))?.phase ?? null;
+        return {
+          ok: false,
+          code: "timeout",
+          bytes: 0,
+          runId: null,
+          usd: 0,
+          actor: "link",
+          actorsTried: 2,
+        };
+      },
+    });
+    expect(phaseDuringFallback).toBe("fallback");
+    expect((await getYoutubeClipForUser(USER, "backup"))?.status).toBe("failed");
+  });
+
   it("stores bytes on a finished row", async () => {
     await resetDatabase();
     await queue("done");

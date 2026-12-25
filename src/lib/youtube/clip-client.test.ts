@@ -42,10 +42,10 @@ describe("pending clip recovery", () => {
 });
 
 describe("bounded requests and polling", () => {
-  it("backs off to ten seconds", () => {
+  it("backs off to four seconds", () => {
     expect(clipPollDelay(0)).toBe(1500);
     expect(clipPollDelay(2)).toBeGreaterThan(clipPollDelay(1));
-    expect(clipPollDelay(100)).toBe(10_000);
+    expect(clipPollDelay(100)).toBe(4_000);
   });
 
   it("aborts a stalled body read after fifteen seconds", async () => {

@@ -14,6 +14,14 @@ test("timestamp fallback, editable clocks, and explicit playback", async ({ page
   await expect(page.locator("#picker-stats")).toContainText("1 plays");
   await page.getByRole("textbox", { name: "End time", exact: true }).fill("1:05:00");
   await page.getByRole("textbox", { name: "End time", exact: true }).press("Enter");
+  await expect(page.getByRole("textbox", { name: "Start time", exact: true })).toHaveValue("1:04:30");
+  await expect(page.getByRole("textbox", { name: "End time", exact: true })).toHaveValue("1:05:00");
+  await page.getByRole("textbox", { name: "Start time", exact: true }).fill("1:07:50");
+  await page.getByRole("textbox", { name: "Start time", exact: true }).press("Enter");
+  await expect(page.getByRole("textbox", { name: "Start time", exact: true })).toHaveValue("1:07:50");
+  await expect(page.getByRole("textbox", { name: "End time", exact: true })).toHaveValue("1:08:20");
+  await page.getByRole("textbox", { name: "Start time", exact: true }).fill("not-a-time");
+  await page.getByRole("textbox", { name: "Start time", exact: true }).press("Enter");
   await expect(page.getByRole("alert")).toContainText("between 10 and 40 seconds");
   await expect(page.getByRole("button", { name: "Use this clip", exact: true })).toBeDisabled();
 });

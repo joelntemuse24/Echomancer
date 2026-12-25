@@ -16,6 +16,7 @@ export const YOUTUBE_COPY = {
   useClip: "Use this clip",
   starting: "Starting",
   fetching: "Fetching",
+  fallback: "Trying backup source",
   preparing: "Preparing",
   proxyBudget: "Download limit reached.",
   proxyRestricted: "That video is blocked here.",

@@ -1014,4 +1014,38 @@ describe("downloadYoutubeSection segment actor", () => {
     expect(posts[0]).toContain("entertained_rattlesnake");
     await rm(dir, { recursive: true, force: true });
   });
+
+  it("reports fallback once before the backup actor starts", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-fallback-phase-"));
+    let starts = 0;
+    const onFallback = vi.fn(async () => {});
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/acts/")) {
+        starts++;
+        return json({ data: { id: `run-${starts}`, status: "SUCCEEDED", defaultDatasetId: "ds", usageTotalUsd: 0.02 } });
+      }
+      if (url.includes("/actor-runs/")) return json({ data: { usageTotalUsd: 0.02 } });
+      if (url.includes("/items")) return json([{ downloadUrl: "https://cdn.example/audio.wav", filename: "audio.wav" }]);
+      if (init?.method === "POST") return json({ data: {} });
+      return new Response(Buffer.from("audio"));
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 10,
+        endSec: 30,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 8,
+        onFallback,
+      });
+      expect(result).toMatchObject({ ok: false, code: "range_unsupported", actorsTried: 2 });
+      expect(starts).toBe(2);
+      expect(onFallback).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

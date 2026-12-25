@@ -992,9 +992,11 @@ A new book is never pinned to `modal`. The pin helpers live in
   `takehomeCacheVariant` has no `drama-3` branch.
 - **The OmniVoice reference is built when the clone is saved and again when a take-home book is created.**
   `completeStoredClone` and `POST /api/jobs` call `prepareCloneReferenceForUse`.
-  The worker builds it inline (`prepareOwnedOmniVoiceReference`). A serverless
-  caller waits until `POST /clone-reference-prep` is accepted (202); the worker
-  then cuts in the background. The caller does not need `OMNIVOICE_TTS_URL` —
+  The worker builds it inline (`prepareOwnedOmniVoiceReference`). A YouTube
+  clip marks the clone ready once Fish has saved it and keeps that inline
+  cut running in the worker process. A serverless caller waits until
+  `POST /clone-reference-prep` is accepted (202); the worker then cuts in
+  the background. The caller does not need `OMNIVOICE_TTS_URL` —
   that lives on the worker — and it does not fire the POST without waiting,
   because a frozen isolate drops the handoff and the cut then runs at text
   split, in front of section 0. The cut, the Cohere transcript and the measured
@@ -1028,16 +1030,19 @@ tune stays under that timeline. On a shorter source it appears at the first
 touch of the timeline and then stays for the rest of that screen. One step
 moves the start or the end by one second, and it stops at 10 seconds, 40
 seconds, and the ends of the video. A held step stops when that edge cannot
-move. The label is one line, the clock span
+move. Typing a clock such as `1:07:50` into Start while End is still
+`1:05` keeps that start and moves End so the current 10–40s span stays,
+clamped to the video. Unparseable text and a time past the video stay
+errors. The label is one line, the clock span
 and "40s max". The label, the clip request, and the worker all use those whole
 seconds, and they stop at 40. A new clone is named from the video title (a leading name such
 as "Henry Kissinger") or from the uploaded file name, and the list shows
 that name without an accent. Accent stays on the stored row and defaults
 to American; there is no accent picker. "Use this clip" is
 the same on mobile and desktop: it queues the server clip. There is no tab
-share and no microphone step. The button says "Fetching the clip", then
-"Preparing the voice", with a thin bar that stays short of full until the
-clone is ready. Fish `enhance_audio_quality` stays on. A YouTube clip also
+share and no microphone step. The button says "Fetching", then "Trying backup source" if the
+other actor starts, then "Preparing", with a thin bar that stays short of
+full until the clone is ready. Fish `enhance_audio_quality` stays on. A YouTube clip also
 sends a nova-3 transcript when that call returns within 3 seconds. An email
 in `YT_SERVER_CLIPS_EMAILS` can queue `POST /api/clips`. The queue-time
 `videos.list` call also stores the source length on the row

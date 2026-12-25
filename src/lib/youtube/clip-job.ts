@@ -93,6 +93,7 @@ async function cloneMasteredWav(row: YoutubeClipRow, _wav: Buffer, signal: Abort
       ...clipBounds(row),
       consentedAt: Number(row.consent_at),
     },
+    waitForReferencePrep: false,
   });
 }
 
@@ -171,6 +172,9 @@ export async function runClaimedClip(
         mayFallback: async (spentUsd) => {
           await assertLease();
           return !(await clipBudgetExceeded(row.user_id, Date.now(), spentUsd));
+        },
+        onFallback: async () => {
+          await setYoutubeClipPhase(row.id, "fallback", leaseToken);
         },
       }));
       const downloadedAt = Date.now();
