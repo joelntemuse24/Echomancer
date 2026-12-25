@@ -11,6 +11,10 @@
  * heading is kept unless that exact line repeats at the head position.
  */
 
+import {
+  applyMarkedActualText,
+  type MarkedActualText,
+} from "@/lib/pdf-actual-text";
 import { isLayoutHeadingLine } from "@/lib/tts/speakable-text";
 
 export type PdfTextItem = {
@@ -74,7 +78,7 @@ type PdfDoc = {
   numPages: number;
   getPage: (n: number) => Promise<{
     getViewport: (opts: { scale: number }) => { height: number; width: number };
-    getTextContent: () => Promise<{ items: unknown[] }>;
+    getTextContent: (opts?: { includeMarkedContent?: boolean }) => Promise<{ items: unknown[] }>;
     cleanup?: () => void;
   }>;
 };
@@ -342,13 +346,17 @@ export function pageFromItems(
   return { height, ...(width != null ? { width } : {}), items, lines };
 }
 
-export async function extractPdfPages(pdf: PdfDoc): Promise<PdfPage[]> {
+export async function extractPdfPages(
+  pdf: PdfDoc,
+  marked?: MarkedActualText[][] | null
+): Promise<PdfPage[]> {
   const pages: PdfPage[] = [];
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
     const viewport = page.getViewport({ scale: 1 });
-    const content = await page.getTextContent();
-    const items = content.items.flatMap((raw, k) => {
+    const content = await page.getTextContent({ includeMarkedContent: true });
+    const recovered = applyMarkedActualText(content.items, marked?.[p - 1]);
+    const items = recovered.flatMap((raw, k) => {
       if (!raw || typeof raw !== "object" || !("str" in raw) || typeof raw.str !== "string") return [];
       const transform = "transform" in raw && Array.isArray(raw.transform) ? raw.transform : [];
       const height = "height" in raw && typeof raw.height === "number" ? raw.height : 10;
