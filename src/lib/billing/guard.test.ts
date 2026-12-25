@@ -61,4 +61,29 @@ describe("refusalForBook", () => {
       })
     ).not.toBeNull();
   });
+
+  it("refuses an unknown-size book once the month is already full", () => {
+    const refused = refusalForBook({
+      plan: PLANS.standard,
+      usage: usage(25),
+      charCount: 0,
+      sizeKnown: false,
+    });
+    expect(refused).toMatchObject({
+      code: "PLAN_HOURS_EXHAUSTED",
+      limitHours: 25,
+      usedHours: 25,
+    });
+  });
+
+  it("lets an unknown-size book start while the month still has room", () => {
+    expect(
+      refusalForBook({
+        plan: PLANS.standard,
+        usage: usage(24.9),
+        charCount: 0,
+        sizeKnown: false,
+      })
+    ).toBeNull();
+  });
 });

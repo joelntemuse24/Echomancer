@@ -108,4 +108,39 @@ describe("quota uses the stored upload size", () => {
     const body = await response.json();
     expect((await jobRow(body.jobId))?.char_count).toBe(text.length);
   });
+
+  it("refuses a take-home while extract is unfinished and the month is full", async () => {
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: SIGNED_IN_A,
+      text: "A book still being read. ".repeat(20),
+    });
+    await execute(
+      `UPDATE uploads SET status = 'extracting', char_count = 0 WHERE id = ?`,
+      [UPLOAD_ID_A]
+    );
+    await execute(
+      `INSERT INTO usage_logs (user_id, action, chars_processed, month_key, job_id)
+       VALUES (?, 'takehome_complete', ?, strftime('%Y-%m', 'now'), 'prior-book')`,
+      [SIGNED_IN_A, 25 * 54_000]
+    );
+    const response = await POST(
+      await buildRequest("/api/jobs", {
+        userId: SIGNED_IN_A,
+        body: {
+          mode: "stock",
+          jobKind: "takehome",
+          pdfStoragePath: pdfPath,
+          bookTitle: "Still extracting",
+        },
+      })
+    );
+    expect(response.status).toBe(402);
+    expect((await response.json()).code).toBe("PLAN_HOURS_EXHAUSTED");
+    const row = await queryOne<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM jobs WHERE pdf_storage_path = ?`,
+      [pdfPath]
+    );
+    expect(Number(row?.n)).toBe(0);
+  });
 });

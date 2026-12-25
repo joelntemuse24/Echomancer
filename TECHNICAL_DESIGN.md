@@ -1732,7 +1732,7 @@ use the same helper, so the stored `jobs.book_title` and every surface agree.
 3. Zod parse
 4. `getOwnedUploadByPath` and the catalog lookup start together. A missing upload is still 404.
 5. Resolve catalog / default voice; allowlist; HD gate (403)
-6. Price and the monthly hour quota use the stored upload `char_count`. A client `charCount` is ignored. A take-home created while extract is still running stores 0 and the worker rechecks the real text length before synthesis.
+6. Price and the monthly hour quota use the stored upload `char_count`. A client `charCount` is ignored. A take-home created while extract is still running stores 0; if the month is already full that create is refused before a `waiting` row exists. Once the text is known the worker rechecks the real length before synthesis.
 7. Dedupe: ready take-home with same user + PDF + `catalog_voice_id`
 8. Insert `queued` row with `tts_options` JSON (model, stylePrompt, …). A take-home create key is committed in the same batch.
 9. Return ids + optional `stream_url`. The VM wake runs in `after()`, so the response does not wait on that POST.
@@ -2601,10 +2601,13 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe (#416):
 - `CHARS_PER_AUDIO_HOUR = 54_000`. `refusalForBook()`
   (`src/lib/billing/guard.ts`) checks the month's finished take-home hours
   before inserting a job row and refuses with `PLAN_HOURS_EXHAUSTED` if
-  exceeded. `monthlyUsage` counts `takehome_complete` only, including rows
-  whose `month_key` was missing, and first fills in a completion row for any
-  ready take-home that never recorded one. Clone section logs stay telemetry
-  and are not added on top of the finished book.
+  exceeded. An unfinished extract has no stored size yet; that create is
+  still refused when the month is already full. `monthlyUsage` counts
+  `takehome_complete` only, including rows whose `month_key` was missing,
+  and first attaches older completion rows to ready books before inserting
+  a missing one. Matching does not use `updated_at`, so a rename cannot
+  count the same book twice. Clone section logs stay telemetry and are not
+  added on top of the finished book.
 - `POST /api/billing/checkout`, `POST /api/billing/portal`, and
   `POST /api/billing/webhook` (`src/lib/billing/stripe.ts`,
   `src/lib/billing/stripe-events.ts`) handle Checkout sessions, customer

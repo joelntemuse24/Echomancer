@@ -86,7 +86,8 @@ export async function recordTakehomeUsage(input: {
 /**
  * Ready take-homes that never got a completion row still count. Older
  * completion rows have no `job_id`; attach those before inserting, so a
- * book that already logged usage is not counted twice.
+ * book that already logged usage is not counted twice. Matching does not
+ * use `updated_at` or a two-day window: a rename must not mint a second row.
  */
 export async function reconcileReadyTakehomeUsage(userId: string): Promise<void> {
   if (!userId) return;
@@ -97,15 +98,17 @@ export async function reconcileReadyTakehomeUsage(userId: string): Promise<void>
     id: string;
     char_count: number | null;
     created_at: number | null;
-    updated_at: number | null;
+    first_section_at: number | null;
+    last_section_at: number | null;
     download_ready_at: number | null;
   }>(
-    `SELECT id, char_count, created_at, updated_at, download_ready_at
+    `SELECT id, char_count, created_at, first_section_at, last_section_at, download_ready_at
        FROM jobs
       WHERE user_id = ?
         AND job_kind = 'takehome'
         AND status = 'ready'
-        AND deleted_at IS NULL`,
+        AND deleted_at IS NULL
+      ORDER BY created_at ASC, id ASC`,
     [userId]
   ).catch(() => []);
 
@@ -131,28 +134,16 @@ export async function reconcileReadyTakehomeUsage(userId: string): Promise<void>
   for (const job of jobs) {
     if (claimed.has(job.id)) continue;
     const chars = Math.max(0, Math.floor(Number(job.char_count) || 0));
-    const completedAt =
-      Number(job.download_ready_at) ||
-      Number(job.updated_at) ||
-      Number(job.created_at) ||
-      Math.floor(Date.now() / 1000);
-
-    const matchIndex = unmatched.findIndex((row) => {
-      const rowChars = Math.max(0, Math.floor(Number(row.chars_processed) || 0));
-      if (rowChars !== chars) return false;
-      const rowAt = Number(row.created_at) || 0;
-      return Math.abs(rowAt - completedAt) <= 2 * 24 * 60 * 60;
-    });
-
-    const match = matchIndex >= 0 ? unmatched[matchIndex] : undefined;
+    const completedAt = jobCompletionAt(job);
+    const match = takeLegacyMatch(unmatched, chars, completedAt);
     if (match) {
-      unmatched.splice(matchIndex, 1);
+      const rowAt = Number(match.created_at) || completedAt;
       await execute(
         `UPDATE usage_logs
             SET job_id = ?,
                 month_key = COALESCE(NULLIF(month_key, ''), ?)
           WHERE id = ? AND job_id IS NULL`,
-        [job.id, utcMonthKeyFromUnix(completedAt), match.id]
+        [job.id, utcMonthKeyFromUnix(rowAt), match.id]
       ).catch(() => undefined);
       claimed.add(job.id);
       continue;
@@ -166,6 +157,92 @@ export async function reconcileReadyTakehomeUsage(userId: string): Promise<void>
     });
     claimed.add(job.id);
   }
+}
+
+/** Finish time that a later rename cannot move. `updated_at` is not used. */
+function jobCompletionAt(job: {
+  download_ready_at: number | null;
+  last_section_at: number | null;
+  first_section_at: number | null;
+  created_at: number | null;
+}): number {
+  for (const value of [
+    job.download_ready_at,
+    job.last_section_at,
+    job.first_section_at,
+    job.created_at,
+  ]) {
+    const at = Number(value);
+    if (Number.isFinite(at) && at > 0) return at;
+  }
+  return Math.floor(Date.now() / 1000);
+}
+
+/**
+ * Pair a ready book with an older completion row that has no `job_id`.
+ * Exact size is preferred, then the closest timestamp. Any leftover row is
+ * still attached: inserting beside it would count the same book twice.
+ */
+function takeLegacyMatch(
+  unmatched: {
+    id: string;
+    chars_processed: number | null;
+    created_at: number | null;
+  }[],
+  chars: number,
+  completedAt: number
+):
+  | {
+      id: string;
+      chars_processed: number | null;
+      created_at: number | null;
+    }
+  | undefined {
+  const exact =
+    chars > 0
+      ? takeClosest(unmatched, completedAt, (row) => {
+          const rowChars = Math.max(0, Math.floor(Number(row.chars_processed) || 0));
+          return rowChars === chars;
+        })
+      : undefined;
+  if (exact) return exact;
+  return takeClosest(unmatched, completedAt, () => true);
+}
+
+function takeClosest(
+  unmatched: {
+    id: string;
+    chars_processed: number | null;
+    created_at: number | null;
+  }[],
+  completedAt: number,
+  accept: (row: {
+    id: string;
+    chars_processed: number | null;
+    created_at: number | null;
+  }) => boolean
+):
+  | {
+      id: string;
+      chars_processed: number | null;
+      created_at: number | null;
+    }
+  | undefined {
+  let best = -1;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < unmatched.length; i += 1) {
+    const row = unmatched[i];
+    if (!row || !accept(row)) continue;
+    const delta = Math.abs((Number(row.created_at) || 0) - completedAt);
+    if (delta < bestDelta) {
+      best = i;
+      bestDelta = delta;
+    }
+  }
+  if (best < 0) return undefined;
+  const match = unmatched[best];
+  unmatched.splice(best, 1);
+  return match;
 }
 
 export async function takehomeCharsThisMonth(

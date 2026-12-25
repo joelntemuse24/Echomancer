@@ -478,6 +478,7 @@ export async function POST(request: NextRequest) {
           plan,
           usage,
           charCount,
+          sizeKnown: charCount > 0,
         });
         if (refusal) {
           return NextResponse.json(

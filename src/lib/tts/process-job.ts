@@ -2534,6 +2534,7 @@ async function runClaimedTick(
         plan,
         usage,
         charCount: text.length,
+        sizeKnown: text.length > 0,
       });
       if (refusal) {
         await failJob(jobId, lease, refusal.message);

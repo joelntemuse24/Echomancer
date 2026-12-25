@@ -353,7 +353,12 @@ export async function PATCH(
         monthlyUsage(session.userId),
       ]);
       if (plan.monthlyHours != null) {
-        const refusal = refusalForBook({ plan, usage, charCount });
+        const refusal = refusalForBook({
+          plan,
+          usage,
+          charCount,
+          sizeKnown: charCount > 0,
+        });
         if (refusal) {
           return NextResponse.json(
             {

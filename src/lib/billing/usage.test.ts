@@ -107,4 +107,115 @@ describe("take-home usage", () => {
     expect(Number(rows[0]?.n)).toBe(1);
     expect((await monthlyUsage(SIGNED_IN_A)).hours).toBe(1);
   });
+
+  it("does not double-count a legacy row after updated_at moves", async () => {
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: SIGNED_IN_A,
+      text: "A finished book. ".repeat(20),
+    });
+    await seedJob({
+      id: JOB,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 54_000,
+    });
+    const finishedAt = Math.floor(Date.now() / 1000) - 3 * 24 * 60 * 60;
+    await execute(
+      `UPDATE jobs
+          SET download_ready_at = NULL,
+              created_at = ?,
+              updated_at = unixepoch()
+        WHERE id = ?`,
+      [finishedAt, JOB]
+    );
+    await execute(
+      `INSERT INTO usage_logs (user_id, action, chars_processed, created_at, month_key)
+       VALUES (?, 'takehome_complete', 54000, ?, strftime('%Y-%m', 'now'))`,
+      [SIGNED_IN_A, finishedAt]
+    );
+    await reconcileReadyTakehomeUsage(SIGNED_IN_A);
+    const rows = await query<{ n: number; chars: number }>(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(chars_processed), 0) AS chars
+         FROM usage_logs WHERE user_id = ? AND action = 'takehome_complete'`,
+      [SIGNED_IN_A]
+    );
+    expect(Number(rows[0]?.n)).toBe(1);
+    expect(Number(rows[0]?.chars)).toBe(54_000);
+    expect((await monthlyUsage(SIGNED_IN_A)).hours).toBe(1);
+  });
+
+  it("attaches a legacy row even when its character count differs", async () => {
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: SIGNED_IN_A,
+      text: "A finished book. ".repeat(20),
+    });
+    await seedJob({
+      id: JOB,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 54_000,
+    });
+    await execute(
+      `INSERT INTO usage_logs (user_id, action, chars_processed, created_at, month_key)
+       VALUES (?, 'takehome_complete', 48000, unixepoch(), strftime('%Y-%m', 'now'))`,
+      [SIGNED_IN_A]
+    );
+    await reconcileReadyTakehomeUsage(SIGNED_IN_A);
+    const rows = await query<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM usage_logs WHERE user_id = ? AND action = 'takehome_complete'`,
+      [SIGNED_IN_A]
+    );
+    expect(Number(rows[0]?.n)).toBe(1);
+    const attached = await queryOne<{ job_id: string; chars_processed: number }>(
+      `SELECT job_id, chars_processed FROM usage_logs WHERE user_id = ? AND action = 'takehome_complete'`,
+      [SIGNED_IN_A]
+    );
+    expect(attached?.job_id).toBe(JOB);
+    expect(attached?.chars_processed).toBe(48_000);
+  });
+
+  it("does not recharge a previous-month book into the current month", async () => {
+    const pdfPath = await seedUpload({
+      id: UPLOAD_ID_A,
+      userId: SIGNED_IN_A,
+      text: "A finished book. ".repeat(20),
+    });
+    await seedJob({
+      id: JOB,
+      userId: SIGNED_IN_A,
+      pdfStoragePath: pdfPath,
+      status: "ready",
+      jobKind: "takehome",
+      charCount: 54_000,
+    });
+    const lastMonth = new Date();
+    lastMonth.setUTCMonth(lastMonth.getUTCMonth() - 1, 15);
+    const finishedAt = Math.floor(lastMonth.getTime() / 1000);
+    await execute(
+      `UPDATE jobs
+          SET download_ready_at = NULL,
+              created_at = ?,
+              updated_at = unixepoch()
+        WHERE id = ?`,
+      [finishedAt, JOB]
+    );
+    await execute(
+      `INSERT INTO usage_logs (user_id, action, chars_processed, created_at, month_key)
+       VALUES (?, 'takehome_complete', 50000, ?, strftime('%Y-%m', ?, 'unixepoch'))`,
+      [SIGNED_IN_A, finishedAt, finishedAt]
+    );
+    await reconcileReadyTakehomeUsage(SIGNED_IN_A);
+    const rows = await query<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM usage_logs WHERE user_id = ? AND action = 'takehome_complete'`,
+      [SIGNED_IN_A]
+    );
+    expect(Number(rows[0]?.n)).toBe(1);
+    expect((await monthlyUsage(SIGNED_IN_A)).hours).toBe(0);
+  });
 });
