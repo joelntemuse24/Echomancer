@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Echomancer</string>
+    <string name="title_activity_main">Echomancer</string>
+    <string name="package_name">xyz.echomancer.app</string>
+    <string name="custom_url_scheme">xyz.echomancer.app</string>
+</resources>

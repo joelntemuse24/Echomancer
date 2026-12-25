@@ -1,0 +1,25 @@
+# Dependencies and local tooling
+node_modules/
+
+# Android / Gradle build output
+.gradle/
+build/
+**/build/
+captures/
+.cxx/
+local.properties
+
+# Signing material and env files - never commit these
+*.jks
+*.keystore
+*.p12
+*.env
+keystore*
+*.pem
+
+# Built packages
+*.apk
+*.aab
+
+# OS noise
+.DS_Store
