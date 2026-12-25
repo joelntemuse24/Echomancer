@@ -22,12 +22,31 @@ function noStore(response: NextResponse): NextResponse {
   return response;
 }
 
-function copySetCookieHeaders(from: Response, to: NextResponse): void {
+function cookieName(raw: string): string {
+  return raw.split("=")[0]?.trim() ?? "";
+}
+
+function isCallbackUrlCookie(raw: string): boolean {
+  const name = cookieName(raw);
+  return name === "authjs.callback-url" || name === "__Secure-authjs.callback-url";
+}
+
+function isExpiredCookie(raw: string): boolean {
+  return /(?:^|;)\s*Max-Age=0(?:;|$)/i.test(raw);
+}
+
+function copySetCookieHeaders(
+  from: Response,
+  to: NextResponse,
+  options?: { skipCallbackUrl?: boolean }
+): void {
   const cookies =
     typeof from.headers.getSetCookie === "function"
       ? from.headers.getSetCookie()
       : [];
   for (const cookie of cookies) {
+    if (options?.skipCallbackUrl && isCallbackUrlCookie(cookie)) continue;
+    if (isCallbackUrlCookie(cookie) && isExpiredCookie(cookie)) continue;
     to.headers.append("Set-Cookie", cookie);
   }
 }
@@ -124,6 +143,9 @@ export async function GET(request: NextRequest) {
       headers: signInHeaders,
       body: new URLSearchParams({
         csrfToken,
+        // Relative path: Auth.js default redirect accepts `/…` against the
+        // request origin. An absolute URL is dropped when AUTH_URL's host
+        // (for example localhost:3000) does not match request.url.
         callbackUrl: HANDOFF_PATH,
       }).toString(),
     });
@@ -139,7 +161,9 @@ export async function GET(request: NextRequest) {
       new URL(location, request.url),
       signInResponse.status === 303 ? 303 : 302
     );
-    copySetCookieHeaders(csrfResponse, redirect);
+    // CSRF may set callback-url to the site origin. Keep only the sign-in
+    // cookie that points at /auth/app-handoff, and never copy a Max-Age=0 wipe.
+    copySetCookieHeaders(csrfResponse, redirect, { skipCallbackUrl: true });
     copySetCookieHeaders(signInResponse, redirect);
     attachAppChallengeCookie(redirect, challenge, nextPath);
     return noStore(redirect);

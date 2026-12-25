@@ -431,7 +431,8 @@ OAuth broker — it is not the source of ownership.
 | `resolveSessionUserId(req)` | **Single resolver** used by routes |
 | `readOrMintSession(req)` | Upload may mint on first visit |
 | `attachSessionCookie(res, session)` | Sets cookie options (httpOnly, SameSite=Lax, Secure in prod, 1y) |
-| `stripAuthjsSessionCookies(res)` | Expires Auth.js session cookies so they cannot fight `ec_session` |
+| `stripAuthjsSessionCookies(res)` | Expires Auth.js session-token and callback-url cookies on logout so they cannot fight `ec_session` |
+| `stripAuthjsSessionTokenCookies(res)` | Always expires `authjs.session-token` on Auth.js responses. `callback-url` stays on `/csrf` and `/signin` so Google can return to the requested path, including `/auth/app-handoff`. |
 
 **Invariant:** production must not invent a random per-instance secret — that
 would make every serverless isolate a different “you” and empty the library.
@@ -446,7 +447,7 @@ would make every serverless isolate a different “you” and empty the library.
 | `mergeAnonymousOwnership()` | Only for an `anon_*` → `user_*` pair: `UPDATE` jobs, uploads, cloned_voices, clone_uploads, bookmarks; copy `playback_positions` keeping the later `updated_at` per book, then delete the anon rows |
 | `POST /api/auth/logout` | Fresh `anon_*` cookie; previous library is no longer visible |
 | Chrome | Header “Sign in” (no provider name). Signed-in name opens a word list (Settings / Voices / Library / Studio / Plans and billing → `/pricing` / Dark mode / Sign out) on the page background with a hairline border, so the title behind it does not show through. Sign out is not a standalone top-right control. |
-| Capacitor APK | `GoogleSignInButton` keeps the server-action form for desktop, mobile web, and the TWA. When `window.EchomancerNative.openSignIn` is present, the tap stores a PKCE verifier and calls `bridge.openSignIn(url)` on the Java bridge object. Android WebView throws `TypeError` if that method is detached from its receiver. A start failure shows “Could not start sign-in. Try again.” and the button stays clickable. |
+| Capacitor APK | `GoogleSignInButton` keeps the server-action form for desktop, mobile web, and the TWA. When `window.EchomancerNative.openSignIn` is present, the tap stores a PKCE verifier and calls `bridge.openSignIn(url)` on the Java bridge object. Android WebView throws `TypeError` if that method is detached from its receiver. A start failure shows “Could not start sign-in. Try again.” and the button stays clickable. `/auth/app-start` must leave a live Auth.js `callback-url` cookie pointing at `/auth/app-handoff`; expiring that cookie sends the Google callback to `/` and never issues the one-time app code. |
 
 ### Email sign-in (`src/lib/auth/email-login.ts`)
 
