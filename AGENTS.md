@@ -517,6 +517,12 @@ The container still refuses over 2,000 characters and splits at 510 phonemes
 internally. Other engines keep their own packing. `scripts/sowell/split_for_loadtest.ts`
 prints the production sections for a given text, voice, and target.
 
+The first take-home claim packs the first 8 sections and dispatches them
+before the rest of the book is packed. The remaining pack uses the same
+packer and is the only `sections.json` that is stored. A claimed index that
+never lands, or that lands as `retry`, is claimable again in the same tick,
+so a hole does not freeze the live playlist behind later sections.
+
 The take-home tick drives those lanes with a **rolling pool**
 (`src/lib/tts/kokoro-pool.ts` → `runRollingRenderPool`): a lane claims the
 next section the moment it frees, and mastering runs on a detached promise so
@@ -537,7 +543,12 @@ written to `sections/NNNN.wav`. `storeSection` updates the in-memory
 and `progress` Turso writes plus `repairLivePlaylist`: a flush starts at once
 when none is in flight, and sections that land during a flush share the next
 single UPDATE. While the live join is on, `first_section_at` is written
-only once section 0 is ready and `live.m3u8` exists. The first section-0
+only once section 0 is ready and `live.m3u8` exists. Section 0 is listed
+as soon as `live/0000.mp3` lands. The rest of the unpublished contiguous
+prefix is copied onto immutable `live/NNNN.mp3` keys with at most
+`LIVE_SECTION_IO_CONCURRENCY` (16) copies or cold size HEADs in flight,
+then the playlist is written once. A hole still stops that prefix. `live.m3u8` is
+stored and served with `Cache-Control: no-store`. The first section-0
 publish copies that MP3 without a dest HEAD, and a playlist this process
 already wrote is not HEADed again before that stamp. The same flush waits
 up to 2s for that playlist (`LIVE_PLAYLIST_WAIT_MS`) and keeps section 0

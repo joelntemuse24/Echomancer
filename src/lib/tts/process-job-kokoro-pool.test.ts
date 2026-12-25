@@ -29,6 +29,7 @@ import { execute } from "@/lib/turso";
 import { getCpuTask } from "@/lib/cpu/tasks";
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { resetKokoroInFlightForTests } from "@/lib/tts/kokoro-inflight";
+import { setFinishPackGateForTests } from "@/lib/tts/frozen-script";
 
 const JOB_ID = "dddddddd-0000-4000-8000-000000000001";
 const OTHER_JOB_ID = "dddddddd-0000-4000-8000-000000000002";
@@ -116,6 +117,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  setFinishPackGateForTests(null);
   delete process.env.TTS_SECTION_QA_ENABLED;
   delete process.env.TTS_SECTIONS_PER_TICK;
   delete process.env.SOWELL_BOOK_LANES;
@@ -1396,7 +1398,16 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
       // the rolling pool returned.
       expect(tickSettled).toBe(false);
       expect(laterStarted).toBeGreaterThan(0);
+      // Section 2 can be ready while section 0 is still held as mastering
+      // and `live.m3u8` is missing. The stamp is written in the same UPDATE
+      // that publishes section 0 ready, so wait for that row, then check
+      // the stamp once.
+      await vi.waitFor(async () => {
+        const stored = segmentsOf(await jobRow(JOB_ID));
+        expect(stored.find((segment) => segment.index === 0)?.status).toBe("ready");
+      }, { timeout: 8_000, interval: 50 });
       const row = await jobRow(JOB_ID);
+      expect(segmentsOf(row).find((segment) => segment.index === 0)?.status).toBe("ready");
       expect(row?.first_section_at).toEqual(expect.any(Number));
       const { readHlsPlaylist } = await import("@/lib/player/live-playlist");
       await vi.waitFor(async () => {
@@ -1407,6 +1418,7 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
           expect.arrayContaining(["live/0000.mp3", "live/0001.mp3", "live/0002.mp3"])
         );
       }, { timeout: 8_000, interval: 50 });
+      expect(tickSettled).toBe(false);
     } finally {
       releaseLater();
       const row = await jobRow(JOB_ID);
@@ -1524,6 +1536,41 @@ describe("Kokoro Modal CPU masters during the rolling pool", () => {
     } finally {
       process.off("unhandledRejection", onReject);
       await closeServer(live.server);
+    }
+  }, 30_000);
+
+  it("dispatches section 0 through the real studio hydrate before the full pack finishes", async () => {
+    let releasePack!: () => void;
+    const packHeld = new Promise<void>((resolve) => {
+      releasePack = resolve;
+    });
+    setFinishPackGateForTests(packHeld);
+    await seedKokoroJob(JOB_ID, USER_A, "drew", BOOK_TEXT);
+    let section0Started = false;
+    let releaseSection0!: () => void;
+    const section0Held = new Promise<void>((resolve) => {
+      releaseSection0 = resolve;
+    });
+    await installKokoroProvider(async (input) => {
+      if ((input.sectionIndex ?? 0) === 0) {
+        section0Started = true;
+        await section0Held;
+      }
+      return { audio: toneWav(), contentType: "audio/wav" };
+    });
+    await stubConcat();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await vi.waitFor(() => {
+        expect(section0Started).toBe(true);
+      }, { timeout: 15_000, interval: 25 });
+      expect(await fileExists(`audiobooks/${JOB_ID}/sections.json`)).toBe(false);
+    } finally {
+      releaseSection0();
+      releasePack();
+      setFinishPackGateForTests(null);
+      await tick.catch(() => undefined);
     }
   }, 30_000);
 });

@@ -10,8 +10,10 @@ import {
   absoluteFromPlaylist,
   liveAttachToken,
   liveBufferedSeconds,
+  playbackMediaSeconds,
   releaseLiveSession,
   retargetLiveResume,
+  seekAttachedLivePart,
   setLivePlayIntent,
   shellMediaClock,
   syncLivePlayback,
@@ -163,6 +165,37 @@ describe("playlist segment URLs", () => {
         "https://echomancer.xyz/dashboard/player/job"
       )
     ).toBe("https://echomancer.xyz/api/storage/audiobooks/job/live/0000.mp3");
+  });
+});
+
+describe("seekAttachedLivePart", () => {
+  it("moves a buffered seek immediately and leaves an uncovered extend alone", async () => {
+    const audio = fakeAudio();
+    audio.buffered = { length: 1, end: () => 12 };
+    audio.currentTime = 3;
+    await expect(
+      seekAttachedLivePart({
+        audio,
+        jobId: "job",
+        at: 8,
+        play: true,
+        extend: false,
+      })
+    ).resolves.toBe(true);
+    expect(audio.currentTime).toBe(8);
+
+    audio.currentTime = 8;
+    vi.stubGlobal("fetch", async () => new Response("missing", { status: 404 }));
+    await expect(
+      seekAttachedLivePart({
+        audio,
+        jobId: "job",
+        at: 40,
+        play: true,
+        extend: true,
+      })
+    ).resolves.toBe(false);
+    expect(audio.currentTime).toBe(8);
   });
 });
 
@@ -1210,6 +1243,32 @@ describe("syncLivePlayback", () => {
     expect(fetched.some((url) => url.endsWith("live/0000.mp3"))).toBe(false);
     expect(fetched.some((url) => url.endsWith("live/0008.mp3"))).toBe(true);
     expect(audio.state.plays).toBeGreaterThan(0);
+  });
+
+  it("shows the published playlist length while the live buffer is still short", async () => {
+    const audio = fakeAudio();
+    installSource(new FakeBuffer(audio));
+    Object.defineProperty(audio, "buffered", { value: { length: 1, end: () => 30 } });
+    const playlist = hlsEventPlaylist(
+      Array.from({ length: 12 }, (_, index) => ({
+        uri: `live/${String(index).padStart(4, "0")}.mp3`,
+        seconds: 15,
+      })),
+      100,
+      false
+    );
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).includes("live.m3u8")) return new Response(playlist, { status: 200 });
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    });
+    await syncLivePlayback({
+      audio,
+      playlistUrl: "https://app.test/api/storage/audiobooks/job/live.m3u8",
+      jobId: "job-published",
+      resumeAt: 0,
+      play: true,
+    });
+    expect(playbackMediaSeconds(audio)).toBe(180);
   });
 
   it("keeps the mini-player clock on the book stream while a live buffer is attached", () => {

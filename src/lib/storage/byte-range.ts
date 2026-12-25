@@ -161,6 +161,7 @@ export function playbackHeaders(options: {
   contentDisposition?: string;
   cacheControl?: string;
 }): Record<string, string> {
+  const cacheControl = options.cacheControl ?? PLAYBACK_CACHE_CONTROL;
   const headers: Record<string, string> = {
     "Content-Type": options.contentType,
     "Content-Length": String(options.contentLength),
@@ -170,10 +171,14 @@ export function playbackHeaders(options: {
     // is not replayed as a later slice, and on Cookie so a different
     // session on this browser does not receive the bytes. A live playlist
     // passes `no-store` because the file is rewritten as sections land.
-    "Cache-Control": options.cacheControl ?? PLAYBACK_CACHE_CONTROL,
+    "Cache-Control": cacheControl,
     Vary: "Range, Cookie",
     "X-Accel-Buffering": "no",
   };
+  if (cacheControl === "no-store") {
+    headers["CDN-Cache-Control"] = "no-store";
+    headers["Vercel-CDN-Cache-Control"] = "no-store";
+  }
   if (options.contentRange) headers["Content-Range"] = options.contentRange;
   if (options.contentDisposition) {
     headers["Content-Disposition"] = options.contentDisposition;

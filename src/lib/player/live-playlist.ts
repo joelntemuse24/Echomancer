@@ -187,11 +187,20 @@ export function chooseLivePart(input: {
   covered: number;
   sectionUrl: string;
   playing: boolean;
-}): { action: "seek"; at: number; play: boolean } | { action: "section"; url: string; release: boolean; play: boolean } {
+  /** Published EVENT playlist length. A seek inside it stays on the live session. */
+  published?: number;
+}):
+  | { action: "seek"; at: number; play: boolean }
+  | { action: "extend"; at: number; play: boolean }
+  | { action: "section"; url: string; release: boolean; play: boolean } {
   const target = Number.isFinite(input.target) ? Math.max(0, input.target) : 0;
   const covered = Number.isFinite(input.covered) ? input.covered : 0;
   if (input.attached && target <= covered + 0.05) {
     return { action: "seek", at: target, play: input.playing };
+  }
+  const published = Number.isFinite(input.published) ? Math.max(0, input.published ?? 0) : 0;
+  if (input.attached && published > 0 && target <= published + 0.05) {
+    return { action: "extend", at: target, play: input.playing };
   }
   return {
     action: "section",

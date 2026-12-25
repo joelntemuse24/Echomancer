@@ -2319,6 +2319,7 @@ async function runClaimedTick(
       chaptersDoc,
       deferPersist: true,
       deferPlaybackChapters: true,
+      openingFirst: true,
       maxChars: kokoroPlan ? kokoroPackChars : packChars,
       hardMaxChars: omnivoiceBook
         ? packChars
@@ -2399,6 +2400,7 @@ async function runClaimedTick(
   // continues after the tick returns lands in the next test's storage.
   let playlistRepairDirty = false;
   let playlistRepairLoop: Promise<void> | null = null;
+  let flushAfterPlaylist: (() => void) | null = null;
   try {
   if (gpuEligible) {
     enterKokoroGpuBook(jobId);
@@ -2424,6 +2426,36 @@ async function runClaimedTick(
   };
   let packed = frozen.sections;
   let sections = packed.map((s) => s.text);
+  let packComplete = !frozen.finishPack;
+  const openingCount = frozen.openingCount ?? packed.length;
+  const applyFullPack = (full: { sections: typeof packed }) => {
+    packed = full.sections;
+    sections = packed.map((s) => s.text);
+    packComplete = true;
+  };
+  let fullPackFlight: Promise<void> | null = null;
+  const awaitFullPack = async (): Promise<void> => {
+    if (!frozen.finishPack || packComplete) return;
+    if (!fullPackFlight) {
+      fullPackFlight = (async () => {
+        applyFullPack(await frozen.finishPack!);
+        const restudio = await hydrateStudioSections({
+          jobId,
+          sections: packed,
+          defaultVoiceId: job.catalog_voice_id,
+        }).catch(() => null);
+        if (restudio) {
+          packed = restudio.sections;
+          sections = packed.map((s) => s.text);
+          studioOverrides = restudio.overrides;
+          studioMixedVoices = restudio.mixedVoices;
+        }
+        total = packed.length;
+        if (kokoroBook) fanout = await kokoroLaneBudget();
+      })();
+    }
+    await fullPackFlight;
+  };
   const othersPromise = kokoroBook
     ? countOtherKokoroBooks(jobId)
     : Promise.resolve(0);
@@ -2444,10 +2476,12 @@ async function runClaimedTick(
     packed = studioHydrated.sections;
     sections = packed.map((s) => s.text);
   }
-  const studioMixedVoices = Boolean(studioHydrated?.mixedVoices);
-  const studioOverrides = studioHydrated?.overrides ?? new Map();
+  // Opening sections are hydrated and claimed while the rest of the book
+  // is still packing. Studio is applied again when that full pack lands.
+  let studioMixedVoices = Boolean(studioHydrated?.mixedVoices);
+  let studioOverrides = studioHydrated?.overrides ?? new Map();
   const dictSuffix = pronunciationCacheSuffix(pronunciationEntries);
-  const total = packed.length;
+  let total = packed.length;
   /**
    * Kokoro lanes: the split among the books running now, re-derived on every
    * claim so a book that starts mid-wave gets lanes as another book's
@@ -2459,11 +2493,17 @@ async function runClaimedTick(
       ? await countOtherKokoroBooks(jobId)
       : await othersPromise;
     kokoroOthersReady = true;
+    // The opening pack is only the first sections. Until the rest is packed,
+    // remaining work is unknown, so the lane plan must not treat that prefix
+    // as the whole book.
+    const remainingSections = packComplete
+      ? total
+      : Math.max(total, sowellCap, kokoroFleetCap, 1);
     const planned = planKokoroBookLanes({
       configured: sowellCap,
       fleet: kokoroFleetCap,
       activeBooks: others + 1,
-      remainingSections: total,
+      remainingSections,
       rank: kokoroRank,
     });
     return Math.max(1, Math.min(planned, kokoroLiveInFlightLimit()));
@@ -2498,7 +2538,7 @@ async function runClaimedTick(
   const pinOnThisWrite =
     cloneVoice && !storedPin && Boolean(pinForPack) ? pinForPack : null;
   if (
-    job.total_sections !== total ||
+    (packComplete && job.total_sections !== total) ||
     job.char_count !== text.length ||
     job.tts_options !== JSON.stringify(ttsOptions) ||
     pinOnThisWrite
@@ -2521,7 +2561,7 @@ async function runClaimedTick(
          updated_at = unixepoch()
        WHERE id = ? AND processing_lease_token = ?`,
       [
-        total,
+        packComplete ? total : job.total_sections,
         text.length,
         JSON.stringify(ttsOptions),
         price?.suggestedPriceEur ?? null,
@@ -2684,7 +2724,7 @@ async function runClaimedTick(
         JSON.stringify(published),
         narrationProgressPercent(done, total),
         done,
-        total,
+        packComplete ? total : job.total_sections,
         JSON.stringify(ttsOptions),
       ]
     );
@@ -2720,6 +2760,7 @@ async function runClaimedTick(
       } finally {
         playlistRepairLoop = null;
         if (playlistRepairDirty) schedulePlaylistRepair();
+        else flushAfterPlaylist?.();
       }
     })();
   };
@@ -2745,6 +2786,17 @@ async function runClaimedTick(
     await segmentWriteLoop;
     if (segmentWriteError) throw segmentWriteError;
     if (segmentWriteDirty) await flushSegmentWrites();
+  };
+  flushAfterPlaylist = () => {
+    if (!liveJoinOn || firstAudioPlaylistWritten) return;
+    if (!section0Playable(segments)) return;
+    if (!livePlaylistWritten(jobId)) return;
+    void flushSegmentWrites().catch((err) => {
+      console.warn(
+        `[Job ${jobId}] first audio stamp:`,
+        err instanceof Error ? err.message : err
+      );
+    });
   };
   /**
    * Persist a segment list that has newly playable sections, then extend
@@ -2940,9 +2992,12 @@ async function runClaimedTick(
       : isEdgeOrGoogleProvider(providerId)
         ? edgeGoogleInFlightLimit()
         : FISH_ACCOUNT_CONCURRENCY;
+  // An opening pack is shorter than the book. Do not size the pool from that
+  // prefix, or a long book stays on a handful of lanes after the rest lands.
+  const claimTotal = packComplete ? total : Math.max(total, claimRequest, fanout, 1);
   const maxClaim = kokoroBook
-      ? Math.min(claimRequest, sowellCap, kokoroFleetCap, Math.max(1, total))
-      : Math.min(claimRequest, fanout, claimCeiling, Math.max(1, total));
+      ? Math.min(claimRequest, sowellCap, kokoroFleetCap, Math.max(1, claimTotal))
+      : Math.min(claimRequest, fanout, claimCeiling, Math.max(1, claimTotal));
   const stopAt = opts?.deadlineMs
     ? opts.deadlineMs - tickWriteHeadroomMs(opts.deadlineMs - Date.now())
     : undefined;
@@ -4006,7 +4061,7 @@ async function runClaimedTick(
             `UPDATE jobs SET next_section_index = ?, total_sections = ?,
                status = 'processing', updated_at = unixepoch()
              WHERE id = ? AND processing_lease_token = ?`,
-            [nextUnclaimed, total]
+            [nextUnclaimed, packComplete ? total : job.total_sections]
           );
           // Keep the same fair mastering cap for the opening and cached rows.
           await runWithMasterSlots(
@@ -4035,13 +4090,22 @@ async function runClaimedTick(
           cover.end();
         }
       };
-      const stageOmniVoice = (hooks: OmniVoiceStageHooks) =>
-        stageOmniVoiceWave({
+      const stageOmniVoice = async (hooks: OmniVoiceStageHooks) => {
+        let pending = clonePendingIndexes(segments, total).filter(
+          (index) => !publishing.has(index)
+        );
+        // The opening pack is enough for the solo head sections. Later
+        // batches wait until the rest of the book is packed and stored.
+        if (pending.length === 0 && !packComplete) {
+          await awaitFullPack();
+          pending = clonePendingIndexes(segments, total).filter(
+            (index) => !publishing.has(index)
+          );
+        }
+        return stageOmniVoiceWave({
           jobId,
           lease,
-          pending: clonePendingIndexes(segments, total).filter(
-            (index) => !publishing.has(index)
-          ),
+          pending,
           sections,
           segments,
           voiceId,
@@ -4076,6 +4140,7 @@ async function runClaimedTick(
           knownHit,
           dictSuffix,
         });
+      };
       // The next GPU call starts once this body is read, before pause
       // capping and the cache write. Publishing still runs beside that
       // one follow-up. The download itself is not overlapped: the
@@ -4167,7 +4232,12 @@ async function runClaimedTick(
             if (await takehomeLeaseStopped(jobId, lease)) {
               throw new LeaseLostError(jobId);
             }
-            const index = nextClaimableIndex(segments, total, claimedSet);
+            let index = nextClaimableIndex(segments, total, claimedSet);
+            if (index === null && !packComplete) {
+              await awaitFullPack();
+              total = packed.length;
+              index = nextClaimableIndex(segments, total, claimedSet);
+            }
             if (index === null) return null;
             // Reserve the claim budget and the index before any await. A lane
             // that finishes section 0 must not start a seventh section while
@@ -4175,7 +4245,7 @@ async function runClaimedTick(
             if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
             claimedSet.add(index);
             inFlightClaims.add(index);
-            if (index !== 0) await awaitFrozenPersist();
+            if (index >= openingCount) await awaitFrozenPersist();
             if (index === 0) schedulePlaybackAfterSection0();
             await writeWithLease(
               jobId,
@@ -4187,16 +4257,26 @@ async function runClaimedTick(
                 noteNextSectionIndex(
                   lowestUnclaimedAfter(segments, total, [...claimedSet])
                 ),
-                total,
+                packComplete ? total : job.total_sections,
               ]
             );
             return index;
           },
-          work: (index) =>
-            workSection(
-              index,
-              () => lowestUnclaimedAfter(segments, total, [...claimedSet])
-            ),
+          work: async (index) => {
+            try {
+              return await workSection(
+                index,
+                () => lowestUnclaimedAfter(segments, total, [...claimedSet])
+              );
+            } finally {
+              const stored = segments.find((segment) => segment.index === index);
+              // A retry row is claimable again in this tick. A missing row
+              // after a 429 or an in-flight refusal stays claimed, so the
+              // same section is not posted again until the next tick.
+              if (stored?.status === "retry") claimedSet.delete(index);
+              inFlightClaims.delete(index);
+            }
+          },
         });
       } catch (err) {
         edgePoolFailed = true;
@@ -4327,6 +4407,10 @@ async function runClaimedTick(
               } else {
                 localOpenerError = err;
               }
+            } finally {
+              const stored = segments.find((segment) => segment.index === 0);
+              if (stored?.status === "retry") claimedSet.delete(0);
+              inFlightClaims.delete(0);
             }
           })();
         }
@@ -4385,7 +4469,12 @@ async function runClaimedTick(
               if (await takehomeLeaseStopped(jobId, lease)) {
                 throw new LeaseLostError(jobId);
               }
-              const index = nextClaimableIndex(segments, total, claimedSet);
+              let index = nextClaimableIndex(segments, total, claimedSet);
+              if (index === null && !packComplete) {
+                await awaitFullPack();
+                total = packed.length;
+                index = nextClaimableIndex(segments, total, claimedSet);
+              }
               if (index === null) return null;
               // G on an ONNX CPU fleet cannot finish there. A hard L4 miss
               // leaves the section for the next tick instead of POSTing CPU.
@@ -4398,7 +4487,7 @@ async function runClaimedTick(
               // same index and POST that section twice.
               claimedSet.add(index);
               inFlightClaims.add(index);
-              if (index !== 0) await awaitFrozenPersist();
+              if (index >= openingCount) await awaitFrozenPersist();
               if (index === 0) schedulePlaybackAfterSection0();
               await writeWithLease(
                 jobId,
@@ -4410,7 +4499,7 @@ async function runClaimedTick(
                   noteNextSectionIndex(
                     lowestUnclaimedAfter(segments, total, [...claimedSet])
                   ),
-                  total,
+                  packComplete ? total : job.total_sections,
                 ]
               );
               return index;
@@ -4545,8 +4634,22 @@ async function runClaimedTick(
               releaseGpuSlot();
             }
           },
-          afterRender: async (_index, rendered) => {
-            await rendered.store();
+          afterRender: async (index, rendered) => {
+            try {
+              await rendered.store();
+            } finally {
+              const stored = segments.find((segment) => segment.index === index);
+              const parked =
+                rendered.result.ok === false &&
+                (rendered.result.held === true || rendered.result.cold === true);
+              // A finished attempt that left a hole, or a retry row, is
+              // claimable again in this tick. A 429 or an in-flight refusal
+              // stays claimed so the same section is not posted in a loop.
+              if (!parked && (!stored || stored.status === "retry")) {
+                claimedSet.delete(index);
+              }
+              inFlightClaims.delete(index);
+            }
           },
         });
       } catch (err) {
@@ -4607,7 +4710,11 @@ async function runClaimedTick(
       }
 
       if (claimed.length > 0) {
-        if (claimed.some((index) => index !== 0)) await awaitFrozenPersist();
+        if (claimed.some((index) => index >= openingCount)) await awaitFrozenPersist();
+        if (!packComplete && claimed.some((index) => index >= openingCount)) {
+          await awaitFullPack();
+          total = packed.length;
+        }
         if (claimed.includes(0)) schedulePlaybackAfterSection0();
         for (const index of claimed) inFlightClaims.add(index);
         const nextUnclaimed = noteNextSectionIndex(
@@ -4619,7 +4726,7 @@ async function runClaimedTick(
           `UPDATE jobs SET next_section_index = ?, total_sections = ?,
              status = 'processing', updated_at = unixepoch()
            WHERE id = ? AND processing_lease_token = ?`,
-          [nextUnclaimed, total]
+          [nextUnclaimed, packComplete ? total : job.total_sections]
         );
 
         console.log(
@@ -4756,7 +4863,19 @@ async function runClaimedTick(
   if (edgeGate) bindEdgeGoogleGate(null);
   leaveKokoroGpuWarm();
 
+  await awaitFullPack();
+  total = packed.length;
   await awaitFrozenPersist();
+  if (job.total_sections !== total) {
+    await writeWithLease(
+      jobId,
+      lease,
+      `UPDATE jobs SET total_sections = ?, updated_at = unixepoch()
+         WHERE id = ? AND processing_lease_token = ?`,
+      [total]
+    );
+    job.total_sections = total;
+  }
   if (!playbackChaptersScheduled) schedulePlaybackAfterSection0();
 
   /**

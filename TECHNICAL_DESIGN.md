@@ -186,12 +186,16 @@ not a ceiling the code enforces.
    `takehome_fairness`, and provider slots. Every remote call is admitted by the remote-call layer,
    which joins a call already in flight and refuses a stopped book
    (§19, §28, "Remote calls").
-5. **Freeze and section.** The first claim writes `speakable.txt` and
-   `sections.json`, then returns so synthesis can start. `playback-chapters.json`
-   is written on a later turn, one chapter per event-loop turn, and the
-   speakable fold yields before it starts. A later tick or finalize starts
-   the walk again when that file is missing and this process has none in
-   flight. Finalize waits for that write before it times the tree. Later ticks never re-split
+5. **Freeze and section.** The first claim cleans and converts the book,
+   packs the first 8 sections, and returns so those opening sections can
+   start. The rest of the pack finishes in the background with the same
+   packer, and `sections.json` is stored only once that full pack exists.
+   `playback-chapters.json` is written on a worker thread after section 0
+   is ready. If that worker cannot start, the speakable fold yields and
+   the walk continues one chapter per event-loop turn. A later tick or
+   finalize starts the walk again when that file is missing and this
+   process has none in flight. Finalize waits for that write before it
+   times the tree. Later ticks never re-split
    (§19 "Index invariant").
 6. **Render.** Each section index is bound to one synthesis call: Kokoro CPU,
    Edge, Paradee, OmniVoice, or Fish (§12, §14).
@@ -1668,7 +1672,7 @@ short isolated tone and `section-squeak-guard.ts` notches those milliseconds.
 | `narration-script.ts` → `decideLongSentenceCommaBreak` | At most one mid-comma breath on sentences longer than 220 chars |
 | `split-text.ts` → `packSpeakableSections` | Chapter-aware paragraph packer; optional `measure` (Google = SSML UTF-8 bytes); page-number lines are layout, not speech boundaries. When the upload's `chapters.json` matches at least half its entries against the paragraphs (searching ahead past missing ones), those paragraphs — and only those — are the chapter markers and the stored display title replaces the source line; below half, heading detection runs as before. A heading closes the open section only once it holds about 1,500 characters (`MIN_SECTION_CHARS`); a shorter chapter stays inside the section as `chapterMarks`, timed from its character offset and then from the measured section duration at finalize. The first section targets about 1,500 characters (`FIRST_SECTION_CHARS`) for every provider except Kokoro and stops at a sentence end; it does not cut a word. Live Stream packs with `skipFrontMatter: false` so `stream_cursor` stays an offset into the unstripped text. Title-page scraps, ISBN, edition, copyright, Library of Congress, and publisher lines, and one- or two-word or mid-phrase fragments, are dropped before that list. A leading copyright page is left out of the narration unless `TTS_SKIP_FRONT_MATTER=0`. Headings are main's outline. A line is removed only as a contents run (three or more short headings, reset at Book or Part, and only when a later same number has a real body), a dense Contents block (five or more bare labels with no text between entries, dropped whole with its book lines; the table's last row goes too when it continues the numbering into the first body paragraph), a short Notes copy of the same number and title, a numbered intro sentence that also has a later real chapter of that number, a short bare label inside an Index (the Index state ends at long prose or a real chapter), or a running head whose repeat is within about a page and has almost no body. A restart with a real body is kept. A same-line "Chapter 3 shows…" stays prose. A single index letter is not a roman chapter. |
 | `deterministic-clean.ts` | The only whole-book clean, and it makes no model call. It drops sequential page numbers, Gutenberg boilerplate, and an exact running header of at most 60 characters that sits directly above or below a page number on at least five pages, then normalizes numbers and abbreviations, leaving chapter headings as written. Digits are not stripped. PDF page numbers and running heads are also removed at extract time from pdf.js positions (`pdf-furniture.ts`). A repeated edge line is furniture when its y is outside the document-typical body block, measured from the modal line spacing rather than a median that includes stanza breaks. Blank pages do not set that edge, and tops that jitter by a few points still cluster. A line inside that block stays, including one extra line on a longer page. A page number that shares the page-index offset is dropped even when it sits on the last body line. An every-other-page head is not treated as a spaced chapter title. An OCR variant in a frequent head group is dropped with it. Font size keeps a line only when it is an outlier beside the other copies. Bare and numbered chapter, lecture, and letter headings stay unless that exact line repeats. A page number whose offset agrees across pages is dropped even when its box is taller than that page's body. The pass keeps only the top and bottom lines of each page. EPUB landmark hrefs resolve to a full path and match exactly; `#fragment` alone is ignored; cover and nav are never restored as a fallback. Nested typed sections, including `imprint`, are removed. A self-closing tag does not open a nest, and an unclosed drop keeps the rest of the file. A scanned PDF with no text layer is not parsed a second time. There is no chunking, no retry, and no fallback model: the clean is a pure function of the text. Freeze calls `deterministicCleanText(rawText, protectLines)` with the outline `match` lines. The 24.8 s wait that preceded `sections.json` on `job 252d55ad` cannot come back; there is no cleanup record and no pass any tick can requeue. A `listen-cleaned.txt` or `listen-prep.json` an older deploy stored is inert. |
-| `frozen-script.ts` | First take-home claim writes `speakable.txt` and `sections.json`, then returns. `playback-chapters.json` is anchored afterwards, one chapter per event-loop turn, and the speakable fold yields first. A later tick or finalize runs that walk again when the file is missing and this process has none in flight. Finalize waits for it. The upload's `chapters.json` is the chapter source of truth: its `match` lines are passed to `deterministicCleanText` as protect lines (a protected heading is never dropped or replaced), and the outline supplies the chapter markers at pack time. A heading closes a section only after about 1,500 characters, and section 0 stays near 1,500 characters for every provider except Kokoro, including even-pack. The clean is deterministic, so freeze waits for nothing and no cleaned file is read. Then pack for Fish / Edge / Google. Fish synthesis text has no square-bracket cues. Fish / clone even-packs to fan-out; Google packs against SSML bytes (`packProvider: "google"`); later ticks never re-split or re-clean |
+| `frozen-script.ts` | First take-home claim writes `speakable.txt`, packs the first 8 sections, and returns so those sections can start. The rest of the pack finishes in the background, and `sections.json` is stored only for that full pack. `playback-chapters.json` is anchored afterwards on a worker thread, with a yielding fold if that worker cannot start. A later tick or finalize runs that walk again when the file is missing and this process has none in flight. Finalize waits for it. The upload's `chapters.json` is the chapter source of truth: its `match` lines are passed to `deterministicCleanText` as protect lines (a protected heading is never dropped or replaced), and the outline supplies the chapter markers at pack time. A heading closes a section only after about 1,500 characters, and section 0 stays near 1,500 characters for every provider except Kokoro, including even-pack. The clean is deterministic, so freeze waits for nothing and no cleaned file is read. Then pack for Fish / Edge / Google. Fish synthesis text has no square-bracket cues. Fish / clone even-packs to fan-out; Google packs against SSML bytes (`packProvider: "google"`); later ticks never re-split or re-clean |
 | `section-size.ts` | Hosted Fish target **8000** / hard max **9200**; Google hard max **4900 UTF-8 bytes** of final SSML (Cloud TTS input ceiling is 5000 bytes — not 4500 speakable chars); Edge uses its catalog character ceiling (4,000 for Standard). Other engine defaults are OpenAI 4,000, Gemini 2,800 (3,000 for a matching model slug), MiniMax / ElevenLabs / Edge fallback / unknown 2,000, Zonos 350, Kokoro 800, and Grok 8,000; a catalog limit takes precedence. Non-Fish / non-Google engines no longer receive overflow slack past their resolved limit. Take-home passes that hard ceiling into frozen packing; Live Listen also passes the engine ceiling and Google SSML byte measure into its actual window pack calls. Oversized prose splits at hard punctuation first, then soft punctuation, then a space, then a Unicode-safe hard cut. Abbreviations and numeric punctuation are protected; tiny pieces merge with a neighbor only when the result fits the hard ceiling. `STREAM_WINDOW_CHARS = 480` for Live Listen; Whole-book Fish even-packs later sections to fan-out (`evenTakehomeTargetChars`). Section 0 targets about 1,500 characters (`FIRST_SECTION_CHARS`) for every provider except Kokoro, whose opening is 400 characters. A heading does not close a section before about 1,500 characters |
 
 ---
@@ -2057,7 +2061,13 @@ publish copies the MP3 without a dest HEAD, and once this process has
 written `live.m3u8` the first-audio gate trusts that write instead of
 HEADing the playlist again. A local playlist rewrite writes a sibling
 temp file and renames it over `live.m3u8`, so a reader never sees the
-empty file `writeFile` leaves while it replaces the previous body. If `live.m3u8` is still
+empty file `writeFile` leaves while it replaces the previous body.
+Section 0 is listed as soon as its `live/0000.mp3` copy lands. The rest
+of the unpublished contiguous prefix is copied onto immutable
+`live/NNNN.mp3` keys with at most 16 copies or cold size HEADs in flight,
+then the playlist is written once. A hole still
+stops the prefix. The playlist object and the `/api/storage` response
+both use `Cache-Control: no-store`. If `live.m3u8` is still
 missing, section 0 is persisted as `mastering` with the stored playNow MP3
 and no `rawPath`. The next tick promotes that row from the stored file,
 repairs the playlist, and publishes section 0 `ready`. The flush exists
@@ -3145,9 +3155,13 @@ Source. A playhead past the short prefix starts at the section that
 contains it, and the buffer is placed at that section's book time, so
 the scrubber and the clock are the book stream rather than one part.
 The shell does not load the next section file while that session is
-attached. Near the end of the published playlist, `timeupdate` reads it
-again on the job poll interval, so a section mastered after the player
-page unmounts still joins the same element. If the element is already the rolling snapshot, the end of that
+attached. The scrubber length is the published EVENT playlist, not only
+the Media Source buffer, so a book whose playlist has grown past the
+~30 s append window still shows that published length. `timeupdate`
+reads `live.m3u8` again on the job poll interval even when the buffer
+already covers the last known playlist, so a section mastered after the
+player page unmounts still joins the same element. The playlist is
+stored and served with `Cache-Control: no-store`. If the element is already the rolling snapshot, the end of that
 file maps the playhead onto the section that continues past the prefix
 and keeps playing. The playlist URL is a page path. Segment fetches resolve it against the
 document; a path is not a URL base, and the throw used to reload the

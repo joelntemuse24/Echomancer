@@ -398,7 +398,8 @@ function watchAhead(audio: HTMLAudioElement, session: Session): void {
     );
     const published = playlistDurationSeconds(session.segments);
     const nearEnd = !session.complete && at + LIVE_AHEAD_SECONDS + 0.5 >= published;
-    if (nearEnd) {
+    const stale = !session.complete && Date.now() - session.fetchedAt >= JOB_POLL_MIN_MS;
+    if (nearEnd || stale) {
       if (Date.now() - session.fetchedAt < JOB_POLL_MIN_MS) return;
     } else if (have + 0.5 >= at + LIVE_AHEAD_SECONDS || have + 0.5 >= published) {
       return;
@@ -445,11 +446,21 @@ export function shellMediaClock(input: {
   return { position: element + offset, duration: file + offset };
 }
 
-/** Playable length. A live buffer's duration is Infinity; the buffered end is the stream. */
+/** Seconds the published EVENT playlist covers. Zero when no live session is attached. */
+export function livePublishedSeconds(audio: HTMLAudioElement | null): number {
+  if (!audio) return 0;
+  const session = sessions.get(audio);
+  if (!session) return 0;
+  return playlistDurationSeconds(session.segments);
+}
+
+/** Playable length. A live buffer's duration is Infinity; the published playlist is the scrubber. */
 export function playbackMediaSeconds(audio: HTMLAudioElement): number {
   if (liveSessionAttached(audio)) {
+    const published = livePublishedSeconds(audio);
     const buffered = liveBufferedSeconds(audio);
-    if (buffered > 0) return buffered;
+    const shown = Math.max(published, buffered);
+    if (shown > 0) return shown;
   }
   const duration = audio.duration;
   return Number.isFinite(duration) && duration > 0 ? duration : 0;
@@ -645,6 +656,37 @@ function resumeIfStalled(
     }
   }
   void audio.play().catch(() => undefined);
+}
+
+/**
+ * Seek a live session. A target inside the buffer moves immediately.
+ * A target past the buffer waits until the extended playlist covers it,
+ * and leaves the playhead alone if that buffer never arrives.
+ */
+export async function seekAttachedLivePart(opts: {
+  audio: HTMLAudioElement;
+  jobId: string;
+  at: number;
+  play: boolean;
+  extend: boolean;
+  listenerPaused?: boolean;
+}): Promise<boolean> {
+  if (!opts.extend) {
+    opts.audio.currentTime = opts.at;
+    return true;
+  }
+  await syncLivePlayback({
+    audio: opts.audio,
+    playlistUrl: `/api/storage/audiobooks/${opts.jobId}/live.m3u8`,
+    jobId: opts.jobId,
+    resumeAt: opts.at,
+    play: opts.play,
+    listenerPaused: opts.listenerPaused,
+  });
+  if (!liveSessionAttached(opts.audio)) return false;
+  if (liveBufferedSeconds(opts.audio) + 0.05 < opts.at) return false;
+  opts.audio.currentTime = opts.at;
+  return true;
 }
 
 /**

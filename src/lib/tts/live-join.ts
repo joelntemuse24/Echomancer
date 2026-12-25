@@ -693,10 +693,18 @@ function rememberSectionPartSizes(jobId: string, sizes: number[]): void {
   }
 }
 
-/** Sections copied per incremental pass. One chunk is published as it lands. */
-export const SECTION_PLAYLIST_CHUNK = 4;
-/** Copy concurrency: R2 `CopyObject` calls are cheap, but stay within a few. */
-export const SECTION_PLAYLIST_COPY_WIDTH = 4;
+/**
+ * Playlist Cache-Control. The file is rewritten as sections land, so a
+ * cached 3-entry manifest must not be replayed.
+ */
+export const LIVE_PLAYLIST_CACHE_CONTROL = "no-store";
+
+/**
+ * Live playlist copies and cold size HEADs. The R2 client keeps 50
+ * keep-alive sockets; this stays below that so a long prefix cannot open
+ * one request per section.
+ */
+export const LIVE_SECTION_IO_CONCURRENCY = 16;
 
 /**
  * One `live/NNNN.mp3` per mastered section, appended in index order.
@@ -707,7 +715,8 @@ export const SECTION_PLAYLIST_COPY_WIDTH = 4;
  * has not started, so a slow earlier prefix cannot publish last. A pass only
  * touches sections past what is already published: the object is copied
  * server-side (never downloaded and re-uploaded), an object an aborted pass
- * already wrote is kept, and the playlist is flushed as each chunk lands.
+ * already wrote is kept. Section 0 is listed as soon as its copy lands;
+ * the rest of the unpublished prefix is copied together and then listed.
  */
 export function syncLiveSectionPlaylist(
   jobId: string,
@@ -825,7 +834,7 @@ async function writeSectionPlaylist(
   // once, keeps `#ECH-BYTES` truthful without touching the audio.
   const unsized = listed.map((_, index) => index).filter((index) => !(sizes[index]! > 0));
   if (unsized.length > 0) {
-    await mapPool(unsized, SECTION_PLAYLIST_COPY_WIDTH, async (index) => {
+    await mapPool(unsized, LIVE_SECTION_IO_CONCURRENCY, async (index) => {
       const stat = await readObjectStat(`audiobooks/${jobId}/${listed[index]!.uri}`);
       sizes[index] = stat?.size ?? 0;
     });
@@ -843,35 +852,48 @@ async function writeSectionPlaylist(
       `audiobooks/${jobId}`,
       PLAYLIST_FILE,
       Buffer.from(body),
-      HLS_PLAYLIST_CONTENT_TYPE
+      HLS_PLAYLIST_CONTENT_TYPE,
+      { cacheControl: LIVE_PLAYLIST_CACHE_CONTROL }
     );
     written = body;
     rememberPlaylistBody(jobId, body);
   };
 
   // Section 0 alone first: a listener has nothing to play until it is
-  // listed. Every later pass takes a chunk and publishes it as it lands, so
-  // the player's duration grows while the prefix is still being copied.
+  // listed. The rest of the unpublished prefix is copied together, then
+  // the playlist is written once. Copies stay on immutable `live/NNNN.mp3`
+  // keys so a later retake of `sections/NNNN.mp3` cannot change a listed part.
   let index = listed.length;
-  while (index < prefix.length) {
-    const width = index === 0 ? 1 : SECTION_PLAYLIST_CHUNK;
-    const chunk = prefix.slice(index, Math.min(prefix.length, index + width));
-    const published = await mapPool(chunk, SECTION_PLAYLIST_COPY_WIDTH, (segment) =>
+  if (index === 0 && prefix.length > 0) {
+    const first = prefix[0]!;
+    const published = await publishSectionPart(jobId, first);
+    listed.push({
+      uri: published.name,
+      seconds: await sectionPartSeconds(first, jobId, published.name),
+    });
+    sizes.push(published.size);
+    rememberSectionPartSizes(jobId, sizes);
+    index = 1;
+    await publish(completeRequested && index >= prefix.length);
+  }
+  if (index < prefix.length) {
+    const rest = prefix.slice(index);
+    const published = await mapPool(rest, LIVE_SECTION_IO_CONCURRENCY, (segment) =>
       publishSectionPart(jobId, segment)
     );
-    for (let offset = 0; offset < chunk.length; offset++) {
+    for (let offset = 0; offset < rest.length; offset++) {
       listed.push({ uri: published[offset]!.name, seconds: 0 });
       sizes.push(published[offset]!.size);
     }
     rememberSectionPartSizes(jobId, sizes);
-    for (let offset = 0; offset < chunk.length; offset++) {
+    for (let offset = 0; offset < rest.length; offset++) {
       const at = index + offset;
       listed[at] = {
         uri: published[offset]!.name,
-        seconds: await sectionPartSeconds(chunk[offset]!, jobId, published[offset]!.name),
+        seconds: await sectionPartSeconds(rest[offset]!, jobId, published[offset]!.name),
       };
     }
-    index += chunk.length;
+    index = prefix.length;
     await publish(completeRequested && index >= prefix.length);
   }
 
@@ -927,6 +949,7 @@ async function writePlaylist(
   const body = hlsEventPlaylist(segments, bytes, complete);
   await uploadFile(`audiobooks/${jobId}`, PLAYLIST_FILE, Buffer.from(body), HLS_PLAYLIST_CONTENT_TYPE, {
     abortSignal: signal,
+    cacheControl: LIVE_PLAYLIST_CACHE_CONTROL,
   });
   rememberPlaylistBody(jobId, body);
 }

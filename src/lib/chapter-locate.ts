@@ -43,8 +43,39 @@ function foldForLocate(text: string, base = 0): { folded: string; map: number[] 
   return { folded: folded.replace(/ +$/g, ""), map };
 }
 
-export function buildFoldedCache(text: string): FoldedText {
-  const { folded, map } = foldForLocate(text);
+const FOLD_YIELD_CHARS = 50_000;
+
+/** Same fold as {@link foldForLocate}, yielding so a long book does not stall the worker. */
+async function foldForLocateYielding(
+  text: string,
+  base = 0
+): Promise<{ folded: string; map: number[] }> {
+  let folded = "";
+  const map: number[] = [];
+  let pendingSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    if (i > 0 && i % FOLD_YIELD_CHARS === 0) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    const out = foldChar(text[i]!);
+    if (out === " ") {
+      if (folded.length > 0) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      folded += " ";
+      map.push(base + i);
+      pendingSpace = false;
+    }
+    folded += out;
+    map.push(base + i);
+  }
+  return { folded: folded.replace(/ +$/g, ""), map };
+}
+
+function foldedCacheFrom(folded: string, map: number[]): FoldedText {
   const words: { word: string; foldedStart: number }[] = [];
   const byWord = new Map<string, number[]>();
   const re = /[^ ]+/g;
@@ -57,6 +88,17 @@ export function buildFoldedCache(text: string): FoldedText {
     byWord.set(match[0], list);
   }
   return { folded, map, words, byWord };
+}
+
+export function buildFoldedCache(text: string): FoldedText {
+  const { folded, map } = foldForLocate(text);
+  return foldedCacheFrom(folded, map);
+}
+
+/** Same cache as {@link buildFoldedCache}, yielding through a long fold. */
+export async function buildFoldedCacheYielding(text: string): Promise<FoldedText> {
+  const { folded, map } = await foldForLocateYielding(text);
+  return foldedCacheFrom(folded, map);
 }
 
 function foldedIndexForChar(cache: FoldedText, charOffset: number): number {

@@ -15,10 +15,11 @@
  * heading's paragraph when the section text is available.
  */
 
+import { Worker } from "node:worker_threads";
 import { withPartContextTitles } from "@/lib/book-chapters";
 import { headingOffsetSeconds } from "@/lib/player/heading-placement";
 import { narratedHeadingOffset, placeTopicPhrase } from "@/lib/printed-toc";
-import { buildFoldedCache, locateOpeningWords } from "@/lib/chapter-locate";
+import { buildFoldedCache, buildFoldedCacheYielding, locateOpeningWords } from "@/lib/chapter-locate";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
 import type { FrozenSection, JobSegment } from "@/lib/tts/types";
 
@@ -343,13 +344,17 @@ type AnchorState = {
   cursor: number;
 };
 
-function startAnchor(chapters: PlaybackSourceChapter[], text: string): AnchorState {
+function startAnchor(
+  chapters: PlaybackSourceChapter[],
+  text: string,
+  foldedCache = buildFoldedCache(text)
+): AnchorState {
   const ordered = [...chapters].sort((a, b) => a.charStart - b.charStart);
   return {
     text,
     ordered,
     runningHeaders: repeatedMatchKeys(ordered),
-    foldedCache: buildFoldedCache(text),
+    foldedCache,
     out: [],
     kept: [],
     cursor: 0,
@@ -405,10 +410,12 @@ function defaultChapterAnchorPause(): Promise<void> {
 }
 
 let chapterAnchorPause: () => Promise<void> = defaultChapterAnchorPause;
+let chapterAnchorPauseForTests = false;
 
 /** Tests replace the yield between chapters. Production yields with setImmediate. */
 export function setChapterAnchorPauseForTests(pause: (() => Promise<void>) | null): void {
   chapterAnchorPause = pause ?? defaultChapterAnchorPause;
+  chapterAnchorPauseForTests = pause != null;
 }
 
 /** Move a stored tree onto the speakable text the audio was packed from. */
@@ -430,8 +437,12 @@ export async function anchorChapterTreeYielding(
   chapters: PlaybackSourceChapter[],
   text: string
 ): Promise<PlaybackSourceChapter[]> {
+  if (!chapterAnchorPauseForTests && process.env.VITEST !== "true") {
+    const offThread = await anchorChapterTreeOffThread(chapters, text);
+    if (offThread) return offThread;
+  }
   await chapterAnchorPause();
-  const state = startAnchor(chapters, text);
+  const state = startAnchor(chapters, text, await buildFoldedCacheYielding(text));
   for (const chapter of state.ordered) {
     await chapterAnchorPause();
     pushParent(state, chapter);
@@ -441,6 +452,39 @@ export async function anchorChapterTreeYielding(
     attachChildren(state, i);
   }
   return state.out;
+}
+
+/**
+ * Run the chapter walk on a worker thread so a long book cannot stall
+ * section publish or the next GPU dispatch. Tests keep the yielding path.
+ */
+async function anchorChapterTreeOffThread(
+  chapters: PlaybackSourceChapter[],
+  text: string
+): Promise<PlaybackSourceChapter[] | null> {
+  try {
+    const worker = new Worker(new URL("./chapter-anchor-worker.ts", import.meta.url), {
+      workerData: { chapters, text },
+      execArgv: process.execArgv,
+    });
+    return await new Promise<PlaybackSourceChapter[]>((resolve, reject) => {
+      worker.once("message", (value: PlaybackSourceChapter[]) => {
+        resolve(value);
+      });
+      worker.once("error", reject);
+      worker.once("exit", (code) => {
+        if (code !== 0) reject(new Error(`chapter anchor worker exited ${code}`));
+      });
+    }).finally(() => {
+      void worker.terminate();
+    });
+  } catch (err) {
+    console.warn(
+      "[chapters] anchor worker unavailable:",
+      err instanceof Error ? err.message : err
+    );
+    return null;
+  }
 }
 
 function anchorChildren(

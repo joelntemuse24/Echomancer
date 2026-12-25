@@ -337,6 +337,16 @@ describe("section walk handoff", () => {
     });
     expect(
       chooseLivePart({
+        attached: true,
+        target: 300,
+        covered: 200,
+        published: 480,
+        sectionUrl: "/api/storage/audiobooks/job/sections/0005.mp3",
+        playing: true,
+      })
+    ).toEqual({ action: "extend", at: 300, play: true });
+    expect(
+      chooseLivePart({
         attached: false,
         target: 80,
         covered: 0,

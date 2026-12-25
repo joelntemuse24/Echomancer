@@ -25,6 +25,8 @@ import {
   repairPublishedPlaylist,
   resumeLiveJoin,
   supersedeLiveJoin,
+  LIVE_SECTION_IO_CONCURRENCY,
+  resetLiveJoinCachesForTests,
   syncLiveSectionPlaylist,
   withDeadline,
 } from "@/lib/tts/live-join";
@@ -845,14 +847,22 @@ describe("per-section live parts", () => {
       });
     }
 
+    const cacheControls: Array<string | undefined> = [];
+    storage.uploadFile.mockImplementation(async (dir, name, body, type, opts) => {
+      if (name === "live.m3u8") {
+        const text = Buffer.from(body as Buffer).toString("utf8");
+        publishedAt.push(readHlsPlaylist(text).segments.length);
+        cacheControls.push(opts?.cacheControl);
+      }
+      return originalUpload(dir, name, body, type, opts);
+    });
     await syncLiveSectionPlaylist(jobId, segments);
-    // Section 0 is listed on its own first, then every chunk of new prefix
-    // is published before the rest is copied. The old writer published once,
-    // at 9, after walking the whole prefix.
+    // Section 0 is listed on its own first, then the rest of the prefix is
+    // copied together and listed. The old writer published in chunks of 4.
     expect(publishedAt[0]).toBe(1);
     expect(publishedAt.length).toBeGreaterThan(1);
     expect(Math.max(...publishedAt)).toBe(9);
-    expect(Math.min(...publishedAt.slice(1))).toBeGreaterThan(1);
+    expect(cacheControls.every((value) => value === "no-store")).toBe(true);
 
     const playlist = readHlsPlaylist(
       (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
@@ -861,6 +871,61 @@ describe("per-section live parts", () => {
       Array.from({ length: 9 }, (_, index) => `live/${String(index).padStart(4, "0")}.mp3`)
     );
     expect(playlist.complete).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it("bounds live prefix copies and cold size HEADs", async () => {
+    const jobId = "live-section-io-bound";
+    const audio = Buffer.from("section-bytes");
+    const segments: JobSegment[] = [];
+    const count = LIVE_SECTION_IO_CONCURRENCY + 8;
+    for (let index = 0; index < count; index++) {
+      const name = `${String(index).padStart(4, "0")}.mp3`;
+      await uploadFile(`audiobooks/${jobId}/sections`, name, audio, "audio/mpeg");
+      segments.push({
+        index,
+        path: `audiobooks/${jobId}/sections/${name}`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      });
+    }
+
+    let copyInFlight = 0;
+    let copyPeak = 0;
+    const originalCopy = storage.copyFile;
+    vi.spyOn(storage, "copyFile").mockImplementation(async (source, dest, type) => {
+      copyInFlight += 1;
+      copyPeak = Math.max(copyPeak, copyInFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      try {
+        await originalCopy(source, dest, type);
+      } finally {
+        copyInFlight -= 1;
+      }
+    });
+    await syncLiveSectionPlaylist(jobId, segments);
+    expect(copyPeak).toBeGreaterThan(1);
+    expect(copyPeak).toBeLessThanOrEqual(LIVE_SECTION_IO_CONCURRENCY);
+
+    resetLiveJoinCachesForTests();
+    let headInFlight = 0;
+    let headPeak = 0;
+    const originalStat = storage.readObjectStat;
+    vi.spyOn(storage, "readObjectStat").mockImplementation(async (key) => {
+      if (!key.includes("/live/")) return originalStat(key);
+      headInFlight += 1;
+      headPeak = Math.max(headPeak, headInFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      try {
+        return await originalStat(key);
+      } finally {
+        headInFlight -= 1;
+      }
+    });
+    await syncLiveSectionPlaylist(jobId, segments);
+    expect(headPeak).toBeGreaterThan(1);
+    expect(headPeak).toBeLessThanOrEqual(LIVE_SECTION_IO_CONCURRENCY);
     vi.restoreAllMocks();
   });
 
