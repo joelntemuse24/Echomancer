@@ -65,6 +65,14 @@ describe("HTML headings become blocks", () => {
     );
     expect(layout.every((block) => block.kind === "para")).toBe(true);
   });
+
+  it("keeps an empty TOC anchor on the next paragraph", () => {
+    const blocks = htmlRegionToBlocks(
+      `<body><a id="filepos0000000175"></a><p>Letter 1. The harbour lights were already burning.</p></body>`
+    );
+    expect(blocks[0]?.source?.id).toBe("filepos0000000175");
+    expect(blocks[0]?.text).toMatch(/Letter 1/);
+  });
 });
 
 describe("block projection", () => {

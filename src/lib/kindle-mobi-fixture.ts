@@ -24,24 +24,27 @@ export function buildMobi6Fixture(opts: {
   title?: string;
   chapters: MobiFixtureChapter[];
   encryption?: number;
+  /** When false, chapters share one section so TOC offsets must land mid-file. */
+  pageBreaks?: boolean;
 }): Uint8Array {
   const title = opts.title ?? "Quay";
   const encryption = opts.encryption ?? 0;
+  const pageBreaks = opts.pageBreaks ?? true;
   const zero = "0".repeat(OFFSET_WIDTH);
 
   const tocLinks = opts.chapters
-    .map((chapter) => `<p><a filepos=${zero}>${escapeHtml(chapter.title)}</a></p>`)
+    .map((chapter) => `<p><a filepos="${zero}">${escapeHtml(chapter.title)}</a></p>`)
     .join("");
   const chapterHtml = opts.chapters
-    .map(
-      (chapter) =>
-        `<mbp:pagebreak/><h1>${escapeHtml(chapter.title)}</h1><p>${escapeHtml(chapter.body)}</p>`
-    )
+    .map((chapter, index) => {
+      const br = pageBreaks || index === 0 ? "<mbp:pagebreak/>" : "";
+      return `${br}<h1>${escapeHtml(chapter.title)}</h1><p>${escapeHtml(chapter.body)}</p>`;
+    })
     .join("");
 
   const html =
     `<html><head><guide>` +
-    `<reference type="toc" title="Table of Contents" filepos=${zero}/>` +
+    `<reference type="toc" title="Table of Contents" filepos="${zero}"/>` +
     `</guide></head><body>` +
     `<h1>${escapeHtml(title)}</h1><p>Title page of the fixture book.</p>` +
     `<mbp:pagebreak/><a id="toc"></a><h1>Table of Contents</h1>${tocLinks}` +
@@ -49,8 +52,8 @@ export function buildMobi6Fixture(opts: {
     `</body></html>`;
 
   const encoder = new TextEncoder();
-  const bytes = encoder.encode(html);
-  const find = (needle: string, from = 0): number => {
+  const find = (source: string, needle: string, from = 0): number => {
+    const bytes = encoder.encode(source);
     const n = encoder.encode(needle);
     outer: for (let i = from; i <= bytes.length - n.length; i++) {
       for (let j = 0; j < n.length; j++) {
@@ -61,18 +64,18 @@ export function buildMobi6Fixture(opts: {
     return -1;
   };
 
-  const tocAt = find(`<a id="toc"></a>`);
+  const tocAt = find(html, `<a id="toc"></a>`);
   const chapterAt = opts.chapters.map((chapter) => {
     const needle = `<h1>${escapeHtml(chapter.title)}</h1>`;
-    const inToc = find(needle, 0);
-    const inBody = find(needle, Math.max(tocAt, inToc) + 1);
+    const inToc = find(html, needle, 0);
+    const inBody = find(html, needle, Math.max(tocAt, inToc) + 1);
     return inBody >= 0 ? inBody : inToc;
   });
 
   let patched = html;
-  patched = patched.replace(`filepos=${zero}`, `filepos=${padOffset(tocAt)}`);
+  patched = patched.replace(`filepos="${zero}"`, `filepos="${padOffset(tocAt)}"`);
   for (const at of chapterAt) {
-    patched = patched.replace(`filepos=${zero}`, `filepos=${padOffset(at)}`);
+    patched = patched.replace(`filepos="${zero}"`, `filepos="${padOffset(at)}"`);
   }
 
   const text = encoder.encode(patched);

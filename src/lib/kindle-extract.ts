@@ -5,12 +5,12 @@
  * trees and returns HTML sections. Those sections go through the same block
  * walk as an EPUB spine, so chapter markers stay block indexes.
  *
- * DRM-encrypted files are refused with a clear error. There is no Calibre
- * fallback and no substitute outline.
+ * DRM-encrypted files are refused with a clear error. A Node host may fall
+ * back to Calibre text when the native parser cannot read the file.
  */
 
 import { headingBlocks, type BookBlock } from "@/lib/blocks";
-import { chooseOutline, type BlockOutlineEntry } from "@/lib/block-chapters";
+import type { BlockOutlineEntry } from "@/lib/block-chapters";
 import { speakableFromBlocks } from "@/lib/block-projection";
 import type { ChapterHint } from "@/lib/book-chapters";
 import type { EpubTocEntry } from "@/lib/epub-blocks";
@@ -34,12 +34,18 @@ type KindleSection = {
   createDocument: () => Promise<Document>;
 };
 
+type KindleHrefTarget = {
+  index: number;
+  anchor?: (doc: Document) => Element | null;
+};
+
 type KindleBook = {
   toc?: KindleTocNode[];
   sections: KindleSection[];
   destroy?: () => void;
   mobi?: { headers?: { palmdoc?: { encryption?: number } } };
   splitTOCHref?: (href: string) => [number, unknown];
+  resolveHref?: (href: string) => KindleHrefTarget | Promise<KindleHrefTarget | undefined> | undefined;
 };
 
 function asBlob(bytes: Uint8Array): Blob {
@@ -88,7 +94,17 @@ function flattenToc(nodes: KindleTocNode[] | undefined, level: number, out: Epub
 
 function sectionHtml(doc: Document): string {
   const root = doc.documentElement;
-  return root?.outerHTML || doc.body?.innerHTML || "";
+  if (root?.tagName?.toLowerCase() === "html") {
+    return root.outerHTML || doc.body?.innerHTML || "";
+  }
+  const nodes = Array.from(doc.childNodes ?? []);
+  const html = nodes
+    .map((node) => {
+      const el = node as ChildNode & { outerHTML?: string };
+      return el.outerHTML ?? node.textContent ?? "";
+    })
+    .join("");
+  return html || root?.outerHTML || doc.body?.innerHTML || "";
 }
 
 async function unzlib(data: Uint8Array): Promise<Uint8Array> {
@@ -107,16 +123,96 @@ async function openKindle(bytes: Uint8Array): Promise<KindleBook> {
   return parser.open(asBlob(bytes));
 }
 
-function resolveHref(
+function elementAnchorId(el: Element | null | undefined): string | null {
+  if (!el) return null;
+  return el.getAttribute("id") || el.getAttribute("name") || el.getAttribute("aid");
+}
+
+function normBlockText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function blockForAnchor(
+  blocks: BookBlock[],
+  spine: number,
+  id: string | null,
+  text: string,
+  label: string
+): number {
+  // Ids such as Calibre's `calibre_pb_1` repeat across sections. Match inside
+  // the resolved spine only, then fall back to the heading the TOC named.
+  if (id) {
+    const byId = blocks.findIndex(
+      (block) => block.source?.spine === spine && block.source?.id === id
+    );
+    if (byId >= 0) return byId;
+  }
+  const wanted = normBlockText(text);
+  if (wanted) {
+    const byText = blocks.findIndex(
+      (block) => block.source?.spine === spine && normBlockText(block.text) === wanted
+    );
+    if (byText >= 0) return byText;
+  }
+  const named = normBlockText(label);
+  if (named) {
+    const byLabel = blocks.findIndex(
+      (block) =>
+        block.source?.spine === spine &&
+        block.kind === "heading" &&
+        normBlockText(block.text) === named
+    );
+    if (byLabel >= 0) return byLabel;
+    const byLabelText = blocks.findIndex(
+      (block) => block.source?.spine === spine && normBlockText(block.text) === named
+    );
+    if (byLabelText >= 0) return byLabelText;
+  }
+  if (wanted) {
+    const contained = blocks.findIndex(
+      (block) =>
+        block.source?.spine === spine &&
+        block.kind === "heading" &&
+        wanted.startsWith(normBlockText(block.text))
+    );
+    if (contained >= 0) return contained;
+  }
+  return -1;
+}
+
+async function resolveHref(
   href: string,
   book: KindleBook,
-  blocks: BookBlock[]
-): number {
+  blocks: BookBlock[],
+  label: string
+): Promise<number> {
   const filepos = /filepos:(\d+)/i.exec(href)?.[1];
   if (filepos) {
     const id = `filepos${filepos}`;
     const hit = blocks.findIndex((block) => block.source?.id === id);
     if (hit >= 0) return hit;
+  }
+  if (typeof book.resolveHref === "function") {
+    try {
+      const resolved = await book.resolveHref(href);
+      if (resolved && typeof resolved.index === "number" && resolved.index >= 0) {
+        const section = book.sections[resolved.index];
+        if (section?.createDocument) {
+          const doc = await section.createDocument();
+          const el = resolved.anchor?.(doc) ?? null;
+          const hit = blockForAnchor(
+            blocks,
+            resolved.index,
+            elementAnchorId(el),
+            el?.textContent ?? "",
+            label
+          );
+          if (hit >= 0) return hit;
+        }
+      }
+    } catch {
+      // Fall through to the section opening, then a heading-text match.
+    }
   }
   if (typeof book.splitTOCHref === "function") {
     try {
@@ -188,7 +284,7 @@ export async function extractKindle(bytes: Uint8Array): Promise<KindleExtract> {
     const outline: BlockOutlineEntry[] = [];
     const claimed = new Set<number>();
     for (const entry of toc) {
-      let blockIndex = resolveHref(entry.href, book, blocks);
+      let blockIndex = await resolveHref(entry.href, book, blocks, entry.label);
       if (blockIndex < 0) {
         const wanted = entry.label.toLowerCase();
         blockIndex = blocks.findIndex(
@@ -205,14 +301,19 @@ export async function extractKindle(bytes: Uint8Array): Promise<KindleExtract> {
     const projection = speakableFromBlocks(blocks);
     if (!projection.text.trim()) throw new Error(KINDLE_EMPTY_MESSAGE);
 
-    const chosen = chooseOutline(outline, headingBlocks(blocks), projection.blockStart);
+    const headings = headingBlocks(blocks);
+    // A Kindle TOC that resolved its own targets is the source of truth.
+    // Heading blocks also include the title page and the contents page, so
+    // chooseOutline would otherwise prefer those extra headings and drop the TOC.
+    const usedToc = outline.length >= 2;
+    const chosen = usedToc ? outline : headings;
     return {
       text: projection.text,
       blocks,
       outline: chosen,
       blockStart: projection.blockStart,
       hint: {
-        source: "mobi-toc",
+        source: usedToc ? "mobi-toc" : "heading-lines",
         titles: chosen.map((entry) => {
           const printed = (blocks[entry.blockIndex]?.text ?? "").replace(/\s+/g, " ").trim();
           const anchors =

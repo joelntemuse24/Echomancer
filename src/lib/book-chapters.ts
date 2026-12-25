@@ -301,10 +301,20 @@ export function isDiscardedChapterTitle(title: string): boolean {
     return true;
   }
   if (/\bcatalogu?ing[- ]in[- ]publication\b/i.test(t)) return true;
-  if (/\blibrary of congress\b/i.test(t) && t.length <= 180 && !/[.!?]/.test(t.slice(0, -1))) {
+  if (
+    /^library of congress\b/i.test(t) &&
+    t.length <= 180 &&
+    !/[.!?]/.test(t.slice(0, -1))
+  ) {
     return true;
   }
-  if (/^(?:copyright|©)\b/i.test(t) && t.length <= 160) return true;
+  if (
+    /^(?:copyright|©)\b/i.test(t) &&
+    t.length <= 160 &&
+    (/\b(?:19|20)\d{2}\b/.test(t) || /\b(?:©|by|all rights reserved)\b/i.test(t) || t.split(" ").length <= 3)
+  ) {
+    return true;
+  }
   if (/\ball rights reserved\b/i.test(t) && t.length < 120) return true;
   if (
     t.length <= 80 &&
@@ -1196,7 +1206,7 @@ function resolveChaptersInner(spoken: string, hint: ChapterHint): ChaptersDocume
         hint.source,
         { blocks: hint.blocks }
       );
-      if (fromBlocks.chapters.length >= 2) return fromBlocks;
+      if (countChapterNodes(fromBlocks.chapters) >= 2) return fromBlocks;
     }
   }
 

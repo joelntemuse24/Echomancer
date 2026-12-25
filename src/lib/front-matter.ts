@@ -36,9 +36,16 @@ const CHAPTERISH_RE =
 export function isCatalogingLine(text: string): boolean {
   const t = text.replace(/\s+/g, " ").trim();
   if (!t) return false;
-  if (/^ISBN\b/i.test(t)) return true;
-  if (/^(?:copyright|©)\b/i.test(t) && t.length <= 160) return true;
-  if (CATALOGING_RE.test(t) && t.length <= 200) return true;
+  if (/^ISBN(?:-1[03])?\b/i.test(t)) return true;
+  if (
+    /^(?:copyright|©)\b/i.test(t) &&
+    t.length <= 160 &&
+    (/\b(?:19|20)\d{2}\b/.test(t) || /\b(?:©|by|all rights reserved)\b/i.test(t) || t.split(" ").length <= 3)
+  ) {
+    return true;
+  }
+  if (/^library of congress\b/i.test(t) && t.length <= 200) return true;
+  if (CATALOGING_RE.test(t) && t.length <= 200 && !/^the\b/i.test(t)) return true;
   if (INVERTED_AUTHOR_RE.test(t) && t.length <= 80) return true;
   return false;
 }
@@ -50,6 +57,13 @@ function looksLikeTocRow(text: string): boolean {
   if (isContentsEntryLine(t)) return true;
   if (CHAPTERISH_RE.test(t) && /\d{1,4}\s*$/.test(t) && t.length <= 80) return true;
   return false;
+}
+
+function looksLikePlainTocEntry(text: string): boolean {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (!t || t.length > 80) return false;
+  if (looksLikeTocRow(t)) return true;
+  return CHAPTERISH_RE.test(t) && !/[.!?]$/.test(t);
 }
 
 function paragraphList(spoken: string): { text: string; start: number }[] {
@@ -92,7 +106,8 @@ export function frontMatterMask(spoken: string): DetectionMask {
 
   let i = 0;
   while (i < paragraphs.length) {
-    if (!looksLikeTocRow(paragraphs[i]!.text) && !CONTENTS_LABEL_RE.test(paragraphs[i]!.text)) {
+    const startText = paragraphs[i]!.text;
+    if (!looksLikePlainTocEntry(startText) && !CONTENTS_LABEL_RE.test(startText)) {
       i += 1;
       continue;
     }
@@ -100,16 +115,32 @@ export function frontMatterMask(spoken: string): DetectionMask {
     let rows = 0;
     while (end < paragraphs.length) {
       const text = paragraphs[end]!.text;
-      if (looksLikeTocRow(text) || CONTENTS_LABEL_RE.test(text) || text.length === 0) {
-        if (looksLikeTocRow(text) || CONTENTS_LABEL_RE.test(text)) rows += 1;
+      if (looksLikePlainTocEntry(text) || CONTENTS_LABEL_RE.test(text) || text.length === 0) {
+        if (looksLikePlainTocEntry(text) || CONTENTS_LABEL_RE.test(text)) rows += 1;
         end += 1;
         continue;
       }
       break;
     }
+    const labelled = CONTENTS_LABEL_RE.test(startText);
     const inOpening = paragraphs[i]!.start <= spoken.length * 0.25;
-    if (rows >= 5 && (inOpening || CONTENTS_LABEL_RE.test(paragraphs[i]!.text))) {
-      for (let j = i; j < end; j++) skip.add(j);
+    if ((labelled && rows >= 3) || (rows >= 5 && inOpening)) {
+      // Contents rows are followed by more short headings. The body opens at
+      // the last heading cluster that reaches prose: `BOOK ONE` then
+      // `CHAPTER I` then a paragraph, not the matching contents rows above.
+      let stop = end;
+      if (stop > i && stop < paragraphs.length && paragraphs[stop]!.text.length > 80) {
+        stop -= 1;
+        while (stop > i) {
+          const prev = paragraphs[stop - 1]!.text;
+          if (looksLikePlainTocEntry(prev) && /^(?:book|part|volume)\b/i.test(prev)) {
+            stop -= 1;
+            continue;
+          }
+          break;
+        }
+      }
+      for (let j = i; j < stop; j++) skip.add(j);
     }
     i = Math.max(end, i + 1);
   }

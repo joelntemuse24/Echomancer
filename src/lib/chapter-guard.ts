@@ -9,6 +9,7 @@
  */
 
 import type { BookChapter } from "@/lib/book-chapters";
+import { isCatalogingLine } from "@/lib/front-matter";
 
 const HEURISTIC_SOURCES = new Set(["heading-lines", "printed-toc", "pdf-layout"]);
 
@@ -33,6 +34,20 @@ function spanOf(chapter: BookChapter, nextStart: number, end: number): number {
   return Math.max(0, stop - chapter.charStart);
 }
 
+function isChapterLabel(title: string): boolean {
+  const t = title.replace(/\s+/g, " ").trim();
+  return (
+    /^(?:chapter|letter|part|book|volume|section)\b/i.test(t) ||
+    /^(?:\d{1,3}|[ivxlcdm]{1,8})[.:)]\s+\S/i.test(t)
+  );
+}
+
+function isBackMatterTitle(title: string): boolean {
+  return /^(?:notes?|endnotes?|footnotes?|index|bibliography|references|appendix|appendices|colophon|glossary)\b/i.test(
+    title.trim()
+  );
+}
+
 /**
  * True when a heuristic outline is bunched at the front, or one chapter
  * swallowed most of a long book while the rest cluster at the back.
@@ -46,7 +61,9 @@ export function outlineLooksDegenerate(
   const end = spoken.length;
 
   const early = flat.filter((chapter) => chapter.charStart <= end * 0.005);
-  if (early.length >= 3) return true;
+  if (early.length >= 3 && early.filter((chapter) => isChapterLabel(chapter.title)).length < 2) {
+    return true;
+  }
 
   let longest = 0;
   for (let i = 0; i < flat.length; i++) {
@@ -57,5 +74,8 @@ export function outlineLooksDegenerate(
 
   const tail = flat.filter((chapter) => chapter.charStart >= end * 0.9);
   const others = flat.length - 1;
-  return others >= 2 && tail.length >= Math.ceil(others * 0.6);
+  const junkTail = tail.filter(
+    (chapter) => isBackMatterTitle(chapter.title) || isCatalogingLine(chapter.title)
+  );
+  return others >= 2 && junkTail.length >= Math.ceil(others * 0.6);
 }

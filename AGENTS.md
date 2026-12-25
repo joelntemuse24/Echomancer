@@ -1288,13 +1288,17 @@ blocks and keeps the regexes.
   printed-TOC lines are excluded.
 - Kindle (`MOBI`/`AZW`/`AZW3`/`KF8`) is parsed natively from the vendored
   foliate-js `mobi.js` (MIT). MOBI6 `a[filepos]` TOCs and KF8 NCX trees become
-  `mobi-toc` block markers. DRM-encrypted files fail with a clear error.
+  `mobi-toc` block markers. A resolved Kindle TOC is kept even when heading
+  blocks also include the title page. KF8 fragment targets match inside that
+  spine, because Calibre reuses ids such as `calibre_pb_1`. DRM-encrypted
+  files fail with a clear error.
 - Plain text strips the Gutenberg header/footer, keeps the body's headings, and
   a printed contents page may only CONFIRM them. Copyright/CIP lines and a
   dense printed contents region are masked before heading detection. A
-  heuristic outline that bunches in the first 0.5% of the book, or lets one
-  chapter swallow more than 75% while the rest sit in the last 10%, degrades
-  to labelled length parts. A book with no markers at all
+  heuristic outline that bunches catalog lines in the first 0.5% of the book,
+  or lets one chapter swallow more than 75% while later markers are back
+  matter, degrades to labelled length parts. Real chapter headings stay. A
+  book with no markers at all
   (Ulysses) gets labelled length parts (`source: "sections"`), never invented
   titles.
 - `CHAPTER_CLASSIFIER=1` adds a local zero-shot model

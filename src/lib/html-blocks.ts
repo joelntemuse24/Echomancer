@@ -173,7 +173,13 @@ function flush(walk: Walk): void {
   const anchor = walk.anchor;
   walk.buffer = "";
   walk.anchor = null;
-  if (!raw) return;
+  // An empty `<a id="filepos…">` is a TOC target, not a block. Keep the id
+  // for the next block that actually has words.
+  if (!raw) {
+    if (anchor) walk.anchor = anchor;
+    return;
+  }
+  let pending = anchor;
   for (const part of raw.split(/\n\s*\n/)) {
     const text = part.replace(/[^\S\n]+/g, " ").trim();
     if (!text) continue;
@@ -181,9 +187,9 @@ function flush(walk: Walk): void {
       kind: walk.kind,
       ...(walk.kind === "heading" ? { level: walk.level } : {}),
       text,
-      ...(anchor ? { source: { id: anchor } } : {}),
+      ...(pending ? { source: { id: pending } } : {}),
     });
-    if (anchor) break;
+    pending = null;
   }
 }
 

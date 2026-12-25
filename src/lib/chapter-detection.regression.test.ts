@@ -312,7 +312,25 @@ describe("TXT front matter and printed contents", () => {
     expect(titles.some((title) => title.includes("isbn"))).toBe(false);
     expect(titles.some((title) => title.includes("all rights reserved"))).toBe(false);
     expect(titles.filter((title) => title.includes("chapter 1")).length).toBe(1);
+    expect(titles.some((title) => title.includes("chapter 4"))).toBe(false);
+    expect(titles.some((title) => title.includes("chapter 5"))).toBe(false);
     expect(doc.chapters.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("keeps ordinary titles that only mention catalog words", () => {
+    const text = [
+      "COPYRIGHT AND THE PUBLIC DOMAIN",
+      prose("The statute books filled the lower shelves and the clerk copied the year."),
+      "THE ISBN SYSTEM",
+      prose("Every ledger in the shop carried a number, and the clerk checked each one."),
+      "THE LIBRARY OF CONGRESS",
+      prose("The reading room opened at nine and the lamps were already lit."),
+    ].join("\n\n");
+    const doc = resolveChapters(text, { source: "heading-lines", titles: [] });
+    const titles = allTitles(doc.chapters).map((title) => title.toLowerCase());
+    expect(titles.some((title) => title.includes("copyright and the public domain"))).toBe(true);
+    expect(titles.some((title) => title.includes("isbn system"))).toBe(true);
+    expect(titles.some((title) => title.includes("library of congress"))).toBe(true);
   });
 });
 
@@ -341,30 +359,35 @@ describe("degenerate heuristic guardrail", () => {
     const swallowed = [
       "Introduction",
       prose("The river ran past the mill and the miller said nothing at all.", 120),
-      "Chapter 98 The Mill Race",
+      "Chapter 1 The Mill Race",
       "A short note about the mill race and the stones.",
-      "Chapter 99 The Last Cart",
+      "Chapter 2 The Last Cart",
       "The last cart left before dawn.",
-      "Chapter 100 The Empty Yard",
+      "Chapter 3 The Empty Yard",
       "The yard was empty.",
     ].join("\n\n");
     expect(swallowed.length).toBeGreaterThan(2000);
     const swallowedDoc = resolveChapters(swallowed, { source: "heading-lines", titles: [] });
-    expect(swallowedDoc.source).toBe("sections");
-    expect(swallowedDoc.chapters.every((chapter) => /^Part \d+$/.test(chapter.title))).toBe(true);
+    expect(swallowedDoc.source).toBe("heading-lines");
+    expect(allTitles(swallowedDoc.chapters).some((title) => /introduction/i.test(title))).toBe(true);
+    expect(allTitles(swallowedDoc.chapters).some((title) => /mill race/i.test(title))).toBe(true);
 
-    const bunched = [
-      "Chapter 1 The Quay",
-      "Short.",
-      "Chapter 2 The Tide",
-      "Short.",
-      "Chapter 3 The Return",
-      "Short.",
-      prose("The river ran past the mill and the miller said nothing at all.", 200),
+    const junkTail = [
+      "Introduction",
+      prose("The river ran past the mill and the miller said nothing at all.", 120),
+      "Notes",
+      "A short note about the mill.",
+      "Bibliography",
+      "A short list of sources.",
+      "Index",
+      "Mill, 12.",
     ].join("\n\n");
-    expect(bunched.length).toBeGreaterThan(11_200);
-    const bunchedDoc = resolveChapters(bunched, { source: "heading-lines", titles: [] });
-    expect(bunchedDoc.source).toBe("sections");
+    expect(outlineLooksDegenerate(junkTail, [
+      { index: 0, title: "Introduction", level: 1, charStart: 0, charEnd: junkTail.length },
+      { index: 1, title: "Notes", level: 1, charStart: Math.floor(junkTail.length * 0.92), charEnd: junkTail.length },
+      { index: 2, title: "Bibliography", level: 1, charStart: Math.floor(junkTail.length * 0.95), charEnd: junkTail.length },
+      { index: 3, title: "Index", level: 1, charStart: Math.floor(junkTail.length * 0.98), charEnd: junkTail.length },
+    ])).toBe(true);
 
     const doc = resolveChapters(text, { source: "heading-lines", titles: [] });
     expect(doc.chapters.every((chapter) => !/bibliographical/i.test(chapter.title))).toBe(true);
@@ -393,11 +416,82 @@ describe("native Kindle extraction", () => {
     const extracted = await extractDocument(bytes, "quay.mobi", "application/x-mobipocket-ebook");
     expect(extracted.text).toMatch(/lamps were lit/);
     expect(extracted.hint.source).toBe("mobi-toc");
+    expect(extracted.blocks?.some((block) => /^filepos\d+$/.test(block.source?.id ?? ""))).toBe(true);
     const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
     const doc = safeResolveChapters(spoken, chapterHintFromExtracted(extracted, spoken));
     expect(doc.source).toBe("mobi-toc");
+    expect(allTitles(doc.chapters).some((title) => /^quay$/i.test(title))).toBe(false);
     expect(allTitles(doc.chapters).some((title) => /chapter one/i.test(title))).toBe(true);
     expect(allTitles(doc.chapters).some((title) => /chapter two/i.test(title))).toBe(true);
+  });
+
+  it("maps MOBI6 filepos targets that sit in the middle of one section", async () => {
+    const bytes = buildMobi6Fixture({
+      title: "Quay",
+      pageBreaks: false,
+      chapters: [
+        {
+          title: "Chapter One",
+          body: prose("The lamps were lit along the quay and the tide was turning before midnight."),
+        },
+        {
+          title: "Chapter Two",
+          body: prose("Night settled over the harbour and the boats were still for a long while."),
+        },
+        {
+          title: "Chapter Three",
+          body: prose("The return brought the boat back into the harbour before the morning came."),
+        },
+      ],
+    });
+    const extracted = await extractDocument(bytes, "quay.mobi", "application/x-mobipocket-ebook");
+    expect(extracted.hint.source).toBe("mobi-toc");
+    const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
+    const doc = safeResolveChapters(spoken, chapterHintFromExtracted(extracted, spoken));
+    const two = doc.chapters.find((chapter) => /chapter two/i.test(chapter.title));
+    expect(two).toBeTruthy();
+    expect(spoken.slice(two!.charStart).toLowerCase()).toMatch(/chapter two/);
+    expect(spoken.slice(two!.charStart).toLowerCase()).not.toMatch(/^chapter one/);
+  });
+
+  it("keeps a nested Kindle outline whose only top-level node is the book title", () => {
+    const blocks = [
+      { kind: "heading" as const, level: 1, text: "Frankenstein" },
+      { kind: "heading" as const, level: 2, text: "Letter 1" },
+      { kind: "para" as const, text: prose("You will rejoice to hear that no disaster has accompanied the commencement.") },
+      { kind: "heading" as const, level: 2, text: "Letter 2" },
+      { kind: "para" as const, text: prose("How slowly the time passes here encompassed as I am by frost and snow.") },
+      { kind: "heading" as const, level: 2, text: "Letter 3" },
+      { kind: "para" as const, text: prose("I am already far north of London and as I walk in the streets of Petersburg.") },
+      { kind: "heading" as const, level: 2, text: "Chapter 1" },
+      { kind: "para" as const, text: prose("I am by birth a Genevese and my family is one of the most distinguished.") },
+    ];
+    const spoken = blocks.map((block) => block.text).join("\n\n");
+    const blockStart = blocks.map((_, i) => spoken.indexOf(blocks[i]!.text));
+    const doc = resolveChapters(spoken, {
+      source: "mobi-toc",
+      titles: [
+        { title: "Frankenstein", level: 1 },
+        { title: "Letter 1", level: 2 },
+        { title: "Letter 2", level: 2 },
+        { title: "Letter 3", level: 2 },
+        { title: "Chapter 1", level: 2 },
+      ],
+      blocks,
+      blockStart,
+      blockOutline: [
+        { title: "Frankenstein", level: 1, blockIndex: 0 },
+        { title: "Letter 1", level: 2, blockIndex: 1 },
+        { title: "Letter 2", level: 2, blockIndex: 3 },
+        { title: "Letter 3", level: 2, blockIndex: 5 },
+        { title: "Chapter 1", level: 2, blockIndex: 7 },
+      ],
+    });
+    const titles = allTitles(doc.chapters).map((title) => title.toLowerCase());
+    expect(doc.source).toBe("mobi-toc");
+    expect(titles.some((title) => title.includes("letter 1"))).toBe(true);
+    expect(titles.some((title) => title.includes("letter 2"))).toBe(true);
+    expect(titles.some((title) => title.includes("letter 3"))).toBe(true);
   });
 
   it("refuses a DRM-encrypted Kindle file with a clear error", async () => {
