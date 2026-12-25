@@ -43,6 +43,13 @@ import {
   type MediaSessionActionName,
   type MediaSessionLike,
 } from "@/lib/player/media-session";
+import {
+  clearNativeMediaSession,
+  installNativeMediaActions,
+  publishNativeMediaMetadata,
+  publishNativeMediaPlaybackState,
+  publishNativeMediaPositionState,
+} from "@/lib/player/native-media-session";
 import { usePlaybackSpeed } from "@/hooks/use-playback-speed";
 
 /** The card art the platform notification shows. */
@@ -470,9 +477,15 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
    */
   const publishSession = useCallback(
     (position: number, duration: number, playing: boolean) => {
+      const playbackState = playing ? "playing" : "paused";
+      publishNativeMediaPlaybackState(playbackState);
+      publishNativeMediaPositionState({
+        duration,
+        position,
+        playbackRate: speedRef.current,
+      });
       const media = mediaSession();
       if (!media) return;
-      const playbackState = playing ? "playing" : "paused";
       if (playbackState !== stateKeyRef.current) {
         stateKeyRef.current = playbackState;
         media.playbackState = playbackState;
@@ -501,22 +514,29 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
    * unset until this provider itself goes away.
    */
   useEffect(() => {
-    const media = mediaSession();
-    if (!media) return;
-    installMediaSessionActions(
-      media,
-      {
-        play: () => dispatch("play", {}),
-        pause: () => dispatch("pause", {}),
-        seekBy: (delta) =>
-          dispatch(delta < 0 ? "seekbackward" : "seekforward", { seekOffset: Math.abs(delta) }),
-        seekTo: (seconds) => dispatch("seekto", { seekTime: seconds }),
-        previous: () => dispatch("previoustrack", {}),
-        next: () => dispatch("nexttrack", {}),
-      },
-      { chapterSkip: true, skipSeconds: SKIP_SECONDS }
+    const uninstallNative = installNativeMediaActions((action, details) =>
+      dispatch(action, details)
     );
+    const media = mediaSession();
+    if (media) {
+      installMediaSessionActions(
+        media,
+        {
+          play: () => dispatch("play", {}),
+          pause: () => dispatch("pause", {}),
+          seekBy: (delta) =>
+            dispatch(delta < 0 ? "seekbackward" : "seekforward", { seekOffset: Math.abs(delta) }),
+          seekTo: (seconds) => dispatch("seekto", { seekTime: seconds }),
+          previous: () => dispatch("previoustrack", {}),
+          next: () => dispatch("nexttrack", {}),
+        },
+        { chapterSkip: true, skipSeconds: SKIP_SECONDS }
+      );
+    }
     return () => {
+      uninstallNative();
+      clearNativeMediaSession();
+      if (!media) return;
       installMediaSessionActions(
         media,
         {
@@ -766,6 +786,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       media.metadata = null;
       media.playbackState = "none";
     }
+    clearNativeMediaSession();
     if (audio) {
       audio.removeAttribute("src");
       audio.load();
@@ -800,6 +821,12 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         artwork: PLAYBACK_ARTWORK,
       });
       const metadataKey = `${metadata.title}|${metadata.artist ?? ""}|${metadata.album ?? ""}`;
+      publishNativeMediaMetadata({
+        title: metadata.title,
+        artist: metadata.artist,
+        album: metadata.album,
+        artwork: PLAYBACK_ARTWORK,
+      });
       if (
         media &&
         typeof MediaMetadata === "function" &&

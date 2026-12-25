@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlaybackProvider, usePlayback, type PlaybackReport } from "@/components/playback-provider";
+import "@/lib/player/native-media-session";
 
 const nav = { pathname: "/dashboard/player/book-1" };
 
@@ -238,6 +239,9 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   localStorage.clear();
+  delete window.EchomancerNative;
+  delete window.__echomancerMediaAction;
+  delete window.__echomancerNativeMediaActive;
 });
 
 describe("playback provider", () => {
@@ -416,6 +420,51 @@ describe("playback provider", () => {
     // Close must end the platform session, not leave it paused-with-a-book.
     expect(session.session.playbackState).toBe("none");
     expect(document.querySelector("audio")!.getAttribute("src")).toBeNull();
+  });
+
+  it("mirrors the book onto the native media session and clears it on close", async () => {
+    installMediaSession();
+    const calls: string[] = [];
+    const bridge = {
+      setMediaMetadata(this: unknown) {
+        if (this !== bridge) throw new TypeError("Illegal invocation");
+        calls.push("setMediaMetadata");
+      },
+      setMediaPlaybackState(this: unknown, state: string) {
+        if (this !== bridge) throw new TypeError("Illegal invocation");
+        calls.push(`state:${state}`);
+      },
+      setMediaPositionState(this: unknown) {
+        if (this !== bridge) throw new TypeError("Illegal invocation");
+        calls.push("setMediaPositionState");
+      },
+      clearMediaSession(this: unknown) {
+        if (this !== bridge) throw new TypeError("Illegal invocation");
+        calls.push("clearMediaSession");
+      },
+    };
+    window.EchomancerNative = bridge;
+    nav.pathname = "/dashboard/queue";
+    const page = report();
+    render(
+      <PlaybackProvider>
+        <Harness report={page} onAudio={() => {}} />
+      </PlaybackProvider>
+    );
+    await act(async () => {});
+    expect(calls).toContain("setMediaMetadata");
+    expect(calls).toContain("state:playing");
+    expect(window.__echomancerNativeMediaActive).toBe(true);
+    await act(async () => {
+      window.__echomancerMediaAction?.("pause", {});
+    });
+    expect(page.pause).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      screen.getByRole("button", { name: "Close player" }).click();
+    });
+    expect(calls).toContain("clearMediaSession");
+    expect(window.__echomancerNativeMediaActive).toBe(false);
+    delete window.EchomancerNative;
   });
 
   it("puts the strip above the tab bar using the bar's measured height", async () => {
