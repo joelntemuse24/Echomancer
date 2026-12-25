@@ -114,18 +114,45 @@ function redactedAudioTarget(url: string): string {
   }
 }
 
+function textHead(buf: Buffer): string {
+  let text = buf.subarray(0, Math.min(buf.length, 256)).toString("utf8");
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  return text.trimStart();
+}
+
 function looksLikeHtml(buf: Buffer): boolean {
-  const head = buf.subarray(0, 64).toString("utf8").trimStart().toLowerCase();
+  const head = textHead(buf).toLowerCase();
   return head.startsWith("<!doctype html") || head.startsWith("<html");
+}
+
+/** A JSON error body is not audio. Parse only a small body so a clip cannot match by accident. */
+function looksLikeJson(buf: Buffer): boolean {
+  const head = textHead(buf);
+  if (!head.startsWith("{") && !head.startsWith("[")) return false;
+  if (buf.length > 256 * 1024) return true;
+  try {
+    const text = buf.toString("utf8").replace(/^\uFEFF/, "");
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function genericMediaType(type: string): boolean {
+  return (
+    !type ||
+    type === "application/octet-stream" ||
+    type === "binary/octet-stream" ||
+    type === "text/plain"
+  );
 }
 
 /** HTML or JSON is not a clip, even when the status is 200. */
 function isNonMediaResponse(contentType: string | null, buf: Buffer): boolean {
   const type = (contentType || "").split(";")[0]?.trim().toLowerCase() ?? "";
   if (type === "text/html" || type === "application/json" || type === "text/json") return true;
-  if (!type || type === "application/octet-stream" || type === "binary/octet-stream") {
-    return looksLikeHtml(buf);
-  }
+  if (genericMediaType(type)) return looksLikeHtml(buf) || looksLikeJson(buf);
   return false;
 }
 
@@ -257,7 +284,7 @@ async function readStoreAudio(
 }
 
 function linkNeedsStore(item: DatasetItem): boolean {
-  if (item.storedVia === "kv") return true;
+  if (item.storedVia?.trim().toLowerCase() === "kv") return true;
   if (!item.downloadUrl) return true;
   return isApifyConsoleUrl(item.downloadUrl);
 }
@@ -517,7 +544,8 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
       console.info(
         `[yt-clip] apify actor=${opts.actor} why=${opts.why} run=${runId} non-media content-type=${contentType || "-"} target=${redactedAudioTarget(audio.url)}`
       );
-      return fail("unavailable", body.buf.length, true);
+      // `transient` tries the other actor. `unavailable` is a missing or blocked video.
+      return fail("transient", body.buf.length, true);
     }
     const ext = (audio.filename.split(".").pop() || "m4a").replace(/[^\w]/g, "") || "m4a";
     const file = path.join(opts.cwd, `audio.${ext}`);

@@ -744,20 +744,23 @@ describe("downloadYoutubeSection segment actor", () => {
     }
   });
 
-  it("rejects an HTML body as unavailable instead of a bad range", async () => {
+  it("falls back to the segment actor when the link actor returns HTML", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "apify-html-"));
     const html = `<!doctype html><html><body>${"console".repeat(1800)}</body></html>`;
     expect(Buffer.byteLength(html)).toBeGreaterThan(12_000);
+    const actors: string[] = [];
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        actors.push("link");
         return json({
           data: { id: "run-html", status: "SUCCEEDED", defaultDatasetId: "ds-html", usageTotalUsd: 0.045 },
         });
       }
       if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        actors.push("segment");
         return json({
-          data: { id: "run-html-seg", status: "SUCCEEDED", defaultKeyValueStoreId: "kv-html", usageTotalUsd: 0 },
+          data: { id: "run-html-seg", status: "SUCCEEDED", defaultKeyValueStoreId: "kv-html", usageTotalUsd: 0.09 },
         });
       }
       if (url.includes("/items")) {
@@ -784,10 +787,201 @@ describe("downloadYoutubeSection segment actor", () => {
           throw new Error("HTML must not be probed");
         },
       });
+      expect(actors).toEqual(["link", "segment"]);
       expect(result.ok).toBe(false);
       if (result.ok) return;
-      expect(result.code).toBe("unavailable");
-      expect(result.bytes).toBe(Buffer.byteLength(html));
+      expect(result.code).toBe("transient");
+      expect(result.actorsTried).toBe(2);
+      expect(result.usd).toBeCloseTo(0.045 + 0.09);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the segment clip when the link actor returned HTML", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-html-ok-"));
+    const actors: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        actors.push("link");
+        return json({
+          data: { id: "run-html-link", status: "SUCCEEDED", defaultDatasetId: "ds-html-ok", usageTotalUsd: 0.045 },
+        });
+      }
+      if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        actors.push("segment");
+        return json({
+          data: { id: "run-html-seg-ok", status: "SUCCEEDED", defaultKeyValueStoreId: "kv-html-ok", usageTotalUsd: 0.09 },
+        });
+      }
+      if (url.includes("/items")) {
+        return json([{ downloadUrl: "https://cdn.example/not-audio", filename: "audio.webm" }]);
+      }
+      if (url.includes("/key-value-stores/kv-html-ok/keys")) {
+        return json({ data: { items: [{ key: "clip.wav" }] } });
+      }
+      if (url.includes("/records/clip.wav")) {
+        return new Response(Buffer.from("wav-audio"), {
+          status: 200,
+          headers: { "content-type": "audio/wav" },
+        });
+      }
+      return new Response("<!doctype html><html><body>console</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 10,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async (file) => {
+          if (file.endsWith(".webm")) throw new Error("HTML must not be probed");
+          return 10;
+        },
+      });
+      expect(actors).toEqual(["link", "segment"]);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.actor).toBe("segment");
+      expect(await readFile(result.file, "utf8")).toBe("wav-audio");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["application/json", { "content-type": "application/json" }],
+    ["headerless", {}],
+  ] as const)("rejects a %s JSON body as transient before ffprobe", async (_label, headers) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-json-"));
+    const actors: string[] = [];
+    const body = '{"error":"not audio"}';
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        actors.push("link");
+        return json({
+          data: { id: "run-json", status: "SUCCEEDED", defaultDatasetId: "ds-json", usageTotalUsd: 0.015 },
+        });
+      }
+      if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        actors.push("segment");
+        return json({
+          data: { id: "run-json-seg", status: "FAILED", statusMessage: "Video not found", usageTotalUsd: 0 },
+        });
+      }
+      if (url.includes("/items")) {
+        return json([{ downloadUrl: "https://cdn.example/error.json", filename: "audio.webm" }]);
+      }
+      if (url.endsWith("/log")) return new Response("nothing useful", { status: 200 });
+      return new Response(body, { status: 200, headers });
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 10,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => {
+          throw new Error("JSON must not be probed");
+        },
+      });
+      expect(actors).toEqual(["link", "segment"]);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.code).toBe("transient");
+      expect(result.actorsTried).toBe(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads key-value audio when the dataset omits downloadUrl", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-no-url-"));
+    const fetchImpl = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(LINK_RUNS)) {
+        return json({
+          data: {
+            id: "run-no-url",
+            status: "SUCCEEDED",
+            defaultDatasetId: "ds-no-url",
+            defaultKeyValueStoreId: "kv-no-url",
+            usageTotalUsd: 0.015,
+          },
+        });
+      }
+      if (url.includes("/items")) return json([{ filename: "clip.webm", storedVia: " KV " }]);
+      if (url.includes("/key-value-stores/kv-no-url/keys")) {
+        return json({ data: { items: [{ key: "clip.webm" }] } });
+      }
+      if (url.includes("/records/clip.webm")) {
+        return new Response(Buffer.from("webm"), {
+          status: 200,
+          headers: { "content-type": "audio/webm" },
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 10,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 10,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.actor).toBe("link");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("sends the Apify bearer only to a direct API record URL", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-record-"));
+    const record = "https://api.apify.com/v2/key-value-stores/kv-direct/records/clip.webm";
+    let recordAuth = "";
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes(LINK_RUNS)) {
+        return json({
+          data: { id: "run-direct", status: "SUCCEEDED", defaultDatasetId: "ds-direct", usageTotalUsd: 0.015 },
+        });
+      }
+      if (url.includes("/items")) return json([{ downloadUrl: record, filename: "clip.webm" }]);
+      if (url === record) {
+        recordAuth = new Headers(init?.headers).get("authorization") || "";
+        return new Response(Buffer.from("webm"), {
+          status: 200,
+          headers: { "content-type": "audio/webm" },
+        });
+      }
+      return json({ error: "unexpected" }, 500);
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 10,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 10,
+      });
+      expect(result.ok).toBe(true);
+      expect(recordAuth).toBe(`Bearer ${TOKEN}`);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
