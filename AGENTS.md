@@ -1057,8 +1057,10 @@ container). The start request does not send `maxTotalChargeUsd`. When the
 daily budget allows both actors, `segment` and `link` start together. The
 first valid clip wins; the loser is aborted and both runs' spend is summed.
 If the first actor to finish fails, the other keeps running. A tight daily
-budget runs only the primary actor. A 402 budget stop does not start the
-other actor. Each attempt has its own wall clock (90s; 180s for the link actor on a
+budget runs only the primary actor. Racing starts omit `waitForFinish` so
+each run id is known quickly; the loser is aborted after that id arrives,
+even if the winner finished while the start POST was still open. A 402 on
+either racer aborts the other and fails the clip as a budget stop. Each attempt has its own wall clock (90s; 180s for the link actor on a
 long source), aborts its run on timeout, and logs actor, reason, and
 timings. The segment actor reports SUCCEEDED even when the video failed:
 its audio and `FAILED_<videoId>.json` live in the run's key-value store, not

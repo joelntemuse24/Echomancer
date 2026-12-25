@@ -10,9 +10,10 @@
  *
  * The source length picks the primary actor (`clipActorOrder`). When the daily
  * budget allows both actors, they start together and the first valid clip wins;
- * the loser is aborted. A tight budget runs only the primary actor. Callers
- * that omit the budget check keep the older sequential fallback. APIFY_TOKEN
- * is sent as a bearer header and is never logged.
+ * the loser is aborted once its run id is known. A tight budget runs only the
+ * primary actor. A 402 on either racer stops the other. Callers that omit the
+ * budget check keep the older sequential fallback. APIFY_TOKEN is sent as a
+ * bearer header and is never logged.
  *
  * Segment-actor gotchas (benched 2026-10-02): the run reports SUCCEEDED even
  * when the video failed — the audio and the failure detail (`FAILED_<id>.json`)
@@ -46,6 +47,8 @@ import {
 const API = "https://api.apify.com/v2";
 /** Immediate, then 1s, then 1.5s. Overlaps the download. The old loop slept 2s four times before the file started. */
 const BILL_DELAYS_MS = [0, 1_000, 1_500];
+/** Racing start POST returns the run id without long-polling. */
+const RACE_START_TIMEOUT_MS = 15_000;
 
 export type SectionDownload =
   | { ok: true; file: string; bytes: number; runId: string; usd: number; actor: ClipActor }
@@ -238,6 +241,10 @@ type AttemptOpts = {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   fileStem: string;
+  /** Racing start POST is not cancelled by the loser abort, so the run id can still be read. */
+  startFetch?: typeof fetch;
+  raceStart?: boolean;
+  stopSignal?: AbortSignal;
 };
 
 async function listKeyValueKeys(
@@ -413,34 +420,55 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
     if (next > 0) usd = next;
   };
 
+  const settleAbort = async () => {
+    await abortRun();
+    if (!runId) return;
+    try {
+      const billed = await opts.abortFetch(`${API}/actor-runs/${runId}`, {
+        headers,
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (billed.ok) rememberUsd(asRun(await billed.json()));
+    } catch {
+      // Best-effort: the abort already happened.
+    }
+  };
+
   try {
     const startUrl = new URL(`${API}/acts/${CLIP_ACTOR_IDS[opts.actor]}/runs`);
     startUrl.searchParams.set("timeout", String(Math.ceil(opts.wallMs / 1000)));
     const firstWait = apifyWaitSeconds(deadline - now());
-    if (firstWait > 0) startUrl.searchParams.set("waitForFinish", String(firstWait));
-    const started = await fetchImpl(startUrl, {
+    if (!opts.raceStart && firstWait > 0) startUrl.searchParams.set("waitForFinish", String(firstWait));
+    const startFetch = opts.startFetch ?? fetchImpl;
+    const started = await startFetch(startUrl, {
       method: "POST",
       headers,
       body: JSON.stringify(input),
-      signal: AbortSignal.timeout(Math.max(1_000, deadline - now())),
+      signal: AbortSignal.timeout(
+        opts.raceStart ? RACE_START_TIMEOUT_MS : Math.max(1_000, deadline - now())
+      ),
     });
     if (!started.ok) return fail(started.status === 402 ? "budget" : "unavailable");
     let run = asRun(await started.json());
     runId = run.id ?? null;
     rememberUsd(run);
     if (!runId) return fail("unavailable");
+    if (opts.stopSignal?.aborted) {
+      await settleAbort();
+      return fail("timeout");
+    }
 
     let status = run.status || "READY";
     let message = run.statusMessage || "";
     while (status === "READY" || status === "RUNNING") {
       const remain = deadline - now();
       if (remain <= 0) {
-        await abortRun();
+        await settleAbort();
         return fail("timeout");
       }
       const wait = apifyWaitSeconds(remain);
       if (wait <= 0) {
-        await abortRun();
+        await settleAbort();
         return fail("timeout");
       }
       const polled = await fetchImpl(`${API}/actor-runs/${runId}?waitForFinish=${wait}`, {
@@ -566,18 +594,7 @@ async function runActorAttempt(opts: AttemptOpts): Promise<SectionDownload> {
     }
     return { ok: true, file, bytes: body.buf.length, runId, usd, actor: opts.actor };
   } catch (err) {
-    await abortRun();
-    if (runId && usd <= 0) {
-      try {
-        const billed = await opts.abortFetch(`${API}/actor-runs/${runId}`, {
-          headers,
-          signal: AbortSignal.timeout(5_000),
-        });
-        if (billed.ok) rememberUsd(asRun(await billed.json()));
-      } catch {
-        // Best-effort: the abort already happened.
-      }
-    }
+    await settleAbort();
     const text = err instanceof Error ? err.message : "";
     const timed = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     console.info(
@@ -636,7 +653,8 @@ export async function downloadYoutubeSection(opts: {
     actor: ClipActor,
     why: string,
     fetchImpl: typeof fetch,
-    fileStem: string
+    fileStem: string,
+    race?: { startFetch: typeof fetch; stopSignal: AbortSignal }
   ): Promise<SectionDownload> =>
     runActorAttempt({
       token: opts.token,
@@ -654,6 +672,9 @@ export async function downloadYoutubeSection(opts: {
       now,
       sleep,
       fileStem,
+      startFetch: race?.startFetch,
+      raceStart: Boolean(race),
+      stopSignal: race?.stopSignal,
     }).catch((err) => {
       const text = err instanceof Error ? err.message : "";
       console.info(`[yt-clip] apify actor=${actor} error ${scrubToken(text, opts.token).slice(0, 160)}`);
@@ -689,6 +710,7 @@ export async function downloadYoutubeSection(opts: {
       whyFor,
       attemptFor,
       wrapFetch,
+      startFetch: transport,
       onFallback: opts.onFallback,
       parentSignal: opts.signal,
     });
@@ -735,9 +757,11 @@ async function raceActors(opts: {
     actor: ClipActor,
     why: string,
     fetchImpl: typeof fetch,
-    fileStem: string
+    fileStem: string,
+    race?: { startFetch: typeof fetch; stopSignal: AbortSignal }
   ) => Promise<SectionDownload>;
   wrapFetch: (extra?: AbortSignal) => typeof fetch;
+  startFetch: typeof fetch;
   onFallback?: () => Promise<void> | void;
   parentSignal?: AbortSignal;
 }): Promise<SectionDownload> {
@@ -760,7 +784,8 @@ async function raceActors(opts: {
         actor,
         `race-${opts.whyFor(actor)}`,
         opts.wrapFetch(controllers[actor].signal),
-        `audio-${actor}`
+        `audio-${actor}`,
+        { startFetch: opts.startFetch, stopSignal: controllers[actor].signal }
       )
     );
   }
@@ -784,6 +809,17 @@ async function raceActors(opts: {
           );
         }
         return totalUsd > winner.result.usd ? { ...winner.result, usd: totalUsd } : winner.result;
+      }
+      if (winner.result.code === "budget") {
+        for (const [actor, task] of pending) {
+          controllers[actor].abort();
+          const other = await task;
+          totalUsd += other.usd;
+          console.info(
+            `[yt-clip] apify race budget actor=${winner.actor} aborted=${actor} otherUsd=${other.usd}`
+          );
+        }
+        return { ...winner.result, usd: totalUsd, actorsTried: 2 };
       }
       failures.push(winner.result);
       if (pending.size > 0) {

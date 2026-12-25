@@ -1257,4 +1257,115 @@ describe("downloadYoutubeSection racing", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("aborts the loser after a pending start POST returns its run id", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-race-late-start-"));
+    const aborts: string[] = [];
+    let releaseLoser: () => void = () => {};
+    const loserGate = new Promise<void>((resolve) => {
+      releaseLoser = resolve;
+    });
+    let linkFinished = false;
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      expect(url).not.toContain(TOKEN);
+      if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        expect(url).not.toContain("waitForFinish");
+        await loserGate;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return json({
+          data: { id: "run-seg-late", status: "READY", usageTotalUsd: 0 },
+        });
+      }
+      if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        expect(url).not.toContain("waitForFinish");
+        return json({
+          data: {
+            id: "run-link-late",
+            status: "SUCCEEDED",
+            defaultDatasetId: "ds-late",
+            usageTotalUsd: 0.02,
+          },
+        });
+      }
+      if (url.includes("/actor-runs/run-seg-late/abort")) {
+        aborts.push("run-seg-late");
+        return json({ data: {} });
+      }
+      if (url.includes("/actor-runs/run-seg-late")) {
+        return json({ data: { id: "run-seg-late", usageTotalUsd: 0.04 } });
+      }
+      if (url.includes("/items")) {
+        linkFinished = true;
+        releaseLoser();
+        return json([{ downloadUrl: "https://cdn.example/late.wav", filename: "late.wav" }]);
+      }
+      return new Response(Buffer.from("late-audio"), { status: 200 });
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 20,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        probeImpl: async () => 20,
+        mayFallback: async () => true,
+      });
+      expect(linkFinished).toBe(true);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.actor).toBe("link");
+      expect(aborts).toEqual(["run-seg-late"]);
+      expect(result.usd).toBeCloseTo(0.06);
+    } finally {
+      releaseLoser();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("aborts the other racer when one start returns 402", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "apify-race-402-"));
+    const aborts: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.includes(LINK_RUNS)) {
+        return json({ error: "limit" }, 402);
+      }
+      if (init?.method === "POST" && url.includes(SEGMENT_RUNS)) {
+        return json({
+          data: { id: "run-seg-402", status: "RUNNING", usageTotalUsd: 0.03 },
+        });
+      }
+      if (url.includes("/actor-runs/run-seg-402/abort")) {
+        aborts.push("run-seg-402");
+        return json({ data: {} });
+      }
+      if (url.includes("/actor-runs/run-seg-402") && !url.includes("waitForFinish")) {
+        return json({ data: { id: "run-seg-402", usageTotalUsd: 0.03 } });
+      }
+      if (url.includes("/actor-runs/run-seg-402")) return hangUntilAbort(init);
+      return json({});
+    };
+    try {
+      const result = await downloadYoutubeSection({
+        token: TOKEN,
+        videoId: VIDEO,
+        startSec: 0,
+        endSec: 20,
+        cwd: dir,
+        fetchImpl: fetchImpl as typeof fetch,
+        mayFallback: async () => true,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.code).toBe("budget");
+      expect(result.actorsTried).toBe(2);
+      expect(aborts).toEqual(["run-seg-402"]);
+      expect(result.usd).toBeCloseTo(0.03);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

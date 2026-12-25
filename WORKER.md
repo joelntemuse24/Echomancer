@@ -148,12 +148,15 @@ length stored at queue time (`youtube_clips.video_seconds`):
 | `utils/youtube-link` | sources under `CLIP_SEGMENT_SOURCE_SEC` (default 30 min) | `{ videos: [{ url, timeframe, audioQuality: "best" }] }` | $0.015 + $0.004 per 10-minute source block |
 | `entertained_rattlesnake/youtube-audio-segment-downloader` | long sources | `{ videos: [url], format: "wav", startTime, endTime, transcribe: false }` | $0.05 per video + $0.04 per started audio minute (~$0.09 a clip) |
 
-A classified failure (bot check, `sabr-gapped`, timeout, empty or invalid
-file, wrong duration, or a file past the 16 MiB cap) falls back to the
-other actor once; a 402 budget stop does not. Each attempt gets its own
+When the daily budget allows both actors, `segment` and `link` start
+together. The first valid clip wins; the loser is aborted after its run id
+arrives, and both runs' spend is summed. A tight daily budget runs only
+the primary actor. A 402 on either racer aborts the other and fails the
+clip as a budget stop. Each attempt gets its own
 wall clock — 90 s, or 180 s for the link actor on a long source — and
-aborts its run on timeout. The run is long-polled with `waitForFinish`
-(60 seconds at a time). Once a run succeeds, the audio download starts
+aborts its run on timeout. Sequential starts are long-polled with
+`waitForFinish` (60 seconds at a time). Racing starts omit that wait so
+the run id returns immediately, then status is polled. Once a run succeeds, the audio download starts
 without waiting for the charge to settle; that read runs beside the
 download, and a successful download records at least the floor ($0.015
 link / $0.09 segment) while the charge is still zero.
