@@ -21,7 +21,7 @@ import {
  * Read through the shared external store, so the server render always shows
  * 1× and hydration cannot disagree with storage: the stored rate appears on
  * the first client render after mount. A stored value that is not one of the
- * 0.8–1.5 presets is snapped to the nearest one.
+ * 0.8–2 presets is snapped to the nearest one.
  */
 export function usePlaybackSpeed(): {
   speed: PlaybackSpeed;

@@ -12,7 +12,7 @@ const DEFAULT_ELEMENT_VOLUME = 0.75;
  *
  * Speed comes from the shared preference store (`usePlaybackSpeed`), so a
  * reload, the next book, and the mini player all show the same rate. A value
- * that is not one of the 0.8×–1.5× presets is snapped to the nearest one.
+ * that is not one of the 0.8×–2× presets is snapped to the nearest one.
  *
  * The element is not routed through Web Audio
  * (`createMediaElementSource`). Audio plays from a presigned R2 URL that

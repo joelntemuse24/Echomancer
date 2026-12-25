@@ -14,7 +14,7 @@
  */
 
 const SPEED_MIN_CENTS = 80;
-const SPEED_MAX_CENTS = 150;
+const SPEED_MAX_CENTS = 200;
 const SPEED_STEP_CENTS = 5;
 
 function speedsFromCents(): readonly number[] {
@@ -25,7 +25,7 @@ function speedsFromCents(): readonly number[] {
   return speeds;
 }
 
-/** 0.8× through 1.5×, every 0.05. Built from integer cents so 1.35 is exact. */
+/** 0.8× through 2×, every 0.05. Built from integer cents so 1.35 is exact. */
 export const PLAYBACK_SPEED_PRESETS = speedsFromCents();
 
 /** Fresh listen, before the listener picks another rate. */

@@ -3,7 +3,7 @@
  *
  * Kept next to the presets so a caller never has to know that the value is
  * stored as a number string, and so a stale or hand-edited value can only
- * come back as one of the real 0.8×–1.5× presets.
+ * come back as one of the real 0.8×–2× presets.
  */
 
 import {

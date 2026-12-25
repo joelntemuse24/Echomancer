@@ -272,7 +272,7 @@ take-home worker. A Kokoro row still warms that CPU app (§28).
 There is no customer control for clone emotion, Fish generation speed
 (`prosody.speed` is chosen in `src/lib/tts/narration-pace.ts`), or narration
 pauses, joins, and titles. The player's listen-time `playbackRate`
-(0.8–1.5×) does not re-synthesize.
+(0.8–2×) does not re-synthesize.
 
 A take-home clone book uses its stored `jobs.provider_pin` (`omnivoice`,
 `fish`, or a legacy `modal`). A cold OmniVoice pool parks the book. When
@@ -1028,7 +1028,7 @@ sweeps retry because their `WHERE` clause no longer matches after a
 successful update.
 
 Player speed cycle (`src/lib/player/playback-speed.ts`) is listen-time
-`playbackRate` (not Fish generation speed): **0.8–1.5** in **0.05** steps,
+`playbackRate` (not Fish generation speed): **0.8–2.0** in **0.05** steps,
 including **0.95×** and **1.35×**. A fresh player starts at **1×**
 (`DEFAULT_PLAYBACK_SPEED`). The listener's choice is stored in
 `localStorage` under `ec-player-speed` (`SPEED_PREF_KEY`,
@@ -2901,7 +2901,7 @@ icons, a thin-line seek
 scrubber with a ~20px thumb, a quiet **Transcript** toggle, and a speed control that starts at
 the **remembered rate** (1× until the listener picks one): tap the compact
 label to cycle, or a small chevron to pick any rate from **0.8×** to
-**1.5×** in **0.05** steps. That rate is one `localStorage` key
+**2×** in **0.05** steps. That rate is one `localStorage` key
 (`ec-player-speed`) for every book and survives a reload and the next book;
 a stored value that is not a preset snaps to the nearest one. One
 `max-w-2xl` column: transport spacing and play size
@@ -3147,7 +3147,7 @@ No Web Audio. Audio plays from a cross-origin R2 URL, and
 graph only applied a fixed 0.75 gain, now `audio.volume = 0.75`. Speed via
 `playbackRate`, read from the shared preference store
 (`src/hooks/use-playback-speed.ts` → `SPEED_PREF_KEY`, one key for every book),
-so a reload and the next book keep the chosen 0.8×–1.5× rate. A stored value
+so a reload and the next book keep the chosen 0.8×–2× rate. A stored value
 that is not a preset is snapped to the nearest one
 (`normalizePlaybackSpeed`). Same hook API as before.
 
@@ -3218,8 +3218,8 @@ spacer of its own height, so it never covers a page. It appears only once the
 listener has actually started the book (`started`) and the route no longer
 matches it (`playerIdFromPathname`). It reads the playhead from the element
 itself, so a 4 Hz clock never re-renders the page under it. Its transport is
-a labelled button pair, its progress bar is a native range input with
-`aria-valuetext`, and its title links back to the player.
+labelled ±10s skip, play/pause, and close, its progress bar is a native range
+input with `aria-valuetext`, and its title links back to the player.
 
 **Play/pause is the element's, not the page's.** The page renders
 `usePlayback().playing`, which the shell derives from the one element's own

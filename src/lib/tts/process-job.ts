@@ -6618,7 +6618,7 @@ async function hasOtherRunnableTakehome(jobId: string): Promise<boolean> {
  * audio that listener has not played yet.
  */
 /**
- * Wall time left at the player's fastest rate: delivered audio / 1.5,
+ * Wall time left at the player's fastest rate: delivered audio / 2,
  * minus elapsed wall. `first_section_at` is unix seconds. Elapsed time
  * past that wall is zero — a seek ahead of what is ready does not inflate
  * the buffer, and it is not subtracted from the audio before the division.

@@ -10,6 +10,13 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlaybackProvider, usePlayback, type PlaybackReport } from "@/components/playback-provider";
+import { hlsEventPlaylist } from "@/lib/player/live-playlist";
+import {
+  liveSessionAttached,
+  playbackMediaSeconds,
+  releaseLiveSession,
+  syncLivePlayback,
+} from "@/lib/player/live-session";
 import "@/lib/player/native-media-session";
 
 const nav = { pathname: "/dashboard/player/book-1" };
@@ -30,6 +37,7 @@ type MediaRow = {
   paused: boolean;
   duration: number;
   ready: number;
+  bufferedEnd: number;
 };
 
 const rows = new WeakMap<EventTarget, MediaRow>();
@@ -37,7 +45,7 @@ const rows = new WeakMap<EventTarget, MediaRow>();
 function rowOf(target: EventTarget): MediaRow {
   let row = rows.get(target);
   if (!row) {
-    row = { src: "", time: 0, paused: true, duration: 0, ready: 0 };
+    row = { src: "", time: 0, paused: true, duration: 0, ready: 0, bufferedEnd: 0 };
     rows.set(target, row);
   }
   return row;
@@ -87,6 +95,15 @@ function installMediaElement() {
   define("duration", {
     get() {
       return rowOf(this).duration;
+    },
+  });
+  define("buffered", {
+    get() {
+      const end = rowOf(this).bufferedEnd;
+      return {
+        length: end > 0 ? 1 : 0,
+        end: () => end,
+      };
     },
   });
   define("readyState", {
@@ -289,8 +306,178 @@ describe("playback provider", () => {
     const mini = screen.getByTestId("mini-player");
     expect(mini.getAttribute("aria-label")).toBe("Now playing");
     expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back 10 seconds" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Forward 10 seconds" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close player" })).toBeTruthy();
     expect(screen.getByRole("slider", { name: "Seek" })).toBeTruthy();
+  });
+
+  it("skips ten seconds from the mini player after the page unmounts", async () => {
+    installMediaSession();
+    let captured: HTMLAudioElement | null = null;
+    const view = render(
+      <PlaybackProvider>
+        <Harness
+          report={report({ position: 40, duration: 4000 })}
+          onAudio={(audio) => {
+            captured = audio;
+            rowOf(audio).duration = 4000;
+            rowOf(audio).time = 40;
+          }}
+        />
+      </PlaybackProvider>
+    );
+    await act(async () => {});
+    nav.pathname = "/dashboard/queue";
+    view.rerender(<PlaybackProvider>{null}</PlaybackProvider>);
+    await act(async () => {});
+    const audio = captured!;
+    expect(screen.getByTestId("mini-player")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(50);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(40);
+    rowOf(audio).time = 4;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(0);
+    rowOf(audio).time = 3995;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    });
+    expect(audio.currentTime).toBeGreaterThan(3990);
+    expect(audio.currentTime).toBeLessThanOrEqual(4000);
+  });
+
+  it("skips into live audio that arrived after the player page unmounted", async () => {
+    installMediaSession();
+    let playlist = hlsEventPlaylist([{ uri: "live/0000.mp3", seconds: 120 }], 10, false);
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).includes("live.m3u8")) return new Response(playlist, { status: 200 });
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    });
+    class FakeBuffer {
+      updating = false;
+      timestampOffset = 0;
+      private listeners: Array<() => void> = [];
+      constructor(private readonly element: HTMLAudioElement) {}
+      addEventListener(type: string, listener: () => void) {
+        if (type === "updateend") this.listeners.push(listener);
+      }
+      appendBuffer() {
+        const row = rowOf(this.element);
+        row.bufferedEnd = playlist.includes("0001") ? 180 : 120;
+        row.duration = Number.POSITIVE_INFINITY;
+        queueMicrotask(() => {
+          const pending = this.listeners;
+          this.listeners = [];
+          for (const listener of pending) listener();
+        });
+      }
+    }
+    vi.stubGlobal(
+      "MediaSource",
+      class {
+        readyState = "open";
+        addSourceBuffer() {
+          const audio = document.querySelector("audio");
+          if (!audio) throw new Error("audio missing");
+          return new FakeBuffer(audio);
+        }
+        endOfStream() {
+          this.readyState = "ended";
+        }
+        addEventListener(type: string, fn: () => void) {
+          if (type === "sourceopen") fn();
+        }
+        static isTypeSupported(type: string) {
+          return type === "audio/mpeg";
+        }
+      }
+    );
+    vi.stubGlobal("ManagedMediaSource", undefined);
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: () => "blob:live",
+    });
+
+    let captured: HTMLAudioElement | null = null;
+    const view = render(
+      <PlaybackProvider>
+        <Harness
+          report={report({ position: 118, duration: 120 })}
+          onAudio={(audio) => {
+            captured = audio;
+            rowOf(audio).time = 118;
+            rowOf(audio).duration = 120;
+          }}
+        />
+      </PlaybackProvider>
+    );
+    await act(async () => {});
+    const audio = captured!;
+    await act(async () => {
+      await syncLivePlayback({
+        audio,
+        playlistUrl: "/api/storage/audiobooks/book-1/live.m3u8",
+        jobId: "book-1",
+        resumeAt: 118,
+        play: true,
+      });
+    });
+    expect(liveSessionAttached(audio)).toBe(true);
+    expect(playbackMediaSeconds(audio)).toBe(120);
+
+    nav.pathname = "/dashboard/queue";
+    view.rerender(<PlaybackProvider>{null}</PlaybackProvider>);
+    await act(async () => {});
+    expect(screen.getByTestId("mini-player")).toBeTruthy();
+
+    playlist = hlsEventPlaylist(
+      [
+        { uri: "live/0000.mp3", seconds: 120 },
+        { uri: "live/0001.mp3", seconds: 60 },
+      ],
+      20,
+      false
+    );
+    await act(async () => {
+      await syncLivePlayback({
+        audio,
+        playlistUrl: "/api/storage/audiobooks/book-1/live.m3u8",
+        jobId: "book-1",
+        resumeAt: 118,
+        play: true,
+      });
+    });
+    expect(playbackMediaSeconds(audio)).toBe(180);
+
+    rowOf(audio).time = 118;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    });
+    expect(audio.currentTime).toBeGreaterThan(120);
+    expect(audio.currentTime).toBeLessThanOrEqual(128);
+
+    rowOf(audio).time = 130;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    });
+    expect(audio.currentTime).toBeGreaterThan(130);
+    expect(audio.currentTime).toBeLessThanOrEqual(140);
+
+    rowOf(audio).time = 130;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
+    });
+    expect(audio.currentTime).toBe(120);
+    releaseLiveSession(audio);
   });
 
   it("publishes metadata, playback state, and a position for the platform", async () => {

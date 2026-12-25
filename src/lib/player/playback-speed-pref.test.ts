@@ -66,14 +66,15 @@ describe("stored playback speed", () => {
     const store = memoryStore({ [SPEED_PREF_KEY]: "1.22" });
     expect(readSpeedPref(store)).toBe(1.2);
     expect(PLAYBACK_SPEED_PRESETS).toContain(readSpeedPref(store));
-    expect(readSpeedPref(memoryStore({ [SPEED_PREF_KEY]: "9" }))).toBe(1.5);
+    expect(readSpeedPref(memoryStore({ [SPEED_PREF_KEY]: "9" }))).toBe(2);
+    expect(readSpeedPref(memoryStore({ [SPEED_PREF_KEY]: "2" }))).toBe(2);
     expect(readSpeedPref(memoryStore({ [SPEED_PREF_KEY]: "0.1" }))).toBe(0.8);
     expect(readSpeedPref(memoryStore({ [SPEED_PREF_KEY]: "fast" }))).toBe(1);
   });
 
-  it("normalizes to a preset, keeping the 0.8–1.5 range in 0.05 steps", () => {
+  it("normalizes to a preset, keeping the 0.8–2.0 range in 0.05 steps", () => {
     expect(PLAYBACK_SPEED_PRESETS[0]).toBe(0.8);
-    expect(PLAYBACK_SPEED_PRESETS.at(-1)).toBe(1.5);
+    expect(PLAYBACK_SPEED_PRESETS.at(-1)).toBe(2);
     for (const rate of PLAYBACK_SPEED_PRESETS) {
       expect(normalizePlaybackSpeed(rate)).toBe(rate);
     }

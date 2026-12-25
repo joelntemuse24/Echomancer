@@ -14,12 +14,14 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Pause, Play, X } from "lucide-react";
+import { SkipTenIcon } from "@/components/player-transport";
 import { playerIdFromPathname } from "@/lib/nav/player-path";
-import { formatPlayClock, SKIP_SECONDS } from "@/lib/player/seek";
+import { clampSeekSeconds, formatPlayClock, SKIP_SECONDS, skipAriaLabel } from "@/lib/player/seek";
 import { assignPlaybackRate } from "@/lib/player/playback-speed";
 import { browserPrefStore } from "@/lib/player/player-prefs";
 import { saveShellResume } from "@/lib/player/shell-resume";
 import {
+  availableBookSeconds,
   placeOnTimeline,
   readStoredResume,
   type SectionSpan,
@@ -31,6 +33,7 @@ import {
   liveBufferedSeconds,
   livePublishedSeconds,
   liveSessionAttached,
+  playbackMediaSeconds,
   retargetLiveResume,
   shellMediaClock,
 } from "@/lib/player/live-session";
@@ -198,6 +201,8 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   const positionKeyRef = useRef("");
   /** The book's part list as the page last reported it. Empty for a single file. */
   const partsRef = useRef<readonly SectionSpan[]>([]);
+  /** Last reported book length, so a skip after the page unmounts still clamps. */
+  const durationRef = useRef(0);
   /** Guards the one part hop a shell makes when a part ends. */
   const handingOffRef = useRef(false);
   /** The rate the platform should report. Kept in a ref for the once-only listeners. */
@@ -425,7 +430,20 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         report.skip(delta);
         return;
       }
-      seekBookSeconds(bookClockNow() + delta);
+      const audio = audioRef.current;
+      // A live playlist keeps growing after the page unmounts. The length
+      // reported at unmount is stale; the published/buffered clock is not.
+      if (audio && liveSessionAttached(audio)) {
+        seekBookSeconds(clampSeekSeconds(bookClockNow(), delta, playbackMediaSeconds(audio)));
+        return;
+      }
+      const fromParts = availableBookSeconds(partsRef.current, durationRef.current, false);
+      const fromElement =
+        audio && Number.isFinite(audio.duration) && audio.duration > 0
+          ? bookOffsetRef.current + audio.duration
+          : 0;
+      const duration = Math.max(durationRef.current, fromParts, fromElement);
+      seekBookSeconds(clampSeekSeconds(bookClockNow(), delta, duration));
     },
     [bookClockNow, seekBookSeconds]
   );
@@ -778,6 +796,8 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     reportRef.current = null;
     bookOffsetRef.current = 0;
     lastPositionRef.current = 0;
+    durationRef.current = 0;
+    partsRef.current = [];
     metadataKeyRef.current = "";
     stateKeyRef.current = "";
     positionKeyRef.current = "";
@@ -811,6 +831,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       // Remember the part list so the shell can change parts after this page
       // unmounts. It is the page that knows each part's URL.
       partsRef.current = report.parts ?? [];
+      if (Number.isFinite(report.duration) && report.duration > 0) {
+        durationRef.current = report.duration;
+      }
       if (report.position > 0.5) lastPositionRef.current = report.position;
 
       const media = mediaSession();
@@ -948,6 +971,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
             else playFromShell();
           }}
           onSeek={(seconds) => seekBookSeconds(seconds)}
+          onSkip={skipBy}
           onClose={closeMiniPlayer}
         />
       ) : null}
@@ -976,6 +1000,7 @@ function MiniPlayer({
   bookOffset,
   onToggle,
   onSeek,
+  onSkip,
   onClose,
 }: {
   audioRef: RefObject<HTMLAudioElement | null>;
@@ -993,6 +1018,7 @@ function MiniPlayer({
   bookOffset: () => number;
   onToggle: () => void;
   onSeek: (seconds: number) => void;
+  onSkip: (delta: number) => void;
   onClose: () => void;
 }) {
   const [clock, setClock] = useState({ position: 0, duration: 0 });
@@ -1065,7 +1091,16 @@ function MiniPlayer({
           tabBarHeight ? "" : "bottom-0"
         }`}
       >
-        <div className="container mx-auto flex items-center gap-3 px-4 py-2 md:py-2.5">
+        <div className="container mx-auto flex items-center gap-1 px-3 py-2 sm:gap-3 sm:px-4 md:py-2.5">
+          <button
+            type="button"
+            onClick={() => onSkip(-SKIP_SECONDS)}
+            disabled={!canSeek}
+            aria-label={skipAriaLabel("back")}
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center text-foreground transition-opacity hover:opacity-70 disabled:cursor-not-allowed disabled:opacity-30"
+          >
+            <SkipTenIcon direction="back" />
+          </button>
           <button
             type="button"
             onClick={onToggle}
@@ -1077,6 +1112,15 @@ function MiniPlayer({
             ) : (
               <Play aria-hidden="true" className="ml-0.5 h-5 w-5" />
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSkip(SKIP_SECONDS)}
+            disabled={!canSeek}
+            aria-label={skipAriaLabel("forward")}
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center text-foreground transition-opacity hover:opacity-70 disabled:cursor-not-allowed disabled:opacity-30"
+          >
+            <SkipTenIcon direction="forward" />
           </button>
 
           <div className="min-w-0 flex-1">
@@ -1094,7 +1138,7 @@ function MiniPlayer({
               ) : null}
             </div>
             <div className="flex items-center gap-2">
-              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <span className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">
                 {formatPlayClock(clock.position)}
               </span>
               <input
@@ -1112,7 +1156,7 @@ function MiniPlayer({
                 onChange={(event) => onSeek(Number(event.target.value))}
                 className="mini-seek h-1 w-full min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-border accent-foreground disabled:cursor-default disabled:opacity-40"
               />
-              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <span className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">
                 {formatPlayClock(clock.duration)}
               </span>
             </div>

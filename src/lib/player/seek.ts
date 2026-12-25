@@ -85,9 +85,13 @@ export function clampSeekSeconds(
   delta: number,
   duration: number
 ): number {
-  const max = Number.isFinite(duration) && duration > 0 ? duration : 0;
   const from = Number.isFinite(current) ? Math.max(0, current) : 0;
-  return Math.min(max, Math.max(0, from + delta));
+  const step = Number.isFinite(delta) ? delta : 0;
+  const next = Math.max(0, from + step);
+  // A live book, or a file whose length is not known yet, still has to move.
+  // Clamping an unknown duration to 0 would send every skip back to the start.
+  if (!(Number.isFinite(duration) && duration > 0)) return next;
+  return Math.min(duration, next);
 }
 
 /** m:ss, h:mm:ss past an hour — the player's quiet clocks. */
