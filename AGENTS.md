@@ -808,12 +808,15 @@ books, Clara, and `fish-narrator`.
 
 ### Clone synthesis
 
-OmniVoice is the default clone engine when `OMNIVOICE_TTS_URL` and
-`OMNIVOICE_TOKEN` are set. Otherwise the direct Fish API speaks the clone.
-`CLONE_TTS_PROVIDER=fish` or the leftover `openrouter` value stays on Fish.
-A new book is never pinned to `modal`. The pin helpers live in
-`src/lib/tts/clone-provider-pin.ts`. Shared sample loading lives in
-`src/lib/tts/clone-reference.ts`.
+A new clone saves `omni:<cloneId>` and speaks only on OmniVoice. It is never
+pinned to Fish, and `omni:` is never sent as a Fish `reference_id`. If
+OmniVoice is unset, that book fails instead of moving to Fish. A leftover
+Fish-id clone still uses OmniVoice when `OMNIVOICE_TTS_URL` and
+`OMNIVOICE_TOKEN` are set. Otherwise the direct Fish API speaks that leftover
+clone. `CLONE_TTS_PROVIDER=fish` or the leftover `openrouter` value stays on
+Fish only for a leftover Fish-id clone. A new book is never pinned to `modal`.
+The pin helpers live in `src/lib/tts/clone-provider-pin.ts`. Shared sample
+loading lives in `src/lib/tts/clone-reference.ts`.
 
 - **One narrator per book.** OmniVoice is the default clone engine when
   `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set (GPU serverless, L4 or
@@ -987,8 +990,10 @@ A new book is never pinned to `modal`. The pin helpers live in
   synthesized. Explicit `CLONE_TTS_PROVIDER=modal` does not select a removed
   engine.
 - **There is no substitute voice.** OmniVoice speaks a book pinned to
-  OmniVoice, and direct Fish speaks a book pinned to Fish or requested with
-  `CLONE_TTS_PROVIDER=fish`. Neither is a fallback for the other. A stored
+  OmniVoice, including every new `omni:` clone. Direct Fish speaks a leftover
+  Fish-id book pinned to Fish or requested with `CLONE_TTS_PROVIDER=fish`.
+  Neither is a fallback for the other. An `omni:` id is never a Fish
+  `reference_id`. A stored
   `modal` pin remasters a retry or failed section that still has its stored
   take, and fails a book that still needs a section spoken. A book whose
   sections are all stored still assembles. It is never handed to a different

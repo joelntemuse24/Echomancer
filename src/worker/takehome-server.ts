@@ -386,9 +386,19 @@ async function handle(
         await bakeClonePreview(catalogVoiceId, opts);
       },
       prepareCloneReference: (userId, catalogVoiceId) => {
-        const provider = resolveCloneProviderPin({ env: process.env });
-        if (provider !== "omnivoice") return;
-        void prepareOwnedOmniVoiceReference(userId, catalogVoiceId).catch(() => {
+        void (async () => {
+          const { getClonedVoiceForUser } = await import("@/lib/turso/cloned-voices");
+          const rowId = catalogVoiceId.startsWith("clone:")
+            ? catalogVoiceId.slice("clone:".length)
+            : catalogVoiceId;
+          const clone = await getClonedVoiceForUser(userId, rowId);
+          const provider = resolveCloneProviderPin({
+            env: process.env,
+            providerVoiceId: clone?.fish_voice_id,
+          });
+          if (provider !== "omnivoice") return;
+          await prepareOwnedOmniVoiceReference(userId, catalogVoiceId);
+        })().catch(() => {
           console.warn("[takehome-worker] OmniVoice reference preparation failed");
         });
       },

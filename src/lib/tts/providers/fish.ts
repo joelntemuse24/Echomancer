@@ -29,14 +29,15 @@ import { isCuratedFishStockVoice } from "@/lib/tts/curated-fish-stock";
 import { fishHostedSampling } from "@/lib/tts/fish-performance";
 
 import {
+  LOCAL_CLONE_OMNIVOICE_REQUIRED,
   parseCloneProviderPin,
   resolveLegacyDramaPin,
+  RETIRED_CLONE_ENGINE_MESSAGE,
   type CloneProviderChoice,
 } from "@/lib/tts/clone-provider-pin";
-import { RETIRED_CLONE_ENGINE_MESSAGE } from "@/lib/tts/clone-provider-pin";
 import { omnivoiceConfigured } from "./omnivoice-config";
 import { synthesizeOmniVoice } from "./omnivoice";
-import { isFishCloneCatalogId } from "@/lib/tts/fish-clone";
+import { isFishCloneCatalogId, isLocalCloneVoiceId } from "@/lib/tts/fish-clone";
 
 const FISH_API_BASE = (
   process.env.FISH_API_BASE_URL || "https://api.fish.audio"
@@ -125,6 +126,7 @@ export function shouldAttachFishReferenceId(opts: {
 }): boolean {
   const voiceId = opts.voiceId?.trim();
   if (!voiceId) return false;
+  if (isLocalCloneVoiceId(voiceId)) return false;
   if (opts.catalogVoiceId?.startsWith("clone:")) return true;
   if (
     isCuratedFishStockVoice({
@@ -295,8 +297,10 @@ function pinnedCloneProvider(input: SynthesizeInput): CloneProviderChoice | null
 
 function wantsOmniVoice(
   engine: CloneProviderChoice | null,
-  catalogVoiceId?: string | null
+  catalogVoiceId?: string | null,
+  voiceId?: string | null
 ): boolean {
+  if (isLocalCloneVoiceId(voiceId)) return omnivoiceConfigured();
   if (engine === "omnivoice") return true;
   if (engine) return false;
   const explicit = (process.env.CLONE_TTS_PROVIDER || "").trim().toLowerCase();
@@ -304,6 +308,11 @@ function wantsOmniVoice(
     return false;
   }
   return omnivoiceConfigured() && Boolean(catalogVoiceId?.startsWith("clone:"));
+}
+
+function refuseLocalCloneOnFish(voiceId?: string | null): void {
+  if (!isLocalCloneVoiceId(voiceId)) return;
+  throw new CloneEngineUnavailableError(LOCAL_CLONE_OMNIVOICE_REQUIRED);
 }
 
 export async function openFishTtsStream(
@@ -320,7 +329,7 @@ export async function openFishTtsStream(
     pin === "drama3" ? resolveLegacyDramaPin() : pin;
   // skipModal means the caller already tried OmniVoice. A second
   // OmniVoice POST here is another GPU for the same text.
-  if (!opts?.skipModal && wantsOmniVoice(engine, input.catalogVoiceId)) {
+  if (!opts?.skipModal && wantsOmniVoice(engine, input.catalogVoiceId, input.voiceId)) {
     try {
       const taken = await synthesizeOmniVoice(input);
       return new Response(new Uint8Array(taken.audio), {
@@ -339,6 +348,7 @@ export async function openFishTtsStream(
       `Clone provider ${engine} failed and this book may not switch engines`
     );
   }
+  refuseLocalCloneOnFish(input.voiceId);
   // Fish runs only when it is the selected engine. A clone with no
   // reference id has nowhere left to go.
   if (isFishCloneCatalogId(input.catalogVoiceId) && !shouldAttachFishReferenceId({
@@ -395,9 +405,10 @@ async function synthesizeFish(
   const pin = pinnedCloneProvider(input);
   const engine: CloneProviderChoice | null =
     pin === "drama3" ? resolveLegacyDramaPin() : pin;
-  if (wantsOmniVoice(engine, input.catalogVoiceId)) {
+  if (wantsOmniVoice(engine, input.catalogVoiceId, input.voiceId)) {
     return synthesizeOmniVoice(input);
   }
+  refuseLocalCloneOnFish(input.voiceId);
   const run = async (): Promise<SynthesizeResult> => {
     const latency: FishLatency = input.latency ?? "balanced";
     const res = await openFishTtsStream(input, latency);
@@ -432,7 +443,7 @@ export async function startFishHttpStream(
   const livePin = pinnedCloneProvider(input);
   const liveEngine: CloneProviderChoice | null =
     livePin === "drama3" ? resolveLegacyDramaPin() : livePin;
-  if (wantsOmniVoice(liveEngine, input.catalogVoiceId)) {
+  if (wantsOmniVoice(liveEngine, input.catalogVoiceId, input.voiceId)) {
     try {
       const taken = await synthesizeOmniVoice(input);
       return {
@@ -449,6 +460,7 @@ export async function startFishHttpStream(
   if (liveEngine === "modal") {
     throw new CloneEngineUnavailableError(RETIRED_CLONE_ENGINE_MESSAGE);
   }
+  refuseLocalCloneOnFish(input.voiceId);
   const endLive = await beginLiveFish();
   try {
     // skipModal: this function already tried the GPU, or the call is Fish.

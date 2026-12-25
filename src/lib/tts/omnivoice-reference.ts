@@ -16,6 +16,7 @@ import { requestWorkerCloneReference } from "@/lib/jobs/takehome-worker-client";
 import { downloadFile, uploadFile } from "@/lib/storage";
 import { execute, queryOne } from "@/lib/turso";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
+import { isLocalCloneVoiceId } from "@/lib/tts/fish-clone";
 import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { ModalCloneReferenceError } from "@/lib/tts/clone-reference";
@@ -327,8 +328,18 @@ export async function prepareCloneReferenceForUse(opts: {
   inline: boolean;
 }): Promise<boolean> {
   if (!opts.catalogVoiceId.startsWith("clone:")) return false;
+  const clone = await getClonedVoiceForUser(
+    opts.userId,
+    opts.catalogVoiceId.slice("clone:".length)
+  );
+  const local = isLocalCloneVoiceId(clone?.fish_voice_id);
   const explicit = (process.env.CLONE_TTS_PROVIDER || "").trim().toLowerCase();
-  if (explicit === "fish" || explicit === "openrouter" || explicit === "modal") return false;
+  if (
+    !local &&
+    (explicit === "fish" || explicit === "openrouter" || explicit === "modal")
+  ) {
+    return false;
+  }
   if (opts.inline) {
     if (!omnivoiceConfigured()) return false;
     await prepareOwnedOmniVoiceReference(opts.userId, opts.catalogVoiceId);
