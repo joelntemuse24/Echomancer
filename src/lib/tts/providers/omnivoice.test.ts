@@ -412,6 +412,7 @@ describe("OmniVoice is the default clone engine", () => {
             ],
             pauses_capped: true,
             premastered: true,
+            edge_trim: "edge55",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
@@ -435,6 +436,7 @@ describe("OmniVoice is the default clone engine", () => {
       pausesCapped: true,
       premastered: true,
       durationSeconds: 1.25,
+      cacheable: true,
     });
 
     const taken = await synthesizeOmniVoice({
@@ -482,6 +484,51 @@ describe("OmniVoice is the default clone engine", () => {
     expect(batch.items[0]?.audio.equals(capped)).toBe(true);
     expect(batch.items[0]?.pausesCapped).toBe(false);
     expect(batch.items[0]?.premastered).toBe(false);
+    expect(batch.items[0]?.cacheable).toBe(true);
+  });
+
+  it("does not cache a pause-capped take from a container that omits the edge trim", async () => {
+    vi.stubEnv("OMNIVOICE_TTS_URL", HOST);
+    vi.stubEnv("OMNIVOICE_TOKEN", "token");
+    const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]);
+    const cap = vi.spyOn(omniSilence, "capOmniVoicePauses");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                key: "0",
+                audio_b64: audio.toString("base64"),
+                duration_s: 1.25,
+                pauses_capped: true,
+                premastered: true,
+              },
+            ],
+            pauses_capped: true,
+            premastered: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+
+    const batch = await synthesizeOmniVoiceBatch({
+      catalogVoiceId: "clone:saved-id",
+      voiceId: "private-fish-id",
+      items: [{ key: "0", text: "One." }],
+      seed: 1,
+      reference: {
+        userId: "user_a",
+        catalogVoiceId: "clone:saved-id",
+        audio: Buffer.from("reference-bytes"),
+        transcript: "sample",
+      },
+    });
+    expect(cap).not.toHaveBeenCalled();
+    expect(batch.items[0]?.audio.equals(audio)).toBe(true);
+    expect(batch.items[0]?.cacheable).toBe(false);
   });
 
   it("posts OmniVoice once and does not continue on Fish", async () => {

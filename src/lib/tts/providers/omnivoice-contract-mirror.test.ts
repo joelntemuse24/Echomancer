@@ -69,6 +69,11 @@ describe("the OmniVoice mirror matches the container", () => {
     expect(omnivoicePieceRecipeId()).toContain("p15-25j0.1-t");
     expect(variant).toContain("-fastMp3");
     expect(variant).toContain("-edge55");
+    const delivery = readFileSync(
+      path.join(process.cwd(), "modal/omnivoice_delivery.py"),
+      "utf8"
+    );
+    expect(delivery).toContain('EDGE_TRIM_ID = "edge55"');
     // The tail trim is identity too: a take from before it carries a
     // 0.3–0.45 s breath at every non-final join.
     expect(omnivoicePieceRecipeId({ tail: false })).toBe("p15-25j0.1");

@@ -251,6 +251,9 @@ def test_render_splits_at_sentences_and_joins_without_a_dip():
     assert "from omnivoice_contract import (" in worker
     # Per-piece fade/pad off, or the join would multiply two ramps to zero.
     assert '"fade_duration": 0.0' in worker
+    assert '"edge_trim": EDGE_TRIM_ID' in worker
+    delivery = (Path(__file__).parent / "omnivoice_delivery.py").read_text()
+    assert 'EDGE_TRIM_ID = "edge55"' in delivery
     assert '"pad_duration": 0.0' in worker
     # The pieces are planned by the contract, and joined by our own code
     # using the contract's equal-power gain curve (never a per-piece ramp).

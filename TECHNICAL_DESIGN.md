@@ -1576,7 +1576,8 @@ pass because `_move_to_gpu()` already ran `_warmup_graphs()`. `{warm:true}`
 still returns immediately. The pace call stores the clip prompt in
 `PromptLru` under the same key `_render` reads. The container pause-caps raw PCM (internal gaps at −40 dB, edges at −55 dB
 with a 50 ms lead and a 200 ms release) and fast-encodes
-one delivery MP3, returning `premastered` and `pauses_capped`. The image
+one delivery MP3, returning `premastered`, `pauses_capped`, and `edge_trim: "edge55"`.
+A pause-capped take without that name is played and is not stored under the `-edge55` key. The image
 installs `scipy` so K-weighting runs in C `sosfilt`; when scipy is absent,
 one fused Python biquad pass matches that filter. The image build reads the
 installed transformers hub-kernel mapping and bakes the activation, rotary,

@@ -71,7 +71,7 @@ try:  # present in the Modal image; absent on a bare deploy host
 except ImportError:  # pragma: no cover
     Request = Any  # type: ignore[assignment,misc]
 
-from omnivoice_delivery import PromptLru, deliver_pcm, prompt_cache_key
+from omnivoice_delivery import EDGE_TRIM_ID, PromptLru, deliver_pcm, prompt_cache_key
 from omnivoice_contract import (
     APP_NAME_DEFAULT,
     BATCH_MAX,
@@ -906,6 +906,7 @@ class OmniVoiceWorker:
             "gpu": GPU,
             "kernel": self.kernel,
             "recipe": parsed["recipe"],
+            "edge_trim": EDGE_TRIM_ID,
             "sample_rate": int(self.model.sampling_rate),
             "infer_s": round(infer_s, 3),
             "audio_s": round(audio_s, 3),

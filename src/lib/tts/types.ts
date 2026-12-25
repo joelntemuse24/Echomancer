@@ -167,6 +167,12 @@ export interface SynthesizeResult {
    * (Kokoro container, `KOKORO_CONTAINER_MASTER=1`). Absent everywhere else.
    */
   mastered?: Buffer;
+  /**
+   * OmniVoice only. False when the container pause-capped the take and did
+   * not attest the current edge trim. That audio can still play; it must
+   * not be stored under the `-edge55` cache key.
+   */
+  cacheable?: boolean;
 }
 
 export interface TtsProviderAdapter {

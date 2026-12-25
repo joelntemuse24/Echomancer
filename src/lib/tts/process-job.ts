@@ -1686,7 +1686,7 @@ async function renderOmniVoiceMisses(
       if (opening) {
         // This content-addressed copy owns no lease and cannot delay later
         // sections or cancellation. Skip silence so a retry can cache good audio.
-        if (!isEmptyOrSilentAudio(opening.audio)) {
+        if (opening.cacheable && !isEmptyOrSilentAudio(opening.audio)) {
           void writeTake(0, opening.audio, AbortSignal.timeout(30_000), opening.premastered);
         }
         return {
@@ -1700,7 +1700,7 @@ async function renderOmniVoiceMisses(
       await Promise.all(
         batch.items.map(async (row) => {
           const index = Number(row.key);
-          if (!misses.includes(index)) return;
+          if (!misses.includes(index) || !row.cacheable) return;
           await writeTake(index, row.audio, undefined, row.premastered);
         })
       );
@@ -3261,7 +3261,7 @@ async function runClaimedTick(
       index: number,
       spoken: string
     ): Promise<
-      | { audio: Buffer; contentType: string; premastered?: boolean }
+      | { audio: Buffer; contentType: string; premastered?: boolean; cacheable?: boolean }
       | { busy: true }
       | null
     > => {
@@ -3287,6 +3287,7 @@ async function runClaimedTick(
               audio: row.audio,
               contentType: "audio/mpeg",
               premastered: row.premastered === true,
+              cacheable: row.cacheable,
             }
           : null;
       } catch (err) {
@@ -5705,6 +5706,7 @@ async function synthesizeSettled(
         audio: first.audio,
         contentType: first.contentType,
         premastered: Boolean(first.mastered),
+        cacheable: first.cacheKey != null,
         ...(first.durationHintSeconds && first.durationHintSeconds > 0
           ? { durationSec: first.durationHintSeconds }
           : {}),
@@ -5734,6 +5736,7 @@ async function synthesizeSettled(
               audio: again.audio,
               contentType: again.contentType,
               premastered: Boolean(again.mastered),
+              cacheable: again.cacheKey != null,
               ...(again.durationHintSeconds && again.durationHintSeconds > 0
                 ? { durationSec: again.durationHintSeconds }
                 : {}),
@@ -5741,7 +5744,11 @@ async function synthesizeSettled(
           : null;
       },
     });
-    if (settled.audio !== first.audio && first.cacheKey) {
+    if (
+      settled.audio !== first.audio &&
+      first.cacheKey &&
+      (args.clonePin !== "omnivoice" || settled.cacheable === true)
+    ) {
       await rewriteSectionCacheTake({
         key: first.cacheKey,
         extension: extensionForContentType(settled.contentType),
@@ -5763,6 +5770,10 @@ async function synthesizeSettled(
       contentType: settled.contentType,
       extension: extensionForContentType(settled.contentType),
       durationHintSeconds: settled.durationSec ?? first.durationHintSeconds,
+      cacheKey:
+        args.clonePin === "omnivoice" && settled.cacheable !== true
+          ? undefined
+          : kept.cacheKey,
     };
   }
   let settled: Awaited<ReturnType<typeof settleSectionTake>>;
@@ -6228,13 +6239,15 @@ async function synthesizeSection(args: {
         const extension = extensionForContentType(result.contentType);
         if (cacheEnabled) {
           if (args.clonePin === "omnivoice") {
-            await rewriteSectionCacheTake({
-              key: cacheKey,
-              extension,
-              audio: result.audio,
-              contentType: result.contentType,
-              premastered: Boolean(result.mastered),
-            });
+            if (result.cacheable === true) {
+              await rewriteSectionCacheTake({
+                key: cacheKey,
+                extension,
+                audio: result.audio,
+                contentType: result.contentType,
+                premastered: Boolean(result.mastered),
+              });
+            }
           } else if (isKokoroCpuProvider(args.provider.id)) {
             // Same as the OmniVoice opening: the reusable copy must not hold
             // section publish. A failed upload is logged and the next miss
@@ -6264,7 +6277,10 @@ async function synthesizeSection(args: {
           contentType: result.contentType,
           extension,
           durationHintSeconds: result.durationHintSeconds,
-          cacheKey,
+          cacheKey:
+            args.clonePin === "omnivoice" && result.cacheable !== true
+              ? undefined
+              : cacheKey,
           ...(result.mastered ? { mastered: result.mastered } : {}),
         };
       } catch (err) {

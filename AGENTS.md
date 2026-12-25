@@ -931,7 +931,12 @@ loading lives in `src/lib/tts/clone-reference.ts`.
   after the last decay, so a soft /h/ and a sentence-end release are not cut
   flush. That keep length is part of the section cache text, so a sparse
   take is not replayed as a normal one. The cache variant also ends in
-  `-edge55`, so a take whose edges were cut at −40 dB is not replayed. Each clone stores one OmniVoice reference. It runs from the first
+  `-edge55`, so a take whose edges were cut at −40 dB is not replayed.
+  The container names that trim as `edge_trim: "edge55"`. A pause-capped
+  take without that name is played and is not stored under the new key.
+  A take this worker pause-caps itself may be stored, because that pass
+  is the new graph. Deploy `echomancer-omnivoice` before relying on the
+  new key; a git push does not deploy it. Each clone stores one OmniVoice reference. It runs from the first
   transcribed word to the last sentence end (. ? or !, with any closing quote)
   that finishes within 20 s, plus the speaker's own pause up to the next
   word, so the model never hears a sentence cut off. A sample with no

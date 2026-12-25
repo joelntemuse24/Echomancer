@@ -59,7 +59,8 @@ export const OMNIVOICE_SECOND_SECTION_CHARS = 700;
 /** Bumped so a loudnormed OmniVoice take is not replayed as a fast encode. */
 export const OMNIVOICE_FAST_MP3_CACHE_SUFFIX = "-fastMp3";
 /** Bumped so a take whose edges were cut flush at −40 dB is not replayed. */
-export const OMNIVOICE_EDGE_TRIM_CACHE_SUFFIX = "-edge55";
+export const OMNIVOICE_EDGE_TRIM_ID = "edge55";
+export const OMNIVOICE_EDGE_TRIM_CACHE_SUFFIX = `-${OMNIVOICE_EDGE_TRIM_ID}`;
 
 /**
  * Sections the opening calls of a tick render alone.

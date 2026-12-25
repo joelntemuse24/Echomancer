@@ -280,6 +280,7 @@ describe("clone provider pinning", () => {
         })),
         pauses_capped: true,
         premastered: true,
+        edge_trim: "edge55",
       });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -1251,6 +1252,7 @@ describe("a master that lands during the OmniVoice page", () => {
           })),
           pauses_capped: true,
           premastered: true,
+          edge_trim: "edge55",
         });
       })
     );
@@ -1273,6 +1275,46 @@ describe("a master that lands during the OmniVoice page", () => {
       status: "ready",
       mastered: true,
     });
+  });
+
+  it("plays a pause-capped take from an older container and does not cache it", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    vi.stubEnv("TTS_SECTION_CACHE", "1");
+    vi.stubEnv("OMNIVOICE_SECTION_QA", "0");
+    await seedCloneJob("A sentence. ".repeat(40));
+    await fakeAdapter();
+    const audio = fakeMp3(2048, 13);
+    const write = vi.spyOn(sectionCache, "rewriteSectionCacheTake");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return Response.json({
+          items: (body.items ?? []).map(({ key }: { key: string }) => ({
+            key,
+            audio_b64: audio.toString("base64"),
+            duration_s: 4,
+            duration_ms: 4000,
+            pauses_capped: true,
+            premastered: true,
+          })),
+          pauses_capped: true,
+          premastered: true,
+        });
+      })
+    );
+
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
+
+    const row = await jobRow(JOB_ID);
+    const segments = JSON.parse(String(row?.segments_json)) as Array<{
+      index: number;
+      status: string;
+    }>;
+    expect(segments.find((segment) => segment.index === 0)?.status).toBe("ready");
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("writes a batched OmniVoice page into the section cache in parallel", { timeout: 20_000 }, async () => {
