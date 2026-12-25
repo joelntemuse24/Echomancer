@@ -912,7 +912,7 @@ loading lives in `src/lib/tts/clone-reference.ts`.
   joins them with an equal-power `cos`/`sin` crossfade over the same 0.1 s
   window, so the boundary sums instead of dipping. Per-piece
   `fade_duration`/`pad_duration` are passed as 0 so a piece arrives at full
-  level; one fade covers the joined row's outer edges. Upstream's own gate
+  level; one 8 ms de-click fade covers the joined row's outer edges. Upstream's own gate
   (`audio_chunk_threshold`) is derived per call from the longest piece,
   because its estimate is relative to the reference and a fixed value could
   let a piece reach its comma splitter. The piece recipe is
@@ -926,9 +926,12 @@ loading lives in `src/lib/tts/clone-reference.ts`.
    of the breath. Speech level is the 90th-percentile frame RMS and the
    tail is the median of the last 0.5 s. The final piece is never trimmed.
   Each OmniVoice section shortens a silence longer than 0.65s to 0.65s (0.5s
-  when the pause style is sparse) and trims the ends. That keep length
-  is part of the section cache text, so a sparse take is not replayed
-  as a normal one. Each clone stores one OmniVoice reference. It runs from the first
+  when the pause style is sparse). Internal gaps stay gated at −40 dB RMS.
+  The edges use −55 dB RMS and keep 50 ms before the first sound and 200 ms
+  after the last decay, so a soft /h/ and a sentence-end release are not cut
+  flush. That keep length is part of the section cache text, so a sparse
+  take is not replayed as a normal one. The cache variant also ends in
+  `-edge55`, so a take whose edges were cut at −40 dB is not replayed. Each clone stores one OmniVoice reference. It runs from the first
   transcribed word to the last sentence end (. ? or !, with any closing quote)
   that finishes within 20 s, plus the speaker's own pause up to the next
   word, so the model never hears a sentence cut off. A sample with no

@@ -225,14 +225,14 @@ describe("OmniVoice speech speed", () => {
 describe("OmniVoice cache key", () => {
   const base = "omnivoice-fp16-step16-trim-ref6-pe-" + omnivoicePieceRecipeId();
   it("changes when the speed changes", () => {
-    expect(omnivoiceCacheVariant(process.env)).toBe(base + "-spd1.00-fastMp3");
+    expect(omnivoiceCacheVariant(process.env)).toBe(base + "-spd1.00-fastMp3-edge55");
     expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referencePace: 1 }))).toBe(
-      base + "-spd1.00-fastMp3"
+      base + "-spd1.00-fastMp3-edge55"
     );
     expect(omnivoiceCacheVariant(process.env, omnivoiceSpeechSpeed({ referencePace: 0.918 }))).toBe(
-      base + "-spd0.92-fastMp3"
+      base + "-spd0.92-fastMp3-edge55"
     );
-    expect(omnivoiceCacheVariant(process.env, 0.77)).toBe(base + "-spd0.77-fastMp3");
+    expect(omnivoiceCacheVariant(process.env, 0.77)).toBe(base + "-spd0.77-fastMp3-edge55");
     const key = {
       text: "A sentence.",
       voiceId: "clone-ref",
@@ -254,7 +254,7 @@ describe("OmniVoice cache key", () => {
     // audio and must never answer this key. Nor may one paced from a wpm
     // target (-w160) or cut from the older reference windows (-ref4).
     expect(variant).toMatch(
-      /^omnivoice-fp16-step16-trim-ref6-pe-p15-25j0\.1-t-spd1\.00-fastMp3$/
+      /^omnivoice-fp16-step16-trim-ref6-pe-p15-25j0\.1-t-spd1\.00-fastMp3-edge55$/
     );
     expect(variant).not.toContain("c1000");
     expect(variant).not.toContain("w160");

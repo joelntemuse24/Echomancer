@@ -198,3 +198,16 @@ def test_the_final_piece_is_untouched(worker):
     # The last piece's tail is still there, at the very end of the row.
     tail_rms = float(np.sqrt(np.mean(np.square(joined[-int(0.05 * RATE) :]))))
     assert tail_rms > 0.0
+
+
+def test_the_outer_fade_is_a_de_click_not_the_join_window(worker):
+    """A 0.1 s outer fade would still be ramping 20 ms into the row."""
+    assert worker.OUTER_EDGE_FADE_S == pytest.approx(0.008)
+    assert worker.JOIN_CROSSFADE_S == pytest.approx(0.1)
+    tone = np.full(RATE, 0.2, dtype=np.float32)
+    joined = worker.join_pieces([tone], RATE)
+    assert abs(float(joined[0])) < 0.02
+    assert abs(float(joined[-1])) < 0.02
+    # 20 ms in, an 8 ms fade has finished. A 0.1 s fade would still be at 20%.
+    assert abs(float(joined[int(0.02 * RATE)])) > 0.18
+    assert abs(float(joined[-int(0.02 * RATE)])) > 0.18

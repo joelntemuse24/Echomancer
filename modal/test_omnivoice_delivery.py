@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import io
+import math
 import wave
+from pathlib import Path
 
 import numpy as np
 
 from omnivoice_delivery import (
+    EDGE_DB,
+    EDGE_LEAD_SEC,
+    EDGE_TAIL_SEC,
     PROMPT_CACHE_SIZE,
     PromptLru,
+    SILENCE_DB,
     _k_weight,
     _k_weight_lists,
     cap_pauses_wav,
@@ -19,6 +25,7 @@ from omnivoice_delivery import (
     prompt_cache_key,
     silence_filter,
     wav_duration_s,
+    wav_pcm_mono,
 )
 
 
@@ -34,14 +41,42 @@ def _tone(parts: list[tuple[float, float]], rate: int = 24000) -> np.ndarray:
     return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
 
+def _db_tone(seconds: float, hz: float, db: float, rate: int = 24000) -> np.ndarray:
+    count = int(round(seconds * rate))
+    if hz <= 0:
+        return np.zeros(count, dtype=np.float32)
+    t = np.arange(count, dtype=np.float32) / float(rate)
+    peak = (10 ** (db / 20.0)) * math.sqrt(2.0)
+    return (peak * np.sin(2 * np.pi * hz * t)).astype(np.float32)
+
+
+def _rms_db(samples: np.ndarray) -> float:
+    if samples.size == 0:
+        return -999.0
+    rms = float(np.sqrt(np.mean(np.square(samples.astype(np.float64)))))
+    if rms <= 0:
+        return -999.0
+    return 20.0 * math.log10(rms)
+
+
 def test_silence_filter_matches_the_typescript_keep():
     assert pause_keep_sec(None) == 0.65
     assert pause_keep_sec("normal") == 0.65
     assert pause_keep_sec("sparse") == 0.5
-    assert "stop_duration=0.65" in silence_filter("normal")
+    graph = silence_filter("normal")
+    assert "stop_duration=0.65" in graph
     assert "stop_duration=0.5" in silence_filter("sparse")
-    assert "stop_threshold=-40dB" in silence_filter()
-    assert "detection=rms" in silence_filter()
+    assert f"stop_threshold={SILENCE_DB}" in graph
+    assert f"start_threshold={EDGE_DB}" in graph
+    assert f"start_silence={EDGE_LEAD_SEC}" in graph
+    assert f"start_silence={EDGE_TAIL_SEC}" in graph
+    assert "start_threshold=-40dB" not in graph
+    assert "detection=rms" in graph
+    ts = (Path(__file__).resolve().parents[1] / "src/lib/tts/omnivoice-silence.ts").read_text()
+    assert 'OMNIVOICE_EDGE_DB = "-55dB"' in ts
+    assert "OMNIVOICE_EDGE_LEAD_SEC = 0.05" in ts
+    assert "OMNIVOICE_EDGE_TAIL_SEC = 0.2" in ts
+    assert 'const SILENCE_DB = "-40dB"' in ts
 
 
 def test_pause_cap_shortens_a_long_gap_and_drops_silent_ends():
@@ -58,7 +93,49 @@ def test_pause_cap_shortens_a_long_gap_and_drops_silent_ends():
     capped = cap_pauses_wav(wav, "normal")
     assert capped is not None
     duration = wav_duration_s(capped)
-    assert 1.2 < duration < 2.1
+    # 50 ms lead + 0.45 + 0.65 cap + 0.45 + 200 ms release.
+    assert 1.5 < duration < 2.1
+
+
+def test_pause_cap_keeps_a_soft_onset_and_a_decay_tail():
+    onset = np.concatenate(
+        [
+            _db_tone(0.4, 0, -120),
+            _db_tone(0.12, 220, -45),
+            _db_tone(0.40, 220, -18),
+        ]
+    )
+    onset_wav = cap_pauses_wav(pcm_to_wav_bytes(onset, 24000), "normal")
+    assert onset_wav is not None
+    onset_pcm = wav_pcm_mono(onset_wav)
+    assert onset_pcm is not None
+    onset_samples, rate = onset_pcm
+    # 50 ms lead + 0.12 s breath + 0.40 s speech. The old −40 dB gate
+    # dropped the breath and left about 0.40 s.
+    assert wav_duration_s(onset_wav) > 0.52
+    breath = onset_samples[int(0.06 * rate) : int(0.14 * rate)]
+    assert -50.0 < _rms_db(breath) < -40.0
+
+    decay = np.concatenate(
+        [
+            _db_tone(0.35, 220, -18),
+            _db_tone(0.08, 220, -45),
+            _db_tone(0.08, 220, -52),
+            _db_tone(0.08, 220, -58),
+            _db_tone(0.60, 0, -120),
+        ]
+    )
+    decay_wav = cap_pauses_wav(pcm_to_wav_bytes(decay, 24000), "normal")
+    assert decay_wav is not None
+    decay_pcm = wav_pcm_mono(decay_wav)
+    assert decay_pcm is not None
+    decay_samples, rate = decay_pcm
+    # Speech plus the −45 to −58 dB decay. The old gate kept only the
+    # −18 dB body, about 0.35 s.
+    assert wav_duration_s(decay_wav) > 0.55
+    tail = decay_samples[int(0.40 * rate) : int(0.52 * rate)]
+    assert _rms_db(tail) < -40.0
+    assert _rms_db(tail) > -62.0
 
 
 def test_deliver_pcm_sets_premastered_flags_and_post_cap_duration():

@@ -27,7 +27,12 @@ import numpy as np
 
 PAUSE_KEEP_SEC = 0.65
 PAUSE_KEEP_SPARSE_SEC = 0.5
+# Internal gaps stay on the old gate. A soft /h/ or a sentence-end decay
+# sits under −40 dB RMS, so the edges use a quieter gate and keep a margin.
 SILENCE_DB = "-40dB"
+EDGE_DB = "-55dB"
+EDGE_LEAD_SEC = 0.05
+EDGE_TAIL_SEC = 0.2
 DELIVERY_SAMPLE_RATE = 44100
 DELIVERY_BITRATE = "128k"
 FAST_TARGET_LUFS = -16.0
@@ -48,8 +53,8 @@ def silence_filter(pause_style: str | None = None) -> str:
         [
             "start_periods=1",
             "start_duration=0",
-            f"start_threshold={SILENCE_DB}",
-            "start_silence=0",
+            f"start_threshold={EDGE_DB}",
+            f"start_silence={EDGE_LEAD_SEC}",
             "start_mode=any",
             "detection=rms",
             "window=0.02",
@@ -64,7 +69,8 @@ def silence_filter(pause_style: str | None = None) -> str:
         [
             "areverse",
             "silenceremove=start_periods=1:start_duration=0:"
-            f"start_threshold={SILENCE_DB}:start_silence=0:start_mode=any:detection=rms",
+            f"start_threshold={EDGE_DB}:start_silence={EDGE_TAIL_SEC}:"
+            "start_mode=any:detection=rms:window=0.02",
             "areverse",
         ]
     )

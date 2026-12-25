@@ -27,6 +27,10 @@ export const OMNIVOICE_PAUSE_KEEP_SPARSE_SEC = 0.5;
  */
 export const OMNIVOICE_REFERENCE_MAX_SEC = 20;
 const SILENCE_DB = "-40dB";
+/** Edges keep a soft onset and a sentence-end decay. Internal gaps stay at {@link SILENCE_DB}. */
+export const OMNIVOICE_EDGE_DB = "-55dB";
+export const OMNIVOICE_EDGE_LEAD_SEC = 0.05;
+export const OMNIVOICE_EDGE_TAIL_SEC = 0.2;
 
 export function omnivoicePauseKeepSec(pauseStyle?: string | null): number {
   return pauseStyle === "sparse" ? OMNIVOICE_PAUSE_KEEP_SPARSE_SEC : OMNIVOICE_PAUSE_KEEP_SEC;
@@ -40,8 +44,8 @@ export function omnivoiceSilenceFilter(pauseStyle?: string | null): string {
     [
       "start_periods=1",
       "start_duration=0",
-      `start_threshold=${SILENCE_DB}`,
-      "start_silence=0",
+      `start_threshold=${OMNIVOICE_EDGE_DB}`,
+      `start_silence=${OMNIVOICE_EDGE_LEAD_SEC}`,
       "start_mode=any",
       "detection=rms",
       "window=0.02",
@@ -53,7 +57,7 @@ export function omnivoiceSilenceFilter(pauseStyle?: string | null): string {
     ].join(":");
   const tail = [
     "areverse",
-    `silenceremove=start_periods=1:start_duration=0:start_threshold=${SILENCE_DB}:start_silence=0:start_mode=any:detection=rms`,
+    `silenceremove=start_periods=1:start_duration=0:start_threshold=${OMNIVOICE_EDGE_DB}:start_silence=${OMNIVOICE_EDGE_TAIL_SEC}:start_mode=any:detection=rms:window=0.02`,
     "areverse",
   ].join(",");
   return `${cap},${tail}`;

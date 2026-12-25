@@ -58,6 +58,8 @@ export const OMNIVOICE_SECOND_SECTION_CHARS = 700;
 
 /** Bumped so a loudnormed OmniVoice take is not replayed as a fast encode. */
 export const OMNIVOICE_FAST_MP3_CACHE_SUFFIX = "-fastMp3";
+/** Bumped so a take whose edges were cut flush at −40 dB is not replayed. */
+export const OMNIVOICE_EDGE_TRIM_CACHE_SUFFIX = "-edge55";
 
 /**
  * Sections the opening calls of a tick render alone.
@@ -120,7 +122,7 @@ export function omnivoiceCacheVariant(
   // `-ref6` is the stored reference version. Moving it retires takes made
   // from a reference picked by the older rule, because the window decides
   // the pace and brightness the model copies.
-  return `omnivoice-fp16-step${step}-trim-ref${OMNIVOICE_REFERENCE_VERSION}-pe-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}${OMNIVOICE_FAST_MP3_CACHE_SUFFIX}`;
+  return `omnivoice-fp16-step${step}-trim-ref${OMNIVOICE_REFERENCE_VERSION}-pe-${omnivoicePieceRecipeId()}-spd${omnivoiceSpeedLabel(speed)}${OMNIVOICE_FAST_MP3_CACHE_SUFFIX}${OMNIVOICE_EDGE_TRIM_CACHE_SUFFIX}`;
 }
 
 /** The piece/join recipe, readable on purpose (see {@link omnivoiceCacheVariant}). */

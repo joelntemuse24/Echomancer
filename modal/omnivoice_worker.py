@@ -36,7 +36,7 @@ The reference always goes through upstream's silence trim
 (`preprocess_prompt=True`). `postprocess_output=False` turns off upstream's
 silence *removal* only. Upstream's `fade_and_pad_audio` would still ramp each
 row's edges to zero, so the worker passes `fade_duration=0, pad_duration=0`
-and applies one fade to the joined row's outer edges itself.
+and applies one short de-click fade to the joined row's outer edges itself.
 
 Long rows are the worker's job, not upstream's. Upstream's own long-form path
 splits at commas and rejoins through `cross_fade_chunks`, which ramps each
@@ -102,6 +102,8 @@ from omnivoice_contract import (
 )
 
 APP_NAME = os.environ.get("OMNIVOICE_APP_NAME", APP_NAME_DEFAULT)
+# De-click only. The piece join stays JOIN_CROSSFADE_S (0.1 s).
+OUTER_EDGE_FADE_S = 0.008
 SECRET_NAME = os.environ.get("OMNIVOICE_SECRET_NAME", "echomancer-omnivoice")
 GPU = gpu_name()
 _MODEL_ID = "k2-fsa/OmniVoice"
@@ -340,13 +342,16 @@ def join_pieces(audios: list[Any], sample_rate: int, trim_tails: bool = True) ->
     The per-piece fade and pad are switched off by the caller
     (`fade_duration=0`, `pad_duration=0`), because a piece that is already
     ramped to zero cannot be crossfaded — the two ramps would multiply and
-    re-create the dip. A short linear fade is applied once to the whole row's
+    re-create the dip. An 8 ms linear fade is applied once to the whole row's
     outer edges instead, so a section does not begin or end on a hard cut.
+    The join window stays 0.1 s. A 0.1 s outer fade would ramp through a
+    soft /h/ or a final consonant when speech sits on the buffer edge, and
+    this fade runs before `deliver_pcm`.
 
     Every non-final piece has its trailing breath trimmed first
     (`trim_trailing_tail`), so a 0.3–0.45 s tail is not summed into the join
     as breath. The last piece is passed through untouched: its tail is the
-    row's own ending, outside the crossfade, and the outer fade covers it.
+    row's own ending, outside the crossfade.
     """
 
     import numpy as np
@@ -369,8 +374,10 @@ def join_pieces(audios: list[Any], sample_rate: int, trim_tails: bool = True) ->
         ] * np.asarray(incoming, dtype=np.float32)
         out = np.concatenate([out[:-k], mixed, piece[k:]])
 
-    # Outer edges only: one fade per row, not per piece.
-    edge = min(overlap, out.size // 2)
+    # Outer edges only: one de-click fade per row, not per piece.
+    # The 0.1 s join window is unchanged; this ramp must stay inside a
+    # click, not inside a soft onset or a final release.
+    edge = min(int(round(OUTER_EDGE_FADE_S * sample_rate)), out.size // 2)
     if edge > 0:
         out[:edge] *= np.linspace(0.0, 1.0, edge, dtype=np.float32)
         out[-edge:] *= np.linspace(1.0, 0.0, edge, dtype=np.float32)
@@ -836,7 +843,7 @@ class OmniVoiceWorker:
                     # A piece must reach us at full level: upstream's default
                     # fade/pad ramps each row to zero, and joining two ramped
                     # pieces re-creates the dip. `join_pieces` fades the
-                    # row's outer edges once instead.
+                    # row's outer edges once instead, as an 8 ms de-click.
                     "fade_duration": 0.0,
                     "pad_duration": 0.0,
                     # Our pieces are already inside the coherent window, so
