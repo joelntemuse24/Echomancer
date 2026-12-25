@@ -1289,8 +1289,11 @@ blocks and keeps the regexes.
 - Kindle (`MOBI`/`AZW`/`AZW3`/`KF8`) is parsed natively from the vendored
   foliate-js `mobi.js` (MIT). MOBI6 `a[filepos]` TOCs and KF8 NCX trees become
   `mobi-toc` block markers. A resolved Kindle TOC is kept even when heading
-  blocks also include the title page. KF8 fragment targets match inside that
-  spine, because Calibre reuses ids such as `calibre_pb_1`. DRM-encrypted
+  blocks also include the title page. KF8 `kindle:pos` offsets and MOBI6
+  `filepos` anchors land on the target block inside that spine, because
+  Calibre reuses ids such as `calibre_pb_1`. A nested NCX whose only top-level
+  node is the book title keeps its letters and chapters. The hint is
+  `mobi-toc` only when that TOC produced the outline. DRM-encrypted
   files fail with a clear error.
 - Plain text strips the Gutenberg header/footer, keeps the body's headings, and
   a printed contents page may only CONFIRM them. Copyright/CIP lines and a

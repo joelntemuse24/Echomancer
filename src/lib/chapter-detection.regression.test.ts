@@ -16,7 +16,12 @@ import { demoteSubsections } from "@/lib/chapter-levels";
 import { outlineLooksDegenerate } from "@/lib/chapter-guard";
 import { hasValidChapterStructure } from "@/lib/tts/chapter-choice";
 import { buildMobi6Fixture } from "@/lib/kindle-mobi-fixture";
+import { buildKf8Fixture } from "@/lib/kindle-kf8-fixture";
 import { KINDLE_DRM_MESSAGE } from "@/lib/kindle-extract";
+import { installKindleDom } from "@/lib/kindle-dom";
+import { isCatalogingLine } from "@/lib/front-matter";
+import { htmlRegionToBlocks } from "@/lib/html-blocks";
+import { MOBI } from "@/lib/vendor/foliate-js/mobi.js";
 import { playbackTreeFromCharStarts } from "@/lib/player/playback-chapters";
 import { runUploadExtract, type ExtractIo, type ExtractSnapshot } from "@/lib/uploads/run-extract";
 import { parseChaptersDocument } from "@/lib/book-chapters";
@@ -307,14 +312,11 @@ describe("TXT front matter and printed contents", () => {
       prose("The return brought the boat back into the harbour before the morning came."),
     ].join("\n\n");
     const doc = resolveChapters(text, { source: "heading-lines", titles: [] });
-    const titles = allTitles(doc.chapters).map((title) => title.toLowerCase());
-    expect(titles.some((title) => title.includes("tocqueville"))).toBe(false);
-    expect(titles.some((title) => title.includes("isbn"))).toBe(false);
-    expect(titles.some((title) => title.includes("all rights reserved"))).toBe(false);
-    expect(titles.filter((title) => title.includes("chapter 1")).length).toBe(1);
-    expect(titles.some((title) => title.includes("chapter 4"))).toBe(false);
-    expect(titles.some((title) => title.includes("chapter 5"))).toBe(false);
-    expect(doc.chapters.length).toBeGreaterThanOrEqual(3);
+    expect(allTitles(doc.chapters)).toEqual([
+      "Chapter 1 The Harbour",
+      "Chapter 2 The Tide",
+      "Chapter 3 The Return",
+    ]);
   });
 
   it("keeps ordinary titles that only mention catalog words", () => {
@@ -327,10 +329,39 @@ describe("TXT front matter and printed contents", () => {
       prose("The reading room opened at nine and the lamps were already lit."),
     ].join("\n\n");
     const doc = resolveChapters(text, { source: "heading-lines", titles: [] });
-    const titles = allTitles(doc.chapters).map((title) => title.toLowerCase());
-    expect(titles.some((title) => title.includes("copyright and the public domain"))).toBe(true);
-    expect(titles.some((title) => title.includes("isbn system"))).toBe(true);
-    expect(titles.some((title) => title.includes("library of congress"))).toBe(true);
+    expect(allTitles(doc.chapters)).toEqual([
+      "Copyright And The Public Domain",
+      "The ISBN System",
+      "The Library Of Congress",
+    ]);
+    expect(isCatalogingLine("Copyright and the Public Domain")).toBe(false);
+    expect(isCatalogingLine("The ISBN System")).toBe(false);
+    expect(isCatalogingLine("The Library of Congress")).toBe(false);
+    expect(isCatalogingLine("ISBN 978-0-000-00000-0")).toBe(true);
+    expect(isCatalogingLine("Copyright © 2020")).toBe(true);
+    expect(isCatalogingLine("LIBRARY OF CONGRESS CATALOGING IN PUBLICATION DATA")).toBe(true);
+  });
+
+  it("keeps catalog-word chapter titles on a trusted PDF outline", () => {
+    const spoken = [
+      "The Library of Congress",
+      prose("The reading room opened at nine and the lamps were already lit."),
+      "Copyright and the Public Domain",
+      prose("The statute books filled the lower shelves and the clerk copied the year."),
+    ].join("\n\n");
+    const second = spoken.indexOf("Copyright and the Public Domain");
+    const doc = resolveChapters(spoken, {
+      source: "pdf-outline",
+      titles: [
+        { title: "The Library of Congress", charStart: 0 },
+        { title: "Copyright and the Public Domain", charStart: second },
+      ],
+    });
+    expect(doc.source).toBe("pdf-outline");
+    expect(allTitles(doc.chapters)).toEqual([
+      "The Library of Congress",
+      "Copyright and the Public Domain",
+    ]);
   });
 });
 
@@ -369,8 +400,12 @@ describe("degenerate heuristic guardrail", () => {
     expect(swallowed.length).toBeGreaterThan(2000);
     const swallowedDoc = resolveChapters(swallowed, { source: "heading-lines", titles: [] });
     expect(swallowedDoc.source).toBe("heading-lines");
-    expect(allTitles(swallowedDoc.chapters).some((title) => /introduction/i.test(title))).toBe(true);
-    expect(allTitles(swallowedDoc.chapters).some((title) => /mill race/i.test(title))).toBe(true);
+    expect(allTitles(swallowedDoc.chapters)).toEqual([
+      "Introduction",
+      "Chapter 1 The Mill Race",
+      "Chapter 2 The Last Cart",
+      "Chapter 3 The Empty Yard",
+    ]);
 
     const junkTail = [
       "Introduction",
@@ -395,63 +430,113 @@ describe("degenerate heuristic guardrail", () => {
 });
 
 describe("native Kindle extraction", () => {
+  const quayChapters = [
+    {
+      title: "Chapter One",
+      body: prose("The lamps were lit along the quay and the tide was turning before midnight."),
+    },
+    {
+      title: "Chapter Two",
+      body: prose("Night settled over the harbour and the boats were still for a long while."),
+    },
+    {
+      title: "Chapter Three",
+      body: prose("The return brought the boat back into the harbour before the morning came."),
+    },
+  ];
+
+  async function openKindleToc(bytes: Uint8Array): Promise<{ label: string; href: string }[]> {
+    installKindleDom();
+    const book = (await new MOBI({
+      unzlib: async (data) => {
+        const stream = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate"));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+      },
+    }).open(new Blob([bytes as BlobPart]))) as {
+      toc?: { label: string; href: string }[];
+      destroy?: () => void;
+    };
+    const toc = (book.toc ?? []).map((entry) => ({ label: entry.label, href: entry.href }));
+    book.destroy?.();
+    return toc;
+  }
+
   it("reads a MOBI6 filepos TOC into mobi-toc chapters", async () => {
-    const bytes = buildMobi6Fixture({
-      title: "Quay",
-      chapters: [
-        {
-          title: "Chapter One",
-          body: prose("The lamps were lit along the quay and the tide was turning before midnight."),
-        },
-        {
-          title: "Chapter Two",
-          body: prose("Night settled over the harbour and the boats were still for a long while."),
-        },
-        {
-          title: "Chapter Three",
-          body: prose("The return brought the boat back into the harbour before the morning came."),
-        },
-      ],
-    });
-    const extracted = await extractDocument(bytes, "quay.mobi", "application/x-mobipocket-ebook");
-    expect(extracted.text).toMatch(/lamps were lit/);
-    expect(extracted.hint.source).toBe("mobi-toc");
-    expect(extracted.blocks?.some((block) => /^filepos\d+$/.test(block.source?.id ?? ""))).toBe(true);
-    const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
-    const doc = safeResolveChapters(spoken, chapterHintFromExtracted(extracted, spoken));
-    expect(doc.source).toBe("mobi-toc");
-    expect(allTitles(doc.chapters).some((title) => /^quay$/i.test(title))).toBe(false);
-    expect(allTitles(doc.chapters).some((title) => /chapter one/i.test(title))).toBe(true);
-    expect(allTitles(doc.chapters).some((title) => /chapter two/i.test(title))).toBe(true);
+    const warnings: string[] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      const bytes = buildMobi6Fixture({ title: "Quay", chapters: quayChapters });
+      const toc = await openKindleToc(bytes);
+      expect(toc.map((entry) => entry.label)).toEqual(["Chapter One", "Chapter Two", "Chapter Three"]);
+      expect(toc.every((entry) => /^filepos:\d+$/.test(entry.href))).toBe(true);
+      expect(warnings.some((line) => line.includes("createDocument"))).toBe(false);
+
+      const extracted = await extractDocument(bytes, "quay.mobi", "application/x-mobipocket-ebook");
+      expect(extracted.hint.source).toBe("mobi-toc");
+      expect(extracted.blocks?.some((block) => /^filepos\d+$/.test(block.source?.id ?? ""))).toBe(true);
+      const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
+      const doc = safeResolveChapters(spoken, chapterHintFromExtracted(extracted, spoken));
+      expect(doc.source).toBe("mobi-toc");
+      expect(allTitles(doc.chapters)).toEqual(["Chapter One", "Chapter Two", "Chapter Three"]);
+    } finally {
+      console.warn = warn;
+    }
   });
 
   it("maps MOBI6 filepos targets that sit in the middle of one section", async () => {
     const bytes = buildMobi6Fixture({
       title: "Quay",
       pageBreaks: false,
-      chapters: [
-        {
-          title: "Chapter One",
-          body: prose("The lamps were lit along the quay and the tide was turning before midnight."),
-        },
-        {
-          title: "Chapter Two",
-          body: prose("Night settled over the harbour and the boats were still for a long while."),
-        },
-        {
-          title: "Chapter Three",
-          body: prose("The return brought the boat back into the harbour before the morning came."),
-        },
-      ],
+      chapters: quayChapters,
     });
+    const toc = await openKindleToc(bytes);
+    expect(toc.map((entry) => entry.label)).toEqual(["Chapter One", "Chapter Two", "Chapter Three"]);
+
     const extracted = await extractDocument(bytes, "quay.mobi", "application/x-mobipocket-ebook");
     expect(extracted.hint.source).toBe("mobi-toc");
+    const chapterTwo = extracted.blocks?.find((block) => block.text === "Chapter Two" && block.source?.id);
+    const sectionStart = extracted.blocks?.find((block) => block.source?.spine === chapterTwo?.source?.spine);
+    expect(chapterTwo?.source?.id).toMatch(/^filepos\d+$/);
+    expect(chapterTwo).not.toBe(sectionStart);
+
     const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
     const doc = safeResolveChapters(spoken, chapterHintFromExtracted(extracted, spoken));
-    const two = doc.chapters.find((chapter) => /chapter two/i.test(chapter.title));
-    expect(two).toBeTruthy();
-    expect(spoken.slice(two!.charStart).toLowerCase()).toMatch(/chapter two/);
-    expect(spoken.slice(two!.charStart).toLowerCase()).not.toMatch(/^chapter one/);
+    expect(allTitles(doc.chapters)).toEqual(["Chapter One", "Chapter Two", "Chapter Three"]);
+    const two = doc.chapters.find((chapter) => chapter.title === "Chapter Two");
+    expect(spoken.slice(two!.charStart).startsWith("Chapter Two")).toBe(true);
+  });
+
+  it("maps KF8 NCX entries that share one skeleton section", async () => {
+    const bytes = buildKf8Fixture({ title: "Quay", chapters: quayChapters });
+    const toc = await openKindleToc(bytes);
+    expect(toc.map((entry) => entry.label)).toEqual(["Chapter One", "Chapter Two", "Chapter Three"]);
+    expect(toc.every((entry) => entry.href.startsWith("kindle:pos:"))).toBe(true);
+
+    const extracted = await extractDocument(bytes, "quay.azw3", "application/x-mobipocket-ebook");
+    expect(extracted.hint.source).toBe("mobi-toc");
+    expect(new Set(extracted.blocks?.map((block) => block.source?.spine))).toEqual(new Set([0]));
+    expect(extracted.outline?.map((entry) => [entry.title, entry.blockIndex])).toEqual([
+      ["Chapter One", 0],
+      ["Chapter Two", 2],
+      ["Chapter Three", 4],
+    ]);
+    const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
+    const doc = safeResolveChapters(spoken, chapterHintFromExtracted(extracted, spoken));
+    expect(allTitles(doc.chapters)).toEqual(["Chapter One", "Chapter Two", "Chapter Three"]);
+    const two = doc.chapters.find((chapter) => chapter.title === "Chapter Two");
+    expect(spoken.slice(two!.charStart).startsWith("Chapter Two")).toBe(true);
+  });
+
+  it("falls back to heading lines without labelling the book title as a chapter", async () => {
+    const bytes = buildMobi6Fixture({ title: "Quay", toc: false, chapters: quayChapters });
+    const extracted = await extractDocument(bytes, "quay.mobi", "application/x-mobipocket-ebook");
+    expect(extracted.hint.source).toBe("heading-lines");
+    const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
+    const doc = safeResolveChapters(spoken, chapterHintFromExtracted(extracted, spoken));
+    expect(allTitles(doc.chapters)).toEqual(["Chapter One", "Chapter Two", "Chapter Three"]);
   });
 
   it("keeps a nested Kindle outline whose only top-level node is the book title", () => {
@@ -487,11 +572,22 @@ describe("native Kindle extraction", () => {
         { title: "Chapter 1", level: 2, blockIndex: 7 },
       ],
     });
-    const titles = allTitles(doc.chapters).map((title) => title.toLowerCase());
     expect(doc.source).toBe("mobi-toc");
-    expect(titles.some((title) => title.includes("letter 1"))).toBe(true);
-    expect(titles.some((title) => title.includes("letter 2"))).toBe(true);
-    expect(titles.some((title) => title.includes("letter 3"))).toBe(true);
+    expect(allTitles(doc.chapters)).toEqual(["Letter 1", "Letter 2", "Letter 3", "Chapter 1"]);
+  });
+
+  it("installs a Kindle DOM that can create XML documents", () => {
+    installKindleDom();
+    installKindleDom();
+    expect(typeof document.implementation.createDocument).toBe("function");
+    const xml = document.implementation.createDocument(null, "ncx");
+    expect(xml.documentElement?.tagName.toLowerCase()).toBe("ncx");
+    const parsed = new DOMParser().parseFromString("<ncx><navMap/></ncx>", "application/xml");
+    expect(parsed.documentElement?.tagName.toLowerCase()).toBe("ncx");
+    const blocks = htmlRegionToBlocks(
+      `<body><a name="letter2"></a><p>Letter 2. How slowly the time passes here.</p></body>`
+    );
+    expect(blocks[0]?.source?.id).toBe("letter2");
   });
 
   it("refuses a DRM-encrypted Kindle file with a clear error", async () => {

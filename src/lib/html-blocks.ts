@@ -126,6 +126,23 @@ function attrOf(node: Elementish, name: string): string {
   return (node.getAttribute?.(name) ?? "").trim();
 }
 
+/**
+ * TOC targets are `id`, then `name`. MOBI6 also writes empty
+ * `<a id="filepos…">` anchors; a bare `filepos` attribute is the same target
+ * when the element has no id of its own.
+ */
+function anchorIdOf(node: Elementish): string {
+  const id = attrOf(node, "id");
+  if (id) return id;
+  const named = attrOf(node, "name");
+  if (named) return named;
+  const filepos = attrOf(node, "filepos");
+  if (filepos && /^\d+$/.test(filepos) && !(node.textContent ?? "").trim()) {
+    return `filepos${filepos}`;
+  }
+  return "";
+}
+
 function children(node: Elementish): Elementish[] {
   return Array.from(node.childNodes ?? []);
 }
@@ -202,7 +219,7 @@ function walkNode(node: Elementish, walk: Walk): void {
   const name = tagOf(node);
   if (DROP_TAGS.has(name)) return;
 
-  const id = attrOf(node, "id");
+  const id = anchorIdOf(node);
   if (id) walk.anchor = id;
 
   if (name === "br") {

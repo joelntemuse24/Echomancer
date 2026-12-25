@@ -15,7 +15,17 @@ type GlobalDom = typeof globalThis & {
   CSS?: { escape(value: string): string };
 };
 
+type DomImplementation = {
+  createDocument(
+    namespace: string | null,
+    qualifiedName: string,
+    doctype?: unknown
+  ): Document;
+  createHTMLDocument(title?: string): Document;
+};
+
 let installed = false;
+let installing = false;
 
 function cssEscape(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, (ch) => `\\${ch}`);
@@ -47,7 +57,8 @@ class KindleDOMParser {
     const parser = new LinkedomDOMParser();
     const mime = type || "text/html";
     const doc = parser.parseFromString(markup, linkedomMime(mime)) as unknown as Document;
-    const htmlMime = mime === "text/html" || mime === "application/xhtml+xml";
+    const htmlMime =
+      mime === "text/html" || mime === "application/xhtml+xml" || mime === "";
     if (!htmlMime || rootName(doc) === "html") return doc;
     return parser.parseFromString(
       `<!doctype html><html><head></head><body>${markup}</body></html>`,
@@ -56,13 +67,42 @@ class KindleDOMParser {
   }
 }
 
-/** Install linkedom once. Safe to call from Node, tests, and the Worker. */
-export function installKindleDom(): void {
-  if (installed) return;
-  installed = true;
-  const g = globalThis as GlobalDom;
-  const { document } = parseHTML("<!doctype html><html><head></head><body></body></html>");
-  if (!g.document) g.document = document as unknown as Document;
+function createXmlDocument(qualifiedName: string): Document {
+  const parser = new LinkedomDOMParser();
+  const name = qualifiedName.trim() || "xml";
+  return parser.parseFromString(
+    `<?xml version="1.0" encoding="UTF-8"?><${name}/>`,
+    "text/xml"
+  ) as unknown as Document;
+}
+
+function ensureImplementation(doc: Document): void {
+  const current = (doc as Document & { implementation?: DomImplementation }).implementation;
+  if (current && typeof current.createDocument === "function") return;
+  const implementation: DomImplementation = {
+    createDocument(_namespace, qualifiedName) {
+      return createXmlDocument(qualifiedName);
+    },
+    createHTMLDocument(title = "") {
+      const { document } = parseHTML(
+        `<!doctype html><html><head><title>${title}</title></head><body></body></html>`
+      );
+      return document as unknown as Document;
+    },
+  };
+  Object.defineProperty(doc, "implementation", {
+    configurable: true,
+    enumerable: true,
+    value: implementation,
+  });
+}
+
+function ensureShims(g: GlobalDom): void {
+  if (!g.document) {
+    const { document } = parseHTML("<!doctype html><html><head></head><body></body></html>");
+    g.document = document as unknown as Document;
+  }
+  ensureImplementation(g.document);
 
   if (!g.DOMParser) {
     g.DOMParser = KindleDOMParser as unknown as typeof DOMParser;
@@ -70,7 +110,11 @@ export function installKindleDom(): void {
 
   if (!g.XMLSerializer) {
     g.XMLSerializer = class {
-      serializeToString(node: { documentElement?: { outerHTML?: string }; outerHTML?: string; toString(): string }) {
+      serializeToString(node: {
+        documentElement?: { outerHTML?: string };
+        outerHTML?: string;
+        toString(): string;
+      }) {
         return node.documentElement?.outerHTML ?? node.outerHTML ?? String(node);
       }
     } as unknown as typeof XMLSerializer;
@@ -86,5 +130,22 @@ export function installKindleDom(): void {
     let n = 0;
     URL.createObjectURL = () => `blob:echomancer-kindle-${++n}`;
     URL.revokeObjectURL = () => {};
+  }
+}
+
+/** Install linkedom once. Safe to call from Node, tests, and the Worker. */
+export function installKindleDom(): void {
+  const g = globalThis as GlobalDom;
+  if (installed) {
+    ensureShims(g);
+    return;
+  }
+  if (installing) return;
+  installing = true;
+  try {
+    ensureShims(g);
+    installed = true;
+  } finally {
+    installing = false;
   }
 }

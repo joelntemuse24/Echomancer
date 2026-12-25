@@ -8,7 +8,7 @@
 import { chaptersFromPrintedToc, looksLikeNarration } from "@/lib/printed-toc";
 import { chaptersFromBlockOutline } from "@/lib/block-chapters";
 import { chaptersFromLength, outlineLooksUnmarked } from "@/lib/length-parts";
-import { normaliseChapterLevels } from "@/lib/chapter-levels";
+import { isContainerLine, normaliseChapterLevels } from "@/lib/chapter-levels";
 import {
   classifierPromoteEnabled,
   refineHeadingIndexes,
@@ -296,7 +296,7 @@ export function isDiscardedChapterTitle(title: string): boolean {
   if (isContentsEntryLine(t)) return true;
   if (isMidPhraseChapterTitle(t)) return true;
   if (t.length > 200) return false;
-  if (/^ISBN\b/i.test(t)) return true;
+  if (/^ISBN(?:-1[03])?\s*[:#]?\s*(?:97[89][-\s]?)?\d/i.test(t)) return true;
   if (/\bISBN(?:-1[03])?\b/i.test(t) && /\d(?:[-\s]?\d){8,}/.test(t) && t.length <= 100) {
     return true;
   }
@@ -415,10 +415,11 @@ export function chaptersForNarration(
     }
     // Styled headings (DOCX, EPUB nav, a validated outline) already passed
     // a source that names them. Shape filters must not drop "2.1 Subscriptions".
-    // Cataloging and CIP lines are still packaging, even when a PDF outline
-    // listed them as bookmarks.
+    // Front-matter cataloging stripping stays off this path: a trusted outline
+    // may name a chapter "The Library of Congress". Packaging titles that are
+    // only an ISBN, a CIP block, or a copyright notice still drop.
     if (opts?.trusted) {
-      if (isDiscardedChapterTitle(raw) || isCatalogingLine(raw) || isCatalogingLine(title)) {
+      if (isDiscardedChapterTitle(raw)) {
         continue;
       }
       kept.push(chapter);
@@ -1392,7 +1393,7 @@ export function resolveChapters(spoken: string, hint: ChapterHint): ChaptersDocu
   // top level is the chapter list with the source's sub-headings under it.
   const titled = dropFurnitureTitles(doc.chapters);
   const kept = titled.length > 0 ? titled : doc.chapters;
-  const leveled = { ...doc, chapters: normaliseChapterLevels(kept) };
+  const leveled = { ...doc, chapters: unwrapSingleTitleRoot(normaliseChapterLevels(kept)) };
   if (
     isHeuristicChapterSource(leveled.source) &&
     outlineLooksDegenerate(spoken, leveled.chapters)
@@ -1410,6 +1411,24 @@ export function resolveChapters(spoken: string, hint: ChapterHint): ChaptersDocu
  * volume repeats "Table Of Contents" on nineteen pages. A title that is *only*
  * furniture is dropped; one with more to it is kept.
  */
+/**
+ * A Kindle NCX often wraps the whole book in one title node. The player lists
+ * the top level, so that single title root is unwrapped and its letters or
+ * chapters become the chapter list. A lone Part or Book container stays.
+ */
+function unwrapSingleTitleRoot(chapters: BookChapter[]): BookChapter[] {
+  if (chapters.length !== 1) return chapters;
+  const root = chapters[0]!;
+  const children = root.children ?? [];
+  if (children.length < 2) return chapters;
+  if (isContainerLine(root.title) || isStructuralChapterTitle(root.title)) return chapters;
+  return children.map((child, index) => ({
+    ...child,
+    index,
+    level: 1,
+  }));
+}
+
 function dropFurnitureTitles(chapters: BookChapter[]): BookChapter[] {
   const keep = (nodes: BookChapter[]): BookChapter[] =>
     nodes.flatMap((node) => {

@@ -666,7 +666,7 @@ Shared by landing page and upload route:
 | DOCX | `mammoth` HTML (heading styles); raw text if HTML fails. Input is always `{ arrayBuffer }`; `{ buffer }` only when `Buffer.isBuffer` accepts it |
 | TXT | UTF-8 |
 | RTF | control-word strip |
-| MOBI/AZW/AZW3/KF8 | Vendored foliate-js `mobi.js` (MIT) in Node and the extract Worker. MOBI6 `filepos` TOC and KF8 NCX become block markers (`mobi-toc`). HTML fragments from MOBI6 page breaks are wrapped before parse. KF8 hrefs resolve inside the target spine, because ids such as `calibre_pb_1` repeat. DRM files fail with a clear error. |
+| MOBI/AZW/AZW3/KF8 | Vendored foliate-js `mobi.js` (MIT) in Node and the extract Worker. MOBI6 `filepos` TOC and KF8 NCX become block markers (`mobi-toc`). HTML fragments from MOBI6 page breaks are wrapped before parse. KF8 `kindle:pos` offsets resolve to the fragment inside that spine, and MOBI6 `filepos` / `name` anchors stay on the target block. The linkedom shim supplies `document.implementation.createDocument` and XML MIME types. A TOC that did not resolve is labelled `heading-lines`, not `mobi-toc`. DRM files fail with a clear error. |
 
 DOCX always passes mammoth a copied `{ arrayBuffer }`
 (`bytes.buffer.slice(byteOffset, byteOffset + byteLength)`). `{ buffer }` is
@@ -753,6 +753,10 @@ nest under the open Volume. A title that satisfies none of those stays a
 top-level chapter. Production extract attaches the structured block outline
 (`src/lib/extract-hint.ts`) so a valid `pdf-outline` / `epub-spine` /
 `mobi-toc` result is not re-found in the prose and replaced by heading lines.
+A nested outline with one book-title root keeps its children: the root is
+unwrapped so the player lists those letters or chapters. Cataloging detection
+matches CIP, ISBN, and copyright metadata lines, not ordinary titles that
+mention those words.
 
 PDF outline destinations resolve to a page index and then a char offset.
 The offset is kept when the title is a heading on that page, or the same

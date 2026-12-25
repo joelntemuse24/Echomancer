@@ -9,7 +9,7 @@
  * back to Calibre text when the native parser cannot read the file.
  */
 
-import { headingBlocks, type BookBlock } from "@/lib/blocks";
+import { headingBlocks, isFurnitureHeading, type BookBlock } from "@/lib/blocks";
 import type { BlockOutlineEntry } from "@/lib/block-chapters";
 import { speakableFromBlocks } from "@/lib/block-projection";
 import type { ChapterHint } from "@/lib/book-chapters";
@@ -43,7 +43,10 @@ type KindleBook = {
   toc?: KindleTocNode[];
   sections: KindleSection[];
   destroy?: () => void;
-  mobi?: { headers?: { palmdoc?: { encryption?: number } } };
+  mobi?: {
+    headers?: { palmdoc?: { encryption?: number } };
+    getMetadata?: () => { title?: string };
+  };
   splitTOCHref?: (href: string) => [number, unknown];
   resolveHref?: (href: string) => KindleHrefTarget | Promise<KindleHrefTarget | undefined> | undefined;
 };
@@ -301,7 +304,17 @@ export async function extractKindle(bytes: Uint8Array): Promise<KindleExtract> {
     const projection = speakableFromBlocks(blocks);
     if (!projection.text.trim()) throw new Error(KINDLE_EMPTY_MESSAGE);
 
-    const headings = headingBlocks(blocks);
+    let bookTitle = "";
+    try {
+      bookTitle = (book.mobi?.getMetadata?.().title ?? "").replace(/\s+/g, " ").trim();
+    } catch {
+      bookTitle = "";
+    }
+    const headings = headingBlocks(blocks).filter((heading) => {
+      if (isFurnitureHeading(heading.title)) return false;
+      if (bookTitle && heading.title.toLowerCase() === bookTitle.toLowerCase()) return false;
+      return true;
+    });
     // A Kindle TOC that resolved its own targets is the source of truth.
     // Heading blocks also include the title page and the contents page, so
     // chooseOutline would otherwise prefer those extra headings and drop the TOC.

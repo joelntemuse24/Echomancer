@@ -15,14 +15,19 @@ const CATALOGING_RE = new RegExp(
     String.raw`\bincludes bibliographical references\b`,
     String.raw`\bprinted library materials\b`,
     String.raw`\bcatalogu?ing[- ]in[- ]publication\b`,
-    String.raw`\blibrary of congress\b`,
+    String.raw`\blibrary of congress catalog(?:u?ing|ue)?\b`,
     String.raw`\ball rights reserved\b`,
-    String.raw`\bisbn(?:-1[03])?\b`,
     String.raw`\bp\.\s*cm\b`,
     String.raw`^cip\b`,
   ].join("|"),
   "i"
 );
+
+const ISBN_METADATA_RE =
+  /^(?:ISBN(?:-1[03])?\b[:\s-]*)?(?:97[89][-\s]?)?\d(?:[-\s]?\d){8,}[\dXx]\b|^ISBN(?:-1[03])?\s*[:#]/i;
+
+const COPYRIGHT_METADATA_RE =
+  /^(?:copyright\s*©|©|\(c\)|copyright\s+(?:©\s*)?(?:19|20)\d{2}\b|copyright\b.{0,80}\ball rights reserved\b)/i;
 
 /** Inverted catalog author line: `TOCQUEVILLE, ALEXIS DE`. */
 const INVERTED_AUTHOR_RE =
@@ -36,16 +41,15 @@ const CHAPTERISH_RE =
 export function isCatalogingLine(text: string): boolean {
   const t = text.replace(/\s+/g, " ").trim();
   if (!t) return false;
-  if (/^ISBN(?:-1[03])?\b/i.test(t)) return true;
+  if (ISBN_METADATA_RE.test(t) && t.length <= 80) return true;
+  if (COPYRIGHT_METADATA_RE.test(t) && t.length <= 160) return true;
   if (
-    /^(?:copyright|©)\b/i.test(t) &&
-    t.length <= 160 &&
-    (/\b(?:19|20)\d{2}\b/.test(t) || /\b(?:©|by|all rights reserved)\b/i.test(t) || t.split(" ").length <= 3)
+    /^library of congress catalog(?:u?ing|ue)?(?:[- ]in[- ]publication)?(?:\s+data)?\b/i.test(t) &&
+    t.length <= 200
   ) {
     return true;
   }
-  if (/^library of congress\b/i.test(t) && t.length <= 200) return true;
-  if (CATALOGING_RE.test(t) && t.length <= 200 && !/^the\b/i.test(t)) return true;
+  if (CATALOGING_RE.test(t) && t.length <= 200) return true;
   if (INVERTED_AUTHOR_RE.test(t) && t.length <= 80) return true;
   return false;
 }

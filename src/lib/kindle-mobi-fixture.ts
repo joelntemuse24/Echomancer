@@ -26,10 +26,13 @@ export function buildMobi6Fixture(opts: {
   encryption?: number;
   /** When false, chapters share one section so TOC offsets must land mid-file. */
   pageBreaks?: boolean;
+  /** When false, omit the guide TOC so extract falls back to heading blocks. */
+  toc?: boolean;
 }): Uint8Array {
   const title = opts.title ?? "Quay";
   const encryption = opts.encryption ?? 0;
   const pageBreaks = opts.pageBreaks ?? true;
+  const includeToc = opts.toc ?? true;
   const zero = "0".repeat(OFFSET_WIDTH);
 
   const tocLinks = opts.chapters
@@ -43,11 +46,15 @@ export function buildMobi6Fixture(opts: {
     .join("");
 
   const html =
-    `<html><head><guide>` +
-    `<reference type="toc" title="Table of Contents" filepos="${zero}"/>` +
-    `</guide></head><body>` +
+    `<html><head>` +
+    (includeToc
+      ? `<guide><reference type="toc" title="Table of Contents" filepos="${zero}"/></guide>`
+      : "") +
+    `</head><body>` +
     `<h1>${escapeHtml(title)}</h1><p>Title page of the fixture book.</p>` +
-    `<mbp:pagebreak/><a id="toc"></a><h1>Table of Contents</h1>${tocLinks}` +
+    (includeToc
+      ? `<mbp:pagebreak/><a id="toc"></a><h1>Table of Contents</h1>${tocLinks}`
+      : "") +
     chapterHtml +
     `</body></html>`;
 
@@ -73,9 +80,11 @@ export function buildMobi6Fixture(opts: {
   });
 
   let patched = html;
-  patched = patched.replace(`filepos="${zero}"`, `filepos="${padOffset(tocAt)}"`);
-  for (const at of chapterAt) {
-    patched = patched.replace(`filepos="${zero}"`, `filepos="${padOffset(at)}"`);
+  if (includeToc) {
+    patched = patched.replace(`filepos="${zero}"`, `filepos="${padOffset(tocAt)}"`);
+    for (const at of chapterAt) {
+      patched = patched.replace(`filepos="${zero}"`, `filepos="${padOffset(at)}"`);
+    }
   }
 
   const text = encoder.encode(patched);

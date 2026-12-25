@@ -73,6 +73,14 @@ describe("HTML headings become blocks", () => {
     expect(blocks[0]?.source?.id).toBe("filepos0000000175");
     expect(blocks[0]?.text).toMatch(/Letter 1/);
   });
+
+  it("keeps a named anchor on the next paragraph", () => {
+    const blocks = htmlRegionToBlocks(
+      `<body><a name="filepos0000001009"></a><p>Chapter Two. Night settled over the harbour.</p></body>`
+    );
+    expect(blocks[0]?.source?.id).toBe("filepos0000001009");
+    expect(blocks[0]?.text).toMatch(/Chapter Two/);
+  });
 });
 
 describe("block projection", () => {
