@@ -1245,7 +1245,9 @@ different book's source, and a book that may no longer play. Never on
   reads the playhead from the element, not from a 4 Hz provider state.
   Its transport includes the same ±10s skip as the player page. After the
   player page unmounts, a live book skips against the current published
-  length, not the length frozen when the page left.
+  length, not the length frozen when the page left. A skip or seek
+  re-reads the mini-player clock immediately, so the timestamp does not
+  wait for the next `timeupdate`.
 - Close pauses first, then drops `src` and sets `playbackState = "none"`, so
   the platform drops the notification instead of leaving a paused session.
   The publishers ignore events once the source is released.

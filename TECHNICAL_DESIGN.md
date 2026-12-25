@@ -3217,7 +3217,9 @@ The mini player is a labelled `<section>` above the mobile tab bar with a
 spacer of its own height, so it never covers a page. It appears only once the
 listener has actually started the book (`started`) and the route no longer
 matches it (`playerIdFromPathname`). It reads the playhead from the element
-itself, so a 4 Hz clock never re-renders the page under it. Its transport is
+itself, so a 4 Hz clock never re-renders the page under it. A skip or seek
+re-reads that clock immediately, including on `seeked`, so the timestamp
+does not wait for the next `timeupdate`. Its transport is
 labelled ±10s skip, play/pause, and close, its progress bar is a native range
 input with `aria-valuetext`, and its title links back to the player.
 

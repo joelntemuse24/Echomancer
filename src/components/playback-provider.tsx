@@ -360,6 +360,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         /* the range is not seekable yet */
       }
       retargetLiveResume(audio, at, true);
+      audio.dispatchEvent(new Event("seeked"));
       if (autoplay && audio.paused) void audio.play().catch(() => undefined);
       return;
     }
@@ -378,6 +379,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
           : element;
       if (element > max + 0.25) return;
       audio.currentTime = Math.min(element, max);
+      audio.dispatchEvent(new Event("seeked"));
       return;
     }
 
@@ -395,6 +397,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       } catch {
         // Not seekable yet; the element starts where it was told.
       }
+      audio.dispatchEvent(new Event("seeked"));
     };
     // Metadata may already be known (a cached object, or an element that
     // never left HAVE_METADATA), in which case this event never fires.
@@ -1022,11 +1025,12 @@ function MiniPlayer({
   onClose: () => void;
 }) {
   const [clock, setClock] = useState({ position: 0, duration: 0 });
+  const readClockRef = useRef<(force?: boolean) => void>(() => {});
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    const read = () => {
+    const read = (force = false) => {
       const live = liveSessionAttached(audio);
       const next = shellMediaClock({
         live,
@@ -1038,19 +1042,25 @@ function MiniPlayer({
         bookOffset: bookOffset(),
       });
       setClock((prev) =>
-        Math.abs(prev.position - next.position) < 0.4 && prev.duration === next.duration
+        !force && Math.abs(prev.position - next.position) < 0.4 && prev.duration === next.duration
           ? prev
           : next
       );
     };
-    read();
-    audio.addEventListener("timeupdate", read);
-    audio.addEventListener("loadedmetadata", read);
-    audio.addEventListener("durationchange", read);
+    readClockRef.current = () => read(true);
+    const onTimeUpdate = () => read(false);
+    const onSeeked = () => read(true);
+    read(true);
+    audio.addEventListener("timeupdate", onTimeUpdate);
+    audio.addEventListener("seeked", onSeeked);
+    audio.addEventListener("loadedmetadata", onSeeked);
+    audio.addEventListener("durationchange", onSeeked);
     return () => {
-      audio.removeEventListener("timeupdate", read);
-      audio.removeEventListener("loadedmetadata", read);
-      audio.removeEventListener("durationchange", read);
+      readClockRef.current = () => {};
+      audio.removeEventListener("timeupdate", onTimeUpdate);
+      audio.removeEventListener("seeked", onSeeked);
+      audio.removeEventListener("loadedmetadata", onSeeked);
+      audio.removeEventListener("durationchange", onSeeked);
     };
   }, [audioRef, bookOffset]);
 
@@ -1094,7 +1104,10 @@ function MiniPlayer({
         <div className="container mx-auto flex items-center gap-1 px-3 py-2 sm:gap-3 sm:px-4 md:py-2.5">
           <button
             type="button"
-            onClick={() => onSkip(-SKIP_SECONDS)}
+            onClick={() => {
+              onSkip(-SKIP_SECONDS);
+              readClockRef.current();
+            }}
             disabled={!canSeek}
             aria-label={skipAriaLabel("back")}
             className="inline-flex h-11 w-11 shrink-0 items-center justify-center text-foreground transition-opacity hover:opacity-70 disabled:cursor-not-allowed disabled:opacity-30"
@@ -1115,7 +1128,10 @@ function MiniPlayer({
           </button>
           <button
             type="button"
-            onClick={() => onSkip(SKIP_SECONDS)}
+            onClick={() => {
+              onSkip(SKIP_SECONDS);
+              readClockRef.current();
+            }}
             disabled={!canSeek}
             aria-label={skipAriaLabel("forward")}
             className="inline-flex h-11 w-11 shrink-0 items-center justify-center text-foreground transition-opacity hover:opacity-70 disabled:cursor-not-allowed disabled:opacity-30"
@@ -1153,7 +1169,10 @@ function MiniPlayer({
                 step={1}
                 value={value}
                 disabled={!canSeek}
-                onChange={(event) => onSeek(Number(event.target.value))}
+                onChange={(event) => {
+                  onSeek(Number(event.target.value));
+                  readClockRef.current();
+                }}
                 className="mini-seek h-1 w-full min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-border accent-foreground disabled:cursor-default disabled:opacity-40"
               />
               <span className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">
