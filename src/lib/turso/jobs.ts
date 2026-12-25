@@ -3,6 +3,7 @@
  * Job CRUD against Turso (libSQL).
  */
 import { execute } from "@/lib/turso";
+import { ensureBillingSchema, monthKey } from "@/lib/billing/store";
 
 export async function deleteJob(jobId: string): Promise<void> {
   await execute(`UPDATE jobs SET deleted_at = unixepoch() WHERE id = ?`, [jobId]);
@@ -21,32 +22,36 @@ export async function logUsage(data: {
   action: string;
   charsProcessed?: number;
   durationSeconds?: number;
+  jobId?: string | null;
 }): Promise<void> {
   try {
-    const now = new Date();
-    const monthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+    await ensureBillingSchema();
+    const key = monthKey();
     await execute(
-      `INSERT INTO usage_logs (user_id, action, chars_processed, duration_seconds, month_key)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO usage_logs (user_id, action, chars_processed, duration_seconds, month_key, job_id)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       [
         data.userId || "anonymous",
         data.action,
         data.charsProcessed || 0,
         data.durationSeconds || null,
-        monthKey,
+        key,
+        data.jobId || null,
       ]
     );
   } catch (err) {
-    // A database that has not had the column added yet still records usage.
+    // Telemetry must not fail a book that already produced audio. Quota
+    // reads still count a row whose month_key is filled from created_at.
     try {
       await execute(
-        `INSERT INTO usage_logs (user_id, action, chars_processed, duration_seconds)
-         VALUES (?, ?, ?, ?)`,
+        `INSERT INTO usage_logs (user_id, action, chars_processed, duration_seconds, month_key)
+         VALUES (?, ?, ?, ?, ?)`,
         [
           data.userId || "anonymous",
           data.action,
           data.charsProcessed || 0,
           data.durationSeconds || null,
+          monthKey(),
         ]
       );
     } catch (inner) {

@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   UPLOAD_ID_A,
-  USER_A,
+  SIGNED_IN_A,
   buildRequest,
   createFakeProvider,
   fakeMp3,
@@ -44,12 +44,12 @@ const CLONE_ID = "clone:96a74157-aaaa-4bbb-8ccc-ddddeeeeffff";
 async function seedCloneJob(text: string) {
   const pdfPath = await seedUpload({
     id: UPLOAD_ID_A,
-    userId: USER_A,
+    userId: SIGNED_IN_A,
     text,
   });
   await seedJob({
     id: JOB_ID,
-    userId: USER_A,
+    userId: SIGNED_IN_A,
     pdfStoragePath: pdfPath,
     catalogVoiceId: CLONE_ID,
     ttsProvider: "fish",
@@ -80,7 +80,7 @@ async function seedCloneVoice() {
        (id, user_id, fish_voice_id, title, sample_storage_path, state,
         model, reference_transcript)
      VALUES (?, ?, ?, ?, ?, 'trained', 's2.1-pro-base', 'the sample words')`,
-    [CLONE_ID.slice("clone:".length), USER_A, "clone-ref", "Test Clone", samplePath]
+    [CLONE_ID.slice("clone:".length), SIGNED_IN_A, "clone-ref", "Test Clone", samplePath]
   );
 }
 
@@ -692,7 +692,7 @@ describe("clone provider pinning", () => {
     await fakeAdapter();
 
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    const warm = omniPrewarm.beginOmniVoicePrewarm(USER_A);
+    const warm = omniPrewarm.beginOmniVoicePrewarm(SIGNED_IN_A);
     const tick = processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
     try {
       // The tick waits on the in-flight warm instead of posting a render.
@@ -976,7 +976,7 @@ describe("clone provider pinning", () => {
     const fetchMock = await storeModalTakes("failed");
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -1028,7 +1028,7 @@ describe("clone provider pinning", () => {
     const fetchMock = await storeModalTakes("failed", "failed");
     const response = await PATCH(
       await buildRequest(`/api/jobs/${JOB_ID}`, {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -1124,7 +1124,7 @@ describe("a master that lands during the OmniVoice page", () => {
     vi.spyOn(omniRef, "ensureOmniVoiceReference").mockResolvedValue({
       audio,
       transcript: "the sample words",
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       catalogVoiceId: CLONE_ID,
       pace: 1,
       speed: 1,

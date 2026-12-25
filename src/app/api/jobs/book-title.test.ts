@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { USER_A, buildRequest, resetDatabase, seedJob, seedUpload } from "@/test/harness";
+import { SIGNED_IN_A, buildRequest, resetDatabase, seedJob, seedUpload } from "@/test/harness";
 import { GET as getJobs, POST as createJob } from "@/app/api/jobs/route";
 import { GET as getJob, PATCH as patchJob } from "@/app/api/jobs/[id]/route";
 
@@ -39,12 +39,12 @@ describe("a file name stored as a book title", () => {
     Object.assign(process.env, DREW_ENV);
     const storagePath = await seedUpload({
       id: UPLOAD,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: BOOK,
     });
     const response = await createJob(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -64,18 +64,18 @@ describe("a file name stored as a book title", () => {
   it("keeps a title the person typed", async () => {
     const storagePath = await seedUpload({
       id: UPLOAD,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: BOOK,
     });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (id, user_id, book_title, pdf_storage_path, status, job_kind, tts_provider)
        VALUES (?, ?, ?, ?, 'ready', 'takehome', 'drew')`,
-      ["job-typed", USER_A, "my own title", storagePath]
+      ["job-typed", SIGNED_IN_A, "my own title", storagePath]
     );
 
     const response = await getJob(
-      await buildRequest("/api/jobs/job-typed", { userId: USER_A }),
+      await buildRequest("/api/jobs/job-typed", { userId: SIGNED_IN_A }),
       { params: Promise.resolve({ id: "job-typed" }) }
     );
     const body = await response.json();
@@ -85,24 +85,24 @@ describe("a file name stored as a book title", () => {
   it("repairs an older row that still holds a file name, without a write", async () => {
     const storagePath = await seedUpload({
       id: UPLOAD,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: BOOK,
     });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (id, user_id, book_title, pdf_storage_path, status, job_kind, tts_provider)
        VALUES (?, ?, ?, ?, 'ready', 'takehome', 'drew')`,
-      ["job-old", USER_A, "the_hobbit_-_tolkien.pdf", storagePath]
+      ["job-old", SIGNED_IN_A, "the_hobbit_-_tolkien.pdf", storagePath]
     );
 
     const detail = await getJob(
-      await buildRequest("/api/jobs/job-old", { userId: USER_A }),
+      await buildRequest("/api/jobs/job-old", { userId: SIGNED_IN_A }),
       { params: Promise.resolve({ id: "job-old" }) }
     );
     expect((await detail.json()).job.book_title).toBe("The Hobbit - Tolkien");
 
     const list = await getJobs(
-      await buildRequest("/api/jobs", { userId: USER_A })
+      await buildRequest("/api/jobs", { userId: SIGNED_IN_A })
     );
     const listed = (await list.json()) as {
       jobs: { id: string; book_title: string }[];
@@ -115,7 +115,7 @@ describe("a file name stored as a book title", () => {
   it("cleans a rename that sends a raw file name, and trims a typed one", async () => {
     await seedJob({
       id: "job-rename",
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: `pdfs/${UPLOAD}/content.txt`,
       status: "ready",
     });
@@ -123,7 +123,7 @@ describe("a file name stored as a book title", () => {
     const fileNamed = await patchJob(
       await buildRequest("/api/jobs/job-rename", {
         method: "PATCH",
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: { action: "rename", bookTitle: "pride_and_prejudice.epub" },
       }),
       { params: Promise.resolve({ id: "job-rename" }) }
@@ -133,7 +133,7 @@ describe("a file name stored as a book title", () => {
     const typed = await patchJob(
       await buildRequest("/api/jobs/job-rename", {
         method: "PATCH",
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: { action: "rename", bookTitle: "  My   own   title " },
       }),
       { params: Promise.resolve({ id: "job-rename" }) }

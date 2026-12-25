@@ -5,7 +5,11 @@ import { handleApiError } from "@/lib/errors";
 import {
   requireOwnedJob,
   requireOwnedJobIncludingDeleted,
+  requireSignedIn,
 } from "@/lib/auth/guard";
+import { getPlan, monthlyUsage } from "@/lib/billing/store";
+import { refusalForBook } from "@/lib/billing/guard";
+import { storedBookCharCount } from "@/lib/billing/book-size";
 import { signPlaybackGrant } from "@/lib/auth/playback-grant";
 import {
   scheduleDeletedJobPurge,
@@ -278,6 +282,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Invalid action" }, { status: 400 });
     }
 
+    const session = await requireSignedIn(request);
     const { job } = await requireOwnedJob(request, id);
     if (
       isRetiredGoogleSynthesis({
@@ -333,6 +338,35 @@ export async function PATCH(
         },
         { status: 409 }
       );
+    }
+
+    if (job.job_kind === "takehome" || job.job_kind == null) {
+      const upload = await getUploadByStoragePath(
+        typeof job.pdf_storage_path === "string" ? job.pdf_storage_path : ""
+      );
+      const charCount = storedBookCharCount(
+        upload,
+        typeof job.char_count === "number" ? job.char_count : 0
+      );
+      const [plan, usage] = await Promise.all([
+        getPlan(session.userId),
+        monthlyUsage(session.userId),
+      ]);
+      if (plan.monthlyHours != null) {
+        const refusal = refusalForBook({ plan, usage, charCount });
+        if (refusal) {
+          return NextResponse.json(
+            {
+              error: refusal.message,
+              code: refusal.code,
+              plan: refusal.plan,
+              limitHours: refusal.limitHours,
+              usedHours: refusal.usedHours,
+            },
+            { status: 402 }
+          );
+        }
+      }
     }
 
     const segments = reopenFailedSegments(

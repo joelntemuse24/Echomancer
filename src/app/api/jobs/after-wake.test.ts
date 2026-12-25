@@ -5,7 +5,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  USER_A,
+  SIGNED_IN_A,
   buildRequest,
   jobRow,
   resetDatabase,
@@ -34,7 +34,7 @@ describe("POST /api/jobs take-home wake", () => {
       release = resolve;
     });
     const upload = await uploadBookViaApi("The lamps were lit along the quay. ".repeat(8), {
-      userId: USER_A,
+      userId: SIGNED_IN_A,
     });
     restFetch.mockImplementation(async (url: unknown) => {
       if (String(url).includes("https://worker.example.com/jobs")) await held;
@@ -49,7 +49,7 @@ describe("POST /api/jobs take-home wake", () => {
     const started = Date.now();
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",

@@ -6,7 +6,7 @@
  * than a counter that can drift.
  */
 
-import { execute, query, queryOne } from "@/lib/turso";
+import { execute, queryOne } from "@/lib/turso";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   audioHoursForChars,
@@ -15,6 +15,7 @@ import {
   type UsageThisMonth,
 } from "@/lib/billing/plans";
 import type { SubscriptionState } from "@/lib/billing/stripe-events";
+import { takehomeCharsThisMonth } from "@/lib/billing/usage";
 
 const CREATE_BILLING_COLUMNS = `
 ALTER TABLE users ADD COLUMN plan_id TEXT;
@@ -31,6 +32,10 @@ const CREATE_USAGE_MONTH_SQL = `
 ALTER TABLE usage_logs ADD COLUMN month_key TEXT
 `;
 
+const CREATE_USAGE_JOB_SQL = `
+ALTER TABLE usage_logs ADD COLUMN job_id TEXT
+`;
+
 /** `YYYY-MM` in UTC. One definition, so a quota and a read agree. */
 export function monthKey(now = new Date()): string {
   const year = now.getUTCFullYear();
@@ -45,6 +50,14 @@ export function resetBillingSchemaCache(): void {
   ensured = false;
 }
 
+async function usageColumnsReady(): Promise<boolean> {
+  const probe = await queryOne<{ present: number }>(
+    `SELECT COUNT(*) AS present FROM pragma_table_info('usage_logs')
+      WHERE name IN ('month_key', 'job_id')`
+  ).catch(() => null);
+  return Number(probe?.present ?? 0) >= 2;
+}
+
 export async function ensureBillingSchema(): Promise<void> {
   if (ensured) return;
   // Probe first, flag last: setting `ensured` before the ALTERs would cache
@@ -56,7 +69,14 @@ export async function ensureBillingSchema(): Promise<void> {
     `SELECT COUNT(*) AS present FROM pragma_table_info('users')
       WHERE name IN ('plan_id', 'plan_renews_at', 'billing_customer_id', 'billing_event_at')`
   ).catch(() => null);
-  if (probe && Number(probe.present) >= 4) {
+  const usageReady = await usageColumnsReady();
+  if (probe && Number(probe.present) >= 4 && usageReady) {
+    await execute(
+      `UPDATE usage_logs
+          SET month_key = strftime('%Y-%m', created_at, 'unixepoch')
+        WHERE (month_key IS NULL OR month_key = '')
+          AND created_at IS NOT NULL`
+    ).catch(() => undefined);
     ensured = true;
     return;
   }
@@ -69,10 +89,23 @@ export async function ensureBillingSchema(): Promise<void> {
     await execute(sql).catch(() => undefined);
   }
   await execute(CREATE_USAGE_MONTH_SQL).catch(() => undefined);
+  await execute(CREATE_USAGE_JOB_SQL).catch(() => undefined);
   await execute(
     `CREATE INDEX IF NOT EXISTS idx_usage_logs_month ON usage_logs (user_id, month_key)`
   ).catch(() => undefined);
-  ensured = true;
+  await execute(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_logs_job_action
+       ON usage_logs (job_id, action)`
+  ).catch(() => undefined);
+  // Rows written before `month_key` existed, or by the old fallback insert,
+  // are invisible to a quota that filters on that column.
+  await execute(
+    `UPDATE usage_logs
+        SET month_key = strftime('%Y-%m', created_at, 'unixepoch')
+      WHERE (month_key IS NULL OR month_key = '')
+        AND created_at IS NOT NULL`
+  ).catch(() => undefined);
+  ensured = await usageColumnsReady();
 }
 
 export async function getPlan(userId: string, now = Date.now()): Promise<Plan> {
@@ -109,25 +142,14 @@ export async function getPlanIdNoMigrate(
 
 /** Hours this account has generated since the first of the month. */
 export async function monthlyUsage(userId: string, now = new Date()): Promise<UsageThisMonth> {
-  await ensureBillingSchema();
-  const key = monthKey(now);
-  const usage = await queryOne<{ chars: number | null }>(
-    `SELECT COALESCE(SUM(chars_processed), 0) AS chars
-       FROM usage_logs
-      WHERE user_id = ? AND month_key = ?`,
-    [userId, key]
-  ).catch(() => null);
-  return { hours: audioHoursForChars(Number(usage?.chars ?? 0)) };
+  const chars = await takehomeCharsThisMonth(userId, now);
+  return { hours: audioHoursForChars(chars) };
 }
 
 /** Whether any usage rows exist this month, for a usage display. */
 export async function hasUsageThisMonth(userId: string, now = new Date()): Promise<boolean> {
-  await ensureBillingSchema();
-  const rows = await query<{ id: string }>(
-    `SELECT id FROM usage_logs WHERE user_id = ? AND month_key = ? LIMIT 1`,
-    [userId, monthKey(now)]
-  ).catch(() => []);
-  return rows.length > 0;
+  const usage = await monthlyUsage(userId, now);
+  return usage.hours > 0;
 }
 
 export interface BillingAccount {

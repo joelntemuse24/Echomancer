@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  SIGNED_IN_A,
   USER_A,
   USER_B,
   buildRequest,
@@ -649,13 +650,13 @@ describe("promote a listen session", () => {
   it("returns the reserved take-home instead of inserting another", async () => {
     const pdfPath = await seedUpload({
       id: "14141414-1414-4141-8141-141414141414",
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       text: "The harbor was quiet.",
     });
     const streamId = "13131313-1313-4131-8131-131313131313";
     await seedJob({
       id: streamId,
-      userId: USER_A,
+      userId: SIGNED_IN_A,
       pdfStoragePath: pdfPath,
       jobKind: "stream",
       ttsProvider: "edge",
@@ -666,7 +667,7 @@ describe("promote a listen session", () => {
     const call = async () =>
       POST(
         await buildRequest(`/api/jobs/${streamId}/takehome`, {
-          userId: USER_A,
+          userId: SIGNED_IN_A,
           method: "POST",
         }),
         routeParams({ id: streamId })

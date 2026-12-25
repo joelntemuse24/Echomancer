@@ -9,7 +9,7 @@ import {
   resetDatabase,
   routeParams,
   seedJob,
-  USER_A,
+  SIGNED_IN_A,
   USER_B,
 } from "@/test/harness";
 
@@ -20,7 +20,7 @@ const jobUrl = `/api/jobs/${jobId}`;
 const params = routeParams({ id: jobId });
 const drain = vi.mocked(stopBookRemotely);
 
-async function cancel(userId = USER_A) {
+async function cancel(userId = SIGNED_IN_A) {
   return POST(await buildRequest(`${jobUrl}/cancel`, { method: "POST", userId }), params);
 }
 
@@ -28,7 +28,7 @@ beforeEach(async () => {
   vi.restoreAllMocks();
   drain.mockReset();
   await resetDatabase();
-  await seedJob({ id: jobId, userId: USER_A, pdfStoragePath: "pdfs/cancel/book.pdf", status: "processing" });
+  await seedJob({ id: jobId, userId: SIGNED_IN_A, pdfStoragePath: "pdfs/cancel/book.pdf", status: "processing" });
   await db.execute(
     `UPDATE jobs SET processing_lease_token = 'lease', lease_expires_at = unixepoch() + 60,
      processing_started_at = unixepoch() WHERE id = ?`,
@@ -90,7 +90,7 @@ it("keeps a cancelled job closed while its only drain is pending", async () => {
   await started.promise;
   try {
     const retry = await PATCH(
-      await buildRequest(jobUrl, { method: "PATCH", userId: USER_A, body: { action: "retry" } }),
+      await buildRequest(jobUrl, { method: "PATCH", userId: SIGNED_IN_A, body: { action: "retry" } }),
       params
     );
     expect(retry.status).toBe(400);

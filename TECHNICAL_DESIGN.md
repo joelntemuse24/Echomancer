@@ -573,7 +573,8 @@ guards a new Fish bake (`src/app/api/tts/clones/[id]/preview/route.ts`).
 |--------|------|
 | `updateJob(id, patch)` | Dynamic SET for status/progress/audio/error/… |
 | `deleteJob(id)` | Soft delete: `deleted_at = unixepoch()` |
-| `logUsage(…)` | Best-effort insert into `usage_logs`; **never throws** |
+| `logUsage(…)` | Best-effort telemetry insert into `usage_logs`; always writes `month_key`; **never throws** |
+| `recordTakehomeUsage(…)` | One `takehome_complete` row per finished book (`job_id` unique). Retries are no-ops. |
 
 ### `src/lib/turso/uploads.ts`
 
@@ -1719,19 +1720,19 @@ use the same helper, so the stored `jobs.book_title` and every surface agree.
 
 - `uploadStoragePathSchema`: exact `pdfs/<uuid>/content.txt`
 - `createJobSchema`: `mode: stock`, `jobKind`, path, optional voice fields,
-  `charCount`, `parentJobId`; `bookTitle` runs through
+  `charCount` (ignored; size comes from the upload), `parentJobId`; `bookTitle` runs through
   `bookTitleFromFileName` before the 1–200 character check
 
 ### `POST /api/jobs` — `src/app/api/jobs/route.ts`
 
 **Enqueue only — never synthesizes.**
 
-1. Session required (401)
+1. Signed-in `user_*` required (401 `SIGN_IN_REQUIRED`). An anonymous cookie can upload and preview; it cannot create a book.
 2. Rate limit fail-closed
 3. Zod parse
 4. `getOwnedUploadByPath` and the catalog lookup start together. A missing upload is still 404.
 5. Resolve catalog / default voice; allowlist; HD gate (403)
-6. Price estimate; reject non-takehome-friendly voices for full books
+6. Price and the monthly hour quota use the stored upload `char_count`. A client `charCount` is ignored. A take-home created while extract is still running stores 0 and the worker rechecks the real text length before synthesis.
 7. Dedupe: ready take-home with same user + PDF + `catalog_voice_id`
 8. Insert `queued` row with `tts_options` JSON (model, stylePrompt, …). A take-home create key is committed in the same batch.
 9. Return ids + optional `stream_url`. The VM wake runs in `after()`, so the response does not wait on that POST.
@@ -1772,8 +1773,9 @@ fields so a mid-wave worker cannot keep writing.
 
 ### `PATCH /api/jobs/[id]` `{ action: "retry" }`
 
-Only `failed` → keep ready segments, set `next_section_index` to the lowest
-unready index, clear error/lease → `queued` → `enqueueTakehomeAdvance`.
+Signed-in owner only. Only `failed` → quota recheck from the stored size →
+keep ready segments, set `next_section_index` to the lowest unready index,
+clear error/lease → `queued` → `enqueueTakehomeAdvance`.
 
 ### `PATCH /api/jobs/[id]` `{ action: "rename", bookTitle }`
 
@@ -1837,7 +1839,8 @@ player only for the allowlisted operator.
 
 ### `POST /api/jobs/[id]/takehome`
 
-Owned stream parent → spawn child take-home with same voice/text/`parent_job_id`
+Signed-in owner of the stream parent → quota check from the stored upload size
+→ spawn child take-home with same voice/text/`parent_job_id`
 → `enqueueTakehomeAdvance`.
 
 ---
@@ -2596,8 +2599,12 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe (#416):
 - `resolvePlan()` returns the active plan from `users.plan_id` /
   `users.plan_renews_at`, falling back to `standard` when missing or expired.
 - `CHARS_PER_AUDIO_HOUR = 54_000`. `refusalForBook()`
-  (`src/lib/billing/guard.ts`) checks the month's `usage_logs` hours before
-  inserting a job row and refuses with `PLAN_HOURS_EXHAUSTED` if exceeded.
+  (`src/lib/billing/guard.ts`) checks the month's finished take-home hours
+  before inserting a job row and refuses with `PLAN_HOURS_EXHAUSTED` if
+  exceeded. `monthlyUsage` counts `takehome_complete` only, including rows
+  whose `month_key` was missing, and first fills in a completion row for any
+  ready take-home that never recorded one. Clone section logs stay telemetry
+  and are not added on top of the finished book.
 - `POST /api/billing/checkout`, `POST /api/billing/portal`, and
   `POST /api/billing/webhook` (`src/lib/billing/stripe.ts`,
   `src/lib/billing/stripe-events.ts`) handle Checkout sessions, customer
@@ -2762,8 +2769,7 @@ title and the Google / email controls, with no password or cookie explanation.
 Those cookie facts stay on `/privacy` only. Library, Voices, and the emailed
 confirm page do not repeat them. An empty signed-out library is just empty.
 A disabled Choose a voice says why (`LANDING.needBook`, `needLink`, or the
-50-character paste floor). Make audiobook stays available on the anonymous
-cookie. `/terms` has no page; `src/app/not-found.tsx` is the dark screen for
+50-character paste floor). Make audiobook requires sign-in; a signed-out tap goes to `/sign-in`. `/terms` has no page; `src/app/not-found.tsx` is the dark screen for
 an unknown address, and it does not invent terms.
 
 ```
@@ -3460,7 +3466,7 @@ OpenTelemetry). What exists:
   repairs leftover closed-`started` rows and stale joins in batches, then
   deletes terminal rows older than 14 days in bounded batches. Open calls
   stay.
-- `usage_logs`: best-effort accounting.
+- `usage_logs`: telemetry plus one idempotent `takehome_complete` row per finished book.
 - Server logs are `console.*` lines with `[takehome-worker]`, `[remote]`,
   `[section-master]`-style prefixes, read through pm2 logs on the VM and
   Vercel function logs.

@@ -64,8 +64,12 @@ export async function startStockBook(
       status?: string;
       duplicate?: boolean;
       error?: string;
+      code?: string;
     };
     if (!res.ok) {
+      if (res.status === 401 || data.code === "SIGN_IN_REQUIRED") {
+        throw new Error("Sign in to make an audiobook.");
+      }
       throw new Error(
         userFriendlyError(data.error || "Couldn't start. Try again.")
       );

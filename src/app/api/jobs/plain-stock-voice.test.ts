@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { POST } from "@/app/api/jobs/route";
 import {
-  USER_A,
+  SIGNED_IN_A,
   buildRequest,
   jobRow,
   resetDatabase,
@@ -38,10 +38,10 @@ describe("plain stock job create", () => {
 
   it("stores Drew when the request names Expressive (Andrew is retired)", async () => {
     Object.assign(process.env, DREW_ENV);
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "stream",
@@ -69,10 +69,10 @@ describe("plain stock job create", () => {
 
   it("stores Drew when an old client still names Randolph", async () => {
     Object.assign(process.env, DREW_ENV);
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "stream",
@@ -94,10 +94,10 @@ describe("plain stock job create", () => {
 
   it("stores Drew when the request names Google Cloud TTS", async () => {
     Object.assign(process.env, DREW_ENV);
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -119,10 +119,10 @@ describe("plain stock job create", () => {
 
   it("defaults a request with no voice to Drew", async () => {
     Object.assign(process.env, DREW_ENV);
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -140,10 +140,10 @@ describe("plain stock job create", () => {
   });
 
   it("fails closed when no voice is named and Drew is not configured", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -158,10 +158,10 @@ describe("plain stock job create", () => {
   });
 
   it("fails closed with 503 when a request names Drew and the endpoint is unset", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -178,10 +178,10 @@ describe("plain stock job create", () => {
 
   it("stores Drew when a stale client still names Echomancer Andrew", async () => {
     Object.assign(process.env, DREW_ENV);
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -208,10 +208,10 @@ describe("plain stock job create", () => {
 
   it("stores Drew when a stale client names Paradee and no catalog id", async () => {
     Object.assign(process.env, DREW_ENV);
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "stream",
@@ -232,10 +232,10 @@ describe("plain stock job create", () => {
   });
 
   it("fails closed when a Paradee body has no catalog id and Drew is unset", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -256,10 +256,10 @@ describe("plain stock job create", () => {
   });
 
   it("fails closed when a request names Echomancer Andrew and Drew is unset", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -276,10 +276,10 @@ describe("plain stock job create", () => {
   });
 
   it("keeps Ava on Edge when Esther is not configured", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -300,10 +300,10 @@ describe("plain stock job create", () => {
   });
 
   it("fails closed when a request names Esther and she is not configured", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -322,10 +322,10 @@ describe("plain stock job create", () => {
   });
 
   it("keeps a neural Ava id on Edge when Esther is not configured", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -349,10 +349,10 @@ describe("plain stock job create", () => {
       HEART_URL: "https://example.modal.run",
       HEART_TOKEN: "token",
     });
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -378,10 +378,10 @@ describe("plain stock job create", () => {
       HEART_URL: "https://example.modal.run",
       HEART_TOKEN: "token",
     });
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "stream",
@@ -407,7 +407,7 @@ describe("plain stock job create", () => {
    * keeps playing and is never re-spoken.
    */
   it("leaves an existing Andrew row exactly as it was stored", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (
@@ -418,7 +418,7 @@ describe("plain stock job create", () => {
          'edge', 'en-US-AndrewNeural', 'standard', ?, ?, 0, 1)`,
       [
         "job-andrew-stored",
-        USER_A,
+        SIGNED_IN_A,
         "Old book",
         "Andrew",
         upload.body.storagePath,
@@ -441,7 +441,7 @@ describe("plain stock job create", () => {
    * rewritten. Only a new request is coerced, and only at insert time.
    */
   it("leaves an existing Echomancer Andrew row exactly as it was stored", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (
@@ -452,7 +452,7 @@ describe("plain stock job create", () => {
          'paradee', 'paradee-v1.1-int8', 'echomancer-andrew', ?, ?, 0, 1)`,
       [
         "job-echomancer-andrew-stored",
-        USER_A,
+        SIGNED_IN_A,
         "Old book",
         "Echomancer Andrew",
         upload.body.storagePath,
@@ -470,7 +470,7 @@ describe("plain stock job create", () => {
   });
 
   it("requeues a failed Echomancer Andrew book without changing its voice", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (
@@ -482,7 +482,7 @@ describe("plain stock job create", () => {
          'paradee', 'paradee-v1.1-int8', 'echomancer-andrew', ?, ?, 1, 2, ?, ?)`,
       [
         "job-echomancer-andrew-retry",
-        USER_A,
+        SIGNED_IN_A,
         "Old book",
         "Echomancer Andrew",
         upload.body.storagePath,
@@ -506,7 +506,7 @@ describe("plain stock job create", () => {
     const { PATCH } = await import("@/app/api/jobs/[id]/route");
     const response = await PATCH(
       await buildRequest("/api/jobs/job-echomancer-andrew-retry", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -528,7 +528,7 @@ describe("plain stock job create", () => {
   });
 
   it("copies a stored Echomancer Andrew stream into take-home on Paradee", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (
@@ -539,7 +539,7 @@ describe("plain stock job create", () => {
          'paradee', 'paradee-v1.1-int8', 'echomancer-andrew', ?, ?, 0)`,
       [
         "job-echomancer-andrew-stream",
-        USER_A,
+        SIGNED_IN_A,
         "Old book",
         "Echomancer Andrew",
         upload.body.storagePath,
@@ -551,7 +551,7 @@ describe("plain stock job create", () => {
     const { POST: takehome } = await import("@/app/api/jobs/[id]/takehome/route");
     const response = await takehome(
       await buildRequest("/api/jobs/job-echomancer-andrew-stream/takehome", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "POST",
       }),
       routeParams({ id: "job-echomancer-andrew-stream" })
@@ -569,7 +569,7 @@ describe("plain stock job create", () => {
   });
 
   it("requeues a failed Ava book on Edge and a failed Clara book on Fish", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (
@@ -581,7 +581,7 @@ describe("plain stock job create", () => {
          'edge', 'en-US-AvaNeural', 'ava', ?, ?, 1, 2, ?, ?)`,
       [
         "job-ava-retry",
-        USER_A,
+        SIGNED_IN_A,
         "Old book",
         "Ava",
         upload.body.storagePath,
@@ -606,7 +606,7 @@ describe("plain stock job create", () => {
          'fish', 'a50f1ee074124ba2b1dc44623f99abbe', 'clara', ?, ?, 0, 2)`,
       [
         "job-clara-retry",
-        USER_A,
+        SIGNED_IN_A,
         "Old book",
         "Clara",
         upload.body.storagePath,
@@ -622,7 +622,7 @@ describe("plain stock job create", () => {
     const { PATCH } = await import("@/app/api/jobs/[id]/route");
     const ava = await PATCH(
       await buildRequest("/api/jobs/job-ava-retry", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -638,7 +638,7 @@ describe("plain stock job create", () => {
 
     const clara = await PATCH(
       await buildRequest("/api/jobs/job-clara-retry", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "PATCH",
         body: { action: "retry" },
       }),
@@ -652,7 +652,7 @@ describe("plain stock job create", () => {
   });
 
   it("copies a stored Ava stream into take-home on Edge while Esther is configured", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (
@@ -663,7 +663,7 @@ describe("plain stock job create", () => {
          'edge', 'en-US-AvaNeural', 'ava', ?, ?, 0)`,
       [
         "job-ava-stream",
-        USER_A,
+        SIGNED_IN_A,
         "Old book",
         "Ava",
         upload.body.storagePath,
@@ -679,7 +679,7 @@ describe("plain stock job create", () => {
     const { POST: takehome } = await import("@/app/api/jobs/[id]/takehome/route");
     const response = await takehome(
       await buildRequest("/api/jobs/job-ava-stream/takehome", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         method: "POST",
       }),
       routeParams({ id: "job-ava-stream" })
@@ -698,10 +698,10 @@ describe("plain stock job create", () => {
 
   it("fails closed when a request names Arthur and he is not configured", async () => {
     Object.assign(process.env, DREW_ENV);
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -721,10 +721,10 @@ describe("plain stock job create", () => {
       ARTHUR_URL: "https://example.modal.run",
       ARTHUR_TOKEN: "token",
     });
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -752,10 +752,10 @@ describe("plain stock job create", () => {
       ARTHUR_URL: "https://example.modal.run",
       ARTHUR_TOKEN: "token",
     });
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -776,10 +776,10 @@ describe("plain stock job create", () => {
       ARTHUR_URL: "https://example.modal.run",
       ARTHUR_TOKEN: "token",
     });
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const georgeCatalog = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -794,7 +794,7 @@ describe("plain stock job create", () => {
 
     const response = await POST(
       await buildRequest("/api/jobs", {
-        userId: USER_A,
+        userId: SIGNED_IN_A,
         body: {
           mode: "stock",
           jobKind: "takehome",
@@ -812,7 +812,7 @@ describe("plain stock job create", () => {
   });
 
   it("leaves a ready stored row exactly as it was stored", async () => {
-    const upload = await uploadBookViaApi(BOOK, { userId: USER_A });
+    const upload = await uploadBookViaApi(BOOK, { userId: SIGNED_IN_A });
     const { execute } = await import("@/lib/turso");
     await execute(
       `INSERT INTO jobs (
@@ -823,7 +823,7 @@ describe("plain stock job create", () => {
          'arthur', 'arthur', 'arthur', ?, ?, 0, 1)`,
       [
         "job-arthur-stored",
-        USER_A,
+        SIGNED_IN_A,
         "Old book",
         "Arthur",
         upload.body.storagePath,

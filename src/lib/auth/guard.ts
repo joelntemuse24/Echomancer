@@ -10,6 +10,7 @@
 import type { NextRequest } from "next/server";
 import { AppError } from "@/lib/errors";
 import {
+  isDurableUserId,
   readSession,
   resolveSessionUserId,
   type Session,
@@ -33,12 +34,25 @@ export class NotFoundError extends AppError {
   }
 }
 
+export class SignInRequiredError extends AppError {
+  constructor(message = "Sign in to make an audiobook.") {
+    super("SIGN_IN_REQUIRED", message, 401);
+  }
+}
+
 export async function requireSession(request: NextRequest): Promise<Session> {
   const userId = await resolveSessionUserId(request);
   if (!userId) throw new SessionRequiredError();
   const session = await readSession(request);
   if (!session) throw new SessionRequiredError();
   return { ...session, userId };
+}
+
+/** Generation spends the signed-in plan. An anonymous cookie is not enough. */
+export async function requireSignedIn(request: NextRequest): Promise<Session> {
+  const session = await requireSession(request);
+  if (!isDurableUserId(session.userId)) throw new SignInRequiredError();
+  return session;
 }
 
 export interface OwnedJobRow extends Record<string, unknown> {
