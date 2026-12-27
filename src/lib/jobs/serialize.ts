@@ -57,6 +57,11 @@ export interface SerializedJob {
   generation_started_at: number | null;
   first_section_at: number | null;
   last_section_at: number | null;
+  /** TTFA stage markers (unix seconds), null on older rows. */
+  upload_ready_at: number | null;
+  first_claim_at: number | null;
+  first_synth_done_at: number | null;
+  first_section_published_at: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -99,6 +104,10 @@ export const JOB_LIST_COLUMNS = [
   "generation_baseline_sections",
   "first_section_at",
   "last_section_at",
+  "upload_ready_at",
+  "first_claim_at",
+  "first_synth_done_at",
+  "first_section_published_at",
   "created_at",
   "updated_at",
 ] as const;
@@ -228,6 +237,10 @@ export function serializeJob(job: Record<string, unknown>): SerializedJob {
     generation_started_at: generationStartedAt,
     first_section_at: num(job.first_section_at),
     last_section_at: num(job.last_section_at),
+    upload_ready_at: num(job.upload_ready_at),
+    first_claim_at: num(job.first_claim_at),
+    first_synth_done_at: num(job.first_synth_done_at),
+    first_section_published_at: num(job.first_section_published_at),
     created_at: new Date(createdAt * 1000).toISOString(),
     updated_at: new Date(updatedAt * 1000).toISOString(),
   };

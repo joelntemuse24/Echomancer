@@ -798,7 +798,12 @@ export async function settleSectionTake(opts: {
     if (attempts-- <= 0) throw new Error("qa regeneration attempts");
     return bounded((ms) => opts.synthesize(text, ms));
   };
-  if (provider === "local" && skipsOpeningWhisperQa(opts.index)) {
+  // Section 0 is the listener's first sound: transcript QA stays off that
+  // critical path for every provider. Duration and silence checks still run.
+  if (
+    skipsOpeningWhisperQa(opts.index) &&
+    (provider === "local" || opts.index === 0)
+  ) {
     return settleTakeWithoutTranscript({
       ...opts,
       why: "opening sections",

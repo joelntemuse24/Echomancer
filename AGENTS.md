@@ -1332,10 +1332,18 @@ AI chaptering still runs for genuinely unmarked prose. Printed-contents
 lookup is O(entries + paragraphs): `chaptersFromPrintedToc` cleans and
 heading-normalises each paragraph once and reuses the arrays.
 
-**There is no model in the chapter path.** A book with no markers gets
+**The authoritative chapter path has no model.** A book with no markers gets
 labelled length parts (`source: "sections"`). The optional local classifier
-(`CHAPTER_CLASSIFIER=1`) is the only model, it runs on the CPU, and it only
-vetoes markers the rules already accepted.
+(`CHAPTER_CLASSIFIER=1`) is the only model there, it runs on the CPU, and it
+only vetoes markers the rules already accepted. A separate non-destructive
+derived overlay (`chapter-overlay.json`, `source: "openrouter"`,
+`src/lib/tts/chapter-anchors.ts`) may run after finalize when
+`OPENROUTER_API_KEY` is set: the model returns anchors (`title`,
+`sectionIndex`, `matchQuote`, `kind`) only, timestamps are computed
+deterministically from measured section audio and crossfade math, and
+`chapters.json` / `playback-chapters.json` / `section-starts.json` / ID3 tags
+stay untouched and remain the fallback when the key is unset or the request
+fails.
 
 **The top level of the outline is the chapter list.** `src/lib/chapter-levels.ts`
 decides, from the source's own evidence: its nesting, else sub-section numbering

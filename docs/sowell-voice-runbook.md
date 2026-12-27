@@ -134,7 +134,10 @@ was 62 seconds. More than two Sowell containers cannot shorten that
 book. The next book should log `[sowell]` with `headerMs`, `bodyMs`,
 and, after the Sowell image is deployed, `inferMs`, `loadMs`, and
 `init`. `GET /api/jobs/:id` includes `generation_started_at`,
-`first_section_at`, and `last_section_at` as unix seconds.
+`first_section_at`, `last_section_at`, `upload_ready_at`, `first_claim_at`,
+`first_synth_done_at`, and `first_section_published_at` as unix seconds. The
+last four are additive TTFA stage markers (nullable on older rows); the worker
+logs one `[ttfa]` JSON line when section 0 is first published.
 
 `CPU_DISPATCH_BUSY_MS` (default 8s) is how long a master or concat
 keeps posting after a container answers 429, so the second section

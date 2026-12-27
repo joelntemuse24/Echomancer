@@ -117,7 +117,22 @@ function nodeExtractIo(host: ExtractHost): ExtractIo {
 
 /** One extract on this process. The Modal CPU worker and the local task runner call this. */
 export async function runExtractOnce(uploadId: string): Promise<void> {
-  await runUploadExtract(uploadId, "node", nodeExtractIo("node"));
+  try {
+    await runUploadExtract(uploadId, "node", nodeExtractIo("node"));
+  } finally {
+    // A read that lands on the CPU runner (Modal or local) must wake the
+    // take-home drain right away instead of leaving a long book to the poll.
+    await releaseWaitingTakehomesForUpload(uploadId)
+      .then(async (released) => {
+        if (released.queued > 0) await wakeTakehomeDrain();
+      })
+      .catch((err) => {
+        console.error(
+          `[extract] waiting take-homes stayed parked for ${uploadId}`,
+          err instanceof Error ? err.message : err
+        );
+      });
+  }
 }
 
 export async function extractUploadedDocument(

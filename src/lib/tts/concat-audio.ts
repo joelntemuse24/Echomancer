@@ -34,6 +34,7 @@ import {
   type PlaybackChapter,
 } from "@/lib/player/playback-chapters";
 import { relocateSections } from "@/lib/tts/section-clock";
+import { refreshChapterOverlay } from "@/lib/tts/chapter-overlay";
 import { execute } from "@/lib/turso";
 import { streamFinalizeAudiobook, spawnFfmpeg } from "@/lib/tts/stream-finalize";
 import type { FrozenSection, JobSegment, SectionJoinKind } from "@/lib/tts/types";
@@ -758,6 +759,26 @@ export async function materializeFullAudiobook(
                 );
               });
           }
+        }
+        // Derived overlay only: never blocks or replaces the chapter files.
+        if (outline && outline.length > 0 && streamed.sectionStarts && streamed.totalSeconds) {
+          const startsBySection: number[] = [];
+          ready.forEach((segment, position) => {
+            const start = streamed.sectionStarts?.[position];
+            if (typeof start === "number") startsBySection[segment.index] = start;
+          });
+          void refreshChapterOverlay(
+            jobId,
+            {
+              sections: outline,
+              segments,
+              sectionStarts: startsBySection,
+              totalSeconds: streamed.totalSeconds,
+              joinKinds: ready.map((segment) => opts?.joinKinds?.[segment.index]),
+              crossfadeMs: fadeMs,
+            },
+            { log: (message) => console.log(message) }
+          );
         }
         // After the timed chapter file, so a poll that sees ready also sees it.
         if (opts?.onDryUploaded) await opts.onDryUploaded(streamed.storagePath);
