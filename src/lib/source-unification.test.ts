@@ -110,6 +110,12 @@ describe("the shared paragraph pass", () => {
     ).toBe(SPEAKABLE);
   });
 
+  it("expands ligatures on the shared paragraph pass", () => {
+    expect(normalizeSourceText("The ﬁrst ﬂag is diﬀerent.")).toBe(
+      "The first flag is different."
+    );
+  });
+
   it("keeps the sentence-rejoin, drop-cap, clock and footnote rules", () => {
     // A blank line inside a sentence, from #223.
     expect(normalizeSourceText("they ultimately create\n\nwealth.")).toBe(

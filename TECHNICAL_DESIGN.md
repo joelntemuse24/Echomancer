@@ -662,7 +662,7 @@ Shared by landing page and upload route:
 
 | Path | Library / tool |
 |------|----------------|
-| PDF | `unpdf` ≥ 1.8.1, per-page lines (`mergePages: false`) then line unwrap |
+| PDF | `unpdf` ≥ 1.8.1, per-page lines (`mergePages: false`) then line unwrap. pdf.js ignores `/ActualText` and emits U+0000 for a ligature glyph whose ToUnicode map is empty; extract reads each page’s marked-content `ActualText` before pdf.js takes the buffer, and replaces that span (keeping spaces and `hasEOL` line breaks that sat on empty or whitespace-only items inside it). Image XObjects are skipped without decoding, so a JPEG does not abort that read. Unicode ligatures U+FB00–U+FB06 are expanded to letters in `normalizeSourceText`, `normalizePageText`, and `toSpeakableText`. |
 | EPUB | JSZip spine (`h1`–`h3` kept as chapter titles) |
 | DOCX | `mammoth` HTML (heading styles); raw text if HTML fails. Input is always `{ arrayBuffer }`; `{ buffer }` only when `Buffer.isBuffer` accepts it |
 | TXT | UTF-8 |
@@ -854,7 +854,8 @@ produce the same speakable string. It runs on extracted text only: HTML tag
 stripping and page-region choice stay in `html-article.ts`, and document
 parsing stays in `text-extraction.ts`.
 
-The pass drops control characters and page furniture, flattens lists and
+The pass expands typographic ligatures (`ﬀ` `ﬁ` `ﬂ` `ﬃ` `ﬄ` `ﬅ` `ﬆ`) to
+letters, drops control characters and page furniture, flattens lists and
 tables, then unwraps each blank-line block with the same `unwrapPdfLines` the
 PDF path uses. A paste and a PDF of the same page therefore dehyphenate
 identically, and a hard-wrapped paste no longer becomes one run-on paragraph.

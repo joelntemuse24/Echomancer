@@ -14,6 +14,7 @@
 
 import { flattenListsAndTables } from "@/lib/tts/normalize-speakable";
 import { unwrapPdfLines } from "@/lib/pdf-line-unwrap";
+import { expandTypographicLigatures } from "@/lib/ligatures";
 
 const SENTENCE_END = /[.!?:;"”’]["”’)\]]*$/u;
 
@@ -189,6 +190,7 @@ export function normalizeSourceText(raw: string): string {
 
   let text = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   text = text.replace(/\u000c/g, "\n\n");
+  text = expandTypographicLigatures(text);
   text = text.replace(/[\x00-\x08\x0b\x0e-\x1f]/g, "");
 
   text = text.replace(/^\s*page\s+\d{1,4}(?:\s+of\s+\d{1,4})?\s*$/gim, "");

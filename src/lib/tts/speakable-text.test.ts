@@ -100,6 +100,15 @@ export const ATTENTION_GLUED_FOUR_PAGE = [
 ].join(" ");
 
 describe("toSpeakableText", () => {
+  it("speaks typographic ligatures as their letters", () => {
+    const spoken = toSpeakableText("The ﬁrst diﬀerent ﬂag stayed in the oﬃce.");
+    expect(spoken).toContain("first");
+    expect(spoken).toContain("different");
+    expect(spoken).toContain("flag");
+    expect(spoken).toContain("office");
+    expect(spoken).not.toMatch(/[\uFB00-\uFB06]/);
+  });
+
   it("drops emails, URLs, and identifiers from Attention page-1 while keeping the abstract", () => {
     const spoken = toSpeakableText(ATTENTION_PAGE_1_FIXTURE);
 

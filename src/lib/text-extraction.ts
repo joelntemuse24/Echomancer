@@ -24,6 +24,10 @@ import {
   isGoogleAppsDocumentEntry,
   sniffDocumentFormat,
 } from "@/lib/document-formats";
+import {
+  pdfMarkedActualTextByPage,
+  replaceNulGlyphsWithActualText,
+} from "@/lib/pdf-actual-text";
 import { bodyTextByPage, extractPdfPages, markFurniture } from "@/lib/pdf-furniture";
 import {
   contentsLinesFromPages,
@@ -197,9 +201,11 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
   let tocLines: string[] | undefined;
   let blocks: BookBlock[] | undefined;
   try {
-    const pdf = await getDocumentProxy(bytes);
+    // pdf.js transfers the buffer it is given, so ActualText is read first.
+    const marked = await pdfMarkedActualTextByPage(bytes);
+    const pdf = await getDocumentProxy(bytes.slice());
     parsed = true;
-    const laid = await extractPdfPages(pdf);
+    const laid = await extractPdfPages(pdf, marked);
     // Furniture is marked before blocks, so a running head or page number is
     // not classified as a heading. The body text and the chapter blocks then
     // read the same laid-out pages.
@@ -218,12 +224,16 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
   if (!unwrapped.trim() && !parsed) {
     let text: unknown;
     try {
-      const pdf = await getDocumentProxy(bytes);
+      const pdf = await getDocumentProxy(bytes.slice());
       ({ text } = await extractText(pdf, { mergePages: false }));
     } catch {
-      ({ text } = await extractText(bytes, { mergePages: false }));
+      ({ text } = await extractText(bytes.slice(), { mergePages: false }));
     }
-    unwrapped = unwrapPdfPages(pdfPageStrings(text));
+    const pages = pdfPageStrings(text);
+    const marked = await pdfMarkedActualTextByPage(bytes);
+    unwrapped = unwrapPdfPages(
+      pages.map((page, i) => replaceNulGlyphsWithActualText(page, marked?.[i]))
+    );
   }
 
   if (!unwrapped.trim()) {

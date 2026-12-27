@@ -3,8 +3,10 @@
  *
  * Split out of `html-article.ts` so the narration path can decode `&amp;`
  * without importing the DOM-dependent article extractor. The extract Worker
- * bundles this file; it must stay dependency-free.
+ * bundles this file. `ligatures.ts` is a local table with no further imports.
  */
+
+import { expandTypographicLigatures } from "@/lib/ligatures";
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
@@ -67,6 +69,7 @@ export function decodeHtmlEntities(input: string): string {
 export function normalizePageText(raw: string): string {
   let text = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   text = text.replace(/\u00a0/g, " ");
+  text = expandTypographicLigatures(text);
   text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
   text = text.replace(/[^\S\n]+/g, " ");
   text = text.replace(/ *\n */g, "\n");

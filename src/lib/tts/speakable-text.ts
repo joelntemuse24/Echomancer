@@ -12,6 +12,7 @@
  * in `narration-script.ts` — this module only restores readable script.
  */
 
+import { expandTypographicLigatures } from "@/lib/ligatures";
 import { collapseDropCap } from "@/lib/source-text";
 import {
   flattenListsAndTables,
@@ -1724,7 +1725,9 @@ export function toSpeakableText(
 ): string {
   if (!raw || !raw.trim()) return "";
 
-  const source = collapseDropCap(raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
+  const source = collapseDropCap(
+    expandTypographicLigatures(raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n"))
+  );
   const academicCover = looksAcademicCover(source);
   let stripped = stripUnspeakableTokens(source);
   // Lists and tables must be split before paragraphs are formed: a blank-line

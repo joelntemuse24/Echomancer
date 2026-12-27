@@ -792,6 +792,14 @@ going. A `listen-cleaned.txt` or `listen-prep.json` an older deploy stored is
 no longer read, and nothing writes either name. The 24.8 s model wait that
 preceded `sections.json` on `job 252d55ad` cannot come back: no pass is
 scheduled, no chunk is retried, and no book is requeued for a skipped clean.
+PDF ligatures are recovered at extract time. pdf.js ignores `/ActualText`
+and maps some ligature glyphs to U+0000; `pdf-actual-text.ts` reads those
+replacement strings from the page content before pdf.js takes the buffer,
+and the span keeps any spaces and line breaks that sat on empty or
+whitespace-only items inside it. A painted image XObject is skipped
+without decoding its stream, so a JPEG figure does not drop ActualText
+for the rest of the document. Presentation-form
+ligatures U+FB00–U+FB06 are expanded to letters in the shared text passes.
 PDF running heads and page numbers are removed at extract time from pdf.js
 positions (`pdf-furniture.ts`). A repeated edge line drops when it sits outside
 the body block. Blank pages do not set that block, and tops that jitter by a few
