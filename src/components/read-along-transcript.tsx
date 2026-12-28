@@ -98,7 +98,7 @@ type BlockState = "past" | "current" | "upcoming";
 type SentenceSpan = ReturnType<typeof sentenceSpans>[number];
 
 const toolbarButton = cn(styles.control,
-  "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground active:bg-foreground/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground");
+  "inline-flex min-h-9 min-w-9 items-center justify-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground active:bg-foreground/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground");
 
 /** Inactive rows keep stable props as the playback clock advances. */
 const BlockRow = memo(function BlockRow({
@@ -437,8 +437,8 @@ export function ReadAlongTranscript({
           onTouchMove={onManualScroll}
           onKeyDown={onKeyDown}
           className={cn(
-            "touch-pan-y overflow-y-auto overscroll-contain px-3 py-5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground md:px-4 md:py-7",
-            fullscreen ? "min-h-0 flex-1" : "max-h-[min(85vh,56rem)]"
+            "touch-pan-y overflow-y-auto overscroll-contain px-3 py-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground md:px-4 md:py-4",
+            fullscreen ? "min-h-0 flex-1" : "max-h-[min(88vh,60rem)]"
           )}
         >
           <div className="mx-auto max-w-[65ch] space-y-6">
