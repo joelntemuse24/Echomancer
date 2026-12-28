@@ -2655,6 +2655,7 @@ async function runClaimedTick(
   };
   let firstAudioPlaylistWritten = false;
   let firstSynthStamped = job.first_synth_done_at != null;
+  let ttfaLogged = job.first_section_published_at != null;
   let playlistRepairFlight: Promise<boolean> | null = null;
   let playlistWaitTimedOut = false;
   const playlistFirstAudioWaitMs = (): number => {
@@ -2777,29 +2778,32 @@ async function runClaimedTick(
     );
     if (stampFirst) {
       job.clone_wait_started_at = null;
-      const markers = await queryOne<{
-        upload_ready_at: number | null;
-        first_claim_at: number | null;
-        first_synth_done_at: number | null;
-        first_section_published_at: number | null;
-        first_section_at: number | null;
-      }>(
-        `SELECT upload_ready_at, first_claim_at, first_synth_done_at,
-                first_section_published_at, first_section_at
-           FROM jobs WHERE id = ? LIMIT 1`,
-        [jobId]
-      ).catch(() => null);
-      console.info(
-        `[ttfa] ${JSON.stringify({
-          jobId,
-          stage: "first_section_published",
-          uploadReadyAt: markers?.upload_ready_at ?? null,
-          firstClaimAt: markers?.first_claim_at ?? null,
-          firstSynthDoneAt: markers?.first_synth_done_at ?? null,
-          firstSectionAt: markers?.first_section_at ?? null,
-          firstSectionPublishedAt: markers?.first_section_published_at ?? null,
-        })}`
-      );
+      if (!ttfaLogged) {
+        ttfaLogged = true;
+        const markers = await queryOne<{
+          upload_ready_at: number | null;
+          first_claim_at: number | null;
+          first_synth_done_at: number | null;
+          first_section_published_at: number | null;
+          first_section_at: number | null;
+        }>(
+          `SELECT upload_ready_at, first_claim_at, first_synth_done_at,
+                  first_section_published_at, first_section_at
+             FROM jobs WHERE id = ? LIMIT 1`,
+          [jobId]
+        ).catch(() => null);
+        console.info(
+          `[ttfa] ${JSON.stringify({
+            jobId,
+            stage: "first_section_published",
+            uploadReadyAt: markers?.upload_ready_at ?? null,
+            firstClaimAt: markers?.first_claim_at ?? null,
+            firstSynthDoneAt: markers?.first_synth_done_at ?? null,
+            firstSectionAt: markers?.first_section_at ?? null,
+            firstSectionPublishedAt: markers?.first_section_published_at ?? null,
+          })}`
+        );
+      }
     }
     if (segmentEpoch !== epoch) segmentWriteDirty = true;
     if (anyReady) schedulePlaylistRepair();

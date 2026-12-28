@@ -189,6 +189,47 @@ describe("chapter overlay", () => {
     expect(parseChapterOverlay("{")).toBeNull();
   });
 
+  it("caches reads so repeated polls do not re-fetch a missing or stored overlay", async () => {
+    const storage = await import("@/lib/storage");
+    const downloadSpy = vi.spyOn(storage, "downloadFile");
+    expect(await readChapterOverlay(JOB_ID)).toBeNull();
+    expect(await readChapterOverlay(JOB_ID)).toBeNull();
+    expect(downloadSpy).toHaveBeenCalledTimes(1);
+
+    await writeChapterOverlay(JOB_ID, {
+      version: 1,
+      source: "openrouter",
+      model: "m",
+      generatedAt: new Date().toISOString(),
+      totalSeconds: 30,
+      chapters: [
+        { index: 0, title: "One", startFraction: 0, startSeconds: 0, endSeconds: 15 },
+        { index: 1, title: "Two", startFraction: 0.5, startSeconds: 15, endSeconds: 30 },
+      ],
+    });
+    downloadSpy.mockClear();
+    const read = await readChapterOverlay(JOB_ID);
+    expect(read?.chapters.map((chapter) => chapter.title)).toEqual(["One", "Two"]);
+    await readChapterOverlay(JOB_ID);
+    expect(downloadSpy).not.toHaveBeenCalled();
+  });
+
+  it("clears a stale overlay on retry and re-finalize", async () => {
+    await writeChapterOverlay(JOB_ID, {
+      version: 1,
+      source: "openrouter",
+      model: "m",
+      generatedAt: new Date().toISOString(),
+      totalSeconds: 30,
+      chapters: [{ index: 0, title: "Stale", startFraction: 0 }],
+    });
+    expect(await readChapterOverlay(JOB_ID)).not.toBeNull();
+    const { clearChapterOverlay } = await import("@/lib/tts/chapter-overlay");
+    await clearChapterOverlay(JOB_ID);
+    expect(await fileExists(chapterOverlayPath(JOB_ID))).toBe(false);
+    expect(await readChapterOverlay(JOB_ID)).toBeNull();
+  });
+
   it("is preferred by the player job route only when stored", async () => {
     const pdfPath = await seedUpload({
       id: "77777777-7777-4777-8777-777777777777",

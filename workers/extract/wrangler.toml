@@ -18,6 +18,10 @@ compatibility_flags = ["nodejs_compat"]
 # wrangler secret / vars: EXTRACT_WORKER_SECRET, TURSO_DATABASE_URL,
 # TURSO_AUTH_TOKEN. Optional S3 fallback: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID,
 # R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME.
+# Optional drain wake: WORKER_URL (the VM worker origin) and WORKER_SECRET
+# (falls back to INTERNAL_JOB_SECRET). Both must be set for a finished read
+# on this host to POST $WORKER_URL/drain; unset, the drain wait falls back
+# to the poll interval.
 [[r2_buckets]]
 binding = "BOOKS"
 bucket_name = "echomancer-audio"

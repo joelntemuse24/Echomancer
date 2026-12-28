@@ -94,6 +94,31 @@ describe("TTFA stage markers", () => {
     expect(row?.upload_ready_at).toBeNull();
   });
 
+  it("logs one [ttfa] line per job even when the tick persists segments twice", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    await seedJacketJob();
+    const providers = await import("@/lib/tts/providers");
+    const fake = createFakeProvider();
+    fake.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(fake);
+    const concat = await import("@/lib/tts/concat-audio");
+    vi.spyOn(concat, "materializeFullAudiobook").mockImplementation(
+      async (jobId, _segments, _total, opts) => {
+        const path = `audiobooks/${jobId}/full.mp3`;
+        await opts?.onDryUploaded?.(path);
+        return path;
+      }
+    );
+    const info = vi.spyOn(console, "info");
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1, deadlineMs: Date.now() + 30_000 });
+    await processTakehomeTick(JOB_ID, { sectionsPerTick: 1, deadlineMs: Date.now() + 30_000 });
+    const ttfa = info.mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.startsWith("[ttfa]"));
+    expect(ttfa).toHaveLength(1);
+  });
+
   it("stamps the publish markers once section 0 is playable", async () => {
     process.env.TTS_LIVE_JOIN = "1";
     await seedJacketJob();

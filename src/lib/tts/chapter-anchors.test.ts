@@ -136,6 +136,37 @@ describe("resolveAnchorTimes", () => {
     expect(timed[1]!.startSeconds).toBeCloseTo(sectionStart + 4.2, 3);
   });
 
+  it("nests subchapters under chapters, and chapters under parts when parts exist", () => {
+    const clock = sectionStartsFromDurations([10, 20, 30], { crossfadeMs: 0 });
+    const sections = SECTIONS.map((section) => ({
+      index: section.index,
+      charStart: section.charStart,
+      charEnd: section.charEnd,
+      text: section.text,
+    }));
+    const timed = resolveAnchorTimes([...anchors], {
+      sectionStarts: clock.sectionStarts,
+      totalSeconds: clock.totalSeconds,
+      sections,
+    });
+    expect(timed.map((anchor) => anchor.level)).toEqual([1, 1]);
+
+    const partAnchors = resolveChapterAnchors(
+      [
+        { title: "Part One", sectionIndex: 0, matchQuote: "Copyright 2026", kind: "part" },
+        { title: "Chapter One", sectionIndex: 0, matchQuote: "Chapter One", kind: "chapter" },
+        { title: "Chapter Two", sectionIndex: 1, matchQuote: "Chapter Two", kind: "subchapter" },
+      ],
+      SECTIONS
+    );
+    const withPart = resolveAnchorTimes(partAnchors, {
+      sectionStarts: clock.sectionStarts,
+      totalSeconds: clock.totalSeconds,
+      sections,
+    });
+    expect(withPart.map((anchor) => anchor.level)).toEqual([1, 2, 3]);
+  });
+
   it("never returns non-monotonic times", () => {
     const clock = sectionStartsFromDurations([10, 10], { crossfadeMs: 0 });
     const timed = resolveAnchorTimes(
@@ -338,6 +369,46 @@ describe("detectChapterAnchors", () => {
     expect(batches.length).toBeGreaterThan(1);
     expect(batches.flat().length).toBe(packets.length);
     expect(buildChapterAnchorPrompt(packets.slice(0, 1), 3)).toContain("There are 3 sections");
+  });
+
+  it("returns null when any batch fails instead of writing a partial overlay", async () => {
+    const longText = `Chapter One\n\n${"The harbor was quiet after the rain. ".repeat(400)}`;
+    const sections: AnchorSection[] = [
+      { index: 0, charStart: 0, charEnd: longText.length, text: longText },
+      { index: 1, charStart: longText.length, charEnd: longText.length * 2, text: `Chapter Two\n\n${longText}` },
+    ];
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    chapters: [{ title: "Chapter One", sectionIndex: 0, matchQuote: "Chapter One", kind: "chapter" }],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("nope", { status: 500 });
+    });
+    const detected = await detectChapterAnchors(sections, {
+      env: {
+        OPENROUTER_API_KEY: "sk-or-test",
+        CHAPTER_ANCHOR_RETRY_MS: "0",
+      } as NodeJS.ProcessEnv,
+      maxPacketChars: 501,
+      fetch: fetchMock as unknown as typeof fetch,
+      allowInVitest: true,
+    });
+    expect(calls).toBeGreaterThan(1);
+    expect(detected).toBeNull();
   });
 
   it("parses array and fenced JSON replies defensively", () => {

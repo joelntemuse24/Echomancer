@@ -21,7 +21,7 @@ import { resumeFields } from "@/lib/player/playback-position";
 import { getPlaybackPosition } from "@/lib/turso/playback-positions";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { playbackChaptersFromSections } from "@/lib/player/playback-chapters";
-import { overlayPlaybackChapters } from "@/lib/tts/chapter-overlay";
+import { clearChapterOverlay, overlayPlaybackChapters } from "@/lib/tts/chapter-overlay";
 import { durationsFromSectionStarts } from "@/lib/tts/section-clock";
 import {
   sanitizePlaybackChapters,
@@ -414,6 +414,8 @@ export async function PATCH(
     if (requeued.rowsAffected === 0) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
+    // The previous attempt's derived chapters may not match the retried book.
+    await clearChapterOverlay(id);
 
     if (job.job_kind === "takehome" || job.job_kind == null) {
       releaseJobFlights(id, { resume: true });

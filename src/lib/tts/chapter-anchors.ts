@@ -591,6 +591,12 @@ export function resolveAnchorTimes(
     Number.isFinite(opts.alignmentWindowSeconds)
       ? Math.max(0, opts.alignmentWindowSeconds)
       : 20;
+  const hasPart = anchors.some((anchor) => anchor.kind === "part");
+  const levelFor = (kind: ChapterAnchorKind): number => {
+    if (kind === "part") return 1;
+    if (kind === "subchapter") return hasPart ? 3 : 2;
+    return hasPart ? 2 : 1;
+  };
   const timed: TimedChapterAnchor[] = [];
   let lastStart = -Infinity;
   for (const anchor of [...anchors].sort((a, b) => a.charStart - b.charStart)) {
@@ -626,7 +632,7 @@ export function resolveAnchorTimes(
       startSeconds: roundSeconds(seconds),
       endSeconds: roundSeconds(clock.totalSeconds),
       startFraction: roundFraction(seconds / clock.totalSeconds),
-      level: anchor.kind === "subchapter" ? 2 : 1,
+      level: levelFor(anchor.kind),
     });
   }
   for (let i = 0; i < timed.length; i++) {
@@ -871,7 +877,6 @@ export async function detectChapterAnchors(
   const referer = env.NEXT_PUBLIC_APP_URL || "https://echomancer.xyz";
 
   const rows: ChapterAnchor[] = [];
-  let anySucceeded = false;
   for (const batch of batches) {
     const prompt = buildChapterAnchorPrompt(batch, ordered.length);
     const result = await requestAnchorBatch({
@@ -880,11 +885,12 @@ export async function detectChapterAnchors(
       fetchFn: callerFetch,
       referer,
     });
-    if (result === null) continue;
-    anySucceeded = true;
+    // A failed batch means that part of the book went unseen. Writing an
+    // overlay from the remaining batches would silently drop chapters, so
+    // the whole overlay falls back to the existing stored chapters instead.
+    if (result === null) return null;
     rows.push(...result);
   }
-  if (!anySucceeded) return null;
   const resolved = resolveChapterAnchors(rows, ordered);
   if (resolved.length === 0) return null;
   return {

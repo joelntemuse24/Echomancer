@@ -9,7 +9,7 @@
  * and the existing outline stays the only source.
  */
 
-import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { deleteFile, downloadFile, uploadFile } from "@/lib/storage";
 import {
   anchorsToPlaybackChapters,
   detectChapterAnchors,
@@ -96,13 +96,47 @@ export function parseChapterOverlay(raw: string): ChapterOverlay | null {
   };
 }
 
+/**
+ * Short-lived read cache. Ready books are polled often; a book without an
+ * overlay must not pay a storage GET per poll, and a written overlay is
+ * visible to the same process immediately.
+ */
+const OVERLAY_CACHE_MAX_JOBS = 64;
+const OVERLAY_MISS_TTL_MS = 30_000;
+const OVERLAY_HIT_TTL_MS = 5 * 60_000;
+
+const overlayCache = new Map<string, { overlay: ChapterOverlay | null; at: number }>();
+
+function rememberOverlay(jobId: string, overlay: ChapterOverlay | null): void {
+  overlayCache.delete(jobId);
+  overlayCache.set(jobId, { overlay, at: Date.now() });
+  while (overlayCache.size > OVERLAY_CACHE_MAX_JOBS) {
+    const oldest = overlayCache.keys().next();
+    if (oldest.done) break;
+    overlayCache.delete(oldest.value);
+  }
+}
+
+/** Drop in-process overlay memory. Tests wipe storage between cases. */
+export function resetChapterOverlayCacheForTests(): void {
+  overlayCache.clear();
+}
+
 export async function readChapterOverlay(jobId: string): Promise<ChapterOverlay | null> {
+  const cached = overlayCache.get(jobId);
+  if (cached) {
+    const ttl = cached.overlay ? OVERLAY_HIT_TTL_MS : OVERLAY_MISS_TTL_MS;
+    if (Date.now() - cached.at < ttl) return cached.overlay;
+  }
   try {
-    // A ready book with no overlay must not pay a storage read on every poll.
-    if (!(await fileExists(chapterOverlayPath(jobId)))) return null;
     const buf = await downloadFile(chapterOverlayPath(jobId));
-    return parseChapterOverlay(buf.toString("utf-8"));
+    const overlay = parseChapterOverlay(buf.toString("utf-8"));
+    rememberOverlay(jobId, overlay);
+    return overlay;
   } catch {
+    // A missing object throws the same way a corrupt one does; both mean
+    // "no usable overlay". The negative cache keeps the next poll free.
+    rememberOverlay(jobId, null);
     return null;
   }
 }
@@ -256,6 +290,21 @@ export async function writeChapterOverlay(
     Buffer.from(JSON.stringify(overlay), "utf8"),
     "application/json"
   );
+  rememberOverlay(jobId, overlay);
+}
+
+/**
+ * Drop a stale derived overlay. A retry or re-finalize can rebuild chapters
+ * and timings; an overlay from the previous attempt would otherwise shadow
+ * them until the next refresh writes a new one.
+ */
+export async function clearChapterOverlay(jobId: string): Promise<void> {
+  overlayCache.delete(jobId);
+  try {
+    await deleteFile(chapterOverlayPath(jobId));
+  } catch {
+    /* missing object or storage error: the next refresh is authoritative */
+  }
 }
 
 /**
