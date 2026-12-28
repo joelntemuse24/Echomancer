@@ -2917,7 +2917,7 @@ function PlayerPageInner({ id }: { id: string }) {
         </div>
       )}
 
-      <div className="flex flex-col items-center gap-8 md:gap-10 mb-8">
+      <div className={cn("flex flex-col items-center gap-8 md:gap-10", showTranscript && !focusTranscript ? "mb-4" : "mb-8")}>
         {showPlay ? (
         <PlayerTransport
           audioReady={Boolean(audioUrl)}
@@ -2990,7 +2990,7 @@ function PlayerPageInner({ id }: { id: string }) {
 
       {/* The focus overlay carries its own copy, so the page panel steps aside. */}
       {showTranscript && !focusTranscript ? (
-        <div className="mt-4 mb-8">
+        <div className="mt-1 mb-8">
           {transcriptError ? (
             <p role="status" className="text-center text-sm text-muted-foreground">
               Couldn&apos;t refresh the transcript. <button type="button" onClick={() => setTranscriptRetry((n) => n + 1)}>Retry transcript</button>

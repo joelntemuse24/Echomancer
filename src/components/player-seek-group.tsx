@@ -153,7 +153,7 @@ export function PlayerSeekGroup({
             aria-expanded={fineVisible}
             aria-controls={fineVisible ? panelId : undefined}
             onClick={() => onFineVisibleChange(!fineVisible)}
-            className="tap inline-flex min-h-11 items-center gap-1 text-[11px] uppercase tracking-[0.12em] text-muted-foreground/70 transition-colors hover:text-foreground"
+            className="tap inline-flex min-h-9 items-center gap-1 text-[11px] uppercase tracking-[0.12em] text-muted-foreground/70 transition-colors hover:text-foreground"
           >
             Precise seek
             <ChevronDown

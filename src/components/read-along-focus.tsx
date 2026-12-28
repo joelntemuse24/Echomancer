@@ -31,10 +31,10 @@ function PlayGlyph({ className }: { className?: string }) {
 /** The transport's skip arc with its own number in the middle. */
 function SkipGlyph({ seconds, direction }: { seconds: number; direction: "back" | "forward" }) {
   return (
-    <span className="relative inline-flex h-8 w-8 items-center justify-center">
+    <span className="relative inline-flex h-7 w-7 items-center justify-center">
       <svg
         viewBox="0 0 24 24"
-        className={direction === "forward" ? "h-7 w-7 -scale-x-100" : "h-7 w-7"}
+        className={direction === "forward" ? "h-6 w-6 -scale-x-100" : "h-6 w-6"}
         fill="none"
         stroke="currentColor"
         strokeWidth={1.35}
@@ -183,20 +183,20 @@ export function ReadAlongFocus({
       data-focus-read-along=""
       className="fixed inset-0 z-[60] flex h-[100dvh] flex-col bg-background text-foreground"
     >
-      <div className="mx-auto flex w-full max-w-[calc(65ch+2rem)] shrink-0 items-center justify-end gap-4 px-4 pb-1 pt-[max(0.5rem,env(safe-area-inset-top))]">
+      <div className="mx-auto flex w-full max-w-[calc(65ch+2rem)] shrink-0 items-center justify-end gap-4 px-4 pb-0 pt-[max(0.25rem,env(safe-area-inset-top))]">
         <button
           ref={closeRef}
           type="button"
           onClick={onClose}
           aria-label="Close focus mode"
-          className={cn(controlButton, "min-h-11 min-w-11 gap-1.5 px-2")}
+          className={cn(controlButton, "min-h-9 min-w-9 gap-1.5 px-2")}
         >
-          <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+          <X aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
           <span className="text-xs font-medium">Exit</span>
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 px-4">
+      <div className="min-h-0 flex-1 px-3 md:px-4">
         {/* No focus toggle inside the overlay: the header's Exit closes it. */}
         <ReadAlongTranscript
           document={document}
@@ -207,8 +207,8 @@ export function ReadAlongFocus({
       </div>
 
       {playback ? (
-        <div className="shrink-0 bg-background px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-          <div className="mx-auto w-full max-w-[65ch] border-t border-foreground/10 pt-2">
+        <div className="shrink-0 bg-background px-3 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:px-4">
+          <div className="mx-auto w-full max-w-[65ch] border-t border-foreground/10 pt-1">
             <PlayerSeekGroup
               currentTime={currentTime}
               duration={duration}
@@ -219,17 +219,14 @@ export function ReadAlongFocus({
               onScrubCommit={onScrubCommit}
               onScrubActiveChange={onScrubActiveChange}
             />
-            {bookmarkControl ? (
-              <div className="flex items-center justify-center">{bookmarkControl}</div>
-            ) : null}
-            <div className="mt-1 flex items-center justify-between gap-2">
+            <div className="mt-0.5 flex items-center justify-between gap-2">
               <div className="flex items-center">
                 <button
                   type="button"
                   onClick={() => onSkip(-FOCUS_SKIP_SECONDS)}
                   disabled={streamMode}
                   aria-label={skipAriaLabel("back", FOCUS_SKIP_SECONDS)}
-                  className={cn(controlButton, "min-h-12 min-w-12")}
+                  className={cn(controlButton, "min-h-10 min-w-10")}
                 >
                   <SkipGlyph seconds={FOCUS_SKIP_SECONDS} direction="back" />
                 </button>
@@ -237,21 +234,24 @@ export function ReadAlongFocus({
                   type="button"
                   onClick={onToggle}
                   aria-label={playing ? "Pause" : "Play"}
-                  className={cn(controlButton, "min-h-12 min-w-12 text-foreground")}
+                  className={cn(controlButton, "min-h-10 min-w-10 text-foreground")}
                 >
-                  {playing ? <ThinPause className="h-7 w-7" /> : <PlayGlyph className="h-7 w-7" />}
+                  {playing ? <ThinPause className="h-6 w-6" /> : <PlayGlyph className="h-6 w-6" />}
                 </button>
                 <button
                   type="button"
                   onClick={() => onSkip(FOCUS_SKIP_SECONDS)}
                   disabled={streamMode}
                   aria-label={skipAriaLabel("forward", FOCUS_SKIP_SECONDS)}
-                  className={cn(controlButton, "min-h-12 min-w-12")}
+                  className={cn(controlButton, "min-h-10 min-w-10")}
                 >
                   <SkipGlyph seconds={FOCUS_SKIP_SECONDS} direction="forward" />
                 </button>
               </div>
-              <PlayerSpeedControl speed={speed} onSpeedChange={onSpeedChange} />
+              <div className="flex items-center gap-1">
+                <PlayerSpeedControl speed={speed} onSpeedChange={onSpeedChange} />
+                {bookmarkControl}
+              </div>
             </div>
           </div>
         </div>
