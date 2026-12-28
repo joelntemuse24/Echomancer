@@ -45,8 +45,6 @@ function Harness() {
         document={document}
         position={position}
         onSeek={stream ? undefined : seekToChar}
-        bookTitle="Audit book"
-        chapterTitle="Chapter One"
         playing={playing}
         speed={speed}
         currentTime={time}

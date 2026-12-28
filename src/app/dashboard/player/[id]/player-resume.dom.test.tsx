@@ -818,7 +818,7 @@ describe("player resume", () => {
     transcriptTiming = { durationSeconds: 10, cues: [{ start: 0, seconds: 0 }, { start: 6, seconds: 8 }] };
   }
 
-  it("uses measured sentence onsets but labels assembled timing approximate", async () => {
+  it("uses measured sentence onsets on assembled timing", async () => {
     setupTranscript();
     await openPlayer();
     const element = audio();
@@ -832,7 +832,6 @@ describe("player resume", () => {
     element.currentTime = 8;
     await emit(element, "timeupdate");
     expect(highlight()).toBe("Now go.");
-    expect(screen.getByText("Timing is approximate")).toBeTruthy();
   });
 
   it("shows exact timing on the matching standalone section", async () => {
@@ -847,7 +846,6 @@ describe("player resume", () => {
     fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
     await settle();
     expect(document.querySelector("[data-active-sentence]")?.textContent).toBe("Wait.");
-    expect(screen.queryByText("Timing is approximate")).toBeNull();
   });
 
   it.each(["unreachable", "rejected"])("uses estimates on live copies and falls back when the seek is %s", async (failure) => {
@@ -868,7 +866,6 @@ describe("player resume", () => {
     element.currentTime = 5.1;
     await emit(element, "timeupdate");
     expect(highlight()).toBe("Now go.");
-    expect(screen.getByText("Timing is approximate")).toBeTruthy();
     // The first sentence is at zero. Tap the second line through the caret hit-test
     // to place the seek beyond the live element's empty buffer.
     const row = document.querySelector("[data-block='0']")!;
@@ -946,7 +943,7 @@ describe("player resume", () => {
       await emit(element, "timeupdate");
       fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
       await settle();
-      fireEvent.click(screen.getByRole("button", { name: /Play from Hello there/ }));
+      fireEvent.click(document.querySelector("[data-block='0']")!);
       await settle();
       await emit(element, "pause");
       await settle();

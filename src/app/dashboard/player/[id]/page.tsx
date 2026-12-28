@@ -3018,10 +3018,6 @@ function PlayerPageInner({ id }: { id: string }) {
           position={readAlongPosition}
           onSeek={!showPlay || isStreamMode || !audioUrl ? undefined : seekToChar}
           playback={showPlay}
-          bookTitle={job.book_title}
-          statusLine={statusLine}
-          generationActivity={narration.activity}
-          chapterTitle={chapterNav ? view.dragLabel : null}
           playing={isPlaying}
           speed={speed}
           currentTime={bookClock ? shownTime : currentTime}

@@ -41,7 +41,7 @@ export function libraryCardCanOpen(job: PlaybackJob): boolean {
   );
 }
 
-/** The player transport, focus transport, and transcript "Play from here". */
+/** The player transport, focus transport, and transcript controls. */
 export function playerShowsPlay(status: string | null | undefined): boolean {
   return playbackAllowed(status);
 }

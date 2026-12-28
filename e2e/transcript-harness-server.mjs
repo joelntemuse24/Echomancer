@@ -6,22 +6,36 @@ async function bundle(entryPoints, navigation = false) {
     entryPoints: [entryPoints], bundle: true, write: false,
     format: "esm", platform: "browser", jsx: "automatic",
     tsconfig: "tsconfig.json",
-    plugins: navigation ? [{
-      name: "next-navigation",
-      setup(build) {
-        build.onResolve({ filter: /^next\/(navigation|link)$/ }, (args) => ({ path: args.path, namespace: "next-stub" }));
-        build.onLoad({ filter: /.*/, namespace: "next-stub" }, (args) => ({
-          contents: args.path === "next/navigation"
-            ? 'export const useRouter = () => ({ push() {} }); export const usePathname = () => "/dashboard/player/audit-book"; export const useSearchParams = () => new URLSearchParams(location.search);'
-            : 'import React from "react"; export default function Link({href,children,prefetch,...props}) {return React.createElement("a",{href,...props},children)}',
-          loader: "js", resolveDir: process.cwd(),
-        }));
+    define: { "process.env.NEXT_PUBLIC_STUDIO_ENABLED": "undefined" },
+    plugins: [
+      {
+        name: "css-modules",
+        setup(build) {
+          build.onResolve({ filter: /\.module\.css$/ }, (args) => ({ path: args.path, namespace: "css-module-stub" }));
+          build.onLoad({ filter: /.*/, namespace: "css-module-stub" }, () => ({
+            contents: "export default new Proxy({}, { get: (_, key) => String(key) });",
+            loader: "js",
+            resolveDir: process.cwd(),
+          }));
+        },
       },
-    }] : [],
+      {
+        name: "next-navigation",
+        setup(build) {
+          build.onResolve({ filter: /^next\/(navigation|link)$/ }, (args) => ({ path: args.path, namespace: "next-stub" }));
+          build.onLoad({ filter: /.*/, namespace: "next-stub" }, (args) => ({
+            contents: args.path === "next/navigation"
+              ? 'export const useRouter = () => ({ push() {} }); export const usePathname = () => "/dashboard/player/audit-book"; export const useSearchParams = () => new URLSearchParams(location.search);'
+              : 'import React from "react"; export default function Link({href,children,prefetch,...props}) {return React.createElement("a",{href,...props},children)}',
+            loader: "js", resolveDir: process.cwd(),
+          }));
+        },
+      },
+    ],
   });
   return built.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
 }
-const transcript = await bundle("e2e/transcript-harness.tsx");
+const transcript = await bundle("e2e/transcript-harness.tsx", true);
 const player = await bundle("e2e/player-audit-harness.tsx", true);
 createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
