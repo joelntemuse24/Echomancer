@@ -38,6 +38,7 @@ import {
 } from "@/lib/tts/kokoro-prewarm";
 import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
+import { requestTranscriptTiming } from "@/worker/transcript-timing";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
 import { releaseJobFlights } from "@/lib/remote/layer";
 import {
@@ -345,6 +346,7 @@ async function handle(
       startedAt,
       ready: tursoReady,
       acceptJob: acceptWorkerTakehomeJob,
+      transcriptTiming: requestTranscriptTiming,
       commitAcceptedJob: commitAcceptedTakehomeJob,
       dropAcceptedJob: dropAcceptedTakehomeJob,
       resumeJob: (jobId) => {

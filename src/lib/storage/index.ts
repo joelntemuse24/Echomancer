@@ -369,7 +369,7 @@ function missingObject(err: unknown): boolean {
  */
 export async function readObjectStat(
   storagePath: string
-): Promise<{ size: number; modified: Date } | null> {
+): Promise<{ size: number; modified: Date; etag?: string } | null> {
   if (isR2Configured()) {
     try {
       const { HeadObjectCommand } = await import("@aws-sdk/client-s3");
@@ -382,6 +382,7 @@ export async function readObjectStat(
       return {
         size: response.ContentLength || 0,
         modified: response.LastModified || new Date(),
+        etag: response.ETag,
       };
     } catch (err) {
       if (missingObject(err)) return null;

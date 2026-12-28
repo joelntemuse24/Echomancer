@@ -62,7 +62,8 @@ export function localWhisperAvailable(env: NodeJS.ProcessEnv = process.env): boo
 export function transcribeWithLocalWhisper(
   audio: Buffer,
   env: NodeJS.ProcessEnv = process.env,
-  waitMs = 30_000
+  waitMs = 30_000,
+  options?: { words?: boolean }
 ): Promise<WhisperResult> {
   const script = whisperScriptPath(env);
   if (!existsSync(script)) {
@@ -81,7 +82,7 @@ export function transcribeWithLocalWhisper(
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(whisperPython(env), [script], {
+      child = spawn(whisperPython(env), options?.words ? [script, "--words"] : [script], {
         stdio: ["pipe", "pipe", "pipe"],
         env,
       });
@@ -114,6 +115,7 @@ export function transcribeWithLocalWhisper(
           audioSec?: number;
           sttSec?: number;
           model?: string;
+          words?: unknown;
         };
         if (parsed.ok && typeof parsed.text === "string") {
           finish({
@@ -122,6 +124,9 @@ export function transcribeWithLocalWhisper(
             audioSec: typeof parsed.audioSec === "number" ? parsed.audioSec : null,
             sttSec: typeof parsed.sttSec === "number" ? parsed.sttSec : null,
             model: typeof parsed.model === "string" ? parsed.model : null,
+            ...(options?.words && Array.isArray(parsed.words) ? {
+              words: parsed.words.filter(isWhisperWord),
+            } : {}),
           });
           return;
         }
@@ -141,4 +146,11 @@ export function transcribeWithLocalWhisper(
     });
     child.stdin?.end(audio);
   });
+}
+
+function isWhisperWord(value: unknown): value is WhisperWord {
+  if (!value || typeof value !== "object") return false;
+  const { word, start, end } = value as Partial<WhisperWord>;
+  return typeof word === "string" && typeof start === "number" && Number.isFinite(start) &&
+    typeof end === "number" && Number.isFinite(end) && start >= 0 && end >= start;
 }

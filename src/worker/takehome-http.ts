@@ -4,6 +4,7 @@
  */
 
 import { authorizeWorkerRequest } from "@/worker/auth";
+import type { TranscriptTimingResult } from "@/worker/transcript-timing";
 import type { TakehomeWorkerLoop } from "@/worker/takehome-loop";
 
 export interface WorkerHttpResult {
@@ -57,6 +58,7 @@ export interface RouteTakehomeWorkerInput {
   warmCapacity?: (
     pools: string[]
   ) => Promise<Record<string, string>> | Record<string, string>;
+  transcriptTiming?: (jobId: string, index: number) => Promise<TranscriptTimingResult>;
   /** OmniVoice `{warm:true}` plus the hold. */
   prepareCloneReference?: (userId: string, catalogVoiceId: string) => void;
   warmOmniVoice?: (userId: string, holdMs?: number, tabId?: string | null) => void;
@@ -216,6 +218,23 @@ export async function routeTakehomeWorkerRequest(
       started: accepted.started,
       queued: accepted.queued,
     });
+  }
+
+  if (method === "POST" && path === "/transcript-timing") {
+    if (!authorizeWorkerRequest({
+      authorization: input.authorization,
+      workerSecret: input.workerSecret,
+      internalSecret: input.internalSecret,
+    })) return json(401, { ok: false, error: "Unauthorized" });
+
+    const request = parseTranscriptTimingInput(input.bodyText);
+    if (!request) return json(400, { ok: false, error: "jobId and section index are required" });
+    if (!input.transcriptTiming) return json(503, { ok: false, error: "Not available" });
+    const result = await input.transcriptTiming(request.jobId, request.index);
+    const headers = { "cache-control": "private, no-store" };
+    if (result.status === "ready") return json(200, result.timing, headers);
+    if (result.status === "pending") return json(202, { status: "pending" }, { ...headers, "retry-after": "2" });
+    return json(404, { status: "unavailable" }, headers);
   }
 
   if (method === "POST" && path === "/clone-reference-prep") {
@@ -685,6 +704,17 @@ function parseUploadId(bodyText: string | undefined): string | null {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)
       ? raw
       : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseTranscriptTimingInput(bodyText: string | undefined): { jobId: string; index: number } | null {
+  try {
+    const { jobId, index } = JSON.parse(bodyText || "{}") as { jobId?: unknown; index?: unknown };
+    if (typeof jobId !== "string" || !/^[\w-]{1,80}$/.test(jobId) ||
+        typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) return null;
+    return { jobId, index };
   } catch {
     return null;
   }

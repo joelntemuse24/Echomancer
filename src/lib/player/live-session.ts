@@ -75,6 +75,7 @@ type Session = {
   onAhead?: () => void;
   /** Segment list from the last playlist read. The append window grows with the playhead. */
   segments: LiveSegment[];
+  sectionParts?: boolean;
   playlistUrl: string;
   extending: boolean;
   /** When the playlist was last read. A growing book is not re-fetched on every tick. */
@@ -105,6 +106,12 @@ const departedAt = new WeakMap<
 
 export function liveSessionAttached(audio: HTMLAudioElement | null): boolean {
   return Boolean(audio && sessions.has(audio));
+}
+
+/** The playlist's own clock, only when each part is a complete section. */
+export function liveTranscriptParts(audio: HTMLAudioElement | null): readonly LiveSegment[] | null {
+  const session = audio ? sessions.get(audio) : undefined;
+  return session?.sectionParts ? session.segments : null;
 }
 
 /** Captured when a poll starts. Release changes it, so that poll must stop. */
@@ -670,23 +677,23 @@ export async function seekAttachedLivePart(opts: {
   play: boolean;
   extend: boolean;
   listenerPaused?: boolean;
+  stillSeeking?: () => boolean;
 }): Promise<boolean> {
-  if (!opts.extend) {
-    opts.audio.currentTime = opts.at;
-    return true;
+  if (opts.extend) {
+    await syncLivePlayback({
+      audio: opts.audio,
+      playlistUrl: `/api/storage/audiobooks/${opts.jobId}/live.m3u8`,
+      jobId: opts.jobId,
+      resumeAt: opts.at,
+      play: opts.play,
+      listenerPaused: opts.listenerPaused,
+    });
+    if (!liveSessionAttached(opts.audio) || liveBufferedSeconds(opts.audio) + 0.05 < opts.at) return false;
   }
-  await syncLivePlayback({
-    audio: opts.audio,
-    playlistUrl: `/api/storage/audiobooks/${opts.jobId}/live.m3u8`,
-    jobId: opts.jobId,
-    resumeAt: opts.at,
-    play: opts.play,
-    listenerPaused: opts.listenerPaused,
-  });
-  if (!liveSessionAttached(opts.audio)) return false;
-  if (liveBufferedSeconds(opts.audio) + 0.05 < opts.at) return false;
+  if (opts.stillSeeking?.() === false) return false;
   opts.audio.currentTime = opts.at;
-  return true;
+  // Transcript taps have a file fallback if the browser ignored or clamped the seek.
+  return !opts.stillSeeking || Math.abs(opts.audio.currentTime - opts.at) <= 0.5;
 }
 
 /**
@@ -794,6 +801,7 @@ async function syncOnce(
   const body = await response.text();
   if (staleAttach(opts.audio, token)) return missed();
   const playlist = readHlsPlaylist(body);
+  const sectionParts = /^#ECH-PARTS:section\r?$/m.test(body);
   const left = departedAt.get(opts.audio);
   const chosen = left != null && left.jobId === opts.jobId;
   const resumeAt = Number.isFinite(opts.resumeAt) ? opts.resumeAt : 0;
@@ -878,6 +886,7 @@ async function syncOnce(
         revoked: false,
         previousSrc,
         segments: playlist.segments,
+        sectionParts,
         playlistUrl: opts.playlistUrl,
         extending: false,
         fetchedAt: Date.now(),
@@ -960,6 +969,7 @@ async function syncOnce(
       previousTime,
       keepPlaying,
       segments: playlist.segments,
+      sectionParts,
       playlistUrl: opts.playlistUrl,
       extending: false,
       fetchedAt: Date.now(),
@@ -975,6 +985,7 @@ async function syncOnce(
     return missed();
   } else {
     session.segments = playlist.segments;
+    session.sectionParts = sectionParts;
     session.playlistUrl = opts.playlistUrl;
     session.fetchedAt = Date.now();
     if (!session.resumed) {

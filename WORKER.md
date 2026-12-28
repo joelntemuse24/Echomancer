@@ -269,6 +269,18 @@ See `env.worker.example`. Same Turso + R2 + TTS keys as Vercel, plus:
 | `ECHOMANCER_SCRATCH_SWEEP_MS` | 900000 | Sweep interval. Values under 60s are ignored. |
 | `TTS_FINALIZE_TIMEOUT_MS` | 21600000 | Kills a stuck ffmpeg (6 hours). |
 
+Transcript follow-along requests sentence timing for the section playing and one ahead.
+The authenticated worker aligns the stored take with the frozen script using the same
+local Whisper installation, with word timestamps enabled only for this work. One
+alignment runs at a time; audio generation does not wait for it. The worker caches
+compact, versioned JSON alongside the audiobook in R2. Previously generated take-home
+books with their section audio and script still stored can get timings without being
+narrated again. Only standalone sections with complete timestamps can show exact timing.
+The assembled file remains approximate because its joins can trim silence. Published
+live copies use estimated cues because they can contain an older take; direct live
+streams use measured window durations without sentence timestamps. The application and the VM worker both need the updated code.
+
+
 `WORKER=1` marks the process as the Whole-book host (mastering gate,
 secrets check). Never set `VERCEL=1` here.
 

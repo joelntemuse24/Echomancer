@@ -71,6 +71,29 @@ describe("takehome worker HTTP routes", () => {
     expect(result.body).toMatchObject({ clipProvider: null });
   });
 
+  it("authorizes transcript timing and returns pending or cached section-local cues", async () => {
+    setSecret("s3cret");
+    const timing = { durationSeconds: 2, cues: [{ start: 0, seconds: 0.2 }] };
+    const transcriptTiming = vi.fn()
+      .mockResolvedValueOnce({ status: "pending" })
+      .mockResolvedValueOnce({ status: "ready", timing })
+      .mockResolvedValueOnce({ status: "unavailable" });
+    const input = {
+      method: "POST", url: "/transcript-timing", loop: loop(), startedAt: Date.now(),
+      bodyText: JSON.stringify({ jobId: "book-1", index: 0 }), transcriptTiming,
+    };
+    expect((await routeTakehomeWorkerRequest(input)).status).toBe(401);
+    const authorized = { ...input, authorization: "Bearer s3cret" };
+    expect((await routeTakehomeWorkerRequest({ ...authorized, bodyText: '{"jobId":"book-1","index":-1}' })).status).toBe(400);
+    expect(transcriptTiming).not.toHaveBeenCalled();
+    expect(await routeTakehomeWorkerRequest(authorized)).toMatchObject({
+      status: 202, headers: { "retry-after": "2" }, body: { status: "pending" },
+    });
+    expect(await routeTakehomeWorkerRequest(authorized)).toMatchObject({ status: 200, body: timing });
+    expect((await routeTakehomeWorkerRequest(authorized)).status).toBe(404);
+    expect(transcriptTiming).toHaveBeenLastCalledWith("book-1", 0);
+  });
+
   it("POST /clips/wake requires the worker secret", async () => {
     setSecret("s3cret");
     const denied = await routeTakehomeWorkerRequest({

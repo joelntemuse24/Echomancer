@@ -12,6 +12,22 @@ import { resetClientSearchForTests } from "@/lib/nav/client-search";
 import { PlaybackProvider } from "@/components/playback-provider";
 import PlayerPage from "./page";
 
+const live = vi.hoisted(() => ({ parts: null as { uri: string; seconds: number }[] | null, seek: vi.fn() }));
+vi.mock("@/lib/player/live-session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/player/live-session")>();
+  return {
+    ...actual,
+    liveSessionAttached: (audio: HTMLAudioElement | null) => live.parts != null || actual.liveSessionAttached(audio),
+    liveTranscriptParts: () => live.parts,
+    liveBufferedSeconds: (audio: HTMLAudioElement | null) => live.parts ? 0 : actual.liveBufferedSeconds(audio),
+    seekAttachedLivePart: live.seek,
+    releaseLiveSession: (audio: HTMLAudioElement | null, leftAt?: number) => {
+      live.parts = null;
+      actual.releaseLiveSession(audio, leftAt);
+    },
+  };
+});
+
 const JOB = "resume-book";
 
 type MediaState = {
@@ -196,6 +212,9 @@ let holdJob: Promise<void> | null;
 let releaseJob: (() => void) | null;
 let staleWrite: boolean;
 let serverRow: ServerRow | null;
+let transcriptTiming: unknown = null;
+let transcriptTimingPending = false;
+let transcriptTimingRequests = 0;
 let transcriptDoc: Record<string, unknown> | null;
 let bookmarkRows: Array<Record<string, unknown>>;
 
@@ -303,6 +322,11 @@ beforeEach(() => {
   releaseJob = null;
   serverRow = null;
   transcriptDoc = null;
+  transcriptTiming = null;
+  transcriptTimingPending = false;
+  transcriptTimingRequests = 0;
+  live.parts = null;
+  live.seek.mockReset();
   bookmarkRows = [];
   jobBody = baseJob();
   Object.defineProperty(document, "visibilityState", {
@@ -348,6 +372,10 @@ beforeEach(() => {
         return json(next);
       }
       if (url.includes("/bookmarks")) return json({ bookmarks: bookmarkRows });
+      if (url.includes("/transcript/timing")) {
+        transcriptTimingRequests++;
+        return transcriptTimingPending ? json(null, 202) : json(transcriptTiming, transcriptTiming ? 200 : 404);
+      }
       if (url.includes("/transcript")) {
         if (!transcriptDoc) return json({ error: "missing" }, 404);
         return json(transcriptDoc);
@@ -774,6 +802,111 @@ describe("player resume", () => {
     await settle();
     expect(puts.some((body) => Number(body.positionSeconds) < 1002)).toBe(false);
     expect(puts.some((body) => Number(body.positionSeconds) >= 1003)).toBe(true);
+  });
+
+  function setupTranscript() {
+    jobBody = baseJob({ duration_seconds: 10, segments: [{
+      index: 0, path: `audiobooks/${JOB}/sections/0000.mp3`, status: "ready", durationSeconds: 10,
+    }] });
+    transcriptDoc = {
+      blocks: [{ id: "p1", kind: "paragraph", level: 1, text: "Wait. Now go.", charStart: 0, charEnd: 13, sectionIndex: 0 }],
+      charCount: 13,
+      sections: [{ index: 0, charStart: 0, charEnd: 13, durationSeconds: 10, startSeconds: 0,
+        sentences: [{ start: 0, weight: 5, pauseAfter: 0 }, { start: 6, weight: 7, pauseAfter: 0 }],
+      }],
+    };
+    transcriptTiming = { durationSeconds: 10, cues: [{ start: 0, seconds: 0 }, { start: 6, seconds: 8 }] };
+  }
+
+  it("uses measured sentence onsets but labels assembled timing approximate", async () => {
+    setupTranscript();
+    await openPlayer();
+    const element = audio();
+    mediaOf(element).duration = 10;
+    element.currentTime = 7.9;
+    await emit(element, "timeupdate");
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    const highlight = () => document.querySelector("[data-active-sentence]")?.textContent;
+    expect(highlight()).toBe("Wait.");
+    element.currentTime = 8;
+    await emit(element, "timeupdate");
+    expect(highlight()).toBe("Now go.");
+    expect(screen.getByText("Timing is approximate")).toBeTruthy();
+  });
+
+  it("shows exact timing on the matching standalone section", async () => {
+    setupTranscript();
+    jobBody = { ...jobBody, status: "processing", audio_url: null };
+    await openPlayer();
+    const element = audio();
+    expect(element.src).toContain("/sections/0000.mp3");
+    mediaOf(element).duration = 10;
+    element.currentTime = 7.9;
+    await emit(element, "timeupdate");
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    expect(document.querySelector("[data-active-sentence]")?.textContent).toBe("Wait.");
+    expect(screen.queryByText("Timing is approximate")).toBeNull();
+  });
+
+  it.each(["unreachable", "rejected"])("uses estimates on live copies and falls back when the seek is %s", async (failure) => {
+    setupTranscript();
+    await openPlayer();
+    const element = audio();
+    mediaOf(element).duration = 10;
+    element.currentTime = 5;
+    await emit(element, "timeupdate");
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    const highlight = () => document.querySelector("[data-active-sentence]")?.textContent;
+    expect(highlight()).toBe("Wait.");
+
+    live.parts = [{ uri: "live/0000.mp3", seconds: 10 }];
+    if (failure === "rejected") live.seek.mockRejectedValue(new Error("network failure"));
+    else live.seek.mockResolvedValue(false);
+    element.currentTime = 5.1;
+    await emit(element, "timeupdate");
+    expect(highlight()).toBe("Now go.");
+    expect(screen.getByText("Timing is approximate")).toBeTruthy();
+    // The first sentence is at zero. Tap the second line through the caret hit-test
+    // to place the seek beyond the live element's empty buffer.
+    const row = document.querySelector("[data-block='0']")!;
+    const range = document.createRange();
+    const text = row.querySelector("mark")!.firstChild!;
+    range.setStart(text, 0);
+    Object.defineProperty(document, "caretRangeFromPoint", { configurable: true, value: () => range });
+    try {
+      fireEvent.click(row);
+      await settle();
+      expect(live.seek).toHaveBeenCalled();
+      expect(element.src).toContain("/sections/0000.mp3");
+      mediaOf(element).ready = 1;
+      await emit(element, "loadedmetadata");
+      expect(element.currentTime).toBeGreaterThan(4);
+    } finally {
+      Reflect.deleteProperty(document, "caretRangeFromPoint");
+    }
+
+  });
+
+  it("retries exhausted alignment polling when the transcript is reopened", async () => {
+    setupTranscript();
+    transcriptTimingPending = true;
+    await openPlayer();
+    const element = audio();
+    element.currentTime = 7.9;
+    await emit(element, "timeupdate");
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100_000); });
+    expect(transcriptTimingRequests).toBe(12);
+    fireEvent.click(screen.getByRole("button", { name: "Hide transcript" }));
+    transcriptTimingPending = false;
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    expect(transcriptTimingRequests).toBe(13);
+    expect(document.querySelector("[data-active-sentence]")?.textContent).toBe("Wait.");
   });
 
   it("a seek that cannot be placed does not stop later saves", async () => {

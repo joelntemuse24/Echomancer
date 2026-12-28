@@ -80,6 +80,13 @@ def pcm_to_float(pcm):
 
 
 def main():
+    words = "--words" in sys.argv[1:]
+    if words and hasattr(os, "nice"):
+        # Yield to ordinary generation and mastering under host contention.
+        try:
+            os.nice(10)
+        except OSError:
+            pass
     raw = sys.stdin.buffer.read()
     if not raw:
         fail("no audio on stdin")
@@ -103,7 +110,9 @@ def main():
 
     try:
         load_started = time.time()
-        model = WhisperModel(MODEL, device="cpu", compute_type=COMPUTE)
+        # Optional on-demand alignment must not fan out over the worker's cores.
+        model = WhisperModel(MODEL, device="cpu", compute_type=COMPUTE,
+                             **({"cpu_threads": 1} if words else {}))
         load_sec = time.time() - load_started
         stt_started = time.time()
         segments, _info = model.transcribe(
@@ -113,6 +122,7 @@ def main():
             # VAD drops the leading/trailing silence a TTS turn may carry, and
             # prevents Whisper's worst failure mode (looping on near-silence).
             vad_filter=True,
+            **({"word_timestamps": True} if words else {}),
         )
         segment_list = list(segments)
         text = " ".join(seg.text.strip() for seg in segment_list).strip()
@@ -132,6 +142,11 @@ def main():
         "rtf": round(stt_sec / duration, 4) if duration > 0 else None,
         "wallSec": round(time.time() - started, 3),
     }
+    if words:
+        payload["words"] = [
+            {"word": word.word, "start": word.start, "end": word.end}
+            for segment in segment_list for word in (segment.words or [])
+        ]
     sys.stdout.write(json.dumps(payload))
     sys.stdout.flush()
 
