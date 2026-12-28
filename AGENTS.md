@@ -88,7 +88,6 @@ variables before a test file loads. Do not put the credentials back.
 
 ## Product pricing
 
-- **Target:** ~**€4.50** per typical take-home book (a target, not a hard ceiling).
 - **Dynamic pricing:** `src/lib/tts/pricing.ts` → `estimatePriceEur({ charCount, voice })`.
 - Live listen is capped (~1 hour of audio) for cost control; take-home is a separate job.
 

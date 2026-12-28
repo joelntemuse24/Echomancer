@@ -259,7 +259,6 @@ export interface PriceEstimate {
   currency: "EUR";
   provider: string;
   model: string;
-  targetPriceEur: number;
   breakdown: {
     charsPerHour: number;
     markup: number;

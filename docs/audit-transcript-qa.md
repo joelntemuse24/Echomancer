@@ -43,9 +43,8 @@ Then look for `audio/transcriptions` in OpenRouter usage, filtered to that key.
 
 Two problems, not one.
 
-1. **Cost.** Nova-3 is ~$0.26/audio-hour. A 10-hour book is ~$2.58, against a
-   €4.50 (~$4.14) target — roughly 62% of the retail price on a voice with
-   zero synthesis COGS.
+1. **Cost.** Nova-3 is ~$0.26/audio-hour. A 10-hour book is ~$2.58 in QA
+   cost on a voice with zero synthesis COGS.
 2. **A 5-second cap that a real section exceeds.** `QA_WALL_BUDGET_MS` was a
    flat 5s. A 227-second section took ~6.3s on local Whisper, i.e. the old cap
    would have silently skipped or truncated the check on long sections.

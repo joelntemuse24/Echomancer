@@ -4,7 +4,6 @@ import {
   estimateTtsCogsUsd,
   estimatePriceEur,
   CHARS_PER_AUDIO_HOUR,
-  TARGET_PRICE_EUR,
 } from "./pricing";
 import type { CatalogVoice } from "./types";
 
@@ -53,7 +52,7 @@ describe("pricing", () => {
     expect(cogs).toBeCloseTo(1.8, 1);
   });
 
-  it("suggests a price near target for WaveNet typical book", () => {
+  it("suggests a price for a WaveNet typical book", () => {
     // ~8h at WaveNet ~$1.7 COGS → with 2x markup + fixed lands near €4–6
     const price = estimatePriceEur({
       charCount: 430_000,
@@ -63,7 +62,6 @@ describe("pricing", () => {
       fxUsdToEur: 0.92,
       minEur: 1.99,
     });
-    expect(price.targetPriceEur).toBe(TARGET_PRICE_EUR);
     expect(price.suggestedPriceEur).toBeGreaterThanOrEqual(1.99);
     expect(price.suggestedPriceEur).toBeLessThan(12);
   });

@@ -1,15 +1,11 @@
 /**
  * Dynamic take-home price estimator.
- * €4.50 is a product TARGET for a typical standard novel, not a hard ceiling.
  */
 
 import type { CatalogVoice, PriceEstimate } from "@/lib/tts/types";
 
 /** ~150 wpm × ~6 chars/word × 60 min */
 export const CHARS_PER_AUDIO_HOUR = 54_000;
-
-/** Product target for a typical standard book (not a hard max). */
-export const TARGET_PRICE_EUR = 4.5;
 
 const DEFAULT_MARKUP = Number(process.env.TTS_PRICE_MARKUP || "2.0");
 const DEFAULT_FIXED_EUR = Number(process.env.TTS_PRICE_FIXED_EUR || "0.5");
@@ -71,7 +67,6 @@ export function estimatePriceEur(opts: {
     currency: "EUR",
     provider: opts.voice.provider,
     model: opts.voice.model,
-    targetPriceEur: TARGET_PRICE_EUR,
     breakdown: {
       charsPerHour: CHARS_PER_AUDIO_HOUR,
       markup,

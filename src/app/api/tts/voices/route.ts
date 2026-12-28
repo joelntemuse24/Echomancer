@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listCatalogVoices } from "@/lib/tts/catalog";
-import { estimatePriceEur, TARGET_PRICE_EUR } from "@/lib/tts/pricing";
+import { estimatePriceEur } from "@/lib/tts/pricing";
 import {
   estimateTakehomeWallClockSeconds,
   formatFriendlyGenerationEta,
@@ -28,7 +28,6 @@ type VoiceWithPrice = EnrichedCatalogVoice & {
   priceEstimate: {
     suggestedPriceEur: number;
     estimatedAudioHours: number;
-    targetPriceEur: number;
   } | null;
   generationEta: {
     sections: number;
@@ -72,7 +71,6 @@ function withPricing(
         ? {
             suggestedPriceEur: price.suggestedPriceEur,
             estimatedAudioHours: price.estimatedAudioHours,
-            targetPriceEur: price.targetPriceEur,
           }
         : null,
       generationEta: wall
@@ -181,7 +179,6 @@ export async function GET(request: NextRequest) {
       openRouterKeyConfigured: isOpenRouterConfigured(),
       fishCloneConfigured: true,
       slimCatalog,
-      targetPriceEur: TARGET_PRICE_EUR,
     });
   } catch (error) {
     return handleApiError(error);

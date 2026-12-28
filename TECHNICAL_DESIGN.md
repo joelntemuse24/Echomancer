@@ -73,7 +73,7 @@ here is not a live-host probe. Read each claim as one of these:
 | **Code default** | The value when the env var is unset. |
 | **Deploy override** | A live setting that is not the code default. `/ready` and `status()` do not show a Modal autoscaler override. |
 | **Measured** | A number from a named job, a fixture, or an offline calculation. Not a promise for the next book. |
-| **Goal** | A product target the code does not enforce. About €4.50 for a typical take-home book is a goal. |
+| **Goal** | A product target the code does not enforce. |
 | **Operator-reported** | Stated by the operator or written only in an env example or runbook. This checkout cannot confirm it. |
 | **Not verified** | This repository does not prove it. Do not treat a blank runbook checklist as a completed proof. |
 
@@ -173,8 +173,7 @@ listen-able audio. Two customer paths share one upload:
 stock list (§1.3); cloning is the other path.
 
 Rough money: take-home price is dynamic from character count × voice rate
-(`src/lib/tts/pricing.ts`). About **€4.50** for a typical novel is a **Goal**,
-not a ceiling the code enforces.
+(`src/lib/tts/pricing.ts`).
 
 ### 1.1 Production topology
 
