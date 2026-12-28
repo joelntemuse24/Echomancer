@@ -129,20 +129,6 @@ const BlockRow = memo(function BlockRow({
     [block, onSeekBlock, seekable]
   );
 
-  const control = seekable ? (
-    <button
-      type="button"
-      onClick={(event) => {
-        event.stopPropagation();
-        onSeekBlock(block, 0);
-      }}
-      aria-label={`Play from ${block.text.slice(0, 100)}`}
-      className="ml-2 rounded-sm align-baseline font-sans text-xs text-muted-foreground underline underline-offset-2 opacity-0 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground active:bg-foreground/10 group-hover:opacity-100 group-focus-within:opacity-100"
-    >
-      Play from here
-    </button>
-  ) : null;
-
   const isChapter = block.kind === "chapter";
   const Tag = isChapter ? "h2" : "p";
   return (
@@ -171,7 +157,6 @@ const BlockRow = memo(function BlockRow({
           {block.text.slice(sentence.end)}
         </>
       ) : block.text}
-      {control}
     </Tag>
   );
 });
@@ -239,16 +224,15 @@ export function ReadAlongTranscript({
   const total = document.blocks.length;
   const reducedMotion = usePrefersReducedMotion();
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const followButtonRef = useRef<HTMLButtonElement>(null);
-  // The reader's remembered choice. Read through an external store so the
-  // server render ("following") never disagrees with storage, and so a
-  // deliberate pause written here survives a reload.
+  // Read through an external store so the server render ("following") never
+  // disagrees with storage. A stored pause from the removed header toggle
+  // still keeps the reader in place until Back to now resumes following.
   const followPref = useSyncExternalStore(
     subscribePrefs,
     () => boolPrefSnapshot(FOLLOW_PREF_KEY, true),
     () => boolPrefServerSnapshot(true)
   );
-  /** This visit paused following (a manual scroll or the header toggle). */
+  /** This visit paused following after a manual scroll. */
   const [paused, setPaused] = useState(false);
   const showFollow = active >= 0;
   const following = showFollow && followPref && !paused;
@@ -298,14 +282,6 @@ export function ReadAlongTranscript({
     setBoolPref(FOLLOW_PREF_KEY, true);
   }, [clearResumeTimer]);
 
-  /** A deliberate pause: stays paused until the listener resumes it. */
-  const pause = useCallback(() => {
-    clearResumeTimer();
-    idlePauseRef.current = false;
-    setPaused(true);
-    setBoolPref(FOLLOW_PREF_KEY, false);
-  }, [clearResumeTimer]);
-
   /** Wheel, touch drag, or keyboard scrolling: pause, and resume after 8 s of quiet. */
   const onManualScroll = useCallback(() => {
     if (followingRef.current) {
@@ -324,14 +300,6 @@ export function ReadAlongTranscript({
   }, [clearResumeTimer]);
 
   useEffect(() => () => clearResumeTimer(), [clearResumeTimer]);
-
-  const chooseFollow = useCallback(
-    (next: boolean) => {
-      if (next) resume();
-      else pause();
-    },
-    [pause, resume]
-  );
 
   // A new document (a stream plan, a finished book) starts from the playhead.
   useEffect(() => {
@@ -420,37 +388,21 @@ export function ReadAlongTranscript({
   }
 
   const rows = document.blocks.slice(win.start, win.end);
+  const showToolbar = (showFollow && !following) || Boolean(onToggleFullscreen);
 
   return (
     <div className={cn("flex min-h-0 flex-col", fullscreen && "h-full")}>
-      {showFollow || onToggleFullscreen ? (
+      {showToolbar ? (
         <div className="mx-auto flex w-full max-w-[65ch] shrink-0 items-center justify-between gap-2 border-b border-foreground/10">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2">
-            {showFollow ? (
-              <button
-                ref={followButtonRef}
-                type="button"
-                aria-pressed={following}
-                onClick={() => chooseFollow(!following)}
-                className={cn(toolbarButton, following && "text-foreground")}
-              >
-                Follow audio
-              </button>
-            ) : null}
             {showFollow && !following ? (
               <button
                 type="button"
-                onClick={() => {
-                  followButtonRef.current?.focus({ preventScroll: true });
-                  resume();
-                }}
+                onClick={resume}
                 className={cn(toolbarButton, "text-foreground underline decoration-foreground/30 underline-offset-4")}
               >
                 Back to now
               </button>
-            ) : null}
-            {position.timingQuality === "estimate" ? (
-              <span className="text-xs text-muted-foreground">Timing is approximate</span>
             ) : null}
           </div>
           {onToggleFullscreen ? (
@@ -486,7 +438,7 @@ export function ReadAlongTranscript({
           onKeyDown={onKeyDown}
           className={cn(
             "touch-pan-y overflow-y-auto overscroll-contain px-3 py-5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground md:px-4 md:py-7",
-            fullscreen ? "min-h-0 flex-1" : "max-h-[min(70vh,40rem)]"
+            fullscreen ? "min-h-0 flex-1" : "max-h-[min(85vh,56rem)]"
           )}
         >
           <div className="mx-auto max-w-[65ch] space-y-6">

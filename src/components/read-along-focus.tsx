@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
-import { GenerationSubtitle } from "@/components/generation-subtitle";
 import { PlayerSeekGroup } from "@/components/player-seek-group";
 import { PlayerSpeedControl } from "@/components/player-speed-control";
 import { usePreciseSeek } from "@/hooks/use-precise-seek";
@@ -68,10 +67,6 @@ export function ReadAlongFocus({
   document,
   position,
   onSeek,
-  bookTitle,
-  statusLine,
-  generationActivity = null,
-  chapterTitle,
   playing,
   speed,
   currentTime,
@@ -90,10 +85,6 @@ export function ReadAlongFocus({
   document: ReadAlongDocument;
   position: ReadAlongPosition;
   onSeek?: (charIndex: number) => void;
-  bookTitle: string;
-  statusLine?: string | null;
-  generationActivity?: string | null;
-  chapterTitle: string | null;
   playing: boolean;
   speed: number;
   currentTime: number;
@@ -192,28 +183,17 @@ export function ReadAlongFocus({
       data-focus-read-along=""
       className="fixed inset-0 z-[60] flex h-[100dvh] flex-col bg-background text-foreground"
     >
-      <div className="mx-auto flex w-full max-w-[calc(65ch+2rem)] shrink-0 items-start justify-between gap-4 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]">
-        <div className="min-w-0 py-1">
-          <p className={cn("truncate font-serif", chapterTitle ? "text-sm text-muted-foreground" : "text-base")}>
-            {bookTitle}
-          </p>
-          {chapterTitle ? (
-            <p className="truncate font-serif text-base">{chapterTitle}</p>
-          ) : null}
-          <GenerationSubtitle activity={generationActivity} line={statusLine} />
-        </div>
-        <div className="flex shrink-0 items-center">
-          <button
-            ref={closeRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Close focus mode"
-            className={cn(controlButton, "min-h-11 min-w-11 gap-1.5 px-2")}
-          >
-            <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
-            <span className="text-xs font-medium">Exit</span>
-          </button>
-        </div>
+      <div className="mx-auto flex w-full max-w-[calc(65ch+2rem)] shrink-0 items-center justify-end gap-4 px-4 pb-1 pt-[max(0.5rem,env(safe-area-inset-top))]">
+        <button
+          ref={closeRef}
+          type="button"
+          onClick={onClose}
+          aria-label="Close focus mode"
+          className={cn(controlButton, "min-h-11 min-w-11 gap-1.5 px-2")}
+        >
+          <X aria-hidden="true" className="h-4 w-4" strokeWidth={1.5} />
+          <span className="text-xs font-medium">Exit</span>
+        </button>
       </div>
 
       <div className="min-h-0 flex-1 px-4">

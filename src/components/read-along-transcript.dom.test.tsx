@@ -63,33 +63,29 @@ describe("ReadAlongTranscript", () => {
     expect(scrollTo).not.toHaveBeenCalled();
   }, 15_000);
 
-  it("pauses temporarily on scroll, keeps an explicit pause, and resumes from the toolbar or passage", () => {
+  it("pauses on manual scroll, shows Back to now, and resumes from it or a passage", () => {
     vi.useFakeTimers();
     const onSeek = vi.fn();
     render(<ReadAlongTranscript document={book} position={positionAt("First")} onSeek={onSeek} />);
-    const follow = screen.getByRole("button", { name: "Follow audio" });
     const region = screen.getByRole("region", { name: "Read along transcript" });
-    const passage = screen.getByRole("button", { name: "Play from First sentence. Second sentence. Last sentence." });
-    expect(follow.getAttribute("aria-pressed")).toBe("true");
+    const passage = region.querySelector('p[data-block="1"]')!;
+    expect(screen.queryByRole("button", { name: "Follow audio" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Play from/ })).toBeNull();
+
     fireEvent.keyDown(passage, { key: " " });
-    expect(follow.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Back to now" })).toBeNull();
     fireEvent.wheel(region);
-    expect(follow.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Back to now" })).toBeTruthy();
     act(() => vi.advanceTimersByTime(FOLLOW_IDLE_RESUME_MS));
-    expect(follow.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Back to now" })).toBeNull();
 
-    fireEvent.click(follow);
     fireEvent.keyDown(region, { key: "PageDown" });
-    act(() => vi.advanceTimersByTime(FOLLOW_IDLE_RESUME_MS));
-    expect(follow.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "Back to now" }));
-    expect(follow.getAttribute("aria-pressed")).toBe("true");
-    expect(window.document.activeElement).toBe(follow);
+    const backToNow = screen.getByRole("button", { name: "Back to now" });
+    fireEvent.click(backToNow);
+    expect(screen.queryByRole("button", { name: "Back to now" })).toBeNull();
 
-    fireEvent.click(follow);
     fireEvent.click(passage);
     expect(onSeek).toHaveBeenCalledWith(text.indexOf("First"));
-    expect(follow.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("keeps Focus and manual browsing available on an unsynced stream", () => {
@@ -130,8 +126,6 @@ describe("ReadAlongFocus", () => {
       <ReadAlongFocus
         document={book}
         position={positionAt("Chapter")}
-        bookTitle="A book"
-        chapterTitle="Chapter One"
         playing={false}
         speed={1}
         currentTime={0}

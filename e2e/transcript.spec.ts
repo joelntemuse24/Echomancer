@@ -12,8 +12,6 @@ const activeBlock = (page: Page) => page.locator("[data-block][data-state='curre
 
 test("follows the audio: the active passage stays in the middle of the view", async ({ page }) => {
   await expect(region(page)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Following the audio" }))
-    .toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => activeBlock(page).getAttribute("data-block")).toBe("0");
 
   await page.getByRole("button", { name: "Advance audio" }).click();
@@ -32,52 +30,40 @@ test("a manual scroll pauses follow, and Back to now resumes it", async ({ page 
 
   await region(page).hover();
   await page.mouse.wheel(0, 400);
-  await expect(page.getByRole("button", { name: "Follow is paused" }))
-    .toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Back to now" })).toBeVisible();
   // The highlight keeps moving, but the view stays where the reader left it.
   await page.getByRole("button", { name: "Next minute" }).click();
   await expect.poll(() => activeBlock(page).getAttribute("data-block")).toBe("186");
   await page.getByRole("button", { name: "Back to now" }).click();
-  await expect(page.getByRole("button", { name: "Following the audio" }))
-    .toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Back to now" })).toHaveCount(0);
   await expect(page.locator("[data-block='186']")).toBeInViewport();
 });
 
 test("following resumes on its own after eight quiet seconds", async ({ page }) => {
   await region(page).hover();
   await page.mouse.wheel(0, 400);
-  await expect(page.getByRole("button", { name: "Follow is paused" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to now" })).toBeVisible();
   await page.getByRole("button", { name: "Advance audio" }).click();
-  await expect(page.getByRole("button", { name: "Following the audio" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-    { timeout: 12_000 }
-  );
+  await expect(page.getByRole("button", { name: "Back to now" })).toHaveCount(0, {
+    timeout: 12_000,
+  });
   await expect(page.locator("[data-block='180']")).toBeInViewport();
 });
 
 test("keyboard scrolling pauses follow too", async ({ page }) => {
   await region(page).focus();
   await page.keyboard.press("PageDown");
-  await expect(page.getByRole("button", { name: "Follow is paused" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back to now" })).toBeVisible();
 });
 
-test("the follow preference is remembered", async ({ page }) => {
-  // The header toggle is the deliberate pause: no idle timer, so it stays
-  // paused until the reader resumes it, and it survives a reload.
-  await page.getByRole("button", { name: "Following the audio" }).click();
-  await expect(page.getByRole("button", { name: "Follow is paused" }))
-    .toHaveAttribute("aria-pressed", "false");
-  await page.reload();
-  await expect(page.getByRole("button", { name: "Follow is paused" }))
-    .toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByRole("button", { name: "Back to now" })).toBeVisible();
+test("the follow toolbar has no header toggle and Back to now keeps following after reload", async ({ page }) => {
+  await expect(page.getByRole("button", { name: /Follow audio/i })).toHaveCount(0);
+  await region(page).hover();
+  await page.mouse.wheel(0, 400);
   await page.getByRole("button", { name: "Back to now" }).click();
-  await expect(page.getByRole("button", { name: "Following the audio" }))
-    .toHaveAttribute("aria-pressed", "true");
   await page.reload();
-  await expect(page.getByRole("button", { name: "Following the audio" }))
-    .toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Back to now" })).toHaveCount(0);
+  await expect(page.locator("[data-block]").first()).toBeVisible();
 });
 
 /* ------------------------------------------------------------------ */
@@ -103,8 +89,10 @@ test("a tap on an upcoming paragraph jumps the highlight forward", async ({ page
   await expect.poll(() => activeBlock(page).getAttribute("data-block")).toBe("5");
 });
 
-test("the paragraph control still plays from its first word", async ({ page }) => {
-  await page.getByRole("button", { name: /^Play from Passage 1\./ }).click();
+test("a tap at the start of a paragraph plays from its first word", async ({ page }) => {
+  const target = page.locator("[data-block='1']");
+  await target.scrollIntoViewIfNeeded();
+  await target.click({ position: { x: 8, y: 8 } });
   // "Passage 0. The harbor was quiet." is 32 characters; the next paragraph
   // starts two characters later, after its blank-line separator.
   await expect(page.getByTestId("seek")).toHaveText("34");
@@ -128,7 +116,7 @@ test("focus mode fills the viewport with a slim player bar, and Esc exits", asyn
   await expect(focus.getByRole("button", { name: "Forward 15 seconds" })).toBeVisible();
   await expect(focus.getByRole("slider").first()).toBeVisible();
   await expect(focus.getByRole("button", { name: "Playback speed" })).toHaveText("1×");
-  await expect(focus.getByText("Chapter One")).toBeVisible();
+  await expect(focus.getByText("Chapter One")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(focus).toHaveCount(0);
 });
@@ -206,7 +194,7 @@ test("prefers-reduced-motion turns the smooth scroll off", async ({ page }) => {
 test("streams explicitly show unsynchronized text without seek controls", async ({ page }) => {
   await page.getByRole("button", { name: "Stream", exact: true }).click();
   await expect(page.getByRole("note")).toHaveText("Stream transcript is not synchronized with audio.");
-  await expect(page.getByRole("button", { name: /^Play from/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Play from/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Back to now" })).toHaveCount(0);
 });
 
@@ -271,7 +259,7 @@ test("real player refreshes on finalization, preserves unequal-section position 
   });
   await page.goto("/player");
   await page.getByRole("button", { name: "Transcript", exact: true }).click();
-  await page.getByRole("button", { name: "Play from Second section." }).click();
+  await page.locator("[data-block='1']").click({ position: { x: 8, y: 8 } });
   await expect(page.locator("audio")).toHaveAttribute("src", /1\.mp3/);
   await page.locator("audio").evaluate((audio: HTMLAudioElement) => { audio.currentTime = 25; });
   ready = true;
@@ -298,8 +286,8 @@ test("real player retries transcript failures and seeks missing-timing sections 
   await page.goto("/player?mode=segments");
   await page.getByRole("button", { name: "Transcript", exact: true }).click();
   await expect(page.getByText("Couldn't refresh the transcript.", { exact: false })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Play from Second section." })).toBeVisible();
-  await page.getByRole("button", { name: "Play from Second section." }).click();
+  await expect(page.locator("[data-block='1']")).toBeVisible();
+  await page.locator("[data-block='1']").click({ position: { x: 8, y: 8 } });
   await expect(page.locator("audio")).toHaveAttribute("src", /1\.mp3/);
   await expect.poll(() => audioTime(page)).toBe(0);
   expect(requests).toBe(2);
@@ -320,7 +308,7 @@ test("real player maps a tap inside the playing section onto that section file",
   await page.route("**/api/jobs/audit-book/transcript", (route) => route.fulfill({ json: doc }));
   await page.goto("/player?mode=segments");
   await page.getByRole("button", { name: "Transcript", exact: true }).click();
-  await page.getByRole("button", { name: /^Play from Second section/ }).click();
+  await page.locator("[data-block='1']").click({ position: { x: 8, y: 8 } });
   await expect(page.locator("audio")).toHaveAttribute("src", /1\.mp3/);
   await expect.poll(() => audioTime(page)).toBe(0);
 
