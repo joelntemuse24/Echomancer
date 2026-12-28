@@ -61,7 +61,7 @@ const NOISE_KINDS = new Set<ChapterAnchorKind>([
   "other",
 ]);
 
-const DEFAULT_MODEL = "openai/gpt-4o-mini";
+const DEFAULT_MODEL = "qwen/qwen4-35b-a3b";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRY_DELAY_MS = 1_500;
 const DEFAULT_MAX_PACKET_CHARS = 18_000;
