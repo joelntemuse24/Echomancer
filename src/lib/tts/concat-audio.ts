@@ -34,6 +34,7 @@ import {
   type PlaybackChapter,
 } from "@/lib/player/playback-chapters";
 import { relocateSections } from "@/lib/tts/section-clock";
+import { clearChapterOverlay, refreshChapterOverlay } from "@/lib/tts/chapter-overlay";
 import { execute } from "@/lib/turso";
 import { streamFinalizeAudiobook, spawnFfmpeg } from "@/lib/tts/stream-finalize";
 import type { FrozenSection, JobSegment, SectionJoinKind } from "@/lib/tts/types";
@@ -125,6 +126,17 @@ export function isPlayableBookPath(path: string | null | undefined): boolean {
   if (!path || isSectionStoragePath(path)) return false;
   const lower = path.toLowerCase();
   return PLAYABLE_BOOK_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+/**
+ * How long finalize waits for the derived chapter overlay before flipping the
+ * job to `ready`. The overlay is best-effort; a slow or failed request must
+ * not hold the finished book back. `0` detaches it entirely.
+ */
+function chapterOverlayWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.CHAPTER_OVERLAY_WAIT_MS);
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 120_000) return Math.floor(raw);
+  return 12_000;
 }
 
 function resolveFfmpegBin(): string | null {
@@ -616,6 +628,8 @@ export async function materializeFullAudiobook(
       const fadeMs =
         typeof opts?.crossfadeMs === "number" ? opts.crossfadeMs : resolveConcatCrossfadeMs();
       try {
+        // A re-finalize invalidates the previous attempt's derived overlay.
+        await clearChapterOverlay(jobId, `${outputPrefix}/full.mp3`);
         const outline = await loadFrozenSectionOutline(jobId);
         const spans = outline ? chapterSpansFromSections(outline) : [];
         // sectionStarts inside the join follow file order. Chapter spans
@@ -757,6 +771,41 @@ export async function materializeFullAudiobook(
                   err instanceof Error ? err.message : err
                 );
               });
+          }
+        }
+        // Derived overlay only: never blocks or replaces the chapter files.
+        // Write it before the ready transition so a poll that sees `ready`
+        // already gets the same chapters on every load, and a one-shot finalize
+        // (Modal concat) does not exit while the request is still in flight.
+        if (outline && outline.length > 0 && streamed.sectionStarts && streamed.totalSeconds) {
+          const startsBySection: number[] = [];
+          ready.forEach((segment, position) => {
+            const start = streamed.sectionStarts?.[position];
+            if (typeof start === "number") startsBySection[segment.index] = start;
+          });
+          const overlay = refreshChapterOverlay(
+            jobId,
+            {
+              sections: outline,
+              segments,
+              sectionStarts: startsBySection,
+              totalSeconds: streamed.totalSeconds,
+              joinKinds: ready.map((segment) => opts?.joinKinds?.[segment.index]),
+              crossfadeMs: fadeMs,
+            },
+            { log: (message) => console.log(message), audioPath: streamed.storagePath }
+          );
+          const waitMs = chapterOverlayWaitMs();
+          if (waitMs > 0) {
+            await Promise.race([
+              overlay,
+              new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, waitMs);
+                if (typeof timer.unref === "function") timer.unref();
+              }),
+            ]);
+          } else {
+            void overlay;
           }
         }
         // After the timed chapter file, so a poll that sees ready also sees it.

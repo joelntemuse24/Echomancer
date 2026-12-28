@@ -801,6 +801,11 @@ export interface StockJobRow {
   warning?: string | null;
   /** Unix time the first section became playable. Playback buffer is measured from here. */
   first_section_at?: number | null;
+  /** TTFA stage markers. All unix seconds; nullable for older rows. */
+  upload_ready_at?: number | null;
+  first_claim_at?: number | null;
+  first_synth_done_at?: number | null;
+  first_section_published_at?: number | null;
   error_message?: string | null;
 }
 
@@ -808,7 +813,9 @@ const TAKEHOME_JOB_SELECT = `SELECT id, user_id, created_at, status, pdf_storage
             tts_provider, provider_voice_id, catalog_voice_id, tts_options,
             segments_json, next_section_index, total_sections, char_count,
             job_kind, generation_mode, audio_storage_path, provider_pin,
-            clone_wait_started_at, first_section_at, warning, error_message
+            clone_wait_started_at, first_section_at, upload_ready_at,
+            first_claim_at, first_synth_done_at, first_section_published_at,
+            warning, error_message
      FROM jobs WHERE id = ? AND deleted_at IS NULL`;
 
 /**
@@ -895,6 +902,14 @@ export async function claimTakehomeLease(
        lease_expires_at = unixepoch() + ?,
        processing_started_at = unixepoch(),
        generation_started_at = COALESCE(generation_started_at, unixepoch()),
+       first_claim_at = COALESCE(first_claim_at, unixepoch()),
+       upload_ready_at = CASE
+         WHEN upload_ready_at IS NULL AND EXISTS (
+           SELECT 1 FROM uploads u
+           WHERE u.storage_path = jobs.pdf_storage_path AND u.status = 'ready'
+         ) THEN unixepoch()
+         ELSE upload_ready_at
+       END,
        sched_not_before = NULL,
        updated_at = unixepoch()
      WHERE id = ? AND deleted_at IS NULL
@@ -1156,7 +1171,7 @@ async function repairLivePlaylist(opts: {
   });
   if (!opts.flush && livePlaylistWritten(opts.jobId)) return true;
   if (!opts.flush && (await fileExists(playlistPath))) return true;
-  await extendLiveJoin({
+  const join = extendLiveJoin({
     jobId: opts.jobId,
     segments: opts.segments,
     joinKinds: opts.joinKinds,
@@ -1169,6 +1184,9 @@ async function repairLivePlaylist(opts: {
       err instanceof Error ? err.message : err
     );
   });
+  // The rolling full-book join is not part of the first-audio promise. A
+  // flush still waits for it; the opening playlist write does not.
+  if (opts.flush === true) await join;
   if (livePlaylistWritten(opts.jobId)) return true;
   return fileExists(playlistPath);
 }
@@ -2636,6 +2654,8 @@ async function runClaimedTick(
     return value;
   };
   let firstAudioPlaylistWritten = false;
+  let firstSynthStamped = job.first_synth_done_at != null;
+  let ttfaLogged = job.first_section_published_at != null;
   let playlistRepairFlight: Promise<boolean> | null = null;
   let playlistWaitTimedOut = false;
   const playlistFirstAudioWaitMs = (): number => {
@@ -2649,19 +2669,7 @@ async function runClaimedTick(
     if (first.mastered !== true && !openingUnmastered) return false;
     return true;
   };
-  const playlistAllowsFirstAudio = async (list: JobSegment[]): Promise<boolean> => {
-    if (!section0Playable(list)) return false;
-    if (!liveJoinOn) return true;
-    if (firstAudioPlaylistWritten) return true;
-    const playlistPath = `audiobooks/${jobId}/live.m3u8`;
-    if (livePlaylistWritten(jobId)) {
-      firstAudioPlaylistWritten = true;
-      return true;
-    }
-    if (await fileExists(playlistPath)) {
-      firstAudioPlaylistWritten = true;
-      return true;
-    }
+  const startPlaylistRepair = (list: JobSegment[]): Promise<boolean> => {
     if (!playlistRepairFlight) {
       const attempt = repairLivePlaylist({
         jobId,
@@ -2678,7 +2686,24 @@ async function runClaimedTick(
       });
       playlistRepairFlight = flight;
     }
-    const flight = playlistRepairFlight;
+    return playlistRepairFlight;
+  };
+  const playlistAllowsFirstAudio = async (list: JobSegment[]): Promise<boolean> => {
+    if (!section0Playable(list)) return false;
+    // A section-parts playlist lists section 0 as soon as its copy lands;
+    // the rolling full-book join is not part of the first-audio promise.
+    if (!liveJoinOn) return true;
+    if (firstAudioPlaylistWritten) return true;
+    const playlistPath = `audiobooks/${jobId}/live.m3u8`;
+    if (livePlaylistWritten(jobId)) {
+      firstAudioPlaylistWritten = true;
+      return true;
+    }
+    if (await fileExists(playlistPath)) {
+      firstAudioPlaylistWritten = true;
+      return true;
+    }
+    const flight = startPlaylistRepair(list);
     if (flight && !playlistWaitTimedOut) {
       // Bound the wait so a hung R2 copy cannot stall `flushSegmentWrites`.
       // Section 0 stays off the player-facing row until `live.m3u8` exists.
@@ -2727,6 +2752,8 @@ async function runClaimedTick(
     );
     const timing = stampFirst
       ? `first_section_at = COALESCE(first_section_at, unixepoch()),
+         first_section_published_at = COALESCE(first_section_published_at, unixepoch()),
+         first_synth_done_at = COALESCE(first_synth_done_at, unixepoch()),
          last_section_at = unixepoch(),`
       : newlyReady
         ? `last_section_at = unixepoch(),`
@@ -2749,7 +2776,35 @@ async function runClaimedTick(
         JSON.stringify(ttsOptions),
       ]
     );
-    if (stampFirst) job.clone_wait_started_at = null;
+    if (stampFirst) {
+      job.clone_wait_started_at = null;
+      if (!ttfaLogged) {
+        ttfaLogged = true;
+        const markers = await queryOne<{
+          upload_ready_at: number | null;
+          first_claim_at: number | null;
+          first_synth_done_at: number | null;
+          first_section_published_at: number | null;
+          first_section_at: number | null;
+        }>(
+          `SELECT upload_ready_at, first_claim_at, first_synth_done_at,
+                  first_section_published_at, first_section_at
+             FROM jobs WHERE id = ? LIMIT 1`,
+          [jobId]
+        ).catch(() => null);
+        console.info(
+          `[ttfa] ${JSON.stringify({
+            jobId,
+            stage: "first_section_published",
+            uploadReadyAt: markers?.upload_ready_at ?? null,
+            firstClaimAt: markers?.first_claim_at ?? null,
+            firstSynthDoneAt: markers?.first_synth_done_at ?? null,
+            firstSectionAt: markers?.first_section_at ?? null,
+            firstSectionPublishedAt: markers?.first_section_published_at ?? null,
+          })}`
+        );
+      }
+    }
     if (segmentEpoch !== epoch) segmentWriteDirty = true;
     if (anyReady) schedulePlaylistRepair();
   };
@@ -3900,6 +3955,29 @@ async function runClaimedTick(
           segmentEpoch += 1;
           noteNextSectionIndex(nextWriteIndex());
         });
+        if (!firstSynthStamped) {
+          firstSynthStamped = true;
+          deferWrite(
+            "first_synth_done_at",
+            writeWithLease(
+              jobId,
+              lease,
+              `UPDATE jobs SET first_synth_done_at = COALESCE(first_synth_done_at, unixepoch())
+               WHERE id = ? AND processing_lease_token = ?`,
+              []
+            )
+          );
+        }
+        // Start the section-0 playlist copy before the Turso flush so the two
+        // overlap on the opening path; the flush still gates the stamp.
+        if (
+          liveJoinOn &&
+          index === 0 &&
+          stored.path.endsWith(".mp3") &&
+          (stored.mastered || (openingUnmastered && openingPlaysBeforeMaster(index)))
+        ) {
+          void startPlaylistRepair(segments.slice());
+        }
         await flushSegmentWrites();
         // The defer decision later in this tick reads this copy. The
         // column is already null; leaving the tick-start value would

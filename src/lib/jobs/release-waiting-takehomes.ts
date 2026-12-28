@@ -25,6 +25,14 @@ export async function releaseWaitingTakehomesForUpload(
     const result = await execute(QUEUE_WAITING_TAKEHOMES_SQL, [
       upload.storage_path,
     ]);
+    // A book created with its text already ready never passes through
+    // `waiting`; mark its upload-ready stage on the first real transition.
+    await execute(
+      `UPDATE jobs SET upload_ready_at = COALESCE(upload_ready_at, unixepoch())
+       WHERE deleted_at IS NULL AND job_kind = 'takehome'
+         AND pdf_storage_path = ? AND upload_ready_at IS NULL`,
+      [upload.storage_path]
+    ).catch(() => undefined);
     if (result.rowsAffected > 0) {
       console.info(
         `[extract] queued ${result.rowsAffected} waiting take-home(s) for ${uploadId}`

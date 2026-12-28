@@ -264,6 +264,33 @@ describe("settleSectionTake duration", () => {
     expect(elapsed).toBeLessThan(3_000);
     expect(logs.some((line) => /action=keep/.test(line) && /ms=\d+/.test(line))).toBe(true);
   });
+
+  it("keeps hosted transcript QA off the opening section 0 path", async () => {
+    const audio = edgeLikeMp3(300);
+    const synthesize = vi.fn(async () => null);
+    const fetchSpy = vi.fn(async () => new Response("unexpected"));
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      const result = await settleSectionTake({
+        jobId: "job-opening-off-critical-path",
+        index: 0,
+        sourceText: NEIGHBOURS,
+        first: { audio, contentType: "audio/mpeg", durationSec: audioDurationSeconds(audio) },
+        synthesize,
+        rate: { chars: 0, seconds: 0 },
+        env: {
+          TTS_QA_PROVIDER: "deepgram",
+          OPENROUTER_API_KEY: "sk-or-test",
+          TTS_SECTION_QA: "1",
+        } as NodeJS.ProcessEnv,
+      });
+      expect(result.audio).toBe(audio);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(synthesize).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("settleSectionTake budget", () => {
@@ -283,7 +310,7 @@ describe("settleSectionTake budget", () => {
     const started = Date.now();
     try {
       const result = await settleSectionTake({
-        jobId: "job-regen-budget", index: 0,
+        jobId: "job-regen-budget", index: 2,
         sourceText: NEIGHBOURS,
         first: { audio, contentType: "audio/mpeg" }, synthesize,
         regenerationBudgetMs: 2_000,
@@ -313,7 +340,7 @@ describe("settleSectionTake budget", () => {
     const synthesize = vi.fn(async () => ({ audio: second, contentType: "audio/mpeg" }));
     try {
       const result = await settleSectionTake({
-        jobId: "job-regen-limit", index: 0, sourceText: source,
+        jobId: "job-regen-limit", index: 2, sourceText: source,
         first: { audio: Buffer.from("original"), contentType: "audio/mpeg" },
         synthesize, rate: { chars: 0, seconds: 0 },
         env: { TTS_QA_PROVIDER: "deepgram", OPENROUTER_API_KEY: "sk-or-test", TTS_SECTION_QA: "1",

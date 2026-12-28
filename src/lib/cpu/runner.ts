@@ -49,6 +49,7 @@ import { execute, executeBatch, queryOne } from "@/lib/turso";
 import { isPlayableBookPath, materializeFullAudiobook } from "@/lib/tts/concat-audio";
 import { PLAYBACK_CHAPTERS_NAME, SECTION_STARTS_NAME } from "@/lib/tts/frozen-script";
 import { syncLiveSectionPlaylist } from "@/lib/tts/live-join";
+import { chapterOverlayPath } from "@/lib/tts/chapter-overlay";
 import { parseSegmentMap } from "@/lib/tts/section-index";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
 import { masterChainForJob, masterChainFromPayload } from "@/lib/tts/master-chain";
@@ -267,6 +268,7 @@ async function executeConcat(row: CpuTaskRow, owner: string): Promise<CpuRunResu
       produced,
       `${outputPrefix}/${PLAYBACK_CHAPTERS_NAME}`,
       `${outputPrefix}/${SECTION_STARTS_NAME}`,
+      chapterOverlayPath(jobId, produced),
     ];
     await Promise.all(outputs.map((path) => deleteFile(path).catch(() => undefined)));
     if (await jobStopped(jobId)) throw new Error("job cancelled before concat");

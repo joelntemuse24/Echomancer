@@ -130,6 +130,23 @@ describe("releaseWaitingTakehomesForUpload", () => {
     });
     expect(seen).toBe("queued");
   });
+
+  it("records upload_ready_at when the waiting book is queued and keeps an existing stamp", async () => {
+    const path = await insertUpload({ id: READY_UPLOAD, status: "ready" });
+    await seedJob({
+      id: WAITING_ID,
+      userId: USER_A,
+      pdfStoragePath: path,
+      status: "waiting",
+    });
+    await releaseWaitingTakehomesForUpload(READY_UPLOAD);
+    const queued = await jobRow(WAITING_ID);
+    expect(queued?.upload_ready_at).toEqual(expect.any(Number));
+
+    await execute(`UPDATE jobs SET upload_ready_at = 123 WHERE id = ?`, [WAITING_ID]);
+    await releaseWaitingTakehomesForUpload(READY_UPLOAD);
+    expect((await jobRow(WAITING_ID))?.upload_ready_at).toBe(123);
+  });
 });
 
 describe("waitingReleaseForUpload", () => {

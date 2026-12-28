@@ -21,6 +21,7 @@ import { resumeFields } from "@/lib/player/playback-position";
 import { getPlaybackPosition } from "@/lib/turso/playback-positions";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import { playbackChaptersFromSections } from "@/lib/player/playback-chapters";
+import { clearChapterOverlay, overlayPlaybackChapters } from "@/lib/tts/chapter-overlay";
 import { durationsFromSectionStarts } from "@/lib/tts/section-clock";
 import {
   sanitizePlaybackChapters,
@@ -395,7 +396,10 @@ export async function PATCH(
        processing_started_at = NULL, processing_lease_token = NULL,
        lease_expires_at = NULL, audio_storage_path = NULL,
        generation_started_at = NULL, generation_baseline_sections = ?,
-       first_section_at = NULL, last_section_at = NULL, download_ready_at = NULL,
+       first_section_at = NULL, last_section_at = NULL,
+       upload_ready_at = NULL, first_claim_at = NULL,
+       first_synth_done_at = NULL, first_section_published_at = NULL,
+       download_ready_at = NULL,
        updated_at = unixepoch()
        WHERE id = ? AND deleted_at IS NULL AND status = 'failed'`,
       [
@@ -410,6 +414,8 @@ export async function PATCH(
     if (requeued.rowsAffected === 0) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
+    // The previous attempt's derived chapters may not match the retried book.
+    await clearChapterOverlay(id);
 
     if (job.job_kind === "takehome" || job.job_kind == null) {
       releaseJobFlights(id, { resume: true });
@@ -465,6 +471,10 @@ async function readStoredSectionStarts(
 async function chaptersForReadyJob(job: Record<string, unknown>) {
   if (job.status !== "ready" || job.job_kind === "stream") return [];
   const id = String(job.id);
+  // Derived OpenRouter overlay, when present and usable. Existing stored
+  // chapters remain the fallback and are never overwritten by this.
+  const overlay = await overlayPlaybackChapters(id, job.audio_storage_path);
+  if (overlay && overlay.length > 0) return overlay;
   const timingPath = playbackChaptersPath(id, job.audio_storage_path);
   const stored = (await readStoredPlaybackChapters(timingPath)) ??
     (timingPath !== playbackChaptersPath(id) ? await readStoredPlaybackChapters(playbackChaptersPath(id)) : null);

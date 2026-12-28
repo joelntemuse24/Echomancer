@@ -9,6 +9,7 @@ export const EXTRACT_UNREADABLE_MESSAGE = "Couldn't read this. Try another file.
 
 export const QUEUE_WAITING_TAKEHOMES_SQL = `UPDATE jobs
    SET status = 'queued',
+       upload_ready_at = COALESCE(upload_ready_at, unixepoch()),
        processing_lease_token = NULL,
        lease_expires_at = NULL,
        processing_started_at = NULL,

@@ -1332,10 +1332,18 @@ AI chaptering still runs for genuinely unmarked prose. Printed-contents
 lookup is O(entries + paragraphs): `chaptersFromPrintedToc` cleans and
 heading-normalises each paragraph once and reuses the arrays.
 
-**There is no model in the chapter path.** A book with no markers gets
+**The authoritative chapter path has no model.** A book with no markers gets
 labelled length parts (`source: "sections"`). The optional local classifier
-(`CHAPTER_CLASSIFIER=1`) is the only model, it runs on the CPU, and it only
-vetoes markers the rules already accepted.
+(`CHAPTER_CLASSIFIER=1`) is the only model there, it runs on the CPU, and it
+only vetoes markers the rules already accepted. A separate non-destructive
+derived overlay (`chapter-overlay.json`, `source: "openrouter"`,
+`src/lib/tts/chapter-anchors.ts`) may run after finalize when
+`OPENROUTER_API_KEY` is set: the model returns anchors (`title`,
+`sectionIndex`, `matchQuote`, `kind`) only, timestamps are computed
+deterministically from measured section audio and crossfade math, and
+`chapters.json` / `playback-chapters.json` / `section-starts.json` / ID3 tags
+stay untouched and remain the fallback when the key is unset or the request
+fails.
 
 **The top level of the outline is the chapter list.** `src/lib/chapter-levels.ts`
 decides, from the source's own evidence: its nesting, else sub-section numbering
@@ -1563,6 +1571,15 @@ FISH_API_KEY=... # Leftover Fish books, Clara, and fish-narrator. Not used to cr
 # CHAPTER_CLASSIFIER=1 # optional local zero-shot model for borderline plain-text heading lines. CPU, ~13 ms/line. Vetoes only.
 # CHAPTER_CLASSIFIER_VETO_BELOW=0.22 # heading score below which an accepted marker is dropped
 # CHAPTER_CLASSIFIER_PROMOTE_ABOVE=0.72 # score above which a rejected line is added (needs CHAPTER_CLASSIFIER_PROMOTE=1)
+# Derived chapter overlay (chapter-overlay.json) after finalize. Uses the same
+# OPENROUTER_API_KEY; unset/disabled means the stored chapters are the only source.
+# CHAPTER_ANCHOR_ENABLED=0 # opt out of the overlay even with OPENROUTER_API_KEY set
+# CHAPTER_ANCHOR_MODEL=openai/gpt-4o-mini # OpenRouter model for anchor detection
+# CHAPTER_ANCHOR_TIMEOUT_MS=30000 # per-request timeout, 500–120000
+# CHAPTER_ANCHOR_RETRY_MS=1500 # delay before the one retry, 0–30000
+# CHAPTER_ANCHOR_PACKET_CHARS=18000 # packet budget per model request, 1000–80000
+# OPENROUTER_BASE_URL=https://openrouter.ai/api/v1 # same override as transcript QA
+# CHAPTER_OVERLAY_WAIT_MS=12000 # finalize wait for the overlay before ready; 0 detaches it
 # ECHO_OPERATOR_TOOLS=1 # production master switch for Fish markup. Off until set.
 # ECHO_OPERATOR_USER_IDS=user_... # preferred. Durable ids (not the Google subject). Operator can read any job.
 # ECHO_OPERATOR_EMAILS=you@gmail.com # only a verified Google email on users.email. Empty allowlist denies.

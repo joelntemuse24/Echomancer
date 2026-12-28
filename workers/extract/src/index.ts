@@ -30,6 +30,10 @@ export interface ExtractEnv {
   R2_ACCESS_KEY_ID?: string;
   R2_SECRET_ACCESS_KEY?: string;
   R2_BUCKET_NAME?: string;
+  /** Best-effort `/drain` wake right after a read unblocks a waiting book. */
+  WORKER_URL?: string;
+  WORKER_SECRET?: string;
+  INTERNAL_JOB_SECRET?: string;
 }
 
 type UploadRow = {
@@ -153,28 +157,66 @@ async function putObject(
 async function releaseWaitingTakehomes(
   db: Client,
   uploadId: string
-): Promise<void> {
+): Promise<number> {
   const result = await db.execute({
     sql: `SELECT storage_path, status, error_message FROM uploads WHERE id = ? LIMIT 1`,
     args: [uploadId],
   });
   const row = result.rows[0];
-  if (!row) return;
+  if (!row) return 0;
   const storagePath = row.storage_path == null ? "" : String(row.storage_path);
-  if (!storagePath) return;
+  if (!storagePath) return 0;
   const decision = waitingReleaseForUpload(
     row.status == null ? null : String(row.status),
     row.error_message == null ? null : String(row.error_message)
   );
   if (decision.action === "queue") {
-    await db.execute({ sql: QUEUE_WAITING_TAKEHOMES_SQL, args: [storagePath] });
-    return;
+    const queued = await db.execute({
+      sql: QUEUE_WAITING_TAKEHOMES_SQL,
+      args: [storagePath],
+    });
+    await db
+      .execute({
+        sql: `UPDATE jobs SET upload_ready_at = COALESCE(upload_ready_at, unixepoch())
+              WHERE deleted_at IS NULL AND job_kind = 'takehome'
+                AND pdf_storage_path = ? AND upload_ready_at IS NULL`,
+        args: [storagePath],
+      })
+      .catch(() => undefined);
+    return Number(queued.rowsAffected || 0);
   }
   if (decision.action === "fail") {
     await db.execute({
       sql: FAIL_WAITING_TAKEHOMES_SQL,
       args: [decision.message, storagePath],
     });
+  }
+  return 0;
+}
+
+/**
+ * Best-effort drain wake. A long book whose read just finished should not
+ * wait out the worker's poll interval. A missing worker or failed POST is
+ * left to that poll.
+ */
+async function wakeTakehomeDrain(env: ExtractEnv): Promise<void> {
+  const url = (env.WORKER_URL || "").trim().replace(/\/+$/, "");
+  const secret = (env.WORKER_SECRET || env.INTERNAL_JOB_SECRET || "").trim();
+  if (!url || !secret) return;
+  try {
+    await fetch(`${url}/drain`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
+    });
+  } catch (err) {
+    console.warn(
+      `[extract] drain wake failed for ${url}:`,
+      err instanceof Error ? err.message : err
+    );
   }
 }
 
@@ -183,12 +225,16 @@ async function runExtract(env: ExtractEnv, uploadId: string): Promise<void> {
   try {
     await runExtractBody(db, env, uploadId);
   } finally {
-    await releaseWaitingTakehomes(db, uploadId).catch((err) => {
-      console.error(
-        `[extract] waiting take-homes stayed parked for ${uploadId}`,
-        err
-      );
-    });
+    await releaseWaitingTakehomes(db, uploadId)
+      .then(async (queued) => {
+        if (queued > 0) await wakeTakehomeDrain(env);
+      })
+      .catch((err) => {
+        console.error(
+          `[extract] waiting take-homes stayed parked for ${uploadId}`,
+          err
+        );
+      });
   }
 }
 
