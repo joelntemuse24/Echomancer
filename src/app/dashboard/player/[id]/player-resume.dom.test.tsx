@@ -196,6 +196,7 @@ let holdJob: Promise<void> | null;
 let releaseJob: (() => void) | null;
 let staleWrite: boolean;
 let serverRow: ServerRow | null;
+let transcriptTiming: unknown = null;
 let transcriptDoc: Record<string, unknown> | null;
 let bookmarkRows: Array<Record<string, unknown>>;
 
@@ -303,6 +304,7 @@ beforeEach(() => {
   releaseJob = null;
   serverRow = null;
   transcriptDoc = null;
+  transcriptTiming = null;
   bookmarkRows = [];
   jobBody = baseJob();
   Object.defineProperty(document, "visibilityState", {
@@ -348,6 +350,7 @@ beforeEach(() => {
         return json(next);
       }
       if (url.includes("/bookmarks")) return json({ bookmarks: bookmarkRows });
+      if (url.includes("/transcript/timing")) return json(transcriptTiming, transcriptTiming ? 200 : 404);
       if (url.includes("/transcript")) {
         if (!transcriptDoc) return json({ error: "missing" }, 404);
         return json(transcriptDoc);
@@ -774,6 +777,32 @@ describe("player resume", () => {
     await settle();
     expect(puts.some((body) => Number(body.positionSeconds) < 1002)).toBe(false);
     expect(puts.some((body) => Number(body.positionSeconds) >= 1003)).toBe(true);
+  });
+
+  it("highlights the spoken sentence onset after silence", async () => {
+    jobBody = baseJob({ duration_seconds: 10, segments: [{
+      index: 0, path: `audiobooks/${JOB}/sections/0000.mp3`, status: "ready", durationSeconds: 10,
+    }] });
+    transcriptDoc = {
+      blocks: [{ id: "p1", kind: "paragraph", level: 1, text: "Wait. Now go.", charStart: 0, charEnd: 13, sectionIndex: 0 }],
+      charCount: 13,
+      sections: [{ index: 0, charStart: 0, charEnd: 13, durationSeconds: 10, startSeconds: 0,
+        sentences: [{ start: 0, weight: 5, pauseAfter: 0 }, { start: 6, weight: 7, pauseAfter: 0 }],
+      }],
+    };
+    transcriptTiming = { durationSeconds: 10, cues: [{ start: 0, seconds: 0 }, { start: 6, seconds: 8 }] };
+    await openPlayer();
+    const element = audio();
+    mediaOf(element).duration = 10;
+    element.currentTime = 7.9;
+    await emit(element, "timeupdate");
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    const highlight = () => document.querySelector("[data-active-sentence]")?.textContent;
+    expect(highlight()).toBe("Wait.");
+    element.currentTime = 8;
+    await emit(element, "timeupdate");
+    expect(highlight()).toBe("Now go.");
   });
 
   it("a seek that cannot be placed does not stop later saves", async () => {

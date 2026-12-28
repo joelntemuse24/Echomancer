@@ -4,6 +4,7 @@ import {
   buildReadAlongDocument,
   charIndexForPlayback,
   passageSeekForChar,
+  withSectionPartsClock,
   type ReadAlongDocument,
 } from "./read-along";
 import { tapCharIndex } from "./read-along-follow";
@@ -165,4 +166,50 @@ describe("a long book keeps tap-to-seek and the highlight on the same words", ()
       expect(at).toBeCloseTo(section.startSeconds!, 5);
     }
   });
+});
+
+it("uses spoken sentence starts after a long pause in section and finished audio", () => {
+  const doc = buildReadAlongDocument({
+    frozenSections: [{ index: 0, text: "Wait. Now go.", durationSeconds: 10 }],
+    measuredStarts: { sectionStarts: [0], totalSeconds: 9 },
+  });
+  doc.sections[0] = { ...doc.sections[0]!, timing: {
+    durationSeconds: 10,
+    cues: [{ start: 0, seconds: 0.3 }, { start: 6, seconds: 8 }],
+  } };
+  const local = { mode: "section" as const, sectionIndex: 0, duration: 10, streamCursor: null };
+  expect(charIndexForPlayback(doc, { ...local, currentTime: 7.99 })).toBe(0);
+  expect(charIndexForPlayback(doc, { ...local, currentTime: 8 })).toBe(6);
+  expect(charAt(doc, 7.99)).toBe(0);
+  expect(charAt(doc, 8)).toBe(6);
+  expect(passageSeekForChar(doc, 6)).toMatchObject({ fullSeconds: 8, sectionSeconds: 8 });
+});
+
+it("keeps the published live-part boundaries even when the finished file is shorter", () => {
+  const doc = buildReadAlongDocument({
+    frozenSections: [
+      { index: 0, text: "First.", durationSeconds: 10 },
+      { index: 1, text: "Second. Third.", durationSeconds: 10 },
+      { index: 2, text: "Not on the playlist yet.", durationSeconds: 10 },
+    ],
+    measuredStarts: { sectionStarts: [0, 8, 17], totalSeconds: 26 },
+  });
+  const live = withSectionPartsClock(doc, [{ index: 0, seconds: 10 }, { index: 1, seconds: 10 }]);
+  expect(live.sections).toHaveLength(2);
+  expect(charAt(live, 9.5)).toBeLessThan(doc.sections[1]!.charStart);
+  expect(charAt(live, 10)).toBe(doc.sections[1]!.charStart);
+  expect(passageSeekForChar(live, doc.sections[1]!.charStart).fullSeconds).toBe(10);
+});
+
+it("estimates missing sentence anchors without skipping the sentence or moving a measured onset", () => {
+  const doc = buildReadAlongDocument({ frozenSections: [{
+    index: 0, text: "First. Middle. Last.", durationSeconds: 20,
+  }] });
+  doc.sections[0]!.timing = { durationSeconds: 20, cues: [{ start: 0, seconds: 1 }, { start: 15, seconds: 16 }] };
+  const middle = passageSeekForChar(doc, 7).fullSeconds!;
+  expect(middle).toBeGreaterThan(1);
+  expect(middle).toBeLessThan(16);
+  expect(charAt(doc, middle)).toBe(7);
+  expect(charAt(doc, 15.99)).toBe(7);
+  expect(charAt(doc, 16)).toBe(15);
 });

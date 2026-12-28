@@ -1,0 +1,11 @@
+/* Hallmark · component: transcript · genre: modern-minimal · theme: Echomancer · v2.0.0 */
+/* Critique: a single sentence highlight leads; the reading column stays still when following is paused. */
+.control:disabled {
+  opacity: 0.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .control {
+    transition: none;
+  }
+}

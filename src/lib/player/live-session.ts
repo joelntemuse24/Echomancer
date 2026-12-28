@@ -75,6 +75,7 @@ type Session = {
   onAhead?: () => void;
   /** Segment list from the last playlist read. The append window grows with the playhead. */
   segments: LiveSegment[];
+  sectionParts?: boolean;
   playlistUrl: string;
   extending: boolean;
   /** When the playlist was last read. A growing book is not re-fetched on every tick. */
@@ -105,6 +106,12 @@ const departedAt = new WeakMap<
 
 export function liveSessionAttached(audio: HTMLAudioElement | null): boolean {
   return Boolean(audio && sessions.has(audio));
+}
+
+/** The playlist's own clock, only when each part is a complete section. */
+export function liveTranscriptParts(audio: HTMLAudioElement | null): readonly LiveSegment[] | null {
+  const session = audio ? sessions.get(audio) : undefined;
+  return session?.sectionParts ? session.segments : null;
 }
 
 /** Captured when a poll starts. Release changes it, so that poll must stop. */
@@ -794,6 +801,7 @@ async function syncOnce(
   const body = await response.text();
   if (staleAttach(opts.audio, token)) return missed();
   const playlist = readHlsPlaylist(body);
+  const sectionParts = /^#ECH-PARTS:section\r?$/m.test(body);
   const left = departedAt.get(opts.audio);
   const chosen = left != null && left.jobId === opts.jobId;
   const resumeAt = Number.isFinite(opts.resumeAt) ? opts.resumeAt : 0;
@@ -878,6 +886,7 @@ async function syncOnce(
         revoked: false,
         previousSrc,
         segments: playlist.segments,
+        sectionParts,
         playlistUrl: opts.playlistUrl,
         extending: false,
         fetchedAt: Date.now(),
@@ -960,6 +969,7 @@ async function syncOnce(
       previousTime,
       keepPlaying,
       segments: playlist.segments,
+      sectionParts,
       playlistUrl: opts.playlistUrl,
       extending: false,
       fetchedAt: Date.now(),
@@ -975,6 +985,7 @@ async function syncOnce(
     return missed();
   } else {
     session.segments = playlist.segments;
+    session.sectionParts = sectionParts;
     session.playlistUrl = opts.playlistUrl;
     session.fetchedAt = Date.now();
     if (!session.resumed) {

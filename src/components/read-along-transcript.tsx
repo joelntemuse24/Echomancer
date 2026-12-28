@@ -41,6 +41,7 @@ import {
 import { cn } from "@/lib/utils";
 import { StudioSectionActions } from "@/components/studio-section-actions";
 import { isStudioEnabled } from "@/lib/features/studio";
+import styles from "./read-along-transcript.module.css";
 
 /** Caret offset into an element's text, or null when the browser has no hit test. */
 function offsetInElement(el: HTMLElement, x: number, y: number): number | null {
@@ -69,11 +70,13 @@ function box(rect: { top: number; height: number }): VerticalBox {
 function scrollRootBy(root: HTMLElement, delta: number, smooth: boolean) {
   const max = Math.max(0, root.scrollHeight - root.clientHeight);
   const top = Math.min(max, Math.max(0, root.scrollTop + delta));
+  if (Math.abs(top - root.scrollTop) < 1) return false;
   if (typeof root.scrollTo === "function") {
     root.scrollTo({ top, behavior: smooth ? "smooth" : "auto" });
   } else {
     root.scrollTop = top;
   }
+  return true;
 }
 
 /** Whether the reader asked the system for less movement. */
@@ -92,50 +95,27 @@ function usePrefersReducedMotion(): boolean {
 
 type BlockState = "past" | "current" | "upcoming";
 
-const BLOCK_CLASS: Record<BlockState, string> = {
-  past: "text-muted-foreground/55",
-  upcoming: "text-foreground/90",
-  current: "text-foreground",
-};
+type SentenceSpan = ReturnType<typeof sentenceSpans>[number];
 
-const CHAPTER_BLOCK_CLASS: Record<BlockState, string> = {
-  past: "text-muted-foreground/45",
-  upcoming: "text-foreground/85",
-  current: "text-foreground",
-};
+const toolbarButton = cn(styles.control,
+  "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground active:bg-foreground/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground");
 
-/**
- * One paragraph (or heading). Memoized on primitives: the 4 Hz timeupdate
- * only re-renders the passage whose state or sentence offset changed.
- */
+/** Inactive rows keep stable props as the playback clock advances. */
 const BlockRow = memo(function BlockRow({
   block,
   index,
   state,
-  activeOffset,
+  sentence,
   seekable,
   onSeekBlock,
 }: {
   block: TranscriptBlock;
   index: number;
   state: BlockState;
-  /** Readable offset of the playhead inside this block; only the active one has it. */
-  activeOffset: number | null;
+  sentence: SentenceSpan | null;
   seekable: boolean;
   onSeekBlock: (block: TranscriptBlock, localOffset: number | null) => void;
 }) {
-  const spans = useMemo(() => sentenceSpans(block.text), [block.text]);
-  const sentence = useMemo(() => {
-    if (activeOffset == null || spans.length === 0) return null;
-    const at = Math.min(block.text.length - 1, Math.max(0, activeOffset));
-    let found = spans[0]!;
-    for (const span of spans) {
-      if (at >= span.start) found = span;
-      else break;
-    }
-    return found;
-  }, [activeOffset, block.text.length, spans]);
-
   const seekHere = useCallback(
     (event: MouseEvent<HTMLElement>) => {
       if (!seekable) return;
@@ -157,57 +137,42 @@ const BlockRow = memo(function BlockRow({
         onSeekBlock(block, 0);
       }}
       aria-label={`Play from ${block.text.slice(0, 100)}`}
-      className="ml-2 align-baseline font-sans text-[11px] text-muted-foreground underline decoration-foreground/30 underline-offset-2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+      className="ml-2 rounded-sm align-baseline font-sans text-xs text-muted-foreground underline underline-offset-2 opacity-0 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground active:bg-foreground/10 group-hover:opacity-100 group-focus-within:opacity-100"
     >
       Play from here
     </button>
   ) : null;
 
-  if (block.kind === "chapter") {
-    return (
-      <h2
-        data-block={index}
-        data-state={state}
-        onClick={seekHere}
-        className={cn(
-          "cursor-pointer font-serif tracking-tight transition-colors",
-          block.level === 1 ? "pt-8 text-[1.75rem]" : "pt-5 text-[1.3rem]",
-          index === 0 && "pt-0",
-          CHAPTER_BLOCK_CLASS[state],
-          state === "current" && "underline decoration-foreground/20 underline-offset-[0.3em]"
-        )}
-        style={{ fontWeight: 400 }}
-      >
-        {block.text}
-        {control}
-      </h2>
-    );
-  }
-
+  const isChapter = block.kind === "chapter";
+  const Tag = isChapter ? "h2" : "p";
   return (
-    <p
+    <Tag
       data-block={index}
       data-state={state}
-      onClick={seekHere}
+      onClick={seekable ? seekHere : undefined}
       className={cn(
-        "group cursor-pointer font-serif text-[1.0625rem] leading-[1.85] transition-colors duration-300",
-        BLOCK_CLASS[state],
-        state === "current" && "-mx-3 rounded-md bg-foreground/[0.05] px-3 py-1"
+        "font-serif",
+        isChapter
+          ? cn("font-normal tracking-tight", block.level === 1 ? "pt-8 text-[1.75rem]" : "pt-5 text-[1.3rem]", index === 0 && "pt-0")
+          : "text-[1.0625rem] leading-[1.85]",
+        seekable && "cursor-pointer",
+        state === "past" ? "text-muted-foreground" : "text-foreground/85"
       )}
     >
       {sentence ? (
         <>
           {block.text.slice(0, sentence.start)}
-          <span className="rounded-[3px] bg-foreground/[0.16] text-foreground [box-decoration-break:clone]">
+          <mark
+            data-active-sentence=""
+            className="rounded-[3px] bg-foreground/[0.14] text-foreground [box-decoration-break:clone]"
+          >
             {block.text.slice(sentence.start, sentence.end)}
-          </span>
+          </mark>
           {block.text.slice(sentence.end)}
         </>
-      ) : (
-        block.text
-      )}
+      ) : block.text}
       {control}
-    </p>
+    </Tag>
   );
 });
 
@@ -241,6 +206,7 @@ export function ReadAlongTranscript({
       position.duration,
       position.sectionIndex,
       position.streamCursor,
+      position.timingQuality,
     ]
   );
   const activeChar = useMemo(
@@ -254,12 +220,26 @@ export function ReadAlongTranscript({
       position.duration,
       position.sectionIndex,
       position.streamCursor,
+      position.timingQuality,
     ]
   );
+
+  const activeBlock = document.blocks[active];
+  const activeSpans = useMemo(() => sentenceSpans(activeBlock?.text ?? ""), [activeBlock]);
+  let activeSentence: SentenceSpan | null = null;
+  if (activeBlock && activeSpans.length > 0) {
+    const offset = activeChar - activeBlock.charStart;
+    activeSentence = activeSpans[0]!;
+    for (const span of activeSpans) {
+      if (offset < span.start) break;
+      activeSentence = span;
+    }
+  }
 
   const total = document.blocks.length;
   const reducedMotion = usePrefersReducedMotion();
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const followButtonRef = useRef<HTMLButtonElement>(null);
   // The reader's remembered choice. Read through an external store so the
   // server render ("following") never disagrees with storage, and so a
   // deliberate pause written here survives a reload.
@@ -270,7 +250,8 @@ export function ReadAlongTranscript({
   );
   /** This visit paused following (a manual scroll or the header toggle). */
   const [paused, setPaused] = useState(false);
-  const following = followPref && !paused;
+  const showFollow = active >= 0;
+  const following = showFollow && followPref && !paused;
   const [win, setWin] = useState<BlockWindow>(() => initialWindow(active, total));
 
   const activeRef = useRef(active);
@@ -355,7 +336,7 @@ export function ReadAlongTranscript({
   // A new document (a stream plan, a finished book) starts from the playhead.
   useEffect(() => {
     setWin(initialWindow(activeRef.current, totalRef.current));
-  }, [document]);
+  }, [document.blocks]);
 
   // Recentre the mounted slice around the playhead while following.
   useLayoutEffect(() => {
@@ -363,7 +344,7 @@ export function ReadAlongTranscript({
     setWin((prev) => windowCovering(prev, active, total));
   }, [active, following, total]);
 
-  // Bring the active passage into the middle of the view.
+  // Measure the highlighted sentence, not the surrounding paragraph.
   useLayoutEffect(() => {
     if (!following || active < 0) return;
     const root = scrollerRef.current;
@@ -382,11 +363,12 @@ export function ReadAlongTranscript({
       if (!node) return "retry";
       const view = box(root.getBoundingClientRect());
       if (!(view.height > 0)) return "retry";
-      const delta = followScrollDelta(view, box(node.getBoundingClientRect()));
+      const target = node.querySelector<HTMLElement>("[data-active-sentence]") ?? node;
+      const delta = followScrollDelta(view, box(target.getBoundingClientRect()));
       if (delta == null) return "done";
       const smooth = !reducedMotion && Math.abs(delta) < view.height * 2;
-      scrollRootBy(root, delta, smooth);
-      return smooth ? "done" : "retry";
+      const moved = scrollRootBy(root, delta, smooth);
+      return smooth || !moved ? "done" : "retry";
     };
     const settle = () => {
       if (cancelled) return;
@@ -396,7 +378,7 @@ export function ReadAlongTranscript({
     return () => {
       cancelled = true;
     };
-  }, [active, following, total, win.start, win.end, reducedMotion]);
+  }, [active, activeSentence, following, total, win.start, win.end, reducedMotion]);
 
   // Prepending rows moves the text down; keep what the reader is reading still.
   useLayoutEffect(() => {
@@ -423,6 +405,7 @@ export function ReadAlongTranscript({
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.defaultPrevented || (event.key === " " && event.target !== event.currentTarget)) return;
       if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
         onManualScroll();
       }
@@ -436,55 +419,62 @@ export function ReadAlongTranscript({
     );
   }
 
-  const synced = !(position.mode === "stream" && position.streamCursor == null);
-  const showFollow = synced && active >= 0;
   const rows = document.blocks.slice(win.start, win.end);
 
   return (
     <div className={cn("flex min-h-0 flex-col", fullscreen && "h-full")}>
-      <div className="mb-2 flex shrink-0 items-center justify-between gap-3 px-1">
-        <button
-          type="button"
-          aria-pressed={following}
-          aria-label={following ? "Following the audio" : "Follow is paused"}
-          onClick={() => chooseFollow(!following)}
-          className="inline-flex min-h-9 items-center gap-1.5 text-[11px] uppercase tracking-[0.12em] text-muted-foreground/70 transition-colors hover:text-foreground"
-        >
-          <span
-            aria-hidden="true"
-            className={cn(
-              "inline-block h-1.5 w-1.5 rounded-full transition-colors",
-              following ? "bg-foreground/70" : "bg-foreground/25"
-            )}
-          />
-          {following ? "Following" : "Paused"}
-        </button>
-        {onToggleFullscreen ? (
-          <button
-            type="button"
-            onClick={onToggleFullscreen}
-            aria-label={fullscreen ? "Exit focus mode" : "Focus mode"}
-            className="inline-flex min-h-9 items-center gap-1.5 text-[11px] uppercase tracking-[0.12em] text-muted-foreground/70 transition-colors hover:text-foreground"
-          >
-            {fullscreen ? (
-              <Minimize2 aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
-            ) : (
-              <Maximize2 aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.5} />
-            )}
-            {fullscreen ? "Exit" : "Focus"}
-          </button>
-        ) : null}
-      </div>
+      {showFollow || onToggleFullscreen ? (
+        <div className="mx-auto flex w-full max-w-[65ch] shrink-0 items-center justify-between gap-2 border-b border-foreground/10">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+            {showFollow ? (
+              <button
+                ref={followButtonRef}
+                type="button"
+                aria-pressed={following}
+                onClick={() => chooseFollow(!following)}
+                className={cn(toolbarButton, following && "text-foreground")}
+              >
+                Follow audio
+              </button>
+            ) : null}
+            {showFollow && !following ? (
+              <button
+                type="button"
+                onClick={() => {
+                  followButtonRef.current?.focus({ preventScroll: true });
+                  resume();
+                }}
+                className={cn(toolbarButton, "text-foreground underline decoration-foreground/30 underline-offset-4")}
+              >
+                Back to now
+              </button>
+            ) : null}
+            {position.timingQuality === "estimate" ? (
+              <span className="text-xs text-muted-foreground">Timing is approximate</span>
+            ) : null}
+          </div>
+          {onToggleFullscreen ? (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              aria-label={fullscreen ? "Exit focus mode" : "Focus mode"}
+              className={cn(toolbarButton, "shrink-0")}
+            >
+              {fullscreen ? (
+                <Minimize2 aria-hidden="true" className="size-3.5" strokeWidth={1.5} />
+              ) : (
+                <Maximize2 aria-hidden="true" className="size-3.5" strokeWidth={1.5} />
+              )}
+              {fullscreen ? "Exit" : "Focus"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* The scroller needs a bounded box or it grows with the text and
           `overflow-y: auto` never engages. Focus mode bounds it with the
           overlay's flex column; inline the max-height does that job. */}
-      <div
-        className={cn(
-          "relative",
-          fullscreen ? "flex min-h-0 flex-1 flex-col" : "shrink-0"
-        )}
-      >
+      <div className={fullscreen ? "flex min-h-0 flex-1 flex-col" : "shrink-0"}>
         <div
           ref={scrollerRef}
           role="region"
@@ -495,13 +485,11 @@ export function ReadAlongTranscript({
           onTouchMove={onManualScroll}
           onKeyDown={onKeyDown}
           className={cn(
-            "touch-pan-y overscroll-contain px-3 md:px-4",
-            fullscreen
-              ? "min-h-0 flex-1 overflow-y-auto pb-4"
-              : "max-h-[min(70vh,40rem)] overflow-y-auto rounded-lg border border-foreground/10 py-4"
+            "touch-pan-y overflow-y-auto overscroll-contain px-3 py-5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-foreground md:px-4 md:py-7",
+            fullscreen ? "min-h-0 flex-1" : "max-h-[min(70vh,40rem)]"
           )}
         >
-          <div className="mx-auto max-w-[65ch] space-y-5">
+          <div className="mx-auto max-w-[65ch] space-y-6">
             {rows.map((block, offset) => {
               const index = win.start + offset;
               const state: BlockState =
@@ -518,7 +506,7 @@ export function ReadAlongTranscript({
                     block={block}
                     index={index}
                     state={state}
-                    activeOffset={index === active ? activeChar - block.charStart : null}
+                    sentence={index === active ? activeSentence : null}
                     seekable={Boolean(onSeek)}
                     onSeekBlock={onSeekBlock}
                   />
@@ -535,18 +523,6 @@ export function ReadAlongTranscript({
             })}
           </div>
         </div>
-
-        {showFollow && !following ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center">
-            <button
-              type="button"
-              onClick={() => chooseFollow(true)}
-              className="pointer-events-auto inline-flex min-h-9 items-center rounded-full border border-foreground/15 bg-background/95 px-3.5 text-xs text-foreground shadow-sm backdrop-blur transition-colors hover:border-foreground/30"
-            >
-              Back to now
-            </button>
-          </div>
-        ) : null}
       </div>
 
       {position.mode === "stream" && position.streamCursor == null ? (

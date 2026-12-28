@@ -43,7 +43,7 @@ import { shouldFetchLivePlaylist } from "@/lib/player/live-attach-gate";
 import { advanceAfterSection, continuePastPublishedPrefix, readySnapshotHandoff } from "@/lib/player/section-advance";
 import { growingFileDuration } from "@/lib/player/growing-file";
 import { chooseLivePart, liveAttachResumeAt, liveChapterSeek, liveEdgeSeconds, liveReadyTransition, restoreLiveEdge, seekTargetIfCovered } from "@/lib/player/live-playlist";
-import { extendLivePlayback, liveAttachToken, liveBufferedSeconds, livePublishedSeconds, liveSessionAttached, playbackMediaSeconds, releaseLiveSession, retargetLiveResume, seekAttachedLivePart, setLivePlayIntent, syncLivePlayback } from "@/lib/player/live-session";
+import { extendLivePlayback, liveAttachToken, liveBufferedSeconds, livePublishedSeconds, liveSessionAttached, liveTranscriptParts, playbackMediaSeconds, releaseLiveSession, retargetLiveResume, seekAttachedLivePart, setLivePlayIntent, syncLivePlayback } from "@/lib/player/live-session";
 import { acceptJobPoll, commitUserStop, generationStatus } from "@/lib/player/generation-status";
 import { nextPlayableIndex } from "@/lib/tts/section-index";
 import { shouldReloadStorageAfterError } from "@/lib/player/storage-reload";
@@ -119,7 +119,8 @@ import {
   type StoredResume,
 } from "@/lib/player/playback-position";
 import { usePreciseSeek } from "@/hooks/use-precise-seek";
-import type { ReadAlongDocument, ReadAlongMode, ReadAlongPosition } from "@/lib/player/read-along";
+import { transcriptTimingKey, useTranscriptTiming } from "@/hooks/use-transcript-timing";
+import { sectionAtPlayback, withSectionPartsClock, type ReadAlongDocument, type ReadAlongMode, type ReadAlongPosition } from "@/lib/player/read-along";
 
 function readyByIndex(
   segments: Array<{ index: number; path: string; status: string }> | null | undefined
@@ -1797,21 +1798,61 @@ function PlayerPageInner({ id }: { id: string }) {
     streamIdlePollsRef.current = 0;
   }, [streamWantsFastPoll]);
 
-  // One object per playhead change, shared by the inline panel and focus
-  // mode, so the transcript's memoized rows see stable fields and skip the
-  // 4 Hz re-render.
-  const readAlongPosition = useMemo<ReadAlongPosition>(
-    () => ({
-      // A synced stream reads like a finished book: the measured window
-      // clock maps the element's media time to text.
-      mode: streamClock ? "full" : readAlongMode,
-      currentTime,
-      duration,
-      sectionIndex: readAlongMode === "section" ? segmentIndex : null,
-      streamCursor: streamClock ? null : streamHold,
-    }),
-    [streamClock, readAlongMode, currentTime, duration, segmentIndex, streamHold]
-  );
+  const liveParts = isStreamMode ? null : liveTranscriptParts(audioRef.current);
+  const onLiveTranscript = !isStreamMode && liveSessionAttached(audioRef.current);
+  const sectionPartsDoc = useMemo(() => transcript && liveParts
+    ? withSectionPartsClock(transcript, liveParts.map((part) => ({
+        index: Number(part.uri.match(/(?:^|\/)live\/(\d+)\.mp3(?:\?|$)/)?.[1] ?? NaN),
+        seconds: part.seconds,
+      })))
+    : null, [transcript, liveParts]);
+  const playbackDoc = streamClock ?? sectionPartsDoc ?? transcript;
+  const playbackPosition: ReadAlongPosition = {
+    mode: streamClock || onLiveTranscript ? "full" : readAlongMode,
+    currentTime: isDragging ? audioRef.current?.currentTime ?? currentTime : currentTime,
+    duration,
+    sectionIndex: readAlongMode === "section" ? segmentIndex : null,
+    streamCursor: streamClock ? null : streamHold,
+  };
+  const activeTranscriptSection = playbackDoc && audioUrl && !isStreamMode &&
+    jobStatus !== "failed" && jobStatus !== "cancelled" &&
+    (showTranscript || focusTranscript) ? sectionAtPlayback(playbackDoc, playbackPosition)?.section : null;
+  const readyTranscriptSegments = useMemo(() => new Map((job?.segments ?? [])
+    .filter((segment) => segment.status === "ready" && segment.path)
+    .map((segment) => [segment.index, segment])), [job?.segments]);
+  const activeIndex = activeTranscriptSection?.index ?? null;
+  const timingKey = (index: number) => {
+    const segment = readyTranscriptSegments.get(index);
+    return segment ? transcriptTimingKey(id, index, segment.path, segment.durationSeconds) : null;
+  };
+  const currentTimingKey = activeIndex == null ? null : timingKey(activeIndex);
+  const nextTimingKey = activeIndex == null ? null : timingKey(activeIndex + 1);
+  const timings = useTranscriptTiming(id, activeIndex, currentTimingKey,
+    activeIndex == null ? null : activeIndex + 1, nextTimingKey);
+  const timedTranscript = useMemo(() => {
+    if (!playbackDoc || isStreamMode) return playbackDoc;
+    return {
+      ...playbackDoc,
+      sections: playbackDoc.sections.map((section) => {
+        const segment = readyTranscriptSegments.get(section.index);
+        const timing = segment && timings[transcriptTimingKey(id, section.index, segment.path, segment.durationSeconds)];
+        if (!timing || timing.cues.some((cue) => cue.start >= section.charEnd - section.charStart)) return section;
+        return { ...section, timing };
+      }),
+    };
+  }, [id, isStreamMode, playbackDoc, readyTranscriptSegments, timings]);
+  const alignedSection = activeIndex == null ? null : timedTranscript?.sections.find((section) => section.index === activeIndex);
+  const fullyAligned = Boolean(alignedSection?.timing && alignedSection.sentences.length > 0 &&
+    alignedSection.timing.cues.length === alignedSection.sentences.length &&
+    (playbackPosition.mode === "section" || playbackDoc?.measuredClock) &&
+    (!onLiveTranscript || liveParts));
+  const readAlongPosition: ReadAlongPosition = {
+    ...playbackPosition,
+    timingQuality: !audioUrl || jobStatus === "failed" || jobStatus === "cancelled" ||
+      (isStreamMode ? !streamClock && streamHold == null : !activeTranscriptSection)
+      ? "unavailable"
+      : fullyAligned ? "audio" : "estimate",
+  };
 
   const onSectionFile = Boolean(audioUrl?.includes("/sections/"));
   const bookClock =
@@ -2007,9 +2048,15 @@ function PlayerPageInner({ id }: { id: string }) {
   };
 
   const seekToChar = (charIndex: number) => {
-    if (isStreamMode || !transcript) return;
-    const seek = passageSeekForChar(transcript, charIndex);
+    if (isStreamMode || !timedTranscript || !transcript) return;
     const audio = audioRef.current;
+    if (!audioUrl) return;
+    const targetSection = transcript.sections.find((section) => charIndex >= section.charStart && charIndex < section.charEnd);
+    const onLiveParts = Boolean(sectionPartsDoc && audio && liveSessionAttached(audio));
+    const outsideLiveParts = onLiveParts && targetSection != null &&
+      !timedTranscript.sections.some((section) => section.index === targetSection.index);
+    const seekDocument = outsideLiveParts ? transcript : timedTranscript;
+    const seek = passageSeekForChar(seekDocument, charIndex);
     const knownDuration =
       audio && Number.isFinite(audio.duration) && audio.duration > 0
         ? audio.duration
@@ -2020,9 +2067,9 @@ function PlayerPageInner({ id }: { id: string }) {
       job?.duration_seconds && job.duration_seconds > 0
         ? Math.max(knownDuration, job.duration_seconds)
         : knownDuration;
-    const onSection = Boolean(audioUrl?.includes("/sections/"));
+    const onSection = !onLiveTranscript && audioUrl.includes("/sections/");
     const sectionFraction = seek.sectionFraction ?? 0;
-    if (onSection && seek.sectionIndex != null && seek.sectionIndex !== segmentIndex) {
+    if ((outsideLiveParts || (onSection && seek.sectionIndex !== segmentIndex)) && seek.sectionIndex != null) {
       const seg = readyByIndex(job?.segments).get(seek.sectionIndex);
       if (!seg) return;
       const span = spans.find((item) => item.index === seek.sectionIndex);
@@ -2033,7 +2080,7 @@ function PlayerPageInner({ id }: { id: string }) {
         seconds: null,
         fraction: sectionFraction,
         charIndex,
-        document: transcript,
+        document: seekDocument,
         bookSeconds: span
           ? span.startSeconds + sectionFraction * span.durationSeconds
           : null,
@@ -2056,19 +2103,29 @@ function PlayerPageInner({ id }: { id: string }) {
           const localDuration =
             audio && Number.isFinite(audio.duration) && audio.duration > 0
               ? audio.duration
-              : (transcript.sections.find((s) => s.index === segmentIndex)?.durationSeconds ?? 0);
+              : (seekDocument.sections.find((s) => s.index === segmentIndex)?.durationSeconds ?? 0);
           return localDuration > 0
-            ? sectionSeekSeconds(transcript, charIndex, localDuration)
+            ? sectionSeekSeconds(seekDocument, charIndex, localDuration)
             : null;
         })()
       : (seek.fullSeconds ?? (totalDur > 0 ? seek.fraction * totalDur : null));
+    if (onLiveParts && audio && seconds != null && seconds > liveBufferedSeconds(audio) + 0.05) {
+      listenerPausedRef.current = false;
+      void seekAttachedLivePart({ audio, jobId: id, at: seconds, play: true, extend: true, listenerPaused: false })
+        .then((placed) => {
+          if (!placed) return;
+          setCurrentTime(seconds);
+          rememberBookRef.current(seconds, "seek", null);
+        });
+      return;
+    }
     if (seconds == null && audio && audio.readyState >= 1) {
       clearPendingSeekRef.current();
       return;
     }
     if (!audio || audio.readyState < 1 || seconds == null) {
       armPendingSeekRef.current(onSection
-        ? { seconds, fraction: sectionFraction, charIndex, document: transcript }
+        ? { seconds, fraction: sectionFraction, charIndex, document: seekDocument }
         : { seconds, fraction: seek.fraction });
       playAfterLoadRef.current = true;
       if (seconds != null) {
@@ -2728,7 +2785,7 @@ function PlayerPageInner({ id }: { id: string }) {
   const statusLine = narration.activity
     ? (narration.percent ?? 0) > 0 ? narration.line : null
     : playerStatusLine(job, narration.line);
-  const showFocus = Boolean(focusTranscript && transcript);
+  const showFocus = Boolean(focusTranscript && timedTranscript);
   const showPlay = playerShowsPlay(job.status);
 
   return (
@@ -2919,10 +2976,10 @@ function PlayerPageInner({ id }: { id: string }) {
           ) : null}
           {!transcript && transcriptLoading ? (
             <p className="text-center text-sm text-muted-foreground">Opening…</p>
-          ) : transcript ? (
+          ) : timedTranscript ? (
             <ReadAlongTranscript
-              document={streamClock ?? transcript}
-              onSeek={!showPlay || isStreamMode ? undefined : seekToChar}
+              document={timedTranscript}
+              onSeek={!showPlay || isStreamMode || !audioUrl ? undefined : seekToChar}
               onToggleFullscreen={() => setFocus(true)}
               position={readAlongPosition}
               studioJobId={
@@ -2933,11 +2990,11 @@ function PlayerPageInner({ id }: { id: string }) {
         </div>
       ) : null}
 
-      {focusTranscript && transcript ? (
+      {focusTranscript && timedTranscript ? (
         <ReadAlongFocus
-          document={streamClock ?? transcript}
+          document={timedTranscript}
           position={readAlongPosition}
-          onSeek={!showPlay || isStreamMode ? undefined : seekToChar}
+          onSeek={!showPlay || isStreamMode || !audioUrl ? undefined : seekToChar}
           playback={showPlay}
           bookTitle={job.book_title}
           statusLine={statusLine}

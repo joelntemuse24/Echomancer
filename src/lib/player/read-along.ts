@@ -43,6 +43,11 @@ export interface TranscriptSentence {
   pauseAfter: number;
 }
 
+export interface TranscriptAudioTiming {
+  durationSeconds: number;
+  cues: Array<{ start: number; seconds: number }>;
+}
+
 export interface TranscriptSection {
   index: number;
   charStart: number;
@@ -53,12 +58,14 @@ export interface TranscriptSection {
   startSeconds: number | null;
   /** Sentence timing for this section, offsets relative to charStart. */
   sentences: TranscriptSentence[];
+  timing?: TranscriptAudioTiming;
 }
 
 export interface ReadAlongDocument {
   blocks: TranscriptBlock[];
   charCount: number;
   sections: TranscriptSection[];
+  measuredClock?: boolean;
 }
 
 export type ReadAlongMode = "full" | "section" | "stream";
@@ -67,6 +74,7 @@ export interface ReadAlongPosition {
   mode: ReadAlongMode;
   currentTime: number;
   duration: number;
+  timingQuality?: "audio" | "estimate" | "unavailable";
   sectionIndex: number | null;
   /**
    * Stream mode only: readable-text offset of the passage held on screen
@@ -209,6 +217,10 @@ export function sentenceWeights(sectionText: string): TranscriptSentence[] {
 
 /** Boundary tolerance between the time and seek walks (float association noise). */
 const EPSILON_SECONDS = 1e-9;
+const anchoredClocks = new WeakMap<TranscriptSection, {
+  duration: number;
+  starts: Array<{ start: number; seconds: number }>;
+}>();
 
 function speechBudget(
   sentences: TranscriptSentence[],
@@ -222,6 +234,43 @@ function speechBudget(
     pauseScale: pauseAll > 0 ? pauseBudget / pauseAll : 0,
     speechChars,
   };
+}
+
+/** Fill gaps between reliable audio anchors with the existing sentence weights. */
+function anchoredSentenceStarts(section: TranscriptSection, duration: number) {
+  const cues = section.timing?.cues;
+  if (!cues?.length) return null;
+  const cached = anchoredClocks.get(section);
+  if (cached?.duration === duration) return cached.starts;
+  const sentences = section.sentences;
+  const { speechSeconds, pauseScale, speechChars } = speechBudget(sentences, duration);
+  if (!(speechChars > 0)) return null;
+  const byStart = new Map(cues.map((cue) => [cue.start, Math.min(cue.seconds, duration)]));
+  let estimated = 0;
+  const starts = sentences.map((sentence) => {
+    const result = { start: sentence.start, estimated, seconds: byStart.get(sentence.start) };
+    estimated += (sentence.weight / speechChars) * speechSeconds + sentence.pauseAfter * pauseScale;
+    return result;
+  });
+  let left = { estimated: 0, seconds: 0 };
+  for (let i = 0, j = 0; i < starts.length; i++) {
+    const item = starts[i]!;
+    if (item.seconds != null) {
+      left = { estimated: item.estimated, seconds: item.seconds };
+      continue;
+    }
+    if (j <= i) {
+      j = i + 1;
+      while (j < starts.length && starts[j]!.seconds == null) j++;
+    }
+    const right = starts[j] ?? { estimated: duration, seconds: duration };
+    const width = right.estimated - left.estimated;
+    const fraction = width > 0 ? (item.estimated - left.estimated) / width : 0;
+    item.seconds = left.seconds + fraction * (right.seconds! - left.seconds);
+  }
+  const clock = starts.map(({ start, seconds }) => ({ start, seconds: seconds ?? 0 }));
+  anchoredClocks.set(section, { duration, starts: clock });
+  return clock;
 }
 
 /**
@@ -239,6 +288,15 @@ export function sectionCharAtSeconds(
   const at = Math.max(0, Math.min(duration, localSeconds));
   if (at <= 0) return section.charStart;
   if (at >= duration) return section.charEnd - 1;
+  const anchored = anchoredSentenceStarts(section, duration);
+  if (anchored?.length) {
+    let start = anchored[0]!.start;
+    for (const cue of anchored) {
+      if (cue.seconds > at + EPSILON_SECONDS) break;
+      start = cue.start;
+    }
+    return section.charStart + start;
+  }
   const sentences = section.sentences;
   if (sentences.length === 0) {
     return section.charStart + Math.min(span - 1, Math.floor((at / duration) * span));
@@ -268,6 +326,15 @@ export function sectionSecondsAtChar(
   const span = Math.max(1, section.charEnd - section.charStart);
   if (!(duration > 0)) return 0;
   const rel = Math.max(0, Math.min(span, charOffset - section.charStart));
+  const anchored = anchoredSentenceStarts(section, duration);
+  if (anchored?.length) {
+    let seconds = anchored[0]!.seconds;
+    for (const cue of anchored) {
+      if (cue.start > rel) break;
+      seconds = cue.seconds;
+    }
+    return Math.min(duration, seconds);
+  }
   const sentences = section.sentences;
   if (sentences.length === 0) return (rel / span) * duration;
   const { speechSeconds, pauseScale, speechChars } = speechBudget(sentences, duration);
@@ -288,6 +355,17 @@ export function sectionSecondsAtChar(
   return duration;
 }
 
+function completeMeasuredClock(count: number, measured: MeasuredSectionStarts | null): boolean {
+  if (!measured || count <= 0 || !Number.isFinite(measured.totalSeconds) || measured.totalSeconds <= 0) return false;
+  let previous = -1;
+  for (let i = 0; i < count; i++) {
+    const start = measured.sectionStarts[i];
+    if (start == null || !Number.isFinite(start) || start < 0 || start <= previous || start >= measured.totalSeconds) return false;
+    previous = start;
+  }
+  return true;
+}
+
 /**
  * Per-section clock on the finished-file timeline. Measured starts win when
  * every section has one; otherwise hint durations are scaled to the measured
@@ -305,33 +383,12 @@ export function resolveSectionClock(
     durationSeconds: null as number | null,
   }));
   if (count <= 0) return empty;
-  if (measured && measured.totalSeconds > 0) {
-    let complete = true;
-    for (let i = 0; i < count; i++) {
-      const start = measured.sectionStarts[i];
-      if (typeof start !== "number" || !Number.isFinite(start) || start < 0 ||
-          start >= measured.totalSeconds || (i > 0 && start <= measured.sectionStarts[i - 1]!)) {
-        complete = false;
-        break;
-      }
-    }
-    if (complete) {
-      return Array.from({ length: count }, (_, i) => {
-        const start = measured!.sectionStarts[i]!;
-        let next = measured!.totalSeconds;
-        for (let j = i + 1; j < count; j++) {
-          const candidate = measured!.sectionStarts[j];
-          if (typeof candidate === "number" && Number.isFinite(candidate)) {
-            next = candidate;
-            break;
-          }
-        }
-        return {
-          startSeconds: start,
-          durationSeconds: Math.max(0, next - start),
-        };
-      });
-    }
+  if (measured && completeMeasuredClock(count, measured)) {
+    return Array.from({ length: count }, (_, i) => {
+      const start = measured.sectionStarts[i]!;
+      const next = i + 1 < count ? measured.sectionStarts[i + 1]! : measured.totalSeconds;
+      return { startSeconds: start, durationSeconds: next - start };
+    });
   }
   const hintSeconds = hints.map((hint) =>
     typeof hint === "number" && hint > 0 ? hint : 0
@@ -371,7 +428,7 @@ export function buildReadAlongDocument(input: {
   );
   if (frozen.length > 0) {
     const parts: string[] = [];
-    const ranges: Array<{ index: number; charStart: number; charEnd: number; text: string }> = [];
+    const ranges: Array<{ index: number; charStart: number; charEnd: number; text: string; hint: number | null }> = [];
     let cursor = 0;
     for (const section of frozen) {
       const readable = stripFishS2Cues(section.text);
@@ -383,29 +440,22 @@ export function buildReadAlongDocument(input: {
       const charStart = cursor;
       parts.push(readable);
       cursor += readable.length;
-      ranges.push({ index: section.index, charStart, charEnd: cursor, text: readable });
+      ranges.push({ index: section.index, charStart, charEnd: cursor, text: readable,
+        hint: section.durationSeconds && section.durationSeconds > 0 ? section.durationSeconds : null });
     }
-    const clock = resolveSectionClock(
-      ranges.length,
-      frozen.map((section) =>
-        typeof section.durationSeconds === "number" && section.durationSeconds > 0
-          ? section.durationSeconds
-          : null
-      ),
-      input.measuredStarts ?? null,
-      input.totalSeconds ?? null
-    );
+    const measured = ranges.every((range, i) => range.index === i) ? input.measuredStarts ?? null : null;
+    const clock = resolveSectionClock(ranges.length, ranges.map((range) => range.hint), measured, input.totalSeconds);
     const sections: TranscriptSection[] = ranges.map((range, i) => ({
       index: range.index,
       charStart: range.charStart,
       charEnd: range.charEnd,
-      durationSeconds: clock[i]?.durationSeconds ?? null,
+      durationSeconds: clock[i]?.durationSeconds ?? range.hint,
       startSeconds: clock[i]?.startSeconds ?? null,
       sentences: sentenceWeights(range.text),
     }));
     const text = parts.join("");
     const blocks = withSectionIndex(blocksFromReadable(text), sections);
-    return { blocks, charCount: text.length, sections };
+    return { blocks, charCount: text.length, sections, measuredClock: completeMeasuredClock(ranges.length, measured) };
   }
 
   const text = (input.contentText || "").replace(/\r\n/g, "\n").trim();
@@ -415,6 +465,22 @@ export function buildReadAlongDocument(input: {
     charCount: text.length,
     sections: [],
   };
+}
+
+/** A section-parts playlist is a different clock from the crossfaded download. */
+export function withSectionPartsClock(
+  doc: ReadAlongDocument,
+  parts: readonly { index: number; seconds: number }[],
+): ReadAlongDocument {
+  let start = 0;
+  const sections: TranscriptSection[] = [];
+  for (const part of parts) {
+    const section = doc.sections[part.index];
+    if (part.index !== sections.length || section?.index !== part.index || !(part.seconds > 0)) break;
+    sections.push({ ...section, startSeconds: start, durationSeconds: part.seconds });
+    start += part.seconds;
+  }
+  return { ...doc, sections, measuredClock: sections.length > 0 };
 }
 
 function clampChar(value: number, charCount: number): number {
@@ -472,6 +538,26 @@ function documentClock(doc: ReadAlongDocument): DocumentClock {
   return clock;
 }
 
+export function sectionAtPlayback(doc: ReadAlongDocument, position: ReadAlongPosition) {
+  if (position.mode === "section") {
+    const section = doc.sections.find((item) => item.index === position.sectionIndex);
+    return section ? { section, start: 0 } : null;
+  }
+  if (position.mode !== "full") return null;
+  const clock = documentClock(doc);
+  if (!clock.measured && !clock.timed) return null;
+  const time = Math.max(0, position.currentTime || 0);
+  let low = 0;
+  let high = clock.starts.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (clock.starts[mid]! <= time) low = mid + 1;
+    else high = mid;
+  }
+  const index = Math.max(0, low - 1);
+  return { section: clock.ordered[index]!, start: clock.starts[index]! };
+}
+
 /** Character index in the readable transcript for the current playback position. */
 export function charIndexForPlayback(
   doc: ReadAlongDocument,
@@ -488,25 +574,16 @@ export function charIndexForPlayback(
     if (section) {
       // Per-section files play on their own clock: the element's duration is
       // the file, so the measured full-file clock must not be used here.
-      return sectionCharAtSeconds(section, position.currentTime, position.duration);
+      return sectionCharAtSeconds(section, position.currentTime,
+        position.duration > 0 ? position.duration : section.timing?.durationSeconds ?? 0);
     }
   }
 
   if (position.mode === "full") {
-    const clock = documentClock(doc);
-    if (clock.measured || clock.timed) {
-      const time = Math.max(0, position.currentTime || 0);
-      let low = 0;
-      let high = clock.starts.length;
-      while (low < high) {
-        const mid = (low + high) >>> 1;
-        if (clock.starts[mid]! <= time + 0.001) low = mid + 1;
-        else high = mid;
-      }
-      const index = Math.max(0, low - 1);
-      const section = clock.ordered[index]!;
-      return sectionCharAtSeconds(section, Math.max(0, time - clock.starts[index]!),
-        section.durationSeconds ?? 0);
+    const entry = sectionAtPlayback(doc, position);
+    if (entry) {
+      return sectionCharAtSeconds(entry.section, Math.max(0, position.currentTime - entry.start),
+        entry.section.durationSeconds ?? 0);
     }
   }
 
@@ -572,14 +649,18 @@ export function passageSeekForChar(
       sectionFraction: length > 0 ? sectionSeconds / length : 0,
     };
   }
+  const localDuration = section?.timing?.durationSeconds ?? section?.durationSeconds ?? 0;
+  const localSeconds = section && localDuration > 0
+    ? sectionSecondsAtChar(section, char, localDuration) : null;
   const frac =
     doc.charCount > 0 ? Math.min(1, Math.max(0, charIndex) / doc.charCount) : 0;
   return {
     fullSeconds: null,
     fraction: frac,
     sectionIndex: section?.index ?? null,
-    sectionSeconds: null,
-    sectionFraction: section ? sectionSecondsAtChar(section, char, 1) : null,
+    sectionSeconds: localSeconds,
+    sectionFraction: localSeconds != null ? localSeconds / localDuration
+      : section ? sectionSecondsAtChar(section, char, 1) : null,
   };
 }
 
@@ -601,7 +682,7 @@ export function activeBlockIndex(
   doc: ReadAlongDocument,
   position: ReadAlongPosition
 ): number {
-  if (doc.blocks.length === 0) return -1;
+  if (doc.blocks.length === 0 || position.timingQuality === "unavailable") return -1;
   if (position.mode === "stream" && position.streamCursor == null) return -1;
   const char = charIndexForPlayback(doc, position);
   let low = 0;
