@@ -473,7 +473,7 @@ async function chaptersForReadyJob(job: Record<string, unknown>) {
   const id = String(job.id);
   // Derived OpenRouter overlay, when present and usable. Existing stored
   // chapters remain the fallback and are never overwritten by this.
-  const overlay = await overlayPlaybackChapters(id);
+  const overlay = await overlayPlaybackChapters(id, job.audio_storage_path);
   if (overlay && overlay.length > 0) return overlay;
   const timingPath = playbackChaptersPath(id, job.audio_storage_path);
   const stored = (await readStoredPlaybackChapters(timingPath)) ??

@@ -230,6 +230,30 @@ describe("chapter overlay", () => {
     expect(await readChapterOverlay(JOB_ID)).toBeNull();
   });
 
+  it("keeps a delayed old refresh isolated after a retry", async () => {
+    const oldAudio = `audiobooks/${JOB_ID}/final/old-lease/full.mp3`;
+    const newAudio = `audiobooks/${JOB_ID}/final/new-lease/full.mp3`;
+    let release!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { release = resolve; });
+    const fetchMock = vi.fn(() => response);
+    const oldRefresh = refreshChapterOverlay(JOB_ID, {
+      sections: SECTIONS, sectionStarts: [0, 10], totalSeconds: 30,
+      env: { OPENROUTER_API_KEY: "test" }, fetch: fetchMock,
+    }, { audioPath: oldAudio });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const { clearChapterOverlay } = await import("@/lib/tts/chapter-overlay");
+    await clearChapterOverlay(JOB_ID);
+    await writeChapterOverlay(JOB_ID, {
+      version: 1, source: "openrouter", model: "m", generatedAt: new Date().toISOString(),
+      totalSeconds: 40,
+      chapters: [{ index: 0, title: "New Chapter", startFraction: 0, startSeconds: 0, endSeconds: 40 }],
+    }, newAudio);
+    release(anchorResponse([{ title: "Chapter One", sectionIndex: 0, matchQuote: "Chapter One", kind: "chapter" }]));
+    expect(await oldRefresh).not.toBeNull();
+    expect(await readChapterOverlay(JOB_ID)).toBeNull();
+    expect((await readChapterOverlay(JOB_ID, newAudio))?.chapters[0].title).toBe("New Chapter");
+  });
+
   it("is preferred by the player job route only when stored", async () => {
     const pdfPath = await seedUpload({
       id: "77777777-7777-4777-8777-777777777777",
@@ -291,6 +315,38 @@ describe("chapter overlay", () => {
       "Overlay One",
       "Overlay Two",
     ]);
+    const { execute } = await import("@/lib/turso");
+    const winningAudio = `audiobooks/${JOB_ID}/final/cpu-winner/full.mp3`;
+    const losingAudio = `audiobooks/${JOB_ID}/final/cpu-loser/full.mp3`;
+    const winning = {
+      version: 1 as const, source: "openrouter" as const, model: "m",
+      generatedAt: new Date().toISOString(), totalSeconds: 30,
+      chapters: [{ index: 0, title: "Winning Chapter", startFraction: 0, startSeconds: 0, endSeconds: 30 }],
+    };
+    await writeChapterOverlay(JOB_ID, winning, winningAudio);
+    await execute("UPDATE jobs SET audio_storage_path = ? WHERE id = ?", [winningAudio, JOB_ID]);
+    const readTitles = async () => {
+      const response = await GET(
+        await buildRequest(`/api/jobs/${JOB_ID}`, { userId: USER_A }), routeParams({ id: JOB_ID })
+      );
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      return body.job.chapters.map((chapter: { title: string }) => chapter.title);
+    };
+    expect(await readTitles()).toEqual(["Winning Chapter"]);
+    const { clearChapterOverlay } = await import("@/lib/tts/chapter-overlay");
+    await clearChapterOverlay(JOB_ID, losingAudio);
+    await writeChapterOverlay(JOB_ID, {
+      ...winning, chapters: [{ ...winning.chapters[0], title: "Stale Chapter" }],
+    }, losingAudio);
+    expect(await readTitles()).toEqual(["Winning Chapter"]);
+    const { resetChapterOverlayCacheForTests } = await import("@/lib/tts/chapter-overlay");
+    resetChapterOverlayCacheForTests();
+    expect(await readTitles()).toEqual(["Winning Chapter"]);
+    await execute("UPDATE jobs SET audio_storage_path = ? WHERE id = ?", [
+      `audiobooks/${JOB_ID}/final/new-lease/full.mp3`, JOB_ID,
+    ]);
+    expect(await readTitles()).toEqual(["Fallback One", "Fallback Two"]);
     const row = await jobRow(JOB_ID);
     expect(row?.status).toBe("ready");
   });

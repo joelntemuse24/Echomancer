@@ -675,19 +675,19 @@ function unwrapJson(raw: string): unknown {
   return JSON.parse(text);
 }
 
-export function parseAnchorResponse(content: string): ChapterAnchor[] {
+export function parseAnchorResponse(content: string): ChapterAnchor[] | null {
   let parsed: unknown;
   try {
     parsed = unwrapJson(content);
   } catch {
-    return [];
+    return null;
   }
   const rows = Array.isArray(parsed)
     ? parsed
     : parsed && typeof parsed === "object"
       ? (parsed as { chapters?: unknown }).chapters
       : null;
-  if (!Array.isArray(rows)) return [];
+  if (!Array.isArray(rows)) return null;
   const out: ChapterAnchor[] = [];
   for (const row of rows) {
     const clean = sanitizeAnchorRow(row);

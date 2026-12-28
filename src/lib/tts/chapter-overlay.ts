@@ -40,8 +40,12 @@ export interface ChapterOverlay {
   totalSeconds: number;
 }
 
-export function chapterOverlayPath(jobId: string): string {
-  return `audiobooks/${jobId}/${CHAPTER_OVERLAY_NAME}`;
+export function chapterOverlayPath(jobId: string, audioPath?: unknown): string {
+  const root = `audiobooks/${jobId}`;
+  const prefix = typeof audioPath === "string" && audioPath.startsWith(`${root}/final/`)
+    ? audioPath.slice(0, audioPath.lastIndexOf("/"))
+    : root;
+  return `${prefix}/${CHAPTER_OVERLAY_NAME}`;
 }
 
 function finitePositive(value: unknown): value is number {
@@ -122,21 +126,22 @@ export function resetChapterOverlayCacheForTests(): void {
   overlayCache.clear();
 }
 
-export async function readChapterOverlay(jobId: string): Promise<ChapterOverlay | null> {
-  const cached = overlayCache.get(jobId);
+export async function readChapterOverlay(jobId: string, audioPath?: unknown): Promise<ChapterOverlay | null> {
+  const key = chapterOverlayPath(jobId, audioPath);
+  const cached = overlayCache.get(key);
   if (cached) {
     const ttl = cached.overlay ? OVERLAY_HIT_TTL_MS : OVERLAY_MISS_TTL_MS;
     if (Date.now() - cached.at < ttl) return cached.overlay;
   }
   try {
-    const buf = await downloadFile(chapterOverlayPath(jobId));
+    const buf = await downloadFile(key);
     const overlay = parseChapterOverlay(buf.toString("utf-8"));
-    rememberOverlay(jobId, overlay);
+    rememberOverlay(key, overlay);
     return overlay;
   } catch {
     // A missing object throws the same way a corrupt one does; both mean
     // "no usable overlay". The negative cache keeps the next poll free.
-    rememberOverlay(jobId, null);
+    rememberOverlay(key, null);
     return null;
   }
 }
@@ -282,15 +287,17 @@ export async function buildChapterOverlay(
 
 export async function writeChapterOverlay(
   jobId: string,
-  overlay: ChapterOverlay
+  overlay: ChapterOverlay,
+  audioPath?: unknown
 ): Promise<void> {
+  const key = chapterOverlayPath(jobId, audioPath);
   await uploadFile(
-    `audiobooks/${jobId}`,
+    key.slice(0, key.lastIndexOf("/")),
     CHAPTER_OVERLAY_NAME,
     Buffer.from(JSON.stringify(overlay), "utf8"),
     "application/json"
   );
-  rememberOverlay(jobId, overlay);
+  rememberOverlay(key, overlay);
 }
 
 /**
@@ -298,10 +305,11 @@ export async function writeChapterOverlay(
  * and timings; an overlay from the previous attempt would otherwise shadow
  * them until the next refresh writes a new one.
  */
-export async function clearChapterOverlay(jobId: string): Promise<void> {
-  overlayCache.delete(jobId);
+export async function clearChapterOverlay(jobId: string, audioPath?: unknown): Promise<void> {
+  const key = chapterOverlayPath(jobId, audioPath);
+  overlayCache.delete(key);
   try {
-    await deleteFile(chapterOverlayPath(jobId));
+    await deleteFile(key);
   } catch {
     /* missing object or storage error: the next refresh is authoritative */
   }
@@ -316,13 +324,13 @@ export async function clearChapterOverlay(jobId: string): Promise<void> {
 export async function refreshChapterOverlay(
   jobId: string,
   input: BuildChapterOverlayInput,
-  opts?: { log?: (message: string) => void }
+  opts?: { log?: (message: string) => void; audioPath?: string }
 ): Promise<ChapterOverlay | null> {
   const log = opts?.log ?? (() => {});
   try {
     const overlay = await buildChapterOverlay(input);
     if (!overlay) return null;
-    await writeChapterOverlay(jobId, overlay);
+    await writeChapterOverlay(jobId, overlay, opts?.audioPath);
     log(
       `[Job ${jobId}] chapter overlay written source=${overlay.source} chapters=${overlay.chapters.length} model=${overlay.model}`
     );
@@ -343,9 +351,10 @@ export async function refreshChapterOverlay(
  * `playback-chapters.json` / outline fallback.
  */
 export async function overlayPlaybackChapters(
-  jobId: string
+  jobId: string,
+  audioPath?: unknown
 ): Promise<TimedChapter[] | null> {
-  const overlay = await readChapterOverlay(jobId);
+  const overlay = await readChapterOverlay(jobId, audioPath);
   if (!overlay || overlay.chapters.length === 0) return null;
   return overlay.chapters;
 }

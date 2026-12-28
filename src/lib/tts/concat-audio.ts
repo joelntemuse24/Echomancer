@@ -629,7 +629,7 @@ export async function materializeFullAudiobook(
         typeof opts?.crossfadeMs === "number" ? opts.crossfadeMs : resolveConcatCrossfadeMs();
       try {
         // A re-finalize invalidates the previous attempt's derived overlay.
-        await clearChapterOverlay(jobId);
+        await clearChapterOverlay(jobId, `${outputPrefix}/full.mp3`);
         const outline = await loadFrozenSectionOutline(jobId);
         const spans = outline ? chapterSpansFromSections(outline) : [];
         // sectionStarts inside the join follow file order. Chapter spans
@@ -793,7 +793,7 @@ export async function materializeFullAudiobook(
               joinKinds: ready.map((segment) => opts?.joinKinds?.[segment.index]),
               crossfadeMs: fadeMs,
             },
-            { log: (message) => console.log(message) }
+            { log: (message) => console.log(message), audioPath: streamed.storagePath }
           );
           const waitMs = chapterOverlayWaitMs();
           if (waitMs > 0) {

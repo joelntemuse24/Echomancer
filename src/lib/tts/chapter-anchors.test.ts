@@ -411,12 +411,30 @@ describe("detectChapterAnchors", () => {
     expect(detected).toBeNull();
   });
 
+  it.each(["invalid JSON", "{}", '{"chapters":null}'])("rejects a malformed later batch %s", async (content) => {
+    const text = "Chapter One\n\n" + "The harbor was quiet after the rain. ".repeat(50);
+    const sections = [0, 1].map((index) => ({
+      index, charStart: index * text.length, charEnd: (index + 1) * text.length, text,
+    }));
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: {
+        content: JSON.stringify({ chapters: [{ title: "Chapter One", sectionIndex: 0, matchQuote: "Chapter One", kind: "chapter" }] }),
+      } }] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content } }] })));
+    const result = await detectChapterAnchors(sections, {
+      env: { OPENROUTER_API_KEY: "test" }, fetch: fetchMock, maxPacketChars: 501,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result).toBeNull();
+  });
+
   it("parses array and fenced JSON replies defensively", () => {
     expect(
       parseAnchorResponse('```json\n{"chapters":[{"title":"Chapter One","sectionIndex":0,"matchQuote":"Chapter One","kind":"chapter"}]}\n```')
     ).toHaveLength(1);
     expect(parseAnchorResponse("[{\"title\":\"Chapter One\",\"sectionIndex\":0,\"matchQuote\":\"Chapter One\",\"kind\":\"chapter\"}]")).toHaveLength(1);
-    expect(parseAnchorResponse("{}")).toEqual([]);
-    expect(parseAnchorResponse("]")).toEqual([]);
+    expect(parseAnchorResponse("{}")).toBeNull();
+    expect(parseAnchorResponse("]")).toBeNull();
+    expect(parseAnchorResponse('{"chapters":[]}')).toEqual([]);
   });
 });
