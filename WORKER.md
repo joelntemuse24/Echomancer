@@ -275,9 +275,10 @@ local Whisper installation, with word timestamps enabled only for this work. One
 alignment runs at a time; audio generation does not wait for it. The worker caches
 compact, versioned JSON alongside the audiobook in R2. Previously generated take-home
 books with their section audio and script still stored can get timings without being
-narrated again. The player labels estimates when timestamps or the exact media clock
-are unavailable; direct live streams use measured window durations but do not have
-sentence timestamps. The application and the VM worker both need the updated code.
+narrated again. Only standalone sections with complete timestamps can show exact timing.
+The assembled file remains approximate because its joins can trim silence. Published
+live copies use estimated cues because they can contain an older take; direct live
+streams use measured window durations without sentence timestamps. The application and the VM worker both need the updated code.
 
 
 `WORKER=1` marks the process as the Whole-book host (mastering gate,

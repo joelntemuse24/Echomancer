@@ -677,23 +677,23 @@ export async function seekAttachedLivePart(opts: {
   play: boolean;
   extend: boolean;
   listenerPaused?: boolean;
+  stillSeeking?: () => boolean;
 }): Promise<boolean> {
-  if (!opts.extend) {
-    opts.audio.currentTime = opts.at;
-    return true;
+  if (opts.extend) {
+    await syncLivePlayback({
+      audio: opts.audio,
+      playlistUrl: `/api/storage/audiobooks/${opts.jobId}/live.m3u8`,
+      jobId: opts.jobId,
+      resumeAt: opts.at,
+      play: opts.play,
+      listenerPaused: opts.listenerPaused,
+    });
+    if (!liveSessionAttached(opts.audio) || liveBufferedSeconds(opts.audio) + 0.05 < opts.at) return false;
   }
-  await syncLivePlayback({
-    audio: opts.audio,
-    playlistUrl: `/api/storage/audiobooks/${opts.jobId}/live.m3u8`,
-    jobId: opts.jobId,
-    resumeAt: opts.at,
-    play: opts.play,
-    listenerPaused: opts.listenerPaused,
-  });
-  if (!liveSessionAttached(opts.audio)) return false;
-  if (liveBufferedSeconds(opts.audio) + 0.05 < opts.at) return false;
+  if (opts.stillSeeking?.() === false) return false;
   opts.audio.currentTime = opts.at;
-  return true;
+  // Transcript taps have a file fallback if the browser ignored or clamped the seek.
+  return !opts.stillSeeking || Math.abs(opts.audio.currentTime - opts.at) <= 0.5;
 }
 
 /**

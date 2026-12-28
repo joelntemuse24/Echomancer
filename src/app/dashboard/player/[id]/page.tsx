@@ -372,6 +372,8 @@ function PlayerPageInner({ id }: { id: string }) {
    * change that resets the element can store that time instead of 0.
    */
   const pendingChapterSeekRef = useRef<PendingChapterSeek | null>(null);
+  const transcriptSeekRef = useRef(0);
+  const transcriptFallbackRef = useRef<string | null>(null);
   const pendingSeekTimerRef = useRef<number | null>(null);
   /**
    * The expiry dropped a target that was not the start of the file.
@@ -1143,6 +1145,10 @@ function PlayerPageInner({ id }: { id: string }) {
     if (forceStream || forceSegments || jobStatus !== "ready" ||
         jobKind === "stream" || !job?.audio_url || !audioUrl) return;
     if (liveSessionAttached(audioRef.current)) return;
+    // Keep the section explicitly chosen by a transcript seek. An automatic
+    // handoff here would overwrite its pending seek before metadata arrives.
+    if (samePlaybackSource(transcriptFallbackRef.current, audioUrl)) return;
+    transcriptFallbackRef.current = null;
     const fullUrl = versionedAudioUrl(job.audio_url, job.updated_at);
     if (!fullUrl) return;
     const playingNow = audioRef.current;
@@ -1825,12 +1831,13 @@ function PlayerPageInner({ id }: { id: string }) {
     const segment = readyTranscriptSegments.get(index);
     return segment ? transcriptTimingKey(id, index, segment.path, segment.durationSeconds) : null;
   };
-  const currentTimingKey = activeIndex == null ? null : timingKey(activeIndex);
-  const nextTimingKey = activeIndex == null ? null : timingKey(activeIndex + 1);
+  const currentTimingKey = onLiveTranscript || activeIndex == null ? null : timingKey(activeIndex);
+  const nextTimingKey = onLiveTranscript || activeIndex == null ? null : timingKey(activeIndex + 1);
   const timings = useTranscriptTiming(id, activeIndex, currentTimingKey,
     activeIndex == null ? null : activeIndex + 1, nextTimingKey);
   const timedTranscript = useMemo(() => {
-    if (!playbackDoc || isStreamMode) return playbackDoc;
+    // Published live parts can retain an older take after a section is replaced.
+    if (!playbackDoc || isStreamMode || onLiveTranscript) return playbackDoc;
     return {
       ...playbackDoc,
       sections: playbackDoc.sections.map((section) => {
@@ -1840,12 +1847,13 @@ function PlayerPageInner({ id }: { id: string }) {
         return { ...section, timing };
       }),
     };
-  }, [id, isStreamMode, playbackDoc, readyTranscriptSegments, timings]);
+  }, [id, isStreamMode, onLiveTranscript, playbackDoc, readyTranscriptSegments, timings]);
   const alignedSection = activeIndex == null ? null : timedTranscript?.sections.find((section) => section.index === activeIndex);
+  const alignedSegment = activeIndex == null ? null : readyTranscriptSegments.get(activeIndex);
   const fullyAligned = Boolean(alignedSection?.timing && alignedSection.sentences.length > 0 &&
     alignedSection.timing.cues.length === alignedSection.sentences.length &&
-    (playbackPosition.mode === "section" || playbackDoc?.measuredClock) &&
-    (!onLiveTranscript || liveParts));
+    playbackPosition.mode === "section" && alignedSegment &&
+    samePlaybackSource(audioUrl, `/api/storage/${alignedSegment.path}`));
   const readAlongPosition: ReadAlongPosition = {
     ...playbackPosition,
     timingQuality: !audioUrl || jobStatus === "failed" || jobStatus === "cancelled" ||
@@ -2051,8 +2059,10 @@ function PlayerPageInner({ id }: { id: string }) {
     if (isStreamMode || !timedTranscript || !transcript) return;
     const audio = audioRef.current;
     if (!audioUrl) return;
+    const request = ++transcriptSeekRef.current;
     const targetSection = transcript.sections.find((section) => charIndex >= section.charStart && charIndex < section.charEnd);
-    const onLiveParts = Boolean(sectionPartsDoc && audio && liveSessionAttached(audio));
+    const live = liveSessionAttached(audio);
+    const onLiveParts = Boolean(sectionPartsDoc && live);
     const outsideLiveParts = onLiveParts && targetSection != null &&
       !timedTranscript.sections.some((section) => section.index === targetSection.index);
     const seekDocument = outsideLiveParts ? transcript : timedTranscript;
@@ -2067,33 +2077,34 @@ function PlayerPageInner({ id }: { id: string }) {
       job?.duration_seconds && job.duration_seconds > 0
         ? Math.max(knownDuration, job.duration_seconds)
         : knownDuration;
-    const onSection = !onLiveTranscript && audioUrl.includes("/sections/");
-    const sectionFraction = seek.sectionFraction ?? 0;
-    if ((outsideLiveParts || (onSection && seek.sectionIndex !== segmentIndex)) && seek.sectionIndex != null) {
-      const seg = readyByIndex(job?.segments).get(seek.sectionIndex);
-      if (!seg) return;
-      const span = spans.find((item) => item.index === seek.sectionIndex);
-      if (span) {
-        rememberBookRef.current(span.startSeconds + sectionFraction * span.durationSeconds, "seek", null);
-      }
-      armPendingSeekRef.current({
-        seconds: null,
-        fraction: sectionFraction,
-        charIndex,
-        document: seekDocument,
-        bookSeconds: span
-          ? span.startSeconds + sectionFraction * span.durationSeconds
-          : null,
-        sectionIndex: seek.sectionIndex,
-      });
+    const onSection = !live && audioUrl.includes("/sections/");
+    const openReadySection = () => {
+      const index = targetSection?.index;
+      const currentJob = jobRef.current;
+      if (index == null || currentJob?.id !== id) return;
+      const seg = readyByIndex(currentJob.segments).get(index);
+      const nextUrl = seg ? playbackUrlForStatus(currentJob.status,
+        withPlaybackGrant(`/api/storage/${seg.path}`, currentJob.playback_grant)) : null;
+      if (!nextUrl) return;
+      // Recalculate on the destination section's clock, not the live playlist clock.
+      const localDoc = live ? transcript : seekDocument;
+      const fraction = passageSeekForChar(localDoc, charIndex).sectionFraction ?? 0;
+      const span = spansRef.current.find((item) => item.index === index);
+      const bookSeconds = span ? span.startSeconds + fraction * span.durationSeconds : null;
+      if (bookSeconds != null) rememberBookRef.current(bookSeconds, "seek", null);
+      armPendingSeekRef.current({ seconds: null, fraction, charIndex, document: localDoc, bookSeconds, sectionIndex: index });
+      listenerPausedRef.current = false;
       playAfterLoadRef.current = true;
-      setSegmentIndex(seek.sectionIndex);
+      setSegmentIndex(index);
       setCurrentTime(0);
-      releaseLiveSession(
-        audio,
-        span ? span.startSeconds + sectionFraction * span.durationSeconds : undefined
-      );
-      setAudioUrl(`/api/storage/${seg.path}`);
+      waitingForNextRef.current = false;
+      if (live) transcriptFallbackRef.current = nextUrl;
+      releaseLiveSession(audio, bookSeconds ?? undefined);
+      setAudioUrl(nextUrl);
+    };
+    if (outsideLiveParts || (live && !onLiveParts && targetSection) ||
+        (onSection && targetSection && targetSection.index !== segmentIndex)) {
+      openReadySection();
       return;
     }
     const seconds = onSection
@@ -2109,13 +2120,24 @@ function PlayerPageInner({ id }: { id: string }) {
             : null;
         })()
       : (seek.fullSeconds ?? (totalDur > 0 ? seek.fraction * totalDur : null));
-    if (onLiveParts && audio && seconds != null && seconds > liveBufferedSeconds(audio) + 0.05) {
+    if (onLiveParts && audio && seconds != null) {
+      const extend = seconds > liveBufferedSeconds(audio) + 0.05;
+      const token = liveAttachToken(audio);
+      const stillSeeking = () => request === transcriptSeekRef.current && audioRef.current === audio &&
+        jobRef.current?.id === id && liveAttachToken(audio) === token && !listenerPausedRef.current;
       listenerPausedRef.current = false;
-      void seekAttachedLivePart({ audio, jobId: id, at: seconds, play: true, extend: true, listenerPaused: false })
+      void seekAttachedLivePart({ audio, jobId: id, at: seconds, play: true, extend, listenerPaused: false, stillSeeking })
+        .catch(() => false)
         .then((placed) => {
-          if (!placed) return;
+          if (!stillSeeking()) return;
+          if (!placed) {
+            openReadySection();
+            return;
+          }
+          retargetLiveResume(audio, seconds, true);
           setCurrentTime(seconds);
           rememberBookRef.current(seconds, "seek", null);
+          if (audio.paused) startAudio(audio);
         });
       return;
     }
@@ -2125,7 +2147,7 @@ function PlayerPageInner({ id }: { id: string }) {
     }
     if (!audio || audio.readyState < 1 || seconds == null) {
       armPendingSeekRef.current(onSection
-        ? { seconds, fraction: sectionFraction, charIndex, document: seekDocument }
+        ? { seconds, fraction: seek.sectionFraction ?? 0, charIndex, document: seekDocument }
         : { seconds, fraction: seek.fraction });
       playAfterLoadRef.current = true;
       if (seconds != null) {

@@ -52,16 +52,19 @@ export function useTranscriptTiming(
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
         });
         if (response.status === 200) timing = parseTiming(await response.json());
-        else if ([202, 429, 503].includes(response.status) && ++attempts < 12 && !controller.signal.aborted) {
-          timer = setTimeout(() => void read(), Math.min(10_000, attempts * 2_000));
+        else if ([202, 429, 503].includes(response.status)) {
+          if (++attempts < 12 && !controller.signal.aborted) {
+            timer = setTimeout(() => void read(), Math.min(10_000, attempts * 2_000));
+          }
+          // Keep estimates for this visit, but let a reopened transcript retry.
           return;
         }
       } catch {
         if (controller.signal.aborted) return;
         if (++attempts < 12) {
           timer = setTimeout(() => void read(), Math.min(10_000, attempts * 2_000));
-          return;
         }
+        return;
       }
       if (!controller.signal.aborted) setCache((previous) => {
         const entries = Object.entries(previous);

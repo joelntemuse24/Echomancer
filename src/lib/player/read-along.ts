@@ -65,7 +65,6 @@ export interface ReadAlongDocument {
   blocks: TranscriptBlock[];
   charCount: number;
   sections: TranscriptSection[];
-  measuredClock?: boolean;
 }
 
 export type ReadAlongMode = "full" | "section" | "stream";
@@ -455,7 +454,7 @@ export function buildReadAlongDocument(input: {
     }));
     const text = parts.join("");
     const blocks = withSectionIndex(blocksFromReadable(text), sections);
-    return { blocks, charCount: text.length, sections, measuredClock: completeMeasuredClock(ranges.length, measured) };
+    return { blocks, charCount: text.length, sections };
   }
 
   const text = (input.contentText || "").replace(/\r\n/g, "\n").trim();
@@ -480,7 +479,7 @@ export function withSectionPartsClock(
     sections.push({ ...section, startSeconds: start, durationSeconds: part.seconds });
     start += part.seconds;
   }
-  return { ...doc, sections, measuredClock: sections.length > 0 };
+  return { ...doc, sections };
 }
 
 function clampChar(value: number, charCount: number): number {

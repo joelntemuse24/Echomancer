@@ -84,7 +84,7 @@ export async function requestTranscriptTiming(jobId: string, index: number): Pro
   if (cached) return cached.cues.length ? { status: "ready", timing: cached } : { status: "unavailable" };
   if (!localWhisperAvailable()) return { status: "unavailable" };
   if (queued.has(key) || running === key) return { status: "pending" };
-  if ((retryAfter.get(key) ?? 0) > Date.now()) return { status: "unavailable" };
+  if ((retryAfter.get(key) ?? 0) > Date.now()) return { status: "pending" };
   if (queued.size >= MAX_QUEUE) return { status: "pending" };
   retryAfter.delete(key);
   queued.set(key, async () => {
