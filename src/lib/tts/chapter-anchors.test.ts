@@ -269,7 +269,7 @@ describe("dedup and ordering", () => {
 describe("detectChapterAnchors", () => {
   it("returns null when OPENROUTER_API_KEY is unset or the feature is disabled", async () => {
     expect(chapterAnchorConfig({} as NodeJS.ProcessEnv)).toBeNull();
-    expect(chapterAnchorConfig({ OPENROUTER_API_KEY: "sk-or-test" } as NodeJS.ProcessEnv)?.model).toBeTruthy();
+    expect(chapterAnchorConfig({ OPENROUTER_API_KEY: "sk-or-test" } as NodeJS.ProcessEnv)?.model).toBe("qwen/qwen4-35b-a3b");
     expect(
       chapterAnchorConfig({
         OPENROUTER_API_KEY: "sk-or-test",

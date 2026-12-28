@@ -1574,7 +1574,7 @@ FISH_API_KEY=... # Leftover Fish books, Clara, and fish-narrator. Not used to cr
 # Derived chapter overlay (chapter-overlay.json) after finalize. Uses the same
 # OPENROUTER_API_KEY; unset/disabled means the stored chapters are the only source.
 # CHAPTER_ANCHOR_ENABLED=0 # opt out of the overlay even with OPENROUTER_API_KEY set
-# CHAPTER_ANCHOR_MODEL=openai/gpt-4o-mini # OpenRouter model for anchor detection
+# CHAPTER_ANCHOR_MODEL=qwen/qwen4-35b-a3b # OpenRouter model for anchor detection
 # CHAPTER_ANCHOR_TIMEOUT_MS=30000 # per-request timeout, 500–120000
 # CHAPTER_ANCHOR_RETRY_MS=1500 # delay before the one retry, 0–30000
 # CHAPTER_ANCHOR_PACKET_CHARS=18000 # packet budget per model request, 1000–80000
