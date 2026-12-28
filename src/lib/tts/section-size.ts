@@ -5,13 +5,7 @@
  * and the limits differ by an order of magnitude. The catalog value is
  * authoritative when present; these fallbacks keep unknown models from being
  * sent a whole chapter.
- *
- * Google Cloud TTS is special: the 5000 cap is UTF-8 **bytes of the final
- * SSML**, not speakable char count. Whole-book packing uses
- * `googleSynthesisSsmlUtf8Bytes` with {@link GOOGLE_SSML_HARD_MAX_BYTES}.
  */
-
-import { GOOGLE_SSML_HARD_MAX_BYTES } from "@/lib/tts/ssml-pauses";
 
 /** Hosted Fish S2 target. Tagged script must stay under Fish’s ~10k limit. */
 export const FISH_TARGET_CHARS = 8000;
@@ -140,13 +134,13 @@ function hardMaxForTargetLocal(targetChars: number): number {
  */
 export const FISH_EVEN_PACK_MIN_CHARS = 1500;
 
-/** Edge/Google whole-book target: one wave of this many sections when the book fits. */
+/** Edge whole-book target: one wave of this many sections when the book fits. */
 export const EDGE_GOOGLE_PACK_SECTIONS = 8;
 /** Do not slice a short book into stubs below a paragraph. */
 export const EDGE_GOOGLE_PACK_MIN_CHARS = 1500;
 
 /**
- * Per-section target for Edge and Google. `ceil(chars / 8)`, floored at
+ * Per-section target for Edge. `ceil(chars / 8)`, floored at
  * {@link EDGE_GOOGLE_PACK_MIN_CHARS} and capped at the voice's existing max
  * (4,000 for Standard). The packer still breaks on a paragraph or sentence.
  */
@@ -196,7 +190,6 @@ const MODEL_LIMITS = [
   { engine: "fish", matches: ["fish", "s2.1-pro"], maxChars: FISH_TARGET_CHARS },
   { engine: "edge", matches: ["edge"], maxChars: 2000 },
   { engine: "sowell", matches: ["sowell/"], maxChars: 2000 },
-  { engine: "google", matches: ["google/en-"], maxChars: 4500 },
   { engine: "minimax", matches: ["minimax"], maxChars: 2000 },
   { engine: "zonos", matches: ["zonos"], maxChars: 350 },
   { engine: "elevenlabs", matches: ["elevenlabs"], maxChars: 2000 },
@@ -217,9 +210,6 @@ export function hardMaxCharsForModel(opts: {
   if (provider === "fish" || model.includes("s2.1-pro") || model.includes("fish-audio")) {
     return FISH_HARD_MAX_CHARS;
   }
-  if (provider === "google" || model.startsWith("google/en-")) {
-    return GOOGLE_SSML_HARD_MAX_BYTES;
-  }
   if (
     provider === "sowell" ||
     provider === "heart" ||
@@ -233,7 +223,7 @@ export function hardMaxCharsForModel(opts: {
 
 /**
  * Drop a baseline catalog ceiling when the stored job provider is different,
- * so a Fish row is not capped by an Edge or Google card.
+ * so a Fish row is not capped by an Edge card.
  */
 export function catalogMaxForStoredProvider(opts: {
   storedProvider?: string | null;

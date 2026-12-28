@@ -81,13 +81,13 @@ here is not a live-host probe. Read each claim as one of these:
 
 - This refresh did not render a book, run tests or lint, or call a live
   endpoint. Refreshed claims are taken from source at `d790899a` (#520). The
-  other verification limits below are carried forward from earlier audits.
+  dead-path cleanup removed test-only and Google/S2-era code; the other
+  verification limits below are carried forward from earlier audits.
 - Which Modal image versions are deployed, and which `*_ENABLED` voice
   flags are set on Vercel and the VM. Source defaults are stated; live
   values are not.
 - Snapshot coverage per GPU type. The runbook's rule is 2–3 snapshots per GPU
-  type, judged by wall-clock restore (`placement_kind`), not by
-  `boot=restored`.
+  type, judged by wall-clock restore, not by `boot=restored`.
 - Job `75944dc9` (2026-11-06) was not regenerated. The code stops a *new*
   book from being assembled that way; it does not repair that file.
 
@@ -378,12 +378,12 @@ src/
       log/                     # Client failure reports
       health/
   lib/
-    auth/                      # session, guard, google, authjs, email-login, …
+    auth/                      # session, guard, google, authjs, email-login, playback-grant, app-handoff, …
     billing/                   # plans, guard, store, stripe, stripe-events
     features/                  # studio.ts, studio-gate.ts (NEXT_PUBLIC_STUDIO_ENABLED)
     studio/                    # audition, prefetch
     rate-limit.ts
-    jobs/                      # serialize, worker-auth, takehome-dispatch, takehome-identity, direct-download, …
+    jobs/                      # serialize, worker-auth, takehome-dispatch, takehome-identity, takehome-fairness, direct-download, …
     turso.ts + turso/          # jobs, uploads, cloned-voices, clone-uploads
     storage/ + r2-storage.ts
     uploads/, text-extraction.ts, document-formats.ts, source-text.ts, blocks.ts, …
@@ -392,7 +392,7 @@ src/
     capacity/                  # shared warm holds (warm.ts, client.ts)
     player/                    # playback-speed, player-prefs, media-session, native-media-session, shell-resume, audio-start, …
     nav/, library/, operator/, youtube/, modal/
-    tts/                       # whole synthesis stack (catalog, providers, process-job, mastering, chapter-overlay, chapter-anchors, …)
+    tts/                       # whole synthesis stack (catalog, providers, process-job, mastering, master-chain, chapter-overlay, chapter-anchors, kokoro-pool, kokoro-inflight, kokoro-prewarm, section-concurrency, slot-fairness, voice-eq, delivery-settings, narration-pace, …)
     tts/stt/                   # local-whisper, transcript-timing (word-timestamp alignment)
   components/                  # playback-provider (shell + MiniPlayer), player-*, read-along-*, auth-controls, …
   hooks/                       # use-audio-start, use-playback-speed, use-playback-resume, use-transcript-timing, useAudioProcessor
@@ -670,7 +670,7 @@ Statuses used in practice: `queued`, `waiting`, `processing`, `ready`, `failed`,
 `idx_users_google_sub` index — SQLite cannot ADD a UNIQUE / NOT NULL column.
 
 The migrator also creates `library_folders` (with `jobs.library_folder_id`),
-`youtube_clips`, `takehome_create_keys`, `modal_gpu_leases`, `provider_slots`,
+`youtube_clips`, `takehome_create_keys`, `provider_slots`,
 `takehome_fairness`, `provider_throttle`, `capacity_warms`, `remote_calls`,
 `remote_brake`, and `cpu_tasks`.
 
@@ -1015,10 +1015,10 @@ tags: it changes variance on untagged sentences too, and fish-speech
 stronger. While the performance flag is on, the section cache hashes the
 spoken script and the variant gains `-perf` / `fish-performance-v1`, so
 a plain take and a tagged take do not collide. With the flag off the
-key stays the frozen section text and `fish-plain-v1`. Edge, Google,
-Kokoro, and Paradee stay on their own scripts.
+key stays the frozen section text and `fish-plain-v1`. Edge, Kokoro, and
+Paradee stay on their own scripts.
 
-`toFishNarrationScript` is the Edge / Google pause IR. It:
+`toFishNarrationScript` is the Edge pause IR. It:
 
 - puts `[long-break]` after headings and between paragraphs
 - drops a scene-break line (`***` / `---`) instead of speaking it
@@ -1046,16 +1046,14 @@ Listen (`/api/tts/live`) resolve the same knobs from the book / sample plus
 concat only.
 
 `narrationScriptForSynthesis(text, providerId, { deliveryPrefix, pauseStyle })`
-sends Fish the cleaned words with no square-bracket cues. Edge and Google
-still get `[break]` / `[long-break]`. OpenRouter / Gemini / Grok stay
-untagged — they would speak the words.
-Google maps those pause tags to SSML `<break time="300ms" />` /
-`<break time="700ms" />` in `ssml-pauses.ts`. Edge Read Aloud rejects
-custom `<break>` markup (websocket 1007 "SSML is invalid"), so the same
-IR becomes punctuation breaths inside the stock speak/voice/prosody
-envelope. Rate / `speakingRate` stay unchanged.
+sends Fish the cleaned words with no square-bracket cues. Edge still gets
+`[break]` / `[long-break]`. OpenRouter / Gemini / Grok stay untagged — they
+would speak the words. Edge Read Aloud rejects custom `<break>` markup
+(websocket 1007 "SSML is invalid"), so `ssml-pauses.ts` maps the same IR to
+punctuation breaths (`…` for `[break]`, a blank line for `[long-break]`)
+inside the stock speak/voice/prosody envelope. Rate stays unchanged.
 
-Fish whole-book, Live Listen, and Live Stream send cleaned words with no square-bracket cues. Headings are their own paragraph with ending punctuation. A book's own square brackets become parentheses before Fish synthesis. The published S2 allowlist (`fish-s2-cues.ts`) is what we drop, so a leftover tag is not spoken as a word. Edge still inserts `[break]` / `[long-break]` and strips every other square cue. The Google SSML mapper in `ssml-pauses.ts` still exists for the retired packer and its tests; Google Cloud TTS is not called. Fish section MP3s use cache variant `fish-plain-v1`. An OmniVoice clone uses `omnivoiceCacheVariant`. A Fish clone uses `fish-plain-v1`, or `fish-performance-v1` while `FISH_S2_PERFORMANCE` is on. There is no `drama-3` variant. Edge and Google-shaped pause scripts stay `fish-cues-oneshot-v1`. Paradee uses `paradee-paragraph-v1`. An older cued take is not replayed. Picker previews speak `PREVIEW_TEXT`.
+Fish whole-book, Live Listen, and Live Stream send cleaned words with no square-bracket cues. Headings are their own paragraph with ending punctuation. A book's own square brackets become parentheses before Fish synthesis. The published S2 allowlist (`fish-s2-cues.ts`) is what we drop, so a leftover tag is not spoken as a word. Edge still inserts `[break]` / `[long-break]` and strips every other square cue. Fish section MP3s use cache variant `fish-plain-v1`. An OmniVoice clone uses `omnivoiceCacheVariant`. A Fish clone uses `fish-plain-v1`, or `fish-performance-v1` while `FISH_S2_PERFORMANCE` is on. There is no `drama-3` variant. Edge pause scripts stay `fish-cues-oneshot-v1`. Paradee uses `paradee-paragraph-v1`. An older cued take is not replayed. Picker previews speak `PREVIEW_TEXT`.
 
 The operator page at `/dashboard/player/[id]/markup` shows that Fish text for an allowlisted operator. It does not include the owner's email, name, or user id.
 
@@ -1408,7 +1406,7 @@ for that one recovery.
 | `listCatalogVoices(filters)` | Slim catalog. Until Esther's endpoint is set: Drew (`drew`), Ava, Libby, and Arthur when ready, then Walter (`sowell`) when its endpoint is set. After that: Drew, Esther (`heart`), and Arthur, then Walter. Clones are merged in the voices API. Echomancer Andrew (`echomancer-andrew`), Andrew (`standard`), and Ryan stay unlisted and still resolve for stored books. A new request that names Ava or Libby uses Esther only once that endpoint is set, and stays on Edge until then. A new request that names Ryan uses Arthur only once that endpoint is set. A new request that names Echomancer Andrew uses Drew |
 | `getCatalogVoice(id)` | Static / `clone:…` (user-scoped) / live `or:…` / legacy `fish-narrator` |
 | `getDefaultCatalogVoice()` | Drew (`drew`). A no-voice request is 503 `DREW_NOT_CONFIGURED` when that endpoint is unset |
-| `isVoiceAvailable(voice, hdEnabled)` | Hide HD unless gate allows (fish clones always listed) |
+| `isVoiceAvailable(voice)` | Hide HD voices (`isHdVoice`); fish clones are always listed |
 
 Drew's Kokoro pack is pinned to tensor index 300 when the voice loads
 (`pin_style` in `scripts/sowell/style.py`). Infer still reads
@@ -1481,7 +1479,7 @@ miss does not POST the contour to the ONNX CPU fleet.
 | `tts/clone-provider-pin.ts` | Pin parsing and the new-book engine choice. New books are `omnivoice` or `fish`. |
  | `tts/omnivoice-dispatch.ts` | The OmniVoice batch chain. `opening` is true while fewer than `OMNIVOICE_OPENING_SOLO_SECTIONS` sections have been **delivered** (rows returned, or cached rows a stage handed back), so the call the listener is waiting on renders one row. Counting GPU POSTs instead declared the follow-up a head while the previous body was still being capped, which batched a page behind an opener that was not playable yet. |
 | `tts/omnivoice-reference.ts` | One stored reference per clone: the cut, the Cohere transcript and the measured pace. `prepareCloneReferenceForUse` starts it when the clone is saved and when a take-home book is created — inline on the worker, and from Vercel only after `POST /clone-reference-prep` is accepted (202). The caller does not need `OMNIVOICE_TTS_URL`. `isCurrent` rebuilds after an `OMNIVOICE_REFERENCE_VERSION` bump with no book-side work. |
-| `cpu/section-publish.ts` | `commitSectionAudio` publishes one section. For `playNow` opening sections (OmniVoice, and Kokoro sections 0 and 1), it publishes a container-encoded MP3 as-is. An OmniVoice take marked `premastered` is also published as-is on later sections. Otherwise OmniVoice runs local `masterSectionBuffer()` (same podcast chain and target LUFS as Modal CPU mastering, without the Modal round-trip) and Kokoro runs `encodeKokoroWavFast()`, and the section publishes `mastered: true`. If local mastering is unavailable, an MP3 take may still be stored for playback; a WAV take falls through to the CPU master queue and is never written to `sections/NNNN.wav` (#454). `adoptPageMastersAsTheyLand` reports each of a page's masters through a callback as its own object lands, so a tick writes a playable path per section instead of holding the page until every row has been placed. A container-encoded Kokoro MP3 is published `ready` with `durationSeconds` and no CPU master task, even when local `shouldSectionMaster` is off. A WAV take with no container MP3 is fast-encoded on the worker and is never written to `sections/NNNN.wav`. The L4 book set is entered inside the tick `try` and released in `finally`. While the live join is on, `first_section_at` stays null until section 0 is ready and `repairLivePlaylist` has written `live.m3u8`. A `retry` or `failed` row bumps the same snapshot epoch, so an older `segments_json` flush cannot commit over it. `storeSection` updates in-memory `segments` immediately and coalesces `segments_json` Turso writes plus `repairLivePlaylist`. A Kokoro, Edge, or Google rolling pool snapshots `segments` without waiting on those Turso writes, polls `adoptLandedMasters` about every 1.5 s, then merges only rows that are still `mastering`, so `live.m3u8` grows before the pool exits. That poll loads the job's master `cpu_tasks` in one query, adopts only `done` rows (no R2 HEAD of claimed or queued tasks), walks lowest index first, and caps each pass at 32 so the playlist head publishes without waiting on hundreds of later sections; leftover `done` rows trigger another pass immediately. The tick-end recovery pass still adopts a claimed file written after `started_at`. In `src/lib/tts/transcript-qa.ts`, `seedSpeechRateFromReference()` seeds an empty `SpeechRate` tracker from the clone reference's measured chars/sec before section 0 (and `settleTakeWithoutTranscript()` calibrates from agreeing takes) so fast speakers do not fail `durationDrift` against the 14 chars/sec fallback (#454). |
+| `cpu/section-publish.ts` | `commitSectionAudio` publishes one section. For `playNow` opening sections (OmniVoice, and Kokoro sections 0 and 1), it publishes a container-encoded MP3 as-is. An OmniVoice take marked `premastered` is also published as-is on later sections. Otherwise OmniVoice runs local `masterSectionBuffer()` (same podcast chain and target LUFS as Modal CPU mastering, without the Modal round-trip) and Kokoro runs `encodeKokoroWavFast()`, and the section publishes `mastered: true`. If local mastering is unavailable, an MP3 take may still be stored for playback; a WAV take falls through to the CPU master queue and is never written to `sections/NNNN.wav` (#454). `adoptPageMastersAsTheyLand` reports each of a page's masters through a callback as its own object lands, so a tick writes a playable path per section instead of holding the page until every row has been placed. A container-encoded Kokoro MP3 is published `ready` with `durationSeconds` and no CPU master task, even when local `shouldSectionMaster` is off. A WAV take with no container MP3 is fast-encoded on the worker and is never written to `sections/NNNN.wav`. The L4 book set is entered inside the tick `try` and released in `finally`. While the live join is on, `first_section_at` stays null until section 0 is ready and `repairLivePlaylist` has written `live.m3u8`. A `retry` or `failed` row bumps the same snapshot epoch, so an older `segments_json` flush cannot commit over it. `storeSection` updates in-memory `segments` immediately and coalesces `segments_json` Turso writes plus `repairLivePlaylist`. A Kokoro or Edge rolling pool snapshots `segments` without waiting on those Turso writes, polls `adoptLandedMasters` about every 1.5 s, then merges only rows that are still `mastering`, so `live.m3u8` grows before the pool exits. That poll loads the job's master `cpu_tasks` in one query, adopts only `done` rows (no R2 HEAD of claimed or queued tasks), walks lowest index first, and caps each pass at 32 so the playlist head publishes without waiting on hundreds of later sections; leftover `done` rows trigger another pass immediately. The tick-end recovery pass still adopts a claimed file written after `started_at`. In `src/lib/tts/transcript-qa.ts`, `seedSpeechRateFromReference()` seeds an empty `SpeechRate` tracker from the clone reference's measured chars/sec before section 0 (and `settleTakeWithoutTranscript()` calibrates from agreeing takes) so fast speakers do not fail `durationDrift` against the 14 chars/sec fallback (#454). |
 | `tts/providers/kokoro-gpu.ts` | The L4 endpoint. Same request/response contract as `providers/sowell.ts`, so the audio and the mastering path are identical. Not a `TtsProviderAdapter`: it renders some sections, never narrates a book. Enabled by `kokoroGpuEnabled()`: `KOKORO_GPU_URL` and a token (`KOKORO_GPU_TOKEN`, else `SOWELL_TOKEN`, else `DREW_TOKEN`), unless `KOKORO_GPU=0` or `KOKORO_LOCAL=1`. Every Kokoro book sends section 0 straight to the L4. That POST restores the GPU snapshot and returns section 0 audio. The CPU fleet may still be `KOKORO_RUNTIME=onnx`. The take is accepted only when `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`. Until this tick's first L4 reply has landed the pool holds one lane, so later sections cannot start a second cold container or 429-starve the opener. A later tick, a retry, or a cache-hit section 0 does the same. The first unconfirmed L4 attempt in a tick keeps at least 150 s. Once that reply lands, the book takes its L4 share. A claim is not a start: the lease write sits between the claim and the POST. A 429 waits for a slot; a hard miss keeps the rest of the tick on CPU and tries the local opener for section 0 when that daemon is configured. Concurrent L4 POSTs are capped at the L4 fleet size across the worker. |
 | `modal/kokoro_gpu_worker.py` | The L4 class, on the CPU fleet's image. The deploy renders `workers/sowell/Dockerfile` with CUDA torch `ARG` defaults (`2.14.1` / `cu126` / `1`) so Modal 1.6.1's image cache key, which hashes Dockerfile commands and ignores `build_args`, cannot hand this app the CPU image. That Dockerfile read runs only when `modal.is_local()` is true; a container import uses a placeholder image so a missing `/workers/sowell/Dockerfile` cannot crash-loop the L4. fp32 only (fp16 produced non-finite audio), one render at a time, `max_inputs=2` so a second speak can share the container, `min_containers=0`, 5 s idle. `@modal.enter(snap=True)` loads the models and then speaks one word on each loaded kmodel so CUDA kernels are in the GPU memory snapshot. A second speak waits on the gate instead of returning 429 immediately, so Modal autoscales another L4 on burst load. Its own app because `echomancer-sowell` is CPU-only by construction. |
 | `tts/process-job.ts` | `resolveCloneProviderPin` makes the engine decision. An unfinished `modal` pin fails the book. `takehomeSectionCacheKey` is the content-addressed key for a take. OmniVoice and Fish cache variants stay separate. |
@@ -1747,17 +1745,15 @@ short isolated tone and `section-squeak-guard.ts` notches those milliseconds.
 |--------|------|
 | `speakable-text.ts` → `toSpeakableText` | Strip unspeakable tokens + academic cover; restore headings / paragraph breaks |
 | `normalize-speakable.ts` → `normalizeSpeakableText` | Footnotes, editorial brackets, ALL-CAPS titles; lone Roman lines become `Chapter II` headings; square brackets kept in the frozen speakable; Fish synthesis turns them into parentheses |
-| `narration-script.ts` → `toFishNarrationScript` | Fish `[break]` / `[long-break]` IR at synth time (Fish / Edge / Google) |
+| `narration-script.ts` → `toFishNarrationScript` | Fish `[break]` / `[long-break]` IR at synth time (Fish / Edge) |
 | `narration-script.ts` | Light Fish-only emotions (Live); no book-level seminar prefix |
 | `fish-s2-cues.ts` | Official S2 allowlist + sanitize / no-rewrite gate + length-scaled cap |
-| `ssml-pauses.ts` → `fishPausesToSsmlBody` | Map Fish pause tags to Google SSML `<break time="…ms" />` |
-| `ssml-pauses.ts` → `googleSynthesisSsmlUtf8Bytes` | UTF-8 byte length of the SSML Cloud TTS receives (pause IR + `<speak>` wrap) |
 | `ssml-pauses.ts` → `fishPausesToEdgeProsodyText` | Map Fish pause tags to Edge-safe `…` / paragraph breaths (no `<break>`; Edge 1007) |
 | `narration-script.ts` → `decideLongSentenceCommaBreak` | At most one mid-comma breath on sentences longer than 220 chars |
-| `split-text.ts` → `packSpeakableSections` | Chapter-aware paragraph packer; optional `measure` (Google = SSML UTF-8 bytes); page-number lines are layout, not speech boundaries. When the upload's `chapters.json` matches at least half its entries against the paragraphs (searching ahead past missing ones), those paragraphs — and only those — are the chapter markers and the stored display title replaces the source line; below half, heading detection runs as before. A heading closes the open section only once it holds about 1,500 characters (`MIN_SECTION_CHARS`); a shorter chapter stays inside the section as `chapterMarks`, timed from its character offset and then from the measured section duration at finalize. The first section targets about 1,500 characters (`FIRST_SECTION_CHARS`) for every provider except Kokoro and stops at a sentence end; it does not cut a word. Live Stream packs with `skipFrontMatter: false` so `stream_cursor` stays an offset into the unstripped text. Title-page scraps, ISBN, edition, copyright, Library of Congress, and publisher lines, and one- or two-word or mid-phrase fragments, are dropped before that list. A leading copyright page is left out of the narration unless `TTS_SKIP_FRONT_MATTER=0`. Headings are main's outline. A line is removed only as a contents run (three or more short headings, reset at Book or Part, and only when a later same number has a real body), a dense Contents block (five or more bare labels with no text between entries, dropped whole with its book lines; the table's last row goes too when it continues the numbering into the first body paragraph), a short Notes copy of the same number and title, a numbered intro sentence that also has a later real chapter of that number, a short bare label inside an Index (the Index state ends at long prose or a real chapter), or a running head whose repeat is within about a page and has almost no body. A restart with a real body is kept. A same-line "Chapter 3 shows…" stays prose. A single index letter is not a roman chapter. |
+| `split-text.ts` → `packSpeakableSections` | Chapter-aware paragraph packer; page-number lines are layout, not speech boundaries. When the upload's `chapters.json` matches at least half its entries against the paragraphs (searching ahead past missing ones), those paragraphs — and only those — are the chapter markers and the stored display title replaces the source line; below half, heading detection runs as before. A heading closes the open section only once it holds about 1,500 characters (`MIN_SECTION_CHARS`); a shorter chapter stays inside the section as `chapterMarks`, timed from its character offset and then from the measured section duration at finalize. The first section targets about 1,500 characters (`FIRST_SECTION_CHARS`) for every provider except Kokoro and stops at a sentence end; it does not cut a word. Live Stream packs with `skipFrontMatter: false` so `stream_cursor` stays an offset into the unstripped text. Title-page scraps, ISBN, edition, copyright, Library of Congress, and publisher lines, and one- or two-word or mid-phrase fragments, are dropped before that list. A leading copyright page is left out of the narration unless `TTS_SKIP_FRONT_MATTER=0`. Headings are main's outline. A line is removed only as a contents run (three or more short headings, reset at Book or Part, and only when a later same number has a real body), a dense Contents block (five or more bare labels with no text between entries, dropped whole with its book lines; the table's last row goes too when it continues the numbering into the first body paragraph), a short Notes copy of the same number and title, a numbered intro sentence that also has a later real chapter of that number, a short bare label inside an Index (the Index state ends at long prose or a real chapter), or a running head whose repeat is within about a page and has almost no body. A restart with a real body is kept. A same-line "Chapter 3 shows…" stays prose. A single index letter is not a roman chapter. |
 | `deterministic-clean.ts` | The only whole-book clean, and it makes no model call. It drops sequential page numbers, Gutenberg boilerplate, and an exact running header of at most 60 characters that sits directly above or below a page number on at least five pages, then normalizes numbers and abbreviations, leaving chapter headings as written. Digits are not stripped. PDF page numbers and running heads are also removed at extract time from pdf.js positions (`pdf-furniture.ts`). A repeated edge line is furniture when its y is outside the document-typical body block, measured from the modal line spacing rather than a median that includes stanza breaks. Blank pages do not set that edge, and tops that jitter by a few points still cluster. A line inside that block stays, including one extra line on a longer page. A page number that shares the page-index offset is dropped even when it sits on the last body line. An every-other-page head is not treated as a spaced chapter title. An OCR variant in a frequent head group is dropped with it. Font size keeps a line only when it is an outlier beside the other copies. Bare and numbered chapter, lecture, and letter headings stay unless that exact line repeats. A page number whose offset agrees across pages is dropped even when its box is taller than that page's body. The pass keeps only the top and bottom lines of each page. EPUB landmark hrefs resolve to a full path and match exactly; `#fragment` alone is ignored; cover and nav are never restored as a fallback. Nested typed sections, including `imprint`, are removed. A self-closing tag does not open a nest, and an unclosed drop keeps the rest of the file. A scanned PDF with no text layer is not parsed a second time. There is no chunking, no retry, and no fallback model: the clean is a pure function of the text. Freeze calls `deterministicCleanText(rawText, protectLines)` with the outline `match` lines. The 24.8 s wait that preceded `sections.json` on `job 252d55ad` cannot come back; there is no cleanup record and no pass any tick can requeue. A `listen-cleaned.txt` or `listen-prep.json` an older deploy stored is inert. |
-| `frozen-script.ts` | First take-home claim writes `speakable.txt`, packs the first 8 sections, and returns so those sections can start. The rest of the pack finishes in the background, and `sections.json` is stored only for that full pack. `playback-chapters.json` is anchored afterwards on a worker thread, with a yielding fold if that worker cannot start. A later tick or finalize runs that walk again when the file is missing and this process has none in flight. Finalize waits for it. The upload's `chapters.json` is the chapter source of truth: its `match` lines are passed to `deterministicCleanText` as protect lines (a protected heading is never dropped or replaced), and the outline supplies the chapter markers at pack time. A heading closes a section only after about 1,500 characters, and section 0 stays near 1,500 characters for every provider except Kokoro, including even-pack. The clean is deterministic, so freeze waits for nothing and no cleaned file is read. Then pack for Fish / Edge / Google. Fish synthesis text has no square-bracket cues. Fish / clone even-packs to fan-out; Google packs against SSML bytes (`packProvider: "google"`); later ticks never re-split or re-clean |
-| `section-size.ts` | Hosted Fish target **8000** / hard max **9200**; Google hard max **4900 UTF-8 bytes** of final SSML (Cloud TTS input ceiling is 5000 bytes — not 4500 speakable chars); Edge uses its catalog character ceiling (4,000 for Standard). Other engine defaults are OpenAI 4,000, Gemini 2,800 (3,000 for a matching model slug), MiniMax / ElevenLabs / Edge fallback / unknown 2,000, Zonos 350, Kokoro 800, and Grok 8,000; a catalog limit takes precedence. Non-Fish / non-Google engines no longer receive overflow slack past their resolved limit. Take-home passes that hard ceiling into frozen packing; Live Listen also passes the engine ceiling and Google SSML byte measure into its actual window pack calls. Oversized prose splits at hard punctuation first, then soft punctuation, then a space, then a Unicode-safe hard cut. Abbreviations and numeric punctuation are protected; tiny pieces merge with a neighbor only when the result fits the hard ceiling. `STREAM_WINDOW_CHARS = 480` for Live Listen; Whole-book Fish even-packs later sections to fan-out (`evenTakehomeTargetChars`). Section 0 targets about 1,500 characters (`FIRST_SECTION_CHARS`) for every provider except Kokoro, whose opening is 400 characters. A heading does not close a section before about 1,500 characters |
+| `frozen-script.ts` | First take-home claim writes `speakable.txt`, packs the first 8 sections, and returns so those sections can start. The rest of the pack finishes in the background, and `sections.json` is stored only for that full pack. `playback-chapters.json` is anchored afterwards on a worker thread, with a yielding fold if that worker cannot start. A later tick or finalize runs that walk again when the file is missing and this process has none in flight. Finalize waits for it. The upload's `chapters.json` is the chapter source of truth: its `match` lines are passed to `deterministicCleanText` as protect lines (a protected heading is never dropped or replaced), and the outline supplies the chapter markers at pack time. A heading closes a section only after about 1,500 characters, and section 0 stays near 1,500 characters for every provider except Kokoro, including even-pack. The clean is deterministic, so freeze waits for nothing and no cleaned file is read. Then pack for Fish / Edge. Fish synthesis text has no square-bracket cues. Fish / clone even-packs to fan-out; later ticks never re-split or re-clean |
+| `section-size.ts` | Hosted Fish target **8000** / hard max **9200**; Edge uses its catalog character ceiling (4,000 for Standard). Other engine defaults are OpenAI 4,000, Gemini 2,800 (3,000 for a matching model slug), MiniMax / ElevenLabs / Edge fallback / unknown 2,000, Zonos 350, Kokoro 800, and Grok 8,000; a catalog limit takes precedence. Non-Fish engines no longer receive overflow slack past their resolved limit. Take-home passes that hard ceiling into frozen packing; Live Listen also passes the engine ceiling into its actual window pack calls. Oversized prose splits at hard punctuation first, then soft punctuation, then a space, then a Unicode-safe hard cut. Abbreviations and numeric punctuation are protected; tiny pieces merge with a neighbor only when the result fits the hard ceiling. `STREAM_WINDOW_CHARS = 480` for Live Listen; Whole-book Fish even-packs later sections to fan-out (`evenTakehomeTargetChars`). Section 0 targets about 1,500 characters (`FIRST_SECTION_CHARS`) for every provider except Kokoro, whose opening is 400 characters. A heading does not close a section before about 1,500 characters |
 
 ---
 
@@ -2064,15 +2060,9 @@ writes `audiobooks/<jobId>/speakable.txt` and `sections.json` on R2.
 Edge, Fish, Paradee, and clone jobs freeze the cleaned speakable, then
 `packSpeakableSections` (chapter heading > paragraph > sentence; page-number
 lines are layout, not speech boundaries). Later ticks load that pack and
-never re-split, except one clone case: an outline whose longest section is
-wider than one GPU call, and which has no ready section yet, is re-packed
-once (`cloneOutlineRepackKind` in `process-job.ts`). A stored Google / Randolph or George job
-never reaches the packer. `parkStoredGoogleJob` marks a finished file
-`ready` and stops an unfinished one. The SSML byte packer
-(`googleSynthesisSsmlUtf8Bytes`, hard max 4900 bytes under Cloud TTS's
-5000-byte ceiling) remains in `frozen-script.ts` and is covered by
-`google-ssml-budget.test.ts`. No production caller passes
-`packProvider: "google"`.
+never re-split. A stored Randolph (Google) or George job never reaches the
+packer. `parkStoredGoogleJob` marks a finished file `ready` and stops an
+unfinished one.
 
 Hosted Fish windows target **~8000** characters (hard max **9200**). Fish
 **even-packs** so parallel workers get similar slices: fewest waves that fit
@@ -2085,8 +2075,8 @@ voice is not an OmniVoice clone. An OmniVoice book packs at
 `omnivoiceSectionChars`, with a shorter opening
 (`OMNIVOICE_OPENING_SECTION_CHARS`, 300 characters, about one 15 s piece). Edge stays on catalog character limits and
 `edgeGoogleTakehomeTargetChars` (`ceil(chars / 8)`, floor 1,500, cap the
-catalog max). Section 0 is capped near 1,500 characters for Fish, Edge, and
-Google, including even packing, so the first audio is about a minute (Live
+catalog max). Section 0 is capped near 1,500 characters for Fish and Edge,
+including even packing, so the first audio is about a minute (Live
 Listen still uses ~480-character windows). Kokoro opens at 400 characters
 and ramps section 1 to 550. An OmniVoice clone opens at 300 characters
 (`OMNIVOICE_OPENING_SECTION_CHARS`) and ramps section 1 to 700
@@ -2224,10 +2214,8 @@ and does not stop the book. When no transcriber can run, the worker logs the
 reason once (`qa skipped: whisper sidecar missing` or
 `qa skipped: deepgram needs OPENROUTER_API_KEY`) and finishes the book. The
 old line `qa skipped: no provider` is not what the current selector logs.
-An OmniVoice book never reaches this check. An earlier (now removed)
-`prioritizeZero` path claimed only `[0,1]` so the player could start after
-one Fish round-trip; that starved parallel workers and is no longer the
-default. `/health` `concurrency` is the orchestrator slot count (books in flight, `effectiveOrchestratorConcurrency`),
+An OmniVoice book never reaches this check. `/health` `concurrency` is the
+orchestrator slot count (books in flight, `effectiveOrchestratorConcurrency`),
 not this section fan-out.
 
 ### Parallel Fish
@@ -2259,12 +2247,12 @@ Env knobs (defaults):
 | Env | Default | Meaning |
 |-----|---------|---------|
 | `TTS_LEASE_TTL_SECONDS` | 90 | Lease lifetime |
-| `TTS_SECTIONS_PER_TICK` | 8 | Edge/Google claim budget. Kokoro lanes ignore it. With a tick deadline the Edge/Google pool keeps claiming until the deadline |
-| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | 8 | Edge/Google sections in flight. Clamp 1–16. Fish ignores it. Halves on 429/503. |
+| `TTS_SECTIONS_PER_TICK` | 8 | Edge claim budget. Kokoro lanes ignore it. With a tick deadline the Edge pool keeps claiming until the deadline |
+| `TTS_EDGE_GOOGLE_SECTION_CONCURRENCY` | 8 | Edge sections in flight. Clamp 1–16. Fish ignores it. Halves on 429/503. |
 | `KOKORO_WORKER_INFLIGHT` | RAM/WAV budget | Caps in-flight Kokoro calls in this process. Modal `max_containers` stays unset. |
 | `TTS_WORKER_WAVE_BUDGET_MS` | 240000 | Vercel fallback wave clock |
 | `TTS_VM_WAVE_BUDGET_MS` | 900000 | Always-on VM wave clock |
-| `TTS_TAKEHOME_FANOUT` | 4 or 5 | Fish/clone pin; else 4 if live in flight. Does not raise Edge/Google. |
+| `TTS_TAKEHOME_FANOUT` | 4 or 5 | Fish/clone pin; else 4 if live in flight. Does not raise Edge. |
 | `TTS_MAX_TICKS_PER_WAVE` | 40 | Safety cap |
 | `TTS_CRON_JOBS_PER_RUN` | 3 | Fallback cron batch |
 | `TTS_POLL_NUDGE_BUDGET_MS` | 0 | UI poll synth budget; `0` = read-only |
@@ -2287,7 +2275,7 @@ Env knobs (defaults):
 | `releaseInFlightTakehomeLeases` | Shutdown: same UPDATE as `releaseLease` for tokens this process still holds, status `queued` |
 | `processTakehomeTick` | Claim → heartbeat → `runClaimedTick` → cleanup |
 | `runClaimedTick` | Load frozen `sections.json` (rebuild once if missing, or once when a clone outline is wider than a call and nothing is published) → claim index set (a retry hole before any later section) → synth bound per index → one bad section is `retry`/`failed`, not an immediate `failJob` → assemble only when nothing is still claimable. Each contiguous mastered section is appended to `full.mp3` and to `live/NNNN.mp3` on the worker, using the book's `ttsOptions.crossfadeMs`. The published bytes are a prefix of the next join. The PUT is awaited, and aborted when the lease is gone, before the lease is released. When that file covers every section, finalize flushes the held tail, writes the EVENT playlist end, ID3 chapters, duration, and section timing, and skips the Modal concat. A book without that file still uses `materializeFullAudiobook`. Every index ready → `ready` at progress 100. Any hole → `failed`, progress under 100, audio kept |
-| `synthesizeSection` | Fish script tags; cache lookup; section 0 `balanced`, later `normal` + `chunk_length` 300; 429 waits; reject silence. Each attempt passes `AbortSignal.timeout(sectionAttemptBudgetMs)`. Fish is ~10 chars/s plus 60s, and the signal is created after `withFishSlot` acquires the slot. Edge is `edgeSectionBudgetMs` (chunk waves plus `EDGE_SECTION_SLACK_MS`, no extra multiplier; inactivity 22s, per-chunk cap 45s–240s). Google Cloud TTS is not synthesized |
+| `synthesizeSection` | Fish script tags; cache lookup; section 0 `balanced`, later `normal` + `chunk_length` 300; 429 waits; reject silence. Each attempt passes `AbortSignal.timeout(sectionAttemptBudgetMs)`. Fish is ~10 chars/s plus 60s, and the signal is created after `withFishSlot` acquires the slot. Edge is `edgeSectionBudgetMs` (chunk waves plus `EDGE_SECTION_SLACK_MS`, no extra multiplier; inactivity 22s, per-chunk cap 45s–240s) |
 | `runTakehomeWave` | Loop ticks until done/busy/error/budget/max ticks |
 | `runTakehomeUntilSettled` | VM host: waves until terminal. After a wave, if another take-home is runnable, returns `yielded`. A book that is only waiting on CPU also returns `yielded` and sets `sched_not_before`, so the slot can run someone else. Local ffmpeg stays one slot. `CPU_RUNNER=modal` uses `ORCH_CONCURRENCY` (default 64, not clamped) when `WORKER_CONCURRENCY` is unset |
 | `drainTakehomeQueue` | Fallback: release expired → list queued → waves |
@@ -3569,13 +3557,12 @@ Real route handlers + real DB + real FS + **fake** TTS provider.
 | `mastering-isolation.test.ts` | No ffmpeg/torch/`mastering-worker` import from `src/app/api/**` |
 | `stream-session.test.ts` | Cursor only after audible; concurrent reader; budget; small-engine ceiling in provider calls |
 | `speakable-text.test.ts` | Attention page-1 + glued 4-page extract: emails/URLs/grants gone, Abstract+Introduction kept as their own paragraphs, no conference-to-EOF wipe |
-| `narration-script.test.ts` | Fish `[long-break]` / `[break]` on headings and dense prose; tags for Fish / Edge / Google; mid-comma decision; seminar prefix retired |
-| `ssml-pauses.test.ts` | Fish pause tags → Google timed SSML breaks; Edge-safe breaths (no `<break>`); XML escape; sparse/normal placement |
-| `google-ssml-budget.test.ts` | Packed Google Whole-book sections: final SSML UTF-8 bytes always ≤ 5000 (4900 hard max); Edge/Fish char targets unchanged |
+| `narration-script.test.ts` | Fish `[long-break]` / `[break]` on headings and dense prose; tags for Fish / Edge; mid-comma decision; seminar prefix retired |
+| `ssml-pauses.test.ts` | Fish pause tags → Edge-safe breaths (no `<break>`); XML escape; sparse/normal placement |
 | `edge-tts.test.ts` | Edge SSML envelope has no custom `<break>` for Fish pause IR; silent socket after audio throws `Edge TTS stalled`; section chunk split presses sentence/paragraph boundaries, concatenates parallel chunk turns and strips inner ID3 tags, and re-speaks only the failed chunk |
 | `schema-migrate.test.ts` | Second `ensureTtsJobColumns` on a current schema is `"hot"` |
 | `document-formats.test.ts` | Charset/alias PDF MIME; magic-byte sniff; octet-stream presign allowed |
-| `providers/index.test.ts` | A stored Google voice is refused and is not sent to OpenRouter |
+| `providers/index.test.ts` | A stored Google voice is refused; adapter resolution keeps stored legacy rows on their original engine |
 | `stream-session.test.ts` | Cursor only after audible; concurrent reader; budget; Live resolves delivery pauses / titles / prefix |
 | `narration-pace.test.ts` | 194 speech WPM → ~0.78; pause_ratio 0.13 does not force 1.0; clone/academic first section < 1 |
 | `clone-sample-audio.test.ts` | Tiny WAV: high-pass / gate / normalize; mp3 passthrough |
@@ -3586,7 +3573,7 @@ Real route handlers + real DB + real FS + **fake** TTS provider.
 | `capacity/warm.test.ts` / `api/capacity/warm/route.test.ts` | Pool mapping and holds; the route rejects a request with no session, does nothing on a proxy-header-only session, and accepts a guest cookie without synthesizing |
 
 **Commands and scope (Implemented in `package.json`):** `npm test` / `npm run
-test:run` (Vitest; at this refresh the tree has 374 `*.test.ts` files, 399
+test:run` (Vitest; at this refresh the tree has 370 `*.test.ts` files, 387
 `*.test.ts/tsx/mjs` files under `src`, `scripts`, `e2e`), `npm run typecheck`,
 `npm run lint`, Playwright specs under `e2e/` (`clip-slider`, `player-seek`,
 `transcript`, `voice-flow`, `book-upload`, `live-generating`, `name-hint`,
@@ -3596,9 +3583,8 @@ test:run` (Vitest; at this refresh the tree has 374 `*.test.ts` files, 399
 typecheck, lint, `test:run`, build, then the name-hint Playwright spec against
 `next start`; `modal-tests.yml` runs modal pytest on changes to `modal/**`;
 `android-apk.yml` builds a signed or debug APK under
-`mobile/capacitor-android/`. Suites named after Google SSML cover stored-row
-and budget logic; Google Cloud TTS is never called. This audit did not run any
-of them.
+`mobile/capacitor-android/`. Google Cloud TTS is never called. This audit
+did not run any of them.
 
 ---
 
@@ -3792,9 +3778,6 @@ it, and then scales to zero after its scaledown window.
 | `echomancer-kokoro-gpu` (L4 GPU Kokoro) | 0 | workspace account limit | `KOKORO_GPU_SCALEDOWN_SECONDS`, default 5 s (clamp 2–1200) | Optional L4 fp32 handoff for every Kokoro book when `kokoroGpuEnabled()` is true. Section 0 is the first POST and restores the snapshot (`modal/kokoro_gpu_worker.py`, #440, #452, #453). |
 | `echomancer-cpu` (CPU) | 0 | workspace account limit | 10 s | Mastering, Whisper for engines that still transcribe, join, extract, and OmniVoice clone reference cutting (`reference`, #426) when `CPU_RUNNER=modal`. The five-minute New Book warm is a worker keepalive when the worker is told this window. |
 
-`modal_gpu_leases` may still exist in Turso from an older deploy. Boot keeps
-the table. The running worker does not query it.
-
 ### Remote calls — `src/lib/remote/layer.ts` (Implemented)
 
 Calls to the paid remotes go through the remote-call layer. It tracks one
@@ -3981,9 +3964,9 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   `/api/capacity/kokoro-warm`. The worker holds that one container for
   `KOKORO_WARM_HOLD_MS` with tab-scoped pings (`/kokoro-warm`,
   `/kokoro-warm-stop`). A clone does not use this route.
-- **Clone pool prewarm on catalog** — `/api/tts/voices` does not call
-  `requestClonePoolPrewarm`. Preview Play does not either. That POST held a
-  Vercel function until the worker timed out and never spoke the preview.
+- **Clone pool prewarm on catalog** — `/api/tts/voices` does not prewarm a
+  clone pool. Preview Play does not either. The catalog does not start a GPU
+  restore.
 
 A clone preview plays a stored Fish-baked file once it exists, or the stored
 sample for a local `omni:` id. It does not start the GPU (§1.3).
@@ -3991,8 +3974,7 @@ sample for a local `omni:` id. It does not start the GPU (§1.3).
 ### Not verified
 
 Real per-call prices, live scaledown windows, and current monthly spend are not
-in this repo. The clone planner's H100 figure (`cloneBookGpuBill`) is an
-estimate for tests, not a gate.
+in this repo.
 
 ---
 

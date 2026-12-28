@@ -49,11 +49,11 @@ export const MASTER_LOUDNORM_TP = -1.5;
  */
 export const ARTHUR_MASTER_LOUDNORM_TP = -1.0;
 
-/** Section mastering chain. `s2` still runs the podcast graph. */
-export type MasterChain = "podcast" | "s2" | "arthur";
+/** Section mastering chain. */
+export type MasterChain = "podcast" | "arthur";
 
 export function parseMasterChain(value: unknown): MasterChain {
-  if (value === "arthur" || value === "s2" || value === "podcast") return value;
+  if (value === "arthur" || value === "podcast") return value;
   return "podcast";
 }
 
@@ -260,7 +260,6 @@ export function sectionLoudnessTarget(chain: MasterChain = "podcast"): {
     case "arthur":
       return { i: MASTER_LOUDNORM_I, tp: ARTHUR_MASTER_LOUDNORM_TP };
     case "podcast":
-    case "s2":
       return { i: MASTER_LOUDNORM_I, tp: MASTER_LOUDNORM_TP };
     default: {
       const exhaustive: never = chain;
@@ -299,8 +298,7 @@ export function masterPreLoudnormAf(
   switch (chain) {
     case "arthur":
       return `aresample=${MASTER_OUTPUT_SAMPLE_RATE}`;
-    case "podcast":
-    case "s2": {
+    case "podcast": {
       const spectral = masterPodcastFiltersAf();
       const stage = voiceEqStageAf(env);
       if (stage) return `${spectral},${stage}`;
@@ -381,7 +379,6 @@ export function masterDeliveryAf(
     case "arthur":
       return masterArthurAf();
     case "podcast":
-    case "s2":
       return masterProfessionalAf(env);
     default: {
       const exhaustive: never = chain;
@@ -398,7 +395,6 @@ export function masterDeliveryMeasureAf(
     case "arthur":
       return masterArthurMeasureAf();
     case "podcast":
-    case "s2":
       return masterProfessionalMeasureAf(env);
     default: {
       const exhaustive: never = chain;
@@ -416,7 +412,6 @@ export function masterDeliveryLinearAf(
     case "arthur":
       return masterArthurLinearAf(probe);
     case "podcast":
-    case "s2":
       return masterProfessionalLinearAf(probe, env);
     default: {
       const exhaustive: never = chain;
@@ -430,7 +425,6 @@ export function masterDeliveryLoudnormAf(chain: MasterChain = "podcast"): string
     case "arthur":
       return masterArthurLoudnormAf();
     case "podcast":
-    case "s2":
       return masterLoudnormAf();
     default: {
       const exhaustive: never = chain;

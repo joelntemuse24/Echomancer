@@ -152,7 +152,7 @@ async function commitSectionAudioInner(input: {
   audio: Buffer;
   extension: string;
   contentType: string;
-  chain: MasterChain | "podcast" | "s2";
+  chain: MasterChain;
   qaDeferred: boolean;
   sourceText?: string;
   /**

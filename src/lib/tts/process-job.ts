@@ -414,12 +414,12 @@ const FISH_ATTEMPT_CHARS_PER_SEC = 10;
 const FISH_ATTEMPT_SLACK_MS = 60_000;
 /**
  * Wall clock for one synthesize attempt. Fish and the other non-Edge adapters
- * use the generous speech rate. Edge and Google cover every chunk wave and
+ * use the generous speech rate. Edge covers every chunk wave and
  * retry inside {@link edgeSectionBudgetMs}, so the outer abort cannot fire
  * before the last chunk attempt.
  */
 export function sectionAttemptBudgetMs(providerId: string, text: string): number {
-  if (providerId === "edge" || providerId === "google") {
+  if (providerId === "edge") {
     return edgeSectionBudgetMs(text);
   }
   if (providerId === "paradee") {
@@ -2311,14 +2311,7 @@ async function runClaimedTick(
   }
 
   // Later ticks reuse sections.json — do not re-download the book or re-tag.
-  //
-  // One exception: a clone book frozen when sections were sized for the model
-  // rather than for a call (`job 7e4a8b48` froze four 7.7k sections, and a row
-  // of that size needs ~154s of generation — more than the hard ceiling allows
-  // a call). That outline is not just badly packed, it is unusable: no lane,
-  // retry or split can render a row that is longer than a whole call. Re-pack
-  // it once, and only while nothing has been published, so a book already in
-  // progress never changes under the player.
+  // The frozen outline never changes once a book is in progress.
   let frozen = existingFrozen;
   let frozenPersist: Promise<void> | null = null;
   let frozenPersistError: (() => unknown) | null = null;
@@ -3132,7 +3125,7 @@ async function runClaimedTick(
   /**
    * A Modal CPU master is accepted before the container writes the file.
    * The paged clone path adopts each page as it lands. A rolling pool
-   * (Kokoro, Edge, Google) keeps claiming for the whole tick, so this
+   * (Kokoro, Edge) keeps claiming for the whole tick, so this
    * poller publishes those landed masters while speech is still running.
    * The snapshot is a read of the in-memory `segments` list and does not
    * wait on `storeSection` Turso writes. The Turso/R2 walk then runs with
@@ -3465,7 +3458,7 @@ async function runClaimedTick(
       const capacitySlot =
         localOpenerHeld || kokoroGpu
           ? null
-          : providerId === "edge" || providerId === "google"
+          : providerId === "edge"
           ? await holdEdgeSectionSlot(edgeGoogleSectionConcurrency())
           : providerId === "paradee"
             ? await holdNamedProviderSlot("paradee", paradeeFanout())
@@ -4301,7 +4294,7 @@ async function runClaimedTick(
       }
     }
     if (isEdgeOrGoogleProvider(providerId) && edgeGate) {
-      // Rolling pool for Edge / Google: a slot claims the next claimable
+      // Rolling pool for Edge: a slot claims the next claimable
       // section as soon as the previous one finishes, so the lanes stay full
       // and one slow or stalled section never parks the ones behind it.
       // Claims are in-memory only — every finished section writes
@@ -6260,7 +6253,6 @@ async function synthesizeSection(args: {
       // section (real jobs run near 37 chars/s). Edge uses its stream cap.
       // The signal is created inside the closure, after withFishSlot
       // acquires the account slot, so queue time is not on the clock.
-      // Google Cloud TTS is not synthesized.
       const budgetMs =
         args.kokoroGpuOnly && args.kokoroGpuColdRestore
           ? kokoroGpuSectionAttemptBudgetMs(synthText, false)

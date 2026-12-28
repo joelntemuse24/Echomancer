@@ -6,9 +6,8 @@
  * `speakable.txt` and `sections.json` under the job prefix; later ticks load
  * those objects and synthesize `sections[i].text`.
  *
- * Fish / clone / Edge / Google Whole-book jobs freeze the cleaned speakable
- * before `packSpeakableSections`. Google Whole-book then packs against UTF-8 bytes
- * of the final SSML (`packProvider: "google"`), not raw speakable char count.
+ * Fish / clone / Edge Whole-book jobs freeze the cleaned speakable before
+ * `packSpeakableSections`.
  */
 
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
@@ -44,10 +43,6 @@ import {
 } from "@/lib/player/playback-chapters";
 import { deterministicCleanText } from "@/lib/tts/deterministic-clean";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
-import {
-  GOOGLE_SSML_HARD_MAX_BYTES,
-  googleSynthesisSsmlUtf8Bytes,
-} from "@/lib/tts/ssml-pauses";
 import type { FrozenSection } from "@/lib/tts/types";
 
 import { hasValidChapterStructure } from "@/lib/tts/chapter-choice";
@@ -118,10 +113,7 @@ export type BuildFrozenScriptInput = {
    */
   evenFanout?: number;
   normalizeTitles?: boolean;
-  /**
-   * Whole-book Google packs against UTF-8 bytes of the final SSML.
-   * Fish / Edge omit this and keep char-count packing.
-   */
+  /** Whole-book packing identity (edge / kokoro / fish / omnivoice). */
   packProvider?: string;
   /** `pdfs/<uploadId>/content.txt`, so a cleaned copy can be reused. */
   pdfStoragePath?: string | null;
@@ -198,7 +190,7 @@ function resolvePackChars(
   evenFanout: number | undefined;
   minSectionChars: number | undefined;
 } {
-  if (input.packProvider === "edge" || input.packProvider === "google") {
+  if (input.packProvider === "edge") {
     return {
       maxChars: edgeGoogleTakehomeTargetChars(speakable.length, input.maxChars),
       firstSectionMaxChars: FIRST_SECTION_CHARS,
@@ -278,22 +270,17 @@ function packOptions(
   spoken: string;
   maxChars: number;
   hardMaxChars: number | undefined;
-  google: boolean;
   pack: ReturnType<typeof resolvePackChars>;
   chapters?: { match: string; title: string }[];
 } {
   const pack = resolvePackChars(spoken, input);
-  const google = input.packProvider === "google";
-  const hardMaxChars = google
-    ? Math.min(
-        input.hardMaxChars ?? GOOGLE_SSML_HARD_MAX_BYTES,
-        GOOGLE_SSML_HARD_MAX_BYTES
-      )
-    : input.hardMaxChars;
-  const maxChars = google
-    ? Math.min(pack.maxChars, hardMaxChars ?? GOOGLE_SSML_HARD_MAX_BYTES)
-    : pack.maxChars;
-  return { spoken, maxChars, hardMaxChars, google, pack, chapters };
+  return {
+    spoken,
+    maxChars: pack.maxChars,
+    hardMaxChars: input.hardMaxChars,
+    pack,
+    chapters,
+  };
 }
 
 function splitOpts(
@@ -311,7 +298,6 @@ function splitOpts(
     fitThirdSection: packed.pack.fitThirdSection,
     fitNextSection: packed.pack.fitNextSection,
     minSectionChars: packed.pack.minSectionChars,
-    measure: packed.google ? googleSynthesisSsmlUtf8Bytes : undefined,
     chapters: packed.chapters,
     ...(maxSections != null ? { maxSections } : {}),
   };
@@ -322,7 +308,7 @@ function finishPackedSections(
   input: BuildFrozenScriptInput,
   hardMaxChars: number | undefined
 ): FrozenSection[] {
-  if (input.evenFanout && input.packProvider !== "edge" && input.packProvider !== "google") {
+  if (input.evenFanout && input.packProvider !== "edge") {
     return absorbSmallFanoutRemainder(sections, {
       fanout: FISH_ACCOUNT_CONCURRENCY,
       hardMaxChars: hardMaxChars ?? FISH_HARD_MAX_CHARS,
@@ -398,83 +384,6 @@ export async function persistFrozenScript(
       "application/json"
     ),
   ]);
-}
-
-/** Rewrite `sections.json` without touching `speakable.txt`. */
-export async function persistFrozenSections(
-  jobId: string,
-  sections: FrozenSection[]
-): Promise<void> {
-  await uploadFile(
-    frozenScriptPrefix(jobId),
-    FROZEN_SECTIONS_NAME,
-    Buffer.from(JSON.stringify(sections), "utf8"),
-    "application/json"
-  );
-}
-
-/**
- * Split one frozen section that is wider than a call can finish.
- * Chapter identity stays with the parent. Indexes are assigned by the caller.
- */
-export function splitWideFrozenSection(
-  section: FrozenSection,
-  maxChars: number
-): FrozenSection[] {
-  if (section.text.length <= maxChars) return [section];
-  const parts = packSpeakableSections(section.text, maxChars, {
-    skipFrontMatter: false,
-    hardMaxChars: maxChars,
-    firstSectionMaxChars: maxChars,
-  }).filter((part) => part.text.length > 0);
-  const slices =
-    parts.length > 1
-      ? parts
-      : Array.from(
-          { length: Math.ceil(section.text.length / maxChars) },
-          (_, i) => ({ text: section.text.slice(i * maxChars, (i + 1) * maxChars) })
-        );
-  return slices.map((part) => ({
-    ...section,
-    text: part.text,
-    chapterMarks: undefined,
-  }));
-}
-
-/**
- * Replace the unpublished suffix with rows that fit `maxCharsFor`.
- *
- * A ready section keeps its index and its text, including when it sits
- * after a hole. Reindexing it would leave its audio on the old index.
- * Only the contiguous suffix after the last published index is split,
- * and that suffix starts at `fromIndex` when that is later.
- */
-export function repackFrozenTail(
-  sections: FrozenSection[],
-  fromIndex: number,
-  maxCharsFor: (section: FrozenSection, priorChars: number[]) => number,
-  published: ReadonlySet<number> = new Set()
-): FrozenSection[] {
-  const ordered = [...sections].sort((a, b) => a.index - b.index);
-  const lastPublished = ordered.reduce(
-    (max, section) => (published.has(section.index) ? Math.max(max, section.index) : max),
-    -1
-  );
-  const tailStart = Math.max(fromIndex, lastPublished + 1);
-  const kept = ordered.filter((section) => section.index < tailStart);
-  const tail = ordered.filter((section) => section.index >= tailStart);
-  const prior = kept.map((section) => section.text.length);
-  const split: FrozenSection[] = [];
-  for (const section of tail) {
-    const parts = splitWideFrozenSection(section, maxCharsFor(section, prior));
-    split.push(...parts);
-    for (const part of parts) prior.push(part.text.length);
-  }
-  const nextIndex = kept.reduce((max, section) => Math.max(max, section.index), -1) + 1;
-  return [
-    ...kept,
-    ...split.map((section, offset) => ({ ...section, index: nextIndex + offset })),
-  ];
 }
 
 /** Section outline only. Does not download `speakable.txt`. */

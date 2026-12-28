@@ -20,7 +20,6 @@ import {
   isRetiredGoogleSynthesis,
 } from "@/lib/tts/standard-voice";
 import { streamMaxChars } from "@/lib/tts/pricing";
-import { googleSynthesisSsmlUtf8Bytes } from "@/lib/tts/ssml-pauses";
 import { splitTextForTts } from "@/lib/tts/split-text";
 import { narrationScriptForSynthesis } from "@/lib/tts/narration-script";
 import {
@@ -180,7 +179,6 @@ export async function createStreamAudioIterator(
   // by those characters and speak the opening again.
   const windows = splitTextForTts(slice, windowChars, {
     skipFrontMatter: false,
-    measure: providerId === "google" ? googleSynthesisSsmlUtf8Bytes : undefined,
     hardMaxChars: hardMaxCharsForModel({
       provider: providerId,
       model: modelSlug,

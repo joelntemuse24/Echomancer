@@ -79,12 +79,6 @@ export type SplitTextOptions = {
    */
   skipFrontMatter?: boolean;
   /**
-   * Payload size for the target / hard-max budget. Defaults to JS string
-   * length (Fish / Edge). Google Whole-book passes UTF-8 bytes of the
-   * final SSML so sections stay under Cloud TTS's 5000-byte input limit.
-   */
-  measure?: (text: string) => number;
-  /**
    * Stored chapter outline (extraction's chapters.json). When at least half
    * the entries match a paragraph, those paragraphs — and only those — are
    * treated as chapter headings, and the stored display title replaces the
@@ -301,8 +295,6 @@ function splitSentences(para: string): string[] {
   return parts.filter(Boolean);
 }
 
-type SizeFn = (text: string) => number;
-
 function endsWithSentence(text: string): boolean {
   return /[.!?]["\u201d\u2019')\]]*$/.test(text.trim());
 }
@@ -315,8 +307,7 @@ function endsWithSentence(text: string): boolean {
 function sentencePrefixThatFits(
   prefix: string,
   piece: string,
-  limit: number,
-  measure: SizeFn
+  limit: number
 ): number {
   let searchFrom = 0;
   let best = 0;
@@ -326,7 +317,7 @@ function sentencePrefixThatFits(
     if (at < 0) break;
     const end = at + sentence.length;
     const head = piece.slice(0, end).trim();
-    if (!head || measure(`${prefix}${head}`) > limit) break;
+    if (!head || `${prefix}${head}`.length > limit) break;
     best = end;
     searchFrom = end;
   }
@@ -342,17 +333,16 @@ function throughNextSentence(piece: string): number {
   return at + sentence.length;
 }
 
-function prefixWithinBudget(text: string, limit: number, measure: SizeFn): number {
+function prefixWithinBudget(text: string, limit: number): number {
   if (!text) return 0;
-  if (measure(text) <= limit) return text.length;
+  if (text.length <= limit) return text.length;
   let lo = 0;
   let hi = text.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi + 1) / 2);
-    if (measure(text.slice(0, mid)) <= limit) lo = mid;
+    if (text.slice(0, mid).length <= limit) lo = mid;
     else hi = mid - 1;
   }
-  // A payload wrapper may itself consume the entire budget.
   if (lo <= 0) throw new RangeError("TTS budget cannot fit one character");
   if (lo < text.length && /[\uD800-\uDBFF]/.test(text[lo - 1]!)) lo -= 1;
   if (lo <= 0) throw new RangeError("TTS budget cannot fit one code point");
@@ -379,18 +369,18 @@ function prefixWithinBudget(text: string, limit: number, measure: SizeFn): numbe
 }
 
 function mergeTinyPieces(
-  pieces: string[], target: number, hardMax: number, joiner: string, measure: SizeFn
+  pieces: string[], target: number, hardMax: number, joiner: string
 ): string[] {
   const out = [...pieces];
   const tiny = Math.max(40, target * 0.15);
   for (let i = 0; i < out.length && out.length > 1; i++) {
-    if (measure(out[i]!) >= tiny) continue;
+    if (out[i]!.length >= tiny) continue;
     const previous = i > 0 ? out[i - 1]! + joiner + out[i]! : "";
     const next = i + 1 < out.length ? out[i]! + joiner + out[i + 1]! : "";
-    if (previous && measure(previous) <= hardMax) {
+    if (previous && previous.length <= hardMax) {
       out.splice(i - 1, 2, previous);
       i = Math.max(-1, i - 2);
-    } else if (next && measure(next) <= hardMax) {
+    } else if (next && next.length <= hardMax) {
       out.splice(i, 2, next);
       i -= 1;
     }
@@ -401,23 +391,22 @@ function mergeTinyPieces(
 function splitRunToBudget(
   text: string,
   target: number,
-  hardMax: number,
-  measure: SizeFn
+  hardMax: number
 ): string[] {
   const out: string[] = [];
   let rest = text;
   const limit = Math.max(1, Math.min(target, hardMax));
   while (rest) {
-    if (measure(rest) <= hardMax) {
+    if (rest.length <= hardMax) {
       out.push(rest);
       break;
     }
-    const end = Math.max(1, prefixWithinBudget(rest, limit, measure));
+    const end = Math.max(1, prefixWithinBudget(rest, limit));
     const head = rest.slice(0, end);
     rest = rest.slice(end);
     if (head) out.push(head);
   }
-  return mergeTinyPieces(out.filter(Boolean), target, hardMax, "", measure)
+  return mergeTinyPieces(out.filter(Boolean), target, hardMax, "")
     .map((piece) => piece.trim()).filter(Boolean);
 }
 
@@ -425,8 +414,7 @@ function packBySize(
   pieces: string[],
   target: number,
   hardMax: number,
-  joiner: string,
-  measure: SizeFn
+  joiner: string
 ): string[] {
   const out: string[] = [];
   let current = "";
@@ -438,9 +426,9 @@ function packBySize(
 
   for (const piece of pieces) {
     if (!piece) continue;
-    if (measure(piece) > hardMax) {
+    if (piece.length > hardMax) {
       flush();
-      out.push(...splitRunToBudget(piece, target, hardMax, measure));
+      out.push(...splitRunToBudget(piece, target, hardMax));
       continue;
     }
 
@@ -449,14 +437,11 @@ function packBySize(
       current = piece;
       continue;
     }
-    if (measure(next) <= target) {
+    if (next.length <= target) {
       current = next;
       continue;
     }
-    if (
-      measure(next) <= hardMax &&
-      measure(current) < target * MIN_FILL_RATIO
-    ) {
+    if (next.length <= hardMax && current.length < target * MIN_FILL_RATIO) {
       current = next;
       continue;
     }
@@ -464,7 +449,7 @@ function packBySize(
     current = piece;
   }
   flush();
-  return mergeTinyPieces(out, target, hardMax, joiner, measure);
+  return mergeTinyPieces(out, target, hardMax, joiner);
 }
 
 /**
@@ -475,35 +460,33 @@ function packBySize(
 function packSentencesWithin(
   para: string,
   target: number,
-  hardMax: number,
-  measure: SizeFn
+  hardMax: number
 ): string[] {
   const sentences = splitSentences(para);
   if (sentences.length <= 1) {
-    if (measure(para) <= hardMax) return [para];
-    return splitOversizedParagraph(para, target, hardMax, measure);
+    if (para.length <= hardMax) return [para];
+    return splitOversizedParagraph(para, target, hardMax);
   }
-  if (sentences.some((sentence) => measure(sentence) > hardMax)) {
-    return splitOversizedParagraph(para, target, hardMax, measure);
+  if (sentences.some((sentence) => sentence.length > hardMax)) {
+    return splitOversizedParagraph(para, target, hardMax);
   }
-  return packBySize(sentences, target, hardMax, " ", measure);
+  return packBySize(sentences, target, hardMax, " ");
 }
 
 function splitOversizedParagraph(
   para: string,
   target: number,
-  hardMax: number,
-  measure: SizeFn
+  hardMax: number
 ): string[] {
-  if (measure(para) <= hardMax) return [para];
+  if (para.length <= hardMax) return [para];
 
   const sentences = splitSentences(para);
   if (sentences.length > 1) {
-    const packed = packBySize(sentences, target, hardMax, " ", measure);
-    if (packed.every((p) => measure(p) <= hardMax)) return packed;
+    const packed = packBySize(sentences, target, hardMax, " ");
+    if (packed.every((p) => p.length <= hardMax)) return packed;
   }
 
-  return splitRunToBudget(para, target, hardMax, measure);
+  return splitRunToBudget(para, target, hardMax);
 }
 
 type OpenSection = {
@@ -560,7 +543,6 @@ function* packSpeakableSectionSteps(
   opts?: SplitTextOptions
 ): Generator<void, FrozenSection[], void> {
   if (maxChars < 10) maxChars = 10;
-  const measure: SizeFn = opts?.measure ?? ((s) => s.length);
   const hardMax = opts?.hardMaxChars ?? hardMaxForTarget(maxChars);
   maxChars = Math.min(maxChars, hardMax);
   // A voice packed below the default heading threshold still ends sections on
@@ -609,7 +591,7 @@ function* packSpeakableSectionSteps(
   const nextRampTarget = (): number | null => {
     if (!opts?.fitNextSection || finished.length === 0) return null;
     if (rampCache && rampCache.count === finished.length) return rampCache.target;
-    const prior = finished.map((section) => measure(section.text));
+    const prior = finished.map((section) => section.text.length);
     const fitted = opts.fitNextSection(prior);
     const target = fitted >= 10 ? Math.min(Math.floor(fitted), maxChars) : maxChars;
     rampCache = { count: finished.length, target };
@@ -642,12 +624,12 @@ function* packSpeakableSectionSteps(
     });
     cursor = charEnd;
     if (finished.length === 1 && opts?.fitSecondSection && secondTarget != null) {
-      const fitted = opts.fitSecondSection(measure(body));
+      const fitted = opts.fitSecondSection(body.length);
       if (fitted >= 10) secondTarget = Math.min(secondTarget, fitted, maxChars);
     }
     if (finished.length === 2 && opts?.fitThirdSection && thirdTarget != null) {
       const opening = finished[0]?.text ?? "";
-      const fitted = opts.fitThirdSection(measure(opening), measure(body));
+      const fitted = opts.fitThirdSection(opening.length, body.length);
       if (fitted >= 10) thirdTarget = Math.min(thirdTarget, fitted, maxChars);
     }
     if (sectionLimit != null && finished.length >= sectionLimit) stopEarly = true;
@@ -684,8 +666,8 @@ function* packSpeakableSectionSteps(
     let titleNow = title;
     while (remaining) {
       const ceiling = overflowCeiling();
-      if (measure(remaining) > ceiling) {
-        const end = sentencePrefixThatFits("", remaining, ceiling, measure);
+      if (remaining.length > ceiling) {
+        const end = sentencePrefixThatFits("", remaining, ceiling);
         if (end > 0 && end < remaining.length) {
           const head = remaining.slice(0, end).trim();
           const rest = remaining.slice(end).trim();
@@ -732,7 +714,7 @@ function* packSpeakableSectionSteps(
   for (const unit of units) {
     yield;
     if (stopEarly) return finished;
-    if (unit.kind === "heading" && measure(unit.text) <= hardMax) {
+    if (unit.kind === "heading" && unit.text.length <= hardMax) {
       const title = unit.title ?? unit.text;
       const absorbing = open;
       const breakAt =
@@ -742,7 +724,7 @@ function* packSpeakableSectionSteps(
       if (absorbing !== null) {
         const held: OpenSection = absorbing;
         const body = held.text;
-        if (measure(body) < breakAt && measure(`${body}\n\n${unit.text}`) <= hardMax) {
+        if (body.length < breakAt && `${body}\n\n${unit.text}`.length <= hardMax) {
           if (seenContent) chapterIndex += 1;
           chapterTitle = title;
           const charOffset = body.length === 0 ? 0 : body.length + 2;
@@ -772,12 +754,12 @@ function* packSpeakableSectionSteps(
             ? thirdTarget
             : hardMax;
     const pieces =
-      measure(unit.text) > ceiling
-        ? packSentencesWithin(unit.text, target, splitHard, measure)
+      unit.text.length > ceiling
+        ? packSentencesWithin(unit.text, target, splitHard)
         : [unit.text];
 
     const hasOversizedRun = pieces.length > 1 &&
-      splitSentences(unit.text).some((sentence) => measure(sentence) > hardMax);
+      splitSentences(unit.text).some((sentence) => sentence.length > hardMax);
 
     for (let p = 0; p < pieces.length; p++) {
       const piece = pieces[p]!;
@@ -801,8 +783,8 @@ function* packSpeakableSectionSteps(
       const joiner = joinKind === "mid-paragraph" ? " " : "\n\n";
       const prefix = current ? current + joiner : "";
       const nextJoined = prefix + piece;
-      const nextLen = measure(nextJoined);
-      const currentLen = measure(current);
+      const nextLen = nextJoined.length;
+      const currentLen = current.length;
       const effectiveTarget = targetForNext();
 
       if (nextLen <= effectiveTarget) {
@@ -823,14 +805,14 @@ function* packSpeakableSectionSteps(
       // the next sentence end, or close a section that already has a body.
       // Never cut a word in the middle of a sentence.
       if (!filledEnough && nextLen > overflowCeiling()) {
-        const fitted = sentencePrefixThatFits(prefix, piece, overflowCeiling(), measure);
+        const fitted = sentencePrefixThatFits(prefix, piece, overflowCeiling());
         const stub = currentLen < Math.min(400, effectiveTarget * 0.5);
         const end = fitted > 0 ? fitted : stub ? throughNextSentence(piece) : 0;
         if (end > 0) {
           const head = piece.slice(0, end).trim();
           const rest = piece.slice(end).trim();
           const joined = prefix + head;
-          if (head && measure(joined) <= hardMax) {
+          if (head && joined.length <= hardMax) {
             currentOpen.text = joined;
             emit(currentOpen);
             if (rest) openWithinCeiling(rest, "mid-paragraph", null);
@@ -865,10 +847,6 @@ export function splitTextForTts(
   return packSpeakableSections(text, maxChars, opts).map((s) => s.text);
 }
 
-function sectionMeasure(section: FrozenSection, measure: (text: string) => number): number {
-  return measure(section.text);
-}
-
 function reindexPacked(sections: FrozenSection[]): FrozenSection[] {
   let cursor = 0;
   return sections.map((section, index) => {
@@ -888,14 +866,13 @@ function reindexPacked(sections: FrozenSection[]): FrozenSection[] {
  */
 export function absorbSmallFanoutRemainder(
   sections: FrozenSection[],
-  opts: { fanout: number; hardMaxChars: number; measure?: (text: string) => number }
+  opts: { fanout: number; hardMaxChars: number }
 ): FrozenSection[] {
   const fanout = Math.max(1, Math.floor(opts.fanout));
-  const measure = opts.measure ?? ((text: string) => text.length);
   if (fanout < 2 || sections.length <= fanout || sections.length % fanout === 0) {
     return sections;
   }
-  const lengths = sections.map((section) => sectionMeasure(section, measure));
+  const lengths = sections.map((section) => section.text.length);
   const sorted = [...lengths].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)] || 1;
   let packed = sections.map((section) => ({ ...section }));
@@ -904,11 +881,11 @@ export function absorbSmallFanoutRemainder(
     const last = packed[packed.length - 1]!;
     const prev = packed[packed.length - 2]!;
     if (last.chapterIndex !== prev.chapterIndex) break;
-    if (sectionMeasure(last, measure) > median * 0.7) break;
+    if (last.text.length > median * 0.7) break;
     const prevText = prev.text.trim();
     const lastText = last.text.trim();
     const joined = `${prevText}\n\n${lastText}`;
-    if (measure(joined) > opts.hardMaxChars) break;
+    if (joined.length > opts.hardMaxChars) break;
     const shift = prevText.length + 2;
     const marks = [
       ...(prev.chapterMarks ?? []),

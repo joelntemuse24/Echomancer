@@ -22,7 +22,6 @@ import {
   maxCharsForModel,
   streamWindowChars,
 } from "./section-size";
-import { GOOGLE_SSML_HARD_MAX_BYTES } from "./ssml-pauses";
 
 describe("maxCharsForModel", () => {
   it("trusts the catalog value above every fallback", () => {
@@ -82,7 +81,6 @@ describe("maxCharsForModel", () => {
       2000
     );
     expect(maxCharsForModel({})).toBe(2000);
-    expect(maxCharsForModel({ provider: "google" })).toBe(4500);
   });
 });
 
@@ -143,13 +141,6 @@ describe("edgeGoogleTakehomeTargetChars", () => {
 });
 
 describe("hardMaxCharsForModel", () => {
-  it("caps Google Whole-book under Cloud TTS's 5000-byte SSML limit", () => {
-    expect(
-      hardMaxCharsForModel({ provider: "google", catalogMax: 4500 })
-    ).toBe(GOOGLE_SSML_HARD_MAX_BYTES);
-    expect(GOOGLE_SSML_HARD_MAX_BYTES).toBeLessThanOrEqual(5000);
-  });
-
   it("does not grant overflow past a catalog or engine ceiling", () => {
     expect(hardMaxCharsForModel({ provider: "edge", catalogMax: 4500 })).toBe(4500);
     expect(hardMaxCharsForModel({ model: "zyphra/zonos-v0.1", target: 1000 })).toBe(350);
@@ -243,7 +234,7 @@ describe("Kokoro CPU section sizing", () => {
     expect(isKokoroCpuProvider("heart")).toBe(true);
     expect(isKokoroCpuProvider("DREW")).toBe(true);
     // Every other engine keeps its own packing.
-    for (const other of ["edge", "google", "fish", "paradee", "gemini", "grok", "openrouter", ""]) {
+    for (const other of ["edge", "fish", "paradee", "gemini", "grok", "openrouter", ""]) {
       expect(isKokoroCpuProvider(other)).toBe(false);
     }
     expect(isKokoroCpuProvider(null)).toBe(false);

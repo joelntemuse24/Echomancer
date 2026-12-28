@@ -65,7 +65,7 @@ in-flight map, so they should not. Worth a metric rather than a rewrite.
 
 `split-text.ts` is a pure packer with no model call. `sbd`'s boundary rules
 are strictly weaker than what is already there (`isAbbreviationBoundary`,
-sentence-prefix fitting, Google SSML byte measurement). No change.
+sentence-prefix fitting). No change.
 
 ### (d) Narrator suggestion — **no model call exists**
 

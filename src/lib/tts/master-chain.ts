@@ -35,7 +35,7 @@ export function masterChainFromPayload(
   payloadChain: unknown,
   fallback: MasterChain
 ): MasterChain {
-  if (payloadChain === "arthur" || payloadChain === "s2" || payloadChain === "podcast") {
+  if (payloadChain === "arthur" || payloadChain === "podcast") {
     return parseMasterChain(payloadChain);
   }
   return fallback;

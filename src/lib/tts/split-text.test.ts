@@ -714,13 +714,8 @@ describe("oversized run boundaries", () => {
     expect(split("word ".repeat(100), 100, 60).every((chunk) => chunk.length <= 60)).toBe(true);
   });
 
-  it("rejects a measured budget that cannot fit a character", () => {
-    expect(() => splitTextForTts("long text".repeat(30), 10, { hardMaxChars: 10, measure: (text) => 20 + text.length }))
-      .toThrow(RangeError);
-  });
-
   it.each([
-    ["fish", 8000], ["edge", 2000], ["google", 4500], ["openai", 4000],
+    ["fish", 8000], ["edge", 2000], ["openai", 4000],
     ["gemini", 2800], ["minimax", 2000], ["zonos", 350], ["elevenlabs", 2000], ["other", 2000],
   ])("uses the explicit %s engine limit", (provider, limit) => {
     expect(maxCharsForModel({ provider })).toBe(limit);
@@ -730,13 +725,12 @@ describe("oversized run boundaries", () => {
 
 
 describe("hard-ceiling edge states", () => {
-  it("checks measured payload size including non-ASCII text and wrappers", () => {
-    const measure = (text: string) => 30 + Buffer.byteLength(text, "utf8");
+  it("keeps multibyte text and Unicode code points intact within the hard max", () => {
     const sections = packSpeakableSections("café 世界 word ".repeat(80), 120, {
-      hardMaxChars: 150, measure, skipFrontMatter: false,
+      hardMaxChars: 150, skipFrontMatter: false,
     });
     expect(sections.length).toBeGreaterThan(1);
-    expect(sections.every((section) => measure(section.text) <= 150)).toBe(true);
+    expect(sections.every((section) => section.text.length <= 150)).toBe(true);
     expect(sections.map((section) => section.text).join(" ")).toBe("café 世界 word ".repeat(80).trim());
   });
 

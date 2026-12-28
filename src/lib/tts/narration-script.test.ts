@@ -113,13 +113,10 @@ describe("decideLongSentenceCommaBreak", () => {
 });
 
 describe("narrationScriptForSynthesis", () => {
-  it("keeps pause tags for Edge and Google, and sends Fish plain text", () => {
+  it("keeps pause tags for Edge, and sends Fish plain text", () => {
     const spoken = toSpeakableText(ATTENTION_GLUED_FOUR_PAGE);
     expect(narrationScriptForSynthesis(spoken, "fish")).not.toMatch(/\[[^\]]+\]/);
     expect(narrationScriptForSynthesis(spoken, "edge")).toContain(
-      FISH_LONG_PAUSE
-    );
-    expect(narrationScriptForSynthesis(spoken, "google")).toContain(
       FISH_LONG_PAUSE
     );
     expect(narrationScriptForSynthesis(spoken, "openrouter")).not.toContain(
@@ -172,11 +169,10 @@ describe("narrationScriptForSynthesis", () => {
     expect(shouted).not.toContain("[excited]");
   });
 
-  it("sends Fish no bracket cues and strips emotion tags for Edge/Google", () => {
+  it("sends Fish no bracket cues and strips emotion tags for Edge", () => {
     const spoken = 'She whispered softly, "Stay close." He sighed and looked away.';
     const fish = narrationScriptForSynthesis(spoken, "fish");
     const edge = narrationScriptForSynthesis(spoken, "edge");
-    const google = narrationScriptForSynthesis(spoken, "google");
     expect(fish).not.toMatch(/\[[^\]]+\]/);
     expect(fish).toContain("whispered softly");
     const noted = narrationScriptForSynthesis(
@@ -186,7 +182,6 @@ describe("narrationScriptForSynthesis", () => {
     expect(noted).toContain("(see note)");
     expect(noted).not.toMatch(/\[[^\]]+\]/);
     expect(edge).not.toMatch(/\[whispering\]|\[sighing\]|\[excited\]|\[nostalgic\]/);
-    expect(google).not.toMatch(/\[whispering\]|\[sighing\]|\[excited\]|\[nostalgic\]/);
     const leftover = narrationScriptForSynthesis(
       "[nostalgic] Call me Ishmael. [totally-made-up] Stay close.",
       "edge"
@@ -233,9 +228,6 @@ describe("narrationScriptForSynthesis", () => {
     ).toBe(spoken);
     expect(
       narrationScriptForSynthesis(spoken, "edge", { deliveryPrefix: true })
-    ).not.toContain(RETIRED_SEMINAR_PREFIX);
-    expect(
-      narrationScriptForSynthesis(spoken, "google", { deliveryPrefix: true })
     ).not.toContain(RETIRED_SEMINAR_PREFIX);
   });
 

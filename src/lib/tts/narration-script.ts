@@ -6,14 +6,13 @@
  *   `[long-break]`  extended pause
  *
  * S1 `(break)` / blog `[pause]` / SSML `<break>` are not used. `s2.1-pro-free`
- * reads the bracket tags. Edge / Google keep the same tags as an IR, then
- * `ssml-pauses.ts` maps them (Google → SSML `<break>`; Edge → text breaths,
- * because custom `<break>` is 1007). OpenRouter / Gemini /
- * Grok would speak the words, so they stay untagged.
+ * reads the bracket tags. Edge keeps the same tags as an IR, then
+ * `ssml-pauses.ts` maps them to text breaths (custom `<break>` is 1007).
+ * OpenRouter / Gemini / Grok would speak the words, so they stay untagged.
  *
  * Fish receives the cleaned words with no square-bracket cues, unless
  * `FISH_S2_PERFORMANCE` is on. That flag inserts a validated S2 tag
- * subset at send time (`fish-performance.ts`). Edge / Google keep
+ * subset at send time (`fish-performance.ts`). Edge keeps
  * `[break]` / `[long-break]` as a pause IR either way.
  * Narration does not prepend `[conversational seminar tone]`.
  * `deliveryPrefix` is still accepted and ignored so stored jobs parse.
@@ -230,9 +229,9 @@ export function stripFishDeliveryCues(text: string): string {
     .trim();
 }
 
-const PAUSE_SCRIPT_PROVIDERS = new Set(["fish", "edge", "google"]);
+const PAUSE_SCRIPT_PROVIDERS = new Set(["fish", "edge"]);
 
-/** Fish, Edge, and Google share the pause-tag IR. Others stay untagged. */
+/** Fish and Edge share the pause-tag IR. Others stay untagged. */
 export function usesNarrationPauseScript(providerId: string): boolean {
   return PAUSE_SCRIPT_PROVIDERS.has(providerId);
 }
