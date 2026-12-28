@@ -7,7 +7,7 @@ and functions.
 
 **Live app:** [echomancer.xyz](https://echomancer.xyz) (operator-reported;
 the package name and the README host are `echomancer-v2`). **Refreshed against
-`main` at `3131bbc1` (#463) on 2026-12-21.** Between the 2026-12-04 refresh
+`main` at `d790899a` (#520) on 2026-12-28.** Between the 2026-12-04 refresh
 (`6d7ffc2`, #381) and #463, the repo removed coins and per-plan clone limits in
 favor of Stripe subscriptions (Standard / Go / Premium, #410, #416), deleted
 listen-prep (#404, #419), the Fish hybrid opening (#418), and the per-book
@@ -23,6 +23,29 @@ New Book warm (#449), and L4 GPU handoff (`echomancer-kokoro-gpu`, #440, #452,
 Echomancer Studio (#457–#461), which is currently gated off in production behind
 `NEXT_PUBLIC_STUDIO_ENABLED` (default `false`, #462). #463 refreshed this file
 against `2525b204`; this pass corrects claims that refresh left stale.
+
+**Since #463 (`d790899a`, #520, 2026-12-28):** George is retired and **Arthur**
+is the British male Kokoro narrator (70/30 Screwtape-stock blend with its own
+voice pack; #473, #475, #477, #479, #489, #493, #495, #502). Fujisaki prosody
+is the default for every Kokoro voice (#494), and every Kokoro book sends
+section 0 straight to the L4 (#483, #484). Artificial Modal fleet ceilings were
+removed (#469, #472) and the Modal S2 clone engine was deleted (#471).
+Kokoro first-audio work added rolling master publication, `playNow` sections
+0–1, fast container/worker MP3 encode, the faster opener daemon, and coalesced
+segment writes (#465–#468, #481, #482, #501). OmniVoice TTFA work added
+container fast-encode and `premastered` takes, kernel baking, restore warmup,
+restore-page caching, and `-edge55` soft-onset trimming (#485–#488, #491–#492,
+#508). Clone creation no longer calls Fish: new clones store a local `omni:`
+id and preview from the stored sample (#500). Android gained a Capacitor app
+with a native lock-screen media session, 10-second skip, and PKCE Google
+sign-in handoff (#503–#507, #512), plus TWA asset links and a maskable icon
+(#499). The mini player gained 10-second skip and an immediate post-skip
+clock (#510, #511); listen speed reaches 2.0×. Transcript follow-along is now
+anchored to narrated audio with on-demand Whisper word timestamps (#518), and
+the transcript chrome was simplified and tightened (#519, #520). Finalize writes a non-destructive
+OpenRouter chapter overlay (`chapter-overlay.json`) anchored by Qwen4 (#516,
+#517). #516 also shortened the first-audio path (section-0 QA skip, extract
+drain wake, TTFA markers).
 
 **Companion docs:** `AGENTS.md` (agent/ops cheat sheet), `WORKER.md`
 (VM + pm2 + Caddy), `DEPLOYMENT.md`, `TURSO_R2_SETUP.md`, `README.md`.
@@ -57,7 +80,7 @@ here is not a live-host probe. Read each claim as one of these:
 **Verification scope:**
 
 - This refresh did not render a book, run tests or lint, or call a live
-  endpoint. Refreshed claims are taken from source at `3131bbc1` (#463). The
+  endpoint. Refreshed claims are taken from source at `d790899a` (#520). The
   other verification limits below are carried forward from earlier audits.
 - Which Modal image versions are deployed, and which `*_ENABLED` voice
   flags are set on Vercel and the VM. Source defaults are stated; live
@@ -161,9 +184,10 @@ not a ceiling the code enforces.
 | Database | Turso (libSQL). It is also the queue: jobs, leases, CPU tasks, provider slots, remote-call ledger (§7, §19, §28). |
 | Objects | Cloudflare R2 (`src/lib/r2-storage.ts`), local disk when R2 is unset. |
 | Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Pushes to `main` auto-deploy via `.github/workflows/deploy-contabo.yml` (waits for `inflight=0` and `extractInflight=0`, fast-forwards `main`, runs `npm ci --omit=dev` on lockfile change, restarts pm2, and verifies `/health`). Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
-| Document extract | Warm child process of the worker (`POST /extract`, `src/worker/extract-child.ts`); Cloudflare `workers/extract` when that POST fails; Vercel as the last resort (§9). |
+| Document extract | Warm child process of the worker (`POST /extract`, `src/worker/extract-child.ts`); Cloudflare `workers/extract` when that POST fails; Vercel as the last resort (§9). When a read finishes and releases `waiting` take-homes, Cloudflare and the CPU extract path send a best-effort `POST $WORKER_URL/drain` so the book does not wait out the 15s poll. |
 | Clone GPU | Default when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set: `echomancer-omnivoice` (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`), L4 by default or A10G, `min_containers=0`, scaledown default and maximum 10s. A new `omni:` clone never falls back to Fish. A leftover Fish-id clone uses the direct Fish API while OmniVoice is unset. A stored `modal` pin remasters a section that still has its stored take, fails an unfinished book only when a section has no stored audio left, and does not change narrator. |
-| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume) and Arthur (70/30 Screwtape-stock blend and voice pack on that volume), Esther (`af_heart`), and Walter (`sowell`). `cpu=2`, `memory=8192` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Every Kokoro book can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off). The tick sends section 0 straight to the L4. That POST restores the GPU snapshot and returns section 0 audio. Later sections follow once this tick's first L4 reply has landed, for Drew, Esther, Walter, and Arthur, at any book length. A hard miss falls back to the local opener and the CPU fleet, except when Drew or Arthur prosody G cannot run on the ONNX CPU fleet. |
+| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Arthur (70/30 Screwtape-stock blend `/kokoro/arthur/arthur_blend_70_30.pth` and voice pack on that volume), Esther (`af_heart`), and Walter (`sowell`). `cpu=2`, `memory=8192` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Every Kokoro book can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off). The tick sends section 0 straight to the L4. That POST restores the GPU snapshot and returns section 0 audio. Later sections follow once this tick's first L4 reply has landed, for Drew, Esther, Walter, and Arthur, at any book length. Fujisaki prosody is the default forward for all four voices (`KOKORO_FUJISAKI=0` restores Drew Prosody G / Arthur Track 8 / stock Heart and Walter). A hard miss falls back to the local opener and the CPU fleet, except when Drew or Arthur prosody G cannot run on the ONNX CPU fleet (and with Fujisaki on + `KOKORO_RUNTIME=onnx`, a hard L4 miss does not fall back to ONNX CPU). |
+| Mobile app | Capacitor Android shell under `mobile/capacitor-android/` (`xyz.echomancer.app`, v1.0.3; TWA `xyz.echomancer.twa` is separate). `PlaybackKeepAliveService` owns a `MediaSessionCompat` + MediaStyle notification with 10-second skip (audio focus stays with the WebView). `PlaybackProvider` mirrors metadata/state/position onto `window.EchomancerNative` (`src/lib/player/native-media-session.ts`). Google sign-in for the WebView runs through a Chrome Custom Tab and a one-time PKCE code (`/auth/app-start` → `/auth/app-handoff` → `echomancer://auth/callback` → `/auth/app-callback` → `POST /api/auth/app/exchange`). APK builds are in `.github/workflows/android-apk.yml`; `/.well-known/assetlinks.json` lists both package names and the manifest has a maskable icon. |
 | CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, `extract`, and OmniVoice clone `reference` (cut + Cohere Transcribe 2 Nano) tasks when `CPU_RUNNER=modal`. `min_containers=0`, no `max_containers` ceiling, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
 | Fish API | Direct Fish (`FISH_API_KEY`, `src/lib/tts/providers/fish.ts`): leftover books pinned to `fish`, stored Clara books, leftover `fish-narrator`, Fish Live Listen, and a leftover Fish-id clone preview bake. Clone creation does not call Fish. A new clone with a local `omni:` id plays its stored sample and does not bake. Native model id `s2.1-pro-free` (`FISH_NATIVE_FREE_MODEL`). |
 | Edge TTS (legacy) | Microsoft Edge Read Aloud websocket (`src/lib/tts/edge-tts.ts`): stored Andrew/Ava/Libby/Ryan/Michelle books, and new Ava/Libby/Michelle requests until Esther is configured. |
@@ -177,7 +201,9 @@ not a ceiling the code enforces.
    through `POST /api/text/upload` and are `ready` at once (§9).
 2. **Extract and clean.** `runUploadExtract` writes `pdfs/<uploadId>/content.txt`
    and `chapters.json`. There is no background model pass: the only clean is
-   the deterministic one (§9, §15 `deterministic-clean.ts`).
+   the deterministic one (§9, §15 `deterministic-clean.ts`). When the read
+   finishes, the extract host releases `waiting` take-homes and wakes the
+   worker drain (`POST /drain` from Cloudflare and the CPU runner).
 3. **Create.** `POST /api/jobs` only inserts (`queued`, or `waiting` while the
    file is still being read), reserves `takehome_create_keys`, and wakes the
    VM with `POST $WORKER_URL/jobs` (§16, §19).
@@ -205,9 +231,15 @@ not a ceiling the code enforces.
    A section is `ready` only once mastered (§19 "Queue hardening", §20).
 8. **Join and ready.** When every index is ready the job is `ready`; the join
    packet-copies mastered sections into `full.mp3` with crossfades and ID3
-   chapters. A book with holes is `failed` with its audio kept (§19, §20).
+   chapters. Finalize also runs the derived chapter overlay (best-effort,
+   bounded by `CHAPTER_OVERLAY_WAIT_MS`, only when `OPENROUTER_API_KEY` is
+   set) and writes `chapter-overlay.json` beside the book; existing chapter
+   files are untouched (§20). A book with holes is `failed` with its audio
+   kept (§19, §20).
 9. **Listen.** The root playback shell plays sections while the join runs,
-   then `full.mp3`; resume and bookmarks are per listener (§22).
+   then `full.mp3`; resume and bookmarks are per listener. Chapters prefer a
+   valid derived overlay. Opening the transcript asks the worker for anchored
+   sentence timings for the playing section and one ahead (§17, §22).
 
 ### 1.3 Voices (current `main`)
 
@@ -247,9 +279,14 @@ voice uses Drew and is 503 `DREW_NOT_CONFIGURED` when Drew is not ready.
 | `… (expressive)` suffix | stripped, then the rules above | same |
 
 A **stored** book keeps its row: Andrew, Ava, Libby, Ryan, and Michelle books
-still synthesize on Edge, Echomancer Andrew on Paradee, Clara on Fish with its
-curated `reference_id`, and Randolph is played from its saved file and is
-never synthesized (`isRetiredGoogleSynthesis`).
+still synthesize on Edge; Echomancer Andrew on Paradee; Clara on Fish with its
+curated `reference_id`; Randolph is played from its saved file and is never
+synthesized (`isRetiredGoogleSynthesis`); a stored **George** (`george` /
+`bm_george`) book is never re-spoken (`isRetiredGeorgeSynthesis`): a finished
+file is parked `ready`, an unfinished one stops with "This narrator is no longer
+available. Audio already saved for this book is unchanged." A new request that
+still sends `bm_george` with no catalog id is 400 `INVALID_VOICE` rather than
+silently becoming Drew.
 
 **Stock previews** are committed files (`public/voice-previews/<id>.mp3`:
 `drew`, `heart`, `ava`, `libby`, `arthur`, `sowell`, plus unlisted
@@ -257,17 +294,19 @@ never synthesized (`isRetiredGoogleSynthesis`).
 those bytes; nothing is synthesized for a listed stock preview (§14
 `browser-speech.ts`).
 
-**Clone previews** are stored MP3s. `GET /api/tts/clones/[id]/preview` only
-reads storage (fish v2 key, then the legacy engine-free key, then an older
-s2-pro key); a miss enqueues one **Fish** bake on the worker
-(`POST /clone-preview`) and answers `202 PREVIEW_PREPARING`. A failed bake
-answers `409 PREVIEW_BAKE_FAILED` until the Retry button, which is
-`POST … { retry: true }` and still replays a stored take if one exists. Both
-methods need Fish configured. A stored preview
-is served `private, max-age=31536000, immutable`. Preview playback reads
-stored audio and does not call a clone GPU. Selecting a saved clone warms
-OmniVoice via `POST /api/capacity/omnivoice-warm`, dispatched through the
-take-home worker. A Kokoro row still warms that CPU app (§28).
+**Clone previews** read stored audio and never synthesize on the request path.
+A new clone has a local `omni:<cloneId>` id and **no Fish bake**: Play serves
+the cleaned `sample_storage_path` (`X-Echomancer-Preview-Resolve: sample`)
+unless a cached take already exists. `GET /api/tts/clones/[id]/preview` checks
+the fish v2 key, then the legacy engine-free key, then an older s2-pro key; a
+leftover Fish-id clone with nothing stored enqueues one **Fish** bake on the
+worker (`POST /clone-preview`) and answers `202 PREVIEW_PREPARING` (polling
+`?poll=1` only reads the ledger; `POST … { retry: true }` is the Retry button).
+A failed bake answers `409 PREVIEW_BAKE_FAILED` until Retry. A stored preview is
+served `private, max-age=31536000, immutable`. Preview playback reads stored
+audio and does not call a clone GPU. Selecting a saved clone warms OmniVoice via
+`POST /api/capacity/omnivoice-warm`, dispatched through the take-home worker.
+A Kokoro row still warms that CPU app (§28).
 
 There is no customer control for clone emotion, Fish generation speed
 (`prosody.speed` is chosen in `src/lib/tts/narration-pace.ts`), or narration
@@ -292,8 +331,13 @@ src/
     page.tsx                   # Landing upload / paste
     layout.tsx                 # Fonts, theme, PlaybackProvider (root <audio>)
     pricing/page.tsx           # Standard / Go / Premium plans + Stripe checkout
-    privacy/page.tsx           # Privacy statement
+    not-found.tsx              # Dark not-found screen (also /privacy, /terms)
     sign-in/                   # Google + email sign-in, /sign-in/confirm
+    auth/
+      app-start/route.ts       # Capacitor custom-tab sign-in start (CSRF + PKCE challenge cookie)
+      app-handoff/route.ts     # One-time code handoff for the WebView (after Google callback)
+      app-return/page.tsx      # Opens echomancer://auth/callback?code=…
+      app-callback/page.tsx    # WebView page that exchanges the one-time code
     dashboard/
       layout.tsx               # Nav shell
       voice/page.tsx           # Narrator picker + clone + job create
@@ -310,6 +354,7 @@ src/
       jobs/                    # Create / list
       jobs/[id]/               # Detail / rename / retry / delete
       jobs/[id]/{cancel,download,export,stream,takehome,process,transcript,markup,pronunciation}/  # cancel is the Stop button
+      jobs/[id]/transcript/timing/  # Anchored sentence timing for one section (worker Whisper words)
       jobs/[id]/sections/[index]/{regenerate,takes}/  # Studio section takes & regeneration (flag-gated)
       jobs/[id]/sections/[index]/takes/[takeId]/      # Select a take; `/audio` streams it (flag-gated)
       jobs/[id]/studio/{,music/,music/audio/,preview/} # Studio state, music bed & preview audition (flag-gated)
@@ -329,7 +374,7 @@ src/
       tts/clone-preview/[token]/  # Signed clone preview media (no session cookie)
       tts/youtube/search/      # Signed-in YouTube search for clone clips
       clips/, clips/[id]/      # Server YouTube clip queue (allowlisted email)
-      auth/[...nextauth]/, auth/email/, auth/email/verify/, auth/logout/
+      auth/[...nextauth]/, auth/email/, auth/email/verify/, auth/logout/, auth/app/exchange/
       viewer/                  # Header identity payload
       log/                     # Client failure reports
       health/
@@ -346,15 +391,18 @@ src/
     remote/                    # layer (flights, rejoin, Stop), store, reconcile, drain-book, stop, prewarm
     cpu/                       # cpu_tasks queue, runner (local | modal), task-slot
     capacity/                  # shared warm holds (warm.ts, client.ts)
-    player/                    # playback-speed, player-prefs, media-session, shell-resume, audio-start, …
+    player/                    # playback-speed, player-prefs, media-session, native-media-session, shell-resume, audio-start, …
     nav/, library/, operator/, youtube/, modal/
-    tts/                       # whole synthesis stack (catalog, providers, process-job, mastering, …)
-  components/                  # playback-provider (shell + MiniPlayer), player-*, auth-controls, …
-  hooks/                       # use-audio-start, use-playback-speed, use-playback-resume, useAudioProcessor
-  worker/                      # takehome-server, takehome-loop, takehome-http, extract-child, auth
+    tts/                       # whole synthesis stack (catalog, providers, process-job, mastering, chapter-overlay, chapter-anchors, …)
+    tts/stt/                   # local-whisper, transcript-timing (word-timestamp alignment)
+  components/                  # playback-provider (shell + MiniPlayer), player-*, read-along-*, auth-controls, …
+  hooks/                       # use-audio-start, use-playback-speed, use-playback-resume, use-transcript-timing, useAudioProcessor
+  worker/                      # takehome-server, takehome-loop, takehome-http, extract-child, transcript-timing, auth
   test/                        # harness, setup-env, acceptance/
+mobile/
+  capacitor-android/           # Capacitor Android app (xyz.echomancer.app, v1.0.3); native media session + PKCE sign-in bridge
 modal/
-  omnivoice_worker.py, omnivoice_contract.py  # echomancer-omnivoice (default clone GPU when configured)
+  omnivoice_worker.py, omnivoice_contract.py, omnivoice_delivery.py, omnivoice_kernels.py  # echomancer-omnivoice
   sowell_worker.py             # echomancer-sowell (Kokoro CPU voices)
   kokoro_gpu_worker.py         # echomancer-kokoro-gpu (Kokoro L4 GPU handoff for every section)
   cpu_worker.py                # echomancer-cpu (master / whisper / concat / extract / reference)
@@ -366,13 +414,14 @@ workers/
   takehome/Dockerfile          # Optional Whole-book image
 scripts/
   oracle/                      # VM bootstrap (pm2 / Caddy / smoke)
-  s2/                          # Staging smoke, A/B bench, autoscaler, drain, cover
   cpu/                         # Modal CPU smoke
-  sowell/, previews/, paradee/ # Kokoro style tools, preview recording, legacy Paradee
+  kokoro/, sowell/, previews/, paradee/  # Kokoro daemon and style tools, preview recording, legacy Paradee
+  cohere-nano/                 # Cohere Transcribe 2 Nano reference transcription
   rechapter-takehome.ts, refinalize-takehome.ts, repair-raw-masters.ts, whisper-qa.py
 docker-compose.yml             # Optional Docker path (pm2 is primary)
 migrate-turso.sql              # Additive SQL mirror of runtime migrator
 vercel.json                    # dub1 only (no crons)
+.github/workflows/             # ci.yml, deploy-contabo.yml, modal-tests.yml, android-apk.yml
 ```
 
 ---
@@ -447,7 +496,7 @@ would make every serverless isolate a different “you” and empty the library.
 | `mergeAnonymousOwnership()` | Only for an `anon_*` → `user_*` pair: `UPDATE` jobs, uploads, cloned_voices, clone_uploads, bookmarks; copy `playback_positions` keeping the later `updated_at` per book, then delete the anon rows |
 | `POST /api/auth/logout` | Fresh `anon_*` cookie; previous library is no longer visible |
 | Chrome | Header “Sign in” (no provider name). Signed-in name opens a word list (Settings / Voices / Library / Studio / Plans and billing → `/pricing` / Dark mode / Sign out) on the page background with a hairline border, so the title behind it does not show through. Sign out is not a standalone top-right control. |
-| Capacitor APK | `GoogleSignInButton` keeps the server-action form for desktop, mobile web, and the TWA. When `window.EchomancerNative.openSignIn` is present, the tap stores a PKCE verifier and calls `bridge.openSignIn(url)` on the Java bridge object. Android WebView throws `TypeError` if that method is detached from its receiver. A start failure shows “Could not start sign-in. Try again.” and the button stays clickable. `/auth/app-start` must leave a live Auth.js `callback-url` cookie pointing at `/auth/app-handoff`; expiring that cookie sends the Google callback to `/` and never issues the one-time app code. |
+| Capacitor APK | `GoogleSignInButton` keeps the server-action form for desktop, mobile web, and the TWA. When `window.EchomancerNative.openSignIn` is present, the tap stores a PKCE verifier (`ec_app_verifier`, 15-minute max) in this WebView and calls `bridge.openSignIn(<origin>/auth/app-start?challenge=…&next=…)` on the Java bridge object. Android WebView throws `TypeError` if that method is detached from its receiver. A start failure shows “Could not start sign-in. Try again.” and the button stays clickable. The Custom Tab runs the Auth.js flow: `/auth/app-start` fetches a CSRF token, posts `/api/auth/signin/google` with `callbackUrl=/auth/app-handoff`, copies only live Auth.js cookies (never a `Max-Age=0` wipe) and sets the `ec_app_challenge` cookie; `/auth/app-handoff` issues a one-time 120 s code (SHA-256 stored in `app_auth_handoffs`) and redirects to `/auth/app-return`, which opens `echomancer://auth/callback?code=…`; `/auth/app-callback` reads the verifier and submits `POST /api/auth/app/exchange` (same-origin only) to consume the code, merge the WebView's `anon_*` rows, mint `ec_session` + `ec_name`, and return the safe `next` path. `/auth/app-start` must leave a live Auth.js `callback-url` cookie pointing at `/auth/app-handoff`; expiring that cookie sends the Google callback to `/` and never issues the one-time app code. |
 
 ### Email sign-in (`src/lib/auth/email-login.ts`)
 
@@ -610,6 +659,7 @@ Important columns on `jobs` (non-exhaustive):
 - Progress: `status`, `progress`, `current_section`, `total_sections`, `next_section_index`, `segments_json`
 - Stream: `stream_cursor`, `stream_chars_used`, `stream_max_chars`
 - Lease: `processing_lease_token`, `lease_expires_at`, `processing_started_at`, `generation_started_at`
+- Timing/TTFA: `first_section_at`, `last_section_at`, `generation_started_at`, `generation_baseline_sections`, `upload_ready_at`, `first_claim_at`, `first_synth_done_at`, `first_section_published_at`, `download_ready_at` (all additive `INTEGER` unix seconds; older rows are NULL). `claimTakehomeLease` stamps `first_claim_at` with `COALESCE`, and `upload_ready_at` when the upload is already `ready`. The first published section stamps `first_section_published_at` / `first_synth_done_at` with `COALESCE` and logs one `[ttfa]` line per job (upload ready, first claim, first synth done, first section). Retry clears all four markers and `download_ready_at`.
 - Output: `audio_storage_path`, `duration_seconds`, `price_estimate_eur`, `parent_job_id`, `error_message`, `warning`
 - Clone engine: `provider_pin` (`omnivoice` / `fish`; a stored `modal` pin is still readable, a retry or failed section that still has its stored take is remastered, and an unfinished book on that pin fails only when a section has no stored audio left; a legacy `drama3` value is read and re-pinned to Fish, never synthesized), `clone_wait_started_at`
 
@@ -624,6 +674,12 @@ The migrator also creates `library_folders` (with `jobs.library_folder_id`),
 `youtube_clips`, `takehome_create_keys`, `modal_gpu_leases`, `provider_slots`,
 `takehome_fairness`, `provider_throttle`, `capacity_warms`, `remote_calls`,
 `remote_brake`, and `cpu_tasks`.
+
+The Capacitor sign-in handoff creates its own table lazily
+(`ensureAppAuthHandoffsTable` in `src/lib/auth/app-handoff.ts`):
+`app_auth_handoffs` (`code_hash` PK, `user_id`, `challenge`, `next_path`,
+`expires_at`). Expired rows are deleted before each insert; the code is removed
+on consume (`DELETE … RETURNING`). It is not created by `ensureTtsJobColumns`.
 
 Studio keeps per-section overrides out of `jobs.segments_json` (and stores
 chapter/speaker assignment metadata in `jobs.studio_json`). The migrator
@@ -1042,7 +1098,7 @@ including **0.95×** and **1.35×**. A fresh player starts at **1×**
 (`DEFAULT_PLAYBACK_SPEED`). The listener's choice is stored in
 `localStorage` under `ec-player-speed` (`SPEED_PREF_KEY`,
 `src/hooks/use-playback-speed.ts`), so it survives a reload and carries to
-the next book. One quiet tap control (`src/components/player/speed-control.tsx`).
+the next book. One quiet tap control (`src/components/player-speed-control.tsx`).
 
 ### Document upload — presign + R2 PUT + near-request extract
 
@@ -1073,6 +1129,12 @@ Voice selection is unblocked while extract runs in the background.
    - both of those fail, or neither is configured → Vercel: tests / local
      and files ≤ 8MB extract in-process; a larger production file uses
      `after(() => extractUploadedDocument)`
+   - The Cloudflare Worker (`WORKER_URL` + `WORKER_SECRET` or
+     `INTERNAL_JOB_SECRET` as Worker vars) and the CPU/local extract path
+     (`runExtractOnce` in `src/lib/uploads/extract.ts`) fire a best-effort
+     `POST $WORKER_URL/drain` when their finish releases `waiting` take-homes
+     (`released.queued > 0`). Missing env or a failed POST is left to the
+     15s worker poll. On the VM the warm child wakes the drain in-process.
 4. **Node child** `src/worker/extract-child.ts` is forked once per slot and
    reused. It loads the parsers before it reports ready. The parent
    heartbeats `extract_started_at` every 20s. On a successful read the child
@@ -1489,9 +1551,11 @@ Gemini attempt 0 uses `geminiDirectedInput`; retries drop direction.
 
 ```ts
 resolveStockAdapter({ provider, model, catalogVoiceId })
-// Edge stock (standard / michelle) → edge adapter, unless provider is already fish
+// google / Neural2 or stored George / bm_george → refused (retired). Stored audio is not spoken again.
+// Drew / Arthur / Heart / Walter → their own Kokoro adapter (id or provider)
+// stored Echomancer Andrew (echomancer-andrew / paradee) → paradee
+// Edge stock (standard / ava / libby / ryan / michelle, or stored Andrew/Ava/Libby/Ryan/Michelle) → edge, unless provider is already fish
 // Clara / curated Fish stock → fish adapter (with reference_id)
-// provider google / Neural2 → refused. Stored audio is not spoken again.
 // Fish clones + leftover Fish catalog models (when FISH_API_KEY) → fish
 //   legacy fish-narrator omits native reference_id; clones send it
 // if OPENROUTER_API_KEY → openrouter adapter
@@ -1570,7 +1634,9 @@ still use `GET /api/tts/live`.
 ### Types — `src/lib/tts/types.ts`
 
 `CatalogVoice`, `SynthesizeInput/Result`, `TtsProviderAdapter`, `JobSegment`,
-`PriceEstimate`, `JobKind`, `StockProvider`.
+`PriceEstimate`, `JobKind`, `StockProvider` (values: `google`, `grok`, `gemini`,
+`openrouter`, `fish`, `edge`, `paradee`, `sowell`, `drew`, `arthur`, `heart`;
+`google` is refused as retired so only stored Randolph audio plays).
 
 ### The clone GPU engine (`modal/`)
 
@@ -1592,9 +1658,14 @@ installs `scipy` so K-weighting runs in C `sosfilt`; when scipy is absent,
 one fused Python biquad pass matches that filter. The image build reads the
 installed transformers hub-kernel mapping and bakes the activation, rotary,
 and liger-kernels revisions that mapping names, limited to the x86_64 Linux
-and `torch-cuda` builds, so `HF_HUB_OFFLINE=1` cannot miss a bumped version. The direct Fish
+and `torch-cuda` builds, so `HF_HUB_OFFLINE=1` cannot miss a bumped version (#486, #487).
+`load()` also imports the prompt-preprocess and delivery modules and keeps the
+tiny warmup clip; `open_after_restore()` touches CUDA and generates the
+`"Hello."` phrase twice so restored pages are warm before the first real call
+(#491, #492). The direct Fish
 API speaks a clone when that endpoint is unset, or when the book is pinned
-to `fish`. A stored `modal` pin fails an unfinished book.
+to `fish`. A stored `modal` pin fails an unfinished book unless every section
+still has stored audio, in which case it remasters and assembles.
 
 ---
 
@@ -1761,9 +1832,46 @@ URL only for `job_kind === "stream"`. **Hides** `pdf_storage_path`,
 `requireOwnedJob` → `nudgeStaleTakehomeJobIfNeeded` → reload → `serializeJob`.
 The resume position is read beside that serialize. A `processing` poll does
 not look up the upload; only `queued` and `waiting` take-homes can still be
-waiting for text. The player polls every 350ms until a section path exists,
-and a failed poll backs off. `live.m3u8` is fetched only after section 0
-has a path, or when a live session is already attached.
+waiting for text. The player polls every 350 ms until a section path exists
+(`JOB_POLL_FIRST_AUDIO_MS`), then 2 s after a change and ×1.5 up to 20 s while
+nothing changes; a failed poll backs off. `live.m3u8` is fetched only after
+section 0 has a path, or when a live session is already attached.
+
+A finished book's `chapters` prefer the derived **chapter overlay** when a
+valid `chapter-overlay.json` exists (`overlayPlaybackChapters`); otherwise the
+route reads `playback-chapters.json`, then times the frozen outline from
+`section-starts.json`, then falls back to `playbackChaptersFromSections`.
+`overlayPlaybackChapters` uses a 5-minute positive / 30 s negative per-job
+cache so polls do not pay a storage GET. `PATCH retry` clears the stored
+overlay (`clearChapterOverlay`); finalize clears and rewrites it on each join.
+
+### `GET /api/jobs/[id]/transcript/timing` — anchored read-along timings
+
+Signed-in owner only (`requireOwnedJob`). `?section=<n>` (non-negative
+integer) → **400** when malformed, **404** for a stream job or when
+`WORKER_URL`/`WORKER_SECRET` are unset. It forwards `{ jobId, index }` to the
+take-home worker's secret-gated `POST /transcript-timing` with a 5 s abort and
+returns `200` `{ durationSeconds, cues: [{ start, seconds }] }`,
+`202` pending, `404` unavailable, or `503`; every response is
+`Cache-Control: private, no-store`. The browser only asks for the section
+playing and one ahead (`useTranscriptTiming`), retries `202/429/503` with
+backoff up to 12 attempts, and bounds session memory at 128 entries.
+
+The worker (`src/worker/transcript-timing.ts`) only accepts a `ready` segment
+whose stored path is `audiobooks/<jobId>/sections/NNNN.<mp3|wav|pcm|m4a|ogg|opus>`
+and at most 24 MiB, and a non-empty frozen section text (readable after
+`stripFishS2Cues`). Cache key is
+`audiobooks/<jobId>/transcript-timing/v1-<index>-<sha256(path + etag + readable)>.json`;
+the audio object's version is re-checked before and after download. One
+alignment runs at a time with up to 4 queued jobs; a failure logs
+`[transcript-timing] alignment failed` and holds a 30 s cooldown. Work runs
+only when local Whisper is available (`localWhisperAvailable`); it calls
+`transcribeWithLocalWhisper(audio, env, 120_000, { words: true })`, which
+runs `scripts/whisper-qa.py --words` (word timestamps on, single CPU thread,
+`os.nice(10)`), then `alignTranscriptSentences` (`src/lib/tts/stt/transcript-timing.ts`)
+anchors only sentences whose first token is an unambiguous exact match in an
+ordered edit-distance alignment (≤ 40 % cost, ≤ 1,600 tokens, increasing
+onsets). A miss leaves the transcript on estimated timing.
 
 ### `POST /api/jobs/[id]/cancel`
 
@@ -1776,7 +1884,9 @@ fields so a mid-wave worker cannot keep writing.
 
 Signed-in owner only. Only `failed` → quota recheck from the stored size →
 keep ready segments, set `next_section_index` to the lowest unready index,
-clear error/lease → `queued` → `enqueueTakehomeAdvance`.
+clear error/lease and the TTFA markers (`upload_ready_at`, `first_claim_at`,
+`first_synth_done_at`, `first_section_published_at`, `download_ready_at`) →
+clear any stored derived chapter overlay → `queued` → `enqueueTakehomeAdvance`.
 
 ### `PATCH /api/jobs/[id]` `{ action: "rename", bookTitle }`
 
@@ -1886,7 +1996,7 @@ client. Maps domain errors to 404 / 402 (`STREAM_BUDGET`) / 409 / 500 with
 | Vercel | `WORKER_URL=https://worker.echomancer.xyz` + `WORKER_SECRET` (HTTPS only) |
 | Concurrency | `effectiveOrchestratorConcurrency` (`src/worker/concurrency.ts`): local CPU (default) runs one book unless `WORKER_LOCAL_MULTIBOOK=1`; with `CPU_RUNNER=modal` it is `ORCH_CONCURRENCY` (default 64, not clamped) unless `WORKER_CONCURRENCY` is set |
 | TTS | Orchestrates Kokoro (`echomancer-sowell`, optional L4 `echomancer-kokoro-gpu`), OmniVoice, Fish, and legacy Edge/Paradee rows; CPU tasks run locally or on `echomancer-cpu` (`CPU_RUNNER`). Does **not** run a GPU and does **not** call Google Cloud TTS. |
-| Routes | `src/worker/takehome-http.ts`: open `GET /health` (and `/`), `GET /ready`; secret-gated (`authorizeWorkerRequest`: `WORKER_SECRET`, Bearer or `x-worker-secret`) `POST /jobs`, `/extract`, `/clone-reference-prep`, `/clone-prewarm`, `/drain`, `/clone-preview`, `/capacity-warm`, `/omnivoice-warm`, `/omnivoice-warm-stop`, `/omnivoice-warm-status`, `/kokoro-warm`, `/kokoro-warm-stop`, `/kokoro-warm-status`, `/clips/wake`, `/studio-remaster`, `/studio-export`, `/reference-quality`. `src/worker/takehome-server.ts` also proxies `POST /paradee/synthesize` for stored Echomancer Andrew books. |
+| Routes | `src/worker/takehome-http.ts`: open `GET /health` (and `/`), `GET /ready`; secret-gated (`authorizeWorkerRequest`: `WORKER_SECRET`, Bearer or `x-worker-secret`) `POST /jobs`, `/extract`, `/transcript-timing`, `/clone-reference-prep`, `/clone-prewarm`, `/drain`, `/clone-preview`, `/capacity-warm`, `/omnivoice-warm`, `/omnivoice-warm-stop`, `/omnivoice-warm-status`, `/kokoro-warm`, `/kokoro-warm-stop`, `/kokoro-warm-status`, `/clips/wake`, `/studio-remaster`, `/studio-export`, `/reference-quality`. `src/worker/takehome-server.ts` also proxies `POST /paradee/synthesize` for stored Echomancer Andrew books. |
 
 The Next.js app on Vercel only enqueues. Live Listen / Live Stream stay on
 Vercel. Document extract runs here in a child process (`POST /extract`);
@@ -1902,6 +2012,7 @@ Runbook: `WORKER.md`. Docker Compose is an optional appendix.
 | `takehome-server.ts` | Node HTTP on `WORKER_PORT` (default 8788). Production bind `WORKER_HOST=127.0.0.1`. `GET /health`, `GET /ready`, `POST /jobs`, `POST /extract`. Drain interval. |
 | `takehome-loop.ts` | Per-`jobId` inflight set + `WORKER_CONCURRENCY` (default **1**). Calls `runTakehomeUntilSettled`. |
 | `takehome-http.ts` / `auth.ts` | Bearer `WORKER_SECRET` (or `INTERNAL_JOB_SECRET`). |
+| `transcript-timing.ts` | On-demand Whisper word timestamps for the read-along: one alignment at a time (queue ≤ 4), cached in R2, 30 s retry cooldown. Wired from `takehome-server.ts` into `routeTakehomeWorkerRequest`. |
 
 Turso is the queue. No Redis / BullMQ. Cancel and leases are the existing
 `jobs` row fields. Runbook: `WORKER.md` (VPS + pm2 + Caddy).
@@ -2094,10 +2205,10 @@ An Edge 429
 or 503 halves that in-flight cap for the rest of the process and the section
 still uses the existing retry backoff. Each finished section is checked while
 the rest of the wave continues. Kokoro CPU books and OmniVoice clone books do not
-transcribe: no Whisper process, no whisper CPU task, and no transcript retry.
-They retry one take on silence, on a duration more than 25% short of the calibrated
-rate (a long take is kept), and (OmniVoice) on a truncated take. Edge and a Fish-pinned clone still
-transcribe. Transcription for those engines defaults to self-hosted Whisper
+transcribe on the section path: no Whisper process, no whisper CPU task, and no transcript retry (OmniVoice queues its own
+post-store QA in `src/lib/tts/omnivoice-qa.ts`). They retry one take on silence, on a duration more than 25% short of the calibrated
+rate (a long take is kept), and (OmniVoice) on a truncated take. **Section 0 never runs transcript QA for any provider** (`skipsOpeningWhisperQa`: indexes 0 and 1 for `local`; index 0 for every provider — #516 kept it off the first-audio critical path; duration and silence checks still run). Edge and a Fish-pinned clone still
+transcribe from index 2. Transcription for those engines defaults to self-hosted Whisper
 (`TTS_QA_PROVIDER` unset or `local`, `scripts/whisper-qa.py`, `faster-whisper`
 `base` int8 on CPU). `resolveSttProvider` maps an unrecognised value to
 `local`, never to the paid endpoint. `TTS_QA_PROVIDER=deepgram` selects hosted
@@ -2395,6 +2506,16 @@ books or doubling provider calls:
   and `CPU_SCALEDOWN_SECONDS` (default 10) are the knobs. Cold start, idle
   before scaledown, and a burst of containers are the spend. No dollar
   figure is recorded here.
+  **TTFA path (#516):** a brand-new book reuses the worker accept row instead
+  of re-scanning orphan recovery; section 0 skips transcript QA for every
+  provider; `repairLivePlaylist` called with `flush: true` does not await the
+  rolling full-book join (the opening playlist write only needs the section-0
+  copy); the section-0 playlist copy starts before the Turso segment flush so
+  the two overlap (the flush still gates `first_section_at`); and telemetry
+  writes do not sit in front of synth or publish. `first_synth_done_at` is
+  stamped in a deferred write when the first synthesis lands;
+  `first_section_published_at` and `first_section_at` are stamped on the
+  first player-facing publish. A `[ttfa]` JSON line logs once per job.
 - **Unmastered audio is not a ready section.** When mastering is on, the
   provider take is stored at `audiobooks/<jobId>/raw/NNNN.<ext>` and the
   section stays `mastering` until the master task writes
@@ -2517,6 +2638,57 @@ does not retag.
 
 Vercel `GET /api/jobs/[id]/download` backfill calls `materializeFullAudiobook`
 without the VM host flag, so it uploads dry concat if it has to.
+
+### Derived chapter overlay — `src/lib/tts/chapter-overlay.ts`, `chapter-anchors.ts`
+
+`audiobooks/<jobId>/chapter-overlay.json` is a **derived, non-destructive**
+artifact written after the rolling/streamed join in `materializeFullAudiobook`
+(`refreshChapterOverlay`) and never overwrites `chapters.json`,
+`playback-chapters.json`, `section-starts.json`, or the ID3 tags.
+
+- Trigger: only when `OPENROUTER_API_KEY` (or `OPEN_ROUTER_API_KEY`) is set and
+  `CHAPTER_ANCHOR_ENABLED` is not `0`/`false`/`no` (`chapterAnchorConfig`).
+  Finalize awaits the refresh at most `CHAPTER_OVERLAY_WAIT_MS` (default
+  **12000**, clamp 0–120000); `0` detaches it (`void overlay`). Clearing and
+  writing happen on every streamed finalize; a `PATCH retry` clears it and the
+  Modal/local concat path deletes it with the other outputs (`cpu/runner.ts`).
+- Model call (`detectChapterAnchors`): OpenRouter chat completions against the
+  default `CHAPTER_ANCHOR_MODEL` = **`qwen/qwen4-35b-a3b`** (since #517),
+  `temperature: 0`, strict `json_schema` with fallback to `json_object` on 400,
+  one retry on 429/5xx after `CHAPTER_ANCHOR_RETRY_MS` (default 1500).
+  `CHAPTER_ANCHOR_TIMEOUT_MS` default 30000 (500–120000),
+  `CHAPTER_ANCHOR_PACKET_CHARS` default 18000 (1000–80000).
+- What the model sees: compact per-section packets (`sectionIndex`,
+  `charStart`, `charEnd`, a 320-character opening snippet, up to 6
+  heading-shaped lines; cataloging and contents lines already dropped). It
+  returns **anchors only** — `{ title, sectionIndex, matchQuote, kind }` — and
+  is told never to guess timestamps. `kind` is one of the
+  `CHAPTER_ANCHOR_KINDS`; only `chapter`, `part`, `subchapter`, `prologue`,
+  `interlude`, `epilogue` are accepted (`contents`, `copyright`,
+  `running_header`, `page_number`, `index`, `footnote`, `noise`, `other` are
+  dropped). Titles cap at 120 chars, quotes at 500, anchors at 400.
+- If **any** packet batch fails (null response), the whole overlay falls back
+  to null so stored chapters remain the source; partial batches cannot drop
+  chapters. A quote is located inside its own section (folded, whitespace-
+  insensitive; title retried when the quote misses); order is enforced and
+  near-duplicates are folded (`DEDUPE_SAME_SPOT_CHARS` 120,
+  `DEDUPE_SAME_TITLE_CHARS` 5000).
+- Timestamps are **deterministic** (`resolveAnchorTimes`): the measured
+  finalize clock (`sectionStarts` + `totalSeconds`) wins when present;
+  otherwise measured per-section `durationSeconds` are composed with the real
+  concat crossfade/join math (`sectionStartsFromDurations`, minus
+  `resolveJoinFadeMs` overlap at each join, linearly scaled to `totalSeconds`
+  when known). Within a section the heading offset uses the shared speakable
+  heading placement (`headingOffsetSeconds`). Optional QA/ASR alignment points
+  snap an anchor within 80 chars / 20 s. Levels map to `part=1`,
+  `chapter=(hasPart?2:1)`, `subchapter=(hasPart?3:2)`.
+- Shape: `{ version: 1, source: "openrouter", model, generatedAt, chapters:
+  TimedChapter[], anchors?, totalSeconds }`. `parseChapterOverlay` rejects
+  unexpected version/source/empty chapters; `readChapterOverlay` caches hits
+  for 5 minutes and misses for 30 s (64-job LRU) so polls do not GET storage.
+  `overlayPlaybackChapters` is checked first by `GET /api/jobs/[id]` chapters;
+  invalid/missing overlay falls through to `playback-chapters.json` →
+  `section-starts.json` → `playbackChaptersFromSections`.
 
 ### Direct download link — `src/lib/jobs/direct-download.ts`
 
@@ -2763,8 +2935,10 @@ type on those surfaces is unchanged.
 Landing chrome is quiet: native buttons, inputs, and a thin underline tab.
 Copy lives in `LANDING` (`src/lib/ux-copy.ts`): title, Upload / Paste,
 Text / URL, primary CTA. No hero essay, format tip, feature grid, or
-privacy blurb: the wordmark and the composer are the page, and `/privacy`
-is the one place the statement lives. Voices, Library, and Studio are not in the
+privacy blurb: the wordmark and the composer are the page. The `/privacy`
+page was removed (owner request); it and `/terms` fall through to
+`src/app/not-found.tsx`, and no other surface carries the anonymous-cookie
+disclosure (`ux-copy.ts` records the decision). Voices, Library, and Studio are not in the
 bar. Sign in opens a menu that lists them, and a signed-in name opens the
 same destinations. Home does not
 show a cookie or “books will move” sentence, or the plus. That plus
@@ -2772,22 +2946,16 @@ stays in the dashboard chrome (Library, Voices, player) as an icon whose
 name is `NAV.newBook`; it is absent wherever the page already opens a book
 upload, which today is `/` only (`showHeaderNewBook`). `/sign-in` is the
 title and the Google / email controls, with no password or cookie explanation.
-Those cookie facts stay on `/privacy` only. Library, Voices, and the emailed
+Library, Voices, and the emailed
 confirm page do not repeat them. An empty signed-out library is just empty.
 A disabled Choose a voice says why (`LANDING.needBook`, `needLink`, or the
-50-character paste floor). Make audiobook requires sign-in; a signed-out tap goes to `/sign-in`. `/terms` has no page; `src/app/not-found.tsx` is the dark screen for
+50-character paste floor). Make audiobook requires sign-in; a signed-out tap goes to `/sign-in`. `src/app/not-found.tsx` is the dark screen for
 an unknown address, and it does not invent terms.
 
 ```
 /dashboard/voice?pdfPath=…&pdfName=…&uploadId=…&charCount=…
 /dashboard/voice?…&path=standard|clone
 ```
-
-`/privacy` (`src/app/privacy/page.tsx`) is the consumer privacy statement
-(uploads, clones, anonymous cookie, Google profile, R2 / Turso, deletion,
-no sale, and that book text is sent to third-party AI for narration and
-tagging). Copy is `PRIVACY` in `ux-copy.ts`. The link sits in the right
-corner of the landing and dashboard footers, at low opacity.
 
 ### Voice — `src/app/dashboard/voice/page.tsx`
 
@@ -2832,7 +3000,7 @@ corner of the landing and dashboard footers, at low opacity.
   Stream / Live Listen labels, no listen-vs-full tabs, no page-level
   Preview that streams the document.
 - `GET /api/tts/voices?charCount=`
-- Play control: short sample. The five slim voices play `public/voice-previews/<id>.mp3` (preloaded). Fish / clones use `GET /api/tts/live`. A saved clone with `previewUrl` plays that signed URL the way a stock voice plays its file. The selected clone preloads as metadata. On 4G that card may use `preload=auto` and every visible clone card preloads as metadata. Save-data, 2G, 3G, and a browser with no network hint (mobile Safari) do not preload the list. Selecting a clone does not POST `/api/capacity/warm`. The list remembers that key, or a ten-minute miss, so the next list does not stat storage. Otherwise it asks `GET /api/tts/clones/[id]/preview`, which streams a remembered key and walks fish v2, then the legacy engine-free key, then an older s2-pro take only when that key is missing. "Preparing preview…" is shown only after `202`. Drama 3 has no key, so its takes can never be found. A miss enqueues one Fish bake of the standard line on the worker and answers `202 PREVIEW_PREPARING`. The picker polls storage and does not enqueue again. A failure is `409 PREVIEW_BAKE_FAILED`; the row shows Try again, and Retry waits out a backoff before one more Fish call. The bake uses this clone's Fish `reference_id` and writes only the fish v2 key. It does not call `synthesizeModalClonePreview` and does not care whether the S2 pool is warm. Creating a clone enqueues the same bake. An older clone with no stored preview bakes on the first Play, one clone at a time. Re-playing a saved voice is a storage read. `src/lib/preview-audio.ts` owns the audio element: one element for every row, and a `play()` rejected by our own `pause()` resolves as `"interrupted"` rather than a toast, which is what produced the `AbortError` message "The play() request was interrupted by a call to pause()".
+- Play control: short sample. The listed stock voices (Drew, Esther/`heart`, Arthur, Walter, and Ava/Libby while Esther is unset) play their committed `public/voice-previews/<id>.mp3` (preloaded). Fish catalog voices / leftover Fish clones use `GET /api/tts/live`. A saved clone with `previewUrl` plays that signed URL the way a stock voice plays its file. The selected clone preloads as metadata. On 4G that card may use `preload=auto` and every visible clone card preloads as metadata. Save-data, 2G, 3G, and a browser with no network hint (mobile Safari) do not preload the list. Selecting a clone does not POST `/api/capacity/warm`. The list remembers a key, or a ten-minute miss, so the next list does not stat storage. Otherwise it asks `GET /api/tts/clones/[id]/preview`, which streams a remembered key and walks fish v2, then the legacy engine-free key, then an older s2-pro take only when that key is missing. "Preparing preview…" is shown only after `202`. **A new clone has a local `omni:` id: Play serves its stored sample and the worker is never asked to bake** (`#500`). A **leftover Fish-id** clone with no stored take still enqueues one Fish bake of the standard line on the worker and answers `202 PREVIEW_PREPARING` (`?poll=1` only reads the ledger). The picker polls storage and does not enqueue again. A failure is `409 PREVIEW_BAKE_FAILED`; the row shows Try again, and Retry waits out a backoff before one more Fish call. The bake uses this clone's Fish `reference_id` and writes only the fish v2 key. It does not call OmniVoice or any S2 pool. Creating a clone enqueues no preview bake. Re-playing a saved voice is a storage read. `src/lib/preview-audio.ts` owns the audio element: one element for every row, and a `play()` rejected by our own `pause()` resolves as `"interrupted"` rather than a toast, which is what produced the `AbortError` message "The play() request was interrupted by a call to pause()".
 - Clone sample: `uploadCloneVoice` (presign JSON → PUT R2 → `POST /api/tts/clones`)
 - Next (**Make audiobook**): pending clone sample → `uploadCloneVoice`, then
   `startStockBook` (`src/lib/stock-job-create.ts`) — one `POST /api/jobs`
@@ -2950,9 +3118,11 @@ commits and must not leave the window or playhead frozen. There is no
 blur release: Radix focuses the pressed thumb, so the other slider blurs
 mid-gesture and a blur handler would wipe the state the drag just set.
 The main bar is unchanged whether the disclosure is open or shut.
-Polls detail every 3s while active. While a whole book is
-generating, the list under the transport is numbered synthesis sections
-(`Section ready`). When the job is `ready` and the frozen pack has chapter
+Polls detail every 350 ms until audio is playable, then every 2 s after a
+change and ×1.5 up to 20 s while nothing moves (`src/lib/player/poll-schedule.ts`;
+hidden tabs skip polling unless audio is playing or the next section is
+expected). While a whole book is generating, the list under the transport is
+numbered synthesis sections (`Section ready`). When the job is `ready` and the frozen pack has chapter
 titles, `GET /api/jobs/[id]` adds `chapters`. Finalize measures each
 section's real audio length while assembling `full.mp3` (frame-indexed for
 the packet-copy join, planned from the mix pieces for a full encode) and
@@ -2961,8 +3131,12 @@ slice starts on a run of frames that share sample rate and samples per
 frame; a two-header coincidence inside the first real frame is not a cut,
 and a candidate whose mix ffmpeg rejects is skipped. A rolling `full.mp3`
 that already covers every section is the book: finalize does not place the
-Modal concat and does not wait `CPU_DISPATCH_ACCEPT_MS`. The
-route prefers `playback-chapters.json`, and the player seeks those seconds directly.
+Modal concat and does not wait `CPU_DISPATCH_ACCEPT_MS`. When `OPENROUTER_API_KEY` is set, finalize also
+refreshes the derived `chapter-overlay.json` (bounded by
+`CHAPTER_OVERLAY_WAIT_MS`, default 12 s; see §20) before the ready transition,
+and `GET /api/jobs/[id]` prefers a valid overlay over
+`playback-chapters.json`. Without a usable overlay the route uses
+`playback-chapters.json`, and the player seeks those seconds directly.
 A heading absorbed into a longer section is placed at that section's start
 plus the speakable fraction of the section up to the heading.
 Cue tags and stripped markup are not counted as speech. A `[long-break]`
@@ -2975,7 +3149,8 @@ while chapter trees are anchored in `speakable.txt`, so finalize loads
 `speakable.txt` and relocates the sections into it (`relocateSections`)
 before timing. If that fails it keeps the outline offsets. The same file also stores
 `section-starts.json` (`sectionStarts`, `totalSeconds`) from that measured
-join. The route prefers `playback-chapters.json`. When that file is missing
+join. `GET /api/jobs/[id]` prefers a valid `chapter-overlay.json`; without
+one, it prefers `playback-chapters.json`. When that file is missing
 and `section-starts.json` is present, it times the outline from those
 starts. Without either, the route falls back to `playbackChaptersFromSections`
 (one row per titled chapter, as a fraction of the file: cumulative section
@@ -3020,11 +3195,15 @@ handlers once in the root layout, so they outlive the page. See
 The Capacitor APK cannot use that browser Media Session: Android WebView
 does not publish it to the lock screen. `PlaybackProvider` therefore also
 mirrors metadata, playback state, and the playhead onto
-`window.EchomancerNative` (`src/lib/player/native-media-session.ts`).
-`PlaybackKeepAliveService` owns a `MediaSessionCompat` and a MediaStyle
-notification with 10-second rewind/forward, play/pause, and chapter skip.
-Audio focus stays with the WebView player. A paused book
-keeps that card until Close, swipe-dismiss, or Stop. The downloaded MP3 carries the same
+`window.EchomancerNative` (`src/lib/player/native-media-session.ts`:
+`setMediaMetadata` / `setMediaPlaybackState` / `setMediaPositionState` /
+`clearMediaSession`; position throttled to one push per second or on
+second/rate/duration change). `PlaybackKeepAliveService` owns a
+`MediaSessionCompat` and a MediaStyle notification ordered
+rewind(-10s), previous, play/pause, next, forward(+10s) (#512) with Material
+numbered 10-second icons. Audio focus stays with the WebView player (the
+service does not request `AUDIOFOCUS_GAIN`). A paused book keeps that card
+until Close, swipe-dismiss, or Stop. The downloaded MP3 carries the same
 chapters as ID3v2.3 CHAP frames: finalize muxes an ffmetadata1 chapter file
 in with `-c copy` (one fast pass, no extra encode); a mux failure ships the
 plain file.
@@ -3036,41 +3215,80 @@ Highlight follows the measured section clock (`section-starts.json`, the
 same MP3-frame clock chapters use) with sentence-weighted timing inside
 each section — speakable characters plus paragraph-break pauses, snapped to
 sentence starts — falling back to scaled hint durations, the stream cursor
-on a listening job, or time through the readable text. Tapping a passage
-seeks through the same clock (per-section files are scaled onto their own
-file clock).
+on a listening job, or time through the readable text.
+
+**Anchored follow-along (#518).** While the transcript is open on a
+take-home book, `useTranscriptTiming` asks `GET /api/jobs/[id]/transcript/timing?section=N`
+for the section currently under the playhead and one ahead (the worker
+returns `202` while it aligns; the hook retries with backoff). Playback is
+tracked against the real document: `playbackDoc` is the stream clock, or
+`withSectionPartsClock` for a `#ECH-PARTS:section` live playlist (parts are
+the complete section files), or the transcript itself; `sectionAtPlayback`
+maps the current mode/time to a `TranscriptSection`. For a `ready` segment
+whose timing is cached, `timedTranscript` attaches `section.timing` (`cues:
+[{ start, seconds }]` — readable UTF-16 sentence offsets and local audio
+onsets). `anchoredSentenceStarts` (`src/lib/player/read-along.ts`) keeps
+exact cue times for anchored sentences and fills gaps between anchors by
+sentence weight, so highlight and seek share one clock; `timingQuality` is
+`"audio"` only when every sentence in the active section has a cue and the
+element is playing that section file, otherwise `"estimate"` (or
+`"unavailable"` for failed/cancelled/untimed books). Published live copies
+keep estimated cues because a live part can retain an older take; direct
+live streams use measured window durations. A transcript seek
+(`seekToChar`) resolves the target section, releases or re-attaches the
+live session as needed (a target outside the live parts opens the ready
+section file instead), and passes a `stillSeeking` guard so a later tap
+wins. A `transcriptFallbackRef` keeps an explicitly chosen section from
+being overwritten by the automatic ready handoff before its pending seek
+lands. The timing sidecar is disposable R2 JSON under
+`audiobooks/<jobId>/transcript-timing/` (see §17); a cached miss returns
+`404`, never a blank timing.
 
 **Follow** (`src/lib/player/read-along-follow.ts`) is on by default: the
-active passage is centred whenever it leaves the middle band
-(`followScrollDelta`, 25–75% of the viewer). A manual wheel, touch drag, or
-keyboard scroll pauses following and shows a **Back to now** pill; the pill
-and 8 s of quiet (`FOLLOW_IDLE_RESUME_MS`) both resume it. A pause the
-reader sets with the header toggle has no idle timer, so it stays paused
-until they resume it. The header toggle writes `ec-read-along-follow` and
-the focus overlay writes `ec-read-along-fullscreen`; both go through
-`player-prefs.ts`, mirrored in memory so a refused `localStorage` write
-still holds for the visit, and read with `useSyncExternalStore` so the
-server render never disagrees with storage. The precise-seek disclosure
-(`ec-player-precise-seek`) uses the same store, which is why its position
-carries from the inline player bar into focus mode.
+active sentence (not just the surrounding paragraph) is centred whenever it
+leaves the middle band (`followScrollDelta`, 25–75% of the viewer). A manual
+wheel, touch drag, or keyboard scroll pauses following and shows a quiet
+**Back to now** control in the transcript toolbar; the control and 8 s of
+quiet (`FOLLOW_IDLE_RESUME_MS`) both resume it. The header Follow/Pause
+toggle was removed in #519; a stored `ec-read-along-follow=false` preference
+still pauses until **Back to now** resumes it, and tapping a passage turns
+following back on and writes `ec-read-along-follow`. The focus overlay writes
+`ec-read-along-fullscreen`; both go through `player-prefs.ts`, mirrored in
+memory so a refused `localStorage` write still holds for the visit, and read
+with `useSyncExternalStore` so the server render never disagrees with
+storage. The precise-seek disclosure (`ec-player-precise-seek`) uses the
+same store, which is why its position carries from the inline player bar
+into focus mode.
 
 Only a slice of a long book is mounted (`initialWindow` / `windowCovering`:
 40 passages behind, 160 ahead). Following appends as the playhead nears the
 end so the rows above it never move; a playhead outside the slice gets a
 fresh window. A paused reader extends the slice 60 rows at a time near
 either edge, and prepending restores the scroll offset. Rows are memoized on
-primitives, so the 4 Hz timeupdate re-renders only the passage that changed,
-and only the active paragraph splits into a highlighted sentence span.
+primitives, so the 4 Hz timeupdate re-renders only the passage that changed.
+The active sentence is a `<mark data-active-sentence>`; the follow scroll
+measures that sentence, not the paragraph box. The inline transcript has
+no rounded card/toolbar chrome (`#519`): a `65ch` reading column with a
+hairline toolbar above it only when **Back to now** or **Focus** is shown,
+and an inline max height of `min(88vh, 60rem)`; the tightened chrome (#520)
+uses compact `min-h-9` toolbar controls, `py-3`/`md:py-4` reading padding,
+and a smaller gap under the player transport when the transcript panel is
+open. The inline Precise seek toggle is `min-h-9` (#520).
 
 A tap seeks to the **word under the finger** (`tapCharIndex` → the existing
 char → time clock), not the paragraph start, which keeps it within about a
 second on a long paragraph. A drag-selection is not a seek. Text is set on a
-`65ch` measure in Cormorant with past passages dimmed, the active one on a
-soft tint, upcoming ones at normal weight.
+`65ch` measure in Cormorant with past passages dimmed, the active sentence
+on a soft tint, upcoming ones at normal weight.
 
 **Focus mode** (`read-along-focus.tsx`, `useReadAlongFocus`) expands the
-read-along to the viewport with a slim bar at the bottom: play/pause, ±15 s,
-scrubber, a bookmark control, speed, and the chapter title. It asks the Fullscreen API, but the
+read-along to the viewport: a header with only **Exit** (book title, status
+line, chapter title, and generation subtitle were removed in #519), the
+transcript, and a slim bottom bar — scrubber, ±10 s skip, play/pause, speed,
+and the bookmark control at the right beside speed (#520 moved it off its own
+center row). The tightened chrome (#520) uses `min-h-9` Exit, `min-h-10`
+transport buttons, smaller icons, and narrower side padding to give text
+more room. It asks the Fullscreen API, but the
 overlay is always `fixed inset-0` with `100dvh`, because iOS has no element
 fullscreen and a request can be refused — so the CSS path alone is
 complete. The Exit control closes it. Esc closes it too, except an open bookmark
@@ -3269,8 +3487,7 @@ already holds.
 
 `dashboard/layout.tsx`: Voices / Library in the header and mobile tab bar
 (plus Studio when `NEXT_PUBLIC_STUDIO_ENABLED=true`; default off).
-**Privacy** is a quiet right-corner footer link on the dashboard and the
-landing page. Signed-out chrome shows **Sign in**
+Signed-out chrome shows **Sign in**
 (provider-agnostic), which opens a small menu: Sign in, Voices
 (`/dashboard/voice`, browsable without a book), Library, and (when enabled)
 Studio (`/dashboard/studio`). The account
@@ -3327,6 +3544,14 @@ Real route handlers + real DB + real FS + **fake** TTS provider.
 |-------|--------|
 | `ownership.test.ts` | Cross-session 404/401; storage proxy; upload binding; worker secrets |
 | `auth.test.ts` / `google.test.ts` | `user_*` tokens; Google link/merge; CSRF; sign-out remint |
+| `api/auth-app-handoff.test.ts` / `auth/app-handoff.test.ts` / `auth/app-sign-in-native.test.ts` | Capacitor PKCE handoff: safe `next`, one-time code consumption, challenge match, native bridge call, cookie preservation |
+| `twa-assets.test.ts` / `proxy.test.ts` | `/.well-known/assetlinks.json` is a static no-session file; maskable icon in the manifest |
+| `tts/chapter-anchors.test.ts` | Packets, strict schema, noise-kind filtering, quote location, crossfade clock math, alignment snap, fallback on any failed batch |
+| `tts/chapter-overlay.test.ts` | Overlay shape/cache, write/clear, fallback to stored chapters, Qwen4 model default |
+| `tts/process-job-ttfa.test.ts` | TTFA markers (`upload_ready_at`, `first_claim_at`, `first_synth_done_at`, `first_section_published_at`), `[ttfa]` log once, section-0 playlist overlap |
+| `player/read-along-sync.test.ts` + `tts/stt/transcript-timing.test.ts` + `worker/transcript-timing.test.ts` + `api/jobs/[id]/transcript/timing/route.test.ts` + `components/read-along-transcript.dom.test.tsx` | Anchored sentence alignment, cached timing sidecar, pending/ready/unavailable states, `useTranscriptTiming` validation, focus/inline transcript UI |
+| `player/native-media-session.test.ts` / `playback-provider.dom.test.tsx` | Native bridge metadata/state/position throttling, 10-second skip, mini-player clock |
+| `tts/arthur-voice.test.ts` + `scripts/sowell/test_arthur.py` + `scripts/kokoro/test_contract.py` | Arthur catalog/thresholds, Fujisaki default, prosody rollback, cache identity, blend checkpoint loading |
 | `pipeline.test.ts` | Upload → job → worker → download; resume; silence fail; HD gate |
 | `pdf/upload.test.ts` | Presign JSON, reject over ceiling / multipart, extract off the Vercel body |
 | `process-job.test.ts` | Lease races, heartbeat, reclaim, skip ready sections, index-stable fan-out; normalized fallback text and engine ceiling in actual synthesis calls; Edge rolling pool claims over a stalled section and the no-deadline claim budget |
@@ -3335,7 +3560,7 @@ Real route handlers + real DB + real FS + **fake** TTS provider.
 | `takehome-dispatch.test.ts` / `takehome-worker-client.test.ts` | Worker POST; failed POST stays with the caller; production 503 without `WORKER_URL`; dispatch source never imports another host; HTTP retries |
 | `worker/takehome-loop.test.ts` / `takehome-http.test.ts` | Per-job inflight + concurrency; health / auth / enqueue |
 | `dispatch-extract.test.ts` | Extract Worker URL POSTs Cloudflare; local/tests extract inline |
-| `mastering.test.ts` | default DFN wet 0 / podcast chain + 44.1 kHz 96 kbps loudnorm; Arthur gentle loudnorm −1.0 dBTP with no spectral EQ; fail-open; skip tiny / already-mastered |
+| `mastering.test.ts` | default DFN wet 0 / podcast chain + 44.1 kHz mono 128 kbps loudnorm; Arthur gentle loudnorm −1.0 dBTP with no spectral EQ; fail-open; skip tiny / already-mastered |
 | `mastering-loudness.test.ts` | ffmpeg smoke: delivery chain near −16 LUFS, true peak ≤ −1 dBTP |
 | `voice-eq.test.ts` | shared curve before loudnorm; Arthur bypasses the curve; band centres within 1 dB; loudness and true peak unchanged; join stays filter-free |
 | `fish-s2-cues.test.ts` | Official S2 allowlist strips unknown tags; length-scaled cap; reject prose rewrite |
@@ -3358,16 +3583,23 @@ Real route handlers + real DB + real FS + **fake** TTS provider.
 | `clone-sample-quality.test.ts` | Injected metrics: phone fail, Wolfe/studio2 pass; threshold edges |
 | `clone-sample-quality-metrics.test.ts` | Synthetic dry/wet PCM: RT60 + reverb proxy; WAV analyze vs mp3 null |
 | Unit suites | pricing, audio-guard, catalog, session, rate-limit, … |
-| `remote/remote-budget.test.ts` / `remote-invariants.test.ts` / `remote-book-path.test.ts` | Daily budget counts only trailing-day overlap; Fish and previews are not charged; in-flight estimates block slipping under the cap; one in-flight call per section; a cancelled book makes zero new calls; drain restores with min 0 |
+| `remote/remote-call-close.test.ts` / `remote-call-scale.test.ts` / `remote-invariants.test.ts` / `remote-book-path.test.ts` | Partial-index close and 14-day retention; event-sink outcomes; one flight per provider/book/section; a cancelled book makes zero new calls; drain restores with min 0; stale `s2-clone` rows settle locally |
 | `capacity/warm.test.ts` / `api/capacity/warm/route.test.ts` | Pool mapping and holds; the route rejects a request with no session, does nothing on a proxy-header-only session, and accepts a guest cookie without synthesizing |
 
 **Commands and scope (Implemented in `package.json`):** `npm test` / `npm run
-test:run` (Vitest; this checkout tracks 268 `*.test.ts` files),
-`npm run typecheck`, `npm run lint`, `npm run test:clip-slider` (Playwright,
-`e2e/`), plus `pytest` under `modal/` (23 `test_*.py` files, offline by
-`modal/no_live_modal.py`). Suites named after Google SSML cover stored-row and
-budget logic; Google Cloud TTS is never called. This audit did not run any of
-them.
+test:run` (Vitest; at this refresh the tree has 374 `*.test.ts` files, 399
+`*.test.ts/tsx/mjs` files under `src`, `scripts`, `e2e`), `npm run typecheck`,
+`npm run lint`, Playwright specs under `e2e/` (`clip-slider`, `player-seek`,
+`transcript`, `voice-flow`, `book-upload`, `live-generating`, `name-hint`,
+`youtube-clip-picker`), plus `pytest` under `modal/` (10 top-level
+`test_*.py` files, offline by `modal/no_live_modal.py`) and `scripts/kokoro`
+(offline contract/server tests). CI (`.github/workflows/ci.yml`) runs
+typecheck, lint, `test:run`, build, then the name-hint Playwright spec against
+`next start`; `modal-tests.yml` runs modal pytest on changes to `modal/**`;
+`android-apk.yml` builds a signed or debug APK under
+`mobile/capacitor-android/`. Suites named after Google SSML cover stored-row
+and budget logic; Google Cloud TTS is never called. This audit did not run any
+of them.
 
 ---
 
@@ -3405,7 +3637,15 @@ EXTRACT_NODE_CONCURRENCY=1 # Warm VM extract children. Not a TTS slot. Default 1
 # Clone generation has no character allowance.
 # OMNIVOICE_TTS_URL / OMNIVOICE_TOKEN  # default clone engine when both are set
 # TTS_QA_PROVIDER=local     # default. deepgram is opt-in. off skips QA.
-OPENROUTER_API_KEY         # leftover catalog and section transcript QA (same key on the VM)
+OPENROUTER_API_KEY         # leftover catalog, opt-in deepgram QA, and the derived chapter overlay (same key on the VM)
+# CHAPTER_ANCHOR_ENABLED=0          # opt out of chapter-overlay.json even when the key is set
+# CHAPTER_ANCHOR_MODEL=qwen/qwen4-35b-a3b  # OpenRouter model for anchored chapter detection (#517)
+# CHAPTER_ANCHOR_TIMEOUT_MS=30000   # 500–120000
+# CHAPTER_ANCHOR_RETRY_MS=1500      # 0–30000, one retry on 429/5xx
+# CHAPTER_ANCHOR_PACKET_CHARS=18000 # 1000–80000
+# CHAPTER_OVERLAY_WAIT_MS=12000     # finalize wait before ready; 0 detaches the overlay
+# Wrangler vars for the Cloudflare extract Worker: WORKER_URL + WORKER_SECRET (or INTERNAL_JOB_SECRET)
+#   → best-effort POST $WORKER_URL/drain after a read releases waiting take-homes (#516)
 ECHO_OPERATOR_TOOLS=1      # production master switch for Fish markup
 ECHO_OPERATOR_USER_IDS=    # preferred. user_* ids. Operator can read any job's markup.
 ECHO_OPERATOR_EMAILS=      # only if users.email_verified = 1. Empty allowlist denies.
@@ -3431,8 +3671,13 @@ TTS_PRICE_* / STREAM_MAX_AUDIO_SECONDS
 NEXT_PUBLIC_STUDIO_ENABLED   # "true" enables Studio UI and APIs; unset/false keeps it hidden
 KOKORO_GPU_URL / KOKORO_GPU_TOKEN / KOKORO_GPU_SCALEDOWN_SECONDS
 KOKORO_GPU=0                 # Rollback: keep every Kokoro section on the CPU path
+KOKORO_FUJISAKI=0            # Rollback: off Fujisaki for all Kokoro voices (restores G / Track 8 / stock)
 KOKORO_LOCAL_OPENER_URL      # Optional local ONNX daemon URL for Kokoro section 0 opener
 KOKORO_TOKEN                 # Opener bearer when set; otherwise that voice's Modal token
+ARTHUR_ENABLED=1 / ARTHUR_URL / ARTHUR_TOKEN     # British male Kokoro voice (70/30 blend)
+ARTHUR_PROSODY_RULES=1       # Only with Fujisaki off: Arthur Prosody G instead of Track 8
+OMNIVOICE_TTS_URL / OMNIVOICE_TOKEN              # Default clone GPU when both set
+OMNIVOICE_SECTION_QA=0       # Turns off OmniVoice post-store transcript QA
 STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMIUM
 ```
 
@@ -3448,9 +3693,17 @@ STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMI
   `extractInflight=0`, refuses non-fast-forward remote states, updates `main`,
   runs `npm ci --omit=dev` when lockfiles change, restarts pm2, and verifies
   `/health` (#455).
+- Android: `.github/workflows/android-apk.yml` builds `mobile/capacitor-android`
+  on changes/pushes to that folder or manual dispatch (`npm ci` → `npx cap sync
+  android` → Gradle release when `ANDROID_KEYSTORE_BASE64` is set, otherwise
+  debug) and uploads the APK artifact. The Capacitor shell targets
+  `https://echomancer.xyz`, package `xyz.echomancer.app` (v1.0.3); the older TWA
+  `xyz.echomancer.twa` is separate. `public/.well-known/assetlinks.json` lists
+  both packages and the proxy skips `/.well-known/`.
 - Procedures live in `DEPLOYMENT.md` (Vercel + Turso + R2), `WORKER.md` (pm2
-  worker, deploy and rollback), and `docs/*-runbook.md` (`cpu-modal`,
-  `drew-walter-voice`, `heart-voice`, `sowell-voice`). This doc does not duplicate them.
+  worker, deploy and rollback), `mobile/capacitor-android/README.md` (APK), and
+  `docs/*-runbook.md` (`cpu-modal`, `drew-walter-voice`, `heart-voice`,
+  `sowell-voice`, `kokoro-local`, `kokoro-onnx`). This doc does not duplicate them.
 
 ### Observability (Implemented)
 
@@ -3647,12 +3900,27 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   stored, so a full section is buffered behind the playhead. The chain
   counts GPU batches, not stage calls, because a cache-only stage call
   never touches the GPU. Each of the first `OMNIVOICE_OPENING_SOLO_SECTIONS`
-  files is playable as soon as it is stored. Those `playNow` sections are
-  mastered locally with `masterSectionBuffer` (the same podcast chain as
-  Modal CPU mastering) and published `mastered: true`. An unmastered MP3
-  opening is stored only if local mastering is unavailable or saturated.
-  A WAV opening that cannot be mastered stays on the CPU master queue.
-  Later sections still master on the CPU path.
+  (2) files is playable as soon as it is stored. The container pause-caps
+  and fast-encodes a single delivery MP3 and returns `premastered` +
+  `pauses_capped` + recipe `omnivoice-fp16-step16-trim-p15-25j0.1-t-edge55`
+  + `edge_trim: "edge55"` (#485, #508): internal gaps capped at −40 dB,
+  edges trimmed at −55 dB RMS with 50 ms lead / 200 ms release, a single
+  44.1 kHz mono 128 kbps loudnorm-compatible lift and −1.5 dBTP limiter.
+  Those takes are published as-is on the worker (no Contabo pause-cap or
+  podcast chain). A **pause-capped** take whose recipe and edge-trim marker
+  both miss that name is refused rather than stored under `-edge55`; a take
+  the worker pause-caps itself (older container) is still stored. A response
+  without `premastered` falls back to local `masterSectionBuffer` (podcast
+  chain) on the opening sections. A WAV opening that cannot be mastered stays
+  on the CPU master queue. Later sections master on the CPU path unless the
+  take is `premastered`. A cached take has a sidecar
+  `tts-cache/<key>.premastered` that lets it skip mastering; batch cache
+  writes run together. The container keeps a small LRU of
+  `create_voice_clone_prompt` results keyed by reference bytes + transcript,
+  and the pace call warms the same LRU key section 0 reads (#491). Section 0
+  packs at 300 characters (`OMNIVOICE_OPENING_SECTION_CHARS`), section 1 at
+  700 (`OMNIVOICE_SECOND_SECTION_CHARS`), later sections at
+  `omnivoiceSectionChars`.
   The reference download and
   the GPU warm start together at the beginning of the tick. Prepared
   reference bytes stay in a small in-process cache keyed by the stored
@@ -3682,13 +3950,18 @@ Per-call HTTP waits, function timeouts, and retry ceilings stay.
   `join_pieces` joins them with an equal-power `cos`/`sin` crossfade
   (`crossfade_gains`) over the same 0.1 s window, so the boundary sums
   instead of dipping. Per-piece `fade_duration`/`pad_duration` are passed as
-  0 so a piece arrives at full level, and one 8 ms de-click fade covers the
-  joined row's outer edges. The 0.1 s join window is unchanged. Upstream's gate (`audio_chunk_threshold`) is derived per call
+  0 so a piece arrives at full level. A non-final piece loses the breath
+  after its last word (`trim_trailing_tail`, suffix `-t`): the 0.3–0.45 s
+  breath at 4–8 dB under speech is found by frame RMS (90th percentile =
+  speech level, median of last 0.5 s = tail) and cut to one 0.1 s crossfade,
+  never the final piece. One 8 ms de-click fade covers the joined row's
+  outer edges (#508 — an earlier 0.1 s outer fade ramped through live
+  speech). The 0.1 s join window is unchanged. Upstream's gate (`audio_chunk_threshold`) is derived per call
   from the longest piece (`_no_split_threshold`), because its estimate is
   relative to the reference and a fixed value could let a piece reach its
   comma splitter. The piece recipe is `omnivoiceCacheVariant`'s
-  `-p15-25j0.1`, so a take from the stitched or single-pass recipes is not
-  replayed. Publishing
+  `-p15-25j0.1-t-edge55`, so a take from the stitched, single-pass, or
+  `-edge55`-less recipes is not replayed. Publishing
   still runs beside that one follow-up. A master or the final concat that
   times out at CPU accept is watched for about 12s (`CPU_LATE_OBJECT_MS`),
   including an accept that has not heartbeated yet. It is published when
@@ -3783,15 +4056,20 @@ row per `flight_key`.
 8. `app/dashboard/{voice,queue,player}` with `lib/ux-copy.ts` open beside them
 9. `src/test/harness.ts` + `src/test/acceptance/book-path.acceptance.test.ts`
 
-*Document tracks Echomancer v2 source as of 2026-12-21 (`3131bbc1`, #463):
+*Document tracks Echomancer v2 source as of 2026-12-28 (`d790899a`, #520):
 Next.js on Vercel, Turso + R2, the pm2 take-home worker behind Caddy
 (auto-deployed from `main` via `deploy-contabo.yml`), Stripe subscriptions
 (Standard / Go / Premium), Library folders, flag-gated Studio
-(`NEXT_PUBLIC_STUDIO_ENABLED`, default off), Modal apps
-`echomancer-omnivoice` (default clone GPU when configured, min 0 / max 2 by
-default), `echomancer-sowell` (CPU Kokoro, min 0), `echomancer-kokoro-gpu` (L4 GPU
-Kokoro handoff, min 0 / max 8 by default), and `echomancer-cpu` (CPU, min 0),
-and Fish for leftover Fish-id clone previews and stored Clara books. Edge serves stored legacy
-books (and Ava/Libby until Esther is configured); Paradee serves stored
-Echomancer Andrew books only. Live deploy overrides and unverified gaps are in
-"How to read claims" at the top. Job `75944dc9` was not regenerated.*
+(`NEXT_PUBLIC_STUDIO_ENABLED`, default off), the Capacitor Android app
+(`mobile/capacitor-android`, v1.0.3) and TWA asset links, Modal apps
+`echomancer-omnivoice` (default clone GPU when configured, min 0 / no
+app-side max), `echomancer-sowell` (CPU Kokoro, min 0 / no app-side max),
+`echomancer-kokoro-gpu` (L4 GPU Kokoro, min 0 / no app-side max), and
+`echomancer-cpu` (CPU, min 0 / no app-side max), derived OpenRouter chapter
+overlay (`chapter-overlay.json`, Qwen4), anchored read-along timing, and Fish
+for leftover Fish-id clone previews and stored Clara books. Drew, Esther
+(`heart`), Arthur (`arthur`, 70/30 blend) and Walter (`sowell`) are the four
+Kokoro voices; George is retired. Edge serves stored legacy books (and
+Ava/Libby until Esther is configured); Paradee serves stored Echomancer
+Andrew books only. Live deploy overrides and unverified gaps are in "How to
+read claims" at the top. Job `75944dc9` was not regenerated.*
