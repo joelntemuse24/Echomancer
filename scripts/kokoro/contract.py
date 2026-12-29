@@ -284,6 +284,7 @@ def handle_speak(
         return _json(400, {"ok": False, "error": "voice is not allowed"})
     from arthur import ARTHUR_VOICE_ID
     from drew import DREW_VOICE_ID
+    from prosody_rules import drew_request_prosody
 
     if voice == DREW_VOICE_ID and not engine.ensure_drew():
         return _json(
@@ -303,8 +304,10 @@ def handle_speak(
                 "code": "ARTHUR_UNAVAILABLE",
             },
         )
-    # Missing means stock. Only an explicit "G" edits F0, and this server's
-    # env is not consulted: the cache key lives in the worker that sent this.
+    # Missing means stock, except Drew: a missing field or a leftover
+    # fujisaki-v1 request is remapped to G. `prosody: ""` still forces the
+    # stock forward. This server's env is not consulted: the cache key lives
+    # in the worker that sent this.
     raw_prosody = item.get("prosody", None)
     if raw_prosody is None or raw_prosody == "":
         prosody = ""
@@ -314,6 +317,8 @@ def handle_speak(
         prosody = "fujisaki-v1"
     else:
         return _json(400, {"ok": False, "error": "prosody is not supported"})
+    remapped = drew_request_prosody(voice, None if raw_prosody is None else prosody)
+    prosody = "" if remapped is None else remapped
     if prosody:
         # ONNX exposes neither F0 nor a writable pred_dur. G and Fujisaki
         # both edit those tensors on the torch forward.

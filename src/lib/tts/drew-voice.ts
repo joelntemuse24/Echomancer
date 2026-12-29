@@ -17,12 +17,6 @@ import {
   KOKORO_PRONUNCIATION_SUFFIX,
   kokoroPronunciationMismatch,
 } from "@/lib/tts/kokoro-pronunciation";
-import {
-  KOKORO_FUJISAKI_SUFFIX,
-  kokoroFujisakiCpuBlocked,
-  kokoroFujisakiEnabled,
-  kokoroFujisakiMismatch,
-} from "@/lib/tts/kokoro-fujisaki";
 import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
 import { KOKORO_FAST_MP3_CACHE_SUFFIX } from "@/lib/tts/kokoro-master";
 
@@ -73,7 +67,7 @@ export const DREW_WEIGHTS_ID = "stageA-step00900";
 export const DREW_FIXED_STYLE_INDEX = 300;
 
 /** Worker env. A custom key is readable; `{}` is the torch default. */
-type KokoroEnv = NodeJS.ProcessEnv | { KOKORO_RUNTIME?: string; DREW_PROSODY_RULES?: string };
+type KokoroEnv = NodeJS.ProcessEnv | { KOKORO_RUNTIME?: string };
 
 /** Worker env `KOKORO_RUNTIME`. Unset is torch, the same default as the image. */
 export function drewRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torch" {
@@ -82,7 +76,7 @@ export function drewRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torch"
 
 /**
  * Take-home cache identity with the worker's runtime and native speed.
- * Prosody G, when on, is appended by {@link drewCacheVariant}.
+ * Prosody G is appended by {@link drewCacheVariant}.
  */
 export function drewCacheIdentity(env: KokoroEnv = process.env): string {
   return `drew-kokoro82m-ft-${DREW_WEIGHTS_ID}-style${DREW_FIXED_STYLE_INDEX}-${drewRuntimeLabel(env)}-speed${DREW_NATIVE_KOKORO_SPEED.toFixed(3)}${KOKORO_PRONUNCIATION_SUFFIX}${KOKORO_FAST_MP3_CACHE_SUFFIX}`;
@@ -91,17 +85,11 @@ export function drewCacheIdentity(env: KokoroEnv = process.env): string {
 /** Default key: torch, Kokoro speed 0.880, pronunciation lexicon. Tests and docs import this. */
 export const DREW_CACHE_VARIANT = drewCacheIdentity({});
 /**
- * Suffix while variant G is on. Mirrors `PROSODY_G_CACHE_SUFFIX` in
- * `scripts/sowell/prosody_rules.py`. A ruled take must not be replayed as
- * an unruled one. Bump both if the G constants change.
+ * Suffix for Prosody G. Mirrors `PROSODY_G_CACHE_SUFFIX` in
+ * `scripts/sowell/prosody_rules.py`. A Fujisaki Drew take must not be
+ * replayed under this key. Bump both if the G constants change.
  */
 export const DREW_PROSODY_G_SUFFIX = "-prosodyG";
-
-/** Explicit on-values only. Unset, empty, and `0` leave Drew's forward stock. */
-export function drewProsodyRulesEnabled(env: KokoroEnv = process.env): boolean {
-  const raw = (env.DREW_PROSODY_RULES ?? "").trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
-}
 
 /**
  * True when this worker's CPU fleet cannot apply Drew prosody G.
@@ -109,8 +97,7 @@ export function drewProsodyRulesEnabled(env: KokoroEnv = process.env): boolean {
  * A CPU fallback in this state would 400 with `prosody G needs KOKORO_RUNTIME=torch`.
  */
 export function drewProsodyCpuBlocked(env: KokoroEnv = process.env): boolean {
-  if (kokoroFujisakiCpuBlocked(env)) return true;
-  return drewProsodyRulesEnabled(env) && drewRuntimeLabel(env) === "onnx";
+  return drewRuntimeLabel(env) === "onnx";
 }
 
 /** Error the CPU Drew adapter raises instead of POSTing G to an ONNX fleet. */
@@ -118,14 +105,11 @@ export const DREW_PROSODY_CPU_BLOCKED =
   "Drew prosody G needs the L4 or KOKORO_RUNTIME=torch";
 
 /**
- * The take-home cache identity. The suffix is present only while the flag
- * is on, so turning the flag off finds the takes recorded before it.
+ * The take-home cache identity. Drew always speaks Prosody G, so the key
+ * always ends in `-prosodyG` and never replays a Fujisaki take.
  */
 export function drewCacheVariant(env: KokoroEnv = process.env): string {
-  const base = drewCacheIdentity(env);
-  if (kokoroFujisakiEnabled(env)) return `${base}${KOKORO_FUJISAKI_SUFFIX}`;
-  if (!drewProsodyRulesEnabled(env)) return base;
-  return `${base}${DREW_PROSODY_G_SUFFIX}`;
+  return `${drewCacheIdentity(env)}${DREW_PROSODY_G_SUFFIX}`;
 }
 
 /**
@@ -151,7 +135,11 @@ export function drewTakeMismatch(
   }
   const pronunciation = kokoroPronunciationMismatch(headers);
   if (pronunciation) return pronunciation;
-  return kokoroFujisakiMismatch(headers, env);
+  const prosody = headers.get("x-kokoro-prosody");
+  if (prosody !== "G") {
+    return `Drew endpoint prosody was ${prosody ?? "unknown"}, not G. The audio was not stored.`;
+  }
+  return null;
 }
 
 /**
@@ -190,10 +178,9 @@ export function kokoroFaultGaveUp(detail: string | null | undefined): string {
   return "A voice call for this book never finished, so it stopped. Finished sections are kept. Retry to continue.";
 }
 
-/** The request field, or nothing. Omitting it is how the container stays stock. */
-export function drewProsodyField(env: KokoroEnv = process.env): "G" | "fujisaki-v1" | undefined {
-  if (kokoroFujisakiEnabled(env)) return "fujisaki-v1";
-  return drewProsodyRulesEnabled(env) ? "G" : undefined;
+/** Drew always asks for Prosody G. Fujisaki stays on the other Kokoro voices. */
+export function drewProsodyField(): "G" {
+  return "G";
 }
 
 /** Volume and object paths the operator must upload to, in one place. */

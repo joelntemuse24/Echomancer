@@ -97,7 +97,10 @@ def test_a_token_is_required(client: TestClient) -> None:
 
 
 def test_speech_returns_wav_with_the_container_headers(client: TestClient) -> None:
-    res = post(client, {"text": "The harbor was quiet.", "voice": "drew", "speed": 1})
+    res = post(
+        client,
+        {"text": "The harbor was quiet.", "voice": "drew", "speed": 1, "prosody": ""},
+    )
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("audio/wav")
     assert res.content == WAV

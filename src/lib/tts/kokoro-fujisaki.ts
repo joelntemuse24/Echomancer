@@ -1,10 +1,10 @@
 /**
- * Fujisaki prosody for every Kokoro voice. The torch forward edits F0 and
- * pred_dur before the decoder. ONNX cannot: the exported graph returns
- * waveform and duration only.
+ * Fujisaki prosody for Arthur, Heart, and Walter. Drew stays on Prosody G.
+ * The torch forward edits F0 and pred_dur before the decoder. ONNX cannot:
+ * the exported graph returns waveform and duration only.
  *
  * On unless `KOKORO_FUJISAKI` is `0`, `false`, `off`, or `no`. That rollback
- * restores Drew's Prosody G flag and Arthur's Track 8 path.
+ * restores Arthur's Track 8 path and stock Heart and Walter.
  */
 
 export const KOKORO_FUJISAKI_ID = "fujisaki-v1";

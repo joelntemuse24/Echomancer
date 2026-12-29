@@ -34,7 +34,6 @@ import {
   DREW_PROVIDER_VOICE_ID,
   drewProsodyCpuBlocked,
   drewProsodyField,
-  drewProsodyRulesEnabled,
   drewTakeMismatch,
 } from "@/lib/tts/drew-voice";
 import {
@@ -263,7 +262,7 @@ export async function synthesizeKokoroGpu(input: {
   const speed = kokoroSpeedForRequest(input.providerId, input.speed);
   const prosody =
     input.providerId === "drew"
-      ? drewProsodyField(env)
+      ? drewProsodyField()
       : input.providerId === "arthur"
         ? arthurProsodyField(env)
         : kokoroFujisakiField(env);
@@ -381,11 +380,13 @@ async function oneGpuPiece(opts: {
       `Kokoro L4 runtime was ${runtime ?? "unknown"}, not ${KOKORO_GPU_RUNTIME}`
     );
   }
-  if (!kokoroFujisakiEnabled(opts.env) && (opts.providerId === "drew" || opts.providerId === "arthur")) {
-    const ruled =
-      opts.providerId === "drew"
-        ? drewProsodyRulesEnabled(opts.env)
-        : arthurProsodyRulesEnabled(opts.env);
+  if (opts.providerId === "drew") {
+    const prosody = response.headers.get("x-kokoro-prosody");
+    if (prosody !== "G") {
+      throw new KokoroGpuUnavailableError("Kokoro L4 did not apply prosody G");
+    }
+  } else if (!kokoroFujisakiEnabled(opts.env) && opts.providerId === "arthur") {
+    const ruled = arthurProsodyRulesEnabled(opts.env);
     const prosody = response.headers.get("x-kokoro-prosody");
     if (ruled && prosody !== "G") {
       throw new KokoroGpuUnavailableError("Kokoro L4 did not apply prosody G");
