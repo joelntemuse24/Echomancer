@@ -120,12 +120,12 @@ describe("arthur voice", () => {
     expect(ARTHUR_PROSODY_CACHE_SUFFIX).toBe("-t8p");
     expect(ARTHUR_TRACK8_PROSODY).toBe("track8p");
     expect(ARTHUR_CACHE_VARIANT).toBe(
-      `arthur-kokoro82m-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-fastMp3-alight1-t8p`
+      `arthur-kokoro82m-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-fastMp3-aloud1-t8p`
     );
     expect(ARTHUR_CACHE_VARIANT).not.toContain("style");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("0.880");
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toContain(
-      "-onnx-speed1.000-g2plex1-fastMp3-alight1-t8p"
+      "-onnx-speed1.000-g2plex1-fastMp3-aloud1-t8p"
     );
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toMatch(/-t8p$/);
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthurCacheVariant());
@@ -414,11 +414,11 @@ describe("arthur voice", () => {
     expect(arthur).toContain("ARTHUR_TRACK8_PUNCT_BOOST = 1.40");
     expect(arthur).toContain('ARTHUR_TRACK8_PROSODY = "track8p"');
     expect(arthur).not.toContain("0.88");
-    expect(arthur).toContain("arthur_blend_70_30.pth");
-    expect(arthur).toContain("config=pinned_config_path()");
-    expect(ARTHUR_WEIGHTS_ID).toBe("blend-70-30");
-    expect(ARTHUR_CACHE_VARIANT).toContain("blend-70-30");
-    expect(ARTHUR_CACHE_VARIANT).not.toContain("kokoro-v1_0");
+    expect(arthur).toContain("arthur_voice_denoised.pt");
+    expect(arthur).not.toContain("def load_kmodel");
+    expect(ARTHUR_WEIGHTS_ID).toBe("kokoro-v1_0-denoised");
+    expect(ARTHUR_CACHE_VARIANT).toContain("kokoro-v1_0-denoised");
+    expect(ARTHUR_CACHE_VARIANT).not.toContain("blend-70-30");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("screwtape");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("-ft-");
     const onnxExport = readFileSync(
@@ -433,14 +433,14 @@ describe("arthur voice", () => {
     expect(style).toContain("return None");
     const engine = readFileSync(path.join(process.cwd(), "scripts/sowell/engine.py"), "utf8");
     expect(engine).toContain("lang_code=ARTHUR_LANG_CODE");
-    expect(engine).toContain("load_arthur_kmodel(assets.kmodel)");
-    expect(engine).not.toContain('model = self._pipelines["a"].model');
-    expect(onnxExport).toContain("export_kmodel(\n        str(assets.kmodel),");
-    expect(onnxExport).toContain('"kmodelSha256": sha256(assets.kmodel)');
+    expect(onnxExport).toContain("export_kmodel(\n        None,");
+    expect(onnxExport).toContain('"kmodel": PINNED_WEIGHTS');
     expect(engine).toContain("Length-bucketed lookup");
     expect(engine).toContain("arthur_track8_forward");
     expect(engine).toContain("voice == ARTHUR_VOICE_ID");
     expect(engine).toContain("Prosody G does not compose with Track 8");
+    expect(engine).toContain('model = self._pipelines["a"].model');
+    expect(engine).not.toContain("load_arthur_kmodel");
     const onnx = readFileSync(path.join(process.cwd(), "scripts/sowell/onnx_engine.py"), "utf8");
     expect(onnx).toContain('arthur_speed(speed), "b"');
     expect(onnx).toContain("def voice_prosody");

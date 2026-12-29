@@ -1,6 +1,6 @@
 /**
- * Arthur speaks the 70/30 Screwtape-stock blend (`blend-70-30`) with his
- * own voice pack. He is the British male narrator. He is not Drew's
+ * Arthur speaks stock Kokoro-82M (`kokoro-v1_0`) with a denoised British
+ * voice pack. He is the British male narrator. He is not Drew's
  * American fine-tune and not Edge Ryan.
  *
  * The voice pack is private and is not in this repository. The Modal CPU
@@ -46,11 +46,11 @@ export const ARTHUR_MAX_CHARS = 2000;
 export const ARTHUR_IN_FLIGHT = 2;
 
 /**
- * Which checkpoint the takes came from. Part of the cache identity: the
- * 70/30 blend is a different model from stock `kokoro-v1_0` and from the
- * Screwtape fine-tune, so audio recorded under those ids must never replay.
+ * Which weights and pack the takes came from. Part of the cache identity:
+ * stock Kokoro plus the denoised pack is a different voice from the old
+ * 70/30 blend, so blend audio must never replay under this id.
  */
-export const ARTHUR_WEIGHTS_ID = "blend-70-30";
+export const ARTHUR_WEIGHTS_ID = "kokoro-v1_0-denoised";
 
 type KokoroEnv = NodeJS.ProcessEnv | {
   KOKORO_RUNTIME?: string;
@@ -69,10 +69,10 @@ export function arthurRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torc
  * `-t8p` and appends `-prosodyG`.
  */
 /**
- * Arthur light-curve delivery encode. Bumped off `-fastMp3` so an older
- * loudness-matched take is not replayed under the new curve.
+ * Arthur loudness-only delivery encode. Bumped off `-fastMp3-alight1` so a
+ * light-curve take is not replayed as the new voice.
  */
-export const ARTHUR_MASTER_CACHE_SUFFIX = "-fastMp3-alight1";
+export const ARTHUR_MASTER_CACHE_SUFFIX = "-fastMp3-aloud1";
 /** Track 8 with the longer full-stop pause. Earlier `-t8` takes must not replay. */
 export const ARTHUR_PROSODY_CACHE_SUFFIX = "-t8p";
 /** Header a Track 8 container returns. Same value as the ONNX manifest. */
@@ -175,7 +175,7 @@ export function arthurProsodyField(env: KokoroEnv = process.env): "G" | "fujisak
 }
 
 export const ARTHUR_VOLUME_NAME = "andrew-distill";
-export const ARTHUR_VOICE_PACK_PATH = "/kokoro/arthur/arthur_voice.pt";
+export const ARTHUR_VOICE_PACK_PATH = "/kokoro/arthur/arthur_voice_denoised.pt";
 
 export function arthurEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.ARTHUR_ENABLED === "1";

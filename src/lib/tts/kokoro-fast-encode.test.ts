@@ -5,11 +5,11 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { integratedLufs } from "@/lib/tts/clone-sample-prepare";
 import {
-  ARTHUR_LIGHT_CURVE,
-  arthurLightEncodeAf,
+  arthurLoudnessEncodeAf,
   encodeKokoroWavFast,
   kokoroFastEncodeAf,
   loudnessGainDb,
+  peakSafeGainDb,
   wavPeakLinear,
   wavPcmMono,
 } from "@/lib/tts/kokoro-fast-encode";
@@ -154,27 +154,29 @@ describe("kokoro fast encode", () => {
     expect(measured.peakDb).toBeLessThanOrEqual(-1.5);
   });
 
-  it("keeps the Drew filtergraph and applies the approved Arthur curve", () => {
+  it("keeps the Drew filtergraph and encodes Arthur with loudness gain only", () => {
     expect(kokoroFastEncodeAf(1.234, -1.5)).toBe(
       "volume=1.234dB,alimiter=limit=0.84140:attack=5:release=50:level=false"
     );
-    expect(ARTHUR_LIGHT_CURVE).toBe(
-      "equalizer=f=120:t=q:w=0.8:g=2.0,equalizer=f=260:t=q:w=1.2:g=-2.5,equalizer=f=3000:t=q:w=0.8:g=1.5,highshelf=f=7500:g=-2.0,acompressor=threshold=-20dB:ratio=2.2:attack=15:release=140:knee=6:makeup=1"
-    );
-    expect(arthurLightEncodeAf(1.234, -1.5)).toBe(
-      `${ARTHUR_LIGHT_CURVE},volume=1.234dB,alimiter=limit=0.84140:attack=5:release=50:level=false`
-    );
+    expect(arthurLoudnessEncodeAf(1.234)).toBe("volume=1.234dB");
+    expect(arthurLoudnessEncodeAf(1.234)).not.toContain("alimiter");
+    expect(arthurLoudnessEncodeAf(1.234)).not.toContain("acompressor");
   });
 
-  it("encodes Arthur through the light curve into the delivery window", async () => {
+  it("reduces Arthur gain when the loudness lift would clip", () => {
+    const wav = toneWav(0.9);
+    const gain = peakSafeGainDb(wav, 6, -1.5);
+    expect(gain).toBeLessThan(6);
+    expect(wavPeakLinear(wav) * 10 ** (gain / 20)).toBeLessThanOrEqual(10 ** (-1.5 / 20) + 1e-6);
+  });
+
+  it("encodes Arthur with loudness gain into the delivery window", async () => {
     const wav = dynamicSpeechWav();
-    const raw = measureWav(wav);
     const mp3 = await encodeKokoroWavFast(wav, "arthur");
     expect(mp3).not.toBeNull();
     const measured = measureMp3(mp3!);
-    expect(measured.lufs).toBeGreaterThanOrEqual(-17.1);
-    expect(measured.lufs).toBeLessThanOrEqual(-16.4);
+    expect(measured.lufs).toBeGreaterThanOrEqual(-18);
+    expect(measured.lufs).toBeLessThanOrEqual(-15.5);
     expect(measured.peakDb).toBeLessThanOrEqual(-1.5);
-    expect(measured.lra).toBeLessThanOrEqual(raw.lra);
   });
 });

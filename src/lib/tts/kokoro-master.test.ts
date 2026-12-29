@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  KOKORO_ARTHUR_LIGHT_PLAN,
+  KOKORO_ARTHUR_LOUDNESS_PLAN,
   KOKORO_BUNDLE_CONTENT_TYPE,
   kokoroContainerMasterEnabled,
   kokoroMasterPlanForProvider,
@@ -70,12 +70,12 @@ describe("kokoro container mastering", () => {
     expect(recipe).not.toHaveProperty("chain");
   });
 
-  it("sends Arthur the light-curve chain and leaves Drew on the fast encode", () => {
+  it("sends Arthur the loudness-only chain and leaves Drew on the fast encode", () => {
     const arthur = kokoroMasterRecipe(process.env, "arthur");
     expect(arthur.encode).toBe("fast");
     expect(arthur.targetTp).toBe(-1.5);
     expect(arthur.chain).toBe("arthur");
-    expect(kokoroMasterPlanForProvider("arthur")).toBe(KOKORO_ARTHUR_LIGHT_PLAN);
+    expect(kokoroMasterPlanForProvider("arthur")).toBe(KOKORO_ARTHUR_LOUDNESS_PLAN);
     const drew = kokoroMasterRecipe();
     expect(drew.targetTp).toBe(-1.5);
     expect(drew).not.toHaveProperty("chain");
@@ -115,11 +115,11 @@ describe("kokoro container mastering", () => {
       "x-kokoro-wav-bytes": String(audio.length),
       "x-kokoro-master": KOKORO_FAST_ENCODE_PLAN,
     });
-    const stale = parseKokoroBody(body, headers, KOKORO_ARTHUR_LIGHT_PLAN);
+    const stale = parseKokoroBody(body, headers, KOKORO_ARTHUR_LOUDNESS_PLAN);
     expect(stale.mastered).toBeUndefined();
     expect(stale.wav.equals(audio)).toBe(true);
-    headers.set("x-kokoro-master", KOKORO_ARTHUR_LIGHT_PLAN);
-    const fresh = parseKokoroBody(body, headers, KOKORO_ARTHUR_LIGHT_PLAN);
+    headers.set("x-kokoro-master", KOKORO_ARTHUR_LOUDNESS_PLAN);
+    const fresh = parseKokoroBody(body, headers, KOKORO_ARTHUR_LOUDNESS_PLAN);
     expect(fresh.mastered?.equals(mp3)).toBe(true);
     const drew = parseKokoroBody(body, headers);
     expect(drew.mastered).toBeUndefined();

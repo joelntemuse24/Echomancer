@@ -4,17 +4,17 @@ Kokoro's model is not reentrant, so render holds a lock. A second container
 is a second process, not a second thread in this one. Audio is returned as
 WAV bytes. There is no shared temporary file.
 
-Three kmodels stay resident:
+Two kmodels stay resident:
 
-* stock `kokoro-v1_0.pth`, which speaks Walter (`am_sowell`) and Heart
-  (`af_heart`)
+* stock `kokoro-v1_0.pth`, which speaks Walter (`am_sowell`), Heart
+  (`af_heart`), and Arthur (`arthur`)
 * the Drew checkpoint, which speaks Drew only (see `drew.py`)
-* the Arthur checkpoint, which speaks Arthur only (see `arthur.py`)
 
-Drew's and Arthur's kmodels are loaded lazily, on the first request for
-that voice, so a Walter-only deployment still starts with one model in
-memory. `@modal.enter` still runs one warm path for each when the volume
-is mounted, so the first real section is not the one that pays for the load.
+Drew's kmodel and Arthur's pack are loaded lazily, on the first request
+for that voice, so a Walter-only deployment still starts with one model
+in memory. `@modal.enter` still runs one warm path for each when the
+volume is mounted, so the first real section is not the one that pays
+for the load.
 """
 
 from __future__ import annotations
@@ -62,7 +62,6 @@ from arthur import (
     arthur_style_row,
     arthur_track8_forward,
     check_arthur_assets,
-    load_kmodel as load_arthur_kmodel,
     load_voice_pack as load_arthur_voice_pack,
 )
 from style import fixed_style_index, pin_style
@@ -181,8 +180,9 @@ class SowellEngine:
         self._drew_pipes: dict | None = None
         self._drew_pack: torch.Tensor | None = None
         self._drew_error: str | None = None
-        # Arthur's own model, loaded lazily. Same retry rule as Drew: a
-        # snapshot taken before the volume is mounted tries again.
+        # Arthur's British pipeline on the stock model, loaded lazily.
+        # Same retry rule as Drew: a snapshot taken before the volume is
+        # mounted tries again.
         self._arthur_pipes: dict | None = None
         self._arthur_pack: torch.Tensor | None = None
         self._arthur_error: str | None = None
@@ -251,7 +251,7 @@ class SowellEngine:
             return False
 
     def load_arthur(self) -> bool:
-        """Load Arthur's blend kmodel and pack now. False when the volume is absent."""
+        """Load Arthur's denoised pack on the stock model. False when the pack is absent."""
         with self._lock:
             return self._load_arthur_locked()
 
@@ -259,15 +259,18 @@ class SowellEngine:
         if self._arthur_pipes is not None:
             return True
         try:
+            if not self._pipelines:
+                pack_path = Path(
+                    os.environ.get("SOWELL_PACK", "/opt/sowell/voices/am_sowell_avg.pt")
+                )
+                self._load_locked(pack_path, None)
             assets = check_arthur_assets()
-            model = load_arthur_kmodel(assets.kmodel)
-            if self._device != "cpu":
-                # fp32 only. fp16 on this model produced non-finite audio.
-                model = model.to(device=self._device, dtype=torch.float32)
+            model = self._pipelines["a"].model
             pack = load_arthur_voice_pack(assets.voice)
             pipeline_cls = kpipeline()
 
-            # Arthur speaks British English. The American pipeline keeps lang_code "a".
+            # Arthur speaks British English on the same stock graph as Heart
+            # and Walter. The American pipeline keeps lang_code "a".
             arthur_pipeline = pipeline_cls(
                 lang_code=ARTHUR_LANG_CODE, repo_id=PINNED_REPO, model=model
             )
@@ -383,7 +386,7 @@ class SowellEngine:
             model = model.to(device=self._device, dtype=torch.float32)
         self._threads = apply_thread_budget()
         # One stock model. American phonemes for Walter and Heart. Arthur
-        # has his own British pipeline on the blend checkpoint.
+        # shares this model on a British pipeline.
         self._pipelines = {
             "a": KPipeline(lang_code="a", repo_id=PINNED_REPO, model=model),
         }

@@ -13,8 +13,9 @@ graph from token ids, a 256-d style row and a speed scalar to the waveform.
 ``disable_complex=True`` swaps the complex STFT for Kokoro's real-valued
 ``CustomSTFT`` so the export has no complex tensors. This is the export the
 A/B samples were made with (Nov 2026); it does not carry prosody G.
-Arthur's export uses ``ArthurTrack8ForONNX``, which calls
-``arthur_track8_forward`` so the ONNX graph matches the L4 PyTorch path.
+Arthur's export uses ``ArthurTrack8ForONNX`` on the stock Kokoro graph,
+which calls ``arthur_track8_forward`` so the ONNX rollback matches the L4
+PyTorch Track 8 path. Production Fujisaki stays on the L4 torch path.
 
 Packs are written as ``.npy`` in their *pinned* form (``style.pin_style``), so
 the ONNX process indexes them exactly as ``KPipeline.infer`` indexes the torch
@@ -266,20 +267,22 @@ def _arthur_track8_wrapper():
 
 
 def export_arthur(out_dir: Path) -> Path:
-    """Arthur's blend checkpoint and pack from the mounted volume.
+    """Stock Kokoro graph and Arthur's denoised pack.
 
     The pack is written length-bucketed (`pin_style` with index None), so
     ONNX indexes `pack[phoneme_count - 1]` the same way the torch engine does.
-    The graph is Track 8 (`arthur_track8_forward`) on
-    `arthur_blend_70_30.pth`, not stock `KModel.forward_with_tokens`.
+    Track 8 is not blend-specific: the graph is `arthur_track8_forward` on
+    stock `kokoro-v1_0`, so the Fujisaki-off ONNX rollback keeps the same
+    duration reshape. Production Fujisaki does not use this graph.
     """
     from arthur import ARTHUR_TRACK8_PROSODY, check_arthur_assets, load_voice_pack
+    from pack import PINNED_WEIGHTS
 
     assets = check_arthur_assets()
     pack = load_voice_pack(assets.voice)
     write_pack(pack, None, out_dir / "arthur.npy")
     export_kmodel(
-        str(assets.kmodel),
+        None,
         out_dir / ARTHUR_MODEL_FILE,
         pack[0],
         wrapper_cls=_arthur_track8_wrapper(),
@@ -289,7 +292,7 @@ def export_arthur(out_dir: Path) -> Path:
         [ARTHUR_MODEL_FILE, "arthur.npy"],
         {
             "kind": "arthur",
-            "kmodelSha256": sha256(assets.kmodel),
+            "kmodel": PINNED_WEIGHTS,
             "voiceSha256": sha256(assets.voice),
             "styleIndex": None,
             "prosody": ARTHUR_TRACK8_PROSODY,

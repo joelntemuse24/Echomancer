@@ -9,8 +9,8 @@
  *
  * Drew, Heart, Arthur, and Walter ship a recording of this line at
  * `public/voice-previews/<catalog id>.mp3`. Heart is a local Kokoro
- * `af_heart` take. Arthur is a 70/30 blend British take at speed 1.0 with
- * length-bucketed style lookup. Walter
+ * `af_heart` take. Arthur is a stock Kokoro British take with the denoised
+ * pack at speed 1.0 and length-bucketed style lookup. Walter
  * (catalog id `sowell`) is a local Kokoro `am_sowell` take of the same
  * words. Drew's file is a pinned-row take mastered like a book section.
  * Change the words and re-record those files together, and master every
