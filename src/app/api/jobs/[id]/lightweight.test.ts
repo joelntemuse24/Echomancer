@@ -1,8 +1,9 @@
 /**
  * GET /api/jobs/[id] runs on every poll of the player, so it must do only the
  * work its status calls for: no second row read unless the nudge moved
- * something, no storage reads for chapters or section starts until the book is
- * ready, and no upload lookup unless the job is waiting for its text.
+ * something, no section-start reads while generating, at most one early
+ * chapter read per job (cached), and no upload lookup unless the job is
+ * waiting for its text.
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -81,19 +82,30 @@ describe("GET /api/jobs/[id] on a poll", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it("skips chapter and section-start storage reads while generating", async () => {
+  it("reads the early chapter file once per poll window while generating, never section starts", async () => {
     const pdfPath = await seedOwnedJob({ status: "processing" });
     const storage = await import("@/lib/storage");
     const download = vi.spyOn(storage, "downloadFile");
-    // A processing row is already past extract. Chapter files stay unread.
+    // A processing row is already past extract. No early tree exists yet.
     void pdfPath;
     const { body } = await get();
 
     expect(body.job.status).toBe("processing");
     expect(body.job.chapters).toBeUndefined();
     for (const call of download.mock.calls) {
-      expect(String(call[0])).not.toMatch(/playback-chapters|section-starts/);
+      expect(String(call[0])).not.toMatch(/section-starts/);
     }
+    const earlyReads = download.mock.calls.filter((call) =>
+      /playback-chapters/.test(String(call[0]))
+    ).length;
+    expect(earlyReads).toBeLessThanOrEqual(1);
+
+    // The immediate next poll is served from the per-job cache.
+    await get();
+    const after = download.mock.calls.filter((call) =>
+      /playback-chapters/.test(String(call[0]))
+    ).length;
+    expect(after).toBe(earlyReads);
   });
 
   it("reads chapters for a ready book", async () => {

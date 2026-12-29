@@ -23,6 +23,8 @@ export interface PlayerChapter {
   endSeconds?: number;
   /** 1 is a part. 2 and deeper follow the previous shallower row. */
   level?: number;
+  /** Its audio is not rendered yet. Listed with a title, never seekable. */
+  generating?: boolean;
   children?: PlayerChapter[];
 }
 
@@ -33,6 +35,7 @@ export interface ChapterNode {
   startFraction: number;
   startSeconds?: number;
   endSeconds?: number;
+  generating: boolean;
   children: ChapterNode[];
 }
 
@@ -48,6 +51,8 @@ export interface ChapterRow {
   subtitle?: string;
   start: number;
   length: number;
+  /** Audio for this chapter has not rendered yet: shown disabled, no time. */
+  generating: boolean;
   /** Screen-reader name for the row. */
   label: string;
   depth: number;
@@ -74,6 +79,7 @@ interface Timed {
   node: ChapterNode;
   start: number;
   end: number;
+  generating: boolean;
   children: Timed[];
 }
 
@@ -96,13 +102,17 @@ export function sanitizePlaybackChapters(input: unknown): PlayerChapter[] {
     if (!title) return null;
     count += 1;
     const subtitle = clean(chapter.subtitle);
+    const generating = chapter.generating === true;
     const startFractionRaw = finiteNumber(chapter.startFraction);
-    const startSeconds = finiteNumber(chapter.startSeconds);
-    const endSeconds = finiteNumber(chapter.endSeconds);
+    const startSeconds = generating ? undefined : finiteNumber(chapter.startSeconds);
+    const endSeconds = generating ? undefined : finiteNumber(chapter.endSeconds);
     const levelRaw = finiteNumber(chapter.level);
     const index = finiteNumber(chapter.index);
-    const startFraction =
-      startFractionRaw == null ? 0 : Math.min(1, Math.max(0, startFractionRaw));
+    const startFraction = generating
+      ? 0
+      : startFractionRaw == null
+        ? 0
+        : Math.min(1, Math.max(0, startFractionRaw));
     let children: PlayerChapter[] | undefined;
     if (depth < MAX_DEPTH && Array.isArray(chapter.children)) {
       const nested = chapter.children.flatMap((child) => {
@@ -123,6 +133,7 @@ export function sanitizePlaybackChapters(input: unknown): PlayerChapter[] {
       ...(startSeconds != null && startSeconds >= 0 ? { startSeconds } : {}),
       ...(endSeconds != null && endSeconds >= 0 ? { endSeconds } : {}),
       ...(level != null ? { level } : {}),
+      ...(generating ? { generating: true } : {}),
       ...(children ? { children } : {}),
     };
   };
@@ -133,19 +144,23 @@ export function sanitizePlaybackChapters(input: unknown): PlayerChapter[] {
 }
 
 function toNode(chapter: PlayerChapter): ChapterNode {
+  const generating = chapter.generating === true;
   return {
     id: "",
     title: chapter.title.replace(/\s+/g, " ").trim(),
     ...(chapter.subtitle ? { subtitle: chapter.subtitle.replace(/\s+/g, " ").trim() } : {}),
-    startFraction: Number.isFinite(chapter.startFraction)
-      ? Math.min(1, Math.max(0, chapter.startFraction))
-      : 0,
-    ...(chapter.startSeconds != null && chapter.startSeconds >= 0
+    startFraction: generating
+      ? 0
+      : Number.isFinite(chapter.startFraction)
+        ? Math.min(1, Math.max(0, chapter.startFraction))
+        : 0,
+    ...(!generating && chapter.startSeconds != null && chapter.startSeconds >= 0
       ? { startSeconds: chapter.startSeconds }
       : {}),
-    ...(chapter.endSeconds != null && chapter.endSeconds >= 0
+    ...(!generating && chapter.endSeconds != null && chapter.endSeconds >= 0
       ? { endSeconds: chapter.endSeconds }
       : {}),
+    generating,
     children: [],
   };
 }
@@ -197,11 +212,16 @@ export function normalizeChapters(
   return {
     parts,
     steps: parts.flatMap(leaves),
-    ticks: parts.map((part) => ({ startFraction: part.startFraction, title: part.title })),
+    ticks: parts
+      .filter((part) => !part.generating)
+      .map((part) => ({ startFraction: part.startFraction, title: part.title })),
   };
 }
 
 function chapterStart(node: ChapterNode, duration: number): number | null {
+  // A chapter whose audio has not rendered has no position yet. Its placeholder
+  // fraction must never be multiplied by the audio length loaded so far.
+  if (node.generating) return null;
   if (typeof node.startSeconds === "number" && Number.isFinite(node.startSeconds)) {
     return Math.max(0, node.startSeconds);
   }
@@ -224,33 +244,50 @@ function resolveEnd(
 }
 
 function timeList(nodes: ChapterNode[], duration: number, parentEnd: number | null): Timed[] {
-  const placed: Array<{ node: ChapterNode; start: number }> = [];
-  for (const node of nodes) {
-    const start = chapterStart(node, duration);
-    if (start == null) continue;
-    placed.push({ node, start });
-  }
-  return placed.map((item, index) => {
-    const nextStart = placed[index + 1]?.start ?? null;
-    const end = resolveEnd(item.node.endSeconds, nextStart, parentEnd, duration, item.start);
+  const entries = nodes.map((node) => ({ node, start: chapterStart(node, duration) }));
+  return entries.map((item, index) => {
+    const start = item.start;
+    if (start == null) {
+      return {
+        node: item.node,
+        start: 0,
+        end: 0,
+        generating: true,
+        children: timeList(item.node.children, duration, parentEnd),
+      };
+    }
+    let nextStart: number | null = null;
+    for (let i = index + 1; i < entries.length; i += 1) {
+      const candidate = entries[i]!.start;
+      if (candidate != null) {
+        nextStart = candidate;
+        break;
+      }
+    }
+    const end = resolveEnd(item.node.endSeconds, nextStart, parentEnd, duration, start);
     return {
       node: item.node,
-      start: item.start,
+      start,
       end,
+      generating: false,
       children: timeList(item.node.children, duration, end),
     };
   });
 }
 
 function flattenTimed(nodes: Timed[]): Timed[] {
-  return nodes.flatMap((node) => (node.children.length > 0 ? flattenTimed(node.children) : [node]));
+  return nodes.flatMap((node) => {
+    if (node.generating) return [];
+    const children = node.children.length > 0 ? flattenTimed(node.children) : [];
+    return children.length > 0 ? children : [node];
+  });
 }
 
-/** Deepest chapter that has started. A part intro (before its first sub-chapter) stays the part. */
+/** Deepest chapter that has started. A generating chapter holds no position yet. */
 function locate(nodes: Timed[], time: number): Timed | null {
   let found: Timed | null = null;
   for (const node of nodes) {
-    if (node.start <= time + 0.05) found = node;
+    if (!node.generating && node.start <= time + 0.05) found = node;
   }
   if (!found) return null;
   if (found.children.length === 0) return found;
@@ -303,10 +340,9 @@ function rowLabel(
   node: ChapterNode,
   nested: boolean,
   start: number,
-  length: number
+  length: number,
+  generating: boolean
 ): string {
-  const clock = formatPlayClock(start);
-  const spoken = formatSpokenDuration(length);
   let name: string;
   if (nested) {
     name = node.subtitle
@@ -317,19 +353,33 @@ function rowLabel(
   } else {
     name = node.title;
   }
+  if (generating) return `Chapter ${partIndex} of ${partCount}, ${name}, generating`;
+  const clock = formatPlayClock(start);
+  const spoken = formatSpokenDuration(length);
   return `Chapter ${partIndex} of ${partCount}, ${name}, starts ${clock}, ${spoken}`;
 }
 
 function rowsFrom(timed: Timed, partIndex: number, partCount: number, part: Timed, depth: number): ChapterRow {
-  const length = Math.max(0, timed.end - timed.start);
+  const length = timed.generating ? 0 : Math.max(0, timed.end - timed.start);
+  const start = timed.generating ? 0 : timed.start;
   return {
     id: timed.node.id,
     node: timed.node,
     title: timed.node.title,
     ...(timed.node.subtitle ? { subtitle: timed.node.subtitle } : {}),
-    start: timed.start,
+    start,
     length,
-    label: rowLabel(partIndex, partCount, part.node.title, timed.node, depth > 0, timed.start, length),
+    generating: timed.generating,
+    label: rowLabel(
+      partIndex,
+      partCount,
+      part.node.title,
+      timed.node,
+      depth > 0,
+      start,
+      length,
+      timed.generating
+    ),
     depth,
     children: timed.children.map((child) => rowsFrom(child, partIndex, partCount, part, depth + 1)),
   };
@@ -388,8 +438,13 @@ export function prepareChapterView(
   const parentEnd = duration > 0 ? duration : null;
   const parts = timeList(outline.parts, duration, parentEnd);
   if (parts.length === 0) return () => ({ ...EMPTY, ticks: outline.ticks });
+  const placedLeaves = parts.flatMap((part) => {
+    const leaf = (node: Timed): Timed[] =>
+      node.children.length > 0 ? node.children.flatMap(leaf) : [node];
+    return leaf(part);
+  });
+  if (placedLeaves.length < 2) return () => ({ ...EMPTY, ticks: outline.ticks });
   const steps = flattenTimed(parts);
-  if (steps.length < 2) return () => ({ ...EMPTY, ticks: outline.ticks });
   const rows = parts.map((item, index) => rowsFrom(item, index + 1, parts.length, item, 0));
   return (time: number) => {
     const at = Number.isFinite(time) ? Math.max(0, time) : 0;

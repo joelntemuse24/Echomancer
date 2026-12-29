@@ -8,7 +8,7 @@
  * and each chapter's `charStart`, else from the book's own duration.
  */
 
-import { downloadFile } from "@/lib/storage";
+import { downloadFile, uploadFile } from "@/lib/storage";
 import { sanitizePlaybackChapters, type PlayerChapter } from "@/lib/player/chapter-nav";
 import { timePlaybackTree, type PlaybackChapter } from "@/lib/player/playback-chapters";
 import { overlayPlaybackChapters } from "@/lib/tts/chapter-overlay";
@@ -20,6 +20,8 @@ import {
 import { durationsFromSectionStarts } from "@/lib/tts/section-clock";
 import { playbackChaptersFromSections } from "@/lib/player/playback-chapters";
 import { parseSegmentMap } from "@/lib/tts/section-index";
+import { chaptersForGeneratingJob } from "@/lib/player/generating-chapters";
+import { cachedChapterInput } from "@/lib/player/chapter-serve-cache";
 
 function finiteSeconds(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -28,7 +30,8 @@ function finiteSeconds(value: unknown): number | null {
 function walkTimed(chapters: readonly PlayerChapter[]): boolean {
   return chapters.every(
     (chapter) =>
-      finiteSeconds(chapter.startSeconds) != null &&
+      (chapter.generating === true ||
+        finiteSeconds(chapter.startSeconds) != null) &&
       (!chapter.children || walkTimed(chapter.children))
   );
 }
@@ -153,7 +156,9 @@ async function timeStoredChapters(
   stored: PlaybackChapter[]
 ): Promise<PlayerChapter[]> {
   const sanitized = sanitizePlaybackChapters(stored);
-  if (sanitized.length > 0 && walkTimed(sanitized)) return sanitized;
+  if (sanitized.length > 0 && walkTimed(sanitized)) {
+    return sanitized;
+  }
   const id = String(job.id);
   const clock = await readSectionClock(id, job.audio_storage_path);
   const sections = await loadFrozenSectionOutline(id);
@@ -167,39 +172,92 @@ async function timeStoredChapters(
     (typeof job.duration_seconds === "number" && job.duration_seconds > 0
       ? job.duration_seconds
       : 0);
-  if (total > 0 && sanitized.length > 0) return stampFromFraction(sanitized, total);
+  if (total > 0 && sanitized.length > 0) {
+    return stampFromFraction(sanitized, total);
+  }
   return [];
 }
 
-/** Titled, timed chapters for a finished whole book. Empty while none can be timed. */
-export async function chaptersForReadyJob(job: Record<string, unknown>): Promise<PlayerChapter[]> {
-  if (job.status !== "ready" || job.job_kind === "stream") return [];
+export function finalizedChapterPath(audioPath: string): string {
+  return `${audioPath}.chapters.json`;
+}
+
+async function readFinalizedChapters(id: string, audioPath: string): Promise<PlayerChapter[] | null> {
+  return cachedChapterInput(id, finalizedChapterPath(audioPath), async () => {
+    const body = JSON.parse((await downloadFile(finalizedChapterPath(audioPath))).toString("utf8"));
+    return body.version === 1 && Array.isArray(body.chapters)
+      ? sanitizePlaybackChapters(body.chapters)
+      : null;
+  });
+}
+
+async function selectReadyChapters(job: Record<string, unknown>, useOverlay: boolean): Promise<PlayerChapter[]> {
   const id = String(job.id);
   const timingPath = playbackChaptersPath(id, job.audio_storage_path);
-  const storedRaw =
-    (await readRawChapters(timingPath)) ??
-    (timingPath !== playbackChaptersPath(id) ? await readRawChapters(playbackChaptersPath(id)) : null);
+  const rootPath = playbackChaptersPath(id);
+  const storedRaw = (await readRawChapters(timingPath)) ??
+    (timingPath !== rootPath ? await readRawChapters(rootPath) : null);
   const stored = storedRaw ? await timeStoredChapters(job, storedRaw) : [];
-
-  const overlay = await overlayPlaybackChapters(id, job.audio_storage_path);
-  if (overlay && overlayConsistentWithStored(overlay, stored)) {
-    return sanitizePlaybackChapters(overlay);
+  if (useOverlay) {
+    const overlay = await overlayPlaybackChapters(id, job.audio_storage_path);
+    if (overlay && overlayConsistentWithStored(overlay, stored)) return sanitizePlaybackChapters(overlay);
   }
-
   if (stored.length > 0) return stored;
 
-  const sections = await loadFrozenSectionOutline(id);
+  const sections = await cachedChapterInput(id, "sections", () => loadFrozenSectionOutline(id));
   if (!sections?.length) return [];
   const measured = await readSectionClock(id, job.audio_storage_path);
-  if (measured) {
-    const derived = playbackChaptersFromSections(
-      sections,
-      durationsFromSectionStarts(measured.sectionStarts, measured.totalSeconds)
-    );
-    return timeStoredChapters(job, derived);
+  const derived = measured
+    ? playbackChaptersFromSections(sections, durationsFromSectionStarts(measured.sectionStarts, measured.totalSeconds))
+    : playbackChaptersFromSections(sections, parseSegmentMap(typeof job.segments_json === "string" ? job.segments_json : null));
+  return timeStoredChapters(job, derived);
+}
+
+export async function persistFinalizedChapters(
+  id: string,
+  audioPath: string,
+  segmentsJson: string,
+  durationSeconds: number | null
+): Promise<void> {
+  const chapters = await selectReadyChapters({
+    id, audio_storage_path: audioPath, segments_json: segmentsJson, duration_seconds: durationSeconds,
+  }, false);
+  const path = finalizedChapterPath(audioPath);
+  const slash = path.lastIndexOf("/");
+  await uploadFile(path.slice(0, slash), path.slice(slash + 1), Buffer.from(JSON.stringify({ version: 1, chapters })), "application/json");
+}
+
+/** Titled, timed chapters for a finished whole book. */
+export async function chaptersForReadyJob(job: Record<string, unknown>): Promise<PlayerChapter[]> {
+  if (job.status !== "ready" || job.job_kind === "stream") return [];
+  const audioPath = job.audio_storage_path;
+  if (typeof audioPath === "string" && audioPath) {
+    const finalized = await readFinalizedChapters(String(job.id), audioPath);
+    if (finalized !== null) return finalized;
   }
-  const segments = parseSegmentMap(
-    typeof job.segments_json === "string" ? job.segments_json : null
-  );
-  return timeStoredChapters(job, playbackChaptersFromSections(sections, segments));
+  return selectReadyChapters(job, true);
+}
+
+/**
+ * Chapters to serve on this poll. A finished whole book gets its final timed
+ * list. A book still generating gets titled chapters from the early tree as
+ * soon as it exists, or an empty list. Streams keep returning none.
+ */
+export async function chaptersForJob(job: Record<string, unknown>): Promise<PlayerChapter[]> {
+  if (job.job_kind === "stream") return [];
+  if (job.status === "ready") {
+    const ready = await chaptersForReadyJob(job);
+    if (ready.length > 0 || job.audio_storage_path) return ready;
+    // Status flips to ready before the full file is joined, and a book with no
+    // timed file yet still has its early tree. Keep the titled list up.
+    return chaptersForGeneratingJob(job);
+  }
+  if (
+    job.status === "processing" ||
+    job.status === "queued" ||
+    job.status === "waiting"
+  ) {
+    return chaptersForGeneratingJob(job);
+  }
+  return [];
 }

@@ -2191,8 +2191,12 @@ function PlayerPageInner({ id }: { id: string }) {
     if (audio.paused) audio.play().catch(() => {});
   };
 
-  const openChapter = (chapter: { startFraction: number; startSeconds?: number }) => {
-    if (isStreamMode) return;
+  const openChapter = (chapter: {
+    startFraction: number;
+    startSeconds?: number;
+    generating?: boolean;
+  }): void => {
+    if (isStreamMode || chapter.generating) return;
     const fraction = Math.min(1, Math.max(0, chapter.startFraction));
     const full = job?.audio_url ?? null;
     const audio = audioRef.current;
@@ -2210,6 +2214,25 @@ function PlayerPageInner({ id }: { id: string }) {
         : totalDur > 0
           ? fraction * totalDur
           : null;
+    // While generating, the list's startSeconds is on the summed rendered
+    // section clock. Seek on that same book clock (section switch or live
+    // extend/attach), not by switching to the rolling full file.
+    if (
+      job?.status !== "ready" &&
+      targetSeconds != null &&
+      chapter.startSeconds != null &&
+      (bookClock || (audio && liveSessionAttached(audio)))
+    ) {
+      const wasPaused = Boolean(audio && audio.paused);
+      seekAbsolute(targetSeconds);
+      if (wasPaused) {
+        playAfterLoadRef.current = true;
+        listenerPausedRef.current = false;
+        const now = audioRef.current;
+        if (now && now.paused) void now.play().catch(() => {});
+      }
+      return;
+    }
     const pending = {
       seconds: chapter.startSeconds ?? null,
       fraction,
@@ -2542,8 +2565,10 @@ function PlayerPageInner({ id }: { id: string }) {
     return true;
   };
 
-  const chapterSource =
-    job && job.status === "ready" && !isStreamMode ? (job.chapters ?? null) : null;
+  // Generating books carry titled chapters too; the server marks chapters
+  // whose sections are not rendered as generating and leaves off their time,
+  // so the player never scales a placeholder fraction by the loaded prefix.
+  const chapterSource = job && !isStreamMode ? (job.chapters ?? null) : null;
   const chapterDuration =
     job?.status === "ready" &&
     typeof job.duration_seconds === "number" &&

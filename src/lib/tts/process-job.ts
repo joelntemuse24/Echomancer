@@ -143,6 +143,7 @@ import {
   isSectionStoragePath,
   materializeFullAudiobook,
 } from "@/lib/tts/concat-audio";
+import { finalizedChapterPath, persistFinalizedChapters } from "@/lib/player/ready-chapters";
 import { refreshChapterOverlayForJob } from "@/lib/tts/chapter-overlay";
 import {
   isRetiredGeorgeSynthesis,
@@ -5071,11 +5072,17 @@ async function runClaimedTick(
     // The user deleted or cancelled the job while we were finalizing. The
     // uploaded file must be removed instead of published.
     let publishRefused = false;
+    const finalizedPaths = new Set<string>();
     const markReady = async (
       path: string | null,
       opts?: { sectionsOnly?: boolean }
     ) => {
       if (publishRefused) return;
+      if (complete && path && isPlayableBookPath(path) && !finalizedPaths.has(path)) {
+        const seconds = segments.reduce((sum, segment) => sum + (segment.durationSeconds ?? 0), 0);
+        await persistFinalizedChapters(jobId, path, JSON.stringify(segments), seconds || null);
+        finalizedPaths.add(path);
+      }
       if (markedReady && path && isPlayableBookPath(path)) {
         await writeWithLease(
           jobId,
@@ -5421,6 +5428,7 @@ async function runClaimedTick(
     const removeUploadedFullFile = async () => {
       const orphan = uploadedPath ?? audioPath;
       if (!orphan) return;
+      if (finalizedPaths.has(orphan)) await deleteFile(finalizedChapterPath(orphan)).catch(() => undefined);
       await deleteFile(orphan).catch((err) => {
         console.warn(
           `[Job ${jobId}] failed to remove full file for a removed job ${orphan}:`,
