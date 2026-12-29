@@ -165,6 +165,11 @@ class DrewSpeedMultiply(unittest.TestCase):
             "am_sowell": torch.zeros(1),
             "af_heart": torch.zeros(1),
         }
+        # FixedStyle reuses this helper without DrewSpeedMultiply.setUp.
+        real_kpipeline = getattr(self, "_real_kpipeline", getattr(engine_module, "KPipeline", None))
+        real_runs = getattr(self, "_real_runs", engine_module.iter_phoneme_runs)
+        real_hooks = getattr(self, "_real_hooks", engine_module.prosody_hooks)
+        real_plans = getattr(self, "_real_plans", engine_module.plan_chunks)
         engine_module.KPipeline = FakeKPipeline
         engine_module.iter_phoneme_runs = fake_runs
         from contextlib import contextmanager
@@ -176,8 +181,10 @@ class DrewSpeedMultiply(unittest.TestCase):
 
         engine_module.prosody_hooks = fake_hooks
         engine_module.plan_chunks = lambda runs: [() for _ in runs]
-        self.addCleanup(setattr, engine_module, "prosody_hooks", self._real_hooks)
-        self.addCleanup(setattr, engine_module, "plan_chunks", self._real_plans)
+        self.addCleanup(setattr, engine_module, "KPipeline", real_kpipeline)
+        self.addCleanup(setattr, engine_module, "iter_phoneme_runs", real_runs)
+        self.addCleanup(setattr, engine_module, "prosody_hooks", real_hooks)
+        self.addCleanup(setattr, engine_module, "plan_chunks", real_plans)
         return eng, seen
 
     def test_drew_renders_at_one_for_app_speed_one(self) -> None:
@@ -442,7 +449,10 @@ class FixedStyle(unittest.TestCase):
         # the speed list the helper's own infer would have filled.
         seen.clear()
         eng._drew_pack = pack
+        prior_kpipeline = getattr(engine_module, "KPipeline", None)
+        prior_runs = engine_module.iter_phoneme_runs
         engine_module.KPipeline = Recording
+        self.addCleanup(setattr, engine_module, "KPipeline", prior_kpipeline)
 
         def runs(pipeline, tokens):
             del pipeline, tokens
@@ -452,6 +462,7 @@ class FixedStyle(unittest.TestCase):
             yield "four", "d" * 510
 
         engine_module.iter_phoneme_runs = runs
+        self.addCleanup(setattr, engine_module, "iter_phoneme_runs", prior_runs)
         _wav, report = eng.speak(
             "one two three four", Path("unused"), voice="drew", speed=1.0
         )
