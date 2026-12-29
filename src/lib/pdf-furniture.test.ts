@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { bodyTextByPage, compactPage, markFurniture, pageFromItems, type PdfTextItem } from "./pdf-furniture";
 
-function item(k: number, s: string, x: number, y: number, eol = true, h = 12): PdfTextItem {
-  return { k, s, eol, x, y, h };
+function item(k: number, s: string, x: number, y: number, eol = true, h = 12, w?: number): PdfTextItem {
+  return { k, s, eol, x, y, h, ...(w != null ? { w } : {}) };
 }
 
 function page(lines: Array<[string, number]>, height = 800) {
@@ -33,6 +33,98 @@ describe("pageFromItems columns", () => {
     const page = pageFromItems(items, 800, 612);
     expect(page.lines.map((line) => line.text)).toEqual([
       "It was the best of times, it was the worst of times.",
+    ]);
+  });
+
+  it("keeps a mid-page spanning heading in vertical order on a two-column page", () => {
+    const items: PdfTextItem[] = [];
+    let k = 0;
+    items.push(item(k++, "A spanning title across the page", 72, 740, true, 14, 460));
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+      items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+    }
+    items.push(item(k++, "3. Deep Residual Learning for Image Recognition Networks", 54, 600, true, 12, 420));
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Lower left line ${i} continues the argument.`, 54, 580 - i * 14, true, 12, 220));
+      items.push(item(k++, `Lower right line ${i} continues the argument.`, 330, 580 - i * 14, true, 12, 220));
+    }
+    const texts = pageFromItems(items, 792, 612).lines.map((line) => line.text);
+    const heading = texts.indexOf("3. Deep Residual Learning for Image Recognition Networks");
+    expect(heading).toBeGreaterThan(texts.indexOf("Left column line 5 stays on the left side."));
+    expect(heading).toBeGreaterThan(texts.indexOf("Right column line 5 stays on the right."));
+    expect(heading).toBeLessThan(texts.indexOf("Lower left line 0 continues the argument."));
+    expect(texts.at(-1)).not.toBe("3. Deep Residual Learning for Image Recognition Networks");
+  });
+
+  it("keeps a long left-column sentence in the left column", () => {
+    const items: PdfTextItem[] = [];
+    let k = 0;
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+      items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+    }
+    const long =
+      "This left column sentence is long enough that its estimated end crosses the middle of the page.";
+    // Measured width stays inside the left column. The old length estimate does not.
+    items.push(item(k++, long, 54, 600, true, 10, 230));
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Lower left line ${i} continues the argument.`, 54, 580 - i * 14, true, 12, 220));
+      items.push(item(k++, `Lower right line ${i} continues the argument.`, 330, 580 - i * 14, true, 12, 220));
+    }
+    const texts = pageFromItems(items, 792, 612).lines.map((line) => line.text);
+    const at = texts.indexOf(long);
+    expect(at).toBeGreaterThan(texts.indexOf("Left column line 5 stays on the left side."));
+    expect(at).toBeLessThan(texts.indexOf("Right column line 0 stays on the right."));
+    expect(texts.at(-1)).not.toBe(long);
+  });
+
+  it("does not reorder a single-column page that has a right-side page number", () => {
+    const items: PdfTextItem[] = [];
+    let k = 0;
+    for (let i = 0; i < 8; i++) {
+      items.push(
+        item(
+          k++,
+          `Single column sentence ${i} runs across the middle of the page.`,
+          54,
+          700 - i * 14,
+          true,
+          12,
+          420
+        )
+      );
+    }
+    items.push(item(k++, "12", 540, 40, true, 10, 14));
+    const texts = pageFromItems(items, 792, 612).lines.map((line) => line.text);
+    expect(texts[0]).toBe("Single column sentence 0 runs across the middle of the page.");
+    expect(texts[7]).toBe("Single column sentence 7 runs across the middle of the page.");
+    expect(texts.at(-1)).toBe("12");
+  });
+
+  it("reads a two-column page down the left column and then the right", () => {
+    const items: PdfTextItem[] = [];
+    let k = 0;
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+      items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+    }
+    const texts = pageFromItems(items, 792, 612).lines.map((line) => line.text);
+    expect(texts.slice(0, 6)).toEqual([
+      "Left column line 0 stays on the left side.",
+      "Left column line 1 stays on the left side.",
+      "Left column line 2 stays on the left side.",
+      "Left column line 3 stays on the left side.",
+      "Left column line 4 stays on the left side.",
+      "Left column line 5 stays on the left side.",
+    ]);
+    expect(texts.slice(6)).toEqual([
+      "Right column line 0 stays on the right.",
+      "Right column line 1 stays on the right.",
+      "Right column line 2 stays on the right.",
+      "Right column line 3 stays on the right.",
+      "Right column line 4 stays on the right.",
+      "Right column line 5 stays on the right.",
     ]);
   });
 

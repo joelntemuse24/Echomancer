@@ -785,7 +785,11 @@ title.
 
 `compactPage` in `pdf-furniture.ts` now keeps the visual line records (minus
 their per-glyph items), so the block pass reads the same lines the furniture
-pass used instead of parsing every page a second time.
+pass used instead of parsing every page a second time. A PDF page is read in
+column order only when left and right line starts share baselines. A
+full-width line stays at its vertical position. The pdf.js item width decides
+whether a line crosses the gutter, so a long left-column sentence is not
+moved to the end of the page.
 
 The same extract writes `pdfs/<uploadId>/chapters.json` (`version`, `source`,
 `chapters[]` with `title`, `level`, `charStart`, `charEnd` into `content.txt`,
@@ -806,7 +810,11 @@ first, then sub-section numbering (`2.1` under `2`, `A.2` under `A`), then
 heading depth (`h1`/`h2` chapters, `h3`+ children), then Book/Part/Article
 container lines in a flat list. When both Volume/Book and Part appear, Parts
 nest under the open Volume. A title that satisfies none of those stays a
-top-level chapter. Production extract attaches the structured block outline
+top-level chapter. A titled chapter heading keeps the chapter list: bare
+numerals under that title (`I.`, `II.`, `III.` inside a Sherlock story) nest
+as children and do not replace the titled stories. A book whose only markers
+are those bare ordinals, such as The Monkey's Paw, still lists `I.`, `II.`,
+`III.`. Production extract attaches the structured block outline
 (`src/lib/extract-hint.ts`) so a valid `pdf-outline` / `epub-spine` /
 `mobi-toc` result is not re-found in the prose and replaced by heading lines.
 A nested outline with one book-title root keeps its children: the root is

@@ -1349,7 +1349,10 @@ inside the Modal concat container, and packet batches run together. A ready
 book is served timed `startSeconds` only. An overlay replaces the stored list
 only when it has at least two chapters and keeps the stored headings,
 including a chapter prefix. Bare roman headings (`II.`, `III.`) stay when
-prose follows them. An outline-less PDF splits two-column lines and keeps
+prose follows them. When a titled chapter heading is present, a bare numeral
+inside that chapter stays under it and does not replace the titled list.
+An outline-less PDF reorders columns only on a page whose line starts form
+two columns, keeps a full-width line at its own vertical position, and keeps
 numbered or lettered section headings.
 
 **The top level of the outline is the chapter list.** `src/lib/chapter-levels.ts`

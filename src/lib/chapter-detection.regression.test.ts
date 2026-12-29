@@ -593,6 +593,45 @@ describe("native Kindle extraction", () => {
     expect(outlineLooksDegenerate(spoken, doc.chapters)).toBe(false);
   });
 
+  it("keeps titled Sherlock stories and nests in-story roman marks", () => {
+    const spoken = toSpeakableText(
+      [
+        "I. A SCANDAL IN BOHEMIA",
+        prose("To Sherlock Holmes she is always the woman."),
+        "I.",
+        prose("The section opens on the night Holmes came home late."),
+        "II.",
+        prose("The second section follows the woman to the church."),
+        "III.",
+        prose("The third section ends with the photograph still missing."),
+        "II. THE RED-HEADED LEAGUE",
+        prose("I had called upon my friend Sherlock Holmes upon the second morning."),
+      ].join("\n\n"),
+      { normalizeTitles: false }
+    );
+    const doc = resolveChapters(spoken, {});
+    expect(doc.chapters.map((chapter) => chapter.title)).toEqual([
+      "I. A Scandal In Bohemia",
+      "II. The Red-headed League",
+    ]);
+    expect(doc.chapters[0]?.children?.map((chapter) => chapter.title)).toEqual(["I.", "II.", "III."]);
+  });
+
+  it("keeps a leading bare ordinal before later titled chapters", () => {
+    const spoken = toSpeakableText(
+      [
+        "I",
+        prose("As Gregor Samsa awoke one morning from uneasy dreams he found himself transformed."),
+        "Chapter II",
+        prose("It was not until it was getting dark that evening that Gregor awoke."),
+        "Chapter III",
+        prose("Gregor's serious wound, from which he suffered for over a month, remained a hard blow."),
+      ].join("\n\n")
+    );
+    const doc = resolveChapters(spoken, {});
+    expect(doc.chapters.map((chapter) => chapter.title)).toEqual(["I", "Chapter II", "Chapter III"]);
+  });
+
   it("does not treat a lone roman fragment as a chapter", () => {
     const spoken = toSpeakableText(
       [

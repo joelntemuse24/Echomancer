@@ -25,6 +25,11 @@ export type PdfTextItem = {
   y: number;
   h: number;
   /**
+   * Width in the same device space as `x`, from pdf.js. Absent on synthetic
+   * items that only carry a start position.
+   */
+  w?: number;
+  /**
    * The glyphs run at an angle to the page. A publisher's DOI banner down the
    * side margin is rotated; body text never is.
    */
@@ -355,7 +360,7 @@ export function pageFromItems(
   };
 }
 
-/** Estimated right edge of a pdf.js item. The item itself carries no width. */
+/** Estimated right edge when a pdf.js item has no measured width. */
 function itemEnd(item: PdfTextItem): number {
   return item.x + Math.max(item.h, 1) * Math.max(1, item.s.length) * 0.45;
 }
@@ -396,31 +401,89 @@ function splitLineAtColumnGap(line: PdfLine, width?: number): PdfLine[] {
   }));
 }
 
+/** A line starts in the right column when its first glyph is past the midpoint. */
+function startsInRightColumn(line: PdfLine, width: number): boolean {
+  return (line.x0 ?? 0) > width * 0.48;
+}
+
+/** Right edge of a line. pdf.js width wins; the length estimate is the fallback. */
+function lineRight(line: PdfLine): number {
+  if (line.items.length === 0) return line.x1 ?? line.x0 ?? 0;
+  return Math.max(
+    ...line.items.map((item) =>
+      item.w != null && item.w > 0 ? item.x + item.w : itemEnd(item)
+    )
+  );
+}
+
 /**
- * Two-column reading order: full-width lines above the columns, then the left
- * column top to bottom, then the right column. A single-column page is unchanged.
+ * A full-width line starts on the left and its glyphs reach the right half.
+ * A left-column sentence ends before the gutter, even when a length estimate
+ * would have crossed the midpoint.
+ */
+function spansColumns(line: PdfLine, width: number): boolean {
+  if (startsInRightColumn(line, width)) return false;
+  if (line.items.some((item) => item.w != null && item.w > 0)) {
+    return lineRight(line) > width * 0.52;
+  }
+  // No measured width: a later run that starts on the right is the only
+  // evidence the line itself crosses the gutter.
+  return line.items.some((item) => item.x > width * 0.48);
+}
+
+/**
+ * Two-column pages put a run of line starts on the left and another on the
+ * right, and those columns share baselines. Lines that themselves cross the
+ * gutter do not vote. A single-column page, a left margin beside a full-width
+ * body, or a page number on the right, does not.
+ */
+function pageLooksTwoColumn(lines: PdfLine[], width: number): boolean {
+  const left: PdfLine[] = [];
+  const right: PdfLine[] = [];
+  for (const line of lines) {
+    if (spansColumns(line, width)) continue;
+    if (startsInRightColumn(line, width)) right.push(line);
+    else if (lineRight(line) <= width * 0.52) left.push(line);
+  }
+  if (left.length < 4 || right.length < 4) return false;
+  const paired = right.filter((columnLine) =>
+    left.some((other) => Math.abs(other.y - columnLine.y) < 3)
+  ).length;
+  return paired >= 4;
+}
+
+/**
+ * Two-column reading order: within each band, the left column top to bottom,
+ * then the right column. A full-width line stays at its own vertical position
+ * and splits the bands. A page that is not two-column is unchanged.
  */
 function orderTwoColumnLines(lines: PdfLine[], width?: number): PdfLine[] {
   if (!width || width <= 0 || lines.length < 8) return lines;
-  const left: PdfLine[] = [];
-  const right: PdfLine[] = [];
-  const full: PdfLine[] = [];
-  for (const line of lines) {
-    const x0 = line.x0 ?? 0;
-    const x1 = line.x1 ?? x0;
-    if (x1 < width * 0.52) left.push(line);
-    else if (x0 > width * 0.48) right.push(line);
-    else full.push(line);
-  }
-  if (left.length < 4 || right.length < 4) return lines;
+  if (!pageLooksTwoColumn(lines, width)) return lines;
   const byY = (a: PdfLine, b: PdfLine) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0);
-  left.sort(byY);
-  right.sort(byY);
-  full.sort(byY);
-  const columnTop = Math.max(left[0]?.y ?? 0, right[0]?.y ?? 0);
-  const header = full.filter((line) => line.y >= columnTop - 2);
-  const rest = full.filter((line) => line.y < columnTop - 2);
-  return [...header, ...left, ...right, ...rest];
+  const sorted = [...lines].sort(byY);
+  const ordered: PdfLine[] = [];
+  let left: PdfLine[] = [];
+  let right: PdfLine[] = [];
+  const flush = () => {
+    left.sort(byY);
+    right.sort(byY);
+    ordered.push(...left, ...right);
+    left = [];
+    right = [];
+  };
+  for (const line of sorted) {
+    if (spansColumns(line, width)) {
+      flush();
+      ordered.push(line);
+    } else if (startsInRightColumn(line, width)) {
+      right.push(line);
+    } else {
+      left.push(line);
+    }
+  }
+  flush();
+  return ordered;
 }
 
 export async function extractPdfPages(
@@ -448,6 +511,9 @@ export async function extractPdfPages(
         x: typeof transform[4] === "number" ? transform[4] : 0,
         y: typeof transform[5] === "number" ? transform[5] : 0,
         h: Math.abs(yScale) || height || 10,
+        ...("width" in raw && typeof raw.width === "number" && raw.width > 0
+          ? { w: raw.width }
+          : {}),
         ...(skew > 0.5 ? { rotated: true } : {}),
       }];
     });
