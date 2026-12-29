@@ -166,12 +166,21 @@ export function startIsStuck(
  * for voice samples; the player reuses it so an interruption is still never
  * surfaced as an error.
  */
-export function startFailureNotice(error: unknown, wantsPlayback = false): string | null {
+export function startFailureNotice(
+  error: unknown,
+  wantsPlayback = false,
+  gestureInitiated = false
+): string | null {
   if (isPlayInterruption(error, wantsPlayback)) return null;
   const name =
     error && typeof error === "object"
       ? (error as { name?: unknown }).name
       : undefined;
-  if (name === "NotAllowedError") return RETRY_NOTICE;
+  // A start the listener asked for with a real Play tap (including one
+  // deferred while a seek's file loaded, where the tap's `play()` was
+  // already issued synchronously) is not reported as autoplay-blocked:
+  // the tap happened, so "tap play again" would only blame the listener
+  // for a start that was theirs. Starts nobody asked for keep the notice.
+  if (name === "NotAllowedError") return gestureInitiated ? null : RETRY_NOTICE;
   return START_FAILED_NOTICE;
 }

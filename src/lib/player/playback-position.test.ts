@@ -6,8 +6,10 @@ import {
   bookTimeFromElement,
   bookmarkClockLabel,
   bookmarkOnAbsoluteClock,
+  contiguousBookSeconds,
   contiguousSpans,
   decideResume,
+  displayedBookDuration,
   elementClockOffset,
   libraryResumeLabel,
   placeOnTimeline,
@@ -96,6 +98,109 @@ describe("multi-part book clock", () => {
         spans: gapped,
       })
     ).toEqual({ seconds: 12, absolute: false });
+  });
+});
+
+describe("displayedBookDuration", () => {
+  const prefix = [
+    { index: 0, status: "ready", durationSeconds: 100 },
+    { index: 1, status: "ready", durationSeconds: 80 },
+  ];
+
+  it("follows the rendered contiguous prefix while generating, with no server duration", () => {
+    expect(contiguousBookSeconds(prefix)).toBe(180);
+    // A stale live-session length from the last media event is not the
+    // total: the prefix the polls have rendered is.
+    expect(
+      displayedBookDuration({
+        complete: false,
+        fullDuration: null,
+        segmentRows: prefix,
+        liveSeconds: 120,
+        positionSeconds: 40,
+      })
+    ).toBe(180);
+    expect(
+      displayedBookDuration({
+        complete: false,
+        fullDuration: null,
+        segmentRows: [...prefix, { index: 2, status: "ready", durationSeconds: 50 }],
+        liveSeconds: 120,
+        positionSeconds: 40,
+      })
+    ).toBe(230);
+  });
+
+  it("is never below a timed chapter start or the displayed position", () => {
+    expect(
+      displayedBookDuration({
+        complete: false,
+        fullDuration: null,
+        segmentRows: prefix,
+        timedChapterStartSeconds: 200,
+        positionSeconds: 40,
+      })
+    ).toBe(200);
+    expect(
+      displayedBookDuration({
+        complete: false,
+        fullDuration: null,
+        segmentRows: prefix,
+        positionSeconds: 210,
+      })
+    ).toBe(210);
+  });
+
+  it("extends to a later part's end only while that section file is loaded", () => {
+    const gapped = [
+      { index: 0, status: "ready", durationSeconds: 100 },
+      { index: 1, status: "pending", durationSeconds: null },
+      { index: 2, status: "ready", durationSeconds: 80 },
+    ];
+    const spanSeconds = availableBookSeconds(sectionBookSpans(gapped), null, false);
+    expect(spanSeconds).toBeGreaterThan(180);
+    expect(
+      displayedBookDuration({
+        complete: false,
+        fullDuration: null,
+        segmentRows: gapped,
+        positionSeconds: 40,
+      })
+    ).toBe(100);
+    expect(
+      displayedBookDuration({
+        complete: false,
+        fullDuration: null,
+        segmentRows: gapped,
+        sectionSpanSeconds: spanSeconds,
+        positionSeconds: 190,
+      })
+    ).toBe(spanSeconds);
+  });
+
+  it("is the full measured duration once ready, over section sums and element lengths", () => {
+    expect(
+      displayedBookDuration({
+        complete: true,
+        fullDuration: 1000,
+        segmentRows: prefix,
+        elementSeconds: 332,
+        sectionSpanSeconds: 900,
+        positionSeconds: 950,
+      })
+    ).toBe(1000);
+  });
+
+  it("trusts a rolling/full element length ahead of the rendered prefix", () => {
+    expect(
+      displayedBookDuration({
+        complete: false,
+        fullDuration: null,
+        segmentRows: prefix,
+        elementSeconds: 250,
+        positionSeconds: 40,
+      })
+    ).toBe(250);
   });
 });
 

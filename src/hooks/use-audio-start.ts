@@ -82,6 +82,14 @@ export function useAudioStart({
 }: AudioStartOptions) {
   /** Recovery `load()`s spent on the current start request. */
   const recoveryRef = useRef(0);
+  /**
+   * This start request began with a real Play tap. It survives the deferred
+   * retry after a seek's file loads (`canplay`, a landed live seek), so a
+   * blocked rejection there is not reported as "Tap play again." — the
+   * listener did press Play. Cleared when audio actually starts, when the
+   * request is reset for a new source, or when playback is stopped.
+   */
+  const gestureRef = useRef(false);
   /** When the current start request began. */
   const startedAtRef = useRef(0);
   /** The element as it looked when the request began (playhead, readyState). */
@@ -104,7 +112,13 @@ export function useAudioStart({
   const settle = useCallback(() => {
     clearWatchdog();
     recoveryRef.current = 0;
+    gestureRef.current = false;
   }, [clearWatchdog]);
+
+  /** Remember that the listener tapped Play for the pending deferred start. */
+  const markGesturePlay = useCallback(() => {
+    gestureRef.current = true;
+  }, []);
 
   /** Re-select the source; `canplay` then starts it. */
   const reloadForPlayback = useCallback(
@@ -132,13 +146,14 @@ export function useAudioStart({
   const playElement = useCallback(
     (audio: HTMLAudioElement) => {
       function attempt(element: HTMLAudioElement) {
+        const gesture = gestureRef.current;
         const startedSrc = element.currentSrc || element.getAttribute("src") || element.src || "";
         let pending: Promise<void>;
         try {
           pending = element.play();
         } catch (error) {
           clearWatchdog();
-          const notice = startFailureNotice(error, listenerWantsPlayback(element));
+          const notice = startFailureNotice(error, listenerWantsPlayback(element), gesture);
           if (notice) onNotice(notice);
           return;
         }
@@ -165,7 +180,7 @@ export function useAudioStart({
             }
             if (replaced) return;
             clearWatchdog();
-            const notice = startFailureNotice(error);
+            const notice = startFailureNotice(error, false, gesture);
             if (notice) {
               recoveryRef.current = 0;
               onNotice(notice);
@@ -202,7 +217,8 @@ export function useAudioStart({
 
   /** Play, or repair the element once and then play. */
   const start = useCallback(
-    (audio: HTMLAudioElement) => {
+    (audio: HTMLAudioElement, options?: { gesture?: boolean }) => {
+      if (options?.gesture) gestureRef.current = true;
       // Never await before `play()`. Transient user activation is what lets a
       // tap start audio, and on stricter engines it does not survive an await
       // that crosses a task. The Parts row played synchronously inside its
@@ -231,6 +247,7 @@ export function useAudioStart({
 
   const stop = useCallback(() => {
     clearWatchdog();
+    gestureRef.current = false;
     audioRef.current?.pause();
   }, [audioRef, clearWatchdog]);
 
@@ -238,10 +255,11 @@ export function useAudioStart({
   const reset = useCallback(() => {
     clearWatchdog();
     recoveryRef.current = 0;
+    gestureRef.current = false;
     baselineRef.current = null;
   }, [clearWatchdog]);
 
   useEffect(() => clearWatchdog, [clearWatchdog]);
 
-  return { start, stop, settle, reset };
+  return { start, stop, settle, reset, markGesturePlay };
 }

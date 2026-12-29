@@ -951,6 +951,152 @@ describe("player resume", () => {
     expect(element.currentTime).toBe(30);
     expect(element.src).toContain("0002.mp3");
   });
+
+  function threeSectionJob(chapters: unknown[] = []) {
+    return baseJob({
+      status: "processing",
+      progress: 30,
+      current_section: 0,
+      total_sections: 3,
+      audio_url: null,
+      duration_seconds: null,
+      segments: [0, 1, 2].map((index) => ({
+        index,
+        status: "ready",
+        path: `audiobooks/resume-book/sections/${String(index).padStart(4, "0")}.mp3`,
+        durationSeconds: 100,
+      })),
+      chapters,
+    });
+  }
+
+  function readyPartRows() {
+    return screen
+      .getAllByRole("button")
+      .filter((button) => button.textContent?.trim() === "Ready");
+  }
+
+  it("names the chapter containing the book time while paused on a section file", async () => {
+    jobBody = threeSectionJob([
+      { index: 0, title: "Chapter One", startFraction: 0, startSeconds: 0 },
+      { index: 1, title: "Chapter Two", startFraction: 2 / 3, startSeconds: 200 },
+    ]);
+    await openPlayer();
+    const element = audio();
+    element.currentTime = 10;
+    await emit(element, "timeupdate");
+    expect(document.body.textContent).toContain("Chapter One · 1 of 2");
+
+    fireEvent.click(screen.getByRole("button", { name: "Next chapter" }));
+    // Still loading the part, and the element is paused. The label must
+    // already name the destination chapter, not fall back to part-local 0.
+    expect(element.src).toContain("0002.mp3");
+    expect(element.paused).toBe(true);
+    element.currentTime = 15;
+    await emit(element, "timeupdate");
+    expect(document.body.textContent).toContain("Chapter Two · 2 of 2");
+  });
+
+  it("keeps playing after two quick seeks while the first file is still loading", async () => {
+    jobBody = threeSectionJob();
+    await openPlayer();
+    const element = audio();
+    await act(async () => {
+      await element.play();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Parts" }));
+    await act(async () => {
+      fireEvent.click(readyPartRows()[1]!);
+    });
+    // The part swap paused the element mid-load. A second seek now must
+    // keep the listener's playing intent, not read `element.paused`.
+    expect(element.paused).toBe(true);
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "End" });
+    expect(element.src).toContain("0002.mp3");
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.currentTime).toBeGreaterThan(90);
+    expect(element.paused).toBe(false);
+    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
+  });
+
+  it("stays paused after two quick seeks while paused", async () => {
+    jobBody = threeSectionJob();
+    await openPlayer();
+    const element = audio();
+    fireEvent.click(screen.getByRole("button", { name: "Parts" }));
+    await act(async () => {
+      fireEvent.click(readyPartRows()[1]!);
+    });
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.paused).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(element.paused).toBe(true);
+
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "Home" });
+    expect(element.src).toContain("0000.mp3");
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "End" });
+    expect(element.src).toContain("0002.mp3");
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.currentTime).toBeGreaterThan(90);
+    expect(element.paused).toBe(true);
+    expect(screen.getByRole("button", { name: "Play" })).toBeTruthy();
+  });
+
+  it("starts playback from a Play tap issued while a seek's file is loading", async () => {
+    jobBody = threeSectionJob();
+    await openPlayer();
+    const element = audio();
+    fireEvent.click(screen.getByRole("button", { name: "Parts" }));
+    await act(async () => {
+      fireEvent.click(readyPartRows()[1]!);
+    });
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "End" });
+    expect(element.src).toContain("0002.mp3");
+    expect(mediaOf(element).ready).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    // `play()` was issued inside the tap, on the still-loading element.
+    expect(element.paused).toBe(false);
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.paused).toBe(false);
+    expect(document.body.textContent).not.toContain("Tap play again.");
+  });
+
+  it("does not report a deferred start as blocked after a real Play tap", async () => {
+    jobBody = threeSectionJob();
+    await openPlayer();
+    const element = audio();
+    fireEvent.click(screen.getByRole("button", { name: "Parts" }));
+    await act(async () => {
+      fireEvent.click(readyPartRows()[1]!);
+    });
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "End" });
+    element.play = () =>
+      Promise.reject(new DOMException("blocked", "NotAllowedError"));
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    await settle();
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(document.body.textContent).not.toContain("Tap play again.");
+  });
 });
 
 function installLiveBook() {
@@ -1106,6 +1252,30 @@ describe("live seek through the player page", () => {
     expect(element.currentTime).toBe(5);
     expect(element.paused).toBe(true);
     expect(puts.at(-1)).toMatchObject({ positionSeconds: 5, sectionIndex: 2 });
+  });
+
+  it("pressing Play while a live-seek fallback file loads starts inside the tap", async () => {
+    const { element, fail } = await livePlayer();
+    element.currentTime = 35;
+    fail();
+    fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    await settle();
+    expect(element.src).toContain("/sections/0002.mp3");
+    expect(element.paused).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    // The tap itself called `play()` on the loading section file, so the
+    // start is not left to run outside the gesture when metadata lands.
+    expect(element.paused).toBe(false);
+
+    mediaOf(element).duration = 20;
+    mediaOf(element).ready = 4;
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.currentTime).toBe(5);
+    expect(element.paused).toBe(false);
+    expect(document.body.textContent).not.toContain("Tap play again.");
   });
 
   it("explains a skip beyond the published prefix and preserves progress", async () => {

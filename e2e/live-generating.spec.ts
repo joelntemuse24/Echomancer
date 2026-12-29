@@ -379,6 +379,171 @@ test("the section count keeps updating while audio is playing", async ({ page })
 });
 
 
+test("the paused generating total grows with the rendered prefix, then equals the full duration", async ({ page }) => {
+  test.setTimeout(90_000);
+  const server = await startLiveGeneratingServer({ initialReady: 6, total: 12, growMs: 2000, titledChapters: true });
+  try {
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
+    await expect.poll(() => elementSrc(page)).toMatch(/^blob:/);
+    await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(0.4);
+    await page.getByRole("button", { name: "Pause", exact: true }).click({ force: true });
+    const firstTotal = parseClock(await page.getByTestId("play-duration").first().innerText());
+    expect(firstTotal).toBeGreaterThanOrEqual(90);
+    // Paused, the total keeps following job polls as sections render
+    // (production sends duration_seconds: null until the file is joined).
+    await expect.poll(
+      async () => parseClock(await page.getByTestId("play-duration").first().innerText()),
+      { timeout: 25_000 }
+    ).toBeGreaterThan(firstTotal);
+    server.finish();
+    await expect.poll(
+      async () => parseClock(await page.getByTestId("play-duration").first().innerText()),
+      { timeout: 25_000 }
+    ).toBe(12 * LIVE_SECTION_SECONDS);
+  } finally {
+    await server.close();
+  }
+});
+
+test("the chapter label names the book-time chapter on a section file, paused and after ready", async ({ page }) => {
+  test.setTimeout(90_000);
+  const server = await startLiveGeneratingServer({
+    initialReady: 18,
+    total: 18,
+    growMs: 0,
+    gapIndex: 5,
+    titledChapters: true,
+  });
+  try {
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
+    await expect.poll(() => elementSrc(page)).toMatch(/^blob:/);
+    await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(0.4);
+    // A titled book has no Parts list; the chapter sheet's last chapter
+    // seeks past the live prefix onto its section file.
+    await page.getByRole("button", { name: /The Investigation · 2 of 3/ }).click({ force: true });
+    await page.getByRole("button", { name: /The Resolution/ }).click({ force: true });
+    await expect.poll(() => elementSrc(page), { timeout: 10_000 }).toContain("/sections/0017.mp3");
+    await expect.poll(async () => (await bookTime(page)).paused, { timeout: 15_000 }).toBe(false);
+    await page.getByRole("button", { name: "Pause", exact: true }).click({ force: true });
+    await expect.poll(async () => (await displayedClock(page)) > 250).toBe(true);
+    await expect
+      .poll(async () => (await page.locator("body").innerText()).includes("The Resolution · 3 of 3"))
+      .toBe(true);
+    server.finish();
+    await expect
+      .poll(async () => (await page.locator("body").innerText()).includes("The Resolution · 3 of 3"), { timeout: 20_000 })
+      .toBe(true);
+    expect(await displayedClock(page)).toBeGreaterThan(250);
+  } finally {
+    await server.close();
+  }
+});
+
+test("two quick drags while playing keep playing from the last target", async ({ page }) => {
+  test.setTimeout(120_000);
+  const server = await startLiveGeneratingServer({
+    initialReady: 12,
+    total: 12,
+    growMs: 0,
+    sectionDelayMs: 1200,
+  });
+  try {
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
+    await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(0.4);
+    await scrubTo(page, 0.85);
+    await expect.poll(() => elementSrc(page), { timeout: 10_000 }).toContain("/sections/0010.mp3");
+    await page.waitForTimeout(400);
+    await scrubTo(page, 0.6);
+    await expect
+      .poll(async () => {
+        const row = await bookTime(page);
+        return row.t >= 105 && !row.paused;
+      }, { timeout: 15_000 })
+      .toBe(true);
+    await expect.poll(() => elementSrc(page)).toContain("/sections/0007.mp3");
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+    await playsOn(page, 5_000, (await bookTime(page)).t);
+    await page.getByRole("button", { name: "Pause", exact: true }).click({ force: true });
+    await expect.poll(() => bookTime(page).then((row) => row.paused)).toBe(true);
+    await page.waitForTimeout(2500);
+    expect(server.positionConflicts()).toBe(0);
+  } finally {
+    await server.close();
+  }
+});
+
+test("two quick drags while paused stay paused at the last target", async ({ page }) => {
+  test.setTimeout(120_000);
+  const server = await startLiveGeneratingServer({
+    initialReady: 12,
+    total: 12,
+    growMs: 0,
+    sectionDelayMs: 1200,
+  });
+  try {
+    await page.goto(server.url);
+    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    await scrubTo(page, 0.85);
+    await expect.poll(() => elementSrc(page), { timeout: 10_000 }).toContain("/sections/0010.mp3");
+    await page.waitForTimeout(400);
+    await scrubTo(page, 0.65);
+    await expect.poll(() => elementSrc(page), { timeout: 10_000 }).toContain("/sections/0007.mp3");
+    await expect
+      .poll(async () => {
+        const row = await bookTime(page);
+        return row.t >= 105 && row.paused;
+      }, { timeout: 15_000 })
+      .toBe(true);
+    await page.waitForTimeout(2000);
+    expect((await bookTime(page)).paused).toBe(true);
+    await expect(page.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  } finally {
+    await server.close();
+  }
+});
+
+test("Play pressed while a seek's file is loading starts with no retry notice", async ({ page }) => {
+  test.setTimeout(90_000);
+  const server = await startLiveGeneratingServer({
+    initialReady: 18,
+    total: 18,
+    growMs: 0,
+    gapIndex: 5,
+    sectionDelayMs: 1200,
+  });
+  try {
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
+    await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(0.4);
+    await page.getByRole("button", { name: "Parts" }).click({ force: true });
+    await page.getByTestId("player-part-14").click({ force: true });
+    await expect.poll(() => elementSrc(page), { timeout: 10_000 }).toContain("/sections/0014.mp3");
+    await expect.poll(async () => !(await bookTime(page)).paused, { timeout: 20_000 }).toBe(true);
+    await page.getByRole("button", { name: "Pause", exact: true }).click({ force: true });
+    await expect.poll(() => bookTime(page).then((row) => row.paused)).toBe(true);
+    await scrubTo(page, 0.95);
+    await expect.poll(() => elementSrc(page), { timeout: 10_000 }).toContain("/sections/0017.mp3");
+    await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
+    await expect
+      .poll(async () => {
+        const row = await bookTime(page);
+        return row.t >= 254 && !row.paused;
+      }, { timeout: 15_000 })
+      .toBe(true);
+    expect(await page.locator("body").innerText()).not.toContain("Tap play again.");
+    await page.getByRole("button", { name: "Pause", exact: true }).click({ force: true });
+    await expect.poll(() => bookTime(page).then((row) => row.paused), { timeout: 10_000 }).toBe(true);
+  } finally {
+    // Close the page first: a paused mid-load media request would otherwise
+    // hold the fixture server's connections (and its close) open.
+    await page.close().catch(() => undefined);
+    await server.close();
+  }
+});
+
 for (const mobile of [false, true]) {
   test.describe(mobile ? "titled chapters on mobile" : "titled chapters on desktop", () => {
     test.use(mobile ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 850 } });

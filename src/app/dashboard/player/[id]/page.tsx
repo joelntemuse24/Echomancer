@@ -101,6 +101,7 @@ import {
   absoluteBookmarkSeconds,
   availableBookSeconds,
   bookTimeFromElement,
+  displayedBookDuration,
   elementClockOffset,
   bookmarkClockLabel,
   bookmarkOnAbsoluteClock,
@@ -504,8 +505,13 @@ function PlayerPageInner({ id }: { id: string }) {
     []
   );
 
-  const { start: startAudio, stop: stopAudio, settle: settleAudioStart, reset: resetAudioStart } =
-    useAudioStart({
+  const {
+    start: startAudio,
+    stop: stopAudio,
+    settle: settleAudioStart,
+    reset: resetAudioStart,
+    markGesturePlay,
+  } = useAudioStart({
       audioRef,
       playAfterLoadRef,
       pendingSeekRef: pendingChapterSeekRef,
@@ -938,19 +944,33 @@ function PlayerPageInner({ id }: { id: string }) {
   useEffect(() => {
     if (!resumeEnabled) return;
     let timer: number | null = null;
-    const sync = () => {
-      if (timer != null) window.clearInterval(timer);
+    const stopTimer = () => {
+      if (timer != null) window.clearTimeout(timer);
       timer = null;
+    };
+    const tickAllowed = () => {
       const audio = audioRef.current;
-      if (
-        !resumeTickAllowed({
-          playing: Boolean(audio && !audio.paused),
-          hidden: document.visibilityState === "hidden",
-        })
-      ) {
-        return;
-      }
-      timer = window.setInterval(() => captureRef.current("tick"), RESUME_SAVE_INTERVAL_MS);
+      return resumeTickAllowed({
+        playing: Boolean(audio && !audio.paused),
+        hidden: document.visibilityState === "hidden",
+      });
+    };
+    // A timeout chain, not an interval: each tick is armed only after the
+    // previous attempt ran, so its elapsed time since the last write is
+    // the full save interval instead of depending on timer phase jitter
+    // landing either side of the gate (which doubled the cadence to ~10s).
+    const armTick = () => {
+      stopTimer();
+      if (!tickAllowed()) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        captureRef.current("tick");
+        armTick();
+      }, RESUME_SAVE_INTERVAL_MS);
+    };
+    const sync = () => {
+      stopTimer();
+      armTick();
     };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
@@ -969,7 +989,7 @@ function PlayerPageInner({ id }: { id: string }) {
     window.addEventListener("pagehide", hide);
     window.addEventListener("beforeunload", hide);
     return () => {
-      if (timer != null) window.clearInterval(timer);
+      stopTimer();
       audio?.removeEventListener("play", sync);
       audio?.removeEventListener("pause", sync);
       document.removeEventListener("visibilitychange", onVisibility);
@@ -1445,6 +1465,14 @@ function PlayerPageInner({ id }: { id: string }) {
       const pending = pendingChapterSeekRef.current;
       if (!pending || (pending.source && !samePlaybackSource(audio.getAttribute("src"), pending.source))) return;
       const live = liveSessionAttached(audio);
+      // A seek armed for a section file carries section-local seconds. If
+      // the live session replaced that file before its metadata landed
+      // (a reload resume racing the attach), applying the local offset to
+      // the blob element would land at that offset on the book clock —
+      // e.g. 9s into the book instead of 99s. The live session positions
+      // itself from the saved book time instead; leave the pending seek
+      // for the section file if the attach falls back to it.
+      if (live && pending.sectionIndex != null) return;
       const elementDuration = live
         ? playbackMediaSeconds(audio)
         : Number.isFinite(audio.duration) && audio.duration > 0
@@ -1494,8 +1522,10 @@ function PlayerPageInner({ id }: { id: string }) {
           : seconds;
       confirmedPlayheadRef.current = book;
       if (seconds > 0.5 || book > 0.5) restoreLandedRef.current = true;
+      // The seek landed: the transport reads the element again instead of
+      // the intent recorded while it was loading.
+      setLiveSeekPlaying(null);
       if (pending.persistOnLand) {
-        setLiveSeekPlaying(null);
         const section = spansRef.current.find((span) => span.index === pending.sectionIndex);
         rememberBookRef.current((section?.startSeconds ?? 0) + audio.currentTime, "seek", pending.sectionIndex ?? null);
       }
@@ -1663,6 +1693,9 @@ function PlayerPageInner({ id }: { id: string }) {
     const onPlaying = () => {
       settleAudioStart();
       setNotice(null);
+      // Audio is actually flowing: the transport reads the element, not the
+      // intent recorded while a seek was loading.
+      setLiveSeekPlaying(null);
     };
     const onPause = () => {
       if (!audio.error) heardPlayingRef.current = false;
@@ -1754,6 +1787,40 @@ function PlayerPageInner({ id }: { id: string }) {
   }, [audioUrl, forceStream, forceSegments, id, segmentIndex, openStreamUrl, settleAudioStart, startAudio, audioRef]);
 
   /**
+   * The listener's own play/pause intent, for a seek that is still landing.
+   * While a seek's file loads the element is paused, so `element.paused`
+   * would read a playing listener as paused and throw the intent away on
+   * the next seek. The pending seek's recorded intent is the truth then.
+   */
+  const listenerPlayIntent = (
+    audio: HTMLAudioElement | null,
+    start = false,
+    endedAsIntent = false
+  ): boolean => {
+    if (start) return true;
+    if (!audio) return false;
+    const livePending = pendingLiveSeek(audio);
+    if (livePending) return livePending.play;
+    if (
+      pendingChapterSeekRef.current &&
+      !(liveSessionAttached(audio) && pendingChapterSeekRef.current.sectionIndex != null)
+    ) {
+      return playAfterLoadRef.current;
+    }
+    if (liveSeekInFlightRef.current) return !listenerPausedRef.current;
+    if (endedAsIntent && audio.ended) return !listenerPausedRef.current;
+    return elementIsPlaying(audio);
+  };
+
+  const pausePlayback = () => {
+    listenerPausedRef.current = true;
+    playAfterLoadRef.current = false;
+    setLivePlayIntent(audioRef.current, false);
+    setLiveSeekPlaying(false);
+    stopAudio();
+  };
+
+  /**
    * One tap, one decision, taken from the shared element at tap time.
    *
    * `isPlaying` is a render-time reading; reading the element again here means
@@ -1762,20 +1829,20 @@ function PlayerPageInner({ id }: { id: string }) {
    * doing anything, so the button would look dead), and a resume can never be
    * swallowed by a stale "playing" reading.
    */
-  const pausePlayback = () => {
-    listenerPausedRef.current = true;
-    playAfterLoadRef.current = false;
-    setLivePlayIntent(audioRef.current, false);
-    if (liveSeekInFlightRef.current || pendingChapterSeekRef.current?.persistOnLand) setLiveSeekPlaying(false);
-    stopAudio();
-  };
-
   const togglePlayback = () => {
     const audio = audioRef.current;
     if (!audio || !audioUrl) return;
 
     const pending = pendingLiveSeek(audio);
-    const openingSeekFile = pendingChapterSeekRef.current?.persistOnLand;
+    // A section seek left pending on a live element (see consumePending)
+    // is not a file still opening: the live session owns the position, so
+    // Play takes the normal path instead of deferring to a `canplay` that
+    // already fired.
+    const rawPendingSeek = pendingChapterSeekRef.current;
+    const openingSeekFile =
+      rawPendingSeek && !(liveSessionAttached(audio) && rawPendingSeek.sectionIndex != null)
+        ? rawPendingSeek
+        : null;
     if (pending?.play ?? (openingSeekFile ? playAfterLoadRef.current : elementIsPlaying(audio))) {
       pausePlayback();
       return;
@@ -1784,7 +1851,20 @@ function PlayerPageInner({ id }: { id: string }) {
     if (pending || openingSeekFile) {
       setLivePlayIntent(audio, true);
       setLiveSeekPlaying(true);
-      if (openingSeekFile) playAfterLoadRef.current = true;
+      playAfterLoadRef.current = true;
+      if (openingSeekFile && !pending) {
+        // The seek's file has not landed, so the deferred start would run
+        // outside this tap's gesture and can be refused as autoplay. Call
+        // `play()` on the loading element now, inside the gesture, so it
+        // carries over the load. A live seek is excluded: its element is
+        // still at the old position, and the landed seek starts it instead.
+        if (audio.readyState < 3) startAudio(audio, { gesture: true });
+        else markGesturePlay();
+      } else {
+        // The landed live seek starts playback; remember this tap so that
+        // deferred start is not reported as blocked autoplay.
+        markGesturePlay();
+      }
       return;
     }
     const edge = liveSessionAttached(audio)
@@ -1800,7 +1880,7 @@ function PlayerPageInner({ id }: { id: string }) {
     }
     if (edge != null) retargetLiveResume(audio, edge, true);
     setLivePlayIntent(audio, true);
-    startAudio(audio);
+    startAudio(audio, { gesture: true });
     if (edge != null) {
       window.setTimeout(() => {
         if (edgeHoldRef.current === edge) edgeHoldRef.current = null;
@@ -1906,6 +1986,19 @@ function PlayerPageInner({ id }: { id: string }) {
       : fullyAligned ? "audio" : "estimate",
   };
 
+  const timedChapterStartMax = useMemo(() => {
+    let furthest = 0;
+    const visit = (rows: PlayerChapter[] | null | undefined) => {
+      for (const row of rows ?? []) {
+        if (!row.generating && typeof row.startSeconds === "number") {
+          furthest = Math.max(furthest, row.startSeconds);
+        }
+        visit(row.children);
+      }
+    };
+    visit(job?.chapters ?? null);
+    return furthest;
+  }, [job?.chapters]);
   const onSectionFile = Boolean(audioUrl?.includes("/sections/"));
   const bookClock =
     onSectionFile && sectionOnBookClock(spans, segmentIndex) && !isStreamMode;
@@ -1919,19 +2012,34 @@ function PlayerPageInner({ id }: { id: string }) {
         ended: Boolean(audioRef.current?.ended) && !chaining,
       })
     : currentTime;
+  // While a seek's file is still loading, the element clock is the new
+  // file's (or 0), so the pending book target is the committed position.
+  // Reading it here keeps the clock and chapter label on the target instead
+  // of flickering to the section start.
+  const pendingBookSeconds = pendingChapterSeekRef.current?.bookSeconds;
   const bookNow = bookClock
-    ? bookTimeFromElement({
-        mode: "section",
-        elementSeconds: sectionLocal,
-        sectionIndex: segmentIndex,
-        spans,
-      }).seconds
+    ? typeof pendingBookSeconds === "number" && pendingBookSeconds > 0.05
+      ? pendingBookSeconds
+      : bookTimeFromElement({
+          mode: "section",
+          elementSeconds: sectionLocal,
+          sectionIndex: segmentIndex,
+          spans,
+        }).seconds
     : currentTime;
   const fileDuration = duration > 0 ? duration : (job?.duration_seconds ?? 0);
-  const bookDuration = bookClock
-    ? Math.max(availableBookSeconds(spans, null, false), bookNow)
-    : fileDuration;
   const shownTime = scrubBookTime ?? bookNow;
+  const liveNow = audioRef.current;
+  const bookDuration = displayedBookDuration({
+    complete: job?.status === "ready",
+    fullDuration: job?.duration_seconds,
+    segmentRows: job?.segments ?? [],
+    liveSeconds: liveNow && liveSessionAttached(liveNow) ? playbackMediaSeconds(liveNow) : 0,
+    elementSeconds: !onSectionFile && !(liveNow && liveSessionAttached(liveNow)) ? duration : 0,
+    sectionSpanSeconds: onSectionFile ? availableBookSeconds(spans, null, false) : 0,
+    timedChapterStartSeconds: timedChapterStartMax,
+    positionSeconds: shownTime,
+  });
 
   const openLiveSeekFile = (audio: HTMLAudioElement, destination: {
     url: string;
@@ -1964,7 +2072,7 @@ function PlayerPageInner({ id }: { id: string }) {
     const at = Math.max(0, seconds);
     const request = ++liveSeekRequestRef.current;
     const token = liveAttachToken(audio);
-    const play = start || (pendingLiveSeek(audio)?.play ?? (audio.ended ? !listenerPausedRef.current : elementIsPlaying(audio)));
+    const play = listenerPlayIntent(audio, start, true);
     listenerPausedRef.current = !play;
     edgeHoldRef.current = null;
     resetAudioStart();
@@ -2068,12 +2176,13 @@ function PlayerPageInner({ id }: { id: string }) {
     if (!nextUrl) return;
     // Read before the seek. The handler installed on the shell closes over
     // an older render, and a seek can pause the element; the flag from that
-    // render would start a book the listener had just paused.
-    const wasPlaying = start || elementIsPlaying(audioRef.current);
-    if (start) {
-      listenerPausedRef.current = false;
-      setLivePlayIntent(audioRef.current, true);
-    }
+    // render would start a book the listener had just paused. While an
+    // earlier seek's file is still loading the element is paused, so the
+    // intent comes from that pending seek, not from `element.paused`:
+    // otherwise a second quick drag throws away "playing".
+    const wasPlaying = listenerPlayIntent(audioRef.current, start);
+    listenerPausedRef.current = !wasPlaying;
+    setLivePlayIntent(audioRef.current, wasPlaying);
     const span = spans.find((item) => item.index === place.sectionIndex);
     if (span) pinSection(span.index, span.startSeconds);
     rememberBookRef.current(place.bookSeconds, "seek", place.sectionIndex);
@@ -2090,12 +2199,14 @@ function PlayerPageInner({ id }: { id: string }) {
         sectionIndex: place.sectionIndex,
       });
       playAfterLoadRef.current = wasPlaying;
+      setLiveSeekPlaying(wasPlaying);
       setSegmentIndex(place.sectionIndex);
       setCurrentTime(place.localSeconds);
       if (!same) setAudioUrl(nextUrl);
       return;
     }
     clearPendingSeekRef.current();
+    setLiveSeekPlaying(wasPlaying);
     lastRequestedSeekRef.current = place.localSeconds;
     audio.currentTime = place.localSeconds;
     setCurrentTime(place.localSeconds);
@@ -2118,7 +2229,7 @@ function PlayerPageInner({ id }: { id: string }) {
     }
     const audio = audioRef.current;
     if (!audio) return;
-    const wasPlaying = elementIsPlaying(audio);
+    const wasPlaying = listenerPlayIntent(audio);
     rememberBookRef.current(seconds, "seek", onSectionFile ? segmentIndex : null);
     // Before metadata the element has no seekable range. Hold the seek and
     // let loadedmetadata apply it against the real file.
@@ -2365,7 +2476,7 @@ function PlayerPageInner({ id }: { id: string }) {
       seekAbsolute(clampSeekSeconds(at, delta, Math.max(bookDuration, at + Math.max(0, delta))));
       return;
     }
-    const wasPlaying = elementIsPlaying(audioRef.current);
+    const wasPlaying = listenerPlayIntent(audioRef.current);
     const next = clampSeekSeconds(
       audioRef.current.currentTime,
       delta,
@@ -2465,11 +2576,16 @@ function PlayerPageInner({ id }: { id: string }) {
     Boolean(audioUrl) &&
     !audioUrl!.includes("/sections/") &&
     job?.status !== "ready";
-  const playDuration = onRollingFile || liveAttached
-    ? growingFileDuration(duration, job?.duration_seconds)
-    : duration > 0
-      ? duration
-      : (job?.duration_seconds ?? 0);
+  // Whole-book totals come from the book clock (see displayedBookDuration),
+  // so they follow job polls while paused instead of freezing at the last
+  // media event. Stream books keep the element's own length.
+  const playDuration = isStreamMode
+    ? onRollingFile || liveAttached
+      ? growingFileDuration(duration, job?.duration_seconds)
+      : duration > 0
+        ? duration
+        : (job?.duration_seconds ?? 0)
+    : bookDuration;
   useEffect(() => {
     if (forceSegments || isStreamMode || !job || job.job_kind === "stream" ||
         pendingChapterSeekRef.current?.persistOnLand) return;
@@ -2631,7 +2747,10 @@ function PlayerPageInner({ id }: { id: string }) {
     () => prepareChapterView(chapterSource, chapterDuration),
     [chapterSource, chapterDuration]
   );
-  const view = preparedChapters(currentTime);
+  // The chapter label follows the same committed book position as the
+  // clock: on a section file the raw element time is section-local, so
+  // reading it here put every seek back in the first chapter.
+  const view = preparedChapters(bookClock ? shownTime : currentTime);
   const [chaptersOpen, toggleChapters] = useChapterListOpen(id);
   const chapterNav = view.enabled;
   const chapterKeys = useRef({
@@ -2712,8 +2831,7 @@ function PlayerPageInner({ id }: { id: string }) {
       play: () => {
         const audio = audioRef.current;
         if (!audio) return;
-        const playing = pendingLiveSeek(audio)?.play ?? (pendingChapterSeekRef.current?.persistOnLand
-          ? playAfterLoadRef.current : elementIsPlaying(audio));
+        const playing = listenerPlayIntent(audio);
         if (!playing) togglePlayback();
       },
       pause: pausePlayback,
