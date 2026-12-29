@@ -1384,9 +1384,9 @@ order, so `locateBlockStarts` finds a PDF block on its own page, and
 heading may carry a section number, wrap onto the next line, or sit behind
 an appendix label. A contents row, a `References:` field label, and a
 control-summary row are not the heading. A section heading that shares a
-line with later citations stays the heading. When narration drops an
-affiliation phrase from the heading, the marker starts on that shortened
-spoken line. A blank PDF page keeps its slot in
+line with later citations stays the heading. When the page search misses
+the printed title, the marker is placed on the heading after the same
+narration rewrite, so a dropped phrase still starts the chapter. A blank PDF page keeps its slot in
 `bodyTextByPage`, because dropping it shifted every later page index and put
 outline destinations on the wrong page. Do not replace the relocation with a
 probe `indexOf`: the probe keeps the unwrapped spacing, the rewritten text has

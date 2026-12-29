@@ -290,15 +290,6 @@ function stripAffiliationPhrases(text: string): string {
   return text.replace(AFFILIATION_PHRASE_RE, " ");
 }
 
-/**
- * Heading text after the affiliation phrases narration drops.
- * `4.5 Microsoft Research Sentence Completion Challenge` becomes
- * `4.5 Sentence Completion Challenge`.
- */
-export function withoutAffiliationPhrases(text: string): string {
-  return stripAffiliationPhrases(text).replace(/\s+/g, " ").trim();
-}
-
 function stripConferencePhrases(text: string): string {
   CONFERENCE_PHRASE_RE.lastIndex = 0;
   PROCEEDINGS_PHRASE_RE.lastIndex = 0;

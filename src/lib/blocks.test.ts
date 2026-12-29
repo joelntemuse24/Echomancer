@@ -387,7 +387,7 @@ describe("block projection", () => {
     expect(placed[0]!.charStart).toBe(text.indexOf("\n\nREFERENCES") + 2);
   });
 
-  it("starts an outline heading on the spoken line after an affiliation phrase is dropped", () => {
+  it("starts an outline heading on the spoken line after narration drops a phrase", () => {
     // Narration drops "Microsoft Research" from the heading, so the spoken
     // line is shorter than the outline title and the heading block.
     const text = [

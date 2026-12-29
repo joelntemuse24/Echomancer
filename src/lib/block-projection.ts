@@ -13,7 +13,7 @@
  */
 
 import type { BookBlock } from "@/lib/blocks";
-import { toSpeakableText, withoutAffiliationPhrases } from "@/lib/tts/speakable-text";
+import { toSpeakableText } from "@/lib/tts/speakable-text";
 import { normalizeSourceText } from "@/lib/source-text";
 
 export type SpeakableProjection = {
@@ -148,10 +148,19 @@ export function locateBlockStarts(
   return starts;
 }
 
-/** Printed block text, then the same text after narration drops an affiliation phrase. */
+/**
+ * The heading as narration rewrites it. A page search for the printed title
+ * misses when that rewrite drops a phrase, so the shortened spoken form is
+ * the fallback needle.
+ */
+function spokenHeadingText(text: string): string {
+  return toSpeakableText(text, { normalizeTitles: false }).replace(/\s+/g, " ").trim();
+}
+
+/** Printed block text, then the same text after the narration rewrite. */
 function locateNeedles(text: string): string[] {
   const printed = foldWithMap(text).folded;
-  const spoken = foldWithMap(withoutAffiliationPhrases(text)).folded;
+  const spoken = foldWithMap(spokenHeadingText(text)).folded;
   if (!printed) return spoken ? [spoken] : [];
   if (!spoken || spoken === printed) return [printed];
   return [printed, spoken];
@@ -257,7 +266,7 @@ function lineBounds(text: string, offset: number): { from: number; to: number } 
 function headingLineStart(text: string, offset: number, title: string): number {
   const printed = headingLineStartFor(text, offset, title);
   if (printed >= 0) return printed;
-  const spoken = withoutAffiliationPhrases(title);
+  const spoken = spokenHeadingText(title);
   if (!spoken || spoken === title.replace(/\s+/g, " ").trim()) return -1;
   return headingLineStartFor(text, offset, spoken);
 }
@@ -390,7 +399,7 @@ function findHeadingInWindow(
 ): number {
   const printed = findHeadingForm(text, folded, map, title, fromChar, toChar);
   if (printed >= 0) return printed;
-  const spoken = withoutAffiliationPhrases(title);
+  const spoken = spokenHeadingText(title);
   if (!spoken || spoken === title.replace(/\s+/g, " ").trim()) return -1;
   return findHeadingForm(text, folded, map, spoken, fromChar, toChar);
 }
