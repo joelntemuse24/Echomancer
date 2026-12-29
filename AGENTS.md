@@ -1377,7 +1377,14 @@ old behaviour. Persisting it means a later re-align (freeze,
 PDF page offsets are measured exactly while unwrapping
 (`unwrapPdfPagesDetailed`) and then *relocated* into the rewritten string by
 `src/lib/page-offsets.ts`, which matches whitespace-insensitively and
-searches outward from the measured offset. A blank PDF page keeps its slot in
+searches outward from the measured offset. If that near search misses, it
+searches again from the previous page. Column splitting changes PDF block
+order, so `locateBlockStarts` finds a PDF block on its own page, and
+`placeOutlineTitles` puts the outline marker on the printed heading. That
+heading may carry a section number, wrap onto the next line, or sit behind
+an appendix label. A contents row, a `References:` field label, and a
+control-summary row are not the heading. A section heading that shares a
+line with later citations stays the heading. A blank PDF page keeps its slot in
 `bodyTextByPage`, because dropping it shifted every later page index and put
 outline destinations on the wrong page. Do not replace the relocation with a
 probe `indexOf`: the probe keeps the unwrapped spacing, the rewritten text has

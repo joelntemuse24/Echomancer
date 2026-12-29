@@ -16,7 +16,12 @@ import type { ChapterHint } from "@/lib/book-chapters";
 import { chooseOutline, type BlockOutlineEntry } from "@/lib/block-chapters";
 import { headingBlocks, stripGutenbergFurniture, type BookBlock } from "@/lib/blocks";
 import { assembleEpub } from "@/lib/epub-blocks";
-import { blocksToSourceText, speakableFromBlocks } from "@/lib/block-projection";
+import {
+  blocksToSourceText,
+  locateBlockStarts,
+  placeOutlineTitles,
+  speakableFromBlocks,
+} from "@/lib/block-projection";
 import { htmlRegionToBlocks } from "@/lib/html-blocks";
 import { relocatePageStarts } from "@/lib/page-offsets";
 import {
@@ -36,7 +41,6 @@ import {
 } from "@/lib/pdf-line-unwrap";
 import { normalizeSourceText } from "@/lib/source-text";
 import { blockForPdfPage, pdfBlocksFromPages } from "@/lib/pdf-blocks";
-import { locateBlockStarts } from "@/lib/block-projection";
 import { extractKindle, KINDLE_DRM_MESSAGE, KINDLE_EMPTY_MESSAGE } from "@/lib/kindle-extract";
 
 export { MIN_EXTRACTED_CHARS } from "@/lib/document-formats";
@@ -260,7 +264,7 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
   // to the block it starts at, so the outline does not have to be re-found in
   // the prose — which is how a destination used to land on the contents page.
   if (blocks && blocks.length > 0) {
-    const blockStart = locateBlockStarts(text, blocks);
+    const blockStart = locateBlockStarts(text, blocks, hint.pageStarts);
     if (outline.length >= 2) {
       const resolved: BlockOutlineEntry[] = [];
       for (const entry of outline) {
@@ -270,7 +274,13 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
         resolved.push({ title: entry.title, level: entry.level, blockIndex });
       }
       if (resolved.length >= 2) {
-        return { text, hint, blocks, outline: resolved, blockStart };
+        return {
+          text,
+          hint,
+          blocks,
+          outline: placeOutlineTitles(text, resolved, blocks, hint.pageStarts ?? [], blockStart),
+          blockStart,
+        };
       }
     }
     // No usable outline: layout headings (taller, spaced, or centered lines)
@@ -298,7 +308,7 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
           titles: layout.map((entry) => ({ title: entry.title, level: entry.level })),
         },
         blocks,
-        outline: layout,
+        outline: placeOutlineTitles(text, layout, blocks, hint.pageStarts ?? [], blockStart),
         blockStart,
       };
     }

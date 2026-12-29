@@ -768,15 +768,18 @@ type BookBlock = {
 ```
 
 `ExtractedDocument` carries that list in `blocks`, the markers in `outline`, and
-each block's offset in the narration in `blockStart`. `resolveChapters` uses
-them directly (`src/lib/block-chapters.ts`), so nothing searches the prose for a
-title.
+each block's offset in the narration in `blockStart`. A PDF block is located on
+its own page, because column splitting changes block order. The outline marker
+is then placed on the printed heading, including a section number, a wrapped
+title, or an appendix label. A heading that shares a line with later citations
+stays the heading. `resolveChapters` uses that offset
+(`src/lib/block-chapters.ts`).
 
 | File | Role |
 |---|---|
 | `blocks.ts` | the block shape, the furniture labels (cover, title page, contents, copyright, licence, colophon, Gutenberg), Gutenberg header/footer removal |
 | `html-blocks.ts` | HTML into blocks: `h1`–`h6` become headings with their level; lists, quotes, captions, and real table rows get their own kinds; the existing chrome rules (link-only rows, trending rails, language menus) still drop page furniture |
-| `block-projection.ts` | **the one place a block's char offset is decided.** The narration string stays the shared `normalizeSourceText` + `toSpeakableText` pass, so `content.txt` is byte-identical to before; only offsets are derived, by locating each block in order |
+| `block-projection.ts` | **the one place a block's char offset is decided.** The narration string stays the shared `normalizeSourceText` + `toSpeakableText` pass, so `content.txt` is byte-identical to before. A PDF block is located on its page; an outline marker is placed on the printed heading |
 | `block-chapters.ts` | block indexes to `chapters.json`: furniture filtering, source-level nesting, a distinct-position gate for a per-paragraph NCX, a contents-table drop, and `chooseOutline` |
 | `epub-blocks.ts` | spine into blocks, and each TOC href resolved to the block carrying its `#fragment` id (else a heading whose text is the label, else the file's first block once) |
 | `pdf-blocks.ts` | laid-out PDF lines into heading/paragraph blocks tagged with their page, and an outline destination resolved to the block on its page whose heading matches |

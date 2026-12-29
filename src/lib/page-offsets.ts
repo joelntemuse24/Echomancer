@@ -77,9 +77,17 @@ export function relocatePageStarts(
       const start = strippedIndexAt(from, stripped.text, stripped.map);
       const at = stripped.text.indexOf(anchor, start);
       if (at >= 0) offset = stripped.map[at] ?? null;
+      // Speakable rewriting can move a later page farther than the slack.
+      // Searching again from the previous page finds it; keeping the stale
+      // expected offset would jump the cursor past the real page.
+      if (offset == null && from > cursor) {
+        const retry = strippedIndexAt(cursor, stripped.text, stripped.map);
+        const again = stripped.text.indexOf(anchor, retry);
+        if (again >= 0) offset = stripped.map[again] ?? null;
+      }
     }
     // Never behind the previous page, and always inside the text.
-    const resolved = Math.min(Math.max(offset ?? anchored, cursor), text.length);
+    const resolved = Math.min(Math.max(offset ?? (anchor.length >= 16 ? cursor : anchored), cursor), text.length);
     out.push(resolved);
     cursor = resolved;
   }
