@@ -178,39 +178,6 @@ export function liveAttachResumeAt(input: {
 }
 
 /**
- * A Parts row stays on the live element when that part is already buffered.
- * Past the buffer, the section file is loaded only after the session is released.
- */
-export function chooseLivePart(input: {
-  attached: boolean;
-  target: number;
-  covered: number;
-  sectionUrl: string;
-  playing: boolean;
-  /** Published EVENT playlist length. A seek inside it stays on the live session. */
-  published?: number;
-}):
-  | { action: "seek"; at: number; play: boolean }
-  | { action: "extend"; at: number; play: boolean }
-  | { action: "section"; url: string; release: boolean; play: boolean } {
-  const target = Number.isFinite(input.target) ? Math.max(0, input.target) : 0;
-  const covered = Number.isFinite(input.covered) ? input.covered : 0;
-  if (input.attached && target <= covered + 0.05) {
-    return { action: "seek", at: target, play: input.playing };
-  }
-  const published = Number.isFinite(input.published) ? Math.max(0, input.published ?? 0) : 0;
-  if (input.attached && published > 0 && target <= published + 0.05) {
-    return { action: "extend", at: target, play: input.playing };
-  }
-  return {
-    action: "section",
-    url: input.sectionUrl,
-    release: input.attached,
-    play: input.playing,
-  };
-}
-
-/**
  * How far ahead of the playhead the live element appends. A tap does not
  * wait on a fetch of every earlier part.
  */
@@ -426,22 +393,6 @@ export function liveReadyTransition(input: {
     listenerPaused: input.listenerPaused === true,
   });
   return { action: "handoff", url: input.fullUrl, at: head.at, play: head.play };
-}
-
-/**
- * A chapter seek stays on the live element when that time is already
- * buffered. Past the buffer, the finished file is the one source that has it.
- */
-export function liveChapterSeek(input: {
-  target: number;
-  covered: number;
-  fullUrl: string | null;
-  playing: boolean;
-}): { action: "seek"; at: number } | LiveReadyHandoff | null {
-  if (!Number.isFinite(input.target) || input.target < 0 || !input.fullUrl) return null;
-  const covered = Number.isFinite(input.covered) && input.covered > 0 ? input.covered : 0;
-  if (input.target <= covered + 0.05) return { action: "seek", at: input.target };
-  return { action: "handoff", url: input.fullUrl, at: input.target, play: input.playing };
 }
 
 /**
