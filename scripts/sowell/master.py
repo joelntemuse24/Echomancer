@@ -5,9 +5,10 @@ chain (container recipe, local playNow master, or a Modal CPU master task).
 That pass cost several seconds on the opening section. Live raw WAVs sit
 around −24 to −26 LUFS, so a peak-only gain left the book about 8 LU
 quieter than the rest of the catalog. This module measures gated integrated
-loudness from the PCM, applies the gain that lands the take near −16.7 LUFS,
-and limits true peak to −1.5 dBTP in the same single ffmpeg pass. Section 0
-and later sections share that loudness and one packet-copyable encode.
+loudness from the PCM and applies the gain that lands the take near
+−16.7 LUFS. Drew, Heart, and Walter also limit true peak to −1.5 dBTP in
+that same ffmpeg pass. Arthur applies the gain only, and reduces it when
+the lift would clip.
 
 A leftover loudnorm recipe from an older worker is accepted and encoded the
 same way. Output: mono MP3 at the recipe's rate and bitrate, no bit
@@ -46,8 +47,9 @@ ARTHUR_LIGHT_CHAIN = "arthur"
 DEFAULT_SAMPLE_RATE = 44100
 DEFAULT_BITRATE = "128k"
 DEFAULT_TARGET_TP = -1.5
-# Pre-limiter gain target. Live takes lose about 0.7 LU in the limiter and
-# the MP3 encode, so −16.0 lands the delivery file around −16.7 LUFS.
+# Gain target before the delivery encode. Drew, Heart, and Walter lose about
+# 0.7 LU in the limiter and the MP3 encode, so −16.0 lands near −16.7 LUFS.
+# Arthur uses the same target and peak-limits the gain, with no limiter.
 FAST_TARGET_LUFS = -16.0
 # Near-silence is not lifted past this. Live takes need about +7 to +10 dB.
 FAST_GAIN_CLAMP_DB = 12.0

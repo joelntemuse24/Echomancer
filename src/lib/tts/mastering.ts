@@ -327,10 +327,42 @@ export function shortSectionGainDb(measuredLufs: number, targetLufs: number): nu
  * Apply that gain, then a true-peak limiter. `level=false` keeps the
  * limiter from undoing the gain (its default levels the signal itself).
  * This graph has no `loudnorm` and no `linear=true`.
+ * Arthur applies the gain only. The caller reduces the gain when the
+ * lift would clip, so this path has no limiter.
  */
-export function shortSectionApplyAf(gainDb: number, truePeakDb: number): string {
+export function shortSectionApplyAf(
+  gainDb: number,
+  truePeakDb: number,
+  chain: MasterChain = "podcast"
+): string {
+  if (chain === "arthur") return `volume=${gainDb.toFixed(3)}dB`;
   const limit = 10 ** (truePeakDb / 20);
   return `volume=${gainDb.toFixed(3)}dB,alimiter=limit=${limit.toFixed(5)}:level=false`;
+}
+
+/** Peak of little-endian float32 PCM as a 0..1 linear amplitude. */
+export function float32PeakLinear(samples: Float32Array): number {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const sample = Math.abs(samples[i]!);
+    if (sample > peak) peak = sample;
+  }
+  return peak;
+}
+
+/**
+ * Reduce gain so a take with no limiter cannot clip. Same rule as the
+ * Arthur fast encode.
+ */
+export function peakSafeGainDb(
+  peak: number,
+  gainDb: number,
+  truePeakDb: number
+): number {
+  if (!(peak > 0)) return gainDb;
+  const ceiling = 10 ** (truePeakDb / 20);
+  const maxGain = 20 * Math.log10(ceiling / peak);
+  return Math.min(gainDb, maxGain);
 }
 
 /** Second pass: the same chain, with the measured gain applied linearly. */

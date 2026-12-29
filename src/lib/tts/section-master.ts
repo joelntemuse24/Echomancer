@@ -61,6 +61,8 @@ import {
   parseMasterChain,
   planSectionLoudness,
   sectionLoudnessTarget,
+  float32PeakLinear,
+  peakSafeGainDb,
   shortSectionApplyAf,
   shortSectionGainDb,
   type MasterChain,
@@ -306,6 +308,14 @@ export async function masterSectionBuffer(
         );
       } else {
         const target = sectionLoudnessTarget(masterChain);
+        let gainDb = shortSectionGainDb(measured, target.i);
+        if (masterChain === "arthur") {
+          gainDb = peakSafeGainDb(
+            float32PeakLinear(float32FromPcm(pcm)),
+            gainDb,
+            target.tp
+          );
+        }
         await runFfmpeg(
           [
             "-f",
@@ -317,7 +327,7 @@ export async function masterSectionBuffer(
             "-i",
             pre,
             "-af",
-            shortSectionApplyAf(shortSectionGainDb(measured, target.i), target.tp),
+            shortSectionApplyAf(gainDb, target.tp, masterChain),
             ...mp3Args,
           ],
           env,

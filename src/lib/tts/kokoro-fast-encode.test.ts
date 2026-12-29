@@ -70,27 +70,6 @@ function measureMp3(mp3: Buffer): { lufs: number; peakDb: number; lra: number } 
   }
 }
 
-function measureWav(wav: Buffer): { lufs: number; lra: number } {
-  const dir = mkdtempSync(path.join(tmpdir(), "kokoro-lufs-"));
-  const file = path.join(dir, "take.wav");
-  try {
-    writeFileSync(file, wav);
-    const run = spawnSync(
-      "ffmpeg",
-      ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"],
-      { encoding: "utf8" }
-    );
-    const text = `${run.stderr || ""}${run.stdout || ""}`;
-    const summary = text.slice(text.lastIndexOf("Integrated loudness"));
-    return {
-      lufs: Number(/I:\s+(-?\d+(?:\.\d+)?)\s+LUFS/.exec(summary)?.[1]),
-      lra: Number(/LRA:\s+(-?\d+(?:\.\d+)?)\s+LU/.exec(summary)?.[1]),
-    };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 /** Six seconds of speech-like tone with level changes, scaled near −24 LUFS. */
 function dynamicSpeechWav(): Buffer {
   const rate = 24_000;

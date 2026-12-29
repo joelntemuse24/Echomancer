@@ -5,10 +5,10 @@
  * Modal CPU master). That pass sat on the opening-audio path. Live raw WAVs
  * sit around −24 to −26 LUFS, so a peak-only gain left the book about 8 LU
  * quieter than the rest of the catalog. This encode measures gated
- * integrated loudness from the PCM, applies the gain that lands the take
- * near −16.7 LUFS, and limits true peak to −1.5 dBTP in the same single
- * ffmpeg pass. Every Kokoro section uses this path so section 0 and
- * section 1 match.
+ * integrated loudness from the PCM and applies the gain that lands the take
+ * near −16.7 LUFS. Drew, Heart, and Walter also limit true peak to −1.5 dBTP
+ * in that same ffmpeg pass. Arthur applies the gain only, and reduces it
+ * when the lift would clip.
  */
 
 import { spawn } from "node:child_process";
@@ -24,9 +24,10 @@ import {
 } from "@/lib/tts/mastering";
 
 /**
- * Gain target before the limiter. Live Arthur and Drew takes lose about
+ * Gain target before the delivery encode. Drew, Heart, and Walter lose about
  * 0.7 LU in the −1.5 dBTP limiter and the MP3 encode, so −16.0 lands the
- * delivery file around −16.7 LUFS.
+ * delivery file around −16.7 LUFS. Arthur uses the same target and then
+ * peak-limits the gain, with no limiter.
  */
 export const KOKORO_FAST_TARGET_LUFS = -16.0;
 /** Near-silence is not lifted past this. Live takes need about +7 to +10 dB. */
