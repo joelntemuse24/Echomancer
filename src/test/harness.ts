@@ -21,6 +21,7 @@ import { resetRateLimitTableCache } from "@/lib/rate-limit";
 import { resetBillingSchemaCache } from "@/lib/billing/store";
 import { resetLiveJoinCachesForTests } from "@/lib/tts/live-join";
 import { resetChapterOverlayCacheForTests } from "@/lib/tts/chapter-overlay";
+import { resetChapterServeCachesForTests } from "@/lib/player/chapter-serve-cache";
 import { resetOmniVoiceReferenceCacheForTests } from "@/lib/tts/omnivoice-reference";
 import { resetAppHandoffTableCache } from "@/lib/auth/app-handoff";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/session";
@@ -51,6 +52,7 @@ export async function resetDatabase(): Promise<void> {
   resetBillingSchemaCache();
   resetLiveJoinCachesForTests();
   resetChapterOverlayCacheForTests();
+  resetChapterServeCachesForTests();
   resetOmniVoiceReferenceCacheForTests();
   resetAppHandoffTableCache();
   await resetLocalStorageRoot();

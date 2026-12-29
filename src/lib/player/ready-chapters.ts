@@ -20,6 +20,12 @@ import {
 import { durationsFromSectionStarts } from "@/lib/tts/section-clock";
 import { playbackChaptersFromSections } from "@/lib/player/playback-chapters";
 import { parseSegmentMap } from "@/lib/tts/section-index";
+import { chaptersForGeneratingJob } from "@/lib/player/generating-chapters";
+import {
+  cachedChapterInput,
+  readyChapterSnapshot,
+  rememberReadyChapterSnapshot,
+} from "@/lib/player/chapter-serve-cache";
 
 function finiteSeconds(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -28,7 +34,8 @@ function finiteSeconds(value: unknown): number | null {
 function walkTimed(chapters: readonly PlayerChapter[]): boolean {
   return chapters.every(
     (chapter) =>
-      finiteSeconds(chapter.startSeconds) != null &&
+      (chapter.generating === true ||
+        finiteSeconds(chapter.startSeconds) != null) &&
       (!chapter.children || walkTimed(chapter.children))
   );
 }
@@ -151,44 +158,57 @@ export function overlayConsistentWithStored(
 async function timeStoredChapters(
   job: Record<string, unknown>,
   stored: PlaybackChapter[]
-): Promise<PlayerChapter[]> {
+): Promise<{ chapters: PlayerChapter[]; measured: boolean }> {
   const sanitized = sanitizePlaybackChapters(stored);
-  if (sanitized.length > 0 && walkTimed(sanitized)) return sanitized;
+  if (sanitized.length > 0 && walkTimed(sanitized)) {
+    return { chapters: sanitized, measured: true };
+  }
   const id = String(job.id);
   const clock = await readSectionClock(id, job.audio_storage_path);
   const sections = await loadFrozenSectionOutline(id);
   if (clock && sections?.length && stored.some((chapter) => typeof chapter.charStart === "number")) {
     const timed = timePlaybackTree(stored, sections, clock.sectionStarts, clock.totalSeconds);
     const ready = sanitizePlaybackChapters(timed);
-    if (ready.length > 0 && walkTimed(ready)) return ready;
+    if (ready.length > 0 && walkTimed(ready)) return { chapters: ready, measured: true };
   }
   const total =
     clock?.totalSeconds ??
     (typeof job.duration_seconds === "number" && job.duration_seconds > 0
       ? job.duration_seconds
       : 0);
-  if (total > 0 && sanitized.length > 0) return stampFromFraction(sanitized, total);
-  return [];
+  if (total > 0 && sanitized.length > 0) {
+    return { chapters: stampFromFraction(sanitized, total), measured: false };
+  }
+  return { chapters: [], measured: false };
 }
 
 /** Titled, timed chapters for a finished whole book. Empty while none can be timed. */
 export async function chaptersForReadyJob(job: Record<string, unknown>): Promise<PlayerChapter[]> {
   if (job.status !== "ready" || job.job_kind === "stream") return [];
   const id = String(job.id);
+  const audioKey = typeof job.audio_storage_path === "string" ? job.audio_storage_path : "";
+  if (audioKey) {
+    const stable = readyChapterSnapshot(id, audioKey);
+    if (stable) return stable;
+  }
   const timingPath = playbackChaptersPath(id, job.audio_storage_path);
   const storedRaw =
     (await readRawChapters(timingPath)) ??
     (timingPath !== playbackChaptersPath(id) ? await readRawChapters(playbackChaptersPath(id)) : null);
-  const stored = storedRaw ? await timeStoredChapters(job, storedRaw) : [];
+  const stored = storedRaw ? await timeStoredChapters(job, storedRaw) : null;
 
   const overlay = await overlayPlaybackChapters(id, job.audio_storage_path);
-  if (overlay && overlayConsistentWithStored(overlay, stored)) {
-    return sanitizePlaybackChapters(overlay);
+  if (overlay && overlayConsistentWithStored(overlay, stored?.chapters ?? [])) {
+    return snapReady(id, audioKey, sanitizePlaybackChapters(overlay), true);
   }
 
-  if (stored.length > 0) return stored;
+  if (stored && stored.chapters.length > 0) {
+    return snapReady(id, audioKey, stored.chapters, stored.measured);
+  }
 
-  const sections = await loadFrozenSectionOutline(id);
+  const sections = await cachedChapterInput(id, "sections", () =>
+    loadFrozenSectionOutline(id)
+  );
   if (!sections?.length) return [];
   const measured = await readSectionClock(id, job.audio_storage_path);
   if (measured) {
@@ -196,10 +216,57 @@ export async function chaptersForReadyJob(job: Record<string, unknown>): Promise
       sections,
       durationsFromSectionStarts(measured.sectionStarts, measured.totalSeconds)
     );
-    return timeStoredChapters(job, derived);
+    const timed = await timeStoredChapters(job, derived);
+    return snapReady(id, audioKey, timed.chapters, timed.measured);
   }
   const segments = parseSegmentMap(
     typeof job.segments_json === "string" ? job.segments_json : null
   );
-  return timeStoredChapters(job, playbackChaptersFromSections(sections, segments));
+  const timed = await timeStoredChapters(
+    job,
+    playbackChaptersFromSections(sections, segments)
+  );
+  return snapReady(id, audioKey, timed.chapters, timed.measured);
+}
+
+/**
+ * The first measured ready list is frozen for the player's poll loop. A later
+ * derived overlay written by the worker cannot change what a stopped poller
+ * sees. A fraction-stamped fallback is not frozen: it is a placeholder until
+ * the measured timing file exists.
+ */
+function snapReady(
+  id: string,
+  audioKey: string,
+  chapters: PlayerChapter[],
+  measured: boolean
+): PlayerChapter[] {
+  if (measured && audioKey && chapters.length > 0) {
+    rememberReadyChapterSnapshot(id, audioKey, chapters);
+  }
+  return chapters;
+}
+
+/**
+ * Chapters to serve on this poll. A finished whole book gets its final timed
+ * list. A book still generating gets titled chapters from the early tree as
+ * soon as it exists, or an empty list. Streams keep returning none.
+ */
+export async function chaptersForJob(job: Record<string, unknown>): Promise<PlayerChapter[]> {
+  if (job.job_kind === "stream") return [];
+  if (job.status === "ready") {
+    const ready = await chaptersForReadyJob(job);
+    if (ready.length > 0) return ready;
+    // Status flips to ready before the full file is joined, and a book with no
+    // timed file yet still has its early tree. Keep the titled list up.
+    return chaptersForGeneratingJob(job);
+  }
+  if (
+    job.status === "processing" ||
+    job.status === "queued" ||
+    job.status === "waiting"
+  ) {
+    return chaptersForGeneratingJob(job);
+  }
+  return [];
 }

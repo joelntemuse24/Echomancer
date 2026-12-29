@@ -20,8 +20,9 @@ import { withDirectDownloadUrl } from "@/lib/jobs/direct-download";
 import { resumeFields } from "@/lib/player/playback-position";
 import { getPlaybackPosition } from "@/lib/turso/playback-positions";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
-import { chaptersForReadyJob } from "@/lib/player/ready-chapters";
+import { chaptersForJob } from "@/lib/player/ready-chapters";
 import { clearChapterOverlay } from "@/lib/tts/chapter-overlay";
+import { forgetChapterServeCache } from "@/lib/player/chapter-serve-cache";
 import { type PlayerChapter } from "@/lib/player/chapter-nav";
 import { downloadFile } from "@/lib/storage";
 import { sectionStartsPath } from "@/lib/tts/frozen-script";
@@ -108,8 +109,9 @@ export async function GET(
         error_message: wait.failedMessage,
       };
     }
-    // Only a finished book has stored timings and chapters to read; a
-    // generating job polls every couple of seconds and pays for neither.
+    // A ready book is served its final timed list. A generating whole book is
+    // served titled chapters as soon as its early tree exists; the tree and
+    // outline are cached per job, so a poll pays storage once.
     let chapters: PlayerChapter[] = [];
     if (serialized.status === "ready") {
       // A copy-joined book's byte length says nothing about its play time. Fill
@@ -120,8 +122,8 @@ export async function GET(
           serialized = { ...serialized, duration_seconds: Math.round(measured.totalSeconds) };
         }
       }
-      chapters = await chaptersForReadyJob(current);
     }
+    chapters = await chaptersForJob(current);
     const resume = await resumePromise;
     const ownerId = typeof current.user_id === "string" ? current.user_id : "";
     return NextResponse.json({
@@ -408,6 +410,7 @@ export async function PATCH(
     }
     // The previous attempt's derived chapters may not match the retried book.
     await clearChapterOverlay(id);
+    forgetChapterServeCache(id);
 
     if (job.job_kind === "takehome" || job.job_kind == null) {
       releaseJobFlights(id, { resume: true });
