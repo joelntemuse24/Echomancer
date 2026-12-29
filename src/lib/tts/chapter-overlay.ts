@@ -14,7 +14,6 @@ import {
   CHAPTER_CACHE_HIT_TTL_MS,
   CHAPTER_CACHE_MAX_JOBS,
   CHAPTER_CACHE_MISS_TTL_MS,
-  clearReadyChapterSnapshots,
 } from "@/lib/player/chapter-serve-cache";
 import { query, queryOne } from "@/lib/turso";
 import { loadFrozenSectionOutline, sectionStartsPath } from "@/lib/tts/frozen-script";
@@ -325,7 +324,6 @@ export async function writeChapterOverlay(
     "application/json"
   );
   rememberOverlay(key, overlay);
-  clearReadyChapterSnapshots(jobId);
 }
 
 /**
@@ -336,7 +334,6 @@ export async function writeChapterOverlay(
 export async function clearChapterOverlay(jobId: string, audioPath?: unknown): Promise<void> {
   const key = chapterOverlayPath(jobId, audioPath);
   overlayCache.delete(key);
-  clearReadyChapterSnapshots(jobId);
   try {
     await deleteFile(key);
   } catch {

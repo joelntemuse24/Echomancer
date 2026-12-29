@@ -3,12 +3,13 @@ import { resetDatabase, USER_A, seedJob, seedUpload, buildRequest, routeParams }
 import { uploadFile } from "@/lib/storage";
 import { execute } from "@/lib/turso";
 import { chaptersForGeneratingJob } from "@/lib/player/generating-chapters";
-import { chaptersForReadyJob } from "@/lib/player/ready-chapters";
+import { chaptersForReadyJob, persistFinalizedChapters } from "@/lib/player/ready-chapters";
 import {
   PLAYBACK_CHAPTERS_NAME,
   SECTION_STARTS_NAME,
   persistFrozenScript,
 } from "@/lib/tts/frozen-script";
+import { cachedChapterInput, forgetChapterServeCache, resetChapterServeCachesForTests } from "@/lib/player/chapter-serve-cache";
 import { headingOffsetSeconds } from "@/lib/player/heading-placement";
 import type { FrozenSection, JobSegment } from "@/lib/tts/types";
 
@@ -80,6 +81,24 @@ async function jobRow() {
 
 beforeEach(async () => {
   await resetDatabase();
+});
+
+describe("chapter input cache", () => {
+  it("shares pending reads and prevents a pre-retry read from replacing fresh data", async () => {
+    let resolve!: (value: string) => void;
+    const load = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+    const first = cachedChapterInput(JOB_ID, "tree", load);
+    const concurrent = cachedChapterInput(JOB_ID, "tree", load);
+    await Promise.resolve();
+    expect(load).toHaveBeenCalledTimes(1);
+
+    forgetChapterServeCache(JOB_ID);
+    expect(await cachedChapterInput(JOB_ID, "tree", async () => "new")).toBe("new");
+    resolve("old");
+    expect(await Promise.all([first, concurrent])).toEqual(["old", "old"]);
+    expect(await cachedChapterInput(JOB_ID, "tree", load)).toBe("new");
+    expect(load).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("chaptersForGeneratingJob", () => {
@@ -252,7 +271,7 @@ describe("chaptersForGeneratingJob", () => {
     expect(shape(generating)).toEqual(shape(ready));
   });
 
-  it("does not change the served list when a late overlay lands after ready", async () => {
+  it.each([true, false])("resolves a late overlay after a cold read (finalized=%s)", async (finalized) => {
     const sections = sectionsOf(["I.\n\nFirst.", "II.\n\nSecond."], ["I.", "II."]);
     const speakable = sections.map((s) => s.text).join("\n\n");
     await seedBook({
@@ -282,8 +301,10 @@ describe("chaptersForGeneratingJob", () => {
       ),
       "application/json"
     );
+    const path = `audiobooks/${JOB_ID}/full.mp3`;
+    if (finalized) await persistFinalizedChapters(JOB_ID, path, JSON.stringify([segment(0, 10), segment(1, 20)]), 30);
     await execute(`UPDATE jobs SET status = 'ready', audio_storage_path = ? WHERE id = ?`, [
-      `audiobooks/${JOB_ID}/full.mp3`,
+      path,
       JOB_ID,
     ]);
     const { GET } = await import("@/app/api/jobs/[id]/route");
@@ -298,8 +319,6 @@ describe("chaptersForGeneratingJob", () => {
     const first = await get();
     expect(first.map((c) => c.title)).toEqual(["I.", "II."]);
 
-    // Another process (the worker) writes a late overlay after the player
-    // stopped polling. The route's already-served list stays what it was.
     const { chapterOverlayPath, resetChapterOverlayCacheForTests } = await import(
       "@/lib/tts/chapter-overlay"
     );
@@ -317,9 +336,10 @@ describe("chaptersForGeneratingJob", () => {
     const key = chapterOverlayPath(JOB_ID, `audiobooks/${JOB_ID}/full.mp3`);
     await uploadFile(key.slice(0, key.lastIndexOf("/")), "chapter-overlay.json", Buffer.from(JSON.stringify(lateOverlay)), "application/json");
     resetChapterOverlayCacheForTests();
+    resetChapterServeCachesForTests();
     const after = await get();
     expect(after.map((c) => c.title)).toEqual(["I.", "II."]);
-    expect(after[1]!.startSeconds).toBe(10);
+    expect(after[1]!.startSeconds).toBe(finalized ? 10 : 12);
   });
 
   it("returns no chapters for stream jobs", async () => {

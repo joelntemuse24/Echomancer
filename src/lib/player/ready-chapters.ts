@@ -8,7 +8,7 @@
  * and each chapter's `charStart`, else from the book's own duration.
  */
 
-import { downloadFile } from "@/lib/storage";
+import { downloadFile, uploadFile } from "@/lib/storage";
 import { sanitizePlaybackChapters, type PlayerChapter } from "@/lib/player/chapter-nav";
 import { timePlaybackTree, type PlaybackChapter } from "@/lib/player/playback-chapters";
 import { overlayPlaybackChapters } from "@/lib/tts/chapter-overlay";
@@ -21,11 +21,7 @@ import { durationsFromSectionStarts } from "@/lib/tts/section-clock";
 import { playbackChaptersFromSections } from "@/lib/player/playback-chapters";
 import { parseSegmentMap } from "@/lib/tts/section-index";
 import { chaptersForGeneratingJob } from "@/lib/player/generating-chapters";
-import {
-  cachedChapterInput,
-  readyChapterSnapshot,
-  rememberReadyChapterSnapshot,
-} from "@/lib/player/chapter-serve-cache";
+import { cachedChapterInput } from "@/lib/player/chapter-serve-cache";
 
 function finiteSeconds(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -158,10 +154,10 @@ export function overlayConsistentWithStored(
 async function timeStoredChapters(
   job: Record<string, unknown>,
   stored: PlaybackChapter[]
-): Promise<{ chapters: PlayerChapter[]; measured: boolean }> {
+): Promise<PlayerChapter[]> {
   const sanitized = sanitizePlaybackChapters(stored);
   if (sanitized.length > 0 && walkTimed(sanitized)) {
-    return { chapters: sanitized, measured: true };
+    return sanitized;
   }
   const id = String(job.id);
   const clock = await readSectionClock(id, job.audio_storage_path);
@@ -169,7 +165,7 @@ async function timeStoredChapters(
   if (clock && sections?.length && stored.some((chapter) => typeof chapter.charStart === "number")) {
     const timed = timePlaybackTree(stored, sections, clock.sectionStarts, clock.totalSeconds);
     const ready = sanitizePlaybackChapters(timed);
-    if (ready.length > 0 && walkTimed(ready)) return { chapters: ready, measured: true };
+    if (ready.length > 0 && walkTimed(ready)) return ready;
   }
   const total =
     clock?.totalSeconds ??
@@ -177,74 +173,69 @@ async function timeStoredChapters(
       ? job.duration_seconds
       : 0);
   if (total > 0 && sanitized.length > 0) {
-    return { chapters: stampFromFraction(sanitized, total), measured: false };
+    return stampFromFraction(sanitized, total);
   }
-  return { chapters: [], measured: false };
+  return [];
 }
 
-/** Titled, timed chapters for a finished whole book. Empty while none can be timed. */
-export async function chaptersForReadyJob(job: Record<string, unknown>): Promise<PlayerChapter[]> {
-  if (job.status !== "ready" || job.job_kind === "stream") return [];
+export function finalizedChapterPath(audioPath: string): string {
+  return `${audioPath}.chapters.json`;
+}
+
+async function readFinalizedChapters(id: string, audioPath: string): Promise<PlayerChapter[] | null> {
+  return cachedChapterInput(id, finalizedChapterPath(audioPath), async () => {
+    const body = JSON.parse((await downloadFile(finalizedChapterPath(audioPath))).toString("utf8"));
+    return body.version === 1 && Array.isArray(body.chapters)
+      ? sanitizePlaybackChapters(body.chapters)
+      : null;
+  });
+}
+
+async function selectReadyChapters(job: Record<string, unknown>, useOverlay: boolean): Promise<PlayerChapter[]> {
   const id = String(job.id);
-  const audioKey = typeof job.audio_storage_path === "string" ? job.audio_storage_path : "";
-  if (audioKey) {
-    const stable = readyChapterSnapshot(id, audioKey);
-    if (stable) return stable;
-  }
   const timingPath = playbackChaptersPath(id, job.audio_storage_path);
-  const storedRaw =
-    (await readRawChapters(timingPath)) ??
-    (timingPath !== playbackChaptersPath(id) ? await readRawChapters(playbackChaptersPath(id)) : null);
-  const stored = storedRaw ? await timeStoredChapters(job, storedRaw) : null;
-
-  const overlay = await overlayPlaybackChapters(id, job.audio_storage_path);
-  if (overlay && overlayConsistentWithStored(overlay, stored?.chapters ?? [])) {
-    return snapReady(id, audioKey, sanitizePlaybackChapters(overlay), true);
+  const rootPath = playbackChaptersPath(id);
+  const storedRaw = (await readRawChapters(timingPath)) ??
+    (timingPath !== rootPath ? await readRawChapters(rootPath) : null);
+  const stored = storedRaw ? await timeStoredChapters(job, storedRaw) : [];
+  if (useOverlay) {
+    const overlay = await overlayPlaybackChapters(id, job.audio_storage_path);
+    if (overlay && overlayConsistentWithStored(overlay, stored)) return sanitizePlaybackChapters(overlay);
   }
+  if (stored.length > 0) return stored;
 
-  if (stored && stored.chapters.length > 0) {
-    return snapReady(id, audioKey, stored.chapters, stored.measured);
-  }
-
-  const sections = await cachedChapterInput(id, "sections", () =>
-    loadFrozenSectionOutline(id)
-  );
+  const sections = await cachedChapterInput(id, "sections", () => loadFrozenSectionOutline(id));
   if (!sections?.length) return [];
   const measured = await readSectionClock(id, job.audio_storage_path);
-  if (measured) {
-    const derived = playbackChaptersFromSections(
-      sections,
-      durationsFromSectionStarts(measured.sectionStarts, measured.totalSeconds)
-    );
-    const timed = await timeStoredChapters(job, derived);
-    return snapReady(id, audioKey, timed.chapters, timed.measured);
-  }
-  const segments = parseSegmentMap(
-    typeof job.segments_json === "string" ? job.segments_json : null
-  );
-  const timed = await timeStoredChapters(
-    job,
-    playbackChaptersFromSections(sections, segments)
-  );
-  return snapReady(id, audioKey, timed.chapters, timed.measured);
+  const derived = measured
+    ? playbackChaptersFromSections(sections, durationsFromSectionStarts(measured.sectionStarts, measured.totalSeconds))
+    : playbackChaptersFromSections(sections, parseSegmentMap(typeof job.segments_json === "string" ? job.segments_json : null));
+  return timeStoredChapters(job, derived);
 }
 
-/**
- * The first measured ready list is frozen for the player's poll loop. A later
- * derived overlay written by the worker cannot change what a stopped poller
- * sees. A fraction-stamped fallback is not frozen: it is a placeholder until
- * the measured timing file exists.
- */
-function snapReady(
+export async function persistFinalizedChapters(
   id: string,
-  audioKey: string,
-  chapters: PlayerChapter[],
-  measured: boolean
-): PlayerChapter[] {
-  if (measured && audioKey && chapters.length > 0) {
-    rememberReadyChapterSnapshot(id, audioKey, chapters);
+  audioPath: string,
+  segmentsJson: string,
+  durationSeconds: number | null
+): Promise<void> {
+  const chapters = await selectReadyChapters({
+    id, audio_storage_path: audioPath, segments_json: segmentsJson, duration_seconds: durationSeconds,
+  }, false);
+  const path = finalizedChapterPath(audioPath);
+  const slash = path.lastIndexOf("/");
+  await uploadFile(path.slice(0, slash), path.slice(slash + 1), Buffer.from(JSON.stringify({ version: 1, chapters })), "application/json");
+}
+
+/** Titled, timed chapters for a finished whole book. */
+export async function chaptersForReadyJob(job: Record<string, unknown>): Promise<PlayerChapter[]> {
+  if (job.status !== "ready" || job.job_kind === "stream") return [];
+  const audioPath = job.audio_storage_path;
+  if (typeof audioPath === "string" && audioPath) {
+    const finalized = await readFinalizedChapters(String(job.id), audioPath);
+    if (finalized !== null) return finalized;
   }
-  return chapters;
+  return selectReadyChapters(job, true);
 }
 
 /**
@@ -256,7 +247,7 @@ export async function chaptersForJob(job: Record<string, unknown>): Promise<Play
   if (job.job_kind === "stream") return [];
   if (job.status === "ready") {
     const ready = await chaptersForReadyJob(job);
-    if (ready.length > 0) return ready;
+    if (ready.length > 0 || job.audio_storage_path) return ready;
     // Status flips to ready before the full file is joined, and a book with no
     // timed file yet still has its early tree. Keep the titled list up.
     return chaptersForGeneratingJob(job);
