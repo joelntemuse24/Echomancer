@@ -98,6 +98,9 @@ describe("mastering constants", () => {
     expect(short).not.toContain("linear=true");
     expect(short).toContain("alimiter=");
     expect(short).toContain("level=false");
+    const arthurShort = shortSectionApplyAf(-3, -1.0, "arthur");
+    expect(arthurShort).toBe("volume=-3.000dB");
+    expect(arthurShort).not.toContain("alimiter");
     expect(shortSectionGainDb(-80, -16)).toBe(24);
     expect(shortSectionGainDb(-10, -16)).toBe(-6);
     const pre = masterPreLoudnormAf("podcast");

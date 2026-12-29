@@ -5,21 +5,21 @@
  *
  * A committed preview should sound like the books the picker leads to, so it
  * goes through `masterSectionBuffer`: the podcast chain for most voices
- * (spectral filters, the voice curve, loudness to the book target), and
- * Arthur's gentle loudnorm-only chain when the input or output name is
- * Arthur. The output is the same 44.1 kHz mono MP3 a section is stored as;
- * do not re-encode it.
+ * (spectral filters, the voice curve, loudness to the book target). Arthur
+ * uses the same loudness-only encode as his book sections: gain toward the
+ * catalog loudness, with no EQ, compressor, or limiter. The output is the
+ * same 44.1 kHz mono MP3 a section is stored as; do not re-encode it.
  *
  * Run it where production masters (the `echomancer-cpu` image, BtbN
  * n8.1), or with `FFMPEG_PATH` pointing at that build. ffmpeg older than
  * 6.1 is refused: its linear loudnorm misses the target on short clips.
- * Pass `--chain arthur` for Arthur: gentle loudnorm only, no spectral EQ.
- * An Arthur input or output name (`arthur.mp3`, `arthur_raw.wav`) selects
- * that chain when `--chain` is omitted.
+ * Pass `--chain arthur` for Arthur. An Arthur input or output name
+ * (`arthur.mp3`, `arthur_raw.wav`) selects that chain when `--chain` is omitted.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { encodeKokoroWavFast } from "@/lib/tts/kokoro-fast-encode";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
 
 function exitWith(code: number): void {
@@ -58,7 +58,11 @@ async function main(): Promise<void> {
   console.log(banner);
 
   const extension = path.extname(input).slice(1).toLowerCase() || "wav";
-  const mastered = await masterSectionBuffer(readFileSync(input), extension, process.env, chain);
+  const raw = readFileSync(input);
+  const mastered =
+    chain === "arthur"
+      ? await encodeKokoroWavFast(raw, "arthur")
+      : await masterSectionBuffer(raw, extension, process.env, chain);
   if (!mastered) {
     console.error("mastering returned no audio");
     return exitWith(1);

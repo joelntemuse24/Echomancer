@@ -12,7 +12,8 @@ or `{warm: true}`. The answer is `audio/wav`, or the mastered-MP3-then-WAV
 bundle with `x-kokoro-mp3-bytes` / `x-kokoro-wav-bytes`, plus the same
 `x-sowell-*` timing headers and the same `x-kokoro-*` identity headers,
 including `x-kokoro-arthur-prosody: track8p` when Arthur's loaded ONNX
-manifest records Track 8. The rules live in `contract.py` so they can be
+manifest records Track 8, and `x-kokoro-arthur-weights: kokoro-v1_0-denoised`
+when that export is stock Kokoro plus the denoised pack. The rules live in `contract.py` so they can be
 tested without a framework.
 
 Speech is `onnx_engine.OnnxEngine.speak`, the function the Modal ONNX

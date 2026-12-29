@@ -57,10 +57,10 @@ is bigger and a container's work is shorter. That leaves a 5 s idle keeping
 the cost about equal while the next section of a book still arrives in
 seconds.
 
-Memory. Walter and Heart share one stock kmodel (~330 MB). Drew and
-Arthur are each a different kmodel of their own (~330 MB), so the ceiling
-is 8 GB. That is per container and does not grow with the lane count:
-sixteen lanes are sixteen containers of the same size.
+Memory. Walter, Heart, and Arthur share one stock kmodel (~330 MB). Drew
+is a different kmodel of his own (~330 MB), so the ceiling is 8 GB. That
+is per container and does not grow with the lane count: sixteen lanes are
+sixteen containers of the same size.
 
 Threads. Modal ``cpu=2`` is two physical cores, four hardware threads.
 Torch gets ``SOWELL_TORCH_THREADS`` (default 4) via ``torch.set_num_threads``
@@ -81,10 +81,10 @@ the ``andrew-distill`` volume, default mount ``/andrew-distill``:
     /kokoro/retrain_v3/stageA/step00900_voice.pt
 
 ``DREW_VOLUME_NAME`` and ``DREW_VOLUME_MOUNT`` override both. Arthur's
-blend and voice pack live on the same volume:
+denoised voice pack lives on the same volume. Stock Kokoro weights come
+from the image:
 
-    /kokoro/arthur/arthur_blend_70_30.pth
-    /kokoro/arthur/arthur_voice.pt
+    /kokoro/arthur/arthur_voice_denoised.pt
 
 A container that has not been given the volume still serves Walter and
 Heart; Drew answers 503 ``DREW_UNAVAILABLE`` and Arthur answers 503
@@ -145,10 +145,10 @@ def kokoro_streams(env: dict | None = None) -> int:
 
 
 STREAMS = kokoro_streams()
-#: Torch runtime memory: stock + Drew + Arthur kmodels.
+#: Torch runtime memory: stock Kokoro (Walter, Heart, Arthur) + Drew.
 TORCH_MEMORY_MB = 8192
 #: Measured peak with 4 concurrent Drew sections was 5.9 GB on two kmodels.
-#: Arthur is a third ~330 MB graph, so the ONNX default moves with torch.
+#: Arthur shares the stock graph, so the ONNX default stays with torch.
 #: Modal ``memory=`` is a scheduling request, not an OOM guard. Overridable
 #: at deploy with ``ONNX_MEMORY_MB``.
 ONNX_MEMORY_MB_DEFAULT = 8192
@@ -458,6 +458,10 @@ class Speaker:
             # that audio under the `-t8p` cache key.
             if report.get("arthurProsody"):
                 headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])
+            # Stock Kokoro plus the denoised pack. A blend container that
+            # has not been redeployed omits this, and the worker must not store that WAV.
+            if report.get("arthurWeights"):
+                headers["x-kokoro-arthur-weights"] = str(report["arthurWeights"])
             # Id, section, and voice only. The text and the token are not logged.
             job_id = str(item.get("jobId") or "")[:80]
             section = item.get("sectionIndex")
@@ -547,7 +551,7 @@ def export_drew_onnx() -> str:
     volumes={DREW_VOLUME_MOUNT: drew_volume},
 )
 def export_arthur_onnx() -> str:
-    """Export Arthur's blend checkpoint to ONNX next to it on the volume. Idempotent."""
+    """Export stock Kokoro and Arthur's denoised pack to ONNX on the volume. Idempotent."""
     sys.path.insert(0, "/opt/sowell/scripts")
     from onnx_engine import arthur_onnx_dir
 

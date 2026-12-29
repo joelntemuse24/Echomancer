@@ -165,6 +165,11 @@ class DrewSpeedMultiply(unittest.TestCase):
             "am_sowell": torch.zeros(1),
             "af_heart": torch.zeros(1),
         }
+        # FixedStyle reuses this helper without DrewSpeedMultiply.setUp.
+        real_kpipeline = getattr(self, "_real_kpipeline", getattr(engine_module, "KPipeline", None))
+        real_runs = getattr(self, "_real_runs", engine_module.iter_phoneme_runs)
+        real_hooks = getattr(self, "_real_hooks", engine_module.prosody_hooks)
+        real_plans = getattr(self, "_real_plans", engine_module.plan_chunks)
         engine_module.KPipeline = FakeKPipeline
         engine_module.iter_phoneme_runs = fake_runs
         from contextlib import contextmanager
@@ -176,8 +181,10 @@ class DrewSpeedMultiply(unittest.TestCase):
 
         engine_module.prosody_hooks = fake_hooks
         engine_module.plan_chunks = lambda runs: [() for _ in runs]
-        self.addCleanup(setattr, engine_module, "prosody_hooks", self._real_hooks)
-        self.addCleanup(setattr, engine_module, "plan_chunks", self._real_plans)
+        self.addCleanup(setattr, engine_module, "KPipeline", real_kpipeline)
+        self.addCleanup(setattr, engine_module, "iter_phoneme_runs", real_runs)
+        self.addCleanup(setattr, engine_module, "prosody_hooks", real_hooks)
+        self.addCleanup(setattr, engine_module, "plan_chunks", real_plans)
         return eng, seen
 
     def test_drew_renders_at_one_for_app_speed_one(self) -> None:
@@ -293,15 +300,13 @@ class DrewSpeedMultiply(unittest.TestCase):
         self.assertEqual(golds["thiel"], "tˈil")
         self.assertEqual(golds["Thiel"], "tˈil")
 
-    def test_arthur_loads_its_own_blend_model(self) -> None:
+    def test_arthur_loads_the_stock_model_and_his_pack(self) -> None:
         eng = SowellEngine()
         stock = object()
-        blend = object()
         eng._pipelines = {"a": type("Stock", (), {"model": stock})()}
         seen: list[tuple[str, object]] = []
         saved = {
             "check_arthur_assets": engine_module.check_arthur_assets,
-            "load_arthur_kmodel": engine_module.load_arthur_kmodel,
             "load_arthur_voice_pack": engine_module.load_arthur_voice_pack,
             "pin_style": engine_module.pin_style,
             "fixed_style_index": engine_module.fixed_style_index,
@@ -322,17 +327,15 @@ class DrewSpeedMultiply(unittest.TestCase):
                 self.g2p = None
 
         engine_module.check_arthur_assets = lambda: type(
-            "Assets", (), {"kmodel": "k", "voice": "v"}
+            "Assets", (), {"voice": "v"}
         )()
-        engine_module.load_arthur_kmodel = lambda path: blend
         engine_module.load_arthur_voice_pack = lambda path: torch.zeros(1)
         engine_module.pin_style = lambda pack, index: pack
         engine_module.fixed_style_index = lambda voice: None
         engine_module.KPipeline = Pipe
         self.assertTrue(eng.load_arthur())
-        self.assertEqual(seen, [("b", blend)])
-        self.assertIs(eng._arthur_pipes["b"].model, blend)
-        self.assertIsNot(eng._arthur_pipes["b"].model, stock)
+        self.assertEqual(seen, [("b", stock)])
+        self.assertIs(eng._arthur_pipes["b"].model, stock)
         self.assertIs(eng._pipelines["a"].model, stock)
 
 
@@ -446,7 +449,10 @@ class FixedStyle(unittest.TestCase):
         # the speed list the helper's own infer would have filled.
         seen.clear()
         eng._drew_pack = pack
+        prior_kpipeline = getattr(engine_module, "KPipeline", None)
+        prior_runs = engine_module.iter_phoneme_runs
         engine_module.KPipeline = Recording
+        self.addCleanup(setattr, engine_module, "KPipeline", prior_kpipeline)
 
         def runs(pipeline, tokens):
             del pipeline, tokens
@@ -456,6 +462,7 @@ class FixedStyle(unittest.TestCase):
             yield "four", "d" * 510
 
         engine_module.iter_phoneme_runs = runs
+        self.addCleanup(setattr, engine_module, "iter_phoneme_runs", prior_runs)
         _wav, report = eng.speak(
             "one two three four", Path("unused"), voice="drew", speed=1.0
         )

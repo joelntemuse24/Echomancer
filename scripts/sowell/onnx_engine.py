@@ -29,6 +29,11 @@ from pathlib import Path
 
 import numpy as np
 
+from arthur import (
+    ARTHUR_ONNX_KMODEL,
+    ARTHUR_VOICE_PACK_SHA256,
+    ARTHUR_WEIGHTS_ID,
+)
 from phoneme_runs import PHONEME_CAP, Tokenizer, iter_phoneme_runs, spoken_words_match, words
 from pronounce import install_pronunciations, prepare_kokoro_text
 from oov_phonemes import cover_empty_word_phonemes, ensure_espeak_fallback
@@ -86,6 +91,26 @@ def _sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _require_arthur_export(manifest: dict) -> None:
+    """Refuse a previous blend export even when its files match their hashes."""
+    if manifest.get("kmodel") != ARTHUR_ONNX_KMODEL:
+        raise OnnxEngineError(
+            "Arthur ONNX export is not stock "
+            + ARTHUR_ONNX_KMODEL
+            + ": "
+            + str(manifest.get("kmodel") or "missing")
+        )
+    if manifest.get("voiceSha256") != ARTHUR_VOICE_PACK_SHA256:
+        raise OnnxEngineError("Arthur ONNX export is not the denoised voice pack")
+    if manifest.get("weights") != ARTHUR_WEIGHTS_ID:
+        raise OnnxEngineError(
+            "Arthur ONNX export weights are "
+            + str(manifest.get("weights") or "missing")
+            + ", not "
+            + ARTHUR_WEIGHTS_ID
+        )
 
 
 def read_manifest(folder: Path, verify: bool = True) -> dict:
@@ -298,6 +323,7 @@ class OnnxEngine:
             try:
                 folder = folder or arthur_onnx_dir()
                 manifest = read_manifest(folder, verify=verify)
+                _require_arthur_export(manifest)
                 self._packs[ARTHUR_VOICE_ID] = np.load(folder / "arthur.npy")
                 self._arthur = _session(folder / "arthur.onnx")
                 self._arthur_manifest = manifest
@@ -328,6 +354,20 @@ class OnnxEngine:
             return None
         manifest = self._arthur_manifest or {}
         raw = manifest.get("prosody")
+        if raw is None or raw == "":
+            return None
+        return str(raw)
+
+    def voice_weights(self, voice: str) -> str | None:
+        """Arthur's loaded ONNX manifest `weights`, or None for other voices.
+
+        A stock export records `"weights": "kokoro-v1_0-denoised"`. A blend
+        export is refused at load, so this is the proof the worker stores.
+        """
+        if voice != ARTHUR_VOICE_ID:
+            return None
+        manifest = self._arthur_manifest or {}
+        raw = manifest.get("weights")
         if raw is None or raw == "":
             return None
         return str(raw)
@@ -441,6 +481,7 @@ class OnnxEngine:
             # Track 8 proof comes from the loaded Arthur manifest, not from
             # this process's env. An older export omits it.
             "arthurProsody": self.voice_prosody(voice),
+            "arthurWeights": self.voice_weights(voice),
             "runtime": "onnx",
             "chunkSeconds": chunk_seconds,
         }

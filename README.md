@@ -65,7 +65,7 @@ runs on the VM worker; the Cloudflare Worker is the fallback. See
 |-------|----|-------|
 | Drew | `drew` | Default. Fine-tuned Kokoro-82M on the shared GPU/CPU fleet |
 | Esther | `heart` | Stock Kokoro `af_heart`, American |
-| Arthur | `arthur` | 70/30 Screwtape-stock Kokoro-82M blend, British |
+| Arthur | `arthur` | Stock Kokoro-82M with a denoised British pack |
 | Walter | `sowell` | Kokoro pack |
 | Clones | `omni:<id>` | User-recorded samples; OmniVoice clone engine |
 

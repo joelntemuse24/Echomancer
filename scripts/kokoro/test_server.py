@@ -71,6 +71,7 @@ class FakeEngine:
             "chars": len(text),
             "prosody": None,
             "arthurProsody": "track8p" if voice == "arthur" else None,
+            "arthurWeights": "kokoro-v1_0-denoised" if voice == "arthur" else None,
         }
 
 

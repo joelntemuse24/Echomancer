@@ -418,9 +418,9 @@ class GpuSpeaker:
     def _warmup_cuda(self, *, drew_ready: bool, arthur_ready: bool) -> None:
         """Speak one word on each loaded kmodel, then drop the temporary take.
 
-        Heart and Walter share the stock graph. Drew and Arthur have their own
-        checkpoints, so each loaded voice runs once. `prosody=""` keeps Arthur
-        on Track 8, which is the default production forward.
+        Heart, Walter, and Arthur share the stock graph. Drew has his own
+        checkpoint, so each loaded graph runs once. `prosody=""` keeps Arthur
+        on Track 8 when Fujisaki is off.
         """
         import gc
 
@@ -575,6 +575,10 @@ class GpuSpeaker:
                 # infer and omits this header.
                 if report.get("arthurProsody"):
                     headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])
+                # Stock Kokoro plus the denoised pack. A blend container that
+                # has not been redeployed omits this, and the worker must not store that WAV.
+                if report.get("arthurWeights"):
+                    headers["x-kokoro-arthur-weights"] = str(report["arthurWeights"])
                 # The L4 runs the torch graph; reporting "torch" keeps the header
                 # contract identical to the CPU fleet so checked synthesis accepts it.
                 headers["x-kokoro-runtime"] = "torch"

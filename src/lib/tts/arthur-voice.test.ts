@@ -16,6 +16,7 @@ import {
   ARTHUR_PROVIDER_VOICE_ID,
   ARTHUR_TRACK8_HEADER,
   ARTHUR_TRACK8_PROSODY,
+  ARTHUR_WEIGHTS_HEADER,
   ARTHUR_WEIGHTS_ID,
   arthurCacheIdentity,
   arthurCacheVariant,
@@ -120,12 +121,12 @@ describe("arthur voice", () => {
     expect(ARTHUR_PROSODY_CACHE_SUFFIX).toBe("-t8p");
     expect(ARTHUR_TRACK8_PROSODY).toBe("track8p");
     expect(ARTHUR_CACHE_VARIANT).toBe(
-      `arthur-kokoro82m-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-fastMp3-alight1-t8p`
+      `arthur-kokoro82m-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-fastMp3-aloud1-t8p`
     );
     expect(ARTHUR_CACHE_VARIANT).not.toContain("style");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("0.880");
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toContain(
-      "-onnx-speed1.000-g2plex1-fastMp3-alight1-t8p"
+      "-onnx-speed1.000-g2plex1-fastMp3-aloud1-t8p"
     );
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toMatch(/-t8p$/);
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthurCacheVariant());
@@ -147,6 +148,7 @@ describe("arthur voice", () => {
         if (name === "x-kokoro-runtime") return "torch";
         if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
         if (name === ARTHUR_TRACK8_HEADER) return ARTHUR_TRACK8_PROSODY;
+        if (name === ARTHUR_WEIGHTS_HEADER) return ARTHUR_WEIGHTS_ID;
         return null;
       },
     };
@@ -196,6 +198,7 @@ describe("arthur voice", () => {
         if (name === "x-kokoro-speed") return "1.0";
         if (name === "x-kokoro-runtime") return "torch";
         if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
+        if (name === ARTHUR_WEIGHTS_HEADER) return ARTHUR_WEIGHTS_ID;
         return null;
       },
     };
@@ -205,6 +208,30 @@ describe("arthur voice", () => {
         ARTHUR_PROSODY_RULES: "1",
       })
     ).toBeNull();
+  });
+
+  it("refuses a take that did not prove the stock denoised weights", () => {
+    const missing = {
+      get(name: string) {
+        if (name === "x-kokoro-speed") return "1.0";
+        if (name === "x-kokoro-runtime") return "torch";
+        if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
+        if (name === "x-kokoro-prosody") return "fujisaki-v1";
+        return null;
+      },
+    };
+    expect(arthurTakeMismatch(missing, 1)).toMatch(/kokoro-v1_0-denoised/);
+    const blend = {
+      get(name: string) {
+        if (name === "x-kokoro-speed") return "1.0";
+        if (name === "x-kokoro-runtime") return "torch";
+        if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
+        if (name === "x-kokoro-prosody") return "fujisaki-v1";
+        if (name === ARTHUR_WEIGHTS_HEADER) return "blend-70-30";
+        return null;
+      },
+    };
+    expect(arthurTakeMismatch(blend, 1)).toMatch(/blend-70-30/);
   });
 
   it("does not inherit Drew's prosody flag", () => {
@@ -254,6 +281,7 @@ describe("arthur voice", () => {
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
           "x-kokoro-prosody": "fujisaki-v1",
           [ARTHUR_TRACK8_HEADER]: ARTHUR_TRACK8_PROSODY,
+          [ARTHUR_WEIGHTS_HEADER]: ARTHUR_WEIGHTS_ID,
         });
         res.end(Buffer.concat([header, Buffer.alloc(200, 7)]));
       });
@@ -358,6 +386,7 @@ describe("arthur voice", () => {
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
           "x-kokoro-prosody": "fujisaki-v1",
           [ARTHUR_TRACK8_HEADER]: "stock",
+          [ARTHUR_WEIGHTS_HEADER]: ARTHUR_WEIGHTS_ID,
         },
       });
     await expect(
@@ -369,6 +398,29 @@ describe("arthur voice", () => {
         fetchImpl: stale as typeof fetch,
       })
     ).resolves.toMatchObject({ contentType: "audio/wav" });
+
+    const blend = async () =>
+      new Response(new Uint8Array(arthurWav()), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-kokoro-voice": "arthur",
+          "x-kokoro-speed": "1.0",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+          "x-kokoro-prosody": "fujisaki-v1",
+        },
+      });
+    await expect(
+      synthesizeKokoroGpu({
+        text: "The harbour was quiet.",
+        providerId: "arthur",
+        speed: 1,
+        env,
+        fetchImpl: blend as typeof fetch,
+      })
+    ).rejects.toThrow(/kokoro-v1_0-denoised/);
 
     const proved = async () =>
       new Response(new Uint8Array(arthurWav()), {
@@ -382,6 +434,7 @@ describe("arthur voice", () => {
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
           "x-kokoro-prosody": "fujisaki-v1",
           [ARTHUR_TRACK8_HEADER]: ARTHUR_TRACK8_PROSODY,
+          [ARTHUR_WEIGHTS_HEADER]: ARTHUR_WEIGHTS_ID,
         },
       });
     const take = await synthesizeKokoroGpu({
@@ -414,11 +467,11 @@ describe("arthur voice", () => {
     expect(arthur).toContain("ARTHUR_TRACK8_PUNCT_BOOST = 1.40");
     expect(arthur).toContain('ARTHUR_TRACK8_PROSODY = "track8p"');
     expect(arthur).not.toContain("0.88");
-    expect(arthur).toContain("arthur_blend_70_30.pth");
-    expect(arthur).toContain("config=pinned_config_path()");
-    expect(ARTHUR_WEIGHTS_ID).toBe("blend-70-30");
-    expect(ARTHUR_CACHE_VARIANT).toContain("blend-70-30");
-    expect(ARTHUR_CACHE_VARIANT).not.toContain("kokoro-v1_0");
+    expect(arthur).toContain("arthur_voice_denoised.pt");
+    expect(arthur).not.toContain("def load_kmodel");
+    expect(ARTHUR_WEIGHTS_ID).toBe("kokoro-v1_0-denoised");
+    expect(ARTHUR_CACHE_VARIANT).toContain("kokoro-v1_0-denoised");
+    expect(ARTHUR_CACHE_VARIANT).not.toContain("blend-70-30");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("screwtape");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("-ft-");
     const onnxExport = readFileSync(
@@ -433,28 +486,32 @@ describe("arthur voice", () => {
     expect(style).toContain("return None");
     const engine = readFileSync(path.join(process.cwd(), "scripts/sowell/engine.py"), "utf8");
     expect(engine).toContain("lang_code=ARTHUR_LANG_CODE");
-    expect(engine).toContain("load_arthur_kmodel(assets.kmodel)");
-    expect(engine).not.toContain('model = self._pipelines["a"].model');
-    expect(onnxExport).toContain("export_kmodel(\n        str(assets.kmodel),");
-    expect(onnxExport).toContain('"kmodelSha256": sha256(assets.kmodel)');
+    expect(onnxExport).toContain("export_kmodel(\n        None,");
+    expect(onnxExport).toContain('"kmodel": PINNED_WEIGHTS');
     expect(engine).toContain("Length-bucketed lookup");
     expect(engine).toContain("arthur_track8_forward");
     expect(engine).toContain("voice == ARTHUR_VOICE_ID");
     expect(engine).toContain("Prosody G does not compose with Track 8");
+    expect(engine).toContain('model = self._pipelines["a"].model');
+    expect(engine).not.toContain("load_arthur_kmodel");
     const onnx = readFileSync(path.join(process.cwd(), "scripts/sowell/onnx_engine.py"), "utf8");
     expect(onnx).toContain('arthur_speed(speed), "b"');
     expect(onnx).toContain("def voice_prosody");
     expect(onnx).toContain('"arthurProsody": self.voice_prosody(voice)');
     const contract = readFileSync(path.join(process.cwd(), "scripts/kokoro/contract.py"), "utf8");
     expect(contract).toContain('headers["x-kokoro-arthur-prosody"]');
+    expect(contract).toContain('headers["x-kokoro-arthur-weights"]');
     const server = readFileSync(path.join(process.cwd(), "scripts/kokoro/server.py"), "utf8");
     expect(server).toContain("x-kokoro-arthur-prosody: track8p");
+    expect(server).toContain("x-kokoro-arthur-weights: kokoro-v1_0-denoised");
     const worker = readFileSync(path.join(process.cwd(), "modal/sowell_worker.py"), "utf8");
     expect(worker).toContain('headers["x-kokoro-arthur-prosody"]');
+    expect(worker).toContain('headers["x-kokoro-arthur-weights"]');
     expect(worker).toContain("export_arthur_onnx");
     expect(worker).toContain("ARTHUR_UNAVAILABLE");
     const gpu = readFileSync(path.join(process.cwd(), "modal/kokoro_gpu_worker.py"), "utf8");
     expect(gpu).toContain('headers["x-kokoro-arthur-prosody"]');
+    expect(gpu).toContain('headers["x-kokoro-arthur-weights"]');
     expect(gpu).toContain("load_arthur()");
     expect(gpu).toContain("ARTHUR_UNAVAILABLE");
     const gpuAdapter = readFileSync(

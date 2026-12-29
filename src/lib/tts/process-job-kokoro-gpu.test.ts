@@ -270,7 +270,12 @@ function gpuFetch(opts: {
           // without it is not stored, on either fleet.
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
           "x-kokoro-prosody": voice === "drew" ? "G" : "fujisaki-v1",
-          ...(voice === "arthur" ? { "x-kokoro-arthur-prosody": "track8p" } : {}),
+          ...(voice === "arthur"
+            ? {
+                "x-kokoro-arthur-prosody": "track8p",
+                "x-kokoro-arthur-weights": "kokoro-v1_0-denoised",
+              }
+            : {}),
         },
       });
     });
