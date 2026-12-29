@@ -35,7 +35,7 @@ Branch `cursor/kokoro-onnx-lean`. It holds work in progress and has **not** been
   - `@modal.concurrent(max_inputs=KOKORO_STREAMS)` with a `BoundedSemaphore` gate.
   - `memory_mb()` (ONNX default 6144, measured 5.0–5.9 GB; torch stays at 6144). A plain deploy is torch. Modal `memory=` is a request, not an OOM guard.
   - There is no `max_containers` ceiling. Modal scales to the workspace account limit. ONNX is 4 calls per container.
-  - Prosody G is refused on ONNX with a 400. The prod worker default `DREW_PROSODY_RULES` is off, so prod doesn't send G.
+  - Prosody G is refused on ONNX with a 400. Drew always asks for G, so an ONNX CPU fleet cannot speak him.
   - Optional `master` gives a bundle response; if mastering fails, it returns a plain WAV with `x-kokoro-master-error`.
   - A new `export_drew_onnx` function (`modal run modal/sowell_worker.py::export_drew_onnx`) writes into the andrew-distill volume. It has **not been run against the prod volume**.
 - `workers/sowell/Dockerfile`:

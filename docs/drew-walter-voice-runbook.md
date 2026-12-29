@@ -214,31 +214,24 @@ found under this key. The `style300` piece is the pinned pack row below.
 A new row is a different take even when the checkpoint is the same one, so
 the variant moves with `DREW_FIXED_STYLE_INDEX`.
 
-`DREW_PROSODY_RULES` is off unless set. Off, the key above is unchanged and
-the request body has no `prosody` field. On (`1`, `true`, `on`, or `yes`),
-`drewCacheVariant` appends `-prosodyG` and the body is `{ prosody: "G" }`.
-That suffix is the recipe, not a new checkpoint: row 300 and Kokoro speed 0.88
-stay. Bump the suffix in `scripts/sowell/prosody_rules.py`
-(`PROSODY_G_CACHE_SUFFIX`) and `src/lib/tts/drew-voice.ts`
-(`DREW_PROSODY_G_SUFFIX`) together if the G constants change. Do not put
-`ACCENT_K` or `DECL_ST` in the environment. The A/B's defaults of those
-variables were a different variant.
+Drew always speaks Prosody G. `drewCacheVariant` appends `-prosodyG` and
+the body is `{ prosody: "G" }`. That suffix is the recipe, not a new
+checkpoint: row 300 and Kokoro speed 0.88 stay. Bump the suffix in
+`scripts/sowell/prosody_rules.py` (`PROSODY_G_CACHE_SUFFIX`) and
+`src/lib/tts/drew-voice.ts` (`DREW_PROSODY_G_SUFFIX`) together if the G
+constants change. Do not put `ACCENT_K` or `DECL_ST` in the environment.
+The A/B's defaults of those variables were a different variant.
 
-The container applies G only when the body says so. A missing or empty
-field forces the stock forward even if the container has
-`DREW_PROSODY_RULES` set, because the cache key is decided by the process
-that sent the body. A response that was asked for G and does not return
-`x-kokoro-prosody: G` is not stored.
+The container applies G for Drew even when the body omits the field or
+still says `fujisaki-v1`. `prosody: ""` forces the stock forward, which
+is how the Python tests keep a bit-identical unruled take. A response
+that does not return `x-kokoro-prosody: G` is not stored. A Fujisaki Drew
+take is not replayed under `-prosodyG`.
 
-Roll the flag out in this order. Deploy the Modal app that honors
-`prosody: "G"` first (`echomancer-sowell`; this is an owner deploy, not an
-agent command). Then set `DREW_PROSODY_RULES=1` on the take-home VM and
-restart the worker. Vercel does not synthesize Drew take-home. Unset the
-flag and restart to roll back; stored unruled takes stay under the key
-without the suffix, and new sections render stock again. Re-record
-`public/voice-previews/drew.mp3` only after the flag is on in the process
-that renders the preview. Until then the committed sample is the unruled
-take, which is what the flag-off app speaks.
+Deploy `echomancer-sowell` and `echomancer-kokoro-gpu` after this remap
+ships (owner deploy, not an agent command). Vercel does not synthesize
+Drew take-home. Re-record `public/voice-previews/drew.mp3` if the sample
+was recorded on Fujisaki.
 
 Measured on the Hamlet passage in
 `scripts/sowell/fixtures/drew_prosody_passage.json` (the A/B's text, about

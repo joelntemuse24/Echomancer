@@ -123,6 +123,8 @@ class DrewSpeedMultiply(unittest.TestCase):
         )
         self._real_kpipeline = getattr(engine_module, "KPipeline", None)
         self._real_runs = engine_module.iter_phoneme_runs
+        self._real_hooks = engine_module.prosody_hooks
+        self._real_plans = engine_module.plan_chunks
         self.addCleanup(setattr, engine_module, "KPipeline", self._real_kpipeline)
         self.addCleanup(setattr, engine_module, "iter_phoneme_runs", self._real_runs)
 
@@ -165,6 +167,17 @@ class DrewSpeedMultiply(unittest.TestCase):
         }
         engine_module.KPipeline = FakeKPipeline
         engine_module.iter_phoneme_runs = fake_runs
+        from contextlib import contextmanager
+
+        @contextmanager
+        def fake_hooks(model, phonemes, speed, recipe, sentences):
+            del model, phonemes, speed, recipe, sentences
+            yield
+
+        engine_module.prosody_hooks = fake_hooks
+        engine_module.plan_chunks = lambda runs: [() for _ in runs]
+        self.addCleanup(setattr, engine_module, "prosody_hooks", self._real_hooks)
+        self.addCleanup(setattr, engine_module, "plan_chunks", self._real_plans)
         return eng, seen
 
     def test_drew_renders_at_one_for_app_speed_one(self) -> None:
@@ -173,6 +186,7 @@ class DrewSpeedMultiply(unittest.TestCase):
         self.assertEqual(seen, [0.88])
         self.assertEqual(report["voice"], "drew")
         self.assertEqual(report["speed"], 0.88)
+        self.assertEqual(report["prosody"], "G")
 
     def test_scales_from_native_and_never_double_applies(self) -> None:
         eng, seen = self.engine()

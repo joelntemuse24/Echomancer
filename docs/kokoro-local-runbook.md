@@ -32,8 +32,7 @@ once), same 16-bit WAV quantisation, same optional ffmpeg mastering from
 a section already stored is not re-spoken.
 
 `prosody: "G"` is refused with the same 400 the ONNX container gives (G is a
-torch hook). With `DREW_PROSODY_RULES` unset, which is the production default,
-the worker never sends it.
+torch hook). Drew always asks for G, so a Drew book stays on Modal.
 
 ## Concurrency and threads
 
@@ -207,7 +206,7 @@ server has lanes. After writing that flag, restart both
 `KOKORO_LOCAL` from `.env.worker` and then boots five one-thread lanes.
 
 **Leave alone:**
-`KOKORO_STREAMS_PER_CONTAINER`, `SOWELL_BOOK_LANES`, `DREW_PROSODY_RULES`.
+`KOKORO_STREAMS_PER_CONTAINER`, `SOWELL_BOOK_LANES`.
 
 The section cache is unchanged. A section is keyed by the voice variant and
 the `x-kokoro-runtime` the server reports (`onnx`), which is what the worker
@@ -225,8 +224,8 @@ token when `KOKORO_TOKEN` is unset. Restart the worker. Section 0 is spoken
 on this daemon when `/health` reports that voice; sections 1+ stay on Modal
 and start without waiting for section 0. A miss falls back to Modal.
 
-Do not set this URL when the worker is on torch, or when `DREW_PROSODY_RULES`
-is on: those takes are not the local ONNX forward, so section 0 stays on
+Do not set this URL when the worker is on torch. Drew never uses the
+opener: Prosody G is not the local ONNX forward, so section 0 stays on
 Modal. A host missing Walter's pack or Drew's export skips that voice only.
 
 ## Checks

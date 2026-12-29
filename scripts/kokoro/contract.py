@@ -284,6 +284,7 @@ def handle_speak(
         return _json(400, {"ok": False, "error": "voice is not allowed"})
     from arthur import ARTHUR_VOICE_ID
     from drew import DREW_VOICE_ID
+    from prosody_rules import drew_request_prosody
 
     if voice == DREW_VOICE_ID and not engine.ensure_drew():
         return _json(
@@ -314,6 +315,8 @@ def handle_speak(
         prosody = "fujisaki-v1"
     else:
         return _json(400, {"ok": False, "error": "prosody is not supported"})
+    remapped = drew_request_prosody(voice, None if raw_prosody is None else prosody)
+    prosody = "" if remapped is None else remapped
     if prosody:
         # ONNX exposes neither F0 nor a writable pred_dur. G and Fujisaki
         # both edit those tensors on the torch forward.

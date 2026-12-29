@@ -24,6 +24,7 @@ from prosody_rules import (  # noqa: E402
     grapheme_sentences,
     phoneme_bounds,
     plan_chunks,
+    drew_request_prosody,
     resolve_prosody,
 )
 
@@ -74,6 +75,12 @@ class Recipe(unittest.TestCase):
         self.assertIsNone(resolve_prosody("drew", None, {}))
         self.assertEqual(resolve_prosody("drew", None, env), PROSODY_G)
         self.assertEqual(resolve_prosody("drew", "G", {}), PROSODY_G)
+        self.assertEqual(drew_request_prosody("drew", None), "G")
+        self.assertEqual(drew_request_prosody("drew", "fujisaki-v1"), "G")
+        self.assertEqual(drew_request_prosody("drew", "G"), "G")
+        self.assertEqual(drew_request_prosody("drew", ""), "")
+        self.assertEqual(drew_request_prosody("af_heart", "fujisaki-v1"), "fujisaki-v1")
+        self.assertEqual(drew_request_prosody("arthur", "fujisaki-v1"), "fujisaki-v1")
         with self.assertRaises(ValueError):
             resolve_prosody("drew", "F", {})
 
@@ -561,6 +568,11 @@ class OneForward(unittest.TestCase):
         self.assertEqual(on["wrapped"], [True, True])
         self.assertEqual(on["report"]["prosody"], "G")
         self.assertEqual(on["report"]["styleIndex"], 300)
+
+        leftover = run("fujisaki-v1")
+        self.assertEqual(leftover["n"], 2)
+        self.assertEqual(leftover["wrapped"], [True, True])
+        self.assertEqual(leftover["report"]["prosody"], "G")
 
         walter = SowellEngine()
         # Walter's path must ignore a G request. Build it through speak with

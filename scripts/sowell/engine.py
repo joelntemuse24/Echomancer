@@ -67,7 +67,7 @@ from arthur import (
 )
 from style import fixed_style_index, pin_style
 from fujisaki import FUJISAKI_ID, fujisaki_enabled, fujisaki_forward
-from prosody_rules import plan_chunks, prosody_hooks, resolve_prosody
+from prosody_rules import drew_request_prosody, plan_chunks, prosody_hooks, resolve_prosody
 from phoneme_runs import PHONEME_CAP
 
 MAX_CHARS = 2000
@@ -297,10 +297,10 @@ class SowellEngine:
     ) -> tuple[bytes, dict]:
         """Load on the first call in this process, then render under the lock.
 
-        ``prosody=""`` is the stock forward even if ``DREW_PROSODY_RULES`` is
-        set. The HTTP handler passes that for a request that did not ask for
-        variant G, so a container env cannot rule audio cached as unruled.
-        ``prosody=None`` is the CLI and reads the env.
+        ``prosody=""`` is the stock forward. Drew otherwise speaks Prosody G,
+        including a missing field and a leftover ``fujisaki-v1`` request.
+        ``prosody=None`` is the CLI: Drew is G, and the other voices read
+        their own flags.
         """
         started = time.perf_counter()
         with self._lock:
@@ -427,6 +427,7 @@ class SowellEngine:
             raise PackError("empty text")
         if len(cleaned) > MAX_CHARS:
             raise PackError(f"{len(cleaned)} characters exceeds the {MAX_CHARS} cap")
+        prosody = drew_request_prosody(voice, prosody)
         use_fujisaki = _wants_fujisaki(prosody)
         if not use_fujisaki:
             # Rollback keeps the previous single stream. Paragraph marks are

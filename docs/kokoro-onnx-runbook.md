@@ -120,8 +120,8 @@ same hold and keepalive as a New Book warm, so the join container is
 already up. A second tick does not POST again and does not start another
 timer.
 
-`DREW_PROSODY_RULES` stays unset. ONNX answers 400 if a body sends
-`prosody: "G"`.
+Drew always asks for `prosody: "G"`. ONNX answers 400, so a Drew book
+stays on the L4.
 
 ## 5. Rollback
 

@@ -64,18 +64,16 @@ describe("L4 eligibility and lane budget", () => {
     expect(kokoroGpuEnabled({ ...BASE, KOKORO_GPU: "0" })).toBe(false);
   });
 
-  it("requires the L4 for Drew when prosody G is on and the CPU fleet is ONNX", () => {
+  it("requires the L4 for Drew on an ONNX CPU fleet because Prosody G is always on", () => {
     expect(
       kokoroGpuRequiredForDrewProsody("drew", {
         ...BASE,
-        DREW_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",
       })
     ).toBe(true);
     expect(
       kokoroGpuRequiredForDrewProsody("drew", {
         ...BASE,
-        DREW_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "torch",
       })
     ).toBe(false);

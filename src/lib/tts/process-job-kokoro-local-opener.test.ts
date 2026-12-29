@@ -17,7 +17,7 @@ const BOOK_TEXT = Array.from({ length: 3 }, (_, i) =>
   `Chapter ${i + 1}. ${"The harbor was quiet after the rain. ".repeat(80)}`
 ).join("\n\n");
 
-async function seedDrewJob() {
+async function seedHeartJob() {
   const pdfPath = await seedUpload({
     id: JOB_ID,
     userId: USER_A,
@@ -27,19 +27,19 @@ async function seedDrewJob() {
     id: JOB_ID,
     userId: USER_A,
     pdfStoragePath: pdfPath,
-    ttsProvider: "drew",
-    catalogVoiceId: "drew",
-    providerVoiceId: "drew",
-    model: "kokoro/drew",
+    ttsProvider: "heart",
+    catalogVoiceId: "heart",
+    providerVoiceId: "heart",
+    model: "kokoro/heart",
   });
 }
 
-async function installDrewProvider(
+async function installHeartProvider(
   respond?: Parameters<typeof createFakeProvider>[0]
 ) {
   const providers = await import("@/lib/tts/providers");
   const fake = createFakeProvider(respond);
-  fake.id = "drew";
+  fake.id = "heart";
   vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(fake);
   return fake;
 }
@@ -63,6 +63,7 @@ beforeEach(async () => {
   process.env.KOKORO_RUNTIME = "onnx";
   process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
   // These cases cover the opener rollback. Fujisaki stays on the L4.
+  // Drew never uses the opener: Prosody G is always on.
   process.env.KOKORO_FUJISAKI = "0";
 });
 
@@ -77,9 +78,9 @@ afterEach(() => {
 
 describe("Kokoro local opener on the take-home tick", () => {
   it("speaks section 0 locally and starts Modal for section 1 before that opener finishes", async () => {
-    await seedDrewJob();
+    await seedHeartJob();
     await stubConcat();
-    const fake = await installDrewProvider(async () => ({
+    const fake = await installHeartProvider(async () => ({
       audio: fakeMp3(),
       contentType: "audio/mpeg",
     }));
@@ -120,9 +121,9 @@ describe("Kokoro local opener on the take-home tick", () => {
   });
 
   it("falls back to Modal when the local opener misses", async () => {
-    await seedDrewJob();
+    await seedHeartJob();
     await stubConcat();
-    const fake = await installDrewProvider(async () => ({
+    const fake = await installHeartProvider(async () => ({
       audio: fakeMp3(),
       contentType: "audio/mpeg",
     }));
@@ -145,9 +146,9 @@ describe("Kokoro local opener on the take-home tick", () => {
   });
 
   it("does not fall back to Modal after the lease is gone", async () => {
-    await seedDrewJob();
+    await seedHeartJob();
     await stubConcat();
-    const fake = await installDrewProvider(async () => ({
+    const fake = await installHeartProvider(async () => ({
       audio: fakeMp3(),
       contentType: "audio/mpeg",
     }));
@@ -171,9 +172,9 @@ describe("Kokoro local opener on the take-home tick", () => {
   });
 
   it("keeps section 0 on Modal when the local voice is not supported", async () => {
-    await seedDrewJob();
+    await seedHeartJob();
     await stubConcat();
-    const fake = await installDrewProvider(async () => ({
+    const fake = await installHeartProvider(async () => ({
       audio: fakeMp3(),
       contentType: "audio/mpeg",
     }));
@@ -189,9 +190,9 @@ describe("Kokoro local opener on the take-home tick", () => {
   });
 
   it("keeps section 0 in the Modal pool when another book holds the opener slot", async () => {
-    await seedDrewJob();
+    await seedHeartJob();
     await stubConcat();
-    const fake = await installDrewProvider(async () => ({
+    const fake = await installHeartProvider(async () => ({
       audio: fakeMp3(),
       contentType: "audio/mpeg",
     }));
