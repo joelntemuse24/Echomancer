@@ -87,8 +87,11 @@ library survives devices. A job belonging to another session responds 404.
 
 Subscriptions are Standard (free, 25 narration hours/month), Go (€8/month, 100
 hours), and Premium (€20/month, unlimited hours, Studio). Studio is also
-flag-gated behind `NEXT_PUBLIC_STUDIO_ENABLED=true` (default off). Billing uses
-Stripe (`/api/billing/checkout`, `/api/billing/portal`, `/api/billing/webhook`).
+flag-gated behind `NEXT_PUBLIC_STUDIO_ENABLED=true` (default off). Signed-in
+users subscribe through Stripe-hosted Checkout and use the hosted Customer
+Portal to change plans, update their card, view invoices, or cancel. Stripe
+webhooks sync the plan back to Echomancer. See
+[Stripe setup and go-live](DEPLOYMENT.md#subscriptions-stripe).
 
 ---
 
@@ -169,6 +172,7 @@ CRON_SECRET=another-long-secret
 # STRIPE_WEBHOOK_SECRET=whsec_...
 # STRIPE_PRICE_GO=price_...
 # STRIPE_PRICE_PREMIUM=price_...
+# STRIPE_AUTOMATIC_TAX=1  # optional; default off
 
 # Uploads (keep both in sync)
 MAX_UPLOAD_MB=512

@@ -1,72 +1,61 @@
-/**
- * Pricing.
- *
- * The same quiet page as sign-in: wordmark, a serif title, then the
- * plans as open columns. Prices stay in the sans with lining figures.
- * Copy comes from `PLANS`, so the page cannot advertise a limit the
- * enforcement does not use. The signed-in reader's own plan comes from
- * `resolvePlan`, so "Current plan" cannot disagree with the quota either.
- */
-
 import Link from "next/link";
 import type { Metadata } from "next";
-import { cookies } from "next/headers";
 import { BillingButton } from "@/components/pricing-actions";
 import { Wordmark } from "@/components/wordmark";
-import { PLANS, resolvePlan, type Plan, type PlanId } from "@/lib/billing/plans";
-import { getBillingAccount, getPlan } from "@/lib/billing/store";
-import {
-  SESSION_COOKIE,
-  isDurableUserId,
-  verifySessionToken,
-} from "@/lib/auth/session";
+import { PLANS, type Plan } from "@/lib/billing/plans";
+import { displayPriceForPlan } from "./display-price";
+import { pricingViewer } from "./viewer";
 
 export const metadata: Metadata = {
   title: "Pricing · Echomancer",
   description: "Standard, Go, and Premium.",
 };
 
-const ORDER: PlanId[] = ["standard", "go", "premium"];
+const ORDER = ["standard", "go", "premium"] as const;
+const ACTION_LINK = "self-start font-sans text-sm text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground";
+const STATUS_LABELS: Record<string, string> = {
+  active: "Active",
+  trialing: "Trialing",
+  past_due: "Past due",
+  unpaid: "Unpaid",
+  paused: "Paused",
+  incomplete: "Incomplete",
+  incomplete_expired: "Expired",
+  canceled: "Ended",
+  ended: "Ended",
+};
 
-/** The one line on a plan: the hours that plan includes. */
 function hoursLine(plan: Plan): string {
   if (plan.monthlyHours == null) return "Unlimited";
-  if (plan.priceEur == null) return `${plan.monthlyHours} hours of narration per month`;
-  return `${plan.monthlyHours} hours of narration`;
+  return `${plan.monthlyHours} hours of narration${plan.id === "standard" ? " per month" : ""}`;
 }
 
-/**
- * The plan this browser is actually entitled to, Standard when signed out,
- * plus whether the account has a Stripe customer at all.
- *
- * The two answer different questions. `plan` is entitlement, so it is
- * `resolvePlan`'s call. The customer is whether there is a subscription to
- * manage, and that must not come from the resolved plan: an account whose
- * period lapsed (or whose subscription is past due) resolves to Standard
- * but still has a live Stripe subscription. Keying the portal CTA off the
- * resolved plan would hide it and send that person back to checkout, which
- * then refuses with "manage it" and nowhere to manage it.
- */
-async function planForViewer(): Promise<{
-  plan: Plan;
-  signedIn: boolean;
-  hasCustomer: boolean;
-}> {
-  const token = (await cookies()).get(SESSION_COOKIE)?.value;
-  const session = await verifySessionToken(token).catch(() => null);
-  if (!session || !isDurableUserId(session.userId)) {
-    return { plan: resolvePlan(null), signedIn: false, hasCustomer: false };
-  }
-  const [plan, account] = await Promise.all([
-    getPlan(session.userId).catch(() => resolvePlan(null)),
-    getBillingAccount(session.userId).catch(() => null),
-  ]);
-  return { plan, signedIn: true, hasCustomer: Boolean(account?.customerId) };
+const dateFormat = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+
+function dateLabel(seconds: number | null) {
+  if (seconds == null || seconds <= 0) return null;
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? null : dateFormat.format(date);
 }
 
 export default async function PricingPage() {
-  const { plan, signedIn, hasCustomer } = await planForViewer();
-  const canManage = signedIn && hasCustomer;
+  const [{ plan, signedIn, hasCustomer, subscription, renewsInFuture, cancelsInFuture }, goPrice, premiumPrice] = await Promise.all([
+    pricingViewer(), displayPriceForPlan("go"), displayPriceForPlan("premium"),
+  ]);
+  const prices = { go: goPrice, premium: premiumPrice };
+  const hasLiveSubscription = subscription.state === "live";
+  const needsPayment = hasLiveSubscription && (subscription.paymentFailed ||
+    subscription.status === "past_due" || subscription.status === "unpaid");
+  const status = subscription.status
+    ? (STATUS_LABELS[subscription.status] ?? "Status unavailable")
+    : subscription.state === "none" ? "No subscription" : "Status unavailable";
+  const endDate = dateLabel(subscription.cancelAt);
+  const renewalDate = dateLabel(subscription.renewsAt);
+  const dateLine = endDate
+    ? `${hasLiveSubscription && cancelsInFuture ? "Cancels on" : "Ended"} ${endDate}`
+    : renewalDate && needsPayment ? `Paid through ${renewalDate}`
+      : renewalDate && renewsInFuture && ["active", "trialing"].includes(subscription.status ?? "")
+        ? `Renews ${renewalDate}` : null;
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-6 py-16 md:px-10 md:py-24">
@@ -84,12 +73,40 @@ export default async function PricingPage() {
         </h1>
       </header>
 
+      {signedIn ? (
+        <section aria-labelledby="billing-summary" className="mt-10 border-y border-border py-6 font-sans text-sm">
+          <h2 id="billing-summary" className="text-foreground">Your billing</h2>
+          <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-muted-foreground">
+            <div className="flex gap-2"><dt>Plan</dt><dd className="text-foreground">{plan.name}</dd></div>
+            <div className="flex gap-2"><dt>Status</dt><dd className="text-foreground">{status}</dd></div>
+            {dateLine ? <div><dt className="sr-only">Subscription date</dt><dd>{dateLine}</dd></div> : null}
+          </dl>
+          {needsPayment && hasCustomer ? (
+            <div className="mt-4 rounded-lg bg-secondary p-4">
+              <p>Your payment failed. Update your payment method to keep your subscription.</p>
+              <div className="mt-2">
+                <BillingButton action="portal" flow="payment_method_update" label="Update payment method" className={ACTION_LINK} />
+              </div>
+            </div>
+          ) : null}
+          {hasCustomer ? (
+            <div className="mt-4 flex flex-wrap items-start gap-x-6 gap-y-2">
+              <div><BillingButton action="portal" label="Manage payment methods" className={ACTION_LINK} /></div>
+              <div><BillingButton action="portal" label="Invoices" className={ACTION_LINK} /></div>
+              {hasLiveSubscription && !subscription.cancelAt ? (
+                <div><BillingButton action="portal" flow="subscription_cancel" label="Cancel subscription" className={ACTION_LINK} /></div>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       <section className="mt-14 grid md:grid-cols-3 md:gap-x-12">
         {ORDER.map((id, index) => {
           const tier = PLANS[id];
-          const recommended = id === "premium";
-          const current = signedIn && tier.id === plan.id;
-          const ctaClass = recommended
+          const price = id === "standard" ? null : prices[id];
+          const current = signedIn && id === plan.id;
+          const ctaClass = id === "premium"
             ? "inline-flex h-11 w-full items-center justify-center rounded-full bg-foreground px-5 font-sans text-sm text-background transition-opacity hover:opacity-85"
             : "inline-flex h-11 w-full items-center justify-center rounded-full bg-secondary px-5 font-sans text-sm text-foreground transition-colors hover:bg-accent";
           return (
@@ -102,9 +119,12 @@ export default async function PricingPage() {
               <div>
                 <h2 className="font-sans text-sm text-foreground">{tier.name}</h2>
                 <p className="mt-4 text-foreground">
-                  <span className="block font-sans text-5xl font-medium tracking-tight tabular-nums lining-nums">
-                    {tier.priceEur == null ? "Free" : `€${tier.priceEur}`}
-                  </span>
+                  {id === "standard" || price ? (
+                    <span className="block font-sans text-5xl font-medium tracking-tight tabular-nums lining-nums">
+                      {price?.amount ?? "Free"}
+                    </span>
+                  ) : <span className="block font-sans text-2xl">Price unavailable</span>}
+                  {price ? <span className="mt-1 block font-sans text-sm text-muted-foreground">{price.interval}</span> : null}
                 </p>
               </div>
               <p className="font-sans text-sm leading-relaxed text-muted-foreground">
@@ -115,51 +135,33 @@ export default async function PricingPage() {
                   <span className="inline-flex h-11 w-full items-center justify-center font-sans text-sm text-muted-foreground">
                     Current plan
                   </span>
-                ) : tier.priceEur == null ? (
+                ) : id === "standard" ? (
                   <Link
                     href={signedIn ? "/dashboard" : "/sign-in?next=/dashboard"}
                     className={ctaClass}
                   >
                     Start listening
                   </Link>
-                ) : canManage ? (
-                  // Changing a plan is the portal's job. A second checkout
-                  // would create a second subscription and bill twice.
-                  <BillingButton
-                    action="portal"
-                    label="Change plan"
-                    pendingLabel="Opening…"
-                    className={ctaClass}
-                  />
-                ) : signedIn ? (
-                  <BillingButton
-                    action="checkout"
-                    plan={tier.id === "go" ? "go" : "premium"}
-                    label={`Choose ${tier.name}`}
-                    pendingLabel="Opening…"
-                    className={ctaClass}
-                  />
-                ) : (
+                ) : hasLiveSubscription ? (
+                  <BillingButton action="portal" flow="subscription_update" label="Change plan" className={ctaClass} />
+                ) : subscription.state === "legacy" ? (
+                  <BillingButton action="portal" label="Manage subscription" className={ctaClass} />
+                ) : signedIn && subscription.state === "none" && price ? (
+                  <BillingButton action="checkout" plan={id} label={`Choose ${tier.name}`} className={ctaClass} />
+                ) : !signedIn && price ? (
                   <Link href="/sign-in?next=/pricing" className={ctaClass}>
                     Choose {tier.name}
                   </Link>
+                ) : (
+                  <span className="inline-flex h-11 w-full items-center justify-center font-sans text-sm text-muted-foreground">
+                    {price ? "Billing temporarily unavailable" : "Currently unavailable"}
+                  </span>
                 )}
               </div>
             </article>
           );
         })}
       </section>
-
-      {canManage ? (
-        <p className="mt-4">
-          <BillingButton
-            action="portal"
-            label="Manage subscription"
-            pendingLabel="Opening…"
-            className="font-sans text-sm text-muted-foreground transition-colors hover:text-foreground"
-          />
-        </p>
-      ) : null}
     </main>
   );
 }

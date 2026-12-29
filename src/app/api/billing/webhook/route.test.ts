@@ -1,14 +1,14 @@
 /**
  * The webhook is the only thing that turns money into a plan, and Stripe calls
  * it more than once. These go through the real handler with a real signature,
- * against the in-memory database, so the ordering rule and the signature wall
+ * against a shared in-memory database, so the ordering rule and the signature wall
  * are both exercised where they run.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Stripe from "stripe";
-import { execute, queryOne } from "@/lib/turso";
-import { ensureBillingSchema } from "@/lib/billing/store";
+import { closeTursoClient, execute, queryOne } from "@/lib/turso";
+import { bindBillingCustomer, clearBillingCustomer, ensureBillingSchema, getBillingAccount, getPlan, getPlanIdNoMigrate } from "@/lib/billing/store";
 import { resetDatabase, buildRequest } from "@/test/harness";
 
 const SECRET = "whsec_test_secret";
@@ -17,14 +17,21 @@ const USER = "user_" + "a".repeat(32);
 const CUSTOMER = "cus_test";
 
 const stripe = new Stripe("sk_test_dummy");
+const databaseUrl = process.env.TURSO_DATABASE_URL;
 
 beforeEach(async () => {
+  // libSQL opens a new connection for each interactive transaction.
+  process.env.TURSO_DATABASE_URL = "file::memory:?cache=shared";
   process.env.STRIPE_SECRET_KEY = "sk_test_dummy";
   process.env.STRIPE_WEBHOOK_SECRET = SECRET;
   process.env.STRIPE_PRICE_GO = GO_PRICE;
   process.env.STRIPE_PRICE_PREMIUM = "price_premium_test";
   await resetDatabase();
   await ensureBillingSchema();
+  await execute("DROP TRIGGER IF EXISTS fail_billing");
+  for (const table of ["stripe_events", "billing_retired_subscriptions", "billing_retired_customers", "users"]) {
+    await execute(`DELETE FROM ${table}`);
+  }
   await execute(
     `INSERT INTO users (id, google_sub, email, name, email_verified)
      VALUES (?, ?, ?, ?, 1)`,
@@ -32,7 +39,10 @@ beforeEach(async () => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await closeTursoClient();
+  if (databaseUrl === undefined) delete process.env.TURSO_DATABASE_URL;
+  else process.env.TURSO_DATABASE_URL = databaseUrl;
   delete process.env.STRIPE_SECRET_KEY;
   delete process.env.STRIPE_WEBHOOK_SECRET;
   delete process.env.STRIPE_PRICE_GO;
@@ -41,17 +51,18 @@ afterEach(() => {
 
 function subscriptionEvent(
   type: string,
-  opts: { status?: string; periodEnd?: number; created?: number } = {}
+  opts: { status?: string; periodEnd?: number; created?: number; subscriptionId?: string; customer?: string; price?: string; live?: boolean } = {}
 ) {
   return {
-    id: "evt_1",
+    id: `evt_${type}_${opts.created ?? 0}_${opts.subscriptionId ?? "sub_1"}`,
+    livemode: opts.live ?? false,
     type,
     created: opts.created ?? 1_700_000_000,
     data: {
       object: {
-        id: "sub_1",
+        id: opts.subscriptionId ?? "sub_1",
         object: "subscription",
-        customer: CUSTOMER,
+        customer: opts.customer ?? CUSTOMER,
         status: opts.status ?? "active",
         metadata: { user_id: USER },
         items: {
@@ -60,7 +71,7 @@ function subscriptionEvent(
               id: "si_1",
               object: "subscription_item",
               current_period_end: opts.periodEnd ?? 1_700_086_400,
-              price: { id: GO_PRICE, object: "price" },
+              price: { id: opts.price ?? GO_PRICE, object: "price" },
             },
           ],
         },
@@ -70,7 +81,7 @@ function subscriptionEvent(
 }
 
 async function deliver(event: unknown, signature?: string) {
-  const payload = JSON.stringify(event);
+  const payload = JSON.stringify({ livemode: false, ...(event as object) }, null, 2);
   const header =
     signature ??
     stripe.webhooks.generateTestHeaderString({ payload, secret: SECRET });
@@ -130,9 +141,9 @@ describe("POST /api/billing/webhook", () => {
     await deliver(subscriptionEvent("customer.subscription.updated", { created: 1_700_001_000 }));
     expect((await planRow())?.plan_id).toBeNull();
 
-    // A genuinely newer one does restore it.
+    // The retired subscription cannot be restored by a later event.
     await deliver(subscriptionEvent("customer.subscription.updated", { created: 1_700_003_000 }));
-    expect((await planRow())?.plan_id).toBe("go");
+    expect((await planRow())?.plan_id).toBeNull();
   });
 
   it("keeps the plan when checkout arrives after the subscription", async () => {
@@ -170,7 +181,7 @@ describe("POST /api/billing/webhook", () => {
   });
 
   it("rejects a payload signed with the wrong secret", async () => {
-    const payload = JSON.stringify(subscriptionEvent("customer.subscription.created"));
+    const payload = JSON.stringify(subscriptionEvent("customer.subscription.created"), null, 2);
     const header = stripe.webhooks.generateTestHeaderString({
       payload,
       secret: "whsec_wrong",
@@ -206,19 +217,22 @@ describe("POST /api/billing/webhook", () => {
     expect((await planRow())?.plan_id).toBeNull();
   });
 
-  it("lets the first same-second event win, so a replay cannot undo a deletion", async () => {
-    // Stripe's `created` is second-granularity and one purchase produces
-    // several events in the same second, delivered in any order. A deleted
-    // event and a replayed active update sharing that second must not
-    // see-saw the plan.
-    const at = 1_700_005_000;
-    await deliver(subscriptionEvent("customer.subscription.created", { created: at }));
+  it("lets same-second cancellation supersede an active event", async () => {
+    const created = 1_700_005_000;
+    const active = subscriptionEvent("customer.subscription.created", { created });
+    const deleted = subscriptionEvent("customer.subscription.deleted", { created });
+    await deliver(active);
     expect((await planRow())?.plan_id).toBe("go");
-    await deliver(subscriptionEvent("customer.subscription.deleted", { created: at }));
-    expect((await planRow())?.plan_id).toBe("go");
-    await deliver(subscriptionEvent("customer.subscription.updated", { created: at + 1 }));
-    expect((await planRow())?.plan_id).toBe("go");
-    await deliver(subscriptionEvent("customer.subscription.deleted", { created: at + 2 }));
+    await deliver(deleted);
+    await deliver(active);
+    expect((await planRow())?.plan_id).toBeNull();
+
+  });
+
+  it("keeps a cancellation delivered first even when the active event shares its timestamp", async () => {
+    const created = 1_700_005_000;
+    await deliver(subscriptionEvent("customer.subscription.deleted", { created }));
+    await deliver(subscriptionEvent("customer.subscription.created", { created }));
     expect((await planRow())?.plan_id).toBeNull();
   });
 
@@ -288,5 +302,138 @@ describe("POST /api/billing/webhook", () => {
       plan_id: "go",
       plan_renews_at: 1_700_086_400,
     });
+  });
+
+  it("ignores other-mode events before deduplication", async () => {
+    const live = subscriptionEvent("customer.subscription.created", { live: true });
+    expect(await (await deliver(live)).json()).toMatchObject({ ignored: true });
+    expect((await planRow())?.plan_id).toBeNull();
+    expect(await queryOne("SELECT event_id FROM stripe_events")).toBeNull();
+    await deliver({ ...live, livemode: false });
+    expect((await planRow())?.plan_id).toBe("go");
+  });
+
+  it("reports a missing owner once and does not report stale or duplicate events", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const missing = subscriptionEvent("customer.subscription.created", { customer: "cus_unknown", created: 1 });
+      (missing.data.object as Record<string, unknown>).metadata = {};
+      await deliver(missing);
+      await deliver(missing);
+      const present = subscriptionEvent("customer.subscription.created", { created: 3 });
+      await deliver(present);
+      await deliver(present);
+      await deliver(subscriptionEvent("customer.subscription.updated", { created: 2 }));
+      await deliver(subscriptionEvent("customer.subscription.updated", { customer: "cus_wrong", created: 4 }));
+      expect(warn.mock.calls.filter(([msg]) => String(msg).includes("NO_MATCH"))).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("rolls back the event ledger when the account write fails", async () => {
+    const event = subscriptionEvent("customer.subscription.created");
+    await execute("CREATE TRIGGER fail_billing BEFORE UPDATE ON users BEGIN SELECT RAISE(ABORT, 'write failed'); END");
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect((await deliver(event)).status).toBe(500);
+    } finally {
+      log.mockRestore();
+    }
+    expect(await queryOne("SELECT event_id FROM stripe_events")).toBeNull();
+    await execute("DROP TRIGGER fail_billing");
+    expect((await deliver(event)).status).toBe(200);
+    expect((await planRow())?.plan_id).toBe("go");
+    await deliver({ ...event, created: event.created + 1, data: { object: { ...event.data.object, status: "paused" } } });
+    expect((await planRow())?.plan_id).toBe("go");
+  });
+
+  it("keeps paid-through access during collection problems and restores it on payment", async () => {
+    const at = 1_700_000_000;
+    const end = at + 1000;
+    await deliver(subscriptionEvent("customer.subscription.created", { created: at, periodEnd: end }));
+    const invoice = (type: string, created: number) => ({ id: type, type, created, data: { object: {
+      customer: CUSTOMER, subscription: "sub_1", lines: { data: [{ price: GO_PRICE, period: { end: end + 1000 } }] },
+    } } });
+    for (const [index, type] of ["invoice.payment_failed", "invoice.payment_action_required"].entries()) {
+      await deliver(invoice(type, at + 1 + index));
+      expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", renewsAt: end, paymentFailed: true });
+    }
+    await deliver(subscriptionEvent("customer.subscription.updated", { created: at + 3, status: "past_due", periodEnd: end + 1000 }));
+    await deliver(subscriptionEvent("customer.subscription.updated", { created: at + 4, periodEnd: end + 1000 }));
+    expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", renewsAt: end, paymentFailed: true });
+    expect((await getPlan(USER, end * 1000 - 1)).id).toBe("go");
+    expect((await getPlan(USER, end * 1000)).id).toBe("standard");
+    await deliver(invoice("invoice.paid", at + 4));
+    expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", renewsAt: end + 1000, paymentFailed: false });
+  });
+
+  it("handles upgrades, downgrades, explicit and period-end cancellation, pause and resume", async () => {
+    const at = 1_700_000_000;
+    const end = at + 1000;
+    await deliver(subscriptionEvent("customer.subscription.created", { created: at, periodEnd: end }));
+    await deliver(subscriptionEvent("customer.subscription.updated", { created: at + 1, periodEnd: end, price: "price_premium_test" }));
+    expect((await getPlan(USER, at * 1000)).id).toBe("premium");
+    const downgrade = subscriptionEvent("customer.subscription.updated", { created: at + 2, periodEnd: end });
+    Object.assign(downgrade.data.object, { cancel_at: end - 100 });
+    await deliver(downgrade);
+    expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", renewsAt: end, cancelAt: end - 100 });
+    expect(await getPlanIdNoMigrate(USER, (end - 100) * 1000)).toBe("standard");
+    const periodEnd = subscriptionEvent("customer.subscription.updated", { created: at + 3, periodEnd: end });
+    Object.assign(periodEnd.data.object, { cancel_at_period_end: true });
+    await deliver(periodEnd);
+    expect(await getBillingAccount(USER)).toMatchObject({ cancelAt: end });
+    await deliver(subscriptionEvent("customer.subscription.paused", { created: at + 4, periodEnd: end }));
+    expect(await getBillingAccount(USER)).toMatchObject({ planId: null, status: "paused" });
+    await deliver(subscriptionEvent("customer.subscription.resumed", { created: at + 5, periodEnd: end }));
+    expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", status: "active", cancelAt: null });
+  });
+
+  it("preserves manual grants through checkout, termination and stale customer replacement", async () => {
+    const at = 1_700_000_000;
+    await execute("UPDATE users SET plan_id = 'premium', plan_renews_at = ? WHERE id = ?", [at + 500, USER]);
+    await bindBillingCustomer(USER, 0, CUSTOMER);
+    expect(await getBillingAccount(USER)).toMatchObject({ planId: null, customerId: CUSTOMER });
+    await deliver(subscriptionEvent("customer.subscription.created", { created: at, periodEnd: at + 1000 }));
+    expect(await getPlanIdNoMigrate(USER, at * 1000)).toBe("premium");
+    expect((await getPlan(USER, (at + 500) * 1000)).id).toBe("go");
+    await deliver(subscriptionEvent("customer.subscription.deleted", { created: at + 1 }));
+    expect(await getPlanIdNoMigrate(USER, at * 1000)).toBe("premium");
+    await execute("UPDATE users SET billing_checkout_attempt = 'old', billing_checkout_plan = 'go', billing_checkout_origin = 'old', billing_checkout_session_id = 'old' WHERE id = ?", [USER]);
+    await clearBillingCustomer(USER, CUSTOMER);
+    expect(await getBillingAccount(USER)).toMatchObject({ customerId: null, customerGeneration: 1, subscriptionId: null, planId: null, renewsAt: null, status: null, cancelAt: null, paymentFailed: false, checkoutAttempt: null, checkoutPlan: null, checkoutOrigin: null, checkoutSessionId: null });
+    await deliver(subscriptionEvent("customer.subscription.updated", { created: at + 2 }));
+    await bindBillingCustomer(USER, 0, "cus_new");
+    expect((await getBillingAccount(USER))?.customerId).toBeNull();
+    await bindBillingCustomer(USER, 1, "cus_new");
+    await deliver(subscriptionEvent("customer.subscription.created", { created: at + 3, subscriptionId: "sub_new", customer: "cus_new" }));
+    await deliver(subscriptionEvent("customer.subscription.deleted", { created: at + 4 }));
+    expect(await getBillingAccount(USER)).toMatchObject({ subscriptionId: "sub_new", customerId: "cus_new", planId: "go" });
+    expect(await getPlanIdNoMigrate(USER, at * 1000)).toBe("premium");
+  });
+
+  it("rejects events from superseded checkout attempts and customer generations", async () => {
+    await bindBillingCustomer(USER, 0, CUSTOMER);
+    await execute("UPDATE users SET billing_checkout_attempt = 'current' WHERE id = ?", [USER]);
+    for (const [index, generation, attempt] of [
+      [1, "0", "old"], [2, "1", "current"], [3, "0", "current"],
+    ] as const) {
+      const event = subscriptionEvent("customer.subscription.created", { created: index });
+      Object.assign(event.data.object.metadata, {
+        billing_customer_generation: generation,
+        billing_checkout_attempt: attempt,
+      });
+      const response = await deliver(event);
+      expect(response.status).toBe(200);
+      expect((await planRow())?.plan_id).toBe(index === 3 ? "go" : null);
+    }
+  });
+
+  it("rejects a newer update for a retired subscription on the same customer", async () => {
+    await deliver(subscriptionEvent("customer.subscription.created", { created: 100 }));
+    await deliver(subscriptionEvent("customer.subscription.deleted", { created: 101 }));
+    await deliver(subscriptionEvent("customer.subscription.created", { created: 102, subscriptionId: "sub_new" }));
+    await deliver(subscriptionEvent("customer.subscription.updated", { created: 103, price: "price_premium_test" }));
+    expect(await getBillingAccount(USER)).toMatchObject({ subscriptionId: "sub_new", planId: "go" });
   });
 });

@@ -1,266 +1,180 @@
-/**
- * Nobody should reach Stripe without an account to grant the plan to, and a
- * portal must not open a new customer for someone who never paid. Those two
- * refusals sit in front of the network, so they are cheap to pin here.
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execute } from "@/lib/turso";
-import { ensureBillingSchema } from "@/lib/billing/store";
-import { resetDatabase, buildRequest } from "@/test/harness";
+import { ensureBillingSchema, getBillingAccount, getPlan } from "@/lib/billing/store";
+import { buildRequest, resetDatabase, SIGNED_IN_A } from "@/test/harness";
+import { POST as checkout } from "./checkout/route";
+import { POST as portal } from "./portal/route";
 
-const stripeStub = vi.hoisted(() => ({
-  // Pages of subscriptions.list, in call order.
-  subscriptionPages: [] as { status: string; id?: string }[][],
-  subscriptionCalls: 0,
-  createdSessions: 0,
-  sessionParams: null as Record<string, unknown> | null,
-  sessionOptions: null as Record<string, unknown> | null,
-  createdCustomers: 0,
-  customerParams: null as Record<string, unknown> | null,
-  portalSessions: 0,
-  portalParams: null as Record<string, unknown> | null,
+const stripe = vi.hoisted(() => ({
+  customers: { create: vi.fn(), retrieve: vi.fn() },
+  subscriptions: { list: vi.fn() },
+  checkout: { sessions: { list: vi.fn(), listLineItems: vi.fn(), create: vi.fn(), retrieve: vi.fn(), expire: vi.fn() } },
+  billingPortal: { sessions: { create: vi.fn() } },
 }));
-
 vi.mock("@/lib/billing/stripe", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/billing/stripe")>();
-  return {
-    ...actual,
-    // The network is faked, not the configuration: a missing key still has to
-    // be the same 503 the real client raises.
-    stripeClient: () => {
-      if (!process.env.STRIPE_SECRET_KEY?.trim()) return actual.stripeClient();
-      return {
-        subscriptions: {
-          list: async () => {
-            const page = stripeStub.subscriptionPages[stripeStub.subscriptionCalls] ?? [];
-            stripeStub.subscriptionCalls += 1;
-            return {
-              data: page.map((s, i) => ({ id: `sub_${stripeStub.subscriptionCalls}_${i}`, ...s })),
-              has_more: stripeStub.subscriptionCalls < stripeStub.subscriptionPages.length,
-            };
-          },
-        },
-        customers: {
-          create: async (params: Record<string, unknown>) => {
-            stripeStub.createdCustomers += 1;
-            stripeStub.customerParams = params;
-            return { id: "cus_created_test" };
-          },
-        },
-        checkout: {
-          sessions: {
-            create: async (params: Record<string, unknown>, options?: Record<string, unknown>) => {
-              stripeStub.createdSessions += 1;
-              stripeStub.sessionParams = params;
-              stripeStub.sessionOptions = options ?? null;
-              return { url: "https://checkout.stripe.test/session" };
-            },
-          },
-        },
-        billingPortal: {
-          sessions: {
-            create: async (params: Record<string, unknown>) => {
-              stripeStub.portalSessions += 1;
-              stripeStub.portalParams = params;
-              return { url: "https://billing.stripe.test/portal" };
-            },
-          },
-        },
-      } as unknown as ReturnType<typeof actual.stripeClient>;
-    },
-  };
+  return { ...actual, stripeClient: () => process.env.STRIPE_SECRET_KEY ? stripe : actual.stripeClient() };
 });
 
-const USER = "user_" + "a".repeat(32);
-const ANON = "anon_" + "b".repeat(32);
+const USER = SIGNED_IN_A;
+const ANON = `anon_${"b".repeat(32)}`;
+const goInput = { plan: "go" };
+const price = "price_go_test";
+const checkoutUrl = "https://checkout.stripe.test/session";
+const portalUrl = "https://billing.stripe.test/portal";
+const openSession = { id: "cs_open", status: "open", mode: "subscription", url: checkoutUrl };
+const missing = Object.assign(new Error("No such customer"), { code: "resource_missing", param: "customer" });
 
 beforeEach(async () => {
-  stripeStub.subscriptionPages = [];
-  stripeStub.subscriptionCalls = 0;
-  stripeStub.createdSessions = 0;
-  stripeStub.sessionParams = null;
-  stripeStub.sessionOptions = null;
-  stripeStub.createdCustomers = 0;
-  stripeStub.customerParams = null;
-  stripeStub.portalSessions = 0;
-  stripeStub.portalParams = null;
-  process.env.STRIPE_SECRET_KEY = "sk_test_dummy";
-  process.env.STRIPE_PRICE_GO = "price_go_test";
-  process.env.STRIPE_PRICE_PREMIUM = "price_premium_test";
+  vi.resetAllMocks();
+  vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_fixture");
+  vi.stubEnv("STRIPE_PRICE_GO", price);
+  vi.stubEnv("STRIPE_PRICE_PREMIUM", "price_premium_test");
+  vi.stubEnv("STRIPE_AUTOMATIC_TAX", "");
+  stripe.customers.create.mockResolvedValue({ id: "cus_created_test" });
+  stripe.customers.retrieve.mockImplementation(async (id) => ({ id }));
+  stripe.subscriptions.list.mockReturnValue([]);
+  stripe.checkout.sessions.list.mockReturnValue([]);
+  stripe.checkout.sessions.create.mockResolvedValue(openSession);
+  stripe.checkout.sessions.retrieve.mockResolvedValue(openSession);
+  stripe.billingPortal.sessions.create.mockResolvedValue({ url: portalUrl });
   await resetDatabase();
 });
 
-afterEach(() => {
-  delete process.env.STRIPE_SECRET_KEY;
-  delete process.env.STRIPE_PRICE_GO;
-  delete process.env.STRIPE_PRICE_PREMIUM;
-});
+afterEach(() => vi.unstubAllEnvs());
 
-async function seedUser(customerId: string | null) {
+async function seedUser(customerId: string | null, planId: string | null = null) {
   await ensureBillingSchema();
   await execute(
-    `INSERT INTO users (id, google_sub, email, name, email_verified, billing_customer_id)
-     VALUES (?, ?, ?, ?, 1, ?)`,
-    [USER, `sub-${USER}`, "ada@example.com", "Ada", customerId]
+    `INSERT INTO users (id, google_sub, email, name, email_verified, billing_customer_id, plan_id, plan_renews_at)
+     VALUES (?, ?, ?, ?, 1, ?, ?, unixepoch() + 3600)`,
+    [USER, `sub-${USER}`, "ada@example.com", "Ada", customerId, planId]
   );
 }
 
+async function startCheckout(body: unknown = goInput, userId = USER) {
+  return checkout(await buildRequest("/api/billing/checkout", { userId, body }));
+}
+
+async function startPortal(body: unknown = {}, userId = USER) {
+  return portal(await buildRequest("/api/billing/portal", { userId, body }));
+}
+
 describe("POST /api/billing/checkout", () => {
-  // The first dynamic import in the file pays the route's load cost
-  // (turso, stripe stub), which under parallel CI load can exceed the 5s
-  // default on a slow runner. The refusal itself is immediate.
-  it("refuses an anonymous session", { timeout: 20_000 }, async () => {
-    const { POST } = await import("./checkout/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/checkout", {
-        userId: ANON,
-        body: { plan: "go" },
-      })
-    );
-    expect(response.status).toBe(401);
+  it("refuses anonymous requests and unknown plans", async () => {
+    expect((await startCheckout(goInput, ANON)).status).toBe(401);
+    expect((await startCheckout({ plan: "platinum" })).status).toBe(400);
+    expect(stripe.customers.create).not.toHaveBeenCalled();
   });
 
-  it("refuses a plan it does not sell before calling Stripe", async () => {
+  it("returns 503 when Stripe is unconfigured", async () => {
     await seedUser(null);
-    const { POST } = await import("./checkout/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/checkout", {
-        userId: USER,
-        body: { plan: "platinum" },
-      })
-    );
-    expect(response.status).toBe(400);
+    vi.stubEnv("STRIPE_SECRET_KEY", "");
+    expect((await startCheckout()).status).toBe(503);
   });
 
-  it("is a 503 when no Stripe key is configured", async () => {
-    await seedUser(null);
-    delete process.env.STRIPE_SECRET_KEY;
-    const { POST } = await import("./checkout/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/checkout", {
-        userId: USER,
-        body: { plan: "go" },
-      })
-    );
-    expect(response.status).toBe(503);
-  });
-
-  it("refuses a second subscription for a customer already being billed", async () => {
-    // Stripe would happily create one, and the person would pay twice.
-    await seedUser("cus_existing");
-    stripeStub.subscriptionPages = [[{ status: "active" }]];
-    const { POST } = await import("./checkout/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/checkout", {
-        userId: USER,
-        body: { plan: "premium" },
-      })
-    );
-    expect(response.status).toBe(409);
-    expect((await response.json()).code).toBe("ALREADY_SUBSCRIBED");
-  });
-
-  it("lets a cancelled customer subscribe again", async () => {
-    await seedUser("cus_lapsed");
-    stripeStub.subscriptionPages = [[{ status: "canceled" }]];
-    const { POST } = await import("./checkout/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/checkout", {
-        userId: USER,
-        body: { plan: "go" },
-      })
-    );
-    expect(response.status).toBe(200);
-    expect((await response.json()).url).toContain("checkout.stripe.test");
-    expect(stripeStub.createdSessions).toBe(1);
-  });
-
-  it("creates the customer server-side when none is stored, never customer_email", async () => {
-    // `customer_email` would let Stripe mint a duplicate customer whenever
-    // the bind webhook had not landed, invisible to every other check.
-    await seedUser(null);
-    const { POST } = await import("./checkout/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/checkout", {
-        userId: USER,
-        body: { plan: "go" },
-      })
-    );
-    expect(response.status).toBe(200);
-    expect(stripeStub.createdCustomers).toBe(1);
-    expect(stripeStub.customerParams).toMatchObject({
-      email: "ada@example.com",
-      metadata: { user_id: USER },
+  it("saves the customer before creating Checkout and preserves a manual grant", async () => {
+    await seedUser(null, "premium");
+    stripe.checkout.sessions.create.mockImplementation(async () => {
+      expect((await getBillingAccount(USER))?.customerId).toBe("cus_created_test");
+      return openSession;
     });
-    expect(stripeStub.sessionParams).toMatchObject({
+    expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
+    expect(stripe.customers.create).toHaveBeenCalledWith({ metadata: { user_id: USER } }, expect.anything());
+    expect(stripe.checkout.sessions.create.mock.calls[0][0]).toMatchObject({
+      mode: "subscription",
       customer: "cus_created_test",
       client_reference_id: USER,
-      metadata: { user_id: USER },
       subscription_data: { metadata: { user_id: USER } },
+      success_url: "http://localhost/dashboard?upgraded=1",
     });
-    expect(stripeStub.sessionParams).not.toHaveProperty("customer_email");
+    expect(stripe.checkout.sessions.create.mock.calls[0][0]).not.toHaveProperty("payment_method_types");
+    expect(stripe.checkout.sessions.create.mock.calls[0][0]).not.toHaveProperty("automatic_tax");
+    expect((await getPlan(USER)).id).toBe("premium");
+    expect(await (await startPortal()).json()).toEqual({ url: portalUrl });
   });
 
-  it("sends an idempotency key so a double-tap opens one session", async () => {
-    await seedUser(null);
-    const { POST } = await import("./checkout/route");
-    await POST(
-      await buildRequest("http://localhost/api/billing/checkout", {
-        userId: USER,
-        body: { plan: "premium" },
-      })
-    );
-    expect(stripeStub.sessionOptions).toEqual({
-      idempotencyKey: `checkout-${USER}-premium`,
-    });
+  it("reuses an open same-price session, including one created before the reservation", async () => {
+    await seedUser("cus_existing");
+    stripe.checkout.sessions.list.mockReturnValue([openSession]);
+    stripe.checkout.sessions.listLineItems.mockResolvedValue({ data: [{ price: { id: price } }] });
+    expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
+    expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
   });
 
-  it("finds a live subscription on a later page", async () => {
-    await seedUser("cus_paged");
-    stripeStub.subscriptionPages = [
-      Array.from({ length: 3 }, () => ({ status: "canceled" })),
-      [{ status: "active" }],
-    ];
-    const { POST } = await import("./checkout/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/checkout", {
-        userId: USER,
-        body: { plan: "go" },
-      })
-    );
-    expect(response.status).toBe(409);
-    expect(stripeStub.subscriptionCalls).toBe(2);
+  it("uses one Stripe attempt key for concurrent clicks and rotates it after expiration", async () => {
+    await seedUser("cus_existing");
+    const requests = await Promise.all([startCheckout(), startCheckout()]);
+    expect(await Promise.all(requests.map((result) => result.json()))).toEqual([{ url: checkoutUrl }, { url: checkoutUrl }]);
+    const keys = () => stripe.checkout.sessions.create.mock.calls.map(([, options]) => options.idempotencyKey);
+    expect(new Set(keys()).size).toBe(1);
+    stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ ...openSession, status: "expired" });
+    stripe.checkout.sessions.create.mockResolvedValueOnce({ ...openSession, id: "cs_next", url: `${checkoutUrl}/next` });
+    expect(await (await startCheckout()).json()).toEqual({ url: `${checkoutUrl}/next` });
+    expect(new Set(keys()).size).toBe(2);
+  });
+
+  it("expires the open session before offering another tier", async () => {
+    await seedUser("cus_existing");
+    expect((await startCheckout()).status).toBe(200);
+    stripe.checkout.sessions.create.mockResolvedValueOnce({ ...openSession, id: "cs_new" });
+    stripe.checkout.sessions.retrieve.mockResolvedValueOnce(openSession)
+      .mockResolvedValueOnce({ ...openSession, status: "expired" });
+    expect((await startCheckout({ plan: "premium" })).status).toBe(200);
+    expect(stripe.checkout.sessions.expire).toHaveBeenCalledWith(openSession.id);
+    expect(stripe.checkout.sessions.expire.mock.invocationCallOrder[0]).toBeLessThan(stripe.checkout.sessions.create.mock.invocationCallOrder[1]);
+  });
+
+  it("opens the portal for a live subscription, even past due", async () => {
+    await seedUser("cus_existing");
+    stripe.subscriptions.list.mockReturnValue((async function* () {
+      yield { status: "canceled" };
+      yield { status: "past_due" };
+    })());
+    expect(await (await startCheckout()).json()).toEqual({ url: portalUrl });
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("replaces a stale-mode customer and enables tax only when opted in", async () => {
+    await seedUser("cus_stale", "go");
+    stripe.customers.retrieve.mockRejectedValueOnce(missing);
+    vi.stubEnv("STRIPE_AUTOMATIC_TAX", "1");
+    expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
+    expect((await getBillingAccount(USER))?.customerId).toBe("cus_created_test");
+    expect((await getPlan(USER)).id).toBe("standard");
+    expect(stripe.checkout.sessions.create.mock.calls[0][0]).toMatchObject({
+      automatic_tax: { enabled: true },
+      billing_address_collection: "required",
+      customer_update: { address: "auto", name: "auto" },
+      tax_id_collection: { enabled: true },
+    });
   });
 });
 
 describe("POST /api/billing/portal", () => {
-  it("refuses an anonymous session", async () => {
-    const { POST } = await import("@/app/api/billing/portal/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/portal", { userId: ANON, body: {} })
-    );
-    expect(response.status).toBe(401);
-  });
-
-  it("does not open a customer for someone with no subscription", async () => {
+  it("requires a signed-in customer", async () => {
     await seedUser(null);
-    const { POST } = await import("@/app/api/billing/portal/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/portal", { userId: USER, body: {} })
-    );
-    expect(response.status).toBe(400);
-    expect((await response.json()).code).toBe("NO_BILLING_ACCOUNT");
+    expect((await startPortal({}, ANON)).status).toBe(401);
+    expect((await startPortal()).status).toBe(400);
+    expect(stripe.customers.create).not.toHaveBeenCalled();
   });
 
-  it("opens the portal for the stored customer", async () => {
+  it("uses the account-owned subscription and fixed return path", async () => {
     await seedUser("cus_portal");
-    const { POST } = await import("@/app/api/billing/portal/route");
-    const response = await POST(
-      await buildRequest("http://localhost/api/billing/portal", { userId: USER, body: {} })
-    );
-    expect(response.status).toBe(200);
-    expect((await response.json()).url).toContain("billing.stripe.test");
-    expect(stripeStub.portalParams).toMatchObject({ customer: "cus_portal" });
+    stripe.subscriptions.list.mockReturnValue([{ id: "sub_owned", status: "active" }]);
+    expect(await (await startPortal({ flow: "subscription_cancel", subscription: "sub_other" })).json()).toEqual({ url: portalUrl });
+    expect(stripe.billingPortal.sessions.create).toHaveBeenCalledWith({
+      customer: "cus_portal",
+      return_url: "http://localhost/pricing",
+      flow_data: { type: "subscription_cancel", subscription_cancel: { subscription: "sub_owned" } },
+    });
+  });
+
+  it("clears a missing customer and prompts the user to choose a plan", async () => {
+    await seedUser("cus_stale");
+    stripe.customers.retrieve.mockRejectedValueOnce(missing);
+    expect((await startPortal()).status).toBe(400);
+    expect((await getBillingAccount(USER))?.customerId).toBeNull();
   });
 });
