@@ -125,11 +125,11 @@ function chapterPoints(sections: OutlineSection[]): ChapterPoint[] {
   return points;
 }
 
-function roundFraction(value: number): number {
+export function roundFraction(value: number): number {
   return Math.round(Math.min(1, Math.max(0, value)) * 10000) / 10000;
 }
 
-function roundSeconds(value: number): number {
+export function roundSeconds(value: number): number {
   return Math.round(Math.max(0, value) * 1000) / 1000;
 }
 
@@ -535,17 +535,33 @@ export function playbackTreeFromCharStarts(
   }));
 }
 
-function secondsAtChar(
+/**
+ * The section that contains a character offset. The first section that ends
+ * after the char. A char in the gap between two relocated sections (their
+ * paragraph break) belongs to the next one.
+ */
+export function sectionIndexAtChar(
+  charStart: number,
+  sections: ReadonlyArray<{ charStart: number; charEnd: number }>
+): number | null {
+  let sectionIndex = sections.findIndex((section) => charStart < section.charEnd);
+  if (sectionIndex < 0) sectionIndex = sections.length - 1;
+  return sectionIndex < 0 ? null : sectionIndex;
+}
+
+/**
+ * Book-clock seconds for a character offset. Finds the section that contains
+ * the offset and interpolates the position inside that section. A section
+ * without a start in `sectionStarts` returns null.
+ */
+export function secondsAtChar(
   charStart: number,
   sections: Array<{ charStart: number; charEnd: number; text?: string }>,
   sectionStarts: number[],
   totalSeconds: number
 ): number | null {
-  // The first section that ends after the char. A char in the gap between
-  // two relocated sections (their paragraph break) belongs to the next one.
-  let sectionIndex = sections.findIndex((section) => charStart < section.charEnd);
-  if (sectionIndex < 0) sectionIndex = sections.length - 1;
-  if (sectionIndex < 0) return null;
+  const sectionIndex = sectionIndexAtChar(charStart, sections);
+  if (sectionIndex == null) return null;
   const start = sectionStarts[sectionIndex];
   if (typeof start !== "number" || !Number.isFinite(start)) return null;
   const section = sections[sectionIndex]!;

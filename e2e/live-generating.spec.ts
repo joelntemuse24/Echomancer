@@ -379,6 +379,53 @@ test("the section count keeps updating while audio is playing", async ({ page })
 });
 
 
+for (const mobile of [false, true]) {
+  test.describe(mobile ? "titled chapters on mobile" : "titled chapters on desktop", () => {
+    test.use(mobile ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 850 } });
+
+    test("plays rendered chapters and keeps the shell in sync across finalization", async ({ page }) => {
+      const server = await startLiveGeneratingServer({ initialReady: 7, total: 10, growMs: 0, titledChapters: true });
+      try {
+        await page.goto(server.url);
+        const click = async (name: RegExp) => {
+          const button = page.getByRole("button", { name }).first();
+          if (mobile) await button.tap({ force: true });
+          else await button.click({ force: true });
+        };
+        await click(/^Play$/);
+        await expect.poll(() => elementSrc(page)).toMatch(/^blob:/);
+        await click(/^Pause$/);
+        await click(/^Opening ·|^Chapters/);
+        const resolution = page.getByRole("button", { name: /The Resolution/ });
+        await expect(resolution).toBeDisabled();
+        await click(/The Investigation/);
+        await expect.poll(async () => {
+          const { t, paused } = await bookTime(page);
+          return !paused && t >= 59 && t < 63;
+        }).toBe(true);
+        await click(/^Pause$/);
+        await page.getByRole("button", { name: "Open fixture queue" }).click();
+        const mini = page.getByTestId("mini-player");
+        await expect(mini).toBeVisible();
+        await mini.getByRole("button", { name: "Back 10 seconds" }).click();
+        await expect.poll(async () => Math.abs((await bookTime(page)).t - 50)).toBeLessThan(3);
+        await page.getByRole("button", { name: "Return to fixture player" }).click();
+        server.finish();
+        if (!(await resolution.isVisible())) await click(/^(Opening|The Investigation|Chapters)/);
+        await expect(resolution).toBeEnabled({ timeout: 20_000 });
+        await click(/The Resolution/);
+        await expect.poll(async () => (await bookTime(page)).t).toBeGreaterThan(133);
+        await click(/^Pause$/);
+        const stopped = await bookTime(page);
+        await page.reload();
+        await expect.poll(async () => Math.abs((await bookTime(page)).t - stopped.t)).toBeLessThan(3);
+      } finally {
+        await server.close();
+      }
+    });
+  });
+}
+
 test.describe("touch live seeking", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 

@@ -2052,11 +2052,11 @@ function PlayerPageInner({ id }: { id: string }) {
     });
   };
 
-  const seekAbsolute = (bookSeconds: number) => {
+  const seekAbsolute = (bookSeconds: number, start = false) => {
     if (isStreamMode || !Number.isFinite(bookSeconds)) return;
     const liveAudio = audioRef.current;
     if (liveAudio && liveSessionAttached(liveAudio)) {
-      seekLive(liveAudio, bookSeconds);
+      seekLive(liveAudio, bookSeconds, start);
       return;
     }
     if (!bookClock) return;
@@ -2069,7 +2069,11 @@ function PlayerPageInner({ id }: { id: string }) {
     // Read before the seek. The handler installed on the shell closes over
     // an older render, and a seek can pause the element; the flag from that
     // render would start a book the listener had just paused.
-    const wasPlaying = elementIsPlaying(audioRef.current);
+    const wasPlaying = start || elementIsPlaying(audioRef.current);
+    if (start) {
+      listenerPausedRef.current = false;
+      setLivePlayIntent(audioRef.current, true);
+    }
     const span = spans.find((item) => item.index === place.sectionIndex);
     if (span) pinSection(span.index, span.startSeconds);
     rememberBookRef.current(place.bookSeconds, "seek", place.sectionIndex);
@@ -2273,8 +2277,12 @@ function PlayerPageInner({ id }: { id: string }) {
     if (audio.paused) audio.play().catch(() => {});
   };
 
-  const openChapter = (chapter: { startFraction: number; startSeconds?: number }) => {
-    if (isStreamMode) return;
+  const openChapter = (chapter: {
+    startFraction: number;
+    startSeconds?: number;
+    generating?: boolean;
+  }): void => {
+    if (isStreamMode || chapter.generating) return;
     const fraction = Math.min(1, Math.max(0, chapter.startFraction));
     const full = job?.audio_url ?? null;
     const audio = audioRef.current;
@@ -2293,7 +2301,11 @@ function PlayerPageInner({ id }: { id: string }) {
           ? fraction * totalDur
           : null;
     if (audio && liveSessionAttached(audio) && targetSeconds != null) {
-      seekLive(audio, targetSeconds);
+      seekLive(audio, targetSeconds, true);
+      return;
+    }
+    if (bookClock && job?.status !== "ready" && chapter.startSeconds != null) {
+      seekAbsolute(chapter.startSeconds, true);
       return;
     }
     const pending = {
@@ -2605,8 +2617,10 @@ function PlayerPageInner({ id }: { id: string }) {
     return true;
   };
 
-  const chapterSource =
-    job && job.status === "ready" && !isStreamMode ? (job.chapters ?? null) : null;
+  // Generating books carry titled chapters too; the server marks chapters
+  // whose sections are not rendered as generating and leaves off their time,
+  // so the player never scales a placeholder fraction by the loaded prefix.
+  const chapterSource = job && !isStreamMode ? (job.chapters ?? null) : null;
   const chapterDuration =
     job?.status === "ready" &&
     typeof job.duration_seconds === "number" &&

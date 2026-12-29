@@ -275,4 +275,46 @@ describe("prepared chapter navigation", () => {
     expect(first.next?.title).toBe("Second");
     expect(second.next?.title).toBe("Third");
   });
+
+  it("lists a generating chapter disabled, with no time, and never from its fraction", () => {
+    const chapters: PlayerChapter[] = [
+      { title: "Rendered", startSeconds: 0, startFraction: 0 },
+      { title: "Later", startFraction: 0.9, generating: true },
+    ];
+    const view = prepareChapterView(chapters, 30)(0);
+    expect(view.enabled).toBe(true);
+    expect(view.rows[0]?.generating).toBe(false);
+    expect(view.rows[0]?.start).toBe(0);
+    const later = view.rows[1]!;
+    expect(later.generating).toBe(true);
+    expect(later.start).toBe(0);
+    expect(later.length).toBe(0);
+    // The placeholder fraction must never be scaled by the loaded duration.
+    expect(later.label).not.toContain("0:27");
+    expect(later.label).toMatch(/generating/i);
+    // Skip targets and scrubber ticks leave the unrendered chapter out.
+    expect(view.next).toBeNull();
+    expect(view.ticks.map((tick) => tick.title)).toEqual(["Rendered"]);
+    expect(chapterView(chapters, 0, 30).activeId).toBe("0");
+  });
+
+  it("keeps nested generating chapters nested and labelled as generating", () => {
+    const chapters: PlayerChapter[] = [
+      {
+        title: "Part One",
+        startSeconds: 0,
+        startFraction: 0,
+        children: [
+          { title: "Inner Ready", startSeconds: 0, startFraction: 0 },
+          { title: "Inner Later", startFraction: 0.8, generating: true },
+        ],
+      },
+    ];
+    const view = chapterView(chapters, 0, 20);
+    expect(view.rows[0]?.children[0]?.generating).toBe(false);
+    expect(view.rows[0]?.children[1]?.generating).toBe(true);
+    expect(view.rows[0]?.children[1]?.label).toBe(
+      "Chapter 1 of 1, Part One: Inner Later, generating"
+    );
+  });
 });

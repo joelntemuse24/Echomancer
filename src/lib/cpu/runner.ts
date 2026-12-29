@@ -49,6 +49,7 @@ import { execute, executeBatch, queryOne } from "@/lib/turso";
 import { isPlayableBookPath, materializeFullAudiobook } from "@/lib/tts/concat-audio";
 import { PLAYBACK_CHAPTERS_NAME, SECTION_STARTS_NAME } from "@/lib/tts/frozen-script";
 import { syncLiveSectionPlaylist } from "@/lib/tts/live-join";
+import { finalizedChapterPath, persistFinalizedChapters } from "@/lib/player/ready-chapters";
 import { chapterOverlayPath } from "@/lib/tts/chapter-overlay";
 import { parseSegmentMap } from "@/lib/tts/section-index";
 import { masterSectionBuffer } from "@/lib/tts/section-master";
@@ -236,6 +237,9 @@ async function executeConcat(row: CpuTaskRow, owner: string): Promise<CpuRunResu
       ? storedPath
       : null;
   const estimatedDuration = segments.reduce((sum, segment) => sum + (segment.durationSeconds ?? 0), 0);
+  if (playable) {
+    await persistFinalizedChapters(jobId, produced, JSON.stringify(segments), measuredDuration ?? (estimatedDuration || null));
+  }
   // Publish the exact output recorded by the live claim in this write batch.
   const thisCompletion = `EXISTS (SELECT 1 FROM cpu_tasks WHERE id = ? AND status = 'done' AND output_path = ?)`;
   const [completion] = await executeBatch([
@@ -269,6 +273,7 @@ async function executeConcat(row: CpuTaskRow, owner: string): Promise<CpuRunResu
       `${outputPrefix}/${PLAYBACK_CHAPTERS_NAME}`,
       `${outputPrefix}/${SECTION_STARTS_NAME}`,
       chapterOverlayPath(jobId, produced),
+      finalizedChapterPath(produced),
     ];
     await Promise.all(outputs.map((path) => deleteFile(path).catch(() => undefined)));
     if (await jobStopped(jobId)) throw new Error("job cancelled before concat");

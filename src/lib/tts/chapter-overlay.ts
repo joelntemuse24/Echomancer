@@ -10,6 +10,11 @@
  */
 
 import { deleteFile, downloadFile, uploadFile } from "@/lib/storage";
+import {
+  CHAPTER_CACHE_HIT_TTL_MS,
+  CHAPTER_CACHE_MAX_JOBS,
+  CHAPTER_CACHE_MISS_TTL_MS,
+} from "@/lib/player/chapter-serve-cache";
 import { query, queryOne } from "@/lib/turso";
 import { loadFrozenSectionOutline, sectionStartsPath } from "@/lib/tts/frozen-script";
 import { parseSegmentMap } from "@/lib/tts/section-index";
@@ -108,9 +113,9 @@ export function parseChapterOverlay(raw: string): ChapterOverlay | null {
  * overlay must not pay a storage GET per poll, and a written overlay is
  * visible to the same process immediately.
  */
-const OVERLAY_CACHE_MAX_JOBS = 64;
-const OVERLAY_MISS_TTL_MS = 30_000;
-const OVERLAY_HIT_TTL_MS = 5 * 60_000;
+const OVERLAY_CACHE_MAX_JOBS = CHAPTER_CACHE_MAX_JOBS;
+const OVERLAY_MISS_TTL_MS = CHAPTER_CACHE_MISS_TTL_MS;
+const OVERLAY_HIT_TTL_MS = CHAPTER_CACHE_HIT_TTL_MS;
 
 const overlayCache = new Map<string, { overlay: ChapterOverlay | null; at: number }>();
 

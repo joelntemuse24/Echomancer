@@ -30,6 +30,7 @@ export async function startLiveGeneratingServer(options?: {
   growMs?: number;
   /** One index stays pending so a later ready part sits past a hole. */
   gapIndex?: number;
+  titledChapters?: boolean;
 }) {
   const total = options?.total ?? 12;
   const initialReady = options?.initialReady ?? 8;
@@ -41,8 +42,9 @@ export async function startLiveGeneratingServer(options?: {
     growMs > 0 ? Math.min(total, initialReady + Math.floor((Date.now() - started) / growMs)) : Math.min(total, initialReady);
   let position: { positionSeconds: number; sectionIndex: number | null; updatedAt: number } | null =
     null;
+  let finished = false;
   const jobBody = () => {
-    const n = readyCount();
+    const n = finished ? total : readyCount();
     const segments = [];
     for (let i = 0; i < total; i++) {
       const gapped = gapIndex === i;
@@ -58,7 +60,7 @@ export async function startLiveGeneratingServer(options?: {
       id: JOB,
       book_title: "Holmes",
       voice_name: "Drew",
-      status: "processing",
+      status: finished ? "ready" : "processing",
       progress: Math.min(99, 40 + Math.floor((Date.now() - started) / 2000)),
       current_section: n,
       total_sections: total,
@@ -70,7 +72,11 @@ export async function startLiveGeneratingServer(options?: {
       job_kind: "takehome",
       tts_provider: "drew",
       segments,
-      chapters: [],
+      chapters: options?.titledChapters ? [0, 4, total - 1].map((part, index) => ({
+        index, title: ["Opening", "The Investigation", "The Resolution"][index],
+        startFraction: part / total,
+        ...(part < n ? { startSeconds: part * LIVE_SECTION_SECONDS } : { generating: true }),
+      })) : [],
       resume_position_seconds: position?.positionSeconds ?? null,
       resume_section_index: position?.sectionIndex ?? null,
       resume_updated_at: position?.updatedAt ?? null,
@@ -79,7 +85,7 @@ export async function startLiveGeneratingServer(options?: {
     };
   };
   const playlist = () => {
-    const published = readyCount();
+    const published = finished ? total : readyCount();
     const n = gapIndex == null ? published : Math.min(published, gapIndex);
     const lines = [
       "#EXTM3U",
@@ -92,6 +98,7 @@ export async function startLiveGeneratingServer(options?: {
     for (let i = 0; i < n; i++) {
       lines.push(`#EXTINF:${LIVE_SECTION_SECONDS}.000,`, `live/${String(i).padStart(4, "0")}.mp3`);
     }
+    if (finished) lines.push("#EXT-X-ENDLIST");
     return `${lines.join("\n")}\n`;
   };
 
@@ -126,8 +133,11 @@ export async function startLiveGeneratingServer(options?: {
           build.onLoad({ filter: /.*/, namespace: "next-stub" }, (args) => ({
             contents:
               args.path === "next/navigation"
-                ? `export const useRouter = () => ({ push() {}, replace() {}, prefetch() {}, back() {} });
-                   export const usePathname = () => "/dashboard/player/${JOB}";
+                ? `import { useSyncExternalStore } from "react";
+                   const subscribe = (listener) => { window.addEventListener("popstate", listener); return () => window.removeEventListener("popstate", listener); };
+                   const getPath = () => window.location.pathname === "/dashboard/queue" ? "/dashboard/queue" : "/dashboard/player/${JOB}";
+                   export const useRouter = () => ({ push() {}, replace() {}, prefetch() {}, back() {} });
+                   export const usePathname = () => useSyncExternalStore(subscribe, getPath, getPath);
                    export const useSearchParams = () => new URLSearchParams();`
                 : `import React from "react";
                    export default function Link({href,children,...props}) {
@@ -150,7 +160,7 @@ export async function startLiveGeneratingServer(options?: {
       res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
       res.end(body);
     };
-    if (url.pathname === "/") {
+    if (url.pathname === "/" || url.pathname === "/dashboard/queue") {
       send(
         200,
         `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>
@@ -199,8 +209,12 @@ export async function startLiveGeneratingServer(options?: {
       return;
     }
     const section = url.pathname.match(/\/(?:sections|live)\/(\d{4})\.mp3$/);
-    if (section) {
-      const file = readFileSync(path.join(audioDir, `${section[1]}.mp3`));
+    const full = finished && url.pathname.endsWith("/full.mp3");
+    if (section || full) {
+      const file = section
+        ? readFileSync(path.join(audioDir, `${section[1]}.mp3`))
+        : Buffer.concat(Array.from({ length: total }, (_, index) =>
+          readFileSync(path.join(audioDir, `${String(index).padStart(4, "0")}.mp3`))));
       const range = req.headers.range;
       const match = typeof range === "string" ? /bytes=(\d+)-(\d+)?/.exec(range) : null;
       if (match) {
@@ -242,6 +256,7 @@ export async function startLiveGeneratingServer(options?: {
   const port = typeof address === "object" && address ? address.port : 0;
   return {
     url: `http://127.0.0.1:${port}/`,
+    finish: () => { finished = true; },
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
