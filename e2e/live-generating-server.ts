@@ -103,8 +103,19 @@ export async function startLiveGeneratingServer(options?: {
     write: false,
     platform: "browser",
     jsx: "automatic",
-    define: { "process.env.NODE_ENV": '"development"' },
+    define: {
+      "process.env.NODE_ENV": '"development"',
+      "process.env.NEXT_PUBLIC_STUDIO_ENABLED": "undefined",
+      "process.env": "{}",
+    },
     plugins: [
+      {
+        name: "css-modules",
+        setup(build) {
+          build.onResolve({ filter: /\.module\.css$/ }, (args) => ({ path: args.path, namespace: "css-stub" }));
+          build.onLoad({ filter: /.*/, namespace: "css-stub" }, () => ({ contents: "export default {};" }));
+        },
+      },
       {
         name: "next-stub",
         setup(build) {
@@ -142,7 +153,7 @@ export async function startLiveGeneratingServer(options?: {
     if (url.pathname === "/") {
       send(
         200,
-        `<!doctype html><html><head><style>
+        `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>
           html, body { margin: 0; background: #111; }
           #root { width: min(720px, 100vw); margin: 0 auto; }
           [data-slot="slider"] { display: flex; align-items: center; position: relative; width: 100%; min-height: 44px; touch-action: none; }

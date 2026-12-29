@@ -102,6 +102,7 @@ function installMediaElement() {
       const end = rowOf(this).bufferedEnd;
       return {
         length: end > 0 ? 1 : 0,
+        start: () => 0,
         end: () => end,
       };
     },

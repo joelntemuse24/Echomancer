@@ -11,22 +11,8 @@ import { forgetJob, rememberJobDetail } from "@/lib/nav/screen-cache";
 import { resetClientSearchForTests } from "@/lib/nav/client-search";
 import { PlaybackProvider } from "@/components/playback-provider";
 import PlayerPage from "./page";
-
-const live = vi.hoisted(() => ({ parts: null as { uri: string; seconds: number }[] | null, seek: vi.fn() }));
-vi.mock("@/lib/player/live-session", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/player/live-session")>();
-  return {
-    ...actual,
-    liveSessionAttached: (audio: HTMLAudioElement | null) => live.parts != null || actual.liveSessionAttached(audio),
-    liveTranscriptParts: () => live.parts,
-    liveBufferedSeconds: (audio: HTMLAudioElement | null) => live.parts ? 0 : actual.liveBufferedSeconds(audio),
-    seekAttachedLivePart: live.seek,
-    releaseLiveSession: (audio: HTMLAudioElement | null, leftAt?: number) => {
-      live.parts = null;
-      actual.releaseLiveSession(audio, leftAt);
-    },
-  };
-});
+import { hlsEventPlaylist } from "@/lib/player/live-playlist";
+import { liveSessionAttached } from "@/lib/player/live-session";
 
 const JOB = "resume-book";
 
@@ -37,6 +23,7 @@ type MediaState = {
   ready: number;
   ended: boolean;
   duration: number;
+  bufferedEnd?: number;
 };
 
 const mediaState = new WeakMap<EventTarget, MediaState>();
@@ -63,6 +50,7 @@ function applyMediaSrc(element: HTMLMediaElement, value: string) {
   row.time = 0;
   row.ready = 0;
   row.ended = false;
+  row.bufferedEnd = undefined;
   if (wasPlaying) {
     row.paused = true;
     element.dispatchEvent(new Event("pause"));
@@ -109,6 +97,12 @@ function installMediaElement() {
       } finally {
         applyingSrc = false;
       }
+    },
+  });
+  define("buffered", {
+    get() {
+      const end = mediaOf(this).bufferedEnd ?? 0;
+      return { length: end > 0 ? 1 : 0, start: () => 0, end: () => end };
     },
   });
   define("currentSrc", {
@@ -197,6 +191,8 @@ vi.mock("next/link", () => ({
     href: string;
   }) => <a href={href}>{children}</a>,
 }));
+
+let liveFixture: ((url: string) => Promise<Response>) | null;
 
 type JobBody = Record<string, unknown>;
 
@@ -325,8 +321,7 @@ beforeEach(() => {
   transcriptTiming = null;
   transcriptTimingPending = false;
   transcriptTimingRequests = 0;
-  live.parts = null;
-  live.seek.mockReset();
+  liveFixture = null;
   bookmarkRows = [];
   jobBody = baseJob();
   Object.defineProperty(document, "visibilityState", {
@@ -338,6 +333,7 @@ beforeEach(() => {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? "GET";
+      if (liveFixture && /\/live(?:\.m3u8|\/)/.test(url)) return liveFixture(url);
       if (url.includes("/position") && method === "GET") {
         const row = ensureServer();
         if (!row) return json({ positionSeconds: null, sectionIndex: null, updatedAt: null });
@@ -848,45 +844,6 @@ describe("player resume", () => {
     expect(document.querySelector("[data-active-sentence]")?.textContent).toBe("Wait.");
   });
 
-  it.each(["unreachable", "rejected"])("uses estimates on live copies and falls back when the seek is %s", async (failure) => {
-    setupTranscript();
-    await openPlayer();
-    const element = audio();
-    mediaOf(element).duration = 10;
-    element.currentTime = 5;
-    await emit(element, "timeupdate");
-    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
-    await settle();
-    const highlight = () => document.querySelector("[data-active-sentence]")?.textContent;
-    expect(highlight()).toBe("Wait.");
-
-    live.parts = [{ uri: "live/0000.mp3", seconds: 10 }];
-    if (failure === "rejected") live.seek.mockRejectedValue(new Error("network failure"));
-    else live.seek.mockResolvedValue(false);
-    element.currentTime = 5.1;
-    await emit(element, "timeupdate");
-    expect(highlight()).toBe("Now go.");
-    // The first sentence is at zero. Tap the second line through the caret hit-test
-    // to place the seek beyond the live element's empty buffer.
-    const row = document.querySelector("[data-block='0']")!;
-    const range = document.createRange();
-    const text = row.querySelector("mark")!.firstChild!;
-    range.setStart(text, 0);
-    Object.defineProperty(document, "caretRangeFromPoint", { configurable: true, value: () => range });
-    try {
-      fireEvent.click(row);
-      await settle();
-      expect(live.seek).toHaveBeenCalled();
-      expect(element.src).toContain("/sections/0000.mp3");
-      mediaOf(element).ready = 1;
-      await emit(element, "loadedmetadata");
-      expect(element.currentTime).toBeGreaterThan(4);
-    } finally {
-      Reflect.deleteProperty(document, "caretRangeFromPoint");
-    }
-
-  });
-
   it("retries exhausted alignment polling when the transcript is reopened", async () => {
     setupTranscript();
     transcriptTimingPending = true;
@@ -993,5 +950,172 @@ describe("player resume", () => {
     fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
     expect(element.currentTime).toBe(30);
     expect(element.src).toContain("0002.mp3");
+  });
+});
+
+function installLiveBook() {
+  jobBody = baseJob({
+    status: "processing", progress: 60, current_section: 3, total_sections: 4,
+    duration_seconds: 60,
+    segments: [0, 1, 2].map((index) => ({
+      index, status: "ready", path: "audiobooks/" + JOB + "/sections/000" + index + ".mp3", durationSeconds: 20,
+    })),
+  });
+  let holdLast: Promise<void> | undefined;
+  let missing = false;
+  let requested = 0;
+  class Buffer extends EventTarget {
+    mode = "sequence";
+    timestampOffset = 0;
+    updating = false;
+    appendBuffer(data: Uint8Array) {
+      const element = audio();
+      const row = mediaOf(element);
+      row.bufferedEnd = (data[0]! + 1) * 20;
+      row.ready = 4;
+      row.duration = Infinity;
+      element.dispatchEvent(new Event("durationchange"));
+      queueMicrotask(() => this.dispatchEvent(new Event("updateend")));
+    }
+  }
+  class MediaSource extends EventTarget {
+    readyState = "open";
+    static isTypeSupported() { return true; }
+    addSourceBuffer() { return new Buffer(); }
+    endOfStream() { this.readyState = "ended"; }
+  }
+  vi.stubGlobal("MediaSource", MediaSource);
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL() { return "blob:live-fixture"; }
+    static revokeObjectURL() {}
+  });
+  liveFixture = async (url) => {
+    if (url.endsWith(".m3u8")) {
+      return new Response(hlsEventPlaylist([0, 1, 2].map((index) => ({
+        uri: "live/" + index + ".mp3", seconds: 20,
+      })), 100, jobBody.status === "ready"));
+    }
+    const index = Number(url.split("/").at(-1)?.split(".")[0]);
+    if (index === 2) {
+      requested++;
+      await holdLast;
+      if (missing) return new Response(null, { status: 503 });
+    }
+    return new Response(new Uint8Array([index]));
+  };
+  return {
+    hold: () => {
+      let resolve!: () => void;
+      holdLast = new Promise<void>((done) => { resolve = done; });
+      return resolve;
+    },
+    fail: () => { missing = true; },
+    requested: () => requested,
+  };
+}
+
+async function livePlayer(playing = false) {
+  const fixture = installLiveBook();
+  await openPlayer();
+  const element = audio();
+  expect(liveSessionAttached(element)).toBe(true);
+  expect(element.buffered.end(0)).toBe(40);
+  element.currentTime = 6;
+  await emit(element, "timeupdate");
+  fireEvent.click(screen.getByRole("button", { name: "Choose speed" }));
+  fireEvent.click(screen.getByRole("option", { name: "1.65×" }));
+  expect(element.playbackRate).toBe(1.65);
+  if (playing) fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  return { ...fixture, element };
+}
+
+function seekNearEnd() {
+  // End is a native Radix keyboard commit; a live seek stays inside the last frame.
+  fireEvent.keyDown(screen.getByRole("slider"), { key: "End" });
+}
+
+describe("live seek through the player page", () => {
+  it.each(["paused", "playing", "ready"])("lands a published, unbuffered seek while %s", async (mode) => {
+    const { element, requested } = await livePlayer(mode === "playing");
+    if (mode === "ready") {
+      jobBody = { ...jobBody, status: "ready", progress: 100 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(liveSessionAttached(element)).toBe(true);
+    }
+    seekNearEnd();
+    await settle();
+    expect(requested()).toBe(1);
+    expect(element.currentTime).toBeGreaterThan(59);
+    expect(element.currentTime).toBeLessThan(60);
+    expect(element.paused).toBe(mode !== "playing");
+    if (mode !== "playing") fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(element.paused).toBe(false);
+    expect(element.currentTime).toBeGreaterThan(59);
+    expect(element.playbackRate).toBe(1.65);
+  });
+
+  it.each([false, true])("defers Play and honors a subsequent Pause (%s) while polling", async (pause) => {
+    const { element, hold, requested } = await livePlayer();
+    element.currentTime = 35;
+    const unblock = hold();
+    fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    await settle();
+    expect(requested()).toBe(1);
+    expect(screen.getByTestId("play-clock").textContent).toBe("0:45");
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(element.paused).toBe(true);
+    if (pause) fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    jobBody = { ...jobBody, progress: 75 };
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(element.currentTime).toBe(35);
+    expect(screen.getByTestId("play-clock").textContent).toBe("0:45");
+    unblock();
+    await settle();
+    expect(element.currentTime).toBe(45);
+    expect(element.paused).toBe(pause);
+    expect(JSON.parse(localStorage.getItem("ec-resume:" + JOB)!).positionSeconds).toBe(45);
+    expect(puts.at(-1)?.positionSeconds).toBe(45);
+  });
+
+  it("a backward seek beats an older pending seek and its append", async () => {
+    const { element, hold } = await livePlayer();
+    const unblock = hold();
+    seekNearEnd();
+    await settle();
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "Home" });
+    await settle();
+    unblock();
+    await settle();
+    expect(element.currentTime).toBe(0);
+    expect(element.paused).toBe(true);
+    expect(puts.at(-1)?.positionSeconds).toBe(0);
+  });
+
+  it("keeps saves at the actual position until fallback metadata lands", async () => {
+    const { element, fail } = await livePlayer();
+    element.currentTime = 35;
+    fail();
+    fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    await settle();
+    expect(element.src).toContain("/sections/0002.mp3");
+    expect(puts.some((row) => row.positionSeconds === 5)).toBe(false);
+    mediaOf(element).duration = 20;
+    mediaOf(element).ready = 4;
+    await emit(element, "loadedmetadata");
+    await settle();
+    expect(element.currentTime).toBe(5);
+    expect(element.paused).toBe(true);
+    expect(puts.at(-1)).toMatchObject({ positionSeconds: 5, sectionIndex: 2 });
+  });
+
+  it("explains a skip beyond the published prefix and preserves progress", async () => {
+    const { element } = await livePlayer();
+    element.currentTime = 55;
+    await emit(element, "timeupdate");
+    fireEvent.click(screen.getByRole("button", { name: "Forward 10 seconds" }));
+    await settle();
+    expect(screen.getByText("That audio isn't ready yet.")).toBeTruthy();
+    expect(element.currentTime).toBe(55);
+    expect(puts.at(-1)?.positionSeconds).toBe(55);
   });
 });

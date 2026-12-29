@@ -33,8 +33,11 @@ import {
   liveBufferedSeconds,
   livePublishedSeconds,
   liveSessionAttached,
+  pendingLiveSeek,
   playbackMediaSeconds,
-  retargetLiveResume,
+  releaseLiveSession,
+  seekAttachedLivePart,
+  setLivePlayIntent,
   shellMediaClock,
 } from "@/lib/player/live-session";
 import { playbackSourceKey } from "@/lib/player/playback-url";
@@ -203,6 +206,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   const partsRef = useRef<readonly SectionSpan[]>([]);
   /** Last reported book length, so a skip after the page unmounts still clamps. */
   const durationRef = useRef(0);
+  const fullUrlRef = useRef<string | null>(null);
+  const shellSeekRef = useRef<{ play: boolean } | null>(null);
+  const [seekNotice, setSeekNotice] = useState<string | null>(null);
   /** Guards the one part hop a shell makes when a part ends. */
   const handingOffRef = useRef(false);
   /** The rate the platform should report. Kept in a ref for the once-only listeners. */
@@ -221,7 +227,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   const bookClockNow = useCallback(() => {
     const audio = audioRef.current;
     if (audio && liveSessionAttached(audio)) {
-      return Math.max(0, Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
+      return pendingLiveSeek(audio)?.at ?? Math.max(0, Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
     }
     const element = audio && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
     return Math.max(0, element + bookOffsetRef.current);
@@ -314,7 +320,15 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       return;
     }
     const audio = audioRef.current;
-    if (!audio || !audio.paused) return;
+    if (!audio) return;
+    if (pendingLiveSeek(audio) || shellSeekRef.current) {
+      if (shellSeekRef.current) shellSeekRef.current.play = true;
+      setLivePlayIntent(audio, true);
+      audio.dispatchEvent(new Event("seeked"));
+      return;
+    }
+    if (!audio.paused) return;
+    setLivePlayIntent(audio, true);
     void reacquire()
       .then(() => audio.play())
       .catch(() => {
@@ -329,7 +343,11 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       report.pause();
       return;
     }
-    audioRef.current?.pause();
+    const audio = audioRef.current;
+    if (shellSeekRef.current) shellSeekRef.current.play = false;
+    setLivePlayIntent(audio, false);
+    audio?.pause();
+    audio?.dispatchEvent(new Event("seeked"));
   }, []);
 
   /**
@@ -351,19 +369,83 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     if (!audio) return;
     const target = Math.max(0, seconds);
     if (liveSessionAttached(audio)) {
-      const covered = liveBufferedSeconds(audio);
-      if (!(covered > 0)) return;
-      const at = Math.min(target, Math.max(0, covered - 0.05));
-      try {
-        audio.currentTime = at;
-      } catch {
-        /* the range is not seekable yet */
-      }
-      retargetLiveResume(audio, at, true);
+      const jobId = jobIdRef.current;
+      if (!jobId) return;
+      const request = { play: pendingLiveSeek(audio)?.play ?? autoplay };
+      shellSeekRef.current = request;
+      setSeekNotice(null);
+      const current = () => shellSeekRef.current === request && jobIdRef.current === jobId;
+      const landed = () => {
+        shellSeekRef.current = null;
+        lastPositionRef.current = audio.currentTime + (liveSessionAttached(audio) ? 0 : bookOffsetRef.current);
+        saveShellResume(browserPrefStore(), {
+          jobId,
+          elementSeconds: audio.currentTime,
+          elementOffset: liveSessionAttached(audio) ? 0 : bookOffsetRef.current,
+          readyState: audio.readyState,
+          nowSeconds: Date.now() / 1000,
+        });
+        audio.dispatchEvent(new Event("seeked"));
+        if (request.play && audio.paused) void audio.play().catch(() => setSeekNotice("Couldn't start playback. Try again."));
+      };
+      const seek = seekAttachedLivePart({ audio, at: target, play: request.play });
       audio.dispatchEvent(new Event("seeked"));
-      if (autoplay && audio.paused) void audio.play().catch(() => undefined);
+      void seek.then((result) => {
+        if (!current()) return;
+        if (result.action === "superseded") {
+          shellSeekRef.current = null;
+          audio.dispatchEvent(new Event("seeked"));
+          return;
+        }
+        request.play = result.play;
+        if (result.action === "seek") {
+          landed();
+          return;
+        }
+        const full = fullUrlRef.current;
+        const part = partsRef.current.find((span) => target >= span.startSeconds && target < span.startSeconds + span.durationSeconds);
+        const url = full || part?.url;
+        if (!url) {
+          shellSeekRef.current = null;
+          if (audio.paused) setLivePlayIntent(audio, false);
+          setSeekNotice(result.unpublished ? "That audio isn't ready yet." : "Couldn't seek to that position. Try again.");
+          audio.dispatchEvent(new Event("seeked"));
+          return;
+        }
+        releaseLiveSession(audio, target);
+        bookOffsetRef.current = full ? 0 : part!.startSeconds;
+        srcRef.current = url;
+        const cleanup = () => {
+          audio.removeEventListener("loadedmetadata", apply);
+          audio.removeEventListener("error", failed);
+        };
+        const failed = () => {
+          cleanup();
+          if (!current()) return;
+          shellSeekRef.current = null;
+          setSeekNotice("Couldn't seek to that position. Try again.");
+          audio.dispatchEvent(new Event("seeked"));
+        };
+        const apply = () => {
+          cleanup();
+          if (!current()) return;
+          try {
+            const local = target - bookOffsetRef.current;
+            audio.currentTime = Number.isFinite(audio.duration) ? Math.min(local, Math.max(0, audio.duration - 0.05)) : local;
+            landed();
+          } catch {
+            failed();
+          }
+        };
+        audio.addEventListener("loadedmetadata", apply);
+        audio.addEventListener("error", failed);
+        audio.src = url;
+        if (audio.readyState >= 1) apply();
+      });
       return;
     }
+    shellSeekRef.current = null;
+    setSeekNotice(null);
     const parts = partsRef.current;
     const placed = parts.length > 0 ? placeOnTimeline({ bookSeconds: target, spans: parts }) : null;
 
@@ -600,7 +682,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     const saveResume = () => {
       if (reportRef.current) return; // the page owns the save while mounted
       const jobId = jobIdRef.current;
-      if (!jobId || audio.paused || audio.ended) return;
+      if (!jobId || audio.paused || audio.ended || shellSeekRef.current) return;
       const now = Date.now();
       if (now - lastSavedAt < SHELL_RESUME_INTERVAL_MS) return;
       const saved = saveShellResume(browserPrefStore(), {
@@ -623,7 +705,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       const live = liveSessionAttached(audio);
       const clock = shellMediaClock({
         live,
-        elementSeconds: audio.currentTime,
+        elementSeconds: pendingLiveSeek(audio)?.at ?? audio.currentTime,
         elementDuration: audio.duration,
         bufferedSeconds: live
           ? Math.max(liveBufferedSeconds(audio), livePublishedSeconds(audio))
@@ -635,14 +717,14 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       const duration = report?.active && report.duration > 0 ? report.duration : clock.duration;
       // The same rule the page uses, so the strip and the platform never
       // disagree with the transport about whether audio is running.
-      const playing = elementIsPlaying(audio);
-      if (position > 0.5) lastPositionRef.current = position;
+      const playing = pendingLiveSeek(audio)?.play ?? shellSeekRef.current?.play ?? elementIsPlaying(audio);
+      if (position > 0.5 && !shellSeekRef.current) lastPositionRef.current = position;
       publishSession(position, duration, playing);
       saveResume();
       // The end of a part with the page gone: keep the book going on the one
       // element. `publish` runs on `ended`, where the report is null, so this
       // is the shell's own continuation.
-      if (audio.ended && !report && !handingOffRef.current) {
+      if (audio.ended && !report && !handingOffRef.current && !shellSeekRef.current) {
         if (live) {
           extendLivePlayback(audio);
         } else if (partsRef.current.length > 0) {
@@ -678,7 +760,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     const saveNow = () => {
       if (reportRef.current) return;
       const jobId = jobIdRef.current;
-      if (!jobId || audio.readyState === 0) return;
+      if (!jobId || audio.readyState === 0 || shellSeekRef.current) return;
       saveShellResume(browserPrefStore(), {
         jobId,
         elementSeconds: audio.currentTime,
@@ -695,6 +777,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     audio.addEventListener("playing", publish);
     audio.addEventListener("pause", publish);
     audio.addEventListener("timeupdate", publish);
+    audio.addEventListener("seeked", publish);
     audio.addEventListener("durationchange", publish);
     audio.addEventListener("loadedmetadata", publish);
     audio.addEventListener("ended", publish);
@@ -707,6 +790,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       audio.removeEventListener("playing", publish);
       audio.removeEventListener("pause", publish);
       audio.removeEventListener("timeupdate", publish);
+      audio.removeEventListener("seeked", publish);
       audio.removeEventListener("durationchange", publish);
       audio.removeEventListener("loadedmetadata", publish);
       audio.removeEventListener("ended", publish);
@@ -760,6 +844,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       const at = samePath && Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
       const wasPlaying = samePath && elementIsPlaying(audio);
       if (!samePath) {
+        if (!src.startsWith("blob:") && !src.includes("/live.m3u8")) releaseLiveSession(audio);
+        shellSeekRef.current = null;
+        setSeekNotice(null);
         bookOffsetRef.current = 0;
         lastPositionRef.current = 0;
       }
@@ -792,8 +879,12 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     if (audio) {
       // The one place a source is released on purpose: an explicit close or
       // a book that may not play. Never on pause or a hidden tab.
+      releaseLiveSession(audio);
       audio.pause();
     }
+    shellSeekRef.current = null;
+    setSeekNotice(null);
+    fullUrlRef.current = null;
     srcRef.current = null;
     jobIdRef.current = null;
     reportRef.current = null;
@@ -834,6 +925,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       // Remember the part list so the shell can change parts after this page
       // unmounts. It is the page that knows each part's URL.
       partsRef.current = report.parts ?? [];
+    fullUrlRef.current = report.fullUrl ?? null;
       if (Number.isFinite(report.duration) && report.duration > 0) {
         durationRef.current = report.duration;
       }
@@ -967,6 +1059,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
           voice={identity.voice}
           playing={identity.playing}
           canSeek={identity.canSeek}
+          notice={seekNotice}
           tabBarHeight={aboveTabBar ? tabBarHeight : 0}
           bookOffset={readBookOffset}
           onToggle={() => {
@@ -999,6 +1092,7 @@ function MiniPlayer({
   voice,
   playing,
   canSeek,
+  notice,
   tabBarHeight,
   bookOffset,
   onToggle,
@@ -1012,6 +1106,7 @@ function MiniPlayer({
   voice: string | null;
   playing: boolean;
   canSeek: boolean;
+  notice: string | null;
   /**
    * Pixels of mobile tab bar to clear. 0 outside the dashboard, or on a wide
    * screen where the bar is not rendered. Measured, not assumed, so the strip
@@ -1034,7 +1129,7 @@ function MiniPlayer({
       const live = liveSessionAttached(audio);
       const next = shellMediaClock({
         live,
-        elementSeconds: audio.currentTime,
+        elementSeconds: pendingLiveSeek(audio)?.at ?? audio.currentTime,
         elementDuration: audio.duration,
         bufferedSeconds: live
           ? Math.max(liveBufferedSeconds(audio), livePublishedSeconds(audio))
@@ -1140,6 +1235,7 @@ function MiniPlayer({
           </button>
 
           <div className="min-w-0 flex-1">
+            {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
             <div className="flex items-baseline gap-2">
               <Link
                 href={`/dashboard/player/${encodeURIComponent(jobId)}`}

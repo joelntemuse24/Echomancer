@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  chooseLivePart,
   chooseLiveTransport,
   evictionEnd,
   hlsEventPlaylist,
@@ -10,7 +9,6 @@ import {
   liveEdgeSeconds,
   restoreLiveEdge,
   sectionEndedJoinsLive,
-  liveChapterSeek,
   liveHandoffPlayhead,
   liveReadyTransition,
   pendingSegmentUris,
@@ -127,30 +125,6 @@ describe("live playlist", () => {
         listenerPaused: false,
       })
     ).toEqual({ at: 160, play: true });
-  });
-
-  it("seeks a chapter inside the buffer and hands the rest to the finished file", () => {
-    expect(
-      liveChapterSeek({
-        target: 40,
-        covered: 90,
-        fullUrl: "/api/storage/audiobooks/job/full.mp3",
-        playing: true,
-      })
-    ).toEqual({ action: "seek", at: 40 });
-    expect(
-      liveChapterSeek({
-        target: 400,
-        covered: 90,
-        fullUrl: "/api/storage/audiobooks/job/full.mp3",
-        playing: true,
-      })
-    ).toEqual({
-      action: "handoff",
-      url: "/api/storage/audiobooks/job/full.mp3",
-      at: 400,
-      play: true,
-    });
   });
 
   it("keeps play at the generated edge and joins a finished section there", () => {
@@ -311,50 +285,6 @@ describe("section walk handoff", () => {
     expect(liveAttachAllowed(0, 12)).toBe(true);
   });
 
-  it("seeks a buffered part and releases the session past the buffer", () => {
-    expect(
-      chooseLivePart({
-        attached: true,
-        target: 80,
-        covered: 200,
-        sectionUrl: "/api/storage/audiobooks/job/sections/0003.mp3",
-        playing: true,
-      })
-    ).toEqual({ action: "seek", at: 80, play: true });
-    expect(
-      chooseLivePart({
-        attached: true,
-        target: 300,
-        covered: 200,
-        sectionUrl: "/api/storage/audiobooks/job/sections/0005.mp3",
-        playing: true,
-      })
-    ).toEqual({
-      action: "section",
-      url: "/api/storage/audiobooks/job/sections/0005.mp3",
-      release: true,
-      play: true,
-    });
-    expect(
-      chooseLivePart({
-        attached: true,
-        target: 300,
-        covered: 200,
-        published: 480,
-        sectionUrl: "/api/storage/audiobooks/job/sections/0005.mp3",
-        playing: true,
-      })
-    ).toEqual({ action: "extend", at: 300, play: true });
-    expect(
-      chooseLivePart({
-        attached: false,
-        target: 80,
-        covered: 0,
-        sectionUrl: "/api/storage/audiobooks/job/sections/0003.mp3",
-        playing: false,
-      }).action
-    ).toBe("section");
-  });
 });
 
 describe("resume and buffer room", () => {

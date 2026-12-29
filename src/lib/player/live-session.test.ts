@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  chooseLivePart,
   hlsEventPlaylist,
   liveAttachResumeAt,
   liveSectionHold,
@@ -10,6 +9,7 @@ import {
   absoluteFromPlaylist,
   liveAttachToken,
   liveBufferedSeconds,
+  pendingLiveSeek,
   playbackMediaSeconds,
   releaseLiveSession,
   retargetLiveResume,
@@ -168,34 +168,103 @@ describe("playlist segment URLs", () => {
   });
 });
 
-describe("seekAttachedLivePart", () => {
-  it("moves a buffered seek immediately and leaves an uncovered extend alone", async () => {
-    const audio = fakeAudio();
-    audio.buffered = { length: 1, end: () => 12 };
-    audio.currentTime = 3;
-    await expect(
-      seekAttachedLivePart({
-        audio,
-        jobId: "job",
-        at: 8,
-        play: true,
-        extend: false,
-      })
-    ).resolves.toBe(true);
-    expect(audio.currentTime).toBe(8);
+function ranges(...pairs: [number, number][]): TimeRanges {
+  return { length: pairs.length, start: (i) => pairs[i]![0], end: (i) => pairs[i]![1] };
+}
 
-    audio.currentTime = 8;
-    vi.stubGlobal("fetch", async () => new Response("missing", { status: 404 }));
-    await expect(
-      seekAttachedLivePart({
-        audio,
-        jobId: "job",
-        at: 40,
-        play: true,
-        extend: true,
-      })
-    ).resolves.toBe(false);
-    expect(audio.currentTime).toBe(8);
+async function growingSeekFixture({ startAt = 6, playing = false } = {}) {
+  const audio = fakeAudio();
+  audio.paused = !playing;
+  audio.playbackRate = 1.65;
+  audio.buffered = ranges();
+  const segmentSeconds = 20;
+  let complete = false;
+  let fetchPart = async (_index: number): Promise<void> => {};
+  class SeekBuffer extends FakeBuffer {
+    override appendBuffer(data: Uint8Array) {
+      const start = data[0]! * segmentSeconds;
+      const previous = this.element.buffered;
+      this.element.buffered = ranges([previous.length ? previous.start(0) : start, start + segmentSeconds]);
+      super.appendBuffer(data);
+    }
+  }
+  const buffer = new SeekBuffer(audio);
+  installSource(buffer);
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url.endsWith("live.m3u8")) {
+      return new Response(hlsEventPlaylist(Array.from({ length: 8 }, (_, i) => ({
+        uri: "live/" + i + ".mp3", seconds: segmentSeconds,
+      })), 100, complete));
+    }
+    const index = Number(url.split("/").at(-1)?.split(".")[0]);
+    await fetchPart(index);
+    return new Response(new Uint8Array([index]));
+  });
+  const opts = { audio, jobId: "job", playlistUrl: "/job/live.m3u8", resumeAt: startAt, play: playing };
+  await syncLivePlayback(opts);
+  return { audio, buffer, opts, markReady: () => { complete = true; }, gate: (fn: typeof fetchPart) => { fetchPart = fn; } };
+}
+
+describe("seekAttachedLivePart", () => {
+  it.each([{ playing: false, ready: false }, { playing: true, ready: false }, { playing: false, ready: true }])(
+    "lands outside the live window at 1.65× (playing=$playing, ready=$ready)", async ({ playing, ready }) => {
+      const { audio, buffer, opts, markReady } = await growingSeekFixture({ playing });
+      if (ready) {
+        markReady();
+        await syncLivePlayback(opts);
+      }
+      expect(liveBufferedSeconds(audio)).toBe(40);
+      expect(audio.currentTime).toBe(6);
+      const plays = audio.state.plays;
+      expect(await seekAttachedLivePart({ audio, at: 105, play: playing })).toEqual({ action: "seek", at: 105, play: playing });
+      expect(buffer.appends.map((bytes) => bytes[0])).toContain(5);
+      expect(audio.currentTime).toBe(105);
+      expect(audio.paused).toBe(!playing);
+      expect(audio.state.plays).toBe(plays);
+      if (!playing) await audio.play();
+      expect(audio.currentTime).toBe(105);
+      expect(audio.playbackRate).toBe(1.65);
+    }
+  );
+
+  it("uses the latest Play/Pause intent and never lets an older poll or seek win", async () => {
+    const { audio, opts, gate } = await growingSeekFixture();
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    gate(async () => wait);
+    const first = seekAttachedLivePart({ audio, at: 105, play: false });
+    expect(pendingLiveSeek(audio)?.at).toBe(105);
+    setLivePlayIntent(audio, true);
+    const poll = syncLivePlayback({ ...opts, listenerPaused: true });
+    expect(audio.currentTime).toBe(6);
+    expect(audio.paused).toBe(true);
+    const latest = seekAttachedLivePart({ audio, at: 65, play: true });
+    setLivePlayIntent(audio, false);
+    release();
+    expect(await first).toEqual({ action: "superseded" });
+    expect(await latest).toEqual({ action: "seek", at: 65, play: false });
+    await poll;
+    expect(audio.currentTime).toBe(65);
+    expect(audio.paused).toBe(true);
+  });
+
+  it("seeks backward inside a range and delegates gaps and evicted audio to the file fallback", async () => {
+    const { audio, buffer } = await growingSeekFixture({ startAt: 105 });
+    audio.buffered = ranges([100, 120], [125, 140]);
+    expect(await seekAttachedLivePart({ audio, at: 102, play: false })).toMatchObject({ action: "seek", at: 102 });
+    for (const at of [25, 122]) {
+      expect(await seekAttachedLivePart({ audio, at, play: false })).toEqual({ action: "fallback", play: false, unpublished: false });
+      expect(audio.currentTime).toBe(102);
+    }
+    expect(buffer.appends.map((bytes) => bytes[0])).toEqual([5, 6]);
+  });
+
+  it("leaves the playhead where it is when loading fails or the target is unpublished", async () => {
+    const { audio, gate } = await growingSeekFixture();
+    gate(async () => { throw new Error("offline"); });
+    expect(await seekAttachedLivePart({ audio, at: 45, play: false })).toMatchObject({ action: "fallback", unpublished: false });
+    expect(await seekAttachedLivePart({ audio, at: 175, play: false })).toMatchObject({ action: "fallback", unpublished: true });
+    expect(audio.currentTime).toBe(6);
   });
 });
 
@@ -638,36 +707,18 @@ describe("syncLivePlayback", () => {
     };
     await syncLivePlayback(opts);
     expect(audio.state.currentTime).toBe(65);
-    const section = "https://app.test/api/storage/audiobooks/job/sections/0003.mp3";
-    const buffered = chooseLivePart({
-      attached: true,
-      target: 80,
-      covered: audio.duration,
-      sectionUrl: section,
-      playing: true,
-    });
-    expect(buffered).toEqual({ action: "seek", at: 80, play: true });
-    if (buffered.action !== "seek") return;
-    audio.currentTime = buffered.at;
-    retargetLiveResume(audio, buffered.at, true);
-    if (buffered.play) await audio.play();
+    audio.buffered = ranges([0, 90]);
+    await seekAttachedLivePart({ audio, at: 80, play: true });
     const sets = audio.state.sets.length;
     await syncLivePlayback({ ...opts, resumeAt: 10 });
     expect(audio.src).toBe("blob:live");
     expect(audio.state.currentTime).toBe(80);
     expect(audio.state.sets).toHaveLength(sets);
 
-    const later = chooseLivePart({
-      attached: true,
-      target: 200,
-      covered: audio.duration,
-      sectionUrl: section,
-      playing: true,
-    });
-    expect(later).toMatchObject({ action: "section", release: true, url: section });
-    if (later.action !== "section") return;
-    releaseLiveSession(audio);
-    audio.src = later.url;
+    expect(await seekAttachedLivePart({ audio, at: 200, play: true })).toMatchObject({ action: "fallback" });
+    const section = "https://app.test/api/storage/audiobooks/job/sections/0003.mp3";
+    releaseLiveSession(audio, 200);
+    audio.src = section;
     audio.state.currentTime = 0;
     const again = await syncLivePlayback({ ...opts, resumeAt: 200, play: true });
     expect(again.attached).toBe(false);

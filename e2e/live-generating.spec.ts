@@ -138,16 +138,15 @@ test("a parts tap past the appended audio plays on, and the job poll keeps movin
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(100);
     const landed = await bookTime(page);
     const held = await elementSrc(page);
-    expect(held).toContain("/sections/0008.mp3");
-    expect(held.startsWith("blob:")).toBe(false);
-    await playsOn(page, 30_000, landed.t, true);
+    expect(held.startsWith("blob:")).toBe(true);
+    await playsOn(page, 30_000, landed.t);
     expect(polls).toBeGreaterThan(before);
   } finally {
     await server.close();
   }
 });
 
-test("a parts tap to 60 seconds, inside 45 to 90, stays on that section", async ({ page }) => {
+test("a published Parts tap past the buffer stays on the live source", async ({ page }) => {
   test.setTimeout(90_000);
   const server = await startLiveGeneratingServer({ initialReady: 12, total: 12, growMs: 0 });
   try {
@@ -157,17 +156,13 @@ test("a parts tap to 60 seconds, inside 45 to 90, stays on that section", async 
     const before = await elementSrc(page);
     expect(before.startsWith("blob:")).toBe(true);
     await page.getByRole("button", { name: "Parts" }).click({ force: true });
-    // Part 04 starts at 45s, which this harness has already appended. Part 05
-    // starts at 60s, still inside 45–90 and past that window.
     await page.getByRole("button", { name: "05Ready" }).click({ force: true });
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(55);
     const landed = await bookTime(page);
     expect(landed.t).toBeLessThan(90);
     const held = await elementSrc(page);
-    expect(held).toContain("/sections/0004.mp3");
-    expect(held.startsWith("blob:")).toBe(false);
-    expect(held).not.toBe(before);
-    await playsOn(page, 30_000, landed.t, true);
+    expect(held).toBe(before);
+    await playsOn(page, 30_000, landed.t);
   } finally {
     await server.close();
   }
@@ -184,9 +179,8 @@ test("a scrub past the appended audio plays on", async ({ page }) => {
     await expect.poll(() => bookTime(page).then((row) => row.t), { timeout: 10_000 }).toBeGreaterThan(90);
     const landed = await bookTime(page);
     const held = await elementSrc(page);
-    expect(held).toContain("/sections/");
-    expect(held.startsWith("blob:")).toBe(false);
-    await playsOn(page, 30_000, landed.t, true);
+    expect(held.startsWith("blob:")).toBe(true);
+    await playsOn(page, 30_000, landed.t);
   } finally {
     await server.close();
   }
@@ -225,10 +219,7 @@ test("a reload mid-generation resumes at the saved point and plays for a minute"
     const resumed = await bookTime(page);
     expect(resumed.t).toBeLessThan(saved + 20);
     if (resumed.paused) await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
-    const held = await elementSrc(page);
-    expect(held).toContain("/sections/");
-    expect(held.startsWith("blob:")).toBe(false);
-    await playsOn(page, 60_000, (await bookTime(page)).t, true);
+    await playsOn(page, 60_000, (await bookTime(page)).t);
   } finally {
     await server.close();
   }
@@ -385,4 +376,67 @@ test("the section count keeps updating while audio is playing", async ({ page })
   } finally {
     await server.close();
   }
+});
+
+
+test.describe("touch live seeking", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("a paused touch scrub and early Play land beyond the appended audio at 1.65×", async ({ page }) => {
+    const server = await startLiveGeneratingServer({ initialReady: 8, total: 10, growMs: 0 });
+    try {
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(server.url);
+      await expect.poll(async () => errors[0] ?? (await page.getByRole("heading", { name: "Holmes" }).isVisible() ? "ready" : "loading")).toBe("ready");
+      await page.getByRole("button", { name: "Choose speed" }).tap();
+      await page.getByRole("option", { name: "1.65×" }).tap();
+      await page.getByRole("button", { name: "Play", exact: true }).tap();
+      await expect.poll(() => bookTime(page).then(({ t }) => t)).toBeGreaterThan(1);
+      await page.getByRole("button", { name: "Pause", exact: true }).tap();
+      expect(await elementSrc(page)).toContain("blob:");
+      const before = await bookTime(page);
+      const slider = page.locator("[data-slot=slider]").first();
+      const box = await slider.boundingBox();
+      if (!box) throw new Error("seek bar has no box");
+      let release!: () => void;
+      let requested = false;
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      await page.route("**/live/0003.mp3", async (route) => {
+        requested = true;
+        await hold;
+        await route.continue();
+      });
+      try {
+        const client = await page.context().newCDPSession(page);
+        const point = (fraction: number) => ({ x: box.x + box.width * fraction, y: box.y + box.height / 2 });
+        await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point(0.02)] });
+        await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [point(0.52)] });
+        await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await expect.poll(() => requested).toBe(true);
+        await expect.poll(() => displayedClock(page)).toBeGreaterThan(55);
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+        expect(await bookTime(page)).toEqual(before);
+      } finally {
+        release();
+      }
+      await expect.poll(async () => {
+        const { t, paused } = await bookTime(page);
+        return t > 60 && !paused;
+      }).toBe(true);
+      expect(await page.locator("audio").evaluate((audio) => audio.playbackRate)).toBe(1.65);
+      expect(await elementSrc(page)).toContain("blob:");
+      await page.getByRole("button", { name: "Pause", exact: true }).click();
+      await expect.poll(() => bookTime(page).then(({ paused }) => paused)).toBe(true);
+      await page.getByTestId("precise-seek-toggle").click();
+      await page.locator('[aria-label="Precise seek"] [role="slider"]').press("ArrowLeft");
+      await expect.poll(() => bookTime(page).then(({ paused }) => paused)).toBe(true);
+      const landed = await bookTime(page);
+      await page.reload();
+      await expect.poll(() => bookTime(page).then(({ t }) => Math.abs(t - landed.t))).toBeLessThan(2);
+    } finally {
+      await server.close();
+    }
+  });
 });

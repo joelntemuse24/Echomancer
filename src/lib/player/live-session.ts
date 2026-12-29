@@ -1,4 +1,5 @@
 import { JOB_POLL_MIN_MS } from "@/lib/player/poll-schedule";
+import { RESUME_EDGE_SECONDS } from "@/lib/player/playback-position";
 import {
   chooseLiveTransport,
   evictionEnd,
@@ -49,11 +50,8 @@ type Session = {
   transport: LiveTransport;
   /** Segment URIs whose append has finished, in order. */
   appended: string[];
-  /** Segment URIs reserved by the one append chain, including those still in flight. */
-  reserved: string[];
   mediaSource?: MediaSourceLike;
   buffer?: SourceBufferLike;
-  chain: Promise<void>;
   resumeAt: number;
   /** Seek, then play. A pause before that seek lands clears this. */
   play: boolean;
@@ -80,15 +78,29 @@ type Session = {
   extending: boolean;
   /** When the playlist was last read. A growing book is not re-fetched on every tick. */
   fetchedAt: number;
+  seek?: { at: number; play: boolean };
 };
 
 const sessions = new WeakMap<HTMLAudioElement, Session>();
+
+export function pendingLiveSeek(audio: HTMLAudioElement | null): { at: number; play: boolean } | undefined {
+  return audio ? sessions.get(audio)?.seek : undefined;
+}
+
+export function cancelLiveSeek(audio: HTMLAudioElement): void {
+  const session = sessions.get(audio);
+  if (session?.seek) {
+    session.seek = undefined;
+    session.play = false;
+  }
+}
 /**
  * Play or pause the listener asked for, including before a session exists.
  * The attach that replaces the section file reads this, because `paused`
  * flips back when that load aborts the pending `play()`.
  */
 const playIntent = new WeakMap<HTMLAudioElement, boolean>();
+const playIntentVersions = new WeakMap<HTMLAudioElement, number>();
 const turns = new WeakMap<HTMLAudioElement, Promise<unknown>>();
 /** Bumped by every release, including one that finds no session yet. */
 const attachTokens = new WeakMap<HTMLAudioElement, number>();
@@ -146,10 +158,12 @@ export function retargetLiveResume(
 /** A pause or play, including one that happens before any live session exists. */
 export function setLivePlayIntent(audio: HTMLAudioElement | null, play: boolean): void {
   if (!audio) return;
+  playIntentVersions.set(audio, (playIntentVersions.get(audio) ?? 0) + 1);
   if (play) playIntent.set(audio, true);
   else playIntent.delete(audio);
   const session = sessions.get(audio);
   if (!session) return;
+  if (session.seek) session.seek.play = play;
   session.play = play;
   session.hold = !play;
 }
@@ -175,7 +189,7 @@ function wantedPlay(
 
 function mayRestart(session: Session, listenerPaused: boolean, requested: boolean | undefined): boolean {
   if (listenerPaused || session.hold) return false;
-  return requested !== false;
+  return !session.seek && requested !== false;
 }
 
 /**
@@ -340,6 +354,19 @@ function coveredSeconds(audio: HTMLAudioElement): number {
   return Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
 }
 
+function rangeContains(ranges: TimeRanges | undefined, at: number): boolean {
+  if (!ranges) return false;
+  for (let index = 0; index < ranges.length; index++) {
+    if (at >= ranges.start(index) && at < ranges.end(index)) return true;
+  }
+  return false;
+}
+
+function seekableLivePoint(audio: HTMLAudioElement, session: Session, at: number): boolean {
+  return rangeContains(audio.buffered, at) ||
+    (session.transport === "hls" && rangeContains(audio.seekable, at));
+}
+
 function startKeptPlayback(audio: HTMLAudioElement, session: Session): void {
   if (!session.play) return;
   session.play = false;
@@ -347,7 +374,7 @@ function startKeptPlayback(audio: HTMLAudioElement, session: Session): void {
 }
 
 function maybeResume(audio: HTMLAudioElement, session: Session): void {
-  if (session.resumed) return;
+  if (session.resumed || session.seek) return;
   const covered = coveredSeconds(audio);
   const at = seekTargetIfCovered(session.resumeAt, covered);
   if (at == null) {
@@ -397,7 +424,7 @@ function appendedBookEnd(session: Session): number {
 function watchAhead(audio: HTMLAudioElement, session: Session): void {
   if (session.onAhead || session.transport === "hls") return;
   const onAhead = () => {
-    if (sessions.get(audio) !== session || session.extending || session.closed) return;
+    if (sessions.get(audio) !== session || session.extending || session.closed || session.seek) return;
     const have = appendedBookEnd(session);
     const at = Math.max(
       Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
@@ -419,7 +446,7 @@ function watchAhead(audio: HTMLAudioElement, session: Session): void {
       resumeAt: Math.max(session.resumeAt, at),
       play: false,
       listenerPaused: session.hold,
-    }).finally(() => {
+    }).catch(() => undefined).finally(() => {
       session.extending = false;
     });
   };
@@ -480,7 +507,7 @@ export function playbackMediaSeconds(audio: HTMLAudioElement): number {
  */
 export function extendLivePlayback(audio: HTMLAudioElement): void {
   const session = sessions.get(audio);
-  if (!session || session.extending || session.closed) return;
+  if (!session || session.extending || session.closed || session.seek) return;
   session.extending = true;
   const at = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
   const play = audio.ended ? !session.hold : !audio.paused;
@@ -491,7 +518,7 @@ export function extendLivePlayback(audio: HTMLAudioElement): void {
     resumeAt: Math.max(session.resumeAt, at),
     play,
     listenerPaused: session.hold,
-  }).finally(() => {
+  }).catch(() => undefined).finally(() => {
     const current = sessions.get(audio);
     if (current) current.extending = false;
   });
@@ -665,41 +692,65 @@ function resumeIfStalled(
   void audio.play().catch(() => undefined);
 }
 
-/**
- * Seek a live session. A target inside the buffer moves immediately.
- * A target past the buffer waits until the extended playlist covers it,
- * and leaves the playhead alone if that buffer never arrives.
- */
+export type LiveSeekResult =
+  | { action: "seek"; at: number; play: boolean }
+  | { action: "fallback"; play: boolean; unpublished: boolean }
+  | { action: "superseded" };
+
+/** A seek owns its target and transport intent until it lands or a newer seek replaces it. */
 export async function seekAttachedLivePart(opts: {
   audio: HTMLAudioElement;
-  jobId: string;
   at: number;
   play: boolean;
-  extend: boolean;
-  listenerPaused?: boolean;
-  stillSeeking?: () => boolean;
-}): Promise<boolean> {
-  if (opts.extend) {
-    await syncLivePlayback({
-      audio: opts.audio,
-      playlistUrl: `/api/storage/audiobooks/${opts.jobId}/live.m3u8`,
-      jobId: opts.jobId,
-      resumeAt: opts.at,
-      play: opts.play,
-      listenerPaused: opts.listenerPaused,
-    });
-    if (!liveSessionAttached(opts.audio) || liveBufferedSeconds(opts.audio) + 0.05 < opts.at) return false;
+}): Promise<LiveSeekResult> {
+  const { audio } = opts;
+  const session = sessions.get(audio);
+  if (!session || !Number.isFinite(opts.at)) return { action: "superseded" };
+  const at = Math.max(0, opts.at);
+  const published = livePublishedSeconds(audio);
+  const end = Math.max(published, coveredSeconds(audio));
+  const seek = { at: at === end ? Math.max(0, end - RESUME_EDGE_SECONDS) : at, play: opts.play };
+  session.seek = seek;
+  setLivePlayIntent(audio, seek.play);
+  const latest = () => sessions.get(audio) === session && session.seek === seek &&
+    (audio.getAttribute?.("src") || audio.src) === session.url;
+  const needsAppend = () => !seekableLivePoint(audio, session, seek.at) &&
+    seek.at >= coveredSeconds(audio) && seek.at < livePublishedSeconds(audio) &&
+    session.transport !== "hls" && !session.closed;
+  try {
+    if (needsAppend()) {
+      // The existing append chain is contiguous. Missing bytes behind its end
+      // (an eviction or a gap) are served by the caller's file fallback.
+      await serial(audio, async () => {
+        if (!latest() || !needsAppend()) return;
+        await appendLiveWindow(audio, session, seek.at, liveAttachToken(audio), latest);
+      });
+    }
+    if (!latest()) return { action: "superseded" };
+    if (seekableLivePoint(audio, session, seek.at)) {
+      const before = audio.currentTime;
+      audio.currentTime = seek.at;
+      if (Math.abs(audio.currentTime - seek.at) <= 0.5) {
+        const landed = audio.currentTime;
+        retargetLiveResume(audio, landed, true);
+        return { action: "seek", at: landed, play: seek.play };
+      }
+      if (audio.currentTime !== before) audio.currentTime = before;
+    }
+  } catch {
+    if (!latest()) return { action: "superseded" };
+  } finally {
+    if (session.seek === seek) {
+      session.seek = undefined;
+      session.play = false;
+    }
   }
-  if (opts.stillSeeking?.() === false) return false;
-  opts.audio.currentTime = opts.at;
-  // Transcript taps have a file fallback if the browser ignored or clamped the seek.
-  return !opts.stillSeeking || Math.abs(opts.audio.currentTime - opts.at) <= 0.5;
+  return { action: "fallback", play: seek.play, unpublished: seek.at >= published };
 }
 
 /**
  * One media source for the whole generation. New sections are appended by
- * a single chain, and a segment URI is reserved before that append so a
- * second poll cannot play it again. The element src is set once.
+ * a single queue shared with explicit seeks. The element src is set once.
  */
 export function syncLivePlayback(opts: {
   audio: HTMLAudioElement;
@@ -723,7 +774,8 @@ export function syncLivePlayback(opts: {
 }> {
   adoptJob(opts.audio, opts.jobId);
   const token = liveAttachToken(opts.audio);
-  return serial(opts.audio, () => syncOnce(opts, token));
+  const playVersion = playIntentVersions.get(opts.audio);
+  return serial(opts.audio, () => syncOnce(opts, token, playVersion));
 }
 
 /**
@@ -772,7 +824,8 @@ async function syncOnce(
     play?: boolean;
     listenerPaused?: boolean;
   },
-  token: number
+  token: number,
+  playVersion: number | undefined
 ): Promise<{
   attached: boolean;
   url: string | null;
@@ -787,8 +840,6 @@ async function syncOnce(
   } => ({ attached: false, url: null, complete: false, transport: null });
   const response = await fetch(opts.playlistUrl, { credentials: "same-origin", cache: "no-store" });
   if (staleAttach(opts.audio, token)) return missed();
-  const listenerPaused = opts.listenerPaused === true;
-  if (listenerPaused) clearPlayIntent(opts.audio);
   const current = sessions.get(opts.audio);
   if (!response.ok) {
     return {
@@ -800,6 +851,10 @@ async function syncOnce(
   }
   const body = await response.text();
   if (staleAttach(opts.audio, token)) return missed();
+  const intentChanged = playIntentVersions.get(opts.audio) !== playVersion;
+  const playRequest = intentChanged ? playIntent.get(opts.audio) : opts.play;
+  const listenerPaused = intentChanged ? !playRequest : opts.listenerPaused === true;
+  if (listenerPaused && !current?.seek) clearPlayIntent(opts.audio);
   const playlist = readHlsPlaylist(body);
   const sectionParts = /^#ECH-PARTS:section\r?$/m.test(body);
   const left = departedAt.get(opts.audio);
@@ -868,14 +923,13 @@ async function syncOnce(
         opts.audio.src = previousSrc;
         return missed();
       }
-      const play = wantedPlay(opts.audio, opts.play, listenerPaused);
+      const play = wantedPlay(opts.audio, playRequest, listenerPaused);
       session = {
         jobId: opts.jobId,
         url: opts.playlistUrl,
         transport,
         appended: [],
-        reserved: [],
-        chain: Promise.resolve(),
+
         resumeAt,
         play,
         hold: false,
@@ -946,17 +1000,17 @@ async function syncOnce(
     }
     // Read after `src` is replaced. That load aborts the click's play(),
     // and the click may have landed during the fetch or sourceopen.
-    const play = wantedPlay(opts.audio, opts.play, listenerPaused);
+    const play = wantedPlay(opts.audio, playRequest, listenerPaused);
     const keepPlaying = play || (!opts.audio.paused && !opts.audio.ended);
     session = {
       jobId: opts.jobId,
       url,
       transport,
       appended: [],
-      reserved: [],
+
       mediaSource: media,
       buffer,
-      chain: Promise.resolve(),
+
       resumeAt,
       play,
       hold: false,
@@ -988,11 +1042,11 @@ async function syncOnce(
     session.sectionParts = sectionParts;
     session.playlistUrl = opts.playlistUrl;
     session.fetchedAt = Date.now();
-    if (!session.resumed) {
+    if (!session.resumed && !session.seek) {
       const next = Number.isFinite(opts.resumeAt) ? Math.max(0, opts.resumeAt) : 0;
       const at = Number.isFinite(opts.audio.currentTime) ? opts.audio.currentTime : 0;
       const playing = !listenerPaused && !opts.audio.paused && !opts.audio.ended;
-      session.play = wantedPlay(opts.audio, opts.play, listenerPaused);
+      session.play = wantedPlay(opts.audio, playRequest, listenerPaused);
       if (listenerPaused) session.hold = true;
       else if (session.play) session.hold = false;
       // Playback already started from the attach. A later poll still has
@@ -1008,7 +1062,7 @@ async function syncOnce(
   watchAhead(opts.audio, session);
   if (session.transport === "hls") {
     maybeResume(opts.audio, session);
-    if (!playlist.complete && mayRestart(session, listenerPaused, opts.play)) {
+    if (!playlist.complete && mayRestart(session, listenerPaused, playRequest)) {
       resumeIfStalled(opts.audio, listenerPaused, false);
     }
     return {
@@ -1022,72 +1076,17 @@ async function syncOnce(
     Number.isFinite(opts.audio.currentTime) ? opts.audio.currentTime : 0,
     session.resumeAt
   );
-  const span = segmentWindow(
-    playlist.segments,
-    playhead + LIVE_AHEAD_SECONDS,
-    session.reserved[0] ?? null,
-    playhead
-  );
-  if (session.reserved.length === 0 && span.offset > 0 && session.buffer) {
-    session.buffer.timestampOffset = span.offset;
-  }
-  const next = pendingSegmentUris(session.reserved, span.uris);
-  session.reserved.push(...next);
   const target = session;
-  if (next.length > 0 && target.buffer) {
-    const buffer = target.buffer;
-    target.chain = target.chain
-      .then(async () => {
-        const releaseUnplayed = (uri: string) => {
-          const at = target.reserved.indexOf(uri);
-          if (at < 0) return;
-          const drop = new Set(
-            target.reserved.slice(at).filter((item) => !target.appended.includes(item))
-          );
-          target.reserved = target.reserved.filter((item) => !drop.has(item));
-        };
-        for (const uri of next) {
-          if (target.appended.includes(uri)) continue;
-          try {
-            const absolute = segmentFetchUrl(uri, opts.playlistUrl);
-            const part = await fetch(absolute, {
-              credentials: "same-origin",
-              cache: "no-store",
-              signal: AbortSignal.timeout(20_000),
-            });
-            if (staleAttach(opts.audio, token) || sessions.get(opts.audio) !== target) return;
-            if (!part.ok) {
-              releaseUnplayed(uri);
-              return;
-            }
-            const bytes = new Uint8Array(await part.arrayBuffer());
-            if (staleAttach(opts.audio, token) || sessions.get(opts.audio) !== target) return;
-            await appendChunk(buffer, bytes, opts.audio);
-            if (staleAttach(opts.audio, token) || sessions.get(opts.audio) !== target) return;
-            target.appended.push(uri);
-            maybeResume(opts.audio, target);
-          } catch {
-            releaseUnplayed(uri);
-            return;
-          }
-        }
-        if (playlist.complete) markComplete(target, opts.audio);
-      })
-      .catch(() => undefined);
-    await target.chain;
-    if (staleAttach(opts.audio, token) || sessions.get(opts.audio) !== target) return missed();
-    if (target.appended.length === 0) {
-      // The playlist answered and the segment did not. Leave the section
-      // file in place. The next poll can try the segment again.
-      putSectionBack(opts.audio, target);
-      return missed();
-    }
-  } else if (playlist.complete) {
-    if (staleAttach(opts.audio, token) || sessions.get(opts.audio) !== target) return missed();
-    markComplete(target, opts.audio);
+  if (!target.seek || target.appended.length === 0) {
+    await appendLiveWindow(opts.audio, target, playhead, token);
   }
   if (staleAttach(opts.audio, token) || sessions.get(opts.audio) !== target) return missed();
-  if (!playlist.complete && mayRestart(target, listenerPaused, opts.play)) {
+  if (target.appended.length === 0) {
+    putSectionBack(opts.audio, target);
+    return missed();
+  }
+  if (playlist.complete) markComplete(target, opts.audio);
+  if (!playlist.complete && mayRestart(target, listenerPaused, playRequest)) {
     resumeIfStalled(opts.audio, listenerPaused, false);
   }
   maybeResume(opts.audio, target);
@@ -1097,4 +1096,41 @@ async function syncOnce(
     complete: playlist.complete,
     transport: target.transport,
   };
+}
+
+async function appendLiveWindow(
+  audio: HTMLAudioElement,
+  session: Session,
+  playhead: number,
+  token: number,
+  stillSeeking?: () => boolean
+): Promise<void> {
+  const buffer = session.buffer;
+  if (!buffer || session.closed) return;
+  const span = segmentWindow(
+    session.segments,
+    playhead + LIVE_AHEAD_SECONDS,
+    session.appended[0] ?? null,
+    playhead
+  );
+  if (session.appended.length === 0 && span.offset > 0) buffer.timestampOffset = span.offset;
+  for (const uri of pendingSegmentUris(session.appended, span.uris)) {
+    if (stillSeeking?.() === false) return;
+    try {
+      const part = await fetch(segmentFetchUrl(uri, session.playlistUrl), {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!part.ok) return;
+      const bytes = new Uint8Array(await part.arrayBuffer());
+      if (staleAttach(audio, token) || sessions.get(audio) !== session || stillSeeking?.() === false) return;
+      await appendChunk(buffer, bytes, audio);
+      if (staleAttach(audio, token) || sessions.get(audio) !== session) return;
+      session.appended.push(uri);
+      maybeResume(audio, session);
+    } catch {
+      return;
+    }
+  }
 }
