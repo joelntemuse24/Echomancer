@@ -1435,7 +1435,10 @@ on the length index: Walter's pack was not in the repo or on a volume, so
 `SOWELL_FIXED_STYLE_INDEX` stays unset and that cache key does not move.
 Arthur stays on the length-bucketed pack lookup. His default forward is
 Fujisaki (`scripts/sowell/fujisaki.py`) on the L4 PyTorch engine. The
-take-home cache identity ends in `-fastMp3-aloud1-fujisaki1`. Full stops
+take-home cache identity ends in `-fastMp3-aloud1-fujisaki1`. A take is
+stored only when the container returns
+`x-kokoro-arthur-weights: kokoro-v1_0-denoised`. The ONNX loader refuses
+an export that is not stock `kokoro-v1_0.pth` plus the denoised pack. Full stops
 keep the 2.00 duration boost. Commas are not lengthened. A paragraph-final
 stop is at least that full-stop pause plus 100 ms. The container returns
 `x-kokoro-prosody: fujisaki-v1`. Track 8 (`arthur_track8_forward`, proof

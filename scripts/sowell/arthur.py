@@ -29,6 +29,7 @@ producing audio that is not Arthur.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,6 +86,16 @@ ARTHUR_TRACK8_VAR_EPS = 1e-6
 DEFAULT_VOLUME_MOUNT = "/andrew-distill"
 ARTHUR_VOLUME_MOUNT = DEFAULT_VOLUME_MOUNT
 ARTHUR_VOICE_PACK_PATH = "/kokoro/arthur/arthur_voice_denoised.pt"
+#: SHA-256 of `/kokoro/arthur/arthur_voice_denoised.pt`. A different file at
+#: that path is not this voice.
+ARTHUR_VOICE_PACK_SHA256 = (
+    "0400e88fecae571e88ad8fc9c121d0d4687f8480c3d37b6fef67e7bd03a5e565"
+)
+#: Proof a take came from stock Kokoro plus the denoised pack. Same value as
+#: the take-home cache id. A blend container that has not been redeployed omits it.
+ARTHUR_WEIGHTS_ID = "kokoro-v1_0-denoised"
+ARTHUR_WEIGHTS_HEADER = "x-kokoro-arthur-weights"
+ARTHUR_ONNX_KMODEL = "kokoro-v1_0.pth"
 
 
 class ArthurPackError(Exception):
@@ -121,10 +132,23 @@ class ArthurAssets:
     voice: Path
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def check_arthur_assets(env: dict[str, str] | None = None) -> ArthurAssets:
     voice = arthur_voice_pack_path(env)
     if not voice.is_file():
         raise ArthurPackError("Arthur weights missing: " + str(voice))
+    digest = _sha256(voice)
+    if digest != ARTHUR_VOICE_PACK_SHA256:
+        raise ArthurPackError(
+            "Arthur voice pack hash is " + digest + ", not the denoised pack"
+        )
     return ArthurAssets(voice=voice)
 
 

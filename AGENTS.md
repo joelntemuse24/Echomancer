@@ -696,8 +696,12 @@ boost, and it does not lengthen commas.
 cache key is `arthur-kokoro82m-kokoro-v1_0-denoised-` plus the runtime,
 `speed1.000`, the pronunciation suffix, `-fastMp3-aloud1`, and
 `-fujisaki1`. Arthur stores a take only when `x-kokoro-speed`,
-`x-kokoro-runtime`, `x-kokoro-prosody: fujisaki-v1`, and
-`x-kokoro-master: arthur-loudness-v1` match that key. Track 8
+`x-kokoro-runtime`, `x-kokoro-prosody: fujisaki-v1`,
+`x-kokoro-arthur-weights: kokoro-v1_0-denoised`, and
+`x-kokoro-master: arthur-loudness-v1` match that key. A blend container
+omits the weights header, and that WAV is not stored. The ONNX loader
+refuses an export whose manifest is not stock `kokoro-v1_0.pth` plus the
+denoised pack hash. Track 8
 (`arthur_track8_forward`, proof `track8p`, cache suffix `-t8p`) remains
 the rollback forward when `KOKORO_FUJISAKI=0`. Track 8 is a duration
 reshape, not a blend-only path, so the ONNX rollback graph is Track 8 on

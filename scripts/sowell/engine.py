@@ -56,6 +56,7 @@ from arthur import (
     ARTHUR_LANG_CODE,
     ARTHUR_TRACK8_PROSODY,
     ARTHUR_VOICE_ID,
+    ARTHUR_WEIGHTS_ID,
     ArthurPackError,
     arthur_phoneme_input_ids,
     arthur_speed,
@@ -359,6 +360,11 @@ class SowellEngine:
                 ARTHUR_TRACK8_PROSODY
                 if voice_id == ARTHUR_VOICE_ID and prosody_name is None
                 else None
+            ),
+            # Stock graph plus the denoised pack. A blend container does not
+            # report this, and the worker must not store that WAV.
+            "arthurWeights": (
+                ARTHUR_WEIGHTS_ID if voice_id == ARTHUR_VOICE_ID else None
             ),
             "chunkSeconds": chunk_seconds,
         }

@@ -349,6 +349,10 @@ def handle_speak(
         # must not store that audio under the `-t8p` cache key.
         if report.get("arthurProsody"):
             headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])
+        # Stock Kokoro plus the denoised pack. A blend export omits this,
+        # and the worker must not store that audio under the new key.
+        if report.get("arthurWeights"):
+            headers["x-kokoro-arthur-weights"] = str(report["arthurWeights"])
         headers["x-kokoro-runtime"] = "onnx"
         headers["x-kokoro-rss-mb"] = f"{process_high_water_mb():.0f}"
         peak = cgroup_peak_mb()

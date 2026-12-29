@@ -78,6 +78,8 @@ export const ARTHUR_PROSODY_CACHE_SUFFIX = "-t8p";
 /** Header a Track 8 container returns. Same value as the ONNX manifest. */
 export const ARTHUR_TRACK8_PROSODY = "track8p";
 export const ARTHUR_TRACK8_HEADER = "x-kokoro-arthur-prosody";
+/** Header a stock+denoised Arthur container returns. Same value as the cache id. */
+export const ARTHUR_WEIGHTS_HEADER = "x-kokoro-arthur-weights";
 
 export function arthurCacheIdentity(env: KokoroEnv = process.env): string {
   return `arthur-kokoro82m-${ARTHUR_WEIGHTS_ID}-${arthurRuntimeLabel(env)}-speed${ARTHUR_KOKORO_SPEED.toFixed(3)}${KOKORO_PRONUNCIATION_SUFFIX}${ARTHUR_MASTER_CACHE_SUFFIX}${ARTHUR_PROSODY_CACHE_SUFFIX}`;
@@ -165,6 +167,13 @@ export function arthurTakeMismatch(
     if (track8 !== ARTHUR_TRACK8_PROSODY) {
       return `Arthur endpoint prosody was ${track8 ?? "unknown"}, not ${ARTHUR_TRACK8_PROSODY}. The audio was not stored.`;
     }
+  }
+  // A blend container that has not been redeployed still returns the same speed, runtime,
+  // and prosody headers. Without this proof the worker would re-encode that
+  // WAV and store it under the new cache key.
+  const weights = headers.get(ARTHUR_WEIGHTS_HEADER);
+  if (weights !== ARTHUR_WEIGHTS_ID) {
+    return `Arthur endpoint weights were ${weights ?? "unknown"}, not ${ARTHUR_WEIGHTS_ID}. The audio was not stored.`;
   }
   return kokoroPronunciationMismatch(headers);
 }

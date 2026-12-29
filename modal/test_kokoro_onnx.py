@@ -120,27 +120,51 @@ def test_arthur_manifest_prosody_is_the_track8_proof(tmp_path: Path, monkeypatch
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in (npy, graph)
     }
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"files": files, "prosody": "track8p"})
-    )
+    from arthur import ARTHUR_VOICE_PACK_SHA256, ARTHUR_WEIGHTS_ID
+
+    stock = {
+        "files": files,
+        "kmodel": "kokoro-v1_0.pth",
+        "voiceSha256": ARTHUR_VOICE_PACK_SHA256,
+        "weights": ARTHUR_WEIGHTS_ID,
+        "prosody": "track8p",
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(stock))
     assert engine.ensure_arthur() is True
     assert engine.voice_prosody("arthur") == "track8p"
     assert engine.arthur_prosody == "track8p"
+    assert engine.voice_weights("arthur") == ARTHUR_WEIGHTS_ID
 
     previous = mod.OnnxEngine()
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"files": files, "prosody": "track8"})
-    )
+    (tmp_path / "manifest.json").write_text(json.dumps({**stock, "prosody": "track8"}))
     assert previous.ensure_arthur() is True
-    # The previous graph still loads, and the header stays `track8` so the
-    # take-home worker refuses to store it under the `-t8p` cache key.
+    # The previous Track 8 graph still loads on the new weights, and the
+    # header stays `track8` so the take-home worker refuses to store it
+    # under the `-t8p` cache key.
     assert previous.voice_prosody("arthur") == "track8"
     assert engine.voice_prosody("drew") is None
 
     stale = mod.OnnxEngine()
-    (tmp_path / "manifest.json").write_text(json.dumps({"files": files}))
+    without_prosody = dict(stock)
+    without_prosody.pop("prosody")
+    (tmp_path / "manifest.json").write_text(json.dumps(without_prosody))
     assert stale.ensure_arthur() is True
     assert stale.voice_prosody("arthur") is None
+
+    blend = mod.OnnxEngine()
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(
+            {
+                "files": files,
+                "kmodelSha256": "ab" * 32,
+                "voiceSha256": "cd" * 32,
+                "prosody": "track8p",
+            }
+        )
+    )
+    assert blend.ensure_arthur() is False
+    assert blend.arthur_error is not None
+    assert "stock" in blend.arthur_error or "denoised" in blend.arthur_error
     import numpy as np
 
     from master import integrated_lufs

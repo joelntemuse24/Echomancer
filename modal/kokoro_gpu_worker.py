@@ -571,6 +571,10 @@ class GpuSpeaker:
                 # infer and omits this header.
                 if report.get("arthurProsody"):
                     headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])
+                # Stock Kokoro plus the denoised pack. A blend container that
+                # has not been redeployed omits this, and the worker must not store that WAV.
+                if report.get("arthurWeights"):
+                    headers["x-kokoro-arthur-weights"] = str(report["arthurWeights"])
                 # The L4 runs the torch graph; reporting "torch" keeps the header
                 # contract identical to the CPU fleet so checked synthesis accepts it.
                 headers["x-kokoro-runtime"] = "torch"

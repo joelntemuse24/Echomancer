@@ -58,10 +58,10 @@ is bigger and a container's work is shorter. That leaves a 5 s idle keeping
 the cost about equal while the next section of a book still arrives in
 seconds.
 
-Memory. Walter and Heart share one stock kmodel (~330 MB). Drew and
-Arthur are each a different kmodel of their own (~330 MB), so the ceiling
-is 8 GB. That is per container and does not grow with the lane count:
-sixteen lanes are sixteen containers of the same size.
+Memory. Walter, Heart, and Arthur share one stock kmodel (~330 MB). Drew
+is a different kmodel of his own (~330 MB), so the ceiling is 8 GB. That
+is per container and does not grow with the lane count: sixteen lanes are
+sixteen containers of the same size.
 
 Threads. Modal ``cpu=2`` is two physical cores, four hardware threads.
 Torch gets ``SOWELL_TORCH_THREADS`` (default 4) via ``torch.set_num_threads``
@@ -146,10 +146,10 @@ def kokoro_streams(env: dict | None = None) -> int:
 
 
 STREAMS = kokoro_streams()
-#: Torch runtime memory: stock + Drew + Arthur kmodels.
+#: Torch runtime memory: stock Kokoro (Walter, Heart, Arthur) + Drew.
 TORCH_MEMORY_MB = 8192
 #: Measured peak with 4 concurrent Drew sections was 5.9 GB on two kmodels.
-#: Arthur is a third ~330 MB graph, so the ONNX default moves with torch.
+#: Arthur shares the stock graph, so the ONNX default stays with torch.
 #: Modal ``memory=`` is a scheduling request, not an OOM guard. Overridable
 #: at deploy with ``ONNX_MEMORY_MB``.
 ONNX_MEMORY_MB_DEFAULT = 8192
@@ -455,6 +455,10 @@ class Speaker:
             # that audio under the `-t8p` cache key.
             if report.get("arthurProsody"):
                 headers["x-kokoro-arthur-prosody"] = str(report["arthurProsody"])
+            # Stock Kokoro plus the denoised pack. A blend container that
+            # has not been redeployed omits this, and the worker must not store that WAV.
+            if report.get("arthurWeights"):
+                headers["x-kokoro-arthur-weights"] = str(report["arthurWeights"])
             # Id, section, and voice only. The text and the token are not logged.
             job_id = str(item.get("jobId") or "")[:80]
             section = item.get("sectionIndex")

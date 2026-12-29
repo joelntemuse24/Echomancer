@@ -79,6 +79,7 @@ class FakeEngine:
             "chars": len(text),
             "prosody": None,
             "arthurProsody": "track8p" if voice == "arthur" else None,
+            "arthurWeights": "kokoro-v1_0-denoised" if voice == "arthur" else None,
         }
 
 
@@ -161,6 +162,7 @@ def test_a_take_carries_every_header_the_worker_validates() -> None:
     assert result.headers["x-kokoro-speed"] == "0.88"
     assert result.headers["x-kokoro-pronunciation"] == "lex1"
     assert "x-kokoro-arthur-prosody" not in result.headers
+    assert "x-kokoro-arthur-weights" not in result.headers
     # Timing headers the worker logs, same names as the container.
     for name in (
         "x-sowell-wall-ms",
@@ -182,6 +184,7 @@ def test_an_arthur_take_proves_track8_from_the_loaded_manifest() -> None:
     assert result.status == 200
     assert result.headers["x-kokoro-voice"] == "arthur"
     assert result.headers["x-kokoro-arthur-prosody"] == "track8p"
+    assert result.headers["x-kokoro-arthur-weights"] == "kokoro-v1_0-denoised"
     stale = FakeEngine()
 
     def speak(text: str, voice: str, speed: float):

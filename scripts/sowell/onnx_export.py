@@ -275,7 +275,12 @@ def export_arthur(out_dir: Path) -> Path:
     stock `kokoro-v1_0`, so the Fujisaki-off ONNX rollback keeps the same
     duration reshape. Production Fujisaki does not use this graph.
     """
-    from arthur import ARTHUR_TRACK8_PROSODY, check_arthur_assets, load_voice_pack
+    from arthur import (
+        ARTHUR_TRACK8_PROSODY,
+        ARTHUR_WEIGHTS_ID,
+        check_arthur_assets,
+        load_voice_pack,
+    )
     from pack import PINNED_WEIGHTS
 
     assets = check_arthur_assets()
@@ -294,6 +299,7 @@ def export_arthur(out_dir: Path) -> Path:
             "kind": "arthur",
             "kmodel": PINNED_WEIGHTS,
             "voiceSha256": sha256(assets.voice),
+            "weights": ARTHUR_WEIGHTS_ID,
             "styleIndex": None,
             "prosody": ARTHUR_TRACK8_PROSODY,
         },

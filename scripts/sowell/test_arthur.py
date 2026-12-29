@@ -13,11 +13,15 @@ from arthur import (  # noqa: E402
     ARTHUR_SPEED,
     ARTHUR_VOICE_ID,
     ARTHUR_VOICE_PACK_PATH,
+    ARTHUR_VOICE_PACK_SHA256,
     ARTHUR_VOLUME_MOUNT,
+    ARTHUR_WEIGHTS_HEADER,
+    ARTHUR_WEIGHTS_ID,
     arthur_assets_present,
     arthur_speed,
     arthur_voice_pack_path,
     check_arthur_assets,
+    ArthurPackError,
 )
 
 
@@ -47,6 +51,12 @@ class ArthurPaths(unittest.TestCase):
         self.assertEqual(ARTHUR_VOLUME_MOUNT, "/andrew-distill")
         self.assertEqual(ARTHUR_LANG_CODE, "b")
         self.assertEqual(ARTHUR_VOICE_PACK_PATH, "/kokoro/arthur/arthur_voice_denoised.pt")
+        self.assertEqual(
+            ARTHUR_VOICE_PACK_SHA256,
+            "0400e88fecae571e88ad8fc9c121d0d4687f8480c3d37b6fef67e7bd03a5e565",
+        )
+        self.assertEqual(ARTHUR_WEIGHTS_ID, "kokoro-v1_0-denoised")
+        self.assertEqual(ARTHUR_WEIGHTS_HEADER, "x-kokoro-arthur-weights")
 
     def test_env_can_move_the_volume_or_the_paths(self) -> None:
         env = {
@@ -70,8 +80,9 @@ class ArthurPaths(unittest.TestCase):
                 "ARTHUR_VOICE_RELATIVE_PATH": "arthur_voice_denoised.pt",
             }
             self.assertTrue(arthur_assets_present(env))
-            assets = check_arthur_assets(env)
-            self.assertEqual(assets.voice, pack)
+            with self.assertRaises(ArthurPackError) as refused:
+                check_arthur_assets(env)
+            self.assertIn("denoised pack", str(refused.exception))
             pack.unlink()
             self.assertFalse(arthur_assets_present(env))
 
