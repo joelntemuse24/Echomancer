@@ -360,11 +360,11 @@ class Speaker:
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
         # Same container as speech, no audio. Enter has already loaded Kokoro.
         if item.get("warm") is True:
+            headers = {"x-kokoro-runtime": self.runtime}
             if not self.gate.acquire(blocking=False):
-                return {"ok": True, "state": "busy"}
+                return JSONResponse({"ok": True, "state": "busy"}, headers=headers)
             try:
-                # Enter has already loaded Drew when its volume is mounted.
-                return {"ok": True, "state": "warm"}
+                return JSONResponse({"ok": True, "state": "warm"}, headers=headers)
             finally:
                 self.gate.release()
         text = str(item.get("text") or "")

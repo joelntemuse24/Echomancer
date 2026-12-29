@@ -12,9 +12,9 @@ repository is public. The hash is in `voices/sowell/manifest.json`.
 The export did not record a trainer checkpoint. The tensor is
 `(510, 1, 256)` float32, which is the Kokoro-82M v1.0 voice contract:
 `pack[phoneme_count - 1]` is 256 wide. `SOWELL_FIXED_STYLE_INDEX` is `None`,
-so Walter keeps that length index: the pack file is not in the repo and was
-not on a volume, so it has not been shown to move with length the way Drew's
-does. Arthur uses the length-bucketed pack lookup. Drew is the voice that pins one row; see
+so Walter keeps that length index. The private pack has not been shown to
+move with length the way Drew's does. Arthur uses the length-bucketed pack
+lookup. Drew is the voice that pins one row; see
 `docs/drew-walter-voice-runbook.md`. `kokoro-v1_0.pth` uses the
 first 128 for the decoder and the rest for the predictor
 (`hexgrad/kokoro` `dfb907a`, model revision
@@ -41,13 +41,12 @@ fails with `SOWELL_NOT_CONFIGURED` and is not spoken by Andrew.
 Each container is a Modal class. `@modal.enter` loads the pack, the
 pinned Kokoro weights, and the pipeline once. Later requests in that
 container call the same objects. `min_containers` is 0, so an idle
-container still scales off. The model is not reentrant: one request
-holds a lock, and `@modal.concurrent(max_inputs=1)` plus a 429 keeps a
-second request off that container. Audio is WAV bytes in memory. There
-is no shared `/tmp/sowell.wav`.
+container scales down. Production ONNX serves four calls per container;
+Torch serves one at a time. Audio is WAV bytes in memory. There is no
+shared `/tmp/sowell.wav`.
 
 Modal scales the fleet to the workspace account limit. There is no
-`max_containers` ceiling. Each container stays 2 CPU and 6 GB.
+`max_containers` ceiling. Each container defaults to 2 CPU and 8192 MB.
 
 `SOWELL_BOOK_LANES` is how many calls one book may use. Unset, a Modal
 book asks for the Contabo host in-flight cap. A local server still clamps
@@ -59,13 +58,14 @@ to Modal's 2..1200). The measured book was 15.7k characters: 16 lanes ×
 tail then dominated the cost, so a short idle keeps the total about equal to
 the old shape while the book finishes sooner.
 
-### Sections: ~700 characters per lane
+### Section sizes by runtime
 
 Each section is one HTTP call to one container, so section length sets both
 the per-call latency and the tail of a book. Kokoro-CPU books (Drew, Walter,
-Arthur) pack at `KOKORO_CPU_SECTION_CHARS` — **default 700**, clamped
-300..2000. The opening two sections stay shorter (400 and 550 characters), so
-first audio lands fast, and the packer still closes on a sentence. At ~2x
+Arthur) pack at `KOKORO_CPU_SECTION_CHARS` — **350** by default with ONNX,
+**700** with Torch, clamped 300..2000. The opening two sections are capped
+at 400 and 550 characters or the steady target, whichever is smaller. The
+packer still closes on a sentence. At ~2x
 realtime a 700-character section is ~30 s of audio and 8-15 s of wall,
 against ~90 s of audio and 22-47 s of wall at 2,000. That shortens the last
 wave and gives a lane that frees late work it can finish.
@@ -142,8 +142,8 @@ logs one `[ttfa]` JSON line when section 0 is first published.
 `CPU_DISPATCH_BUSY_MS` (default 8s) is how long a master or concat
 keeps posting after a container answers 429, so the second section
 does not wait until the first master has exited. Zero posts once. A section is
-packed to `KOKORO_CPU_SECTION_CHARS` (default 700; the container still
-refuses anything over 2,000). Kokoro then splits that text on its own
+packed to `KOKORO_CPU_SECTION_CHARS` (the container still refuses anything
+over 2,000). Kokoro then splits that text on its own
 510-phoneme boundary. A run of 511 still comes out (`en_tokenize` does not
 guarantee the cap, and Kokoro's own generator would truncate it). The engine
 splits that run and keeps every phoneme character; it still refuses a piece
@@ -176,27 +176,16 @@ scaled-from-zero container only reads local files:
 - `espeak-ng` is already an apt package (misaki's OOD-word fallback). No nltk
   data is needed: misaki does not use nltk.
 
-Place the file, then build. Do not commit it.
+GitHub Actions deploys `echomancer-sowell` with ONNX and four streams per
+container. It stages the build pack from the private Modal Volume. See
+[Service deploys](../DEPLOYMENT.md#service-deploys) for Actions, the
+[pack setup](../DEPLOYMENT.md#private-deployment-assets), and the
+[tagged operator fallback](../DEPLOYMENT.md#operator-fallback-tagged-release).
+The Modal secret `echomancer-sowell` must contain `SOWELL_TOKEN`.
 
-```bash
-install -m 600 /path/to/am_sowell_avg.pt voices/sowell/am_sowell_avg.pt
-sha256sum voices/sowell/am_sowell_avg.pt
-# a9fa4422864e0048d035ead9ad6a304170f73aec409271903b05c9a789c7510d
-```
-
-Create Modal secret `echomancer-sowell` with `SOWELL_TOKEN`. Then:
-
-```bash
-SOWELL_SCALEDOWN_SECONDS=5 \
-SOWELL_TORCH_THREADS=4 \
-KOKORO_CPU_SECTION_CHARS=700 \
-modal deploy modal/sowell_worker.py
-```
-
-These are the code defaults, so a redeploy without them keeps the same shape.
-`SOWELL_BOOK_LANES` is a worker pin, not a Modal fleet cap.
-`KOKORO_CPU_SECTION_CHARS` is read by the worker, not by the container, so it
-needs no redeploy — set it on Vercel and the VM worker.
+`SOWELL_BOOK_LANES` controls one book's lanes. `KOKORO_CPU_SECTION_CHARS`
+is a caller setting: set it on Vercel and the VM worker without rebuilding
+the Modal image.
 
 Threads: `SOWELL_TORCH_THREADS` (default **4**) is applied by
 `torch.set_num_threads` in `@modal.enter`, before the first model load.
@@ -272,7 +261,7 @@ python3 scripts/sowell/synthesize.py \
 
 A request over 2,000 characters is refused by the container. Kokoro's
 own splitter still runs inside that cap. The container answers 429
-while its one resident model is speaking.
+when its inference slots are busy.
 
 Torch runs 4 threads (`SOWELL_TORCH_THREADS`, with `OMP_NUM_THREADS`,
 `OPENBLAS_NUM_THREADS`, and `MKL_NUM_THREADS` in step). An older deployment
@@ -316,8 +305,8 @@ repeats the thread comparison. It does not call Modal.
 
 A load test is only meaningful when its requests are shaped like production's.
 `scripts/sowell/split_for_loadtest.ts` runs the **production** splitter with a
-Kokoro-CPU voice, so the section count, the ~700-character target, the short
-opening, and the heading threshold are exactly what a book gets:
+Kokoro-CPU voice. Match `KOKORO_RUNTIME` and any `KOKORO_CPU_SECTION_CHARS`
+override to the target worker to reproduce its section sizes and opening:
 
 ```bash
 # JSON array of {index, chars, text}

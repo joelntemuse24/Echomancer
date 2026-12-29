@@ -11,17 +11,17 @@ the bytes only when `x-kokoro-speed`, `x-kokoro-runtime`, and
 `x-kokoro-pronunciation` match that key. Esther, Arthur, and Walter
 require the pronunciation header the same way.
 A worker that ships before the image refuses the old 0.88 container instead
-of caching it, and a torch rollback does not replay an ONNX take. Prosody G
-stays off.
+of caching it, and a torch rollback does not replay an ONNX take. The
+ONNX path accepts unruled requests; Prosody G requires Torch.
 
-A plain `modal deploy` is **torch**: one call per container, `memory=6144`.
-`KOKORO_RUNTIME=onnx` is the opt-in. There is no `max_containers` ceiling
-on either runtime. ONNX serves 4 calls in each container. A Modal book
-asks for the Contabo host in-flight cap, and its sections default to
-about 350 characters (`KOKORO_RUNTIME=onnx`). Torch keeps 700-character
-sections and one call per container when `KOKORO_RUNTIME` is unset.
+GitHub Actions deploys production with `KOKORO_RUNTIME=onnx` and four
+streams per container. The app code still defaults to Torch (one call per
+container) if `KOKORO_RUNTIME` is unset. There is no `max_containers`
+ceiling on either runtime. A Modal book asks for the Contabo host
+in-flight cap, and its sections default to about 350 characters with
+ONNX. Torch keeps 700-character sections.
 
-ONNX memory defaults to **6144** MB. Four concurrent Drew sections peaked
+ONNX memory defaults to **8192** MB. Four concurrent Drew sections peaked
 at 5.9 GB, and at 5.0 GB with `enable_mem_pattern=False` and arena
 `kSameAsRequested` (both set on the session). Modal `memory=` is a
 scheduling request, not an OOM guard: a container can still be killed
@@ -30,10 +30,10 @@ cgroup peak when that file exists, and the same RSS figure otherwise.
 
 ## 1. The image needs Walter's pack
 
-`workers/sowell/Dockerfile` copies `voices/sowell/am_sowell_avg.pt`. That
-file is gitignored. A build machine without it fails at `COPY`. The hash in
-`voices/sowell/manifest.json` is
-`a9fa4422864e0048d035ead9ad6a304170f73aec409271903b05c9a789c7510d`.
+`workers/sowell/Dockerfile` copies the gitignored
+`voices/sowell/am_sowell_avg.pt`. Actions fetches it from the private Modal
+Volume for the selected build and verifies it against the manifest. See
+[Private deployment assets](../DEPLOYMENT.md#private-deployment-assets).
 
 ## 2. Export Drew before the ONNX app serves him
 
@@ -79,17 +79,16 @@ modal run modal/sowell_worker.py::export_drew_onnx
 
 ## 3. Deploy
 
-```bash
-SOWELL_APP_NAME=echomancer-sowell \
-KOKORO_RUNTIME=onnx \
-modal deploy modal/sowell_worker.py
-```
+Use [GitHub Actions](../DEPLOYMENT.md#service-deploys) for the shared
+`echomancer-sowell` app. Production uses `KOKORO_RUNTIME=onnx` and
+`KOKORO_STREAMS=4`, with `DREW_ONNX_DIR` and `ARTHUR_ONNX_DIR` unset. The
+default Arthur export is `/andrew-distill/kokoro/arthur/onnx`; Drew uses
+the default path above. Keep these exports available before routing requests
+to ONNX.
 
-`KOKORO_RUNTIME` is read at deploy and baked into the image env. A later
-shell export does not change a running container. The ONNX opt-in serves
-4 calls per container (`@modal.concurrent(max_inputs=4)` plus a semaphore),
-each `cpu=2` and `memory=6144`. Omit `KOKORO_RUNTIME` and the deploy stays
-torch: one call per container.
+The runtime and stream count are baked into the image at deploy time. Each
+production container serves four calls (`@modal.concurrent` plus a
+semaphore), with `cpu=2` and the default `memory=8192`.
 
 ORT sessions, their thread pools, and the engine locks are created in the
 plain `@modal.enter`, after a memory snapshot restores. The snap enter
@@ -125,9 +124,11 @@ stays on the L4.
 
 ## 5. Rollback
 
-Redeploy with `KOKORO_RUNTIME` unset (or `torch`). That forces one stream,
-`memory=6144`, and one call per container. Modal still scales to the
-workspace account limit. Unset
+For a runtime rollback, use the
+[tagged operator fallback](../DEPLOYMENT.md#operator-fallback-tagged-release)
+with the known-good Torch release and its matching runtime settings. Torch
+serves one call per container. Modal still scales to the workspace account
+limit. Unset
 `KOKORO_RUNTIME`, `KOKORO_STREAMS_PER_CONTAINER`, and
 `KOKORO_CONTAINER_MASTER` on the worker and restart it. Torch reads the
 checkpoint from the volume; it does not need the ONNX export. Drew's cache

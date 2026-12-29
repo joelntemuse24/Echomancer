@@ -206,22 +206,20 @@ runbook: [WORKER.md](WORKER.md).
 
 ## Cloudflare Worker (extract fallback)
 
-The Node worker parses every document. Deploy `workers/extract` so a VM
-outage can still read a small file. A large PDF will still die on the
-Free-plan CPU limit; the status route then marks the upload failed.
+The Node worker parses every document. `workers/extract` lets a VM outage
+still read a small file. A large PDF can exceed the Free-plan CPU limit;
+the status route then marks the upload failed. The Worker bundles shared
+extract code, including `src/lib/text-extraction.ts` (DOCX via mammoth).
+GitHub Actions is the default rollout path for extract changes; see
+[Service deploys](#service-deploys).
 
-1. `cd workers/extract && npm install && npx wrangler login && npx wrangler deploy`
-
-   The Worker bundles `src/lib/text-extraction.ts` (including DOCX via mammoth).
-   Redeploy with that command after an extract change so production runs the
-   new code. Secrets stay in Wrangler (`wrangler secret`); do not commit them.
-2. Worker secrets: `EXTRACT_WORKER_SECRET`, `TURSO_DATABASE_URL`,
-   `TURSO_AUTH_TOKEN`. R2: bind `BOOKS` to `echomancer-audio` (already in
-   `wrangler.toml`) or set `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` /
-   `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME`.
-3. On Vercel set `EXTRACT_WORKER_URL` to the Worker URL and the same
+1. Set Worker secrets in Wrangler: `EXTRACT_WORKER_SECRET`,
+   `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`. `wrangler.toml` binds `BOOKS` to
+   `echomancer-audio`. The alternative is `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`,
+   `R2_SECRET_ACCESS_KEY`, and `R2_BUCKET_NAME`.
+2. On Vercel set `EXTRACT_WORKER_URL` to the Worker URL and the same
    `EXTRACT_WORKER_SECRET` (or reuse `INTERNAL_JOB_SECRET`).
-4. Until those env vars are set, production complete extracts small
+3. Until those env vars are set, production complete extracts small
    documents in-request (≤ 8MB) and uses Next `after()` for larger files
    (GET re-nudges if `after()` does not run).
 
@@ -231,6 +229,125 @@ completion order.
 
 `TTS_POLL_NUDGE_BUDGET_MS=0` in production so Library polls do not 504 and do
 not synthesize.
+
+## Service deploys
+
+Use GitHub Actions **deploy services** (`.github/workflows/deploy-services.yml`)
+for Cloudflare Extract, Modal CPU, Sowell (Kokoro CPU), OmniVoice, and Kokoro
+GPU. It runs on `main` only: after successful CI for a push to `main`, or by
+manual dispatch with `main` as the selected ref. Automatic runs deploy the
+affected targets from the tested commit. Review the plan in the job summary
+before dispatching a live run.
+
+- `dry_run` defaults to `true` on dispatch. Validation is limited to offline
+  Modal pytest and Cloudflare bundle checks where applicable, plus retrieval
+  and SHA-256 verification of the private pack for selected targets that need
+  it. Planning can read deployment metadata. A dry run does not deploy,
+  start live CPU/GPU containers, or call serving endpoints.
+- `app: changed` is the default selection. `app: all` checks every app's
+  deployed baseline; add `force: true` to select all targets even when their
+  inputs are unchanged. Choosing a named app from the table below selects
+  just that app and overrides change detection. For a live dispatch, also
+  set `dry_run: false` explicitly after reviewing the dry run. The final
+  baseline check can still skip a run if a newer commit is already deployed.
+- Sowell production uses `KOKORO_RUNTIME=onnx` and `KOKORO_STREAMS=4`.
+  Leave `DREW_ONNX_DIR` and `ARTHUR_ONNX_DIR` unset in production so the
+  app reads its default export locations. The client runtime and stream
+  count must match; see the [Kokoro ONNX runbook](docs/kokoro-onnx-runbook.md).
+- The [CPU synthetic smoke](docs/cpu-modal-runbook.md#smoke) is an explicit
+  operator check after deployment and before enabling remote CPU placement.
+  It writes temporary rows and objects and can cold-start a CPU container.
+
+| Target | Production name | Runtime bearer |
+| --- | --- | --- |
+| Cloudflare Extract | `echomancer-extract` | `EXTRACT_WORKER_SECRET` |
+| Modal CPU | `echomancer-cpu` | `MODAL_CPU_TOKEN` |
+| Sowell / Kokoro CPU | `echomancer-sowell` | `SOWELL_TOKEN` |
+| OmniVoice | `echomancer-omnivoice` | `OMNIVOICE_TOKEN` |
+| Kokoro GPU | `echomancer-kokoro-gpu` | `SOWELL_TOKEN` (shared Kokoro secret) |
+
+Set GitHub Actions deploy credentials `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`
+for the target Modal workspace, and `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` for the account that owns `echomancer-extract`. Set
+`MODAL_CPU_TOKEN`, `SOWELL_TOKEN`, and `OMNIVOICE_TOKEN` as GitHub Actions
+secrets for authenticated post-deploy checks. Each value must match the
+corresponding bearer in the existing Modal secret (`echomancer-cpu`,
+`echomancer-sowell`, or `echomancer-omnivoice`) and in caller configuration.
+Use repository Actions secrets so both the plan and deploy jobs can read
+provider metadata. As an opt-in fallback, set the repository variable
+`DEPLOY_MODAL_AUTH_ONLY=true` to use unauthenticated HTTP 401 checks for
+CPU, Kokoro GPU, and OmniVoice. This still cold-starts a container. Sowell
+always needs `SOWELL_TOKEN` to verify the ONNX runtime. Cloudflare Worker
+runtime secrets stay in Wrangler. Keep credential values out of git and logs.
+
+### Private deployment assets
+
+Sowell and Kokoro GPU share a Docker build that copies the gitignored Walter
+voice pack. Provision it once from a trusted copy in the target Modal
+workspace, using the private `echomancer-deploy-assets` Volume. From the
+checkout root in Bash, verify the local file against the checked-in manifest
+before uploading it (requires Python 3 and `sha256sum`):
+
+```bash
+pack=/absolute/path/to/am_sowell_avg.pt
+expected=$(python3 -c 'import json; print(json.load(open("voices/sowell/manifest.json"))["sha256"])')
+set -o pipefail
+printf '%s  %s\n' "$expected" "$pack" | sha256sum --check - && \
+  modal volume create echomancer-deploy-assets && \
+  modal volume put echomancer-deploy-assets "$pack" voices/sowell/am_sowell_avg.pt
+```
+
+If the volume already exists, repeat the SHA-256 check and run only the
+`modal volume put` step on success. The path inside the Volume is exactly
+`voices/sowell/am_sowell_avg.pt`. Selected Actions jobs stage the verified
+pack at that same path in the checkout for the build. The pack belongs in
+private storage; Drew's checkpoints and ONNX exports stay on their own
+runtime volume.
+
+### Operator fallback (tagged release)
+
+Use this only if Actions cannot deploy the target or a rollback requires a
+known-good release. Use an approved tag in a clean checkout and confirm the
+Cloudflare account or Modal workspace, app name, runtime, secrets, and
+volumes before running **only** the command for the affected target. Keep
+any runtime settings compatible with the selected tag and its callers.
+
+```bash
+git switch --detach "${RELEASE_TAG:?Set RELEASE_TAG to the approved release tag}"
+```
+
+For Sowell or Kokoro GPU, first stage and verify the tag's private pack:
+
+```bash
+pack=voices/sowell/am_sowell_avg.pt
+modal volume get echomancer-deploy-assets "$pack" "$pack" && \
+  expected=$(python3 -c 'import json; print(json.load(open("voices/sowell/manifest.json"))["sha256"])') && \
+  printf '%s  %s\n' "$expected" "$pack" | sha256sum --check -
+```
+
+Continue only after verification passes. Run the appropriate fallback:
+
+```bash
+sha=$(git rev-parse HEAD)
+
+# Cloudflare Extract (with the Cloudflare deploy credentials above)
+npm ci && npm ci --prefix workers/extract && npm run extract:deploy -- --tag "$sha" --message "$sha"
+
+# Modal CPU
+modal deploy modal/cpu_worker.py --tag "$sha"
+
+# Sowell / Kokoro CPU (production ONNX)
+(unset DREW_ONNX_DIR ARTHUR_ONNX_DIR; KOKORO_RUNTIME=onnx KOKORO_STREAMS=4 modal deploy modal/sowell_worker.py --tag "$sha")
+
+# OmniVoice
+modal deploy modal/omnivoice_worker.py --tag "$sha"
+
+# Kokoro GPU
+modal deploy modal/kokoro_gpu_worker.py --tag "$sha"
+```
+
+Use the matching runbook's rollout checks. GPU deploys are live operations
+and may allocate GPU capacity; leave them to the authorized operator.
 
 ## Cron (Vercel fallback)
 

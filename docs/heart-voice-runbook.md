@@ -22,8 +22,9 @@ the endpoint is set, a new request or saved pick that names `ava`, `libby`,
 
 ## One app, not a second fleet
 
-The class has `min_containers=0`, no `max_containers` ceiling, 2 CPU, 6 GB,
-and 4 Torch threads. `@modal.enter` loads one
+The class has `min_containers=0`, no `max_containers` ceiling, 2 CPU, and an
+8192 MB memory default. Production ONNX serves four calls per container.
+The Torch path uses four threads. `@modal.enter` loads one
 Kokoro model. American phonemes (`lang_code='a'`) speak Walter and Esther.
 British (`lang_code='b'`) speaks Arthur. Drew is the second resident kmodel
 when its volume is mounted. Esther's style index stays `None`, so the stock
@@ -34,11 +35,12 @@ The extra pack is one `(510, 1, 256)` float32 tensor, about half a megabyte,
 loaded on the American pipeline Walter already uses. It does not add a
 model or a pipeline. Cold start adds that file read and its hash. Arthur,
 Walter, and Drew weights and their render path are unchanged, so those
-takes stay bit-identical. `min_containers` stays 0, and memory stays 6144 MB.
+takes stay bit-identical when rendered with the same runtime.
 
 Esther, Arthur, Walter, and Drew share one Modal fleet that scales to the
 workspace account limit. Idle scale-down is 5 s. Esther packs
-at `KOKORO_CPU_SECTION_CHARS` (default 700) like the other Kokoro-CPU voices.
+at `KOKORO_CPU_SECTION_CHARS` (350 by default with ONNX, 700 with Torch)
+like the other Kokoro-CPU voices.
 The circled-plus warmup includes her: `heart` is in `KOKORO_CPU_VOICE_IDS`,
 so an Esther pick warms the `kokoro` pool. `@modal.enter` has already loaded
 `af_heart` with the other packs.
@@ -53,22 +55,17 @@ together.
 
 ## Deploy
 
-Do this by hand. An agent does not run it.
+GitHub Actions deploys the shared `echomancer-sowell` app. See
+[Service deploys](../DEPLOYMENT.md#service-deploys) for the workflow and the
+[tagged operator fallback](../DEPLOYMENT.md#operator-fallback-tagged-release).
 
 The image copies `voices/af_heart.pt` from Kokoro-82M revision
 `f3ff3571791e39611d31c381e3a41a3af07b4987` and refuses any other hash
 (`0ab5709b8ffab19bfd849cd11d98f75b60af7733253ad0d67b12382a102cb4ff`).
 
-```bash
-modal deploy modal/sowell_worker.py
-```
-
-That rebuilds the `echomancer-sowell` image. It does not deploy the clone
-GPU app and it does not change Drew's weights.
-
-Merging this branch with the flag unset is safe. Ava and Libby stay listed
-and keep speaking on Edge. Set the worker first, then Vercel, so the picker
-does not offer Esther before the worker can speak her.
+With the flag unset, Ava and Libby stay listed and keep speaking on Edge.
+Set the worker first, then Vercel, so the picker offers Esther only once
+the worker can speak her.
 
 On the worker, after that deploy:
 

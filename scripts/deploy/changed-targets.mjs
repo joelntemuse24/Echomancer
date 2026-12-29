@@ -1,0 +1,218 @@
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const rootDir = fileURLToPath(new URL('../../', import.meta.url));
+export const targets = JSON.parse(readFileSync(new URL('./targets.json', import.meta.url), 'utf8'));
+const shaPattern = /^[a-f0-9]{7,40}$/i;
+
+export function run(command, args, { cwd = rootDir, env = process.env } = {}) {
+  try {
+    return execFileSync(command, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
+  } catch (error) {
+    // Provider stderr can contain sensitive configuration or command output.
+    throw new Error(`${path.basename(command)} failed (${error.status ?? error.code ?? 'unknown error'})`);
+  }
+}
+
+export function wrangler(args, { cwd = path.join(rootDir, 'workers/extract'), env = process.env } = {}) {
+  return run(process.execPath, [path.join(cwd, 'node_modules/wrangler/bin/wrangler.js'), ...args], {
+    cwd,
+    env: { ...env, WRANGLER_SEND_METRICS: 'false', NO_COLOR: '1' },
+  });
+}
+
+export function readLive(target, root = rootDir) {
+  try {
+    if (target.kind === 'modal') {
+      const rows = JSON.parse(run('modal', ['app', 'history', target.app, '--json'], { cwd: root }));
+      if (!Array.isArray(rows) || (rows.length && !rows[0].Version && !rows[0].version)) {
+        throw new Error('Invalid Modal history');
+      }
+      const row = rows[0];
+      return row ? { version: row.Version ?? row.version, tag: row.Tag ?? row.tag, commit: row.Commit ?? row.commit } : {};
+    }
+    const options = { cwd: path.join(root, target.path) };
+    const rows = JSON.parse(wrangler(['deployments', 'list', '--json'], options));
+    if (!Array.isArray(rows)) throw new Error('Invalid Cloudflare deployments');
+    const latest = rows.at(-1); // Wrangler sorts by created_on ascending.
+    if (!latest) return {};
+    const active = latest.versions.filter(({ percentage }) => percentage > 0);
+    if (active.length !== 1 || active[0].percentage !== 100) return { split: true };
+    const version = active[0].version_id;
+    if (!/^[a-f0-9-]+$/i.test(version ?? '')) throw new Error('Invalid Cloudflare version ID');
+    const { annotations } = JSON.parse(wrangler(['versions', 'view', version, '--json'], options));
+    return { version, tag: annotations?.['workers/tag'], message: annotations?.['workers/message'] };
+  } catch {
+    throw new Error(`Could not read live metadata for ${target.app}; check provider credentials and CLI setup.`);
+  }
+}
+
+export function resolveBaseline(row, root = rootDir) {
+  for (const ref of [row.tag, row.commit, row.message]) {
+    if (typeof ref !== 'string' || !shaPattern.test(ref)) continue;
+    try {
+      const sha = run('git', ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], { cwd: root }).trim();
+      if (sha.toLowerCase().startsWith(ref.toLowerCase())) return { sha, reason: 'Live commit resolved' };
+    } catch {
+      // Try the next recorded label if this commit is absent or ambiguous.
+    }
+  }
+  return { sha: null, reason: row.unavailable ? 'Live metadata unavailable' : row.split ? 'Active deployment splits traffic across versions' : 'No live label resolves to a commit in this repository' };
+}
+
+function repoFile(root, base, filename) {
+  const relative = path.relative(root, path.resolve(base, filename));
+  if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) return null;
+  const parts = relative.split(path.sep);
+  return parts.includes('node_modules') ? null : parts.join('/');
+}
+
+async function cpuGraph(root, entry) {
+  const { build } = await import('esbuild');
+  const { default: ts } = await import('typescript');
+  const entries = new Set([entry]);
+  const files = new Set();
+  for (const entryPoint of entries) {
+    const { metafile } = await build({
+      absWorkingDir: root, entryPoints: [entryPoint], bundle: true, packages: 'external',
+      platform: 'node', alias: { '@': './src' }, metafile: true, write: false, logLevel: 'silent',
+    });
+    for (const input of Object.keys(metafile.inputs)) {
+      const file = repoFile(root, root, input);
+      if (!file || files.has(file)) continue;
+      files.add(file);
+      if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+      const source = ts.createSourceFile(file, readFileSync(path.join(root, file), 'utf8'), ts.ScriptTarget.Latest, true);
+      const visit = (node) => {
+        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL' && node.arguments?.length === 2) {
+          const [specifier, base] = node.arguments;
+          if ((ts.isStringLiteral(specifier) || ts.isNoSubstitutionTemplateLiteral(specifier)) && /^\.\.?\//.test(specifier.text) &&
+              /\.[cm]?[jt]sx?$/.test(specifier.text) && ts.isPropertyAccessExpression(base) && base.name.text === 'url' &&
+              ts.isMetaProperty(base.expression) && base.expression.keywordToken === ts.SyntaxKind.ImportKeyword) {
+            const worker = repoFile(root, path.dirname(path.join(root, file)), specifier.text);
+            if (worker) entries.add(worker);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    }
+  }
+  return [...files];
+}
+
+function bundleExtract(cwd) {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'echomancer-extract-'));
+  try {
+    const meta = path.join(tmp, 'meta.json');
+    const env = { ...process.env };
+    delete env.CLOUDFLARE_API_TOKEN;
+    delete env.CLOUDFLARE_ACCOUNT_ID;
+    wrangler(['deploy', '--dry-run', '--outdir', tmp, '--metafile', meta], { cwd, env });
+    return JSON.parse(readFileSync(meta, 'utf8'));
+  } catch {
+    throw new Error('Wrangler dry-run bundle or metafile failed; check the pinned extract dependencies and Wrangler config.');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+export async function computeInputs(target, root = rootDir, { extractMetafile } = {}) {
+  const inputs = [...target.inputs.files, ...(target.inputs.dirs ?? [])];
+  if (target.kind === 'modal') inputs.push(target.path);
+  if (target.inputs.graph === 'wrangler') {
+    const cwd = path.join(root, target.path);
+    const { inputs: bundle } = extractMetafile ?? bundleExtract(cwd);
+    inputs.push(...Object.keys(bundle).map((file) => repoFile(root, cwd, file)).filter(Boolean));
+  } else if (target.inputs.graph) {
+    inputs.push(...await cpuGraph(root, target.inputs.graph));
+  }
+  return [...new Set(inputs)].sort();
+}
+
+export function planTarget(target, { root = rootDir, head, live, inputs, app = 'changed', force = false }) {
+  const { sha: baseline, reason: baselineReason } = resolveBaseline(live, root);
+  // Without rename detection Git reports both sides as separate paths.
+  const files = baseline ? run('git', ['diff', '--name-only', '--no-renames', '-z', baseline, head, '--'], { cwd: root })
+    .split('\0').filter((file) => inputs.some((input) => input.endsWith('/') ? file.startsWith(input) : file === input)).sort() : [];
+  const named = app === target.app;
+  const included = app === 'changed' || app === 'all' || named;
+  const changed = baseline === null || files.length > 0;
+  return {
+    id: target.id, app: target.app, baseline, changed, files,
+    selected: included && (changed || force || named),
+    reason: !included ? 'Outside requested app' : named ? 'Explicit app' : force ? 'Forced' :
+      !baseline ? baselineReason : changed ? 'Inputs changed' : 'Inputs unchanged',
+  };
+}
+
+const md = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('|', '&#124;').replace(/[\r\n]/g, ' ');
+
+export function summary(text) {
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+}
+
+function output(name, value) {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+}
+
+async function main() {
+  const { DEPLOY_APP_MODE: app = 'changed', DEPLOY_FORCE, DEPLOY_DRY_RUN, GITHUB_EVENT_NAME } = process.env;
+  if (!['changed', 'all', ...targets.map(({ app: name }) => name)].includes(app)) throw new Error('Unknown app selection');
+  const head = run('git', ['rev-parse', 'HEAD']).trim();
+  const [single] = process.argv.slice(2);
+  const selectedTargets = single ? targets.filter(({ id }) => id === single) : targets;
+  if (!selectedTargets.length) throw new Error('Unknown target ID');
+  if (single && process.env.DEPLOY_SHA !== head) throw new Error('Checkout does not match the planned commit');
+  const results = [];
+  for (const target of selectedTargets) {
+    const included = app === 'changed' || app === 'all' || app === target.app;
+    let live = {};
+    if (included) {
+      try {
+        live = readLive(target);
+      } catch (error) {
+        if (process.env.DEPLOY_ALLOW_UNAVAILABLE !== 'true' || GITHUB_EVENT_NAME || single) throw error;
+        live = { unavailable: true };
+      }
+    }
+    const inputs = included ? await computeInputs(target) : [];
+    const result = planTarget(target, { head, live, inputs, app, force: DEPLOY_FORCE === 'true' });
+    if (!included) result.changed = null;
+    if (single && result.baseline && result.baseline !== head && !result.baseline.startsWith(head)) {
+      try {
+        run('git', ['merge-base', '--is-ancestor', head, result.baseline]);
+        result.selected = false;
+        result.reason = 'A newer commit is already deployed';
+      } catch {
+        // The live baseline is not a descendant of this checkout.
+      }
+    }
+    results.push(result);
+  }
+  for (const result of results) output(single ? 'selected' : result.id, result.selected);
+  output('modal', results.some(({ id, selected }) => selected && id !== 'extract'));
+  output('head', head);
+  if (!single) {
+    const table = ['| Target | Live baseline | Inputs changed | Status |', '| --- | --- | --- | --- |', ...results.map((r) =>
+      `| ${r.app} | ${r.baseline ?? '—'} | ${r.changed === null ? 'Not evaluated' : r.baseline ? (r.files.map(md).join(', ') || 'None') : 'Unknown'} | ${r.selected ? (DEPLOY_DRY_RUN === 'true' ? 'Dry-run check' : 'Selected') : 'Skipped'}: ${r.reason} |`)].join('\n');
+    const report = `## Service deployment plan\n\nCommit: \`${head}\` · Trigger: ${md(GITHUB_EVENT_NAME ?? 'local')}\n\n${table}`;
+    summary(report);
+    console.log(report);
+  } else if (!results[0].selected) {
+    const message = `${results[0].app} skipped after acquiring the deploy slot: ${results[0].reason}.`;
+    summary(message);
+    console.log(message);
+  }
+  console.log(JSON.stringify({ head, targets: results }));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

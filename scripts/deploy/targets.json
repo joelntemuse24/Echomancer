@@ -1,0 +1,67 @@
+[
+  {
+    "id": "kokoro_gpu",
+    "kind": "modal",
+    "app": "echomancer-kokoro-gpu",
+    "path": "modal/kokoro_gpu_worker.py",
+    "env": {},
+    "endpoint": "gpuspeaker-speak",
+    "tokenEnv": "SOWELL_TOKEN",
+    "pack": true,
+    "inputs": {
+      "files": [".dockerignore", "voices/sowell/manifest.json"],
+      "dirs": ["workers/sowell/", "scripts/sowell/"]
+    }
+  },
+  {
+    "id": "sowell",
+    "kind": "modal",
+    "app": "echomancer-sowell",
+    "path": "modal/sowell_worker.py",
+    "env": { "KOKORO_RUNTIME": "onnx", "KOKORO_STREAMS": "4" },
+    "endpoint": "speaker-speak",
+    "tokenEnv": "SOWELL_TOKEN",
+    "pack": true,
+    "inputs": {
+      "files": [".dockerignore", "voices/sowell/manifest.json"],
+      "dirs": ["workers/sowell/", "scripts/sowell/"]
+    }
+  },
+  {
+    "id": "cpu",
+    "kind": "modal",
+    "app": "echomancer-cpu",
+    "path": "modal/cpu_worker.py",
+    "env": {},
+    "endpoint": "run",
+    "tokenEnv": "MODAL_CPU_TOKEN",
+    "inputs": {
+      "files": [".dockerignore", "package.json", "package-lock.json", "tsconfig.json", "scripts/install-cohere-nano.sh", "scripts/whisper-qa.py"],
+      "dirs": ["workers/cpu/", "scripts/cohere-nano/"],
+      "graph": "src/worker/cpu-once.ts"
+    }
+  },
+  {
+    "id": "omnivoice",
+    "kind": "modal",
+    "app": "echomancer-omnivoice",
+    "path": "modal/omnivoice_worker.py",
+    "env": {},
+    "endpoint": "omnivoiceworker-synthesize-batch",
+    "tokenEnv": "OMNIVOICE_TOKEN",
+    "inputs": {
+      "files": ["modal/omnivoice_contract.py", "modal/omnivoice_delivery.py", "modal/omnivoice_kernels.py"]
+    }
+  },
+  {
+    "id": "extract",
+    "kind": "cloudflare",
+    "app": "echomancer-extract",
+    "path": "workers/extract",
+    "env": {},
+    "inputs": {
+      "files": ["workers/extract/package.json", "workers/extract/package-lock.json", "workers/extract/wrangler.toml", "package.json", "package-lock.json"],
+      "graph": "wrangler"
+    }
+  }
+]

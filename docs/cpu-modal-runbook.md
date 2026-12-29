@@ -5,10 +5,9 @@ clone reference cut are rows in `cpu_tasks`. The take-home VM orchestrates. A CP
 the ffmpeg and Whisper work. OmniVoice and Kokoro are different Modal apps
 and are not changed by this deploy.
 
-The remote command below is what the executor runs after `modal deploy`.
-This change did not build the image and did not call Modal. `--local`
-runs in CI against ffmpeg and a temp database. No dollar amount was
-measured.
+GitHub Actions deploys the CPU app. The remote synthetic smoke is a
+separate operator check. The `--local` smoke runs against ffmpeg and a
+temporary database without calling Modal.
 `WORKER_CONCURRENCY` stays 1 until the smoke below has been run on a
 staging book and the master step did not OOM.
 
@@ -187,7 +186,7 @@ FastAPI by hand on a container.
 
 ## Knobs
 
-Read at deploy time from the environment of `modal deploy`. They are
+Read from the deploy-time environment. They are
 billing dimensions, not a measurement of this workload. Modal's current
 CPU price is on their pricing page. This repo does not copy a dollar
 figure for it.
@@ -224,18 +223,11 @@ image that writes `jobs.download_ready_at`, verify that the column exists
 in that database with `PRAGMA table_info(jobs)`. Existing Modal endpoints
 can keep serving the VM during this schema step.
 
-From the repo root, with the Modal CLI logged in and the secret saved:
-
-```bash
-CPU_FUNCTION_CPU=2 \
-CPU_FUNCTION_MEMORY_MB=4096 \
-CPU_SCALEDOWN_SECONDS=10 \
-CPU_FUNCTION_TIMEOUT_S=900 \
-CPU_CONCAT_TIMEOUT_S=3600 \
-modal deploy modal/cpu_worker.py
-```
-
-Copy the endpoint URL Modal prints. It is the host only, no path.
+Use GitHub Actions for the CPU image. See
+[Service deploys](../DEPLOYMENT.md#service-deploys) for the workflow and the
+[tagged operator fallback](../DEPLOYMENT.md#operator-fallback-tagged-release).
+After the Actions deploy, copy the endpoint host Modal prints (no path) and
+run the [manual synthetic smoke](#smoke) before enabling `CPU_RUNNER=modal`.
 
 On the take-home VM, after that deploy:
 
