@@ -692,6 +692,9 @@ function resumeIfStalled(
   void audio.play().catch(() => undefined);
 }
 
+const MAX_SEEK_EXTENSION_SECONDS = 90;
+const MAX_SEEK_EXTENSION_SEGMENTS = 8;
+
 export type LiveSeekResult =
   | { action: "seek"; at: number; play: boolean }
   | { action: "fallback"; play: boolean; unpublished: boolean }
@@ -714,7 +717,9 @@ export async function seekAttachedLivePart(opts: {
   setLivePlayIntent(audio, seek.play);
   const latest = () => sessions.get(audio) === session && session.seek === seek &&
     (audio.getAttribute?.("src") || audio.src) === session.url;
-  const needsAppend = () => !seekableLivePoint(audio, session, seek.at) &&
+  const needsAppend = () =>
+    seek.at - appendedBookEnd(session) <= MAX_SEEK_EXTENSION_SECONDS &&
+    !seekableLivePoint(audio, session, seek.at) &&
     seek.at >= coveredSeconds(audio) && seek.at < livePublishedSeconds(audio) &&
     session.transport !== "hls" && !session.closed;
   try {
@@ -1114,7 +1119,9 @@ async function appendLiveWindow(
     playhead
   );
   if (session.appended.length === 0 && span.offset > 0) buffer.timestampOffset = span.offset;
-  for (const uri of pendingSegmentUris(session.appended, span.uris)) {
+  const missing = pendingSegmentUris(session.appended, span.uris);
+  if (stillSeeking && missing.length > MAX_SEEK_EXTENSION_SEGMENTS) return;
+  for (const uri of missing) {
     if (stillSeeking?.() === false) return;
     try {
       const part = await fetch(segmentFetchUrl(uri, session.playlistUrl), {

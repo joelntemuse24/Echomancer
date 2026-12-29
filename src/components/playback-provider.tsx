@@ -207,7 +207,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   /** Last reported book length, so a skip after the page unmounts still clamps. */
   const durationRef = useRef(0);
   const fullUrlRef = useRef<string | null>(null);
-  const shellSeekRef = useRef<{ play: boolean } | null>(null);
+  const shellSeekRef = useRef<{ at: number; play: boolean; cleanup?: () => void } | null>(null);
   const [seekNotice, setSeekNotice] = useState<string | null>(null);
   /** Guards the one part hop a shell makes when a part ends. */
   const handingOffRef = useRef(false);
@@ -226,6 +226,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   /** Book-clock position for the platform UI and the mini strip. */
   const bookClockNow = useCallback(() => {
     const audio = audioRef.current;
+    if (shellSeekRef.current) return shellSeekRef.current.at;
     if (audio && liveSessionAttached(audio)) {
       return pendingLiveSeek(audio)?.at ?? Math.max(0, Number.isFinite(audio.currentTime) ? audio.currentTime : 0);
     }
@@ -368,10 +369,13 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     const audio = audioRef.current;
     if (!audio) return;
     const target = Math.max(0, seconds);
-    if (liveSessionAttached(audio)) {
+    const live = liveSessionAttached(audio);
+    const previous = shellSeekRef.current;
+    if (live || previous) {
       const jobId = jobIdRef.current;
       if (!jobId) return;
-      const request = { play: pendingLiveSeek(audio)?.play ?? autoplay };
+      const request = { at: target, play: previous?.play ?? pendingLiveSeek(audio)?.play ?? autoplay, cleanup: undefined as (() => void) | undefined };
+      previous?.cleanup?.();
       shellSeekRef.current = request;
       setSeekNotice(null);
       const current = () => shellSeekRef.current === request && jobIdRef.current === jobId;
@@ -388,31 +392,19 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         audio.dispatchEvent(new Event("seeked"));
         if (request.play && audio.paused) void audio.play().catch(() => setSeekNotice("Couldn't start playback. Try again."));
       };
-      const seek = seekAttachedLivePart({ audio, at: target, play: request.play });
-      audio.dispatchEvent(new Event("seeked"));
-      void seek.then((result) => {
+      const fallback = (unpublished: boolean) => {
         if (!current()) return;
-        if (result.action === "superseded") {
-          shellSeekRef.current = null;
-          audio.dispatchEvent(new Event("seeked"));
-          return;
-        }
-        request.play = result.play;
-        if (result.action === "seek") {
-          landed();
-          return;
-        }
         const full = fullUrlRef.current;
         const part = partsRef.current.find((span) => target >= span.startSeconds && target < span.startSeconds + span.durationSeconds);
         const url = full || part?.url;
         if (!url) {
           shellSeekRef.current = null;
           if (audio.paused) setLivePlayIntent(audio, false);
-          setSeekNotice(result.unpublished ? "That audio isn't ready yet." : "Couldn't seek to that position. Try again.");
+          setSeekNotice(unpublished ? "That audio isn't ready yet." : "Couldn't seek to that position. Try again.");
           audio.dispatchEvent(new Event("seeked"));
           return;
         }
-        releaseLiveSession(audio, target);
+        if (live) releaseLiveSession(audio, target);
         bookOffsetRef.current = full ? 0 : part!.startSeconds;
         srcRef.current = url;
         const cleanup = () => {
@@ -437,11 +429,27 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
             failed();
           }
         };
+        request.cleanup = cleanup;
         audio.addEventListener("loadedmetadata", apply);
         audio.addEventListener("error", failed);
-        audio.src = url;
+        if ((audio.getAttribute("src") || audio.src) !== url) audio.src = url;
         if (audio.readyState >= 1) apply();
-      });
+      };
+      if (live) {
+        const seek = seekAttachedLivePart({ audio, at: target, play: request.play });
+        void seek.then((result) => {
+          if (!current()) return;
+          if (result.action === "seek") landed();
+          else if (result.action === "fallback") fallback(result.unpublished);
+          else {
+            shellSeekRef.current = null;
+            audio.dispatchEvent(new Event("seeked"));
+          }
+        });
+      } else {
+        fallback(false);
+      }
+      audio.dispatchEvent(new Event("seeked"));
       return;
     }
     shellSeekRef.current = null;
@@ -713,8 +721,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
         bookOffset: bookOffsetRef.current,
       });
       const report = reportRef.current;
-      const position = report?.active ? report.position : clock.position;
-      const duration = report?.active && report.duration > 0 ? report.duration : clock.duration;
+      const position = report?.active ? report.position : shellSeekRef.current?.at ?? clock.position;
+      const duration = report?.active && report.duration > 0 ? report.duration
+        : shellSeekRef.current ? Math.max(clock.duration, durationRef.current) : clock.duration;
       // The same rule the page uses, so the strip and the platform never
       // disagree with the transport about whether audio is running.
       const playing = pendingLiveSeek(audio)?.play ?? shellSeekRef.current?.play ?? elementIsPlaying(audio);
@@ -845,6 +854,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       const wasPlaying = samePath && elementIsPlaying(audio);
       if (!samePath) {
         if (!src.startsWith("blob:") && !src.includes("/live.m3u8")) releaseLiveSession(audio);
+        shellSeekRef.current?.cleanup?.();
         shellSeekRef.current = null;
         setSeekNotice(null);
         bookOffsetRef.current = 0;
@@ -882,6 +892,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
       releaseLiveSession(audio);
       audio.pause();
     }
+    shellSeekRef.current?.cleanup?.();
     shellSeekRef.current = null;
     setSeekNotice(null);
     fullUrlRef.current = null;

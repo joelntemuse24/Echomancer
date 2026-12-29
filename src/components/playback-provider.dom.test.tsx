@@ -393,8 +393,8 @@ describe("playback provider", () => {
     expect(mini.textContent).not.toContain("0:50");
   });
 
-  it("skips into live audio that arrived after the player page unmounted", async () => {
-    installMediaSession();
+  it.each(["live skip", "fallback play", "fallback pause"])("handles %s after the player page unmounts", async (scenario) => {
+    const media = installMediaSession();
     let playlist = hlsEventPlaylist([{ uri: "live/0000.mp3", seconds: 120 }], 10, false);
     vi.stubGlobal("fetch", async (url: string) => {
       if (String(url).includes("live.m3u8")) return new Response(playlist, { status: 200 });
@@ -450,7 +450,7 @@ describe("playback provider", () => {
     const view = render(
       <PlaybackProvider>
         <Harness
-          report={report({ position: 118, duration: 120 })}
+          report={report({ position: 118, duration: 120, fullUrl: "/api/storage/full.mp3" })}
           onAudio={(audio) => {
             captured = audio;
             rowOf(audio).time = 118;
@@ -516,6 +516,28 @@ describe("playback provider", () => {
       fireEvent.click(screen.getByRole("button", { name: "Back 10 seconds" }));
     });
     expect(audio.currentTime).toBe(120);
+    if (scenario !== "live skip") {
+      await act(async () => {
+        media.handlers.get("seekto")?.({ seekTime: 220 });
+      });
+      expect(audio.getAttribute("src")).toBe("/api/storage/full.mp3");
+      expect(audio.readyState).toBe(0);
+      audio.pause();
+      await act(async () => {
+        media.handlers.get("play")?.({});
+        media.handlers.get("seekto")?.({ seekTime: 245 });
+        if (scenario === "fallback pause") media.handlers.get("pause")?.({});
+      });
+      expect(audio.currentTime).toBe(0);
+      expect(audio.paused).toBe(true);
+      await act(async () => {
+        rowOf(audio).duration = 500;
+        rowOf(audio).ready = 1;
+        audio.dispatchEvent(new Event("loadedmetadata"));
+      });
+      expect(audio.currentTime).toBe(245);
+      expect(audio.paused).toBe(scenario === "fallback pause");
+    }
     releaseLiveSession(audio);
   });
 

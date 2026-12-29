@@ -172,7 +172,7 @@ function ranges(...pairs: [number, number][]): TimeRanges {
   return { length: pairs.length, start: (i) => pairs[i]![0], end: (i) => pairs[i]![1] };
 }
 
-async function growingSeekFixture({ startAt = 6, playing = false } = {}) {
+async function growingSeekFixture({ startAt = 6, playing = false, parts = 8 } = {}) {
   const audio = fakeAudio();
   audio.paused = !playing;
   audio.playbackRate = 1.65;
@@ -192,7 +192,7 @@ async function growingSeekFixture({ startAt = 6, playing = false } = {}) {
   installSource(buffer);
   vi.stubGlobal("fetch", async (url: string) => {
     if (url.endsWith("live.m3u8")) {
-      return new Response(hlsEventPlaylist(Array.from({ length: 8 }, (_, i) => ({
+      return new Response(hlsEventPlaylist(Array.from({ length: parts }, (_, i) => ({
         uri: "live/" + i + ".mp3", seconds: segmentSeconds,
       })), 100, complete));
     }
@@ -206,6 +206,17 @@ async function growingSeekFixture({ startAt = 6, playing = false } = {}) {
 }
 
 describe("seekAttachedLivePart", () => {
+  it("delegates a distant published seek without fetching intermediate segments", async () => {
+    const { audio, gate } = await growingSeekFixture({ parts: 60 });
+    const fetchPart = vi.fn(async () => {});
+    gate(fetchPart);
+    expect(await seekAttachedLivePart({ audio, at: 1000, play: true })).toEqual({
+      action: "fallback", play: true, unpublished: false,
+    });
+    expect(fetchPart).not.toHaveBeenCalled();
+    expect(audio.currentTime).toBe(6);
+  });
+
   it.each([{ playing: false, ready: false }, { playing: true, ready: false }, { playing: false, ready: true }])(
     "lands outside the live window at 1.65× (playing=$playing, ready=$ready)", async ({ playing, ready }) => {
       const { audio, buffer, opts, markReady } = await growingSeekFixture({ playing });
