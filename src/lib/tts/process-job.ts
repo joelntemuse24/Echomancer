@@ -90,6 +90,7 @@ import {
   synthesizeOmniVoiceBatch,
 } from "@/lib/tts/providers/omnivoice";
 import { warmCpuForBookJoin } from "@/lib/capacity/warm";
+import { beginKokoroGpuWarm } from "@/lib/tts/kokoro-gpu-warm";
 import {
   effectiveClonePin,
   LOCAL_CLONE_OMNIVOICE_REQUIRED,
@@ -429,20 +430,29 @@ export function sectionAttemptBudgetMs(providerId: string, text: string): number
 }
 
 /**
- * First L4 attempt in a tick may restore a GPU snapshot, including a rebuild
- * that has taken ~112s. A 350-character ONNX section budgets 95s, which is
- * shorter than that restore and shorter than Modal's 180s function timeout.
- * 150s covers the restore and still leaves headroom under that timeout.
+ * First L4 attempt in a tick may wait for a cold container. Snapshot restore
+ * itself is a few seconds. The wait that matters is Modal's queue: on
+ * 2026-12-29 job `b944bd52` the first section-0 input sat queued for 482 s
+ * before the container started. A 150 s abort did not cancel that input, and
+ * the next tick posted the same section again.
+ *
+ * An unconfirmed attempt therefore keeps the section clock only as a floor
+ * and otherwise waits until the wave deadline. There is no separate cold
+ * cap. A confirmed L4 keeps the ordinary section clock.
  */
 export const KOKORO_GPU_COLD_RESTORE_BUDGET_MS = 150_000;
 
 export function kokoroGpuSectionAttemptBudgetMs(
   text: string,
-  l4ConfirmedThisTick: boolean
+  l4ConfirmedThisTick: boolean,
+  deadlineMs?: number,
+  now = Date.now()
 ): number {
   const budgetMs = sectionAttemptBudgetMs("drew", text);
   if (l4ConfirmedThisTick) return budgetMs;
-  return Math.max(budgetMs, KOKORO_GPU_COLD_RESTORE_BUDGET_MS);
+  const floor = Math.max(budgetMs, KOKORO_GPU_COLD_RESTORE_BUDGET_MS);
+  if (deadlineMs == null) return floor;
+  return Math.max(floor, deadlineMs - now);
 }
 
 function fishAttemptBudgetMs(chars: number): number {
@@ -2267,6 +2277,9 @@ async function runClaimedTick(
         err instanceof Error ? err.message : err
       );
     });
+    // Start the L4 while extract and pack are still ahead of section 0.
+    // The warm stays open until the container answers. Section 0 joins it.
+    beginKokoroGpuWarm();
   }
   /**
    * Kokoro CPU section sizing. Each section is one container call, so the
@@ -3482,7 +3495,11 @@ async function runClaimedTick(
         provider.id,
         sections[index]!,
         kokoroGpu && !gpuConfirmedThisTick
-          ? KOKORO_GPU_COLD_RESTORE_BUDGET_MS
+          ? kokoroGpuSectionAttemptBudgetMs(
+              sections[index]!,
+              false,
+              opts?.deadlineMs
+            )
           : undefined
       );
       let slotReleased = false;
@@ -6157,7 +6174,7 @@ async function synthesizeSection(args: {
       if (/40[0134]|invalid|bad request/i.test(lastError)) break;
       const nextBudget =
         args.kokoroGpuOnly && args.kokoroGpuColdRestore
-          ? kokoroGpuSectionAttemptBudgetMs(synthText, false)
+          ? kokoroGpuSectionAttemptBudgetMs(synthText, false, args.deadlineMs)
           : sectionAttemptBudgetMs(args.provider.id, synthText);
       const gap = coverLeaseUntil(
         args.jobId,
@@ -6265,7 +6282,7 @@ async function synthesizeSection(args: {
       // acquires the account slot, so queue time is not on the clock.
       const budgetMs =
         args.kokoroGpuOnly && args.kokoroGpuColdRestore
-          ? kokoroGpuSectionAttemptBudgetMs(synthText, false)
+          ? kokoroGpuSectionAttemptBudgetMs(synthText, false, args.deadlineMs)
           : sectionAttemptBudgetMs(args.provider.id, synthText);
       const queuedMs =
         args.provider.id === "fish"
@@ -6276,9 +6293,18 @@ async function synthesizeSection(args: {
         const synthesize = () => {
           const remainingMs = args.deadlineMs == null ? budgetMs : Math.min(budgetMs, args.deadlineMs - Date.now());
           if (remainingMs <= 0) throw new Error("qa regeneration budget");
-          const timeoutSignal = AbortSignal.timeout(remainingMs);
+          // An unconfirmed L4 call is not aborted by this clock. Modal keeps
+          // a queued input after the client disconnects, and a later POST
+          // renders the same section again. The wave deadline still ends the
+          // wait; the open request stays joinable for the next tick.
+          const timeoutSignal =
+            args.kokoroGpuOnly && args.kokoroGpuColdRestore
+              ? undefined
+              : AbortSignal.timeout(remainingMs);
           const signal = args.abortSignal
-            ? AbortSignal.any([timeoutSignal, args.abortSignal])
+            ? timeoutSignal
+              ? AbortSignal.any([timeoutSignal, args.abortSignal])
+              : args.abortSignal
             : timeoutSignal;
           cover.until(Date.now() + remainingMs);
           const spoken = useDirection

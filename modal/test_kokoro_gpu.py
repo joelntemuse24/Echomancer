@@ -122,7 +122,7 @@ def test_the_l4_is_never_kept_warm() -> None:
     at = text[:start].rindex("@app.cls(")
     decorators = text[at:start]
     assert "min_containers=0" in decorators
-    assert 'gpu="L4"' in decorators
+    assert 'gpu=["L4", "A10", "L40S"]' in decorators
     # A short idle, so a book that does not use the GPU leaves nothing behind.
     assert "scaledown_window=scaledown_seconds()" in decorators
 

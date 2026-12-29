@@ -8,13 +8,92 @@ import {
   leaveKokoroGpuBook,
   releaseKokoroGpuFleetSlot,
   resetKokoroGpuFleetSlotsForTests,
+  resetKokoroGpuSpeakFlightsForTests,
+  synthesizeKokoroGpu,
   tryAcquireKokoroGpuFleetSlot,
 } from "@/lib/tts/providers/kokoro-gpu";
+import {
+  beginKokoroGpuWarm,
+  joinKokoroGpuWarm,
+  resetKokoroGpuWarmForTests,
+} from "@/lib/tts/kokoro-gpu-warm";
 
 const BASE = {
   KOKORO_GPU_URL: "https://acme--echomancer-kokoro-gpu-gpuspeaker-speak.modal.run",
   KOKORO_GPU_TOKEN: "gpu-token",
 } as NodeJS.ProcessEnv;
+
+describe("L4 cold-start single flight", () => {
+  afterEach(() => {
+    resetKokoroGpuSpeakFlightsForTests();
+    resetKokoroGpuWarmForTests();
+  });
+
+  it("joins a second section-0 call instead of posting again", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    const fetchImpl = (async () => {
+      posts += 1;
+      await held;
+      return new Response(new Uint8Array(64), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-kokoro-voice": "drew",
+          "x-kokoro-speed": "0.88",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          "x-kokoro-pronunciation": "lex1",
+          "x-kokoro-prosody": "G",
+        },
+      });
+    }) as typeof fetch;
+    const first = synthesizeKokoroGpu({
+      text: "Hello there.",
+      providerId: "drew",
+      jobId: "job-cold",
+      sectionIndex: 0,
+      env: BASE,
+      fetchImpl,
+    });
+    const second = synthesizeKokoroGpu({
+      text: "Hello there.",
+      providerId: "drew",
+      jobId: "job-cold",
+      sectionIndex: 0,
+      env: BASE,
+      fetchImpl,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posts).toBe(1);
+    release();
+    await Promise.allSettled([first, second]);
+    expect(posts).toBe(1);
+  });
+
+  it("keeps one warm POST in flight and lets section 0 join it", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const bodies: unknown[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      await held;
+      return Response.json({ ok: true, state: "warm" });
+    }) as typeof fetch;
+    beginKokoroGpuWarm(BASE, fetchImpl);
+    beginKokoroGpuWarm(BASE, fetchImpl);
+    const joined = joinKokoroGpuWarm();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(bodies).toEqual([{ warm: true }]);
+    release();
+    await joined;
+  });
+});
 
 describe("kokoroGpuEnabled", () => {
   it("is on for a torch worker with the L4 URL and token", () => {

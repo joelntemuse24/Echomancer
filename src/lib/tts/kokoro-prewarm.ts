@@ -14,6 +14,11 @@
  */
 
 import { KOKORO_WARM_HOLD_MS, postWarm, warmTarget } from "@/lib/capacity/warm";
+import {
+  beginKokoroGpuWarm,
+  joinKokoroGpuWarm,
+  kokoroGpuWarmInFlight,
+} from "@/lib/tts/kokoro-gpu-warm";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { kokoroWarmVoiceId } from "@/lib/tts/kokoro-voice-ids";
 
@@ -174,6 +179,13 @@ function ensureHoldLoop(current: Slot): void {
           continue;
         }
         current.sent += 1;
+        // Keep the L4 up for the same hold. A ping while the cold warm is
+        // still queued would be a second input, so wait until that warm ends.
+        if (!kokoroGpuWarmInFlight()) {
+          void joinKokoroGpuWarm().then(() => {
+            beginKokoroGpuWarm(current.env, current.fetchImpl);
+          });
+        }
         const ping = postWarm("kokoro", current.env, current.fetchImpl).then(
           (result) => {
             logKokoroWarm({ phase: "ping", result });
@@ -203,6 +215,9 @@ export function beginKokoroPrewarm(
   tabId?: string | null
 ): Promise<KokoroWarmPost> {
   if (kokoroLocalEnabled(env)) return Promise.resolve("unconfigured");
+  // The L4 is a different app from the CPU fleet. Start it on the same
+  // page, voice, and create warm, and do not wait for the cold queue here.
+  beginKokoroGpuWarm(env, fetchImpl);
   if (!warmTarget("kokoro", env)) return Promise.resolve("unconfigured");
   if (tabId) showKokoroTab(userId, tabId);
   if (slot && slot.inflight) {

@@ -57,6 +57,7 @@ import {
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
+import { joinKokoroGpuWarm } from "@/lib/tts/kokoro-gpu-warm";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
 import type { SynthesizeResult } from "@/lib/tts/types";
@@ -259,6 +260,12 @@ export async function synthesizeKokoroGpu(input: {
   if (pieces.length === 0) {
     throw new KokoroGpuUnavailableError("Kokoro L4 received empty text");
   }
+  // A page or job-create warm may already be queued on a cold L4. Section 0
+  // joins that request instead of posting a second input that Modal would
+  // still render after this caller stopped waiting.
+  if (input.sectionIndex === 0 || input.sectionIndex == null) {
+    await joinKokoroGpuWarm();
+  }
   const speed = kokoroSpeedForRequest(input.providerId, input.speed);
   const prosody =
     input.providerId === "drew"
@@ -334,17 +341,7 @@ async function oneGpuPiece(opts: {
   };
   let response: Response;
   try {
-    if (opts.fetchImpl) {
-      response = await opts.fetchImpl(opts.url, init);
-    } else {
-      response = await remoteFetch({
-        provider: "kokoro-gpu",
-        jobId: opts.jobId,
-        section: remoteSectionKey(opts.sectionIndex, opts.piece),
-        url: opts.url,
-        init,
-      });
-    }
+    response = await speakGpuOnce(opts, init);
   } catch (err) {
     throw new KokoroGpuUnavailableError(
       `Kokoro L4 request failed: ${err instanceof Error ? err.message : String(err)}`
@@ -431,4 +428,124 @@ async function oneGpuPiece(opts: {
     throw new KokoroGpuUnavailableError("Kokoro L4 returned empty audio");
   }
   return take;
+}
+
+type GpuFlight = {
+  promise: Promise<Response>;
+};
+
+const gpuSpeakFlights = new Map<string, GpuFlight>();
+
+export function resetKokoroGpuSpeakFlightsForTests(): void {
+  gpuSpeakFlights.clear();
+}
+
+function gpuSpeakKey(opts: {
+  jobId?: string;
+  sectionIndex?: number;
+  piece: string;
+}): string | null {
+  if (!opts.jobId || opts.sectionIndex == null) return null;
+  return `${opts.jobId}:${opts.sectionIndex}:${opts.piece}`;
+}
+
+/**
+ * One POST per job section piece. A later caller joins the open request
+ * instead of sending another input that Modal would still render.
+ *
+ * The fetch itself is not tied to the caller's abort signal. A wave deadline
+ * or a 150 s clock used to drop the wait while Modal kept the queued input,
+ * and the next tick posted the same section again. Cancel still stops this
+ * waiter; the open request stays joinable until it finishes.
+ */
+async function speakGpuOnce(
+  opts: {
+    url: string;
+    jobId?: string;
+    sectionIndex?: number;
+    piece: string;
+    signal?: AbortSignal;
+    fetchImpl?: typeof fetch;
+  },
+  init: RequestInit
+): Promise<Response> {
+  const key = gpuSpeakKey(opts);
+  const existing = key ? gpuSpeakFlights.get(key) : undefined;
+  const flight =
+    existing ??
+    startGpuSpeakFlight(opts, init, key);
+  return waitForGpuResponse(flight.promise, opts.signal);
+}
+
+function startGpuSpeakFlight(
+  opts: {
+    url: string;
+    jobId?: string;
+    sectionIndex?: number;
+    piece: string;
+    fetchImpl?: typeof fetch;
+  },
+  init: RequestInit,
+  key: string | null
+): GpuFlight {
+  const bare: RequestInit = { ...init, signal: undefined };
+  const promise = (
+    opts.fetchImpl
+      ? opts.fetchImpl(opts.url, bare)
+      : remoteFetch({
+          provider: "kokoro-gpu",
+          jobId: opts.jobId,
+          section: remoteSectionKey(opts.sectionIndex, opts.piece),
+          url: opts.url,
+          init: bare,
+        })
+  ).then(async (response) => {
+    // The body can be read only once. Buffer it so a joined waiter gets the
+    // same bytes the first waiter reads.
+    const bytes = await response.arrayBuffer();
+    return new Response(bytes, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  });
+  const flight: GpuFlight = { promise };
+  if (key) {
+    gpuSpeakFlights.set(key, flight);
+    void promise.then(
+      () => {
+        if (gpuSpeakFlights.get(key) === flight) gpuSpeakFlights.delete(key);
+      },
+      () => {
+        if (gpuSpeakFlights.get(key) === flight) gpuSpeakFlights.delete(key);
+      }
+    );
+  }
+  return flight;
+}
+
+function waitForGpuResponse(
+  promise: Promise<Response>,
+  signal?: AbortSignal
+): Promise<Response> {
+  if (!signal) return promise.then((response) => response.clone());
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (response) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(response.clone());
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
 }
