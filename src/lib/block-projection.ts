@@ -13,7 +13,7 @@
  */
 
 import type { BookBlock } from "@/lib/blocks";
-import { toSpeakableText } from "@/lib/tts/speakable-text";
+import { toSpeakableText, withoutAffiliationPhrases } from "@/lib/tts/speakable-text";
 import { normalizeSourceText } from "@/lib/source-text";
 
 export type SpeakableProjection = {
@@ -90,8 +90,9 @@ export function locateBlockStarts(
   const paged = Boolean(pageStarts && pageStarts.length > 0);
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
-    const needle = foldWithMap(block.text).folded;
-    if (!needle) continue;
+    const needles = locateNeedles(block.text);
+    if (needles.length === 0) continue;
+    const needle = needles[0]!;
     const page = block.source?.page;
     // A PDF block names its page. Column splitting changes block order and
     // block count, so a forward cursor drifts and a short heading then matches
@@ -101,10 +102,14 @@ export function locateBlockStarts(
       // The previous page can be the contents, which repeats the same titles.
       // Search this page first, and widen only when the heading is not on it.
       const own = ownPageWindow(pageStarts, page, text.length);
-      let found = findInWindow(folded, map, needle, own.from, own.to, true, text);
-      if (found < 0) {
-        const window = pageWindow(pageStarts, page, text.length);
-        found = findInWindow(folded, map, needle, window.from, window.to, true, text);
+      let found = -1;
+      for (const form of needles) {
+        found = findInWindow(folded, map, form, own.from, own.to, true, text);
+        if (found < 0) {
+          const window = pageWindow(pageStarts, page, text.length);
+          found = findInWindow(folded, map, form, window.from, window.to, true, text);
+        }
+        if (found >= 0) break;
       }
       if (found >= 0) starts[i] = found;
       continue;
@@ -128,6 +133,12 @@ export function locateBlockStarts(
         }
       }
     }
+    if (at < 0 && needles[1]) {
+      const spoken = needles[1]!;
+      const spokenLimit = Math.min(folded.length, cursor + spoken.length * 2 + LOCATE_SLACK_CHARS);
+      at = indexWithin(folded, spoken, cursor, spokenLimit);
+      end = at >= 0 ? at + spoken.length : -1;
+    }
     if (at < 0) continue;
     const offset = map[at];
     if (offset == null) continue;
@@ -135,6 +146,15 @@ export function locateBlockStarts(
     cursor = end;
   }
   return starts;
+}
+
+/** Printed block text, then the same text after narration drops an affiliation phrase. */
+function locateNeedles(text: string): string[] {
+  const printed = foldWithMap(text).folded;
+  const spoken = foldWithMap(withoutAffiliationPhrases(text)).folded;
+  if (!printed) return spoken ? [spoken] : [];
+  if (!spoken || spoken === printed) return [printed];
+  return [printed, spoken];
 }
 
 /**
@@ -235,6 +255,14 @@ function lineBounds(text: string, offset: number): { from: number; to: number } 
  * The returned offset includes a section number printed in front of the title.
  */
 function headingLineStart(text: string, offset: number, title: string): number {
+  const printed = headingLineStartFor(text, offset, title);
+  if (printed >= 0) return printed;
+  const spoken = withoutAffiliationPhrases(title);
+  if (!spoken || spoken === title.replace(/\s+/g, " ").trim()) return -1;
+  return headingLineStartFor(text, offset, spoken);
+}
+
+function headingLineStartFor(text: string, offset: number, title: string): number {
   if (offset < 0 || offset >= text.length) return -1;
   const { from, to } = lineBounds(text, offset);
   const line = text.slice(from, to);
@@ -353,6 +381,21 @@ function headingPrefix(folded: string, needle: string): string | null {
 }
 
 function findHeadingInWindow(
+  text: string,
+  folded: string,
+  map: number[],
+  title: string,
+  fromChar: number,
+  toChar: number
+): number {
+  const printed = findHeadingForm(text, folded, map, title, fromChar, toChar);
+  if (printed >= 0) return printed;
+  const spoken = withoutAffiliationPhrases(title);
+  if (!spoken || spoken === title.replace(/\s+/g, " ").trim()) return -1;
+  return findHeadingForm(text, folded, map, spoken, fromChar, toChar);
+}
+
+function findHeadingForm(
   text: string,
   folded: string,
   map: number[],

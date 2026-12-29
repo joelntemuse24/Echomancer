@@ -772,7 +772,8 @@ each block's offset in the narration in `blockStart`. A PDF block is located on
 its own page, because column splitting changes block order. The outline marker
 is then placed on the printed heading, including a section number, a wrapped
 title, or an appendix label. A heading that shares a line with later citations
-stays the heading. `resolveChapters` uses that offset
+stays the heading. When narration drops an affiliation phrase from the heading,
+the marker starts on that shortened spoken line. `resolveChapters` uses that offset
 (`src/lib/block-chapters.ts`).
 
 | File | Role |

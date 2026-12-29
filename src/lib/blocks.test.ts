@@ -386,6 +386,48 @@ describe("block projection", () => {
     );
     expect(placed[0]!.charStart).toBe(text.indexOf("\n\nREFERENCES") + 2);
   });
+
+  it("starts an outline heading on the spoken line after an affiliation phrase is dropped", () => {
+    // Narration drops "Microsoft Research" from the heading, so the spoken
+    // line is shorter than the outline title and the heading block.
+    const text = [
+      "4.4 Large Scale Parallel Training of Models",
+      "The models were trained on a large corpus.",
+      "4.5 Sentence Completion Challenge The Microsoft Sentence Completion Challenge has been recently introduced.",
+      "5 Examples of the Learned Relationships",
+      "Table 8 shows words that follow from the vectors.",
+    ].join("\n\n");
+    const blocks: BookBlock[] = [
+      { kind: "heading", level: 2, text: "4.4 Large Scale Parallel Training of Models", source: { page: 0 } },
+      {
+        kind: "heading",
+        level: 2,
+        text: "4.5 Microsoft Research Sentence Completion Challenge",
+        source: { page: 0 },
+      },
+      { kind: "heading", level: 2, text: "5 Examples of the Learned Relationships", source: { page: 0 } },
+    ];
+    const starts = locateBlockStarts(text, blocks, [0]);
+    const headingAt = text.indexOf("4.5 Sentence Completion Challenge");
+    expect(starts[1]).toBe(headingAt);
+    const placed = placeOutlineTitles(
+      text,
+      [
+        { title: "4.4 Large Scale Parallel Training of Models", level: 2, blockIndex: 0 },
+        { title: "4.5 Microsoft Research Sentence Completion Challenge", level: 2, blockIndex: 1 },
+        { title: "5 Examples of the Learned Relationships", level: 2, blockIndex: 2 },
+      ],
+      blocks,
+      [0],
+      starts
+    );
+    expect(placed[1]!.charStart).toBe(headingAt);
+    const doc = chaptersFromBlockOutline(text, starts, placed, "pdf-outline", { blocks });
+    const markers = doc.chapters.flatMap((chapter) => [chapter, ...(chapter.children ?? [])]);
+    const challenge = markers.find((chapter) => chapter.title.includes("Sentence Completion"));
+    expect(challenge?.charStart).toBe(headingAt);
+    expect(text.slice(challenge!.charStart)).toMatch(/^4\.5 Sentence Completion Challenge/);
+  });
 });
 
 describe("chapters from a block outline", () => {
