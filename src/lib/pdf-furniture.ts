@@ -206,24 +206,16 @@ function measureBody(page: PdfPage): { bodyH: number; spacing: number; top: numb
   };
 }
 
-function gapTowardBody(lines: PdfLine[], index: number): number {
-  const line = lines[index]!;
-  // A rule has no reading position of its own, so the gap is measured to the
-  // nearest line that carries words.
-  if (line.rule) {
-    const below = lines.slice(index + 1).find((row) => !row.rule);
-    const above = lines.slice(0, index).reverse().find((row) => !row.rule);
-    if (below) return line.y - below.y;
-    if (above) return above.y - line.y;
-    return line.y;
+function gapTowardBody(page: PdfPage, line: PdfLine): number {
+  // Reading order can place a footer in the middle of a two-column page.
+  // The gap is the vertical distance to the next line toward the body.
+  const words = page.lines.filter((row) => row !== line && !row.rule && !row.rotated);
+  if (line.y >= page.height / 2) {
+    const below = words.filter((row) => row.y < line.y).sort((a, b) => b.y - a.y)[0];
+    return below ? line.y - below.y : line.y;
   }
-  // The next line toward the body, skipping rules on the way.
-  const step = index < lines.length - 1 - index ? 1 : -1;
-  for (let i = index + step; i >= 0 && i < lines.length; i += step) {
-    if (lines[i]!.rule) continue;
-    return step === 1 ? line.y - lines[i]!.y : lines[i]!.y - line.y;
-  }
-  return line.y;
+  const above = words.filter((row) => row.y > line.y).sort((a, b) => a.y - b.y)[0];
+  return above ? above.y - line.y : page.height - line.y;
 }
 
 /**
@@ -266,13 +258,12 @@ export function stampTallHeadings(page: PdfPage): void {
  */
 export function compactPage(page: PdfPage): PdfPage {
   const stats = measureBody(page);
+  const byY = [...page.lines].sort((a, b) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0));
   const edge = new Set<PdfLine>([
-    ...page.lines.slice(0, 2),
-    ...page.lines.slice(Math.max(0, page.lines.length - 2)),
+    ...byY.slice(0, 2),
+    ...byY.slice(Math.max(0, byY.length - 2)),
   ]);
-  page.lines.forEach((line, index) => {
-    if (edge.has(line)) line.gap = gapTowardBody(page.lines, index);
-  });
+  for (const line of edge) line.gap = gapTowardBody(page, line);
   const lineOf = new Map<number, PdfLine>();
   for (const line of page.lines) for (const item of line.items) lineOf.set(item.k, line);
   const flow: Array<{ text: string; line: PdfLine | null }> = [];
@@ -365,6 +356,18 @@ function itemEnd(item: PdfTextItem): number {
   return item.x + Math.max(item.h, 1) * Math.max(1, item.s.length) * 0.45;
 }
 
+/** A bare folio, a roman folio, a "2 / 13" label, or a "PAGE 14" label. */
+function isPageNumberText(items: PdfTextItem[]): boolean {
+  const text = items
+    .map((item) => item.s)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (/^(?:page\s+)?\d{1,4}$/i.test(text)) return true;
+  if (/^\d{1,4}\s*\/\s*\d{1,4}$/.test(text)) return true;
+  return romanValue(text) != null;
+}
+
 /**
  * A two-column page sets left and right text on the same baseline. Grouping
  * only by y joins "1. Introduction" to the sentence in the other column.
@@ -389,7 +392,17 @@ function splitLineAtColumnGap(line: PdfLine, width?: number): PdfLine[] {
       prev.x < width * 0.48 &&
       item.x > width * 0.48 &&
       (item.x - itemEnd(prev) > gutter || item.x - prev.x > width * 0.28);
-    if (columnJump) groups.push([item]);
+    // A running footer or header and the page number on the other side of
+    // the page share a baseline. Splitting them leaves two lines the
+    // furniture pass no longer recognises: the page number is the last
+    // line, and the footer sits on that same baseline, so the body block
+    // grows down to it. Keep the pair as one line, the way an unsplit
+    // baseline is read.
+    const rightOnly = line.items.slice(i);
+    const leftOnly = line.items.slice(0, i);
+    const marginPageNumber =
+      columnJump && (isPageNumberText(rightOnly) || isPageNumberText(leftOnly));
+    if (columnJump && !marginPageNumber) groups.push([item]);
     else groups[groups.length - 1]!.push(item);
   }
   if (groups.length === 1) return [line];
@@ -534,8 +547,9 @@ export async function extractPdfPages(
  * separated by a gap or underlined by a rule.
  */
 function edgeIsSetApart(page: PdfPage, line: PdfLine, docSpacing: number): boolean {
-  const at = page.lines.indexOf(line);
-  const towardBody = at === 0 ? page.lines.slice(1) : page.lines.slice(0, at).reverse();
+  const towardBody = page.lines
+    .filter((row) => row !== line && (line.y >= page.height / 2 ? row.y < line.y : row.y > line.y))
+    .sort((a, b) => (line.y >= page.height / 2 ? b.y - a.y : a.y - b.y));
   for (const row of towardBody) {
     if (row.rule) return true;
     if (row.rotated) continue;
@@ -607,7 +621,12 @@ export function markFurniture(
   pages.forEach((page, pi) => {
     // A rule is a drawing, not a line of text: it cannot be a running head or a
     // page number. A rotated run is handled by its own pass below.
-    const eligible = page.lines.filter((line) => !line.rule && !line.rotated);
+    const eligible = page.lines
+      .filter((line) => !line.rule && !line.rotated)
+      .sort((a, b) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0));
+    // Column order can move a footer or page number off the end of the page.
+    // The edge lines are the visually highest and lowest, the same lines an
+    // unreordered page already presents first and last.
     const top = eligible.slice(0, 2).filter((line) => line.y > page.height * (1 - band));
     const bot = eligible
       .slice(Math.max(0, eligible.length - 2))
@@ -671,7 +690,9 @@ export function markFurniture(
   const edgeSeen = new Map<string, number>();
   const edgeDetached = new Map<string, boolean>();
   pages.forEach((page) => {
-    const eligible = page.lines.filter((line) => !line.rule && !line.rotated);
+    const eligible = page.lines
+      .filter((line) => !line.rule && !line.rotated)
+      .sort((a, b) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0));
     if (eligible.length === 0) return;
     const first = eligible[0];
     const last = eligible[eligible.length - 1];

@@ -142,6 +142,26 @@ describe("pageFromItems columns", () => {
       "2 CONSTITUTION OF THE UNITED STATES",
     ]);
   });
+
+  it("keeps a running footer together with a page number on the right", () => {
+    const items: PdfTextItem[] = [
+      item(0, "PLOS ONE | DOI:10.1371/journal.pone.0170341 January 23, 2017", 36, 36, false, 8, 234),
+      item(1, "2 / 13", 557, 36, true, 8, 22),
+    ];
+    const page = pageFromItems(items, 792, 612);
+    expect(page.lines.map((line) => line.text)).toEqual([
+      "PLOS ONE | DOI:10.1371/journal.pone.0170341 January 23, 2017 2 / 13",
+    ]);
+  });
+
+  it("keeps a running footer together with a PAGE label on the right", () => {
+    const items: PdfTextItem[] = [
+      item(0, "CHAPTER TWO", 90, 38, false, 9, 70),
+      item(1, "PAGE 14", 494, 38, true, 9, 40),
+    ];
+    const page = pageFromItems(items, 792, 612);
+    expect(page.lines.map((line) => line.text)).toEqual(["CHAPTER TWO PAGE 14"]);
+  });
 });
 
 describe("markFurniture", () => {
@@ -161,6 +181,84 @@ describe("markFurniture", () => {
     const furniture = blocks.filter((block) => block.role === "furniture");
     expect(furniture.some((block) => block.label === "running_head")).toBe(true);
     expect(furniture.some((block) => block.label === "page_number")).toBe(true);
+  });
+
+  it("drops a running footer that shares its baseline with a right-side page number", () => {
+    const pages = Array.from({ length: 5 }, (_, pi) => {
+      const items: PdfTextItem[] = [];
+      let k = 0;
+      for (let i = 0; i < 6; i++) {
+        items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+        items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+      }
+      items.push(
+        item(k++, "Journal of Examples | January 23, 2017", 36, 36, false, 8, 220),
+        item(k++, `${pi + 1} / 5`, 557, 36, true, 8, 22)
+      );
+      return pageFromItems(items, 792, 612);
+    });
+    const blocks = markFurniture(pages);
+    const body = bodyTextByPage(blocks).join("\n");
+    expect(body).toContain("Left column line 0 stays on the left side.");
+    expect(body).toContain("Right column line 5 stays on the right.");
+    expect(body).not.toContain("Journal of Examples");
+    expect(body).not.toContain("/ 5");
+  });
+
+  it("drops the same footer on a single-column page", () => {
+    const pages = Array.from({ length: 5 }, (_, pi) => {
+      const items: PdfTextItem[] = [];
+      let k = 0;
+      for (let i = 0; i < 6; i++) {
+        items.push(
+          item(k++, `Single column sentence ${i} runs across the page.`, 54, 700 - i * 14, true, 12, 420)
+        );
+      }
+      items.push(
+        item(k++, "Journal of Examples | January 23, 2017", 36, 36, false, 8, 220),
+        item(k++, `${pi + 1} / 5`, 557, 36, true, 8, 22)
+      );
+      return pageFromItems(items, 792, 612);
+    });
+    const body = bodyTextByPage(markFurniture(pages)).join("\n");
+    expect(body).toContain("Single column sentence 0 runs across the page.");
+    expect(body).not.toContain("Journal of Examples");
+    expect(body).not.toContain("/ 5");
+  });
+
+  it("drops a centered page number after a two-column page is reordered", () => {
+    const pages = Array.from({ length: 5 }, (_, pi) => {
+      const items: PdfTextItem[] = [];
+      let k = 0;
+      for (let i = 0; i < 6; i++) {
+        items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+        items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+      }
+      items.push(item(k++, String(pi + 1), 293, 40, true, 10, 12));
+      return pageFromItems(items, 792, 612);
+    });
+    const body = bodyTextByPage(markFurniture(pages)).join("\n");
+    expect(body).toContain("Left column line 0 stays on the left side.");
+    expect(body).toContain("Right column line 5 stays on the right.");
+    expect(body).not.toMatch(/(?:^|\n)[1-5](?:\n|$)/);
+  });
+
+  it("drops a chapter footer that shares its baseline with a PAGE label", () => {
+    const pages = Array.from({ length: 5 }, (_, pi) => {
+      const items: PdfTextItem[] = [];
+      let k = 0;
+      for (let i = 0; i < 6; i++) {
+        items.push(
+          item(k++, `Single column sentence ${i} runs across the page.`, 54, 700 - i * 14, true, 12, 420)
+        );
+      }
+      items.push(item(k++, "CHAPTER TWO", 90, 38, false, 9, 70), item(k++, `PAGE ${pi + 1}`, 494, 38, true, 9, 40));
+      return pageFromItems(items, 792, 612);
+    });
+    const body = bodyTextByPage(markFurniture(pages)).join("\n");
+    expect(body).toContain("Single column sentence 0 runs across the page.");
+    expect(body).not.toContain("CHAPTER TWO");
+    expect(body).not.toContain("PAGE ");
   });
 
   it("keeps a chapter heading that appears once, even in the top band", () => {

@@ -789,7 +789,11 @@ pass used instead of parsing every page a second time. A PDF page is read in
 column order only when left and right line starts share baselines. A
 full-width line stays at its vertical position. The pdf.js item width decides
 whether a line crosses the gutter, so a long left-column sentence is not
-moved to the end of the page.
+moved to the end of the page. A running footer or header and a page number
+on the same baseline stay one line, including a `2 / 13` or `PAGE 14` label
+on the right, so the furniture pass still drops that pair. The furniture
+pass reads the visually highest and lowest lines, so a page number that
+column order moves off the end of the page is still dropped.
 
 The same extract writes `pdfs/<uploadId>/chapters.json` (`version`, `source`,
 `chapters[]` with `title`, `level`, `charStart`, `charEnd` into `content.txt`,

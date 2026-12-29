@@ -803,7 +803,12 @@ for the rest of the document. Presentation-form
 ligatures U+FB00–U+FB06 are expanded to letters in the shared text passes.
 PDF running heads and page numbers are removed at extract time from pdf.js
 positions (`pdf-furniture.ts`). A repeated edge line drops when it sits outside
-the body block. Blank pages do not set that block, and tops that jitter by a few
+the body block. A running footer or header stays one line with a page number
+on the same baseline, including `2 / 13` or `PAGE 14` on the right, so that
+pair is still stripped on a single-column page and on a page read in column
+order. Furniture still takes the visually highest and lowest lines, so a
+page number that column order moves off the end of the page is dropped too.
+Blank pages do not set that block, and tops that jitter by a few
 points still count as one edge. A line inside the block stays, including the
 extra last line of a longer page. Page numbers that share an offset drop even
 when they sit one line below the text. Font size keeps a line only when it is an
