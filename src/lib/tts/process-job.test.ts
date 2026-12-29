@@ -806,7 +806,7 @@ describe("Whole book Fish quality settings", () => {
     expect(fake.calls[0]!.latency).toBe("balanced");
   });
 
-  it("sends Fish plain text and keeps pause tags for Edge and Google", async () => {
+  it("sends Fish plain text, keeps Edge pause tags, and parks a stored Google job", async () => {
     const previousKey = process.env.OPENROUTER_API_KEY;
     process.env.OPENROUTER_API_KEY = "sk-or-test";
     const chapter1 =

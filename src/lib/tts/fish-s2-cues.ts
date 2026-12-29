@@ -135,7 +135,7 @@ export function stripFishS2Cues(text: string): string {
 
 /**
  * Drop every square-bracket cue except `[break]` / `[long-break]`.
- * Edge / Google map those pause tags; emotion/tone tags would be spoken.
+ * Edge maps those pause tags; emotion/tone tags would be spoken.
  */
 export function stripNonPauseFishCues(text: string): string {
   return tidyTaggedWhitespace(

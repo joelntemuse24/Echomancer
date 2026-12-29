@@ -43,8 +43,8 @@ const providers: Record<Exclude<StockProvider, "google">, TtsProviderAdapter> = 
 };
 
 /**
- * Resolve adapter. When OpenRouter key is set, prefer it for openrouter
- * and optionally route google/gemini through OpenRouter if model slug is set.
+ * Resolve adapter for a stock provider id. A stored Google voice throws:
+ * Google Cloud TTS is removed.
  */
 export function getTtsProvider(id: StockProvider): TtsProviderAdapter {
   if (id === "openrouter") {

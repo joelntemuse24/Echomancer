@@ -2027,7 +2027,7 @@ Missing `WORKER_URL` in production:
 **before insert**. After a job row exists, dispatch failures are logged and
 the job stays `queued` for the VM drain loop (still HTTP 200). The VM
 runtime must have Turso, R2, `INTERNAL_JOB_SECRET` / `WORKER_SECRET`
-(`src/lib/jobs/worker-secrets.ts`). Fish / Google keys only when that
+(`src/lib/jobs/worker-secrets.ts`). The Fish key is needed only when that
 voice is used.
 
 `TTS_POLL_NUDGE_BUDGET_MS` code default is **0**, and production is reported
@@ -2274,7 +2274,7 @@ Env knobs (defaults):
 | `releaseLease` | Clear token; set queued/failed |
 | `releaseInFlightTakehomeLeases` | Shutdown: same UPDATE as `releaseLease` for tokens this process still holds, status `queued` |
 | `processTakehomeTick` | Claim → heartbeat → `runClaimedTick` → cleanup |
-| `runClaimedTick` | Load frozen `sections.json` (rebuild once if missing, or once when a clone outline is wider than a call and nothing is published) → claim index set (a retry hole before any later section) → synth bound per index → one bad section is `retry`/`failed`, not an immediate `failJob` → assemble only when nothing is still claimable. Each contiguous mastered section is appended to `full.mp3` and to `live/NNNN.mp3` on the worker, using the book's `ttsOptions.crossfadeMs`. The published bytes are a prefix of the next join. The PUT is awaited, and aborted when the lease is gone, before the lease is released. When that file covers every section, finalize flushes the held tail, writes the EVENT playlist end, ID3 chapters, duration, and section timing, and skips the Modal concat. A book without that file still uses `materializeFullAudiobook`. Every index ready → `ready` at progress 100. Any hole → `failed`, progress under 100, audio kept |
+| `runClaimedTick` | Load frozen `sections.json` (rebuild once if missing) → claim index set (a retry hole before any later section) → synth bound per index → one bad section is `retry`/`failed`, not an immediate `failJob` → assemble only when nothing is still claimable. Each contiguous mastered section is appended to `full.mp3` and to `live/NNNN.mp3` on the worker, using the book's `ttsOptions.crossfadeMs`. The published bytes are a prefix of the next join. The PUT is awaited, and aborted when the lease is gone, before the lease is released. When that file covers every section, finalize flushes the held tail, writes the EVENT playlist end, ID3 chapters, duration, and section timing, and skips the Modal concat. A book without that file still uses `materializeFullAudiobook`. Every index ready → `ready` at progress 100. Any hole → `failed`, progress under 100, audio kept |
 | `synthesizeSection` | Fish script tags; cache lookup; section 0 `balanced`, later `normal` + `chunk_length` 300; 429 waits; reject silence. Each attempt passes `AbortSignal.timeout(sectionAttemptBudgetMs)`. Fish is ~10 chars/s plus 60s, and the signal is created after `withFishSlot` acquires the slot. Edge is `edgeSectionBudgetMs` (chunk waves plus `EDGE_SECTION_SLACK_MS`, no extra multiplier; inactivity 22s, per-chunk cap 45s–240s) |
 | `runTakehomeWave` | Loop ticks until done/busy/error/budget/max ticks |
 | `runTakehomeUntilSettled` | VM host: waves until terminal. After a wave, if another take-home is runnable, returns `yielded`. A book that is only waiting on CPU also returns `yielded` and sets `sched_not_before`, so the slot can run someone else. Local ffmpeg stays one slot. `CPU_RUNNER=modal` uses `ORCH_CONCURRENCY` (default 64, not clamped) when `WORKER_CONCURRENCY` is unset |

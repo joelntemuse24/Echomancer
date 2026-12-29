@@ -13,7 +13,6 @@
  * Run it where production masters (the `echomancer-cpu` image, BtbN
  * n8.1), or with `FFMPEG_PATH` pointing at that build. ffmpeg older than
  * 6.1 is refused: its linear loudnorm misses the target on short clips.
- * Pass `--chain s2` only for an S2 clone take.
  * Pass `--chain arthur` for Arthur: gentle loudnorm only, no spectral EQ.
  * An Arthur input or output name (`arthur.mp3`, `arthur_raw.wav`) selects
  * that chain when `--chain` is omitted.
@@ -39,7 +38,7 @@ async function main(): Promise<void> {
   if (chainAt >= 0) args.splice(chainAt, 2);
   const [input, output] = args;
   if (!input || !output) {
-    console.error("usage: master-preview.ts <raw.wav|mp3> <out.mp3> [--chain s2|arthur]");
+    console.error("usage: master-preview.ts <raw.wav|mp3> <out.mp3> [--chain arthur|podcast]");
     return exitWith(2);
   }
   const inferred =
@@ -47,9 +46,7 @@ async function main(): Promise<void> {
       ? "arthur"
       : "podcast";
   const chain =
-    chainArg === "s2" || chainArg === "arthur" || chainArg === "podcast"
-      ? chainArg
-      : inferred;
+    chainArg === "arthur" || chainArg === "podcast" ? chainArg : inferred;
 
   const ffmpeg = process.env.FFMPEG_PATH || process.env.TTS_FFMPEG_PATH || "ffmpeg";
   const banner = execFileSync(ffmpeg, ["-version"], { encoding: "utf8" }).split("\n")[0] ?? "";

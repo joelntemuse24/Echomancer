@@ -16,10 +16,10 @@ describe("edgeGoogleSectionConcurrency", () => {
     resetEdgeGoogleThrottle();
   });
 
-  it("defaults to 8 and treats Edge and Google as the fast path", () => {
+  it("defaults to 8 and treats Edge as the fast path", () => {
     expect(edgeGoogleSectionConcurrency()).toBe(8);
     expect(isEdgeOrGoogleProvider("edge")).toBe(true);
-    expect(isEdgeOrGoogleProvider("google")).toBe(true);
+    expect(isEdgeOrGoogleProvider("google")).toBe(false);
     expect(isEdgeOrGoogleProvider("fish")).toBe(false);
     expect(isEdgeOrGoogleProvider("openrouter")).toBe(false);
   });
@@ -33,10 +33,10 @@ describe("edgeGoogleSectionConcurrency", () => {
     expect(edgeGoogleSectionConcurrency()).toBe(8);
   });
 
-  it("halves Edge/Google in flight after a 429 or 503", async () => {
+  it("halves Edge in flight after a 429 or 503", async () => {
     expect(isUpstreamThrottle("Unexpected server response: 429")).toBe(true);
-    expect(isUpstreamThrottle("Google TTS 503: unavailable")).toBe(true);
-    expect(isUpstreamThrottle("Google TTS 500: boom")).toBe(false);
+    expect(isUpstreamThrottle("Edge TTS 503: unavailable")).toBe(true);
+    expect(isUpstreamThrottle("Edge TTS 500: boom")).toBe(false);
     process.env.TTS_EDGE_GOOGLE_SECTION_CONCURRENCY = "8";
     const gate = createInFlightGate(8);
     bindEdgeGoogleGate(gate);

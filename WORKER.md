@@ -15,7 +15,7 @@ read the child reports done and the parent wakes the drain. Cloudflare
 returns 503. Vercel is the last resort. No extra apt package: the parse is
 the same unpdf / mammoth / JSZip pipeline, not Poppler.
 
-TTS for stock voices still happens at Edge, Fish, or Paradee. Google Cloud TTS is not called. Clone synthesis is Modal (or direct Fish), not a model on this VM. The VM only orchestrates:
+TTS for stock voices still happens at Edge, Fish, or Paradee. Google Cloud TTS is not called. Clone synthesis is OmniVoice on Modal (or direct Fish), not a model on this VM. The VM only orchestrates:
 enqueue → freeze `speakable.txt` / `sections.json` → `process-job` loop →
 retries → Turso progress → remux / crossfade / podcast delivery encode (DFN opt-in) → R2.
 It does **not** self-host Fish.
@@ -103,7 +103,7 @@ git clone https://github.com/joelntemuse24/Echomancer.git
 cd Echomancer
 git checkout main
 cp env.worker.example .env.worker
-# fill Turso, R2, WORKER_SECRET (required). FISH / Google only if those voices run here.
+# fill Turso, R2, WORKER_SECRET (required). FISH only if Fish voices run here.
 bash scripts/oracle/install-oracle.sh
 # edit .env.worker, then:
 pm2 start scripts/oracle/ecosystem.config.cjs

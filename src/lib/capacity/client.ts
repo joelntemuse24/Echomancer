@@ -12,7 +12,7 @@ import { omnivoiceWarmShouldStop } from "@/lib/tts/omnivoice-warm-tab";
  *
  * Kokoro narrators warm their CPU app. A clone does not use this path.
  * A saved clone warms OmniVoice through `requestOmniVoicePrewarm`, which
- * never starts S2 and never runs for Drew.
+ * never runs for Drew.
  */
 export function capacityWarmForVoiceSelect(
   voiceId: string

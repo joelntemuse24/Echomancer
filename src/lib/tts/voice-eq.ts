@@ -1,9 +1,9 @@
 /**
  * The one voice curve for section mastering.
  *
- * Podcast (stock, Kokoro Drew/Esther/Walter, Fish, Paradee) and S2 clone
- * graphs both insert `voiceEqStageAf()` immediately before loudnorm, in the
- * pass those graphs already run. Nothing else copies the bands.
+ * The podcast graph (stock, Kokoro Drew/Esther/Walter, Fish, Paradee)
+ * inserts `voiceEqStageAf()` immediately before loudnorm, in the pass it
+ * already runs. Nothing else copies the bands.
  *
  * `TTS_VOICE_EQ=0` (also `false` / `off`) omits the stage. Unset is on.
  * `TTS_MASTER_SKIP=1` never reaches this stage: that path is loudnorm only.

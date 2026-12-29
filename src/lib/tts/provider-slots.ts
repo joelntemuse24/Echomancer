@@ -381,7 +381,7 @@ export async function holdListenerSlot(
     if (!Number.isFinite(cap)) return null;
     return holdNamedProviderSlot("kokoro", cap);
   }
-  if (providerId === "edge" || providerId === "google") {
+  if (providerId === "edge") {
     return holdEdgeSectionSlot(edgeCap);
   }
   if (providerId === "paradee") {

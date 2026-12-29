@@ -1,5 +1,5 @@
 /**
- * Edge and Google whole-book sections do not use the Fish account, so they
+ * Edge whole-book sections do not use the Fish account, so they
  * do not share the Fish fan-out (4, or 5 when nothing live is in flight).
  * Fish and clones stay on {@link takehomeFanoutCap}.
  *
@@ -19,11 +19,11 @@ export const EDGE_GOOGLE_SECTION_CONCURRENCY_MAX = 16;
 
 export function isEdgeOrGoogleProvider(provider?: string | null): boolean {
   const id = provider?.toLowerCase() || "";
-  return id === "edge" || id === "google";
+  return id === "edge";
 }
 
 /**
- * Parallel sections for one Edge or Google book. Default 8, clamped 1–16.
+ * Parallel sections for one Edge book. Default 8, clamped 1–16.
  * A 429 or 503 halves the in-flight count from this starting width.
  */
 export function edgeGoogleSectionConcurrency(): number {
@@ -84,7 +84,7 @@ export function bindEdgeGoogleGate(gate: InFlightGate | null): void {
   liveGate = gate;
 }
 
-/** Configured concurrency, halved after each Edge/Google 429 or 503. */
+/** Configured concurrency, halved after each Edge 429 or 503. */
 export function edgeGoogleInFlightLimit(): number {
   const configured = edgeGoogleSectionConcurrency();
   if (throttledCap == null) return configured;

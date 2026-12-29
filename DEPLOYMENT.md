@@ -10,7 +10,7 @@ Browser → Vercel (Next.js)
             ├── R2 (uploaded text + audio sections + full book)
             ├── Fish Audio (Live Listen / Live Stream)
             └── Always-on VM worker (Whole book)
-                    ├── same Turso + R2 + FISH / Google keys
+                    ├── same Turso + R2 + FISH keys
                     └── POST /jobs → runTakehomeUntilSettled
 ```
 
