@@ -95,7 +95,7 @@ describe("Kokoro local opener", () => {
       drew: true,
       arthur: true,
     };
-    expect(kokoroLocalOpenerSkipReason("drew", health, ENV)).toBeNull();
+    expect(kokoroLocalOpenerSkipReason("drew", health, ENV)).toBe("prosody");
     expect(
       kokoroLocalOpenerSkipReason("drew", health, { ...ENV, KOKORO_FUJISAKI: undefined })
     ).toBe("prosody");
@@ -104,12 +104,12 @@ describe("Kokoro local opener", () => {
     expect(kokoroLocalOpenerSkipReason("sowell", health, ENV)).toBe("voice-missing");
     expect(
       kokoroLocalOpenerSkipReason("drew", { ...health, drew: false }, ENV)
-    ).toBe("drew-missing");
+    ).toBe("prosody");
     expect(kokoroLocalOpenerSkipReason("drew", health, { ...ENV, KOKORO_RUNTIME: "torch" })).toBe(
       "runtime"
     );
     expect(
-      kokoroLocalOpenerSkipReason("drew", health, { ...ENV, DREW_PROSODY_RULES: "1" })
+      kokoroLocalOpenerSkipReason("drew", health, { ...ENV, DREW_PROSODY_RULES: "0" })
     ).toBe("prosody");
     expect(
       kokoroLocalOpenerSkipReason("arthur", health, { ...ENV, DREW_PROSODY_RULES: "1" })
@@ -151,7 +151,7 @@ describe("Kokoro local opener", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
-        "x-kokoro-prosody": "fujisaki-v1",
+        "x-kokoro-prosody": "G",
       });
       res.end(wavBody());
     });
@@ -242,7 +242,7 @@ describe("Kokoro local opener", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
-        "x-kokoro-prosody": "fujisaki-v1",
+        "x-kokoro-prosody": "G",
       });
       res.end(wavBody());
     });
@@ -269,7 +269,7 @@ describe("Kokoro local opener", () => {
         "x-kokoro-speed": "0.88",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
-        "x-kokoro-prosody": "fujisaki-v1",
+        "x-kokoro-prosody": "G",
       });
       res.end(wavBody());
     });
@@ -295,7 +295,7 @@ describe("Kokoro local opener", () => {
       await readyKokoroLocalOpener("drew", { ...ENV, KOKORO_RUNTIME: "torch" }, fakeFetch)
     ).toBe(false);
     expect(
-      await readyKokoroLocalOpener("drew", { ...ENV, DREW_PROSODY_RULES: "1" }, fakeFetch)
+      await readyKokoroLocalOpener("drew", ENV, fakeFetch)
     ).toBe(false);
     expect(probed).toBe(0);
   });

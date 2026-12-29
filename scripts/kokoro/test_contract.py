@@ -125,7 +125,13 @@ def test_prosody_g_is_refused_on_the_onnx_runtime() -> None:
     assert unknown.status == 400 and unknown.json()["error"] == "prosody is not supported"
     fujisaki = handle_speak(engine, {"text": "hello", "voice": "drew", "prosody": "fujisaki-v1"})
     assert fujisaki.status == 400
-    assert fujisaki.json()["error"] == "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
+    assert fujisaki.json()["error"] == "prosody G needs KOKORO_RUNTIME=torch"
+    missing = handle_speak(engine, {"text": "hello", "voice": "drew"})
+    assert missing.status == 400
+    assert missing.json()["error"] == "prosody G needs KOKORO_RUNTIME=torch"
+    heart = handle_speak(engine, {"text": "hello", "voice": "af_heart", "prosody": "fujisaki-v1"})
+    assert heart.status == 400
+    assert heart.json()["error"] == "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
     assert engine.calls == []
 
 
@@ -153,7 +159,9 @@ def test_a_busy_host_answers_the_container_429() -> None:
 
 def test_a_take_carries_every_header_the_worker_validates() -> None:
     engine = FakeEngine()
-    result = handle_speak(engine, {"text": "The harbor was quiet.", "voice": "drew", "speed": 1})
+    result = handle_speak(
+        engine, {"text": "The harbor was quiet.", "voice": "drew", "speed": 1, "prosody": ""}
+    )
     assert result.status == 200
     assert result.media_type == "audio/wav"
     # Drew's cache key names the runtime, the Kokoro speed, and the lexicon.

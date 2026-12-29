@@ -11,11 +11,10 @@ forward hands that tensor to the decoder. Duration, noise, and the
 decoder each run once. With no recipe, the caller does not install the
 hooks, so the forward is the stock ``KPipeline.infer`` call.
 
-Drew and Arthur opt in. The HTTP server applies a recipe
-only when the request body says ``prosody: "G"`` — the same flag that
-moves the take-home cache key. A container environment variable cannot
-turn it on for a request that omitted the field, because that request
-was cached under the unruled key.
+Drew always speaks G. Arthur opts in. The HTTP server applies Drew's
+recipe unless the body forces the stock forward with ``prosody: ""``.
+A leftover ``fujisaki-v1`` request for Drew is remapped to G. A container
+environment variable cannot turn G on for Arthur.
 """
 
 from __future__ import annotations
@@ -128,6 +127,21 @@ def arthur_prosody_enabled(env: Mapping[str, str] | None = None) -> bool:
     """Arthur's G flag. Only ``ARTHUR_PROSODY_RULES``; Drew's flag is separate."""
     source = os.environ if env is None else env
     return str(source.get("ARTHUR_PROSODY_RULES", "")).strip().lower() in _ON
+
+
+def drew_request_prosody(voice: str, requested: str | None) -> str | None:
+    """Drew speaks G unless the caller forces the stock forward with ``""``.
+
+    A missing field, ``G``, or a leftover ``fujisaki-v1`` request all become
+    G. Arthur, Heart, and Walter keep the field they were sent.
+    """
+    from drew import DREW_VOICE_ID
+
+    if voice != DREW_VOICE_ID:
+        return requested
+    if requested == "":
+        return ""
+    return "G"
 
 
 def resolve_prosody(voice: str, requested: str | None, env: Mapping[str, str] | None = None) -> ProsodyRecipe | None:

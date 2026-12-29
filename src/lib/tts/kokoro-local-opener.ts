@@ -5,10 +5,10 @@
  * `KOKORO_LOCAL=1` already sends every section to `scripts/kokoro/server.py`.
  * This path is the other shape: Modal stays the fleet, and only the opener
  * uses the always-warm local daemon. The local server is ONNX Runtime only,
- * so the worker must already be on `KOKORO_RUNTIME=onnx`. Drew with
- * `DREW_PROSODY_RULES` stays on Modal, because G is a torch hook the local
- * server refuses. A missing pack, a down daemon, a 429, or a take whose
- * headers do not match the cache key falls back to Modal with no user error.
+ * so the worker must already be on `KOKORO_RUNTIME=onnx`. Drew stays on
+ * Modal, because Prosody G is a torch hook the local server refuses. A
+ * missing pack, a down daemon, a 429, or a take whose headers do not match
+ * the cache key falls back to Modal with no user error.
  *
  * Loopback is allowed for this URL on the take-home worker without
  * `KOKORO_LOCAL=1`, so the four Modal URLs stay on the fleet.
@@ -26,7 +26,6 @@ import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import {
   DREW_MAX_CHARS,
   DREW_PROVIDER_VOICE_ID,
-  drewProsodyRulesEnabled,
   drewRuntimeLabel,
   drewTakeMismatch,
 } from "@/lib/tts/drew-voice";
@@ -135,8 +134,8 @@ export function kokoroLocalOpenerEnvSkipReason(
 ): string | null {
   if (!isKokoroCpuProvider(providerId)) return "not-kokoro";
   if (drewRuntimeLabel(env) !== "onnx") return "runtime";
+  if (providerId === "drew") return "prosody";
   if (kokoroFujisakiEnabled(env)) return "prosody";
-  if (providerId === "drew" && drewProsodyRulesEnabled(env)) return "prosody";
   if (providerId === "arthur" && arthurProsodyRulesEnabled(env)) return "prosody";
   return null;
 }

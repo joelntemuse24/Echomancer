@@ -54,8 +54,7 @@ delete process.env.MODAL_PROFILE;
   writeFileSync(modalConfig, "");
   process.env.MODAL_CONFIG_PATH = modalConfig;
 }
-// Drew prosody is off unless a test sets it. A host flag must not move
-// the take-home cache key or attach prosody to a request body.
+// Drew always speaks Prosody G. A leftover host flag must not change that.
 delete process.env.DREW_PROSODY_RULES;
 // Live Kokoro / OmniVoice endpoints must not leak into tests. A configured
 // L4 URL would send a Kokoro book to the production GPU.

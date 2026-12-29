@@ -449,8 +449,9 @@ cap the lane count instead of containers × streams. When Modal stays the
 fleet, `KOKORO_LOCAL_OPENER_URL` may point at that same loopback daemon
 without `KOKORO_LOCAL=1`. Only section 0 uses it, and only when the worker
 is on `KOKORO_RUNTIME=onnx`, `/health` reports that voice, and Fujisaki is
-off (`KOKORO_FUJISAKI=0`). While Fujisaki is on, the local opener stays
-idle because that ONNX daemon cannot edit F0. The opener bearer is `KOKORO_TOKEN` when that is
+off (`KOKORO_FUJISAKI=0`). Drew never uses the opener: Prosody G is a torch
+hook the ONNX daemon refuses. While Fujisaki is on, the local opener stays
+idle for Arthur, Heart, and Walter because that ONNX daemon cannot edit F0. The opener bearer is `KOKORO_TOKEN` when that is
 set, because the per-voice tokens stay the Modal secrets. Sections 1+ start
 on Modal immediately. A miss, 429, or busy opener falls back to Modal. The
 Contabo daemon in opener mode (`KOKORO_LOCAL` unset) defaults to one lane and
@@ -650,12 +651,13 @@ the lowest indexes first in passes of 32. Claimed tasks are not HEADed
 on that poll; the tick-end recovery pass still adopts a file written
 after `started_at`.
 Fujisaki (`scripts/sowell/fujisaki.py`, proof `fujisaki-v1`) is the default
-prosody for Drew, Esther, Arthur, and Walter. It edits F0 and `pred_dur`
-inside the torch forward. Modal ONNX refuses `prosody: "fujisaki-v1"`.
-With `KOKORO_RUNTIME=onnx`, a configured L4 takes every Kokoro book. A
-hard L4 miss does not fall back to the ONNX CPU fleet. `KOKORO_FUJISAKI=0`
-restores the previous path: Drew Prosody G when `DREW_PROSODY_RULES` is
-set, Arthur Track 8, and stock Heart and Walter.
+prosody for Esther, Arthur, and Walter. Drew stays on Prosody G. Fujisaki
+edits F0 and `pred_dur` inside the torch forward. Modal ONNX refuses
+`prosody: "fujisaki-v1"` and `prosody: "G"`. With `KOKORO_RUNTIME=onnx`, a
+configured L4 takes every Kokoro book. A hard L4 miss does not fall back
+to the ONNX CPU fleet while Fujisaki is on, and a Drew miss stays on the
+L4 because G cannot run on ONNX. `KOKORO_FUJISAKI=0` restores Arthur Track
+8 and stock Heart and Walter. Drew stays on Prosody G.
 
 **Drew speed:** Drew renders at Kokoro speed **0.88**. The app sends 1.0
 for natural pace and the container applies 0.88 **once**
@@ -737,41 +739,35 @@ pause in the copied body and fades only its last window; shrinking that
 window clicks a clean splice.
 
 **Kokoro Fujisaki prosody:** `scripts/sowell/fujisaki.py` is on for Arthur,
-Drew, Heart, and Walter unless `KOKORO_FUJISAKI` is `0`, `false`, `off`, or
-`no`. The request sends `prosody: "fujisaki-v1"`, the cache key gains
-`-fujisaki1`, and the take is stored only when `x-kokoro-prosody` is
-`fujisaki-v1`. Paragraph breaks stay as `\n\n` through `prepare_kokoro_text`
-and `splitSowellText`. A paragraph-final stop is at least the full-stop
-pause plus 100 ms. Commas keep the model's own pause. Phrase-final vowels
-gain 40–75 ms. Yes/no questions rise on the last clearly voiced frames;
-wh-questions fall. An exclamation keeps those frames within the 0.12
-final drop, so the ending does not collapse. `KOKORO_FUJISAKI=0` restores
-the previous rules below.
+Heart, and Walter unless `KOKORO_FUJISAKI` is `0`, `false`, `off`, or
+`no`. Drew does not use it. The request sends `prosody: "fujisaki-v1"`, the
+cache key gains `-fujisaki1`, and the take is stored only when
+`x-kokoro-prosody` is `fujisaki-v1`. Paragraph breaks stay as `\n\n`
+through `prepare_kokoro_text` and `splitSowellText`. A paragraph-final
+stop is at least the full-stop pause plus 100 ms. Commas keep the model's
+own pause. Phrase-final vowels gain 40–75 ms. Yes/no questions rise on the
+last clearly voiced frames; wh-questions fall. An exclamation keeps those
+frames within the 0.12 final drop, so the ending does not collapse.
+`KOKORO_FUJISAKI=0` restores Arthur Track 8 and stock Heart and Walter.
 
 **Drew prosody G:** sentence-type F0 rules (`scripts/sowell/prosody_rules.py`,
-variant `G_rules_phrase`) apply only while Fujisaki is off and
-`DREW_PROSODY_RULES` is set on the take-home worker. Arthur uses the same
-recipe only when Fujisaki is off and `ARTHUR_PROSODY_RULES` is set. Unset,
-empty, and `0` leave him on Track 8, even when
-`DREW_PROSODY_RULES` is on.
+variant `G_rules_phrase`) are Drew's contour. The request always sends
+`prosody: "G"`, the cache key gains `-prosodyG`, and the take is stored
+only when `x-kokoro-prosody` is `G`. A Fujisaki Drew take is not replayed.
+Arthur uses the same recipe only when Fujisaki is off and
+`ARTHUR_PROSODY_RULES` is set. Unset, empty, and `0` leave him on Track 8.
 Walter and Heart ignore it. Arthur's G path stays on stock `KPipeline.infer`
 because Track 8 reshapes duration after G captures it. It
 does not add a model pass: the same `KPipeline.infer` runs, and the rules
 edit the F0 tensor that forward already produced. Constants are hardcoded
-(`ACCENT_K` 0.7, `DECL_ST` 3, short exclamation +4 st, long +1.5 st, yes/no
-rise +7 st). Do not read those from the environment. With the flag off the
-request omits `prosody` and the cache key stays
-`drew-kokoro82m-ft-stageA-step00900-style300-` plus the runtime,
-`speed0.880`, `-g2plex1`, and `-fastMp3`. With it on, the body is
-`prosody: "G"` and the key gains `-prosodyG`. The container applies G only
-when that field is present; its own env cannot rule a take cached as
-unruled. Deploy the Modal app that honors the field before setting the flag.
-Style row 300 is unchanged. Mr., Mrs., Ms., Dr., and etc. are not sentence
-breaks: those lexicon phonemes have no period, and splitting the words
-there would mark the rest of the sentence as a statement and drop a
-yes/no rise or an exclamation. A curly apostrophe is the same first word
-as an ASCII one, so What’s stays a yes/no question. The picker sample
-stays the unruled file until it is re-recorded after the flag is on.
+(60 ms pitch smoothing, `ACCENT_K` 0.7, `DECL_ST` 3, short exclamation +4 st
+if the sentence is at most 40 characters, long +1.5 st, 1.15x wider range,
+yes/no rise +7 st over the last 0.55 s, max ±18 st). Do not read those from
+the environment. Style row 300 is unchanged. Mr., Mrs., Ms., Dr., and etc.
+are not sentence breaks: those lexicon phonemes have no period, and
+splitting the words there would mark the rest of the sentence as a
+statement and drop a yes/no rise or an exclamation. A curly apostrophe is
+the same first word as an ASCII one, so What’s stays a yes/no question.
 
 **Stored Andrew / Ava / Libby / Ryan / Michelle (Edge TTS) caveats:** server synthesis talks to
 Microsoft Edge’s undocumented Read Aloud websocket (`speech.platform.bing.com`,

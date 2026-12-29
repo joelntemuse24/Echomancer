@@ -1445,17 +1445,20 @@ stop is at least that full-stop pause plus 100 ms. The container returns
 `track8p`, suffix `-t8p`) is the rollback forward when `KOKORO_FUJISAKI=0`.
 The ONNX graph still bakes Track 8, and that runtime refuses
 `prosody: "fujisaki-v1"` because the export returns waveform and duration
-only. Drew, Heart, and Walter use the same Fujisaki forward and the same
-proof header. Their cache keys gain `-fujisaki1` and keep `-fastMp3`.
-`prepare_kokoro_text` keeps `\n\n`, and the duration planner treats a
-paragraph-final stop as its own pause tier. Yes/no questions rise on the
-last frames above a 50 Hz voiced floor, after a collapsed stop release is
-dropped. A male ending under 110 Hz stays in that tail. wh-questions fall.
-An exclamation holds those frames within the 0.12 final drop.
-`KOKORO_FUJISAKI=0` restores Prosody G (`DREW_PROSODY_RULES`,
-`-prosodyG`, `x-kokoro-prosody: G`) and Arthur Track 8. With Fujisaki on
-and `KOKORO_RUNTIME=onnx`, every Kokoro voice stays on the L4. A hard L4
-miss does not POST the contour to the ONNX CPU fleet.
+only. Heart and Walter use the same Fujisaki forward and the same proof
+header. Their cache keys gain `-fujisaki1` and keep `-fastMp3`. Drew stays
+on Prosody G: the request sends `prosody: "G"`, the cache key ends in
+`-prosodyG`, and the take is stored only when `x-kokoro-prosody` is `G`.
+A leftover Fujisaki Drew take is not replayed. `prepare_kokoro_text` keeps
+`\n\n` for Fujisaki, and the duration planner treats a paragraph-final
+stop as its own pause tier. Yes/no questions rise on the last frames above
+a 50 Hz voiced floor, after a collapsed stop release is dropped. A male
+ending under 110 Hz stays in that tail. wh-questions fall. An exclamation
+holds those frames within the 0.12 final drop. `KOKORO_FUJISAKI=0`
+restores Arthur Track 8 and stock Heart and Walter. Drew stays on Prosody
+G. With Fujisaki on and `KOKORO_RUNTIME=onnx`, Arthur, Heart, and Walter
+stay on the L4. Drew also stays on the L4, because Prosody G cannot run
+on ONNX. A hard L4 miss does not POST the contour to the ONNX CPU fleet.
 
 ### Fish voice cloning + live HTTP stream
 
@@ -2341,9 +2344,9 @@ books or doubling provider calls:
   `KOKORO_LOCAL=1`, so the four voice URLs stay on Modal. The path is off
   when `KOKORO_LOCAL=1`, because every section is already local. The worker
   must be on `KOKORO_RUNTIME=onnx`: the local server is ONNX only. Fujisaki
-  stays on the L4, because the local ONNX server cannot edit F0. With
-  `KOKORO_FUJISAKI=0`, Drew with `DREW_PROSODY_RULES` stays on Modal,
-  because G is a torch hook the local server refuses. `/health` must report the voice (`drew`, or
+  stays on the L4, because the local ONNX server cannot edit F0. Drew
+  stays on Modal, because Prosody G is a torch hook the local server
+  refuses. `/health` must report the voice (`drew`, or
   `af_heart` / `arthur` / `am_sowell`). The opener bearer is
   `KOKORO_TOKEN` when set; otherwise it uses that voice's Modal token.
   Only section 0 is spoken there, and it does not take a `kokoro` provider
@@ -3659,7 +3662,7 @@ TTS_PRICE_* / STREAM_MAX_AUDIO_SECONDS
 NEXT_PUBLIC_STUDIO_ENABLED   # "true" enables Studio UI and APIs; unset/false keeps it hidden
 KOKORO_GPU_URL / KOKORO_GPU_TOKEN / KOKORO_GPU_SCALEDOWN_SECONDS
 KOKORO_GPU=0                 # Rollback: keep every Kokoro section on the CPU path
-KOKORO_FUJISAKI=0            # Rollback: off Fujisaki for all Kokoro voices (restores G / Track 8 / stock)
+KOKORO_FUJISAKI=0            # Rollback: off Fujisaki for Arthur, Heart, and Walter (Drew stays on G)
 KOKORO_LOCAL_OPENER_URL      # Optional local ONNX daemon URL for Kokoro section 0 opener
 KOKORO_TOKEN                 # Opener bearer when set; otherwise that voice's Modal token
 ARTHUR_ENABLED=1 / ARTHUR_URL / ARTHUR_TOKEN     # British male Kokoro voice (stock weights, denoised pack)

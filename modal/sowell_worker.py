@@ -11,8 +11,7 @@ Runtime (Nov 2026). ``KOKORO_RUNTIME`` is read at deploy time:
   peak with 4 concurrent Drew sections is 5.0–5.9 GB; Modal ``memory=`` is
   a request, not an OOM guard (``ONNX_MEMORY_MB``). Drew's graph is exported once into
   his volume: ``modal run modal/sowell_worker.py::export_drew_onnx``.
-  Prosody G is a torch hook and is refused here (the worker's default is
-  off, ``DREW_PROSODY_RULES``).
+  Prosody G is a torch hook and is refused here. Drew always asks for G.
 
 Mastering. A request may carry ``master`` (the recipe the worker builds in
 ``src/lib/tts/kokoro-master.ts``). The container then returns the podcast-
@@ -406,6 +405,10 @@ class Speaker:
                 {"ok": False, "error": "prosody is not supported"},
                 status_code=400,
             )
+        from prosody_rules import drew_request_prosody
+
+        remapped = drew_request_prosody(voice, None if raw_prosody is None else prosody)
+        prosody = "" if remapped is None else remapped
         if prosody and self.runtime == "onnx":
             needed = (
                 "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"

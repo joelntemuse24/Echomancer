@@ -513,6 +513,10 @@ class GpuSpeaker:
                 {"ok": False, "error": "prosody is not supported"},
                 status_code=400,
             )
+        from prosody_rules import drew_request_prosody
+
+        remapped = drew_request_prosody(voice, None if raw_prosody is None else prosody)
+        prosody = "" if remapped is None else remapped
         recipe = item.get("master")
         if recipe is not None and not isinstance(recipe, dict):
             return JSONResponse({"ok": False, "error": "master is not an object"}, status_code=400)
