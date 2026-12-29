@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { computeInputs, planTarget, resolveBaseline, targets } from "./changed-targets.mjs";
+import { computeInputs, planTarget, readLive, resolveBaseline, run, targets, wrangler } from "./changed-targets.mjs";
 
 const byId = Object.fromEntries(targets.map((target) => [target.id, target]));
 
@@ -29,6 +29,135 @@ function fixture(t) {
 function assertInputs(actual, expected) {
   assert.deepEqual([...actual].sort(), [...expected].sort());
 }
+
+const activeVersion = "6cd7f6ee-ea26-42bc-9169-c79dc893f82b";
+const oldVersion = "67b80265-5180-47bd-b33b-f5e90cd21591";
+const shaLabel = "c04484b20f6bfebc224eb9aa90347d02615d624d";
+const fixtureRoot = tmpdir();
+const deployment = (created_on, versions) => ({ created_on, strategy: "percentage", source: "wrangler", versions });
+const traffic = (version_id, percentage) => ({ version_id, percentage });
+
+function cloudflareFixture(rows, version, calls = []) {
+  return (args, options) => {
+    calls.push({ args, options });
+    if (args[0] === "deployments") return JSON.stringify(rows);
+    if (args[0] === "versions") return JSON.stringify(version);
+    assert.fail(`Unexpected Wrangler command ${args[0]}`);
+  };
+}
+
+test("reads the newest Modal history row and accepts absent or null labels", () => {
+  const target = byId.cpu;
+  const calls = [];
+  const history = [
+    { Version: "v18", "Time deployed": "2026-12-29 20:15:00+00:00", Client: "1.4.0", "Deployed by": "ci", Commit: "c04484b", Tag: shaLabel },
+    { Version: "v17", "Time deployed": "2026-12-28 20:15:00+00:00", Client: "1.4.0", "Deployed by": "ci", Commit: null, Tag: null },
+  ];
+  const command = (...args) => {
+    calls.push(args);
+    return JSON.stringify(history);
+  };
+  assert.deepEqual(readLive(target, fixtureRoot, { command, timeout: 15_000 }), { version: "v18", tag: shaLabel, commit: "c04484b" });
+  assert.deepEqual(calls, [["modal", ["app", "history", target.app, "--json"], { cwd: fixtureRoot, timeout: 15_000 }]]);
+
+  assert.deepEqual(readLive(target, fixtureRoot, { command: () => JSON.stringify([{ Version: "v8", Commit: "77c82b6*" }]) }),
+    { version: "v8", tag: undefined, commit: "77c82b6*" });
+  assert.deepEqual(readLive(target, fixtureRoot, { command: () => JSON.stringify([history[1]]) }),
+    { version: "v17", tag: undefined, commit: undefined });
+  assert.deepEqual(readLive(target, fixtureRoot, { command: () => "[]" }), {});
+});
+
+test("uses the latest Cloudflare timestamp independently of list order and checks the active version", () => {
+  const target = byId.extract;
+  const older = deployment("2026-12-29T14:15:00.123456Z", [traffic(oldVersion, 100)]);
+  const newest = deployment("2026-12-29T09:15:00.123457-05:00", [traffic(oldVersion, 0), traffic(activeVersion, 100)]);
+  const view = { id: activeVersion, metadata: { created_on: "2026-12-29T14:14:59.314Z", source: "wrangler" },
+    annotations: { "workers/tag": shaLabel, "workers/message": shaLabel, "workers/triggered_by": "ci" } };
+  for (const rows of [[newest, older], [older, newest]]) {
+    const calls = [];
+    assert.deepEqual(readLive(target, fixtureRoot, { wrangle: cloudflareFixture(rows, view, calls), timeout: 15_000 }),
+      { version: activeVersion, tag: shaLabel, message: shaLabel });
+    const options = { cwd: join(fixtureRoot, target.path), timeout: 15_000 };
+    assert.deepEqual(calls, [
+      { args: ["deployments", "list", "--json"], options },
+      { args: ["versions", "view", activeVersion, "--json"], options },
+    ]);
+  }
+  assert.deepEqual(readLive(target, fixtureRoot, { wrangle: cloudflareFixture([newest], { id: activeVersion }) }),
+    { version: activeVersion, tag: undefined, message: undefined });
+});
+
+test("Cloudflare empty and split deployments never request version details", () => {
+  const split = deployment("2026-12-29T14:15:00.123Z", [traffic(activeVersion, 90.5), traffic(oldVersion, 9.5)]);
+  const older = deployment("2026-12-29T12:15:00.123Z", [traffic(oldVersion, 100)]);
+  for (const [rows, expected] of [[[], {}], [[split, older], { split: true }]]) {
+    const calls = [];
+    assert.deepEqual(readLive(byId.extract, fixtureRoot, { wrangle: cloudflareFixture(rows, undefined, calls) }), expected);
+    assert.deepEqual(calls.map(({ args }) => args), [["deployments", "list", "--json"]]);
+    assert.ok(calls[0].options.timeout > 0);
+  }
+});
+
+test("rejects malformed Modal and Cloudflare metadata without echoing its contents", () => {
+  const schema = (label) => (error) => error.message === `${label} returned an invalid metadata schema.` && !error.cause;
+  for (const text of ["provider text with sensitive value", "{}", "[null]", '[{"version":"v18"}]', '[{"Version":18}]', '[{"Version":"v18","Tag":42}]']) {
+    assert.throws(() => readLive(byId.cpu, fixtureRoot, { command: () => text }), schema("Modal app history"));
+  }
+  const date = "2026-12-29T14:15:00.123Z";
+  const latest = deployment(date, [traffic(activeVersion, 100)]);
+  for (const rows of [
+    { deployments: [latest] }, [null], [{ created_on: date }], [deployment("yesterday", [])],
+    [deployment("2026-02-30T12:00:00Z", [traffic(oldVersion, 100)])],
+    [latest, deployment(date, [traffic(oldVersion, 100)])], [deployment(date, [])],
+    [deployment(date, [traffic(activeVersion, "100")])], [deployment(date, [traffic(activeVersion, 90)])],
+    [deployment(date, [traffic(activeVersion, 110), traffic(oldVersion, -10)])],
+    [deployment(date, [traffic(activeVersion, 50), traffic(activeVersion.toUpperCase(), 50)])],
+    [deployment(date, [traffic("-", 100)])],
+  ]) {
+    assert.throws(() => readLive(byId.extract, fixtureRoot, { wrangle: cloudflareFixture(rows) }), schema("Cloudflare deployments list"));
+  }
+  for (const view of [null, [], { annotations: {} }, { id: oldVersion }, { id: activeVersion, annotations: [] },
+    { id: activeVersion, annotations: { "workers/tag": [shaLabel] } }]) {
+    assert.throws(() => readLive(byId.extract, fixtureRoot, { wrangle: cloudflareFixture([latest], view) }), schema("Cloudflare versions view"));
+  }
+});
+
+test("classifies CLI failures using fixed messages and preserves only numeric exits", () => {
+  const secret = "sensitive value from provider";
+  for (const [fields, category, exit] of [
+    [{ code: "ETIMEDOUT" }, "timeout", undefined],
+    [{ code: "ENOENT" }, "CLI setup error", undefined],
+    [{ status: 1, stderr: Buffer.from(`Token missing. Could not authenticate client. ${secret}`) }, "authentication error", 1],
+    [{ status: 4, stderr: `Could not find a deployed app named '${secret}'.` }, "provider resource not found", 4],
+    [{ status: 9, code: secret }, "CLI error", 9],
+    [{ status: secret, code: secret }, "CLI error", undefined],
+  ]) {
+    const command = () => { throw Object.assign(new Error(secret), fields); };
+    assert.throws(() => readLive(byId.cpu, fixtureRoot, { command }), (error) => {
+      assert.equal(error.message, `Modal app history failed: ${category}${exit === undefined ? "" : ` (exit ${exit})`}.`);
+      assert.equal(error.category, category);
+      assert.equal(error.exitCode, exit);
+      assert.equal(error.stderr, undefined);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  }
+  const wrangle = () => run(process.execPath, ["-e", `process.stderr.write(${JSON.stringify(`HTTP 403 ${secret}`)}); process.exit(17)`]);
+  assert.throws(() => readLive(byId.extract, fixtureRoot, { wrangle }), {
+    message: "Cloudflare deployments list failed: authentication error (exit 17).", exitCode: 17,
+  });
+  assert.throws(() => run(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 100 }), { category: "timeout" });
+});
+
+test("Wrangler applies the timeout to the CLI process", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "changed-targets-wrangler-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const entry = join(cwd, "node_modules/wrangler/wrangler-dist/cli.js");
+  mkdirSync(dirname(entry), { recursive: true });
+  writeFileSync(entry, 'if (process.argv.includes("--hang")) setInterval(() => {}, 1000); else process.stdout.write(process.env.WRANGLER_SEND_METRICS);');
+  assert.equal(wrangler([], { cwd, timeout: 5000 }), "false");
+  assert.throws(() => wrangler(["--hang"], { cwd, timeout: 100 }), { category: "timeout" });
+});
 
 test("resolves the first available commit from tag, commit, or message", (t) => {
   const { root, write, commit } = fixture(t);
@@ -72,6 +201,7 @@ test("plans only the affected target and reports both in-scope rename sides and 
 
   const result = planTarget(target, { ...options, inputs: await computeInputs(target, root) });
   assert.equal(result.baseline, baseline);
+  assert.equal(result.kind, "modal");
   assert.equal(result.selected, true);
   assert.match(result.reason, /changed/i);
   assert.deepEqual(result.files, [oldEntry, deleted, movedIn, movedOut]);

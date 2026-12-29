@@ -45,6 +45,7 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     outputs:
       head: ${{ steps.plan.outputs.head }}
       kokoro_gpu: ${{ steps.plan.outputs.kokoro_gpu }}
@@ -90,6 +91,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.kokoro_gpu == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     concurrency:
       group: deploy-echomancer-kokoro-gpu
       cancel-in-progress: false
@@ -133,6 +135,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.sowell == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     concurrency:
       group: deploy-echomancer-sowell
       cancel-in-progress: false
@@ -145,6 +148,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.cpu == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     concurrency:
       group: deploy-echomancer-cpu
       cancel-in-progress: false
@@ -157,6 +161,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.omnivoice == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     concurrency:
       group: deploy-echomancer-omnivoice
       cancel-in-progress: false
@@ -169,6 +174,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.extract == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     concurrency:
       group: deploy-echomancer-extract
       cancel-in-progress: false

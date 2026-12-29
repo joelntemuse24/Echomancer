@@ -7,47 +7,144 @@ import { fileURLToPath } from 'node:url';
 export const rootDir = fileURLToPath(new URL('../../', import.meta.url));
 export const targets = JSON.parse(readFileSync(new URL('./targets.json', import.meta.url), 'utf8'));
 const shaPattern = /^[a-f0-9]{7,40}$/i;
+const workerVersion = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const deploymentTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const liveTimeout = 60_000;
 
-export function run(command, args, { cwd = rootDir, env = process.env } = {}) {
-  try {
-    return execFileSync(command, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
-  } catch (error) {
-    // Provider stderr can contain sensitive configuration or command output.
-    throw new Error(`${path.basename(command)} failed (${error.status ?? error.code ?? 'unknown error'})`);
+class CommandError extends Error {
+  constructor(label, category, exitCode) {
+    super(`${label} failed: ${category}${exitCode === undefined ? '' : ` (exit ${exitCode})`}.`);
+    this.category = category;
+    this.exitCode = exitCode;
   }
 }
 
-export function wrangler(args, { cwd = path.join(rootDir, 'workers/extract'), env = process.env } = {}) {
-  return run(process.execPath, [path.join(cwd, 'node_modules/wrangler/bin/wrangler.js'), ...args], {
-    cwd,
+function safeCommandError(label, error) {
+  if (error instanceof CommandError) return new CommandError(label, error.category, error.exitCode);
+  const exitCode = Number.isInteger(error?.status) && error.status >= 0 ? error.status : undefined;
+  // CLI diagnostics may contain credentials. Use their content only to select a fixed category.
+  const stderr = (typeof error?.stderr === 'string' || Buffer.isBuffer(error?.stderr)) ? String(error.stderr) : '';
+  let category = 'CLI error';
+  if (error?.code === 'ETIMEDOUT') category = 'timeout';
+  else if (error?.code === 'ENOENT' || error?.code === 'EACCES' || /cannot find module|wrangler requires at least node\.js/i.test(stderr)) category = 'CLI setup error';
+  else if (error?.code === 'ENOBUFS') category = 'CLI output limit exceeded';
+  else if (/\b(?:unauthenticated|unauthorized|forbidden|authentication (?:error|failed|required)|could not authenticate|not authenticated|no (?:credentials|token) (?:were )?found|invalid (?:api )?token|invalid credentials|token (?:is )?(?:missing|invalid|expired)|(?:http|status(?: code)?)\s*[:=]?\s*(?:401|403))\b/i.test(stderr)) category = 'authentication error';
+  else if (/\b(?:(?:app|worker|script|version)\b[^\r\n]*(?:not found|does not exist)|could not find a deployed app)\b/i.test(stderr)) category = 'provider resource not found';
+  else if (/\b(?:econnreset|econnrefused|enotfound|fetch failed|network error)\b/i.test(stderr)) category = 'network error';
+  return new CommandError(label, category, exitCode);
+}
+
+export function run(command, args, { cwd = rootDir, env = process.env, timeout } = {}) {
+  if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647)) {
+    throw new CommandError('Command', 'invalid timeout');
+  }
+  try {
+    return execFileSync(command, args, {
+      cwd, env, timeout, killSignal: 'SIGKILL', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (error) {
+    throw safeCommandError('Command', error);
+  }
+}
+
+export function wrangler(args, { cwd = path.join(rootDir, 'workers/extract'), env = process.env, timeout } = {}) {
+  // For bounded metadata calls run the pinned CLI itself so termination targets the process holding the pipes.
+  const entry = timeout === undefined ? 'bin/wrangler.js' : 'wrangler-dist/cli.js';
+  return run(process.execPath, [path.join(cwd, 'node_modules/wrangler', entry), ...args], {
+    cwd, timeout,
     env: { ...env, WRANGLER_SEND_METRICS: 'false', NO_COLOR: '1' },
   });
 }
 
-export function readLive(target, root = rootDir) {
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const validVersion = (value) => typeof value === 'string' && workerVersion.test(value);
+const optionalLabel = (value) => value == null || typeof value === 'string';
+
+function invalidMetadata(label) {
+  return new Error(`${label} returned an invalid metadata schema.`);
+}
+
+function readJson(label, invoke) {
+  let text;
   try {
-    if (target.kind === 'modal') {
-      const rows = JSON.parse(run('modal', ['app', 'history', target.app, '--json'], { cwd: root }));
-      if (!Array.isArray(rows) || (rows.length && !rows[0].Version && !rows[0].version)) {
-        throw new Error('Invalid Modal history');
-      }
-      const row = rows[0];
-      return row ? { version: row.Version ?? row.version, tag: row.Tag ?? row.tag, commit: row.Commit ?? row.commit } : {};
-    }
-    const options = { cwd: path.join(root, target.path) };
-    const rows = JSON.parse(wrangler(['deployments', 'list', '--json'], options));
-    if (!Array.isArray(rows)) throw new Error('Invalid Cloudflare deployments');
-    const latest = rows.at(-1); // Wrangler sorts by created_on ascending.
-    if (!latest) return {};
-    const active = latest.versions.filter(({ percentage }) => percentage > 0);
-    if (active.length !== 1 || active[0].percentage !== 100) return { split: true };
-    const version = active[0].version_id;
-    if (!/^[a-f0-9-]+$/i.test(version ?? '')) throw new Error('Invalid Cloudflare version ID');
-    const { annotations } = JSON.parse(wrangler(['versions', 'view', version, '--json'], options));
-    return { version, tag: annotations?.['workers/tag'], message: annotations?.['workers/message'] };
-  } catch {
-    throw new Error(`Could not read live metadata for ${target.app}; check provider credentials and CLI setup.`);
+    text = invoke();
+  } catch (error) {
+    throw safeCommandError(label, error);
   }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw invalidMetadata(label);
+  }
+}
+
+function latestDeployment(rows, label) {
+  if (!Array.isArray(rows)) throw invalidMetadata(label);
+  let latest;
+  let latestTime = -Infinity;
+  let latestFraction = '';
+  let tied = false;
+  for (const row of rows) {
+    const timestamp = row?.created_on;
+    if (!isRecord(row) || typeof timestamp !== 'string' || !deploymentTime.test(timestamp)) throw invalidMetadata(label);
+    const time = Date.parse(timestamp);
+    const date = timestamp.slice(0, 10);
+    if (!Number.isFinite(time) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date ||
+        !Array.isArray(row.versions)) throw invalidMetadata(label);
+    // Date.parse truncates fractional seconds to milliseconds.
+    const fraction = (timestamp.match(/\.(\d+)/)?.[1] ?? '').replace(/0+$/, '');
+    if (time > latestTime || (time === latestTime && fraction > latestFraction)) {
+      latest = row;
+      latestTime = time;
+      latestFraction = fraction;
+      tied = false;
+    } else if (time === latestTime && fraction === latestFraction) {
+      tied = true;
+    }
+  }
+  if (tied) throw invalidMetadata(label);
+  return latest;
+}
+
+export function readLive(target, root = rootDir, { timeout = liveTimeout, command = run, wrangle = wrangler } = {}) {
+  if (target.kind === 'modal') {
+    const label = 'Modal app history';
+    const rows = readJson(label, () => command('modal', ['app', 'history', target.app, '--json'], { cwd: root, timeout }));
+    if (!Array.isArray(rows)) throw invalidMetadata(label);
+    if (!rows.length) return {};
+    const row = rows[0]; // Modal returns the latest deployment first.
+    if (!isRecord(row) || typeof row.Version !== 'string' || !/^v\d+$/.test(row.Version) ||
+        !optionalLabel(row.Tag) || !optionalLabel(row.Commit)) throw invalidMetadata(label);
+    return { version: row.Version, tag: row.Tag ?? undefined, commit: row.Commit ?? undefined };
+  }
+  if (target.kind !== 'cloudflare') throw new Error('Unsupported live metadata provider.');
+  const options = { cwd: path.join(root, target.path), timeout };
+  const list = 'Cloudflare deployments list';
+  const latest = latestDeployment(readJson(list, () => wrangle(['deployments', 'list', '--json'], options)), list);
+  if (!latest) return {};
+  const versions = new Set();
+  let total = 0;
+  const active = [];
+  for (const row of latest.versions) {
+    if (!isRecord(row) || !validVersion(row.version_id) || !Number.isFinite(row.percentage) ||
+        row.percentage < 0 || row.percentage > 100 || versions.has(row.version_id.toLowerCase())) throw invalidMetadata(list);
+    versions.add(row.version_id.toLowerCase());
+    total += row.percentage;
+    if (row.percentage > 0) active.push(row);
+  }
+  if (Math.abs(total - 100) > 1e-9) throw invalidMetadata(list);
+  if (active.length > 1) return { split: true };
+  if (active[0]?.percentage !== 100) throw invalidMetadata(list);
+  const version = active[0].version_id;
+  const view = 'Cloudflare versions view';
+  const row = readJson(view, () => wrangle(['versions', 'view', version, '--json'], options));
+  if (!isRecord(row) || !validVersion(row.id) || row.id.toLowerCase() !== version.toLowerCase()) throw invalidMetadata(view);
+  const { annotations } = row;
+  if (annotations != null && (!isRecord(annotations) ||
+      ['workers/tag', 'workers/message'].some((key) => key in annotations && typeof annotations[key] !== 'string'))) {
+    throw invalidMetadata(view);
+  }
+  return { version, tag: annotations?.['workers/tag'], message: annotations?.['workers/message'] };
 }
 
 export function resolveBaseline(row, root = rootDir) {
@@ -142,7 +239,7 @@ export function planTarget(target, { root = rootDir, head, live, inputs, app = '
   const included = app === 'changed' || app === 'all' || named;
   const changed = baseline === null || files.length > 0;
   return {
-    id: target.id, app: target.app, baseline, changed, files,
+    id: target.id, kind: target.kind, app: target.app, baseline, changed, files,
     selected: included && (changed || force || named),
     reason: !included ? 'Outside requested app' : named ? 'Explicit app' : force ? 'Forced' :
       !baseline ? baselineReason : changed ? 'Inputs changed' : 'Inputs unchanged',
@@ -194,7 +291,7 @@ async function main() {
     results.push(result);
   }
   for (const result of results) output(single ? 'selected' : result.id, result.selected);
-  output('modal', results.some(({ id, selected }) => selected && id !== 'extract'));
+  output('modal', results.some(({ kind, selected }) => selected && kind === 'modal'));
   output('head', head);
   if (!single) {
     const table = ['| Target | Live baseline | Inputs changed | Status |', '| --- | --- | --- | --- |', ...results.map((r) =>

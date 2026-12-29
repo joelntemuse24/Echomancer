@@ -12,7 +12,10 @@ const sowellURL = 'https://demo--echomancer-sowell-speaker-speak.modal.run';
 const unauthorized = () => Response.json({ ok: false, error: 'unauthorized' }, { status: 401 });
 
 function helpers(env = {}) {
+  let time = 0;
   return {
+    now: () => time,
+    pause: async (ms) => { time += ms; },
     env: { DEPLOY_SHA: sha, ...env },
     command: (exe, args) => {
       assert.equal(exe, 'git');
@@ -92,6 +95,22 @@ test('Modal smoke fails safely for a redirect or incorrect Sowell runtime', asyn
   }
 });
 
+test('Modal smoke stops at its deadline on persistent transient failures', async () => {
+  let time = 0;
+  let requests = 0;
+  await assert.rejects(smokeModal(target('sowell'), sowellURL, 'smoke-token', {
+    now: () => time,
+    budget: 5000,
+    pause: async (ms) => { time += ms; },
+    fetcher: async () => {
+      requests++;
+      return new Response(null, { status: 503 });
+    },
+  }), /timed out after 5s: HTTP 503/);
+  assert.equal(time, 5000);
+  assert.equal(requests, 2);
+});
+
 test('dry-run guard bypasses deploy, live validation, and smoke for every provider', async () => {
   const opts = helpers({ DEPLOY_DRY_RUN: 'true' });
   await publish(target('cpu'), opts);
@@ -169,6 +188,31 @@ test('Cloudflare checks deployed version and either full SHA annotation before s
   }
   await assert.rejects(publish(target('extract'), { ...deployment, live: () => ({ version }) }), /tag and message did not match/);
   assert.deepEqual(methods, ['GET', 'POST', 'GET', 'POST']);
+});
+
+test('Extract retries stale metadata and transient responses; failures identify the previous version', async () => {
+  const opts = helpers({ DEPLOY_DRY_RUN: 'false', CLOUDFLARE_API_TOKEN: 'test', CLOUDFLARE_ACCOUNT_ID: 'test' });
+  const previous = 'a0000000-0000-0000-0000-000000000000';
+  const version = 'b0000000-0000-0000-0000-000000000000';
+  const summaries = [];
+  const methods = [];
+  let reads = 0;
+  await assert.rejects(publish(target('extract'), {
+    ...opts,
+    live: () => ++reads < 3 ? { version: previous } : { version, tag: sha },
+    wrangle: () => `https://echomancer-extract.workspace.workers.dev\nCurrent Version ID: ${version}`,
+    fetcher: async (_url, req) => {
+      methods.push(req.method);
+      if (methods.length === 1) return new Response(null, { status: 503 });
+      if (req.method === 'GET') return new Response(null, { status: 405 });
+      return new Response(null, { status: 503 });
+    },
+    summarize: (text) => summaries.push(text),
+  }), /Extract smoke POST timed out after 45s: HTTP 503/);
+  assert.equal(reads, 3);
+  assert.deepEqual(methods.slice(0, 4), ['GET', 'GET', 'POST', 'POST']);
+  assert.match(summaries[0], new RegExp(`Previous live version: ${previous}`));
+  assert.match(summaries.at(-1), /Traffic may have switched.*operator recovery/);
 });
 
 test('Modal auth-only fallback checks the unauthorized contract without a bearer', async () => {

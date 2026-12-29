@@ -8,6 +8,11 @@ import { computeInputs, readLive, rootDir, run, summary, targets, wrangler } fro
 const gitSha = /^[a-f0-9]{40}$/;
 const workerVersion = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const MODAL_SMOKE_MS = 10 * 60_000;
+const EXTRACT_SMOKE_MS = 45_000;
+const METADATA_WAIT_MS = 60_000;
+const transientHttp = new Set([408, 429, 500, 502, 503, 504]);
+const recoveryGuide = 'https://github.com/joelntemuse24/Echomancer/blob/main/DEPLOYMENT.md#recover-from-a-failed-deploy';
 
 class PublishError extends Error {}
 
@@ -114,82 +119,102 @@ async function json(response, label) {
   try { return await response.json(); } catch { throw new PublishError(`${label} returned invalid JSON.`); }
 }
 
-async function probe(fetcher, url, { method = 'POST', token, warm = false } = {}) {
+async function probe(fetcher, url, { method = 'POST', token, warm = false, timeout }) {
   const headers = {};
   if (method === 'POST') headers['content-type'] = 'application/json';
   if (token) headers.authorization = `Bearer ${token}`;
-  return fetcher(url, {
-    method, headers, redirect: 'manual',
-    body: method === 'POST' ? JSON.stringify(warm ? { warm: true } : {}) : undefined,
-    signal: AbortSignal.timeout(160_000),
-  });
+  try {
+    return await fetcher(url, {
+      method, headers, redirect: 'manual',
+      body: method === 'POST' ? JSON.stringify(warm ? { warm: true } : {}) : undefined,
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch {
+    return null;
+  }
 }
 
-export async function smokeModal(target, url, token, { authOnly = false, fetcher = fetch, pause = delay, report = () => {} } = {}) {
+async function poll(label, attempt, { budget, now = () => performance.now(), pause = delay, report = () => {} }) {
+  const deadline = now() + budget;
+  let last = 'no response';
+  let wait = 2000;
+  while (now() < deadline) {
+    const outcome = await attempt(Math.max(1, Math.ceil(deadline - now())));
+    if ('value' in outcome) {
+      if (now() <= deadline) return outcome.value;
+      last = 'response arrived after the deadline';
+      break;
+    }
+    last = outcome.retry;
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    report(`${label}: retrying (${last}).`);
+    await pause(Math.min(wait, remaining));
+    wait = Math.min(wait * 2, 15_000);
+  }
+  throw new PublishError(`${label} timed out after ${budget / 1000}s: ${last}.`);
+}
+
+export async function smokeModal(target, url, token, { authOnly = false, fetcher = fetch, now, pause, report, budget = MODAL_SMOKE_MS } = {}) {
   if (!modalHost(url, target)) throw new PublishError('Invalid Modal smoke endpoint.');
   const authenticated = target.id === 'sowell' || !authOnly;
   if (authenticated && !token) throw new PublishError('Modal warm smoke requires a bearer token.');
   const label = authenticated ? 'Modal warm smoke' : 'Modal auth smoke';
   const expected = authenticated ? 200 : 401;
-  let wait = 2000;
-  for (;;) {
-    let response;
-    try { response = await probe(fetcher, url, { token: authenticated ? token : undefined, warm: authenticated }); } catch { /* Retry cold-start transport failures. */ }
-    if (response && ![303, 408, 429, 500, 502, 503, 504].includes(response.status)) {
-      if (response.status !== expected) {
-        await discard(response);
-        throw new PublishError(`${label} expected HTTP ${expected}; got ${response.status}.`);
-      }
-      const body = await json(response, label);
-      if (!authenticated) {
-        if (body?.ok !== false || body?.error !== 'unauthorized') throw new PublishError(`${label} did not return the unauthorized contract.`);
-        return;
-      }
-      if (target.id === 'sowell' && response.headers.get('x-kokoro-runtime') !== 'onnx') {
-        throw new PublishError(`${label} did not report the ONNX runtime.`);
-      }
-      if (target.id === 'sowell' && body?.ok === true && body.state === 'busy') {
-        report(`${label} waiting for a free lane.`);
-      } else {
-        const warmed = target.id === 'omnivoice' ? body?.warm === true : body?.state === 'warm';
-        if (body?.ok !== true || !warmed) throw new PublishError(`${label} did not return the warm contract.`);
-        return;
-      }
-    } else {
-      if (response) await discard(response);
-      report(`${label} waiting for startup (${response ? `HTTP ${response.status}` : 'transport unavailable'}).`);
+  await poll(label, async (remaining) => {
+    const response = await probe(fetcher, url, {
+      token: authenticated ? token : undefined, warm: authenticated, timeout: Math.min(160_000, remaining),
+    });
+    if (!response) return { retry: 'transport unavailable' };
+    if (response.status !== expected) {
+      await discard(response);
+      if (response.status === 303 || transientHttp.has(response.status)) return { retry: `HTTP ${response.status}` };
+      throw new PublishError(`${label} expected HTTP ${expected}; got ${response.status}.`);
     }
-    await pause(wait);
-    wait = Math.min(wait * 2, 15_000);
-  }
+    const body = await json(response, label);
+    if (!authenticated) {
+      if (body?.ok !== false || body?.error !== 'unauthorized') throw new PublishError(`${label} did not return the unauthorized contract.`);
+      return { value: true };
+    }
+    if (target.id === 'sowell' && response.headers.get('x-kokoro-runtime') !== 'onnx') {
+      throw new PublishError(`${label} did not report the ONNX runtime.`);
+    }
+    if (target.id === 'sowell' && body?.ok === true && body.state === 'busy') return { retry: 'no free lane' };
+    const warmed = target.id === 'omnivoice' ? body?.warm === true : body?.state === 'warm';
+    if (body?.ok !== true || !warmed) throw new PublishError(`${label} did not return the warm contract.`);
+    return { value: true };
+  }, { budget, now, pause, report });
 }
 
-async function smokeExtract(url, fetcher) {
-  async function request(method) {
-    try { return await probe(fetcher, url, { method }); } catch {
-      throw new PublishError(`Extract smoke ${method} could not reach the endpoint.`);
-    }
-  }
-  const get = await request('GET');
-  await discard(get);
-  if (get.status !== 405) throw new PublishError(`Extract smoke expected GET HTTP 405; got ${get.status}.`);
-  const post = await request('POST');
-  if (post.status !== 401) {
-    await discard(post);
-    throw new PublishError(`Extract smoke expected POST HTTP 401; got ${post.status}.`);
-  }
-  if ((await json(post, 'Extract auth smoke'))?.error !== 'Unauthorized') {
-    throw new PublishError('Extract auth smoke did not return the Unauthorized contract.');
+async function smokeExtract(url, fetcher, retryOptions) {
+  for (const [method, expected] of [['GET', 405], ['POST', 401]]) {
+    const label = `Extract smoke ${method}`;
+    await poll(label, async (remaining) => {
+      const response = await probe(fetcher, url, { method, timeout: Math.min(10_000, remaining) });
+      if (!response) return { retry: 'transport unavailable' };
+      if (response.status !== expected) {
+        await discard(response);
+        if (response.status === 404 || transientHttp.has(response.status)) return { retry: `HTTP ${response.status}` };
+        throw new PublishError(`${label} expected HTTP ${expected}; got ${response.status}.`);
+      }
+      if (method === 'GET') await discard(response);
+      else if ((await json(response, label))?.error !== 'Unauthorized') {
+        throw new PublishError('Extract auth smoke did not return the Unauthorized contract.');
+      }
+      return { value: true };
+    }, { ...retryOptions, budget: EXTRACT_SMOKE_MS });
   }
 }
 
 export async function publish(target, {
   root = rootDir, env = process.env, command = run, wrangle = wrangler, live = readLive,
-  inputs = computeInputs, fetcher = fetch, pause = delay, report = console.log,
+  inputs = computeInputs, fetcher = fetch, now, pause = delay, report = console.log,
   summarize = summary,
 } = {}) {
   const sha = env.DEPLOY_SHA;
   const dry = env.DEPLOY_DRY_RUN === 'true';
+  const retryOptions = { now, pause, report };
+  let publishAttempted = false;
   let result;
   const steps = [];
   try {
@@ -227,35 +252,54 @@ export async function publish(target, {
       delete childEnv.ARTHUR_ONNX_DIR;
     }
     const modalDeploy = () => stage('Modal deploy', () => command('modal', ['deploy', '--name', target.app, '--tag', sha, target.path], { cwd: root, env: childEnv }));
-    const deployment = provider
-      ? (target.pack ? await pack(target, root, { env: childEnv, dry, deploy: modalDeploy, command }) : modalDeploy())
-      : stage('Wrangler deploy', () => wrangle(['deploy', '--tag', sha, '--message', sha], { cwd: path.join(root, target.path), env: childEnv }));
+    const previous = live(target, root);
+    const validVersion = provider ? /^v\d+$/ : workerVersion;
+    const previousVersion = validVersion.test(previous?.version ?? '') ? previous.version : 'unavailable (inspect provider history)';
+    report(`${target.app}: Previous live version: ${previousVersion}.`);
+    summarize(`### ${target.app} recovery reference\n\nPrevious live version: ${previousVersion}. If the job is interrupted during publish or verification, check live traffic and follow [operator recovery](${recoveryGuide}).`);
+    const deploy = () => {
+      publishAttempted = true;
+      return provider ? modalDeploy() : stage('Wrangler deploy', () => wrangle(
+        ['deploy', '--tag', sha, '--message', sha], { cwd: path.join(root, target.path), env: childEnv },
+      ));
+    };
+    const deployment = target.pack ? await pack(target, root, { env: childEnv, dry, deploy, command }) : deploy();
     steps.push('Provider deploy command succeeded.');
 
-    const row = stage('Read live provider metadata', () => live(target, root));
+    const versionId = provider ? null : /^\s*Current Version ID:\s*([a-f0-9-]+)\s*$/im.exec(cleanOutput(deployment))?.[1];
+    if (!provider && !workerVersion.test(versionId ?? '')) throw new PublishError('Wrangler output did not include a valid deployed version ID.');
+    const row = await poll('Provider deployment verification', (remaining) => {
+      let current;
+      try {
+        const calls = provider ? 1 : 2;
+        current = live(target, root, { timeout: Math.min(15_000, Math.max(1, Math.floor(remaining / calls))) });
+      } catch (error) {
+        return { retry: error.message };
+      }
+      if (!validVersion.test(current?.version ?? '')) return { retry: 'no valid single live version reported' };
+      if (provider && current.tag !== sha) return { retry: 'live Modal tag did not match DEPLOY_SHA' };
+      if (!provider && current.version.toLowerCase() !== versionId.toLowerCase()) {
+        return { retry: 'live Cloudflare version did not match the deployed version' };
+      }
+      if (!provider && current.tag !== sha && current.message !== sha) {
+        return { retry: 'live Cloudflare version tag and message did not match DEPLOY_SHA' };
+      }
+      return { value: current };
+    }, { ...retryOptions, budget: METADATA_WAIT_MS });
     if (provider) {
-      if (!/^v\d+$/.test(row?.version ?? '')) throw new PublishError('Modal did not report a valid live version.');
-      steps.push(`Live Modal version: ${row.version}.`);
-      if (row.tag !== sha) throw new PublishError('Live Modal deployment tag did not match DEPLOY_SHA.');
-      steps.push('Live Modal tag verified.');
-      await smokeModal(target, modalEndpoint(deployment, target), token, { authOnly, fetcher, pause, report });
+      steps.push(`Live Modal version: ${row.version}.`, 'Live Modal tag verified.');
+      await smokeModal(target, modalEndpoint(deployment, target), token, { ...retryOptions, authOnly, fetcher });
       if (authOnly) steps.push('Modal smoke confirmed the unauthenticated HTTP 401 contract (auth-only mode).');
     } else {
-      const match = /^\s*Current Version ID:\s*([a-f0-9-]+)\s*$/im.exec(cleanOutput(deployment));
-      if (!workerVersion.test(row?.version ?? '')) throw new PublishError('Cloudflare did not report a valid live version.');
-      steps.push(`Live Cloudflare version: ${row.version}.`);
-      if (!match || row.version.toLowerCase() !== match[1].toLowerCase()) {
-        throw new PublishError('Live Cloudflare version did not match the deployed version.');
-      }
       const labels = [row.tag === sha && 'tag', row.message === sha && 'message'].filter(Boolean);
-      if (!labels.length) throw new PublishError('Live Cloudflare version tag and message did not match DEPLOY_SHA.');
-      steps.push(`Live Cloudflare version ${labels.join(' and ')} verified.`);
-      await smokeExtract(extractEndpoint(deployment, target, env.EXTRACT_WORKER_URL), fetcher);
+      steps.push(`Live Cloudflare version: ${row.version}.`, `Live Cloudflare version ${labels.join(' and ')} verified.`);
+      await smokeExtract(extractEndpoint(deployment, target, env.EXTRACT_WORKER_URL), fetcher, retryOptions);
     }
     result = 'Deployment and endpoint smoke passed.';
   } catch (error) {
     const reason = error instanceof PublishError ? error.message : 'Check target setup and provider availability.';
     result = `Failed: ${reason}`;
+    if (publishAttempted) steps.push(`Traffic may have switched. Confirm the live version and follow [operator recovery](${recoveryGuide}); the workflow does not roll back automatically.`);
     throw new PublishError(reason);
   } finally {
     const lines = [...steps, result];

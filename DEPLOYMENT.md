@@ -236,8 +236,9 @@ Use GitHub Actions **deploy services** (`.github/workflows/deploy-services.yml`)
 for Cloudflare Extract, Modal CPU, Sowell (Kokoro CPU), OmniVoice, and Kokoro
 GPU. It runs on `main` only: after successful CI for a push to `main`, or by
 manual dispatch with `main` as the selected ref. Automatic runs deploy the
-affected targets from the tested commit. Review the plan in the job summary
-before dispatching a live run.
+affected targets from the tested commit without a second approval gate. Joel’s
+PR review is the approval point for automatic releases. For manual releases,
+review the dry-run job summary before dispatching a live run.
 
 - `dry_run` defaults to `true` on dispatch. Validation is limited to offline
   Modal pytest and Cloudflare bundle checks where applicable, plus retrieval
@@ -303,6 +304,32 @@ If the volume already exists, repeat the SHA-256 check and run only the
 pack at that same path in the checkout for the build. The pack belongs in
 private storage; Drew's checkpoints and ONNX exports stay on their own
 runtime volume.
+
+### Recover from a failed deploy
+
+A provider can switch live traffic before verification. A failed metadata
+check or smoke marks the job red and does not roll back automatically. This
+leaves the operator in control when a check fails because of propagation,
+credentials, or a concurrent manual release. The job summary records the
+previous live version when available. If the job itself times out, check
+provider history directly.
+
+1. Confirm the version serving traffic in `modal app history <app> --json`
+   or `wrangler deployments list --json` from `workers/extract`. Check if a
+   newer healthy release superseded the failed deployment before reverting.
+2. If the active version is unhealthy, have the authorized operator restore
+   the previous known-good version in the provider dashboard or with
+   `modal app rollback <app> <vN>` for Modal, or
+   `npx --no-install wrangler rollback <version-id>` from `workers/extract`
+   for Cloudflare. A Modal rollback creates a new history entry. If restoring
+   that version is unavailable, use the tagged fallback below.
+3. Confirm the active version and repeat the affected service’s normal smoke
+   check. Fix the issue before retrying the failed release.
+
+Metadata verification allows up to one minute for propagation. Extract smoke
+allows up to 45 seconds per method; Modal smoke allows up to ten minutes for
+startup and busy responses. Jobs have separate overall time limits so a stalled
+provider command also releases its deploy slot.
 
 ### Operator fallback (tagged release)
 
