@@ -36,6 +36,12 @@ export type BlockOutlineEntry = {
   level: number;
   /** Index into the block list. */
   blockIndex: number;
+  /**
+   * Offset of the printed title on the destination page, when that title was
+   * found there. A glued heading can sit inside an earlier paragraph, so the
+   * block start is not always the chapter start.
+   */
+  charStart?: number;
 };
 
 /**
@@ -306,6 +312,13 @@ function mergeAdjacentHeadings(placed: Placed[], spoken: string): Placed[] {
           out[out.length - 1] = row;
           continue;
         }
+        // A bare ordinal under a story title is the chapter, not a subtitle.
+        // "The Monkey's Paw" then "I." with only the heading between them
+        // must keep the ordinal.
+        if (/^(?:\d{1,3}|[IVXLCDM]{1,12})\.?$/i.test(row.chapter.title.trim())) {
+          out.push(row);
+          continue;
+        }
         // Neither (or both) is structural: the first is the chapter title and
         // the second is its subtitle, so the first stays.
         continue;
@@ -339,22 +352,36 @@ export function chaptersFromBlockOutline(
     opts?.blocks
   )
     .map((entry) => ({ ...entry, blockIndex: snapForward(blockStart, entry.blockIndex) }))
-    .filter((entry) => entry.blockIndex >= 0);
+    .filter((entry) => entry.blockIndex >= 0 || typeof entry.charStart === "number");
   if (usable.length === 0) {
     return { version: CHAPTERS_VERSION, source: "none", chapters: [] };
   }
 
-  const placed: Placed[] = usable.map((entry) => ({
-    entry,
-    chapter: {
-      index: 0,
-      title: chapterDisplayTitle(entry.title),
-      level: Math.max(1, Math.round(entry.level)),
-      charStart: blockStart[entry.blockIndex]!,
-      charEnd: spoken.length,
-      match: entry.title.replace(/\s+/g, " ").trim(),
-    },
-  }));
+  const placed: Placed[] = usable.flatMap((entry) => {
+    const charStart =
+      typeof entry.charStart === "number" && entry.charStart >= 0 && entry.charStart < spoken.length
+        ? entry.charStart
+        : entry.blockIndex >= 0
+          ? blockStart[entry.blockIndex]
+          : undefined;
+    if (typeof charStart !== "number" || charStart < 0) return [];
+    return [
+      {
+        entry,
+        chapter: {
+          index: 0,
+          title: chapterDisplayTitle(entry.title),
+          level: Math.max(1, Math.round(entry.level)),
+          charStart,
+          charEnd: spoken.length,
+          match: entry.title.replace(/\s+/g, " ").trim(),
+        },
+      },
+    ];
+  });
+  if (placed.length === 0) {
+    return { version: CHAPTERS_VERSION, source: "none", chapters: [] };
+  }
 
   // The source named these headings itself, so shape filters must not drop
   // "2.1 Subscriptions" for looking like a scrap.

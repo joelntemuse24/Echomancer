@@ -38,7 +38,8 @@ function isChapterLabel(title: string): boolean {
   const t = title.replace(/\s+/g, " ").trim();
   return (
     /^(?:chapter|letter|part|book|volume|section)\b/i.test(t) ||
-    /^(?:\d{1,3}|[ivxlcdm]{1,8})[.:)]\s+\S/i.test(t)
+    /^(?:\d{1,3}|[ivxlcdm]{1,8})[.:)]\s+\S/i.test(t) ||
+    /^(?:\d{1,3}|[ivxlcdm]{1,8})\.?$/i.test(t)
   );
 }
 

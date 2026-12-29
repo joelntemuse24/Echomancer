@@ -554,6 +554,12 @@ export function isAppendixHeadingLine(text: string): boolean {
     const last = t.split(/\s+/).pop()?.replace(/[^\p{L}]/gu, "") ?? "";
     return !HEADING_FUNCTION_WORD.test(last);
   }
+  const lettered = /^[A-H]\.\s+(.+)$/u.exec(t);
+  if (lettered) {
+    const words = (lettered[1] ?? "").split(/\s+/).filter(Boolean);
+    if (words.length < 1 || words.length > 8) return false;
+    return !words.some((word) => HEADING_FUNCTION_WORD.test(word));
+  }
   const bare = /^[A-H]\s+(.+)$/u.exec(t);
   if (!bare) return false;
   const words = (bare[1] ?? "").split(/\s+/).filter(Boolean);
@@ -585,6 +591,8 @@ export function isBareRomanHeading(text: string): boolean {
   // C/D/M/L because those are also plain letters, but "I" has no such use at
   // the start of a paragraph.
   if (t === "I" || t === "I.") return true;
+  // A trailing period is the printed form of the same heading ("II.", "III.").
+  // Sequence and the prose under the line are checked by the heading pass.
   return ROMAN_HEADING_RE.test(t) && t.replace(/\.$/, "").length > 1 && t.length < 12;
 }
 
@@ -950,6 +958,36 @@ export function playbackHeadingFlags(blocks: string[]): boolean[] {
   }
 
   const drop = new Set<number>();
+  // A bare roman with a period is a chapter only inside an increasing run of
+  // at least two, each followed by prose. One "XIV." after a name is a scrap.
+  // The opening rescue below must not put that scrap back.
+  const droppedPeriodRoman = new Set<number>();
+  const romanRun = new Set<number>();
+  let run: number[] = [];
+  const flushRomanRun = () => {
+    if (run.length >= 2) for (const index of run) romanRun.add(index);
+    run = [];
+  };
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    const n = romanOrdinal(item.text);
+    const periodRoman = n != null && /\.$/.test(item.text) && item.body > REAL_BODY;
+    if (!periodRoman) {
+      flushRomanRun();
+      continue;
+    }
+    const prev = run.length > 0 ? romanOrdinal(items[run[run.length - 1]!]!.text) : null;
+    if (prev != null && n !== prev + 1) flushRomanRun();
+    run.push(i);
+  }
+  flushRomanRun();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (romanOrdinal(item.text) != null && /\.$/.test(item.text) && item.text !== "I." && !romanRun.has(i)) {
+      drop.add(item.index);
+      droppedPeriodRoman.add(item.index);
+    }
+  }
 
   // A Contents table is a dense block of headings with no text between them:
   // the "Contents" line, any Book/Part lines, and the bare labels all go.
@@ -1391,6 +1429,7 @@ export function playbackHeadingFlags(blocks: string[]): boolean[] {
   for (let i = 0; i < Math.min(items.length, 12); i++) {
     const item = items[i]!;
     if (flags[item.index]) continue;
+    if (droppedPeriodRoman.has(item.index)) continue;
     if (!BARE_ORDINAL_RE.test(item.text.trim())) continue;
     if (!opensChapter(blocks, item.index)) continue;
     flags[item.index] = true;
@@ -1497,6 +1536,9 @@ function isOutlineHeading(text: string): boolean {
     if (!/^(?:chapter|part|section)\b/i.test(text)) return false;
     return isSpeakableHeading(text);
   }
+  // "II." is a chapter only when the heading pass sees a sequence with prose
+  // under each line. A lone "XIV." stays a line-break fragment.
+  if (isBareRomanHeading(text) && text.trim().endsWith(".")) return true;
   return isChapterHeading(text);
 }
 
@@ -1522,7 +1564,8 @@ export function isSpeakableHeading(text: string): boolean {
   // continuation of a sentence.
   if (/^(?:chapter|part|section)\b/i.test(t) && labelRunsOnAsProse(t)) return false;
   if (/^(chapter|part|section)\b/i.test(t)) return true;
-  // "IV" can be a chapter. "XIV." is a fragment left by a line break.
+  // "IV" can be a chapter. "XIV." is a fragment left by a line break unless
+  // the heading pass sees a sequence of those lines with prose under each.
   if (isBareRomanHeading(t) && !t.endsWith(".")) return true;
   // "I" is a chapter in a book numbered only by ordinal (Metamorphosis, The
   // Time Machine), and `isBareRomanHeading` rejects a lone "I" because it also

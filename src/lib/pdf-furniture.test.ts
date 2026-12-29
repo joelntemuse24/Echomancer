@@ -1,14 +1,168 @@
 import { describe, expect, it } from "vitest";
 import { bodyTextByPage, compactPage, markFurniture, pageFromItems, type PdfTextItem } from "./pdf-furniture";
 
-function item(k: number, s: string, x: number, y: number, eol = true, h = 12): PdfTextItem {
-  return { k, s, eol, x, y, h };
+function item(k: number, s: string, x: number, y: number, eol = true, h = 12, w?: number): PdfTextItem {
+  return { k, s, eol, x, y, h, ...(w != null ? { w } : {}) };
 }
 
 function page(lines: Array<[string, number]>, height = 800) {
   const items = lines.map(([text, y], k) => item(k, text, 72, y));
   return pageFromItems(items, height);
 }
+
+describe("pageFromItems columns", () => {
+  it("keeps a two-column heading off the sentence beside it", () => {
+    const items: PdfTextItem[] = [
+      item(0, "1. Introduction", 54, 700, true, 12),
+      item(1, "Deep residual nets are easier to optimize.", 320, 700, true, 10),
+      item(2, "We present a residual learning framework.", 54, 684, true, 10),
+      item(3, "The degradation problem is addressed.", 320, 684, true, 10),
+    ];
+    const page = pageFromItems(items, 800, 612);
+    expect(page.lines.map((line) => line.text)).toContain("1. Introduction");
+    expect(page.lines.some((line) => line.text.includes("1. Introduction") && line.text.includes("optimize"))).toBe(
+      false
+    );
+  });
+
+  it("keeps a single-column sentence that crosses the page midpoint", () => {
+    const items: PdfTextItem[] = [
+      item(0, "It was the best of times,", 72, 700, false, 11),
+      item(1, "it was the worst of times.", 200, 700, true, 11),
+    ];
+    const page = pageFromItems(items, 800, 612);
+    expect(page.lines.map((line) => line.text)).toEqual([
+      "It was the best of times, it was the worst of times.",
+    ]);
+  });
+
+  it("keeps a mid-page spanning heading in vertical order on a two-column page", () => {
+    const items: PdfTextItem[] = [];
+    let k = 0;
+    items.push(item(k++, "A spanning title across the page", 72, 740, true, 14, 460));
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+      items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+    }
+    items.push(item(k++, "3. Deep Residual Learning for Image Recognition Networks", 54, 600, true, 12, 420));
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Lower left line ${i} continues the argument.`, 54, 580 - i * 14, true, 12, 220));
+      items.push(item(k++, `Lower right line ${i} continues the argument.`, 330, 580 - i * 14, true, 12, 220));
+    }
+    const texts = pageFromItems(items, 792, 612).lines.map((line) => line.text);
+    const heading = texts.indexOf("3. Deep Residual Learning for Image Recognition Networks");
+    expect(heading).toBeGreaterThan(texts.indexOf("Left column line 5 stays on the left side."));
+    expect(heading).toBeGreaterThan(texts.indexOf("Right column line 5 stays on the right."));
+    expect(heading).toBeLessThan(texts.indexOf("Lower left line 0 continues the argument."));
+    expect(texts.at(-1)).not.toBe("3. Deep Residual Learning for Image Recognition Networks");
+  });
+
+  it("keeps a long left-column sentence in the left column", () => {
+    const items: PdfTextItem[] = [];
+    let k = 0;
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+      items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+    }
+    const long =
+      "This left column sentence is long enough that its estimated end crosses the middle of the page.";
+    // Measured width stays inside the left column. The old length estimate does not.
+    items.push(item(k++, long, 54, 600, true, 10, 230));
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Lower left line ${i} continues the argument.`, 54, 580 - i * 14, true, 12, 220));
+      items.push(item(k++, `Lower right line ${i} continues the argument.`, 330, 580 - i * 14, true, 12, 220));
+    }
+    const texts = pageFromItems(items, 792, 612).lines.map((line) => line.text);
+    const at = texts.indexOf(long);
+    expect(at).toBeGreaterThan(texts.indexOf("Left column line 5 stays on the left side."));
+    expect(at).toBeLessThan(texts.indexOf("Right column line 0 stays on the right."));
+    expect(texts.at(-1)).not.toBe(long);
+  });
+
+  it("does not reorder a single-column page that has a right-side page number", () => {
+    const items: PdfTextItem[] = [];
+    let k = 0;
+    for (let i = 0; i < 8; i++) {
+      items.push(
+        item(
+          k++,
+          `Single column sentence ${i} runs across the middle of the page.`,
+          54,
+          700 - i * 14,
+          true,
+          12,
+          420
+        )
+      );
+    }
+    items.push(item(k++, "12", 540, 40, true, 10, 14));
+    const texts = pageFromItems(items, 792, 612).lines.map((line) => line.text);
+    expect(texts[0]).toBe("Single column sentence 0 runs across the middle of the page.");
+    expect(texts[7]).toBe("Single column sentence 7 runs across the middle of the page.");
+    expect(texts.at(-1)).toBe("12");
+  });
+
+  it("reads a two-column page down the left column and then the right", () => {
+    const items: PdfTextItem[] = [];
+    let k = 0;
+    for (let i = 0; i < 6; i++) {
+      items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+      items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+    }
+    const texts = pageFromItems(items, 792, 612).lines.map((line) => line.text);
+    expect(texts.slice(0, 6)).toEqual([
+      "Left column line 0 stays on the left side.",
+      "Left column line 1 stays on the left side.",
+      "Left column line 2 stays on the left side.",
+      "Left column line 3 stays on the left side.",
+      "Left column line 4 stays on the left side.",
+      "Left column line 5 stays on the left side.",
+    ]);
+    expect(texts.slice(6)).toEqual([
+      "Right column line 0 stays on the right.",
+      "Right column line 1 stays on the right.",
+      "Right column line 2 stays on the right.",
+      "Right column line 3 stays on the right.",
+      "Right column line 4 stays on the right.",
+      "Right column line 5 stays on the right.",
+    ]);
+  });
+
+  it("keeps a running head together when its words cross the page midpoint", () => {
+    const items: PdfTextItem[] = [
+      item(0, "2", 147, 651, false, 9),
+      item(1, "CONSTITUTION", 216, 651, false, 9),
+      item(2, "OF", 286, 651, false, 9),
+      item(3, "THE", 303, 651, false, 9),
+      item(4, "UNITED", 325, 651, false, 9),
+      item(5, "STATES", 364, 651, true, 9),
+    ];
+    const page = pageFromItems(items, 792, 612);
+    expect(page.lines.map((line) => line.text)).toEqual([
+      "2 CONSTITUTION OF THE UNITED STATES",
+    ]);
+  });
+
+  it("keeps a running footer together with a page number on the right", () => {
+    const items: PdfTextItem[] = [
+      item(0, "PLOS ONE | DOI:10.1371/journal.pone.0170341 January 23, 2017", 36, 36, false, 8, 234),
+      item(1, "2 / 13", 557, 36, true, 8, 22),
+    ];
+    const page = pageFromItems(items, 792, 612);
+    expect(page.lines.map((line) => line.text)).toEqual([
+      "PLOS ONE | DOI:10.1371/journal.pone.0170341 January 23, 2017 2 / 13",
+    ]);
+  });
+
+  it("keeps a running footer together with a PAGE label on the right", () => {
+    const items: PdfTextItem[] = [
+      item(0, "CHAPTER TWO", 90, 38, false, 9, 70),
+      item(1, "PAGE 14", 494, 38, true, 9, 40),
+    ];
+    const page = pageFromItems(items, 792, 612);
+    expect(page.lines.map((line) => line.text)).toEqual(["CHAPTER TWO PAGE 14"]);
+  });
+});
 
 describe("markFurniture", () => {
   it("drops a running head and page numbers that agree with the page, and keeps prose", () => {
@@ -27,6 +181,84 @@ describe("markFurniture", () => {
     const furniture = blocks.filter((block) => block.role === "furniture");
     expect(furniture.some((block) => block.label === "running_head")).toBe(true);
     expect(furniture.some((block) => block.label === "page_number")).toBe(true);
+  });
+
+  it("drops a running footer that shares its baseline with a right-side page number", () => {
+    const pages = Array.from({ length: 5 }, (_, pi) => {
+      const items: PdfTextItem[] = [];
+      let k = 0;
+      for (let i = 0; i < 6; i++) {
+        items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+        items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+      }
+      items.push(
+        item(k++, "Journal of Examples | January 23, 2017", 36, 36, false, 8, 220),
+        item(k++, `${pi + 1} / 5`, 557, 36, true, 8, 22)
+      );
+      return pageFromItems(items, 792, 612);
+    });
+    const blocks = markFurniture(pages);
+    const body = bodyTextByPage(blocks).join("\n");
+    expect(body).toContain("Left column line 0 stays on the left side.");
+    expect(body).toContain("Right column line 5 stays on the right.");
+    expect(body).not.toContain("Journal of Examples");
+    expect(body).not.toContain("/ 5");
+  });
+
+  it("drops the same footer on a single-column page", () => {
+    const pages = Array.from({ length: 5 }, (_, pi) => {
+      const items: PdfTextItem[] = [];
+      let k = 0;
+      for (let i = 0; i < 6; i++) {
+        items.push(
+          item(k++, `Single column sentence ${i} runs across the page.`, 54, 700 - i * 14, true, 12, 420)
+        );
+      }
+      items.push(
+        item(k++, "Journal of Examples | January 23, 2017", 36, 36, false, 8, 220),
+        item(k++, `${pi + 1} / 5`, 557, 36, true, 8, 22)
+      );
+      return pageFromItems(items, 792, 612);
+    });
+    const body = bodyTextByPage(markFurniture(pages)).join("\n");
+    expect(body).toContain("Single column sentence 0 runs across the page.");
+    expect(body).not.toContain("Journal of Examples");
+    expect(body).not.toContain("/ 5");
+  });
+
+  it("drops a centered page number after a two-column page is reordered", () => {
+    const pages = Array.from({ length: 5 }, (_, pi) => {
+      const items: PdfTextItem[] = [];
+      let k = 0;
+      for (let i = 0; i < 6; i++) {
+        items.push(item(k++, `Left column line ${i} stays on the left side.`, 54, 700 - i * 14, true, 12, 220));
+        items.push(item(k++, `Right column line ${i} stays on the right.`, 330, 700 - i * 14, true, 12, 220));
+      }
+      items.push(item(k++, String(pi + 1), 293, 40, true, 10, 12));
+      return pageFromItems(items, 792, 612);
+    });
+    const body = bodyTextByPage(markFurniture(pages)).join("\n");
+    expect(body).toContain("Left column line 0 stays on the left side.");
+    expect(body).toContain("Right column line 5 stays on the right.");
+    expect(body).not.toMatch(/(?:^|\n)[1-5](?:\n|$)/);
+  });
+
+  it("drops a chapter footer that shares its baseline with a PAGE label", () => {
+    const pages = Array.from({ length: 5 }, (_, pi) => {
+      const items: PdfTextItem[] = [];
+      let k = 0;
+      for (let i = 0; i < 6; i++) {
+        items.push(
+          item(k++, `Single column sentence ${i} runs across the page.`, 54, 700 - i * 14, true, 12, 420)
+        );
+      }
+      items.push(item(k++, "CHAPTER TWO", 90, 38, false, 9, 70), item(k++, `PAGE ${pi + 1}`, 494, 38, true, 9, 40));
+      return pageFromItems(items, 792, 612);
+    });
+    const body = bodyTextByPage(markFurniture(pages)).join("\n");
+    expect(body).toContain("Single column sentence 0 runs across the page.");
+    expect(body).not.toContain("CHAPTER TWO");
+    expect(body).not.toContain("PAGE ");
   });
 
   it("keeps a chapter heading that appears once, even in the top band", () => {

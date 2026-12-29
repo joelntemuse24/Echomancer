@@ -151,18 +151,26 @@ describe("resolveAnchorTimes", () => {
     });
     expect(timed.map((anchor) => anchor.level)).toEqual([1, 1]);
 
+    const partSections: AnchorSection[] = [
+      {
+        ...SECTIONS[0]!,
+        text: "Part One\n\nThe lamps were lit along the quay before midnight and the tide was turning.\n\nChapter One\n\nThe harbour bells rang once.",
+      },
+      SECTIONS[1]!,
+      SECTIONS[2]!,
+    ];
     const partAnchors = resolveChapterAnchors(
       [
-        { title: "Part One", sectionIndex: 0, matchQuote: "Copyright 2026", kind: "part" },
+        { title: "Part One", sectionIndex: 0, matchQuote: "Part One", kind: "part" },
         { title: "Chapter One", sectionIndex: 0, matchQuote: "Chapter One", kind: "chapter" },
         { title: "Chapter Two", sectionIndex: 1, matchQuote: "Chapter Two", kind: "subchapter" },
       ],
-      SECTIONS
+      partSections
     );
     const withPart = resolveAnchorTimes(partAnchors, {
       sectionStarts: clock.sectionStarts,
       totalSeconds: clock.totalSeconds,
-      sections,
+      sections: partSections,
     });
     expect(withPart.map((anchor) => anchor.level)).toEqual([1, 2, 3]);
   });
@@ -231,6 +239,71 @@ describe("noise filtering and validation", () => {
       matchQuote: "abc",
       kind: "chapter",
     });
+    expect(sanitizeAnchorRow({ title: "II.", sectionIndex: 0, matchQuote: "II.", kind: "chapter" })).toEqual({
+      title: "II.",
+      sectionIndex: 0,
+      matchQuote: "II.",
+      kind: "chapter",
+    });
+  });
+
+  it("keeps a roman heading and restores a dropped chapter prefix from the heading line", () => {
+    const sections: AnchorSection[] = [
+      {
+        index: 0,
+        charStart: 0,
+        charEnd: 180,
+        text: "II.\n\nThe sergeant leaned over the table.\n\nCHAPTER III. The Rabbit Sends in a Little Bill\n\nThe rabbit hopped away.",
+      },
+    ];
+    const resolved = resolveChapterAnchors(
+      [
+        { title: "II.", sectionIndex: 0, matchQuote: "II.", kind: "chapter" },
+        {
+          title: "The Rabbit Sends in a Little Bill",
+          sectionIndex: 0,
+          matchQuote: "The rabbit hopped away.",
+          kind: "chapter",
+        },
+      ],
+      sections
+    );
+    expect(resolved.map((row) => row.title)).toEqual([
+      "II.",
+      "CHAPTER III. The Rabbit Sends in a Little Bill",
+    ]);
+  });
+
+  it("does not snap a bare roman title onto a longer heading that merely contains the letter", () => {
+    const sections: AnchorSection[] = [
+      {
+        index: 0,
+        charStart: 0,
+        charEnd: 80,
+        text: "Introduction\n\nThe night was cold and wet.",
+      },
+    ];
+    const resolved = resolveChapterAnchors(
+      [{ title: "I.", sectionIndex: 0, matchQuote: "The night was cold", kind: "chapter" }],
+      sections
+    );
+    expect(resolved).toEqual([]);
+  });
+
+  it("drops an anchor that only matches a body sentence", () => {
+    const sections: AnchorSection[] = [
+      {
+        index: 0,
+        charStart: 0,
+        charEnd: 120,
+        text: "3. Deep Residual Learning\n\nThe experiments on ImageNet showed a clear gain.",
+      },
+    ];
+    const resolved = resolveChapterAnchors(
+      [{ title: "Experiments", sectionIndex: 0, matchQuote: "experiments on ImageNet", kind: "chapter" }],
+      sections
+    );
+    expect(resolved).toEqual([]);
   });
 });
 

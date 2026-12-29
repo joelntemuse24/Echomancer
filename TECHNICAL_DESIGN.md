@@ -230,11 +230,11 @@ Rough money: take-home price is dynamic from character count × voice rate
    A section is `ready` only once mastered (§19 "Queue hardening", §20).
 8. **Join and ready.** When every index is ready the job is `ready`; the join
    packet-copies mastered sections into `full.mp3` with crossfades and ID3
-   chapters. Finalize also runs the derived chapter overlay (best-effort,
-   bounded by `CHAPTER_OVERLAY_WAIT_MS`, only when `OPENROUTER_API_KEY` is
-   set) and writes `chapter-overlay.json` beside the book; existing chapter
-   files are untouched (§20). A book with holes is `failed` with its audio
-   kept (§19, §20).
+   chapters. After concat returns, the always-on worker runs the derived
+   chapter overlay (best-effort, only when `OPENROUTER_API_KEY` is set) and
+   writes `chapter-overlay.json` beside the book; existing chapter files are
+   untouched (§20). The Modal concat container only clears a stale overlay.
+   A book with holes is `failed` with its audio kept (§19, §20).
 9. **Listen.** The root playback shell plays sections while the join runs,
    then `full.mp3`; resume and bookmarks are per listener. Chapters prefer a
    valid derived overlay. Opening the transcript asks the worker for anchored
@@ -768,15 +768,19 @@ type BookBlock = {
 ```
 
 `ExtractedDocument` carries that list in `blocks`, the markers in `outline`, and
-each block's offset in the narration in `blockStart`. `resolveChapters` uses
-them directly (`src/lib/block-chapters.ts`), so nothing searches the prose for a
-title.
+each block's offset in the narration in `blockStart`. A PDF block is located on
+its own page, because column splitting changes block order. The outline marker
+is then placed on the printed heading, including a section number, a wrapped
+title, or an appendix label. A heading that shares a line with later citations
+stays the heading. When the page search misses the printed title, the marker
+is placed on the heading after the same narration rewrite. `resolveChapters` uses that offset
+(`src/lib/block-chapters.ts`).
 
 | File | Role |
 |---|---|
 | `blocks.ts` | the block shape, the furniture labels (cover, title page, contents, copyright, licence, colophon, Gutenberg), Gutenberg header/footer removal |
 | `html-blocks.ts` | HTML into blocks: `h1`–`h6` become headings with their level; lists, quotes, captions, and real table rows get their own kinds; the existing chrome rules (link-only rows, trending rails, language menus) still drop page furniture |
-| `block-projection.ts` | **the one place a block's char offset is decided.** The narration string stays the shared `normalizeSourceText` + `toSpeakableText` pass, so `content.txt` is byte-identical to before; only offsets are derived, by locating each block in order |
+| `block-projection.ts` | **the one place a block's char offset is decided.** The narration string stays the shared `normalizeSourceText` + `toSpeakableText` pass, so `content.txt` is byte-identical to before. A PDF block is located on its page; an outline marker is placed on the printed heading |
 | `block-chapters.ts` | block indexes to `chapters.json`: furniture filtering, source-level nesting, a distinct-position gate for a per-paragraph NCX, a contents-table drop, and `chooseOutline` |
 | `epub-blocks.ts` | spine into blocks, and each TOC href resolved to the block carrying its `#fragment` id (else a heading whose text is the label, else the file's first block once) |
 | `pdf-blocks.ts` | laid-out PDF lines into heading/paragraph blocks tagged with their page, and an outline destination resolved to the block on its page whose heading matches |
@@ -785,7 +789,15 @@ title.
 
 `compactPage` in `pdf-furniture.ts` now keeps the visual line records (minus
 their per-glyph items), so the block pass reads the same lines the furniture
-pass used instead of parsing every page a second time.
+pass used instead of parsing every page a second time. A PDF page is read in
+column order only when left and right line starts share baselines. A
+full-width line stays at its vertical position. The pdf.js item width decides
+whether a line crosses the gutter, so a long left-column sentence is not
+moved to the end of the page. A running footer or header and a page number
+on the same baseline stay one line, including a `2 / 13` or `PAGE 14` label
+on the right, so the furniture pass still drops that pair. The furniture
+pass reads the visually highest and lowest lines, so a page number that
+column order moves off the end of the page is still dropped.
 
 The same extract writes `pdfs/<uploadId>/chapters.json` (`version`, `source`,
 `chapters[]` with `title`, `level`, `charStart`, `charEnd` into `content.txt`,
@@ -806,7 +818,11 @@ first, then sub-section numbering (`2.1` under `2`, `A.2` under `A`), then
 heading depth (`h1`/`h2` chapters, `h3`+ children), then Book/Part/Article
 container lines in a flat list. When both Volume/Book and Part appear, Parts
 nest under the open Volume. A title that satisfies none of those stays a
-top-level chapter. Production extract attaches the structured block outline
+top-level chapter. A titled chapter heading keeps the chapter list: bare
+numerals under that title (`I.`, `II.`, `III.` inside a Sherlock story) nest
+as children and do not replace the titled stories. A book whose only markers
+are those bare ordinals, such as The Monkey's Paw, still lists `I.`, `II.`,
+`III.`. Production extract attaches the structured block outline
 (`src/lib/extract-hint.ts`) so a valid `pdf-outline` / `epub-spine` /
 `mobi-toc` result is not re-found in the prose and replaced by heading lines.
 A nested outline with one book-title root keeps its children: the root is
@@ -1839,12 +1855,15 @@ nothing changes; a failed poll backs off. `live.m3u8` is fetched only after
 section 0 has a path, or when a live session is already attached.
 
 A finished book's `chapters` prefer the derived **chapter overlay** when a
-valid `chapter-overlay.json` exists (`overlayPlaybackChapters`); otherwise the
-route reads `playback-chapters.json`, then times the frozen outline from
-`section-starts.json`, then falls back to `playbackChaptersFromSections`.
+valid `chapter-overlay.json` exists, has at least two chapters, and keeps the
+stored headings (`overlayConsistentWithStored`); otherwise the route reads
+`playback-chapters.json` and fills missing `startSeconds` from
+`section-starts.json` or the book duration. A ready book is never served
+fraction-only chapters.
 `overlayPlaybackChapters` uses a 5-minute positive / 30 s negative per-job
 cache so polls do not pay a storage GET. `PATCH retry` clears the stored
-overlay (`clearChapterOverlay`); finalize clears and rewrites it on each join.
+overlay (`clearChapterOverlay`). Finalize clears a stale overlay; the worker
+writes the new one after concat returns.
 
 ### `GET /api/jobs/[id]/transcript/timing` — anchored read-along timings
 
@@ -2635,16 +2654,16 @@ without the VM host flag, so it uploads dry concat if it has to.
 ### Derived chapter overlay — `src/lib/tts/chapter-overlay.ts`, `chapter-anchors.ts`
 
 `audiobooks/<jobId>/chapter-overlay.json` is a **derived, non-destructive**
-artifact written after the rolling/streamed join in `materializeFullAudiobook`
-(`refreshChapterOverlay`) and never overwrites `chapters.json`,
-`playback-chapters.json`, `section-starts.json`, or the ID3 tags.
+artifact written by the always-on worker after concat returns
+(`refreshChapterOverlayForJob`) and never overwrites `chapters.json`,
+`playback-chapters.json`, `section-starts.json`, or the ID3 tags. The Modal
+concat container exits when its task ends, so it only clears a stale overlay.
 
 - Trigger: only when `OPENROUTER_API_KEY` (or `OPEN_ROUTER_API_KEY`) is set and
   `CHAPTER_ANCHOR_ENABLED` is not `0`/`false`/`no` (`chapterAnchorConfig`).
-  Finalize awaits the refresh at most `CHAPTER_OVERLAY_WAIT_MS` (default
-  **12000**, clamp 0–120000); `0` detaches it (`void overlay`). Clearing and
-  writing happen on every streamed finalize; a `PATCH retry` clears it and the
-  Modal/local concat path deletes it with the other outputs (`cpu/runner.ts`).
+  The worker drain retries a ready book whose overlay is missing. Packet
+  batches run with concurrency 4. A skip or failure is logged. An overlay
+  with fewer than two chapters is not written.
 - Model call (`detectChapterAnchors`): OpenRouter chat completions against the
   default `CHAPTER_ANCHOR_MODEL` = **`qwen/qwen4-35b-a3b`** (since #517),
   `temperature: 0`, strict `json_schema` with fallback to `json_object` on 400,
@@ -3124,9 +3143,8 @@ slice starts on a run of frames that share sample rate and samples per
 frame; a two-header coincidence inside the first real frame is not a cut,
 and a candidate whose mix ffmpeg rejects is skipped. A rolling `full.mp3`
 that already covers every section is the book: finalize does not place the
-Modal concat and does not wait `CPU_DISPATCH_ACCEPT_MS`. When `OPENROUTER_API_KEY` is set, finalize also
-refreshes the derived `chapter-overlay.json` (bounded by
-`CHAPTER_OVERLAY_WAIT_MS`, default 12 s; see §20) before the ready transition,
+Modal concat and does not wait `CPU_DISPATCH_ACCEPT_MS`. When `OPENROUTER_API_KEY` is set, the always-on worker
+refreshes the derived `chapter-overlay.json` after concat returns (see §20),
 and `GET /api/jobs/[id]` prefers a valid overlay over
 `playback-chapters.json`. Without a usable overlay the route uses
 `playback-chapters.json`, and the player seeks those seconds directly.
@@ -3634,7 +3652,7 @@ OPENROUTER_API_KEY         # leftover catalog, opt-in deepgram QA, and the deriv
 # CHAPTER_ANCHOR_TIMEOUT_MS=30000   # 500–120000
 # CHAPTER_ANCHOR_RETRY_MS=1500      # 0–30000, one retry on 429/5xx
 # CHAPTER_ANCHOR_PACKET_CHARS=18000 # 1000–80000
-# CHAPTER_OVERLAY_WAIT_MS=12000     # finalize wait before ready; 0 detaches the overlay
+# Overlay runs on the worker after concat; the drain retries a ready book with none.
 # Wrangler vars for the Cloudflare extract Worker: WORKER_URL + WORKER_SECRET (or INTERNAL_JOB_SECRET)
 #   → best-effort POST $WORKER_URL/drain after a read releases waiting take-homes (#516)
 ECHO_OPERATOR_TOOLS=1      # production master switch for Fish markup

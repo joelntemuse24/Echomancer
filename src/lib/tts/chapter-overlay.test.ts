@@ -248,7 +248,10 @@ describe("chapter overlay", () => {
       totalSeconds: 40,
       chapters: [{ index: 0, title: "New Chapter", startFraction: 0, startSeconds: 0, endSeconds: 40 }],
     }, newAudio);
-    release(anchorResponse([{ title: "Chapter One", sectionIndex: 0, matchQuote: "Chapter One", kind: "chapter" }]));
+    release(anchorResponse([
+      { title: "Chapter One", sectionIndex: 0, matchQuote: "Chapter One", kind: "chapter" },
+      { title: "Chapter Two", sectionIndex: 1, matchQuote: "Chapter Two", kind: "chapter" },
+    ]));
     expect(await oldRefresh).not.toBeNull();
     expect(await readChapterOverlay(JOB_ID)).toBeNull();
     expect((await readChapterOverlay(JOB_ID, newAudio))?.chapters[0].title).toBe("New Chapter");
@@ -276,8 +279,8 @@ describe("chapter overlay", () => {
       PLAYBACK_CHAPTERS_NAME,
       Buffer.from(JSON.stringify({
         chapters: [
-          { index: 0, title: "Fallback One", startFraction: 0, startSeconds: 0 },
-          { index: 1, title: "Fallback Two", startFraction: 0.5, startSeconds: 10 },
+          { index: 0, title: "Overlay One", startFraction: 0, startSeconds: 0 },
+          { index: 1, title: "Overlay Two", startFraction: 0.5, startSeconds: 10 },
         ],
       })),
       "application/json"
@@ -290,8 +293,8 @@ describe("chapter overlay", () => {
     );
     const fallbackBody = await fallback.json();
     expect(fallbackBody.job.chapters.map((c: { title: string }) => c.title)).toEqual([
-      "Fallback One",
-      "Fallback Two",
+      "Overlay One",
+      "Overlay Two",
     ]);
 
     await writeChapterOverlay(JOB_ID, {
@@ -301,8 +304,8 @@ describe("chapter overlay", () => {
       generatedAt: new Date().toISOString(),
       totalSeconds: 30,
       chapters: [
-        { index: 0, title: "Overlay One", startFraction: 0, startSeconds: 0, endSeconds: 15 },
-        { index: 1, title: "Overlay Two", startFraction: 0.5, startSeconds: 15, endSeconds: 30 },
+        { index: 0, title: "Overlay One", startFraction: 0, startSeconds: 2, endSeconds: 15 },
+        { index: 1, title: "Overlay Two", startFraction: 0.5, startSeconds: 17, endSeconds: 30 },
       ],
     });
 
@@ -315,13 +318,17 @@ describe("chapter overlay", () => {
       "Overlay One",
       "Overlay Two",
     ]);
+    expect(preferredBody.job.chapters[0].startSeconds).toBe(2);
     const { execute } = await import("@/lib/turso");
     const winningAudio = `audiobooks/${JOB_ID}/final/cpu-winner/full.mp3`;
     const losingAudio = `audiobooks/${JOB_ID}/final/cpu-loser/full.mp3`;
     const winning = {
       version: 1 as const, source: "openrouter" as const, model: "m",
       generatedAt: new Date().toISOString(), totalSeconds: 30,
-      chapters: [{ index: 0, title: "Winning Chapter", startFraction: 0, startSeconds: 0, endSeconds: 30 }],
+      chapters: [
+        { index: 0, title: "Overlay One", startFraction: 0, startSeconds: 1, endSeconds: 15 },
+        { index: 1, title: "Overlay Two", startFraction: 0.5, startSeconds: 16, endSeconds: 30 },
+      ],
     };
     await writeChapterOverlay(JOB_ID, winning, winningAudio);
     await execute("UPDATE jobs SET audio_storage_path = ? WHERE id = ?", [winningAudio, JOB_ID]);
@@ -333,20 +340,24 @@ describe("chapter overlay", () => {
       const body = await response.json();
       return body.job.chapters.map((chapter: { title: string }) => chapter.title);
     };
-    expect(await readTitles()).toEqual(["Winning Chapter"]);
+    expect(await readTitles()).toEqual(["Overlay One", "Overlay Two"]);
     const { clearChapterOverlay } = await import("@/lib/tts/chapter-overlay");
     await clearChapterOverlay(JOB_ID, losingAudio);
     await writeChapterOverlay(JOB_ID, {
-      ...winning, chapters: [{ ...winning.chapters[0], title: "Stale Chapter" }],
+      ...winning,
+      chapters: [
+        { ...winning.chapters[0], title: "Stale Chapter" },
+        { ...winning.chapters[1], title: "Stale Chapter Two" },
+      ],
     }, losingAudio);
-    expect(await readTitles()).toEqual(["Winning Chapter"]);
+    expect(await readTitles()).toEqual(["Overlay One", "Overlay Two"]);
     const { resetChapterOverlayCacheForTests } = await import("@/lib/tts/chapter-overlay");
     resetChapterOverlayCacheForTests();
-    expect(await readTitles()).toEqual(["Winning Chapter"]);
+    expect(await readTitles()).toEqual(["Overlay One", "Overlay Two"]);
     await execute("UPDATE jobs SET audio_storage_path = ? WHERE id = ?", [
       `audiobooks/${JOB_ID}/final/new-lease/full.mp3`, JOB_ID,
     ]);
-    expect(await readTitles()).toEqual(["Fallback One", "Fallback Two"]);
+    expect(await readTitles()).toEqual(["Overlay One", "Overlay Two"]);
     const row = await jobRow(JOB_ID);
     expect(row?.status).toBe("ready");
   });

@@ -821,7 +821,12 @@ for the rest of the document. Presentation-form
 ligatures U+FB00–U+FB06 are expanded to letters in the shared text passes.
 PDF running heads and page numbers are removed at extract time from pdf.js
 positions (`pdf-furniture.ts`). A repeated edge line drops when it sits outside
-the body block. Blank pages do not set that block, and tops that jitter by a few
+the body block. A running footer or header stays one line with a page number
+on the same baseline, including `2 / 13` or `PAGE 14` on the right, so that
+pair is still stripped on a single-column page and on a page read in column
+order. Furniture still takes the visually highest and lowest lines, so a
+page number that column order moves off the end of the page is dropped too.
+Blank pages do not set that block, and tops that jitter by a few
 points still count as one edge. A line inside the block stays, including the
 extra last line of a longer page. Page numbers that share an offset drop even
 when they sit one line below the text. Font size keeps a line only when it is an
@@ -1362,7 +1367,16 @@ derived overlay (`chapter-overlay.json`, `source: "openrouter"`,
 deterministically from measured section audio and crossfade math, and
 `chapters.json` / `playback-chapters.json` / `section-starts.json` / ID3 tags
 stay untouched and remain the fallback when the key is unset or the request
-fails.
+fails. The overlay runs on the always-on worker after concat returns, not
+inside the Modal concat container, and packet batches run together. A ready
+book is served timed `startSeconds` only. An overlay replaces the stored list
+only when it has at least two chapters and keeps the stored headings,
+including a chapter prefix. Bare roman headings (`II.`, `III.`) stay when
+prose follows them. When a titled chapter heading is present, a bare numeral
+inside that chapter stays under it and does not replace the titled list.
+An outline-less PDF reorders columns only on a page whose line starts form
+two columns, keeps a full-width line at its own vertical position, and keeps
+numbered or lettered section headings.
 
 **The top level of the outline is the chapter list.** `src/lib/chapter-levels.ts`
 decides, from the source's own evidence: its nesting, else sub-section numbering
@@ -1381,7 +1395,16 @@ old behaviour. Persisting it means a later re-align (freeze,
 PDF page offsets are measured exactly while unwrapping
 (`unwrapPdfPagesDetailed`) and then *relocated* into the rewritten string by
 `src/lib/page-offsets.ts`, which matches whitespace-insensitively and
-searches outward from the measured offset. A blank PDF page keeps its slot in
+searches outward from the measured offset. If that near search misses, it
+searches again from the previous page. Column splitting changes PDF block
+order, so `locateBlockStarts` finds a PDF block on its own page, and
+`placeOutlineTitles` puts the outline marker on the printed heading. That
+heading may carry a section number, wrap onto the next line, or sit behind
+an appendix label. A contents row, a `References:` field label, and a
+control-summary row are not the heading. A section heading that shares a
+line with later citations stays the heading. When the page search misses
+the printed title, the marker is placed on the heading after the same
+narration rewrite, so a dropped phrase still starts the chapter. A blank PDF page keeps its slot in
 `bodyTextByPage`, because dropping it shifted every later page index and put
 outline destinations on the wrong page. Do not replace the relocation with a
 probe `indexOf`: the probe keeps the unwrapped spacing, the rewritten text has
@@ -1598,7 +1621,7 @@ FISH_API_KEY=... # Leftover Fish books, Clara, and fish-narrator. Not used to cr
 # CHAPTER_ANCHOR_RETRY_MS=1500 # delay before the one retry, 0–30000
 # CHAPTER_ANCHOR_PACKET_CHARS=18000 # packet budget per model request, 1000–80000
 # OPENROUTER_BASE_URL=https://openrouter.ai/api/v1 # same override as transcript QA
-# CHAPTER_OVERLAY_WAIT_MS=12000 # finalize wait for the overlay before ready; 0 detaches it
+# Overlay runs on the always-on worker after concat, and the drain retries a ready book that still has none.
 # ECHO_OPERATOR_TOOLS=1 # production master switch for Fish markup. Off until set.
 # ECHO_OPERATOR_USER_IDS=user_... # preferred. Durable ids (not the Google subject). Operator can read any job.
 # ECHO_OPERATOR_EMAILS=you@gmail.com # only a verified Google email on users.email. Empty allowlist denies.

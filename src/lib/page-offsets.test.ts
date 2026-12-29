@@ -48,6 +48,16 @@ describe("relocatePageStarts", () => {
   it("returns an empty array for no pages", () => {
     expect(relocatePageStarts("anything", [], [])).toEqual([]);
   });
+
+  it("finds a later page after the rewrite moved it past the search slack", () => {
+    const filler = "The harbour lights stayed on after the tide turned. ".repeat(120);
+    const rewritten = `Chapter One\n\nThe lamps were lit.\n\n${filler}\n\nChapter Two\n\nNight settled.`;
+    const probes = ["Chapter One The lamps were lit.", "Chapter Two Night settled."];
+    // Expected offsets still name the longer source string, so the second page
+    // sits more than 4,000 characters past where it now begins.
+    const starts = relocatePageStarts(rewritten, probes, [0, rewritten.indexOf("Chapter Two") + 5_000]);
+    expect(rewritten.slice(starts[1]!, starts[1]! + 11)).toBe("Chapter Two");
+  });
 });
 
 describe("pageStartsUsable", () => {

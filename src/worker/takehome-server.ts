@@ -38,6 +38,7 @@ import {
 } from "@/lib/tts/kokoro-prewarm";
 import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
+import { refreshMissingChapterOverlays } from "@/lib/tts/chapter-overlay";
 import { requestTranscriptTiming } from "@/worker/transcript-timing";
 import { routeTakehomeWorkerRequest } from "@/worker/takehome-http";
 import { releaseJobFlights } from "@/lib/remote/layer";
@@ -244,6 +245,12 @@ async function main(): Promise<void> {
             `[takehome-worker] drain started=${result.started.length} released=${result.released} inflight=${loop.inflightCount}`
           );
         }
+        void refreshMissingChapterOverlays().catch((err) => {
+          console.warn(
+            "[takehome-worker] chapter overlay retry failed",
+            err instanceof Error ? err.message : err
+          );
+        });
       })
     );
   }, Number.isFinite(DRAIN_INTERVAL_MS) ? DRAIN_INTERVAL_MS : 15_000);

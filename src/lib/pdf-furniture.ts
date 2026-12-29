@@ -25,6 +25,11 @@ export type PdfTextItem = {
   y: number;
   h: number;
   /**
+   * Width in the same device space as `x`, from pdf.js. Absent on synthetic
+   * items that only carry a start position.
+   */
+  w?: number;
+  /**
    * The glyphs run at an angle to the page. A publisher's DOI banner down the
    * side margin is rotated; body text never is.
    */
@@ -201,24 +206,16 @@ function measureBody(page: PdfPage): { bodyH: number; spacing: number; top: numb
   };
 }
 
-function gapTowardBody(lines: PdfLine[], index: number): number {
-  const line = lines[index]!;
-  // A rule has no reading position of its own, so the gap is measured to the
-  // nearest line that carries words.
-  if (line.rule) {
-    const below = lines.slice(index + 1).find((row) => !row.rule);
-    const above = lines.slice(0, index).reverse().find((row) => !row.rule);
-    if (below) return line.y - below.y;
-    if (above) return above.y - line.y;
-    return line.y;
+function gapTowardBody(page: PdfPage, line: PdfLine): number {
+  // Reading order can place a footer in the middle of a two-column page.
+  // The gap is the vertical distance to the next line toward the body.
+  const words = page.lines.filter((row) => row !== line && !row.rule && !row.rotated);
+  if (line.y >= page.height / 2) {
+    const below = words.filter((row) => row.y < line.y).sort((a, b) => b.y - a.y)[0];
+    return below ? line.y - below.y : line.y;
   }
-  // The next line toward the body, skipping rules on the way.
-  const step = index < lines.length - 1 - index ? 1 : -1;
-  for (let i = index + step; i >= 0 && i < lines.length; i += step) {
-    if (lines[i]!.rule) continue;
-    return step === 1 ? line.y - lines[i]!.y : lines[i]!.y - line.y;
-  }
-  return line.y;
+  const above = words.filter((row) => row.y > line.y).sort((a, b) => a.y - b.y)[0];
+  return above ? above.y - line.y : page.height - line.y;
 }
 
 /**
@@ -261,13 +258,12 @@ export function stampTallHeadings(page: PdfPage): void {
  */
 export function compactPage(page: PdfPage): PdfPage {
   const stats = measureBody(page);
+  const byY = [...page.lines].sort((a, b) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0));
   const edge = new Set<PdfLine>([
-    ...page.lines.slice(0, 2),
-    ...page.lines.slice(Math.max(0, page.lines.length - 2)),
+    ...byY.slice(0, 2),
+    ...byY.slice(Math.max(0, byY.length - 2)),
   ]);
-  page.lines.forEach((line, index) => {
-    if (edge.has(line)) line.gap = gapTowardBody(page.lines, index);
-  });
+  for (const line of edge) line.gap = gapTowardBody(page, line);
   const lineOf = new Map<number, PdfLine>();
   for (const line of page.lines) for (const item of line.items) lineOf.set(item.k, line);
   const flow: Array<{ text: string; line: PdfLine | null }> = [];
@@ -333,17 +329,174 @@ export function pageFromItems(
       lines.push({ y: item.y, h: item.h, items: [item], text: "" });
     }
   }
+  const split: PdfLine[] = [];
   for (const line of lines) {
     line.items.sort((a, b) => a.x - b.x);
+    split.push(...splitLineAtColumnGap(line, width));
+  }
+  for (const line of split) {
     line.text = line.items.map((item) => item.s).join(" ").replace(/\s+/g, " ").trim();
     line.rotated = line.items.length > 0 && line.items.every((item) => item.rotated);
     line.rule = isRuleOrEmptyLine(line.text);
     const first = line.items[0];
     const last = line.items[line.items.length - 1];
     if (first) line.x0 = first.x;
-    if (last) line.x1 = last.x + Math.max(last.h, 1);
+    if (last) line.x1 = Math.max(...line.items.map(itemEnd));
   }
-  return { height, ...(width != null ? { width } : {}), items, lines };
+  return {
+    height,
+    ...(width != null ? { width } : {}),
+    items,
+    lines: orderTwoColumnLines(split, width),
+  };
+}
+
+/** Estimated right edge when a pdf.js item has no measured width. */
+function itemEnd(item: PdfTextItem): number {
+  return item.x + Math.max(item.h, 1) * Math.max(1, item.s.length) * 0.45;
+}
+
+/** A bare folio, a roman folio, a "2 / 13" label, or a "PAGE 14" label. */
+function isPageNumberText(items: PdfTextItem[]): boolean {
+  const text = items
+    .map((item) => item.s)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (/^(?:page\s+)?\d{1,4}$/i.test(text)) return true;
+  if (/^\d{1,4}\s*\/\s*\d{1,4}$/.test(text)) return true;
+  return romanValue(text) != null;
+}
+
+/**
+ * A two-column page sets left and right text on the same baseline. Grouping
+ * only by y joins "1. Introduction" to the sentence in the other column.
+ * A gap wider than a word space, with text on both sides, is the gutter.
+ */
+function splitLineAtColumnGap(line: PdfLine, width?: number): PdfLine[] {
+  if (line.items.length < 2) return [line];
+  const groups: PdfTextItem[][] = [[line.items[0]!]];
+  for (let i = 1; i < line.items.length; i++) {
+    const prev = line.items[i - 1]!;
+    const item = line.items[i]!;
+    // A word space is not a column. Split only when the next run starts in the
+    // right half and the previous run started in the left half, far enough
+    // apart that the jump is the gutter. Estimated glyph widths are too rough
+    // for this: a running head's own words can look like a wide gap.
+    const gutter = Math.max(14, Math.min(prev.h, item.h) * 1.6);
+    // A long left-column run can be estimated past the gutter, so a jump of
+    // more than a quarter page also counts when the next run starts on the right.
+    const columnJump =
+      width != null &&
+      width > 0 &&
+      prev.x < width * 0.48 &&
+      item.x > width * 0.48 &&
+      (item.x - itemEnd(prev) > gutter || item.x - prev.x > width * 0.28);
+    // A running footer or header and the page number on the other side of
+    // the page share a baseline. Splitting them leaves two lines the
+    // furniture pass no longer recognises: the page number is the last
+    // line, and the footer sits on that same baseline, so the body block
+    // grows down to it. Keep the pair as one line, the way an unsplit
+    // baseline is read.
+    const rightOnly = line.items.slice(i);
+    const leftOnly = line.items.slice(0, i);
+    const marginPageNumber =
+      columnJump && (isPageNumberText(rightOnly) || isPageNumberText(leftOnly));
+    if (columnJump && !marginPageNumber) groups.push([item]);
+    else groups[groups.length - 1]!.push(item);
+  }
+  if (groups.length === 1) return [line];
+  return groups.map((items) => ({
+    y: line.y,
+    h: Math.max(...items.map((item) => item.h)),
+    items,
+    text: "",
+  }));
+}
+
+/** A line starts in the right column when its first glyph is past the midpoint. */
+function startsInRightColumn(line: PdfLine, width: number): boolean {
+  return (line.x0 ?? 0) > width * 0.48;
+}
+
+/** Right edge of a line. pdf.js width wins; the length estimate is the fallback. */
+function lineRight(line: PdfLine): number {
+  if (line.items.length === 0) return line.x1 ?? line.x0 ?? 0;
+  return Math.max(
+    ...line.items.map((item) =>
+      item.w != null && item.w > 0 ? item.x + item.w : itemEnd(item)
+    )
+  );
+}
+
+/**
+ * A full-width line starts on the left and its glyphs reach the right half.
+ * A left-column sentence ends before the gutter, even when a length estimate
+ * would have crossed the midpoint.
+ */
+function spansColumns(line: PdfLine, width: number): boolean {
+  if (startsInRightColumn(line, width)) return false;
+  if (line.items.some((item) => item.w != null && item.w > 0)) {
+    return lineRight(line) > width * 0.52;
+  }
+  // No measured width: a later run that starts on the right is the only
+  // evidence the line itself crosses the gutter.
+  return line.items.some((item) => item.x > width * 0.48);
+}
+
+/**
+ * Two-column pages put a run of line starts on the left and another on the
+ * right, and those columns share baselines. Lines that themselves cross the
+ * gutter do not vote. A single-column page, a left margin beside a full-width
+ * body, or a page number on the right, does not.
+ */
+function pageLooksTwoColumn(lines: PdfLine[], width: number): boolean {
+  const left: PdfLine[] = [];
+  const right: PdfLine[] = [];
+  for (const line of lines) {
+    if (spansColumns(line, width)) continue;
+    if (startsInRightColumn(line, width)) right.push(line);
+    else if (lineRight(line) <= width * 0.52) left.push(line);
+  }
+  if (left.length < 4 || right.length < 4) return false;
+  const paired = right.filter((columnLine) =>
+    left.some((other) => Math.abs(other.y - columnLine.y) < 3)
+  ).length;
+  return paired >= 4;
+}
+
+/**
+ * Two-column reading order: within each band, the left column top to bottom,
+ * then the right column. A full-width line stays at its own vertical position
+ * and splits the bands. A page that is not two-column is unchanged.
+ */
+function orderTwoColumnLines(lines: PdfLine[], width?: number): PdfLine[] {
+  if (!width || width <= 0 || lines.length < 8) return lines;
+  if (!pageLooksTwoColumn(lines, width)) return lines;
+  const byY = (a: PdfLine, b: PdfLine) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0);
+  const sorted = [...lines].sort(byY);
+  const ordered: PdfLine[] = [];
+  let left: PdfLine[] = [];
+  let right: PdfLine[] = [];
+  const flush = () => {
+    left.sort(byY);
+    right.sort(byY);
+    ordered.push(...left, ...right);
+    left = [];
+    right = [];
+  };
+  for (const line of sorted) {
+    if (spansColumns(line, width)) {
+      flush();
+      ordered.push(line);
+    } else if (startsInRightColumn(line, width)) {
+      right.push(line);
+    } else {
+      left.push(line);
+    }
+  }
+  flush();
+  return ordered;
 }
 
 export async function extractPdfPages(
@@ -371,6 +524,9 @@ export async function extractPdfPages(
         x: typeof transform[4] === "number" ? transform[4] : 0,
         y: typeof transform[5] === "number" ? transform[5] : 0,
         h: Math.abs(yScale) || height || 10,
+        ...("width" in raw && typeof raw.width === "number" && raw.width > 0
+          ? { w: raw.width }
+          : {}),
         ...(skew > 0.5 ? { rotated: true } : {}),
       }];
     });
@@ -391,8 +547,9 @@ export async function extractPdfPages(
  * separated by a gap or underlined by a rule.
  */
 function edgeIsSetApart(page: PdfPage, line: PdfLine, docSpacing: number): boolean {
-  const at = page.lines.indexOf(line);
-  const towardBody = at === 0 ? page.lines.slice(1) : page.lines.slice(0, at).reverse();
+  const towardBody = page.lines
+    .filter((row) => row !== line && (line.y >= page.height / 2 ? row.y < line.y : row.y > line.y))
+    .sort((a, b) => (line.y >= page.height / 2 ? b.y - a.y : a.y - b.y));
   for (const row of towardBody) {
     if (row.rule) return true;
     if (row.rotated) continue;
@@ -464,7 +621,12 @@ export function markFurniture(
   pages.forEach((page, pi) => {
     // A rule is a drawing, not a line of text: it cannot be a running head or a
     // page number. A rotated run is handled by its own pass below.
-    const eligible = page.lines.filter((line) => !line.rule && !line.rotated);
+    const eligible = page.lines
+      .filter((line) => !line.rule && !line.rotated)
+      .sort((a, b) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0));
+    // Column order can move a footer or page number off the end of the page.
+    // The edge lines are the visually highest and lowest, the same lines an
+    // unreordered page already presents first and last.
     const top = eligible.slice(0, 2).filter((line) => line.y > page.height * (1 - band));
     const bot = eligible
       .slice(Math.max(0, eligible.length - 2))
@@ -528,7 +690,9 @@ export function markFurniture(
   const edgeSeen = new Map<string, number>();
   const edgeDetached = new Map<string, boolean>();
   pages.forEach((page) => {
-    const eligible = page.lines.filter((line) => !line.rule && !line.rotated);
+    const eligible = page.lines
+      .filter((line) => !line.rule && !line.rotated)
+      .sort((a, b) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0));
     if (eligible.length === 0) return;
     const first = eligible[0];
     const last = eligible[eligible.length - 1];

@@ -94,10 +94,25 @@ function looksLikeHeading(
   if (!t) return false;
   if (isCatalogingLine(t) || isContentsEntryLine(t)) return false;
   if (isLayoutHeadingLine(t) || isSpeakableHeading(t)) return true;
-  if (t.length > 120 || t.length > 80) return false;
-  if (/[.!?]$/.test(t) || /^\p{Ll}/u.test(t)) return false;
+  if (!headingShapedText(t)) return false;
   if (tall) return true;
   return centered && spaced;
+}
+
+/**
+ * Font size and centering are not enough. A title, an author line, an
+ * affiliation, and a table row can all be taller or centered. A heading is
+ * short, starts with a capital or a section label, and is mostly letters.
+ */
+function headingShapedText(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 3 || t.length > 80) return false;
+  if (/[.!?]$/.test(t) || /^\p{Ll}/u.test(t)) return false;
+  if (/@|https?:|university|flops|×|\\times/i.test(t)) return false;
+  const letters = t.match(/\p{L}/gu)?.length ?? 0;
+  const digits = t.match(/\d/g)?.length ?? 0;
+  if (letters < 4 || digits > letters) return false;
+  return true;
 }
 
 /**

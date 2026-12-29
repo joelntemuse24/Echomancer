@@ -71,7 +71,6 @@ function shouldBreak(current: string, next: string, median: number): boolean {
   const roman = next.trim();
   if (
     isBareRomanHeading(roman) &&
-    !roman.endsWith(".") &&
     endsSentence(current) &&
     !isSingleUnpunctuatedWord(current)
   ) {
