@@ -8,13 +8,208 @@ import {
   leaveKokoroGpuBook,
   releaseKokoroGpuFleetSlot,
   resetKokoroGpuFleetSlotsForTests,
+  resetKokoroGpuSpeakFlightsForTests,
+  synthesizeKokoroGpu,
   tryAcquireKokoroGpuFleetSlot,
 } from "@/lib/tts/providers/kokoro-gpu";
+import {
+  beginKokoroGpuWarm,
+  joinKokoroGpuWarm,
+  resetKokoroGpuWarmForTests,
+} from "@/lib/tts/kokoro-gpu-warm";
 
 const BASE = {
   KOKORO_GPU_URL: "https://acme--echomancer-kokoro-gpu-gpuspeaker-speak.modal.run",
   KOKORO_GPU_TOKEN: "gpu-token",
 } as NodeJS.ProcessEnv;
+
+describe("L4 cold-start single flight", () => {
+  afterEach(() => {
+    resetKokoroGpuSpeakFlightsForTests();
+    resetKokoroGpuWarmForTests();
+  });
+
+  it("joins a second section-0 call instead of posting again", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    const fetchImpl = (async () => {
+      posts += 1;
+      await held;
+      return new Response(new Uint8Array(64), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-kokoro-voice": "drew",
+          "x-kokoro-speed": "0.88",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          "x-kokoro-pronunciation": "lex1",
+          "x-kokoro-prosody": "G",
+        },
+      });
+    }) as typeof fetch;
+    const first = synthesizeKokoroGpu({
+      text: "Hello there.",
+      providerId: "drew",
+      jobId: "job-cold",
+      sectionIndex: 0,
+      env: BASE,
+      fetchImpl,
+    });
+    const second = synthesizeKokoroGpu({
+      text: "Hello there.",
+      providerId: "drew",
+      jobId: "job-cold",
+      sectionIndex: 0,
+      env: BASE,
+      fetchImpl,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posts).toBe(1);
+    release();
+    await Promise.allSettled([first, second]);
+    expect(posts).toBe(1);
+  });
+
+  it("keeps one warm POST in flight and lets section 0 join it", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const bodies: unknown[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      await held;
+      return Response.json({ ok: true, state: "warm" });
+    }) as typeof fetch;
+    beginKokoroGpuWarm(BASE, fetchImpl);
+    beginKokoroGpuWarm(BASE, fetchImpl);
+    const joined = joinKokoroGpuWarm();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(bodies).toEqual([{ warm: true }]);
+    release();
+    await joined;
+  });
+
+  it("lets a later tick join the open section POST after the first waiter cancels", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    const fetchImpl = (async () => {
+      posts += 1;
+      await held;
+      return new Response(new Uint8Array(64), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-kokoro-voice": "drew",
+          "x-kokoro-speed": "0.88",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          "x-kokoro-pronunciation": "lex1",
+          "x-kokoro-prosody": "G",
+        },
+      });
+    }) as typeof fetch;
+    const cancel = new AbortController();
+    const first = synthesizeKokoroGpu({
+      text: "Hello there.",
+      providerId: "drew",
+      jobId: "job-later-tick",
+      sectionIndex: 0,
+      env: BASE,
+      fetchImpl,
+      signal: cancel.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posts).toBe(1);
+    cancel.abort();
+    await expect(first).rejects.toThrow(/aborted/);
+    const later = synthesizeKokoroGpu({
+      text: "Hello there.",
+      providerId: "drew",
+      jobId: "job-later-tick",
+      sectionIndex: 0,
+      env: BASE,
+      fetchImpl,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posts).toBe(1);
+    release();
+    await later.catch(() => undefined);
+    expect(posts).toBe(1);
+  });
+
+  it("posts again after a dead fetch clears the in-flight section", async () => {
+    let posts = 0;
+    const fetchImpl = (async () => {
+      posts += 1;
+      if (posts === 1) throw new Error("socket hang up");
+      return new Response(new Uint8Array(64), {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "x-kokoro-voice": "drew",
+          "x-kokoro-speed": "0.88",
+          "x-kokoro-runtime": "torch",
+          "x-kokoro-engine": "gpu",
+          "x-kokoro-pronunciation": "lex1",
+          "x-kokoro-prosody": "G",
+        },
+      });
+    }) as typeof fetch;
+    await expect(
+      synthesizeKokoroGpu({
+        text: "Hello there.",
+        providerId: "drew",
+        jobId: "job-dead",
+        sectionIndex: 0,
+        env: BASE,
+        fetchImpl,
+      })
+    ).rejects.toThrow(/socket hang up/);
+    await synthesizeKokoroGpu({
+      text: "Hello there.",
+      providerId: "drew",
+      jobId: "job-dead",
+      sectionIndex: 0,
+      env: BASE,
+      fetchImpl,
+    }).catch(() => undefined);
+    expect(posts).toBe(2);
+  });
+
+  it("stops waiting for a warm on cancel and leaves the warm POST open", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let warmSignal: AbortSignal | undefined;
+    let posts = 0;
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      posts += 1;
+      warmSignal = init?.signal ?? undefined;
+      await held;
+      return Response.json({ ok: true, state: "warm" });
+    }) as typeof fetch;
+    beginKokoroGpuWarm(BASE, fetchImpl);
+    const cancel = new AbortController();
+    const joined = joinKokoroGpuWarm(cancel.signal);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    cancel.abort();
+    await expect(joined).rejects.toMatchObject({ name: "AbortError" });
+    expect(posts).toBe(1);
+    expect(warmSignal).toBeUndefined();
+    release();
+    await joinKokoroGpuWarm();
+    expect(posts).toBe(1);
+  });
+});
 
 describe("kokoroGpuEnabled", () => {
   it("is on for a torch worker with the L4 URL and token", () => {

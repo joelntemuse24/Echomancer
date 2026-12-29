@@ -622,20 +622,38 @@ because that app is CPU-only by construction (its image has no CUDA wheels and
 `modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
 same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio
 in the L4 probe. `min_containers=0` and a 5 s `scaledown_window`, so an unused
-GPU leaves nothing running. `KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it
+GPU leaves nothing running. The class asks for `gpu=["L4", "A10"]`
+so an empty L4 queue can place on A10. Staging renders of Drew Prosody G,
+Arthur denoised with Fujisaki, Heart, and Walter on A10 match L4 within
+the same GPU's own run-to-run waveform spread (correlation about 0.986 to
+0.995). L40S matches that spread too. List price is L4 $0.000206/s, A10
+$0.000275/s, L40S $0.000553/s, so L40S stays off the list. Each GPU type
+keeps its own memory snapshot; the first A10 boot may load rather than
+restore.
+`KOKORO_GPU_URL` + `KOKORO_GPU_TOKEN` enable it
 on a torch or ONNX worker (`KOKORO_LOCAL=1` keeps every section on this
 host). `KOKORO_GPU=0` is the rollback. The L4 take is accepted when
 `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`, even if the
 CPU fleet is ONNX. Every Kokoro book sends section 0 straight to the L4.
-That POST restores the GPU snapshot and returns section 0 audio, so the
-tick does not spend a separate warm round-trip first. CPU and the local
-opener stay idle while the L4 is taking the book. Until this tick's first
-L4 reply has landed the pool holds one lane, so a later section cannot
-start a second cold container or 429-starve the opener. A later tick, a
-retry, or a cache-hit section 0 does the same: one request restores the
-snapshot, then the book takes its L4 share. The first unconfirmed L4
-attempt in a tick keeps at least 150 s, so a 350-character section 0
-cannot abort a snapshot restore. A claim is not a start: the lease write sits
+Page open, voice pick, and take-home create post one `{warm:true}` to
+`echomancer-kokoro-gpu` as well as the CPU app. That warm stays open until
+the container answers. Section 0 joins an in-flight warm, then posts the
+opening text. CPU and the local opener stay idle while the L4 is taking
+the book. Until this tick's first L4 reply has landed the pool holds one
+lane, so a later section cannot start a second cold container or
+429-starve the opener. A later tick, a retry, or a cache-hit section 0
+does the same: one request restores the snapshot, then the book takes its
+L4 share. An unconfirmed L4 attempt waits until the wave deadline. It is
+not aborted at 150 s, because Modal keeps a queued input after the client
+disconnects and a second POST renders the same section again. Node 22
+`fetch` gives up after 300 s with no response headers, and a Modal web
+endpoint sends none while the input is only queued. GPU warm and section
+POSTs use an undici agent whose header wait is 20 minutes, past the
+15 minute VM wave and past the 482 s queue on 2026-12-29. A refused
+connection still fails in 10 s, and a reset socket still rejects, so a
+dead request can be posted again. One in-flight POST per job section is
+joined by a later tick. Cancel stops `joinKokoroGpuWarm` and the section
+waiter; the warm POST and the section POST stay open. A claim is not a start: the lease write sits
 between the claim and the POST. The L4 keeps `max_inputs=2`; a second
 speak waits on the gate (45 s) instead of returning 429 at once, which
 keeps the input slot busy and lets Modal start another L4. A 429 waits and

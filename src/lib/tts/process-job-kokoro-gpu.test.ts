@@ -25,7 +25,9 @@ import {
   kokoroGpuLaneBudget,
   leaveKokoroGpuBook,
   resetKokoroGpuFleetSlotsForTests,
+  resetKokoroGpuSpeakFlightsForTests,
 } from "@/lib/tts/providers/kokoro-gpu";
+import { resetKokoroGpuWarmForTests } from "@/lib/tts/kokoro-gpu-warm";
 import { downloadFile, fileExists } from "@/lib/storage";
 import { resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { execute } from "@/lib/turso";
@@ -166,6 +168,8 @@ beforeEach(async () => {
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
   resetKokoroGpuFleetSlotsForTests();
+  resetKokoroGpuSpeakFlightsForTests();
+  resetKokoroGpuWarmForTests();
 });
 
 afterEach(() => {
@@ -190,6 +194,8 @@ afterEach(() => {
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
   resetKokoroGpuFleetSlotsForTests();
+  resetKokoroGpuSpeakFlightsForTests();
+  resetKokoroGpuWarmForTests();
 });
 
 function pinOnnx(): void {
@@ -347,7 +353,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 80));
     expect(cpu.calls).toHaveLength(0);
-    expect(gpuCalls.some((call) => call.warm)).toBe(false);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
     expect(gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)).toEqual([0]);
     releaseSection0();
     await tick;
@@ -394,7 +400,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(cpu.calls).toHaveLength(0);
-    expect(gpuCalls.some((call) => call.warm)).toBe(false);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
     expect(gpuCalls.filter((call) => (call.sectionIndex ?? 0) > 0)).toHaveLength(0);
     releaseSection0();
     await tick;
@@ -404,7 +410,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpu.calls).toHaveLength(0);
   });
 
-  it("floors an unconfirmed L4 attempt at the cold-restore budget", async () => {
+  it("lets an unconfirmed L4 attempt wait through the wave deadline", async () => {
     const {
       KOKORO_GPU_COLD_RESTORE_BUDGET_MS,
       kokoroGpuSectionAttemptBudgetMs,
@@ -412,13 +418,18 @@ describe("Kokoro L4 handoff through the real tick", () => {
       sectionAttemptBudgetMs,
     } = await import("@/lib/tts/process-job");
     const short = "a".repeat(350);
+    const now = 1_000_000;
     expect(sectionAttemptBudgetMs("drew", short)).toBe(95_000);
     expect(KOKORO_GPU_COLD_RESTORE_BUDGET_MS).toBe(150_000);
-    expect(kokoroGpuSectionAttemptBudgetMs(short, false)).toBe(150_000);
-    expect(kokoroGpuSectionAttemptBudgetMs(short, true)).toBe(95_000);
+    expect(kokoroGpuSectionAttemptBudgetMs(short, false, now + 480_000, now)).toBe(
+      480_000
+    );
+    expect(kokoroGpuSectionAttemptBudgetMs(short, true, now + 480_000, now)).toBe(
+      95_000
+    );
     const long = "a".repeat(2_000);
     expect(kokoroGpuSectionAttemptBudgetMs(long, false)).toBe(
-      sectionAttemptBudgetMs("drew", long)
+      Math.max(sectionAttemptBudgetMs("drew", long), KOKORO_GPU_COLD_RESTORE_BUDGET_MS)
     );
 
     pinOnnx();
@@ -433,7 +444,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
       return realTimeout(ms);
     });
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
-    expect(seen.some((ms) => ms >= KOKORO_GPU_COLD_RESTORE_BUDGET_MS)).toBe(true);
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).some((section) => section.index === 0 && section.status === "ready")).toBe(
+      true
+    );
   });
 
   it("holds one L4 lane on a later tick until that tick's first L4 reply", { timeout: 20_000 }, async () => {
@@ -570,7 +584,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
     expect(cpu.calls.map((call) => call.sectionIndex)).toContain(0);
     expect(cpu.calls).toHaveLength(total);
-    expect(gpuCalls.some((call) => call.warm)).toBe(false);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
     expect(gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)).toEqual([0]);
     delete process.env.KOKORO_FUJISAKI;
   });
@@ -605,7 +619,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const row = await jobRow(JOB_ID);
     expect(Number(row?.total_sections ?? 0)).toBe(1);
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
-    expect(gpuCalls.some((call) => call.warm)).toBe(false);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
     expect(gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)).toEqual([0]);
     expect(cpu.calls).toHaveLength(0);
   });
@@ -618,7 +632,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const section0Held = new Promise<void>((resolve) => {
       releaseSection0 = resolve;
     });
-    const { fetchMock, gpuCalls } = gpuFetch({
+    const { gpuCalls } = gpuFetch({
       render: async () => {
         await section0Held;
         return new Response(new Uint8Array(toneWav()), {
@@ -651,15 +665,11 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await tick.catch(() => undefined);
 
     expect(cpu.calls).toHaveLength(0);
-    expect(gpuCalls.some((call) => call.warm)).toBe(false);
-    const sectionCall = fetchMock.mock.calls.find((call) => {
-      const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? "{}")) as {
-        warm?: boolean;
-        sectionIndex?: number;
-      };
-      return body.warm !== true && body.sectionIndex === 0;
-    });
-    expect((sectionCall?.[1] as RequestInit | undefined)?.signal?.aborted).toBe(true);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).some((section) => section.index === 0 && section.status === "ready")).toBe(
+      false
+    );
   });
 
   it("falls back to CPU after a hard L4 miss and finishes the book there", async () => {
@@ -757,7 +767,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
       const row = await jobRow(id);
       const total = Number(row?.total_sections ?? 0);
       expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
-      expect(gpuCalls.some((call) => call.warm)).toBe(false);
+      expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
       const gpuSections = gpuCalls
         .filter((call) => !call.warm)
         .map((call) => call.sectionIndex)
@@ -1273,7 +1283,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const segments = segmentsOf(row);
     expect(segments.length).toBeGreaterThan(0);
     expect(segments.every((s) => s.status === "ready")).toBe(true);
-    expect(gpuCalls.some((call) => call.warm)).toBe(false);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
     expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
     expect(cpu.calls).toHaveLength(0);
   });
@@ -1292,7 +1302,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
-    expect(gpuCalls.some((call) => call.warm)).toBe(false);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
     expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
     expect(cpu.calls).toHaveLength(0);
     const row = await jobRow(JOB_ID);
@@ -1475,11 +1485,12 @@ describe("Kokoro L4 handoff through the real tick", () => {
       return body.sectionIndex === 0;
     });
     expect(sectionCall).toBeDefined();
-    await vi.waitFor(() => {
-      expect((sectionCall?.[1] as RequestInit | undefined)?.signal?.aborted).toBe(true);
-    });
     releaseSection0();
     await tick.catch(() => undefined);
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).some((section) => section.index === 0 && section.status === "ready")).toBe(
+      false
+    );
 
     enterKokoroGpuBook("probe-after-lease-loss");
     expect(kokoroGpuLaneBudget(64)).toBeLessThanOrEqual(64);
@@ -1507,7 +1518,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
       () => undefined
     );
 
-    expect(gpuCalls.some((call) => call.warm)).toBe(false);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
     enterKokoroGpuBook("probe-after-flush-throw");
     expect(kokoroGpuLaneBudget(64)).toBeLessThanOrEqual(64);
     leaveKokoroGpuBook("probe-after-flush-throw");

@@ -39,6 +39,8 @@ import {
 import { SOWELL_CATALOG_VOICE_ID, sowellReady } from "@/lib/tts/sowell-voice";
 import { drewReady } from "@/lib/tts/drew-voice";
 import { isFishCloneCatalogId } from "@/lib/tts/fish-clone";
+import { dispatchKokoroPrewarm } from "@/lib/tts/kokoro-prewarm";
+import { isKokoroCpuVoiceId } from "@/lib/tts/kokoro-voice-ids";
 import { prepareCloneReferenceForUse } from "@/lib/tts/omnivoice-reference";
 import { estimatePriceEur, streamMaxChars } from "@/lib/tts/pricing";
 import { nudgeStaleTakehomeJobs, pollSweepDue } from "@/lib/tts/process-job";
@@ -615,6 +617,24 @@ export async function POST(request: NextRequest) {
         after(wake);
       } catch {
         void wake();
+      }
+      // A cold L4 can take minutes to leave Modal's queue. Start that wait
+      // when the book is created so it overlaps extract, instead of starting
+      // at section 0.
+      if (catalogVoiceId && isKokoroCpuVoiceId(catalogVoiceId)) {
+        const userId = session.userId;
+        const warmGpu = () =>
+          dispatchKokoroPrewarm(userId).catch((err) => {
+            console.warn(
+              `[jobs] kokoro warm failed for ${jobId}`,
+              err instanceof Error ? err.message : err
+            );
+          });
+        try {
+          after(warmGpu);
+        } catch {
+          void warmGpu();
+        }
       }
       // The reference cut is about half a minute of CPU. Start it when the
       // book is created so it overlaps extract and the queue, instead of

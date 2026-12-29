@@ -344,7 +344,15 @@ def _authorized(request: Request) -> bool:
 
 @app.cls(
     image=image,
-    gpu="L4",
+    # Prefer an L4. A cold start on 2026-12-29 waited 482 s in Modal's queue
+    # before any container log appeared, which is capacity, not snapshot
+    # restore. A10 runs the same fp32 graph. Staging takes of Drew Prosody G,
+    # Arthur denoised with Fujisaki, Heart, and Walter on A10 sit inside the
+    # same GPU's own run-to-run waveform spread versus L4. L40S matches that
+    # spread too, and it costs 2.68x an L4, so it stays off the list. Each
+    # GPU type keeps its own memory snapshot; the first A10 boot may load
+    # rather than restore, and that is still shorter than an empty L4 queue.
+    gpu=["L4", "A10"],
     cpu=2,
     memory=8192,
     timeout=180,
@@ -483,9 +491,9 @@ class GpuSpeaker:
 
         if not _authorized(request):
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
-        # `{warm:true}` still answers without audio. The take-home worker no
-        # longer sends that ping: section 0 restores the snapshot and returns
-        # the opening audio in the same request.
+        # `{warm:true}` answers without audio. Page open, voice pick, and
+        # job create send that ping so a cold queue starts before section 0.
+        # Section 0 joins an in-flight warm and then posts the opening text.
         if item.get("warm") is True:
             return {"ok": True, "state": "warm", "device": self.device}
         text = str(item.get("text") or "")
