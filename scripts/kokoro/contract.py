@@ -304,8 +304,10 @@ def handle_speak(
                 "code": "ARTHUR_UNAVAILABLE",
             },
         )
-    # Missing means stock. Only an explicit "G" edits F0, and this server's
-    # env is not consulted: the cache key lives in the worker that sent this.
+    # Missing means stock, except Drew: a missing field or a leftover
+    # fujisaki-v1 request is remapped to G. `prosody: ""` still forces the
+    # stock forward. This server's env is not consulted: the cache key lives
+    # in the worker that sent this.
     raw_prosody = item.get("prosody", None)
     if raw_prosody is None or raw_prosody == "":
         prosody = ""
