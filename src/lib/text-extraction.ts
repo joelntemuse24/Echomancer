@@ -276,13 +276,19 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
     // No usable outline: layout headings (taller, spaced, or centered lines)
     // are the fallback. Printed TOC rows and cataloging lines were already
     // refused when the blocks were built.
-    const layout = headingBlocks(blocks)
+    let layout = headingBlocks(blocks)
       .filter((heading) => heading.title.trim().length > 0)
       .map((heading) => ({
         title: heading.title,
         level: heading.level,
         blockIndex: heading.blockIndex,
       }));
+    const abstractAt = layout.findIndex((heading) => /^abstract\.?$/i.test(heading.title.trim()));
+    if (abstractAt > 0) layout = layout.slice(abstractAt);
+    const numbered = layout.filter((heading) =>
+      /^(?:\d{1,2}(?:\.\d{1,2}){0,3}|[A-H])\.?\s+\p{Lu}/u.test(heading.title.trim())
+    );
+    if (numbered.length >= 2) layout = numbered;
     if (layout.length >= 2) {
       return {
         text,

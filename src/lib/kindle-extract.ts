@@ -17,6 +17,23 @@ import type { EpubTocEntry } from "@/lib/epub-blocks";
 import { htmlRegionToBlocks } from "@/lib/html-blocks";
 import { installKindleDom } from "@/lib/kindle-dom";
 
+/** Keep a resolved TOC and add in-text headings it omitted, in block order. */
+function mergeCoarserToc(
+  toc: BlockOutlineEntry[],
+  headings: BlockOutlineEntry[]
+): BlockOutlineEntry[] {
+  if (headings.length <= toc.length) return toc;
+  const seen = new Set(toc.map((entry) => entry.blockIndex));
+  const merged = [...toc];
+  for (const heading of headings) {
+    if (seen.has(heading.blockIndex)) continue;
+    merged.push(heading);
+    seen.add(heading.blockIndex);
+  }
+  merged.sort((a, b) => a.blockIndex - b.blockIndex);
+  return merged;
+}
+
 export const KINDLE_DRM_MESSAGE =
   "This Kindle file is DRM-protected. Remove the DRM or upload an EPUB or PDF instead.";
 
@@ -318,8 +335,10 @@ export async function extractKindle(bytes: Uint8Array): Promise<KindleExtract> {
     // A Kindle TOC that resolved its own targets is the source of truth.
     // Heading blocks also include the title page and the contents page, so
     // chooseOutline would otherwise prefer those extra headings and drop the TOC.
+    // When the TOC is coarser than a reliable run of in-text headings, keep
+    // the TOC and add the headings it omitted.
     const usedToc = outline.length >= 2;
-    const chosen = usedToc ? outline : headings;
+    const chosen = usedToc ? mergeCoarserToc(outline, headings) : headings;
     return {
       text: projection.text,
       blocks,

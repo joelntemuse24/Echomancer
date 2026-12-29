@@ -142,6 +142,7 @@ import {
   isSectionStoragePath,
   materializeFullAudiobook,
 } from "@/lib/tts/concat-audio";
+import { refreshChapterOverlayForJob } from "@/lib/tts/chapter-overlay";
 import {
   isRetiredGeorgeSynthesis,
   isRetiredGoogleSynthesis,
@@ -5460,6 +5461,15 @@ async function runClaimedTick(
     }).catch((err) => {
       console.warn(
         `[Job ${jobId}] usage record failed:`,
+        err instanceof Error ? err.message : err
+      );
+    });
+
+    // Overlay runs here, on the always-on worker, after concat has returned.
+    // A Modal concat container has already exited by then.
+    void refreshChapterOverlayForJob(jobId).catch((err) => {
+      console.warn(
+        `[Job ${jobId}] chapter overlay skipped:`,
         err instanceof Error ? err.message : err
       );
     });

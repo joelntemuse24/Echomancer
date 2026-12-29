@@ -10,6 +10,9 @@
  */
 
 import { deleteFile, downloadFile, uploadFile } from "@/lib/storage";
+import { query, queryOne } from "@/lib/turso";
+import { loadFrozenSectionOutline, sectionStartsPath } from "@/lib/tts/frozen-script";
+import { parseSegmentMap } from "@/lib/tts/section-index";
 import {
   anchorsToPlaybackChapters,
   detectChapterAnchors,
@@ -228,6 +231,7 @@ export interface BuildChapterOverlayInput extends BuildOverlayClockInput {
   retryDelayMs?: number;
   maxPacketChars?: number;
   now?: () => Date;
+  log?: (message: string) => void;
 }
 
 /**
@@ -238,8 +242,12 @@ export interface BuildChapterOverlayInput extends BuildOverlayClockInput {
 export async function buildChapterOverlay(
   input: BuildChapterOverlayInput
 ): Promise<ChapterOverlay | null> {
+  const log = input.log ?? (() => {});
   const clock = buildOverlayClock(input);
-  if (!clock) return null;
+  if (!clock) {
+    log("chapter overlay skipped: no measured section clock");
+    return null;
+  }
   const ordered = [...input.sections].sort((a, b) => a.index - b.index);
   const anchorSections: AnchorSection[] = [];
   for (const section of ordered) {
@@ -251,7 +259,10 @@ export async function buildChapterOverlay(
       text: section.text,
     });
   }
-  if (anchorSections.length === 0) return null;
+  if (anchorSections.length === 0) {
+    log("chapter overlay skipped: no section text");
+    return null;
+  }
 
   let detected: DetectedChapterAnchors | null = null;
   try {
@@ -263,16 +274,26 @@ export async function buildChapterOverlay(
       retryDelayMs: input.retryDelayMs,
       maxPacketChars: input.maxPacketChars,
       allowInVitest: input.allowInVitest,
+      log,
     });
-  } catch {
+  } catch (err) {
+    log(
+      `chapter overlay skipped: ${err instanceof Error ? err.message : err}`
+    );
     return null;
   }
-  if (!detected) return null;
+  if (!detected) {
+    log("chapter overlay skipped: anchor detection returned nothing");
+    return null;
+  }
 
   const timed = resolveAnchorTimes(detected.resolved, clock, {
     alignment: input.alignment,
   });
-  if (timed.length === 0) return null;
+  if (timed.length === 0) {
+    log("chapter overlay skipped: anchors did not land on the audio clock");
+    return null;
+  }
   const chapters = anchorsToPlaybackChapters(timed);
   return {
     version: CHAPTER_OVERLAY_VERSION,
@@ -328,8 +349,17 @@ export async function refreshChapterOverlay(
 ): Promise<ChapterOverlay | null> {
   const log = opts?.log ?? (() => {});
   try {
-    const overlay = await buildChapterOverlay(input);
-    if (!overlay) return null;
+    const overlay = await buildChapterOverlay({ ...input, log });
+    if (!overlay) {
+      log(`[Job ${jobId}] chapter overlay skipped: no usable overlay`);
+      return null;
+    }
+    if (overlay.chapters.length < 2) {
+      log(
+        `[Job ${jobId}] chapter overlay skipped: ${overlay.chapters.length} chapter is not a navigable list`
+      );
+      return null;
+    }
     await writeChapterOverlay(jobId, overlay, opts?.audioPath);
     log(
       `[Job ${jobId}] chapter overlay written source=${overlay.source} chapters=${overlay.chapters.length} model=${overlay.model}`
@@ -355,6 +385,113 @@ export async function overlayPlaybackChapters(
   audioPath?: unknown
 ): Promise<TimedChapter[] | null> {
   const overlay = await readChapterOverlay(jobId, audioPath);
-  if (!overlay || overlay.chapters.length === 0) return null;
+  if (!overlay || overlay.chapters.length < 2) return null;
   return overlay.chapters;
+}
+
+const overlayRefreshInFlight = new Set<string>();
+const overlayRetryAfter = new Map<string, number>();
+const OVERLAY_RETRY_MS = 10 * 60 * 1000;
+let overlayScanInFlight = false;
+
+/**
+ * Run the derived overlay on this process after concat. The Modal concat
+ * container exits when its task ends, so the overlay cannot live there.
+ * A ready book that still has no overlay is retried by the worker drain.
+ */
+export async function refreshChapterOverlayForJob(jobId: string): Promise<void> {
+  if (overlayRefreshInFlight.has(jobId)) return;
+  overlayRefreshInFlight.add(jobId);
+  const log = (message: string) => console.log(message);
+  try {
+    const row = await queryOne<{
+      status: string;
+      deleted_at: number | null;
+      audio_storage_path: string | null;
+      segments_json: string | null;
+      duration_seconds: number | null;
+    }>(
+      `SELECT status, deleted_at, audio_storage_path, segments_json, duration_seconds
+         FROM jobs WHERE id = ?`,
+      [jobId]
+    );
+    if (!row || row.deleted_at != null || row.status !== "ready") {
+      log(`[Job ${jobId}] chapter overlay skipped: job is not a ready book`);
+      return;
+    }
+    const existing = await readChapterOverlay(jobId, row.audio_storage_path);
+    if (existing && existing.chapters.length >= 2) {
+      overlayRetryAfter.delete(jobId);
+      return;
+    }
+    const retryAt = overlayRetryAfter.get(jobId) ?? 0;
+    if (retryAt > Date.now()) return;
+    const sections = await loadFrozenSectionOutline(jobId);
+    if (!sections?.length) {
+      log(`[Job ${jobId}] chapter overlay skipped: frozen sections missing`);
+      return;
+    }
+    let sectionStarts: number[] | undefined;
+    let totalSeconds = typeof row.duration_seconds === "number" ? row.duration_seconds : undefined;
+    try {
+      const parsed = JSON.parse(
+        (await downloadFile(sectionStartsPath(jobId, row.audio_storage_path))).toString("utf8")
+      ) as { sectionStarts?: unknown; totalSeconds?: unknown };
+      if (Array.isArray(parsed.sectionStarts) && typeof parsed.totalSeconds === "number") {
+        sectionStarts = parsed.sectionStarts.filter(
+          (value): value is number => typeof value === "number" && Number.isFinite(value)
+        );
+        totalSeconds = parsed.totalSeconds;
+      }
+    } catch {
+      log(`[Job ${jobId}] chapter overlay clock: section-starts missing, using section durations`);
+    }
+    await refreshChapterOverlay(
+      jobId,
+      {
+        sections,
+        segments: parseSegmentMap(row.segments_json),
+        sectionStarts,
+        totalSeconds,
+      },
+      { log, audioPath: row.audio_storage_path ?? undefined }
+    );
+    const written = await readChapterOverlay(jobId, row.audio_storage_path);
+    if (written && written.chapters.length >= 2) overlayRetryAfter.delete(jobId);
+    else overlayRetryAfter.set(jobId, Date.now() + OVERLAY_RETRY_MS);
+  } catch (err) {
+    overlayRetryAfter.set(jobId, Date.now() + OVERLAY_RETRY_MS);
+    log(
+      `[Job ${jobId}] chapter overlay skipped: ${err instanceof Error ? err.message : err}`
+    );
+  } finally {
+    overlayRefreshInFlight.delete(jobId);
+  }
+}
+
+/** Retry ready books whose overlay never landed. One book at a time. */
+export async function refreshMissingChapterOverlays(): Promise<void> {
+  if (overlayScanInFlight) return;
+  overlayScanInFlight = true;
+  try {
+    const rows = await query<{ id: string; audio_storage_path: string | null }>(
+      `SELECT id, audio_storage_path FROM jobs
+        WHERE status = 'ready' AND deleted_at IS NULL
+          AND (job_kind = 'takehome' OR job_kind IS NULL)
+          AND audio_storage_path LIKE '%full.mp3'
+        ORDER BY updated_at DESC
+        LIMIT 40`
+    );
+    let started = 0;
+    for (const row of rows) {
+      const existing = await readChapterOverlay(row.id, row.audio_storage_path);
+      if (existing && existing.chapters.length >= 2) continue;
+      if ((overlayRetryAfter.get(row.id) ?? 0) > Date.now()) continue;
+      await refreshChapterOverlayForJob(row.id);
+      started += 1;
+      if (started >= 2) break;
+    }
+  } finally {
+    overlayScanInFlight = false;
+  }
 }

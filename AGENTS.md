@@ -1344,7 +1344,13 @@ derived overlay (`chapter-overlay.json`, `source: "openrouter"`,
 deterministically from measured section audio and crossfade math, and
 `chapters.json` / `playback-chapters.json` / `section-starts.json` / ID3 tags
 stay untouched and remain the fallback when the key is unset or the request
-fails.
+fails. The overlay runs on the always-on worker after concat returns, not
+inside the Modal concat container, and packet batches run together. A ready
+book is served timed `startSeconds` only. An overlay replaces the stored list
+only when it has at least two chapters and keeps the stored headings,
+including a chapter prefix. Bare roman headings (`II.`, `III.`) stay when
+prose follows them. An outline-less PDF splits two-column lines and keeps
+numbered or lettered section headings.
 
 **The top level of the outline is the chapter list.** `src/lib/chapter-levels.ts`
 decides, from the source's own evidence: its nesting, else sub-section numbering
@@ -1580,7 +1586,7 @@ FISH_API_KEY=... # Leftover Fish books, Clara, and fish-narrator. Not used to cr
 # CHAPTER_ANCHOR_RETRY_MS=1500 # delay before the one retry, 0–30000
 # CHAPTER_ANCHOR_PACKET_CHARS=18000 # packet budget per model request, 1000–80000
 # OPENROUTER_BASE_URL=https://openrouter.ai/api/v1 # same override as transcript QA
-# CHAPTER_OVERLAY_WAIT_MS=12000 # finalize wait for the overlay before ready; 0 detaches it
+# Overlay runs on the always-on worker after concat, and the drain retries a ready book that still has none.
 # ECHO_OPERATOR_TOOLS=1 # production master switch for Fish markup. Off until set.
 # ECHO_OPERATOR_USER_IDS=user_... # preferred. Durable ids (not the Google subject). Operator can read any job.
 # ECHO_OPERATOR_EMAILS=you@gmail.com # only a verified Google email on users.email. Empty allowlist denies.

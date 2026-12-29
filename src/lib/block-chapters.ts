@@ -306,6 +306,13 @@ function mergeAdjacentHeadings(placed: Placed[], spoken: string): Placed[] {
           out[out.length - 1] = row;
           continue;
         }
+        // A bare ordinal under a story title is the chapter, not a subtitle.
+        // "The Monkey's Paw" then "I." with only the heading between them
+        // must keep the ordinal.
+        if (/^(?:\d{1,3}|[IVXLCDM]{1,12})\.?$/i.test(row.chapter.title.trim())) {
+          out.push(row);
+          continue;
+        }
         // Neither (or both) is structural: the first is the chapter title and
         // the second is its subtitle, so the first stays.
         continue;

@@ -333,17 +333,94 @@ export function pageFromItems(
       lines.push({ y: item.y, h: item.h, items: [item], text: "" });
     }
   }
+  const split: PdfLine[] = [];
   for (const line of lines) {
     line.items.sort((a, b) => a.x - b.x);
+    split.push(...splitLineAtColumnGap(line, width));
+  }
+  for (const line of split) {
     line.text = line.items.map((item) => item.s).join(" ").replace(/\s+/g, " ").trim();
     line.rotated = line.items.length > 0 && line.items.every((item) => item.rotated);
     line.rule = isRuleOrEmptyLine(line.text);
     const first = line.items[0];
     const last = line.items[line.items.length - 1];
     if (first) line.x0 = first.x;
-    if (last) line.x1 = last.x + Math.max(last.h, 1);
+    if (last) line.x1 = Math.max(...line.items.map(itemEnd));
   }
-  return { height, ...(width != null ? { width } : {}), items, lines };
+  return {
+    height,
+    ...(width != null ? { width } : {}),
+    items,
+    lines: orderTwoColumnLines(split, width),
+  };
+}
+
+/** Estimated right edge of a pdf.js item. The item itself carries no width. */
+function itemEnd(item: PdfTextItem): number {
+  return item.x + Math.max(item.h, 1) * Math.max(1, item.s.length) * 0.45;
+}
+
+/**
+ * A two-column page sets left and right text on the same baseline. Grouping
+ * only by y joins "1. Introduction" to the sentence in the other column.
+ * A gap wider than a word space, with text on both sides, is the gutter.
+ */
+function splitLineAtColumnGap(line: PdfLine, width?: number): PdfLine[] {
+  if (line.items.length < 2) return [line];
+  const groups: PdfTextItem[][] = [[line.items[0]!]];
+  for (let i = 1; i < line.items.length; i++) {
+    const prev = line.items[i - 1]!;
+    const item = line.items[i]!;
+    // A word space is not a column. Split only when the next run starts in the
+    // right half and the previous run started in the left half, far enough
+    // apart that the jump is the gutter. Estimated glyph widths are too rough
+    // for this: a running head's own words can look like a wide gap.
+    const gutter = Math.max(14, Math.min(prev.h, item.h) * 1.6);
+    // A long left-column run can be estimated past the gutter, so a jump of
+    // more than a quarter page also counts when the next run starts on the right.
+    const columnJump =
+      width != null &&
+      width > 0 &&
+      prev.x < width * 0.48 &&
+      item.x > width * 0.48 &&
+      (item.x - itemEnd(prev) > gutter || item.x - prev.x > width * 0.28);
+    if (columnJump) groups.push([item]);
+    else groups[groups.length - 1]!.push(item);
+  }
+  if (groups.length === 1) return [line];
+  return groups.map((items) => ({
+    y: line.y,
+    h: Math.max(...items.map((item) => item.h)),
+    items,
+    text: "",
+  }));
+}
+
+/**
+ * Two-column reading order: full-width lines above the columns, then the left
+ * column top to bottom, then the right column. A single-column page is unchanged.
+ */
+function orderTwoColumnLines(lines: PdfLine[], width?: number): PdfLine[] {
+  if (!width || width <= 0 || lines.length < 8) return lines;
+  const left: PdfLine[] = [];
+  const right: PdfLine[] = [];
+  const full: PdfLine[] = [];
+  for (const line of lines) {
+    const x0 = line.x0 ?? 0;
+    const x1 = line.x1 ?? x0;
+    if (x1 < width * 0.52) left.push(line);
+    else if (x0 > width * 0.48) right.push(line);
+    else full.push(line);
+  }
+  if (left.length < 4 || right.length < 4) return lines;
+  const byY = (a: PdfLine, b: PdfLine) => b.y - a.y || (a.x0 ?? 0) - (b.x0 ?? 0);
+  left.sort(byY);
+  right.sort(byY);
+  full.sort(byY);
+  const columnTop = Math.max(left[0]?.y ?? 0, right[0]?.y ?? 0);
+  const header = full.filter((line) => line.y >= columnTop - 2);
+  const rest = full.filter((line) => line.y < columnTop - 2);
+  return [...header, ...left, ...right, ...rest];
 }
 
 export async function extractPdfPages(

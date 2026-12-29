@@ -2544,9 +2544,15 @@ function PlayerPageInner({ id }: { id: string }) {
 
   const chapterSource =
     job && job.status === "ready" && !isStreamMode ? (job.chapters ?? null) : null;
+  const chapterDuration =
+    job?.status === "ready" &&
+    typeof job.duration_seconds === "number" &&
+    job.duration_seconds > 0
+      ? job.duration_seconds
+      : playDuration;
   const preparedChapters = useMemo(
-    () => prepareChapterView(chapterSource, playDuration),
-    [chapterSource, playDuration]
+    () => prepareChapterView(chapterSource, chapterDuration),
+    [chapterSource, chapterDuration]
   );
   const view = preparedChapters(currentTime);
   const [chaptersOpen, toggleChapters] = useChapterListOpen(id);

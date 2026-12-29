@@ -15,7 +15,13 @@
 import { buildFoldedCache, locateOpeningWords, type FoldedText } from "@/lib/chapter-locate";
 import { isCatalogingLine } from "@/lib/front-matter";
 import { headingOffsetSeconds } from "@/lib/player/heading-placement";
-import { isContentsEntryLine } from "@/lib/tts/speakable-text";
+import { mapPool } from "@/lib/async-pool";
+import {
+  isBareRomanHeading,
+  isContentsEntryLine,
+  isLayoutHeadingLine,
+  isSpeakableHeading,
+} from "@/lib/tts/speakable-text";
 import {
   CROSSFADE_MS_DEFAULT,
   resolveJoinFadeMs,
@@ -168,7 +174,12 @@ export function headingCandidates(text: string, max = MAX_HEADING_LINES): string
   for (const raw of text.split(/\r?\n/)) {
     const line = collapseWhitespace(raw);
     if (!line || line.length > 90) continue;
-    if (/[.!?,;:]$/.test(line) && !/^(?:chapter|part|book|volume|prologue|epilogue|interlude)\b/i.test(line)) {
+    const bareOrdinal = isBareRomanHeading(line) || /^\d{1,3}\.?$/.test(line);
+    if (
+      !bareOrdinal &&
+      /[.!?,;:]$/.test(line) &&
+      !/^(?:chapter|part|book|volume|prologue|epilogue|interlude)\b/i.test(line)
+    ) {
       continue;
     }
     if (isCatalogingLine(line)) continue;
@@ -338,9 +349,9 @@ export function sanitizeAnchorRow(row: unknown): ChapterAnchor | null {
   const record = row as Record<string, unknown>;
   const rawTitle = typeof record.title === "string" ? collapseWhitespace(record.title) : "";
   const title = rawTitle.slice(0, CHAPTER_ANCHOR_MAX_TITLE_CHARS).trim();
-  if (title.length < 2) return null;
-  if (/^[\d\s.,:;()\-–—]+$/.test(title)) return null;
-  if (/^[ivxlcdm]+\.?$/i.test(title)) return null;
+  const bareOrdinal = isBareRomanHeading(title) || /^\d{1,3}\.?$/.test(title) || title === "I" || title === "I.";
+  if (title.length < 2 && !bareOrdinal) return null;
+  if (!bareOrdinal && /^[\d\s.,:;()\-–—]+$/.test(title)) return null;
   if (/^(?:table of )?contents\.?$/i.test(title)) return null;
   if (isCatalogingLine(title) || isContentsEntryLine(title)) return null;
 
@@ -364,6 +375,77 @@ export function sanitizeAnchorRow(row: unknown): ChapterAnchor | null {
 
 export function isNoiseAnchorKind(kind: string): boolean {
   return NOISE_KINDS.has(kind as ChapterAnchorKind) || !ACCEPTED_KINDS.has(kind as ChapterAnchorKind);
+}
+
+/** Short ordinals match the whole heading. A longer title may sit inside it. */
+function headingTitleMatches(heading: string, want: string): boolean {
+  if (!want) return false;
+  if (heading === want) return true;
+  if (want.length < 4) return false;
+  return (
+    heading.startsWith(`${want} `) ||
+    heading.endsWith(` ${want}`) ||
+    heading.includes(` ${want} `) ||
+    heading.endsWith(`. ${want}`) ||
+    heading.includes(`. ${want}`)
+  );
+}
+
+function headingLine(line: string): boolean {
+  const t = line.replace(/\s+/g, " ").trim();
+  if (!t || t.length > 120) return false;
+  if (isBareRomanHeading(t) || /^\d{1,3}\.?$/.test(t)) return true;
+  return isSpeakableHeading(t) || isLayoutHeadingLine(t);
+}
+
+function lineBounds(text: string, offset: number): { start: number; line: string } {
+  const at = Math.max(0, Math.min(text.length, offset));
+  const start = text.lastIndexOf("\n", Math.max(0, at - 1)) + 1;
+  const end = text.indexOf("\n", at);
+  return { start, line: text.slice(start, end < 0 ? text.length : end).trim() };
+}
+
+/**
+ * An anchor belongs on a heading line. A quote that lands in a body sentence
+ * is moved to the heading that carries the same title, or dropped.
+ * The heading line itself is the title, so a chapter prefix stays.
+ */
+function snapAnchorToHeading(
+  text: string,
+  title: string,
+  quote: string,
+  offset: number
+): { offset: number; title: string } | null {
+  const want = normalizeAnchorTitle(title);
+  const quoted = normalizeAnchorTitle(quote);
+  if (offset >= 0) {
+    const at = lineBounds(text, offset);
+    const key = normalizeAnchorTitle(at.line);
+    // The quote may be the heading itself even when the model shortened the title.
+    // A body quote does not get to rename the anchor onto a different heading.
+    if (
+      headingLine(at.line) &&
+      (headingTitleMatches(key, want) || (quoted.length > 0 && headingTitleMatches(key, quoted)))
+    ) {
+      return { offset: at.start, title: at.line.slice(0, CHAPTER_ANCHOR_MAX_TITLE_CHARS) };
+    }
+  }
+  let cursor = 0;
+  for (const raw of text.split(/\n/)) {
+    const start = text.indexOf(raw, cursor);
+    cursor = start + raw.length + 1;
+    const line = raw.replace(/\s+/g, " ").trim();
+    if (!headingLine(line)) continue;
+    const key = normalizeAnchorTitle(line);
+    if (headingTitleMatches(key, want)) {
+      const lead = raw.search(/\S/);
+      return {
+        offset: start + (lead < 0 ? 0 : lead),
+        title: line.slice(0, CHAPTER_ANCHOR_MAX_TITLE_CHARS),
+      };
+    }
+  }
+  return null;
 }
 
 /**
@@ -401,14 +483,16 @@ export function resolveChapterAnchors(
     if (offset < 0) {
       // Some providers trim or re-punctuate a quote. Retry with the title
       // only when the title itself is distinctive enough to anchor.
-      if (anchor.title.length >= 4) {
+      if (anchor.title.length >= 4 || isBareRomanHeading(anchor.title) || /^\d{1,3}\.?$/.test(anchor.title)) {
         offset = locateOpeningWords(section.text, anchor.title, 0, cacheFor(section));
       }
     }
-    if (offset < 0) continue;
-    const clamped = Math.max(0, Math.min(section.text.length, offset));
+    const snapped = snapAnchorToHeading(section.text, anchor.title, anchor.matchQuote, offset);
+    if (!snapped) continue;
+    const clamped = Math.max(0, Math.min(section.text.length, snapped.offset));
     located.push({
       ...anchor,
+      title: snapped.title,
       charOffset: clamped,
       charStart: section.charStart + clamped,
       sectionChars: Math.max(1, section.text.length),
@@ -827,6 +911,7 @@ export interface DetectChapterAnchorsOptions {
   maxPacketChars?: number;
   /** Tests may opt in; production runs whenever a key is configured. */
   allowInVitest?: boolean;
+  log?: (message: string) => void;
 }
 
 export interface DetectedChapterAnchors {
@@ -845,11 +930,18 @@ export async function detectChapterAnchors(
   opts: DetectChapterAnchorsOptions = {}
 ): Promise<DetectedChapterAnchors | null> {
   const env = opts.env ?? process.env;
+  const log = opts.log ?? (() => {});
   const config = chapterAnchorConfig(env);
-  if (!config) return null;
+  if (!config) {
+    log("chapter anchors skipped: no OpenRouter key or anchors disabled");
+    return null;
+  }
   const fetchFn = opts.fetch;
   const vitest = Boolean(env.VITEST || process.env.VITEST);
-  if (vitest && !opts.allowInVitest && !fetchFn) return null;
+  if (vitest && !opts.allowInVitest && !fetchFn) {
+    log("chapter anchors skipped: vitest without an injected fetch");
+    return null;
+  }
   const effective: ChapterAnchorConfig = {
     ...config,
     ...(opts.apiKey?.trim() ? { apiKey: opts.apiKey.trim() } : {}),
@@ -865,34 +957,50 @@ export async function detectChapterAnchors(
       : {}),
   };
   const callerFetch = fetchFn ?? (typeof fetch === "function" ? fetch : null);
-  if (!callerFetch) return null;
+  if (!callerFetch) {
+    log("chapter anchors skipped: fetch is unavailable");
+    return null;
+  }
 
   const ordered = [...sections]
     .filter((section) => typeof section.text === "string" && section.text.trim().length > 0)
     .sort((a, b) => a.index - b.index);
-  if (ordered.length === 0) return null;
+  if (ordered.length === 0) {
+    log("chapter anchors skipped: no section text");
+    return null;
+  }
   const packets = buildSectionPackets(ordered);
-  if (packets.length === 0) return null;
+  if (packets.length === 0) {
+    log("chapter anchors skipped: no packets");
+    return null;
+  }
   const batches = batchSectionPackets(packets, effective.maxPacketChars);
   const referer = env.NEXT_PUBLIC_APP_URL || "https://echomancer.xyz";
 
-  const rows: ChapterAnchor[] = [];
-  for (const batch of batches) {
+  // Batches are independent. Running them together keeps a long book inside
+  // one overlay pass instead of summing every request's latency.
+  const results = await mapPool(batches, 4, async (batch) => {
     const prompt = buildChapterAnchorPrompt(batch, ordered.length);
-    const result = await requestAnchorBatch({
+    return requestAnchorBatch({
       config: effective,
       prompt,
       fetchFn: callerFetch,
       referer,
     });
-    // A failed batch means that part of the book went unseen. Writing an
-    // overlay from the remaining batches would silently drop chapters, so
-    // the whole overlay falls back to the existing stored chapters instead.
-    if (result === null) return null;
-    rows.push(...result);
+  });
+  // A failed batch means that part of the book went unseen. Writing an
+  // overlay from the remaining batches would silently drop chapters, so
+  // the whole overlay falls back to the existing stored chapters instead.
+  if (results.some((result) => result === null)) {
+    log("chapter anchors skipped: a packet batch failed");
+    return null;
   }
+  const rows: ChapterAnchor[] = results.flatMap((result) => result ?? []);
   const resolved = resolveChapterAnchors(rows, ordered);
-  if (resolved.length === 0) return null;
+  if (resolved.length === 0) {
+    log("chapter anchors skipped: no heading-line anchors");
+    return null;
+  }
   return {
     model: effective.model,
     anchors: resolved.map((anchor) => ({

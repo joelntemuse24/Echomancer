@@ -576,6 +576,39 @@ describe("native Kindle extraction", () => {
     expect(allTitles(doc.chapters)).toEqual(["Letter 1", "Letter 2", "Letter 3", "Chapter 1"]);
   });
 
+  it("keeps bare roman headings that are followed by prose", () => {
+    const spoken = toSpeakableText(
+      [
+        "The Monkey's Paw",
+        "I.",
+        prose("Without, the night was cold and wet, but in the small parlour the blinds were drawn."),
+        "II.",
+        prose("In the huge new house the night was cold and wet, and the blinds were drawn."),
+        "III.",
+        prose("The knocking came again, and the old man turned toward the door."),
+      ].join("\n\n")
+    );
+    const doc = resolveChapters(spoken, {});
+    expect(doc.chapters.map((chapter) => chapter.title)).toEqual(["I.", "II.", "III."]);
+    expect(outlineLooksDegenerate(spoken, doc.chapters)).toBe(false);
+  });
+
+  it("does not treat a lone roman fragment as a chapter", () => {
+    const spoken = toSpeakableText(
+      [
+        "Chapter 1",
+        prose("The king held court through the winter and the city waited on his word."),
+        "Louis",
+        "XIV.",
+        prose("His court filled the palace and the messengers rode out before dawn."),
+        "Chapter 2",
+        prose("The next spring the river rose and the barges came up from the coast."),
+      ].join("\n\n")
+    );
+    const doc = resolveChapters(spoken, {});
+    expect(doc.chapters.map((chapter) => chapter.title)).toEqual(["Chapter 1", "Chapter 2"]);
+  });
+
   it("installs a Kindle DOM that can create XML documents", () => {
     installKindleDom();
     installKindleDom();

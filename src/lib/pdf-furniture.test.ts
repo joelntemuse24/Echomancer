@@ -10,6 +10,48 @@ function page(lines: Array<[string, number]>, height = 800) {
   return pageFromItems(items, height);
 }
 
+describe("pageFromItems columns", () => {
+  it("keeps a two-column heading off the sentence beside it", () => {
+    const items: PdfTextItem[] = [
+      item(0, "1. Introduction", 54, 700, true, 12),
+      item(1, "Deep residual nets are easier to optimize.", 320, 700, true, 10),
+      item(2, "We present a residual learning framework.", 54, 684, true, 10),
+      item(3, "The degradation problem is addressed.", 320, 684, true, 10),
+    ];
+    const page = pageFromItems(items, 800, 612);
+    expect(page.lines.map((line) => line.text)).toContain("1. Introduction");
+    expect(page.lines.some((line) => line.text.includes("1. Introduction") && line.text.includes("optimize"))).toBe(
+      false
+    );
+  });
+
+  it("keeps a single-column sentence that crosses the page midpoint", () => {
+    const items: PdfTextItem[] = [
+      item(0, "It was the best of times,", 72, 700, false, 11),
+      item(1, "it was the worst of times.", 200, 700, true, 11),
+    ];
+    const page = pageFromItems(items, 800, 612);
+    expect(page.lines.map((line) => line.text)).toEqual([
+      "It was the best of times, it was the worst of times.",
+    ]);
+  });
+
+  it("keeps a running head together when its words cross the page midpoint", () => {
+    const items: PdfTextItem[] = [
+      item(0, "2", 147, 651, false, 9),
+      item(1, "CONSTITUTION", 216, 651, false, 9),
+      item(2, "OF", 286, 651, false, 9),
+      item(3, "THE", 303, 651, false, 9),
+      item(4, "UNITED", 325, 651, false, 9),
+      item(5, "STATES", 364, 651, true, 9),
+    ];
+    const page = pageFromItems(items, 792, 612);
+    expect(page.lines.map((line) => line.text)).toEqual([
+      "2 CONSTITUTION OF THE UNITED STATES",
+    ]);
+  });
+});
+
 describe("markFurniture", () => {
   it("drops a running head and page numbers that agree with the page, and keeps prose", () => {
     const pages = Array.from({ length: 5 }, (_, pi) =>

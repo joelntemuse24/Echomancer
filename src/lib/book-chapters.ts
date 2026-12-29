@@ -324,7 +324,8 @@ export function isDiscardedChapterTitle(title: string): boolean {
     return true;
   }
   if (/^(?:published by|printed in|printing history)\b/i.test(t) && t.length <= 120) return true;
-  if (/^[IVXLCDM]{2,}\.$/.test(t)) return true;
+  // "II." and "III." are chapter headings in a book numbered only by ordinal.
+  // A line-break scrap is rejected later when no prose follows it.
   if (/^\d{1,2}\.\d\s+\p{L}/u.test(t) && !isAcademicNumberedHeading(t)) return true;
   // "5 White" is a line-break scrap. "3 BERT" is a section title: the word
   // is an all-caps acronym on its own line. Title case happens later, so
@@ -1393,7 +1394,10 @@ export function resolveChapters(spoken: string, hint: ChapterHint): ChaptersDocu
   // top level is the chapter list with the source's sub-headings under it.
   const titled = dropFurnitureTitles(doc.chapters);
   const kept = titled.length > 0 ? titled : doc.chapters;
-  const leveled = { ...doc, chapters: unwrapSingleTitleRoot(normaliseChapterLevels(kept)) };
+  const leveled = {
+    ...doc,
+    chapters: preferSequentialOrdinals(unwrapSingleTitleRoot(normaliseChapterLevels(kept))),
+  };
   if (
     isHeuristicChapterSource(leveled.source) &&
     outlineLooksDegenerate(spoken, leveled.chapters)
@@ -1416,6 +1420,28 @@ export function resolveChapters(spoken: string, hint: ChapterHint): ChaptersDocu
  * the top level, so that single title root is unwrapped and its letters or
  * chapters become the chapter list. A lone Part or Book container stays.
  */
+function bareOrdinalTitle(title: string): boolean {
+  return /^(?:\d{1,3}|[IVXLCDM]{1,12})\.?$/i.test(title.replace(/\s+/g, " ").trim());
+}
+
+/**
+ * A coarse TOC can name the collection and the story while the body numbers
+ * the parts I. II. III. When those ordinals form one run, the titles before
+ * that run are the packaging, and the ordinals are the chapter list.
+ */
+function preferSequentialOrdinals(chapters: BookChapter[]): BookChapter[] {
+  const first = chapters.findIndex((chapter) => bareOrdinalTitle(chapter.title));
+  if (first <= 0) return chapters;
+  let last = first;
+  while (last + 1 < chapters.length && bareOrdinalTitle(chapters[last + 1]!.title)) last += 1;
+  if (last - first + 1 < 2) return chapters;
+  return [...chapters.slice(first, last + 1), ...chapters.slice(last + 1)].map((chapter, index) => ({
+    ...chapter,
+    index,
+    level: 1,
+  }));
+}
+
 function unwrapSingleTitleRoot(chapters: BookChapter[]): BookChapter[] {
   if (chapters.length !== 1) return chapters;
   const root = chapters[0]!;

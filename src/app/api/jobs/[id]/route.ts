@@ -20,19 +20,11 @@ import { withDirectDownloadUrl } from "@/lib/jobs/direct-download";
 import { resumeFields } from "@/lib/player/playback-position";
 import { getPlaybackPosition } from "@/lib/turso/playback-positions";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
-import { playbackChaptersFromSections } from "@/lib/player/playback-chapters";
-import { clearChapterOverlay, overlayPlaybackChapters } from "@/lib/tts/chapter-overlay";
-import { durationsFromSectionStarts } from "@/lib/tts/section-clock";
-import {
-  sanitizePlaybackChapters,
-  type PlayerChapter,
-} from "@/lib/player/chapter-nav";
+import { chaptersForReadyJob } from "@/lib/player/ready-chapters";
+import { clearChapterOverlay } from "@/lib/tts/chapter-overlay";
+import { type PlayerChapter } from "@/lib/player/chapter-nav";
 import { downloadFile } from "@/lib/storage";
-import {
-  playbackChaptersPath,
-  sectionStartsPath,
-  loadFrozenSectionOutline,
-} from "@/lib/tts/frozen-script";
+import { sectionStartsPath } from "@/lib/tts/frozen-script";
 import { nudgeStaleTakehomeJobIfNeeded } from "@/lib/tts/process-job";
 import { enqueueTakehomeAdvance } from "@/lib/jobs/takehome-dispatch";
 import { releaseJobFlights } from "@/lib/remote/layer";
@@ -431,19 +423,6 @@ export async function PATCH(
   }
 }
 
-async function readStoredPlaybackChapters(path: string): Promise<PlayerChapter[] | null> {
-  try {
-    const parsed = JSON.parse(
-      (await downloadFile(path)).toString("utf8")
-    ) as { chapters?: unknown };
-    if (!Array.isArray(parsed.chapters)) return null;
-    // Optional subtitle, level, and children pass through. Detection stays elsewhere.
-    return sanitizePlaybackChapters(parsed.chapters);
-  } catch {
-    return null;
-  }
-}
-
 async function readStoredSectionStarts(
   jobId: string,
   audioPath: unknown
@@ -465,31 +444,4 @@ async function readStoredSectionStarts(
   } catch {
     return null;
   }
-}
-
-/** Titled chapters for a finished whole book. Empty while it is still generating. */
-async function chaptersForReadyJob(job: Record<string, unknown>) {
-  if (job.status !== "ready" || job.job_kind === "stream") return [];
-  const id = String(job.id);
-  // Derived OpenRouter overlay, when present and usable. Existing stored
-  // chapters remain the fallback and are never overwritten by this.
-  const overlay = await overlayPlaybackChapters(id, job.audio_storage_path);
-  if (overlay && overlay.length > 0) return overlay;
-  const timingPath = playbackChaptersPath(id, job.audio_storage_path);
-  const stored = (await readStoredPlaybackChapters(timingPath)) ??
-    (timingPath !== playbackChaptersPath(id) ? await readStoredPlaybackChapters(playbackChaptersPath(id)) : null);
-  if (stored) return stored;
-  const sections = await loadFrozenSectionOutline(String(job.id));
-  if (!sections?.length) return [];
-  const measured = await readStoredSectionStarts(String(job.id), job.audio_storage_path);
-  if (measured) {
-    return playbackChaptersFromSections(
-      sections,
-      durationsFromSectionStarts(measured.sectionStarts, measured.totalSeconds)
-    );
-  }
-  const segments = parseSegmentMap(
-    typeof job.segments_json === "string" ? job.segments_json : null
-  );
-  return playbackChaptersFromSections(sections, segments);
 }
