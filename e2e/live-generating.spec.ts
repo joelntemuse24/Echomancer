@@ -134,7 +134,7 @@ test("a parts tap past the appended audio plays on, and the job poll keeps movin
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(0.4);
     const before = polls;
     await page.getByRole("button", { name: "Parts" }).click({ force: true });
-    await page.getByRole("button", { name: "09Ready" }).click({ force: true });
+    await page.getByTestId("player-part-8").click({ force: true });
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(100);
     const landed = await bookTime(page);
     const held = await elementSrc(page);
@@ -156,7 +156,7 @@ test("a published Parts tap past the buffer stays on the live source", async ({ 
     const before = await elementSrc(page);
     expect(before.startsWith("blob:")).toBe(true);
     await page.getByRole("button", { name: "Parts" }).click({ force: true });
-    await page.getByRole("button", { name: "05Ready" }).click({ force: true });
+    await page.getByTestId("player-part-4").click({ force: true });
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(55);
     const landed = await bookTime(page);
     expect(landed.t).toBeLessThan(90);
@@ -238,7 +238,7 @@ test("a far parts tap shows book time and plays across the next section", async 
     await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(0.4);
     await page.getByRole("button", { name: "Parts" }).click({ force: true });
-    await page.getByRole("button", { name: "15Ready" }).click({ force: true });
+    await page.getByTestId("player-part-14").click({ force: true });
     await expect.poll(() => displayedClock(page), { timeout: 10_000 }).toBeGreaterThan(200);
     const shown = await displayedClock(page);
     expect(shown).toBeLessThan(230);
@@ -285,7 +285,7 @@ test("a far parts tap past a hole reloads that section at the same offset", asyn
     await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
     await expect.poll(() => bookTime(page).then((row) => row.t)).toBeGreaterThan(0.4);
     await page.getByRole("button", { name: "Parts" }).click({ force: true });
-    await page.getByRole("button", { name: "15Ready" }).click({ force: true });
+    await page.getByTestId("player-part-14").click({ force: true });
     await expect.poll(() => elementSrc(page), { timeout: 10_000 }).toContain("/sections/0014.mp3");
     await expect
       .poll(async () => {

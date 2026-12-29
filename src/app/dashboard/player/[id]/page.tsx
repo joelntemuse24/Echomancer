@@ -3198,6 +3198,7 @@ function PlayerPageInner({ id }: { id: string }) {
                           setAudioUrl(nextUrl);
                         }
                       }}
+                      data-testid={`player-part-${index}`}
                       disabled={!canPlayRow}
                       className={`w-full text-left px-3 py-2.5 rounded text-sm transition-all flex items-center gap-3 ${
                         isCurrent && canPlayRow
