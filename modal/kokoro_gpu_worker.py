@@ -346,10 +346,13 @@ def _authorized(request: Request) -> bool:
     image=image,
     # Prefer an L4. A cold start on 2026-12-29 waited 482 s in Modal's queue
     # before any container log appeared, which is capacity, not snapshot
-    # restore. A10 and L40S run the same fp32 graph. Each GPU type keeps its
-    # own memory snapshot; the first container on a fallback type may load
+    # restore. A10 runs the same fp32 graph. Staging takes of Drew Prosody G,
+    # Arthur denoised with Fujisaki, Heart, and Walter on A10 sit inside the
+    # same GPU's own run-to-run waveform spread versus L4. L40S matches that
+    # spread too, and it costs 2.68x an L4, so it stays off the list. Each
+    # GPU type keeps its own memory snapshot; the first A10 boot may load
     # rather than restore, and that is still shorter than an empty L4 queue.
-    gpu=["L4", "A10", "L40S"],
+    gpu=["L4", "A10"],
     cpu=2,
     memory=8192,
     timeout=180,

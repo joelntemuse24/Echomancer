@@ -14,6 +14,7 @@
  * before section 0. The enable check is the same three conditions.
  */
 
+import { kokoroGpuFetch } from "@/lib/tts/kokoro-gpu-fetch";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 
 type WarmFlight = {
@@ -56,14 +57,17 @@ function gpuWarmTarget(env: NodeJS.ProcessEnv): { url: string; token: string } |
  */
 export function beginKokoroGpuWarm(
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = kokoroGpuFetch
 ): void {
   const target = gpuWarmTarget(env);
   if (!target) return;
   if (warmFlight) return;
   if (kokoroGpuWarmReady()) return;
+  // The page warm passes the process fetch. That clock is 300 s, which is
+  // shorter than a cold L4 queue. Tests pass their own fetch and keep it.
+  const gpuFetch = fetchImpl === fetch ? kokoroGpuFetch : fetchImpl;
   const started = Date.now();
-  const promise = postKokoroGpuWarm(target.url, target.token, fetchImpl).then(
+  const promise = postKokoroGpuWarm(target.url, target.token, gpuFetch).then(
     (ok) => {
       if (ok) warmReadyAt = Date.now();
       console.info(
@@ -89,11 +93,37 @@ export function beginKokoroGpuWarm(
   });
 }
 
-/** Wait for an in-flight warm. A missing warm returns immediately. */
-export async function joinKokoroGpuWarm(): Promise<void> {
+/**
+ * Wait for an in-flight warm. A missing warm returns immediately.
+ * Cancel stops this waiter only. The warm POST stays open so Modal does
+ * not keep a second queued input after the caller gives up.
+ */
+export async function joinKokoroGpuWarm(signal?: AbortSignal): Promise<void> {
   const flight = warmFlight;
   if (!flight) return;
-  await flight.promise;
+  if (!signal) {
+    await flight.promise;
+    return;
+  }
+  if (signal.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    flight.promise.then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
 }
 
 async function postKokoroGpuWarm(

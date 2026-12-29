@@ -264,7 +264,7 @@ export async function synthesizeKokoroGpu(input: {
   // joins that request instead of posting a second input that Modal would
   // still render after this caller stopped waiting.
   if (input.sectionIndex === 0 || input.sectionIndex == null) {
-    await joinKokoroGpuWarm();
+    await joinKokoroGpuWarm(input.signal);
   }
   const speed = kokoroSpeedForRequest(input.providerId, input.speed);
   const prosody =
