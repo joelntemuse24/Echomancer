@@ -302,11 +302,14 @@ describe("modal prep dispatch", () => {
       expect(built.openingCount).toBe(8);
       expect(built.sections).toHaveLength(8);
       expect(built.finishPack).toBeDefined();
+      // The opening returns without waiting for the background dispatch to
+      // be posted; the background row is posted and awaited by finishPack.
+      expect(live.posts().map((body) => body.taskId)).toContain(prepOpeningTaskId(jobId));
+      const full = await built.finishPack!;
       expect(live.posts().map((body) => body.taskId)).toEqual([
         prepOpeningTaskId(jobId),
         prepBackgroundTaskId(jobId),
       ]);
-      const full = await built.finishPack!;
       await built.persist;
       expect(full.sections.length).toBeGreaterThan(8);
       expect(full.sections.slice(0, 8).map((s) => s.text)).toEqual(

@@ -363,27 +363,42 @@ export async function loadPrepChapters(jobId: string): Promise<ChaptersDocument 
  * The opening result on storage. A finished final pair (small book, or the
  * background assembly already landed) wins over the staging pair.
  */
+async function downloadIfPresent(path: string): Promise<Buffer | null> {
+  try {
+    return await downloadFile(path);
+  } catch {
+    return null;
+  }
+}
+
 export async function loadPrepOpening(jobId: string): Promise<LoadedPrepOpening | null> {
-  const final = await loadFrozenScript(jobId);
-  if (final) return { script: { ...final, rebuilt: true }, complete: true };
   const sectionsPath = prepOpeningSectionsPath(jobId);
   const speakablePath = prepOpeningSpeakablePath(jobId);
+  // Every opening object is read at once. Read one after another, these
+  // storage round trips held the opening back after the Modal prep row was
+  // already done (job bed9a342, 30 Dec 2026: opening written 20:33:21,
+  // returned to the tick 20:33:36).
+  const [final, openingSectionsBuf, openingSpeakableBuf, openingStateRaw, openingChaptersRaw] =
+    await Promise.all([
+      loadFrozenScript(jobId),
+      downloadIfPresent(sectionsPath),
+      downloadIfPresent(speakablePath),
+      readJsonAt(prepOpeningStatePath(jobId)),
+      downloadIfPresent(prepOpeningChaptersPath(jobId)),
+    ]);
+  if (final) return { script: { ...final, rebuilt: true }, complete: true };
   try {
-    if (!(await fileExists(sectionsPath)) || !(await fileExists(speakablePath))) return null;
-    const sections = parseFrozenSectionsJson((await downloadFile(sectionsPath)).toString("utf8"));
+    if (!openingSectionsBuf || !openingSpeakableBuf) return null;
+    const sections = parseFrozenSectionsJson(openingSectionsBuf.toString("utf8"));
     if (!sections) return null;
-    const speakable = (await downloadFile(speakablePath)).toString("utf8");
+    const speakable = openingSpeakableBuf.toString("utf8");
     if (!speakable.trim()) return null;
-    const openingState = parsePrepOpeningState(await readJsonAt(prepOpeningStatePath(jobId)));
+    const openingState = parsePrepOpeningState(openingStateRaw);
     const windowed = openingState != null && openingState.windowCount > 1;
     let openingChapters: ChaptersDocument | null = null;
-    if (windowed) {
+    if (windowed && openingChaptersRaw) {
       try {
-        const path = prepOpeningChaptersPath(jobId);
-        openingChapters =
-          (await fileExists(path))
-            ? parseChaptersDocumentJson((await downloadFile(path)).toString("utf8"))
-            : null;
+        openingChapters = parseChaptersDocumentJson(openingChaptersRaw.toString("utf8"));
       } catch {
         openingChapters = null;
       }
@@ -520,17 +535,26 @@ export async function runModalPrep(
 
   // Background full-book assembly. Posted only now, so it can never delay
   // this book's opening — and never another book's.
-  let backgroundTaskId: string | null = null;
-  try {
-    const dispatched = await dispatchPrepTask({ jobId, input, priority: "background" });
-    backgroundTaskId = dispatched.taskId;
-  } catch (err) {
-    console.warn(
-      `[Job ${jobId}] modal prep background dispatch failed, local pack:`,
-      err instanceof Error ? err.message : err
-    );
-  }
+  // Posting the background dispatch is not awaited: the placement POST can
+  // take seconds, and the opening script is already on storage. The opening
+  // returns now; finishPack awaits this dispatch before it polls the
+  // background row.
+  const backgroundDispatch: Promise<string | null> = dispatchPrepTask({
+    jobId,
+    input,
+    priority: "background",
+  }).then(
+    (dispatched) => dispatched.taskId,
+    (err: unknown) => {
+      console.warn(
+        `[Job ${jobId}] modal prep background dispatch failed, local pack:`,
+        err instanceof Error ? err.message : err
+      );
+      return null;
+    }
+  );
   const finishPack = async (): Promise<FrozenScript> => {
+    const backgroundTaskId = await backgroundDispatch;
     if (backgroundTaskId && (await awaitPrepTask(backgroundTaskId, cpuPrepWaitMs()))) {
       const full = await loadFrozenScript(jobId);
       if (full) return { ...full, rebuilt: true };
@@ -563,6 +587,7 @@ export async function runModalPrep(
   };
   const fullChaptersDoc = loaded.windowed
     ? async (): Promise<ChaptersDocument> => {
+        const backgroundTaskId = await backgroundDispatch;
         if (backgroundTaskId && (await awaitPrepTask(backgroundTaskId, cpuPrepWaitMs()))) {
           const stored = await loadPrepChapters(jobId);
           if (stored) return stored;

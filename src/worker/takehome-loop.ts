@@ -77,6 +77,8 @@ export class TakehomeWorkerLoop {
   private nextAttemptAt = new Map<string, number>();
   /** A drain arrived while a job was already in flight. Run once more when it settles. */
   private rerunAfterSettle = false;
+  /** A drain was requested while another drain was running. */
+  private rerunAfterDrain = false;
   private readonly log: Pick<typeof console, "info" | "error">;
 
   constructor(private readonly opts: TakehomeWorkerLoopOptions) {
@@ -117,9 +119,20 @@ export class TakehomeWorkerLoop {
 
   async drain(): Promise<{ started: string[]; released: number }> {
     if (this.stopped) return { started: [], released: 0 };
-    if (this.drainInFlight) return this.drainInFlight;
+    if (this.drainInFlight) {
+      // This drain may already have listed the queue before the caller
+      // made its job runnable (the extract-finished wake on job bed9a342,
+      // 30 Dec 2026, landed while a drain was in flight and the book then
+      // waited 9 s for the next interval). Look once more when it ends.
+      this.rerunAfterDrain = true;
+      return this.drainInFlight;
+    }
     this.drainInFlight = this.drainOnce().finally(() => {
       this.drainInFlight = null;
+      if (this.rerunAfterDrain && !this.stopped) {
+        this.rerunAfterDrain = false;
+        void this.drain();
+      }
     });
     return this.drainInFlight;
   }
