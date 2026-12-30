@@ -567,6 +567,34 @@ describe("per-section live parts", () => {
     );
   });
 
+  it("writes no playlist while the tick's lease guard fails, then writes when it holds", async () => {
+    const jobId = "live-section-parts-lease";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    const segments: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    let held = false;
+    const holdsLease = async () => held;
+    // A repair pass from a tick that already handed its lease back must
+    // not publish into the next run.
+    await syncLiveSectionPlaylist(jobId, segments, { holdsLease });
+    await expect(downloadFile(`audiobooks/${jobId}/live.m3u8`)).rejects.toThrow();
+
+    held = true;
+    await syncLiveSectionPlaylist(jobId, segments, { holdsLease });
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual(["live/0000.mp3"]);
+  });
+
   it("lists an unmastered opening section that is already playable", async () => {
     const jobId = "live-opening-unmastered";
     const audio = Buffer.from("section-bytes");

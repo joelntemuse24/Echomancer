@@ -1253,6 +1253,11 @@ async function repairLivePlaylist(opts: {
   await syncLiveSectionPlaylist(opts.jobId, opts.segments, {
     complete: opts.flush === true,
     openingUnmastered: opts.openingUnmastered === true,
+    // Same lease the folded join below already checks: a repair pass
+    // that runs after this tick handed the lease back must not write
+    // `live.m3u8` into the next run (the section-parts writer had no
+    // such check, unlike `extendLiveJoin`).
+    holdsLease: () => liveJoinHoldsLease(opts.jobId, opts.lease),
   }).catch((err) => {
     console.warn(
       `[Job ${opts.jobId}] live section parts:`,
@@ -2749,11 +2754,16 @@ async function runClaimedTick(
   // continues after the tick returns lands in the next test's storage.
   let playlistRepairDirty = false;
   let playlistRepairLoop: Promise<void> | null = null;
-  // Set on the non-terminal requeue return below: the next tick starts in
-  // the same wave and repairs the playlist again, so this tick must not
-  // sit idle waiting for a repair whose publish the lease handback has
-  // already refused (sealed uploads, old lease). Terminal returns keep
-  // the bounded wait so a finished book's playlist is settled.
+  // Set when the wave claims this job again immediately: the normal
+  // requeue return below, and a LeaseLostError throw (the tick wrapper
+  // hands the token back when it is still ours and the wave loops to
+  // `again`). On those returns this tick must not sit idle waiting for
+  // a playlist repair: `repairLivePlaylist` now lease-guards both
+  // writers, so a repair still copying publishes no `live.m3u8` after
+  // the handback, and the next tick repairs again under its own lease.
+  // Every other return keeps the bounded wait, which settles the repair
+  // while this tick's lease is still the row's (a busy/deferred throw is
+  // released only by the wrapper after this finally) or ends the book.
   let tickRequeuedForNextTick = false;
   let flushAfterPlaylist: (() => void) | null = null;
   try {
@@ -3798,7 +3808,10 @@ async function runClaimedTick(
        * becomes available, so the section's claim is released and a GPU
        * lane reclaims it instead of the playable prefix waiting on a slow
        * CPU take. Only the CPU attempt reads it; a GPU attempt in this
-       * call gets its own signal handling.
+       * call gets its own signal handling. When it fires, this attempt
+       * releases the claim without recording retry/failed, and a take
+       * that arrives anyway (the provider ignored the abort) is dropped
+       * rather than stored beside the GPU reclaim.
        */
       sectionAbortSignal?: AbortSignal
     ): Promise<{
@@ -3906,6 +3919,22 @@ async function runClaimedTick(
           : {}),
         ...(gpuHedgeCpuWon ? { gpuHedgeCpuWon: true } : {}),
         ...(gpuHardMiss ? { gpuHardMiss: true } : {}),
+      });
+      // A reassigned CPU attempt is not a synthesis failure: the pool
+      // fired `sectionAbortSignal` because a GPU lane is taking this
+      // section over. Release the claim without writing a retry/failed
+      // row (a retry row would burn the section's next attempt, and a
+      // section already on retry would be failed outright), and discard
+      // the take even when the provider ignored the abort and answered
+      // late, so it cannot race the GPU reclaim's store.
+      const reassignedToGpu = () => sectionAbortSignal?.aborted === true;
+      const reassignedResult = () => ({
+        result: {
+          ok: false as const,
+          error: "CPU render reassigned to the Kokoro L4",
+        },
+        store: async () => {},
+        ...gpuMissFields(),
       });
       const stopIfLeaseLost = async () => {
         if (await takehomeLeaseStopped(jobId, lease)) {
@@ -4292,6 +4321,7 @@ async function runClaimedTick(
             if (await takehomeLeaseStopped(jobId, lease)) {
               throw new LeaseLostError(jobId);
             }
+            if (reassignedToGpu()) return reassignedResult();
             releaseKokoroLocalOpenerSlot();
             localOpenerHeld = false;
             const modalSlot =
@@ -4327,6 +4357,7 @@ async function runClaimedTick(
             if (await takehomeLeaseStopped(jobId, lease)) {
               throw new LeaseLostError(jobId);
             }
+            if (reassignedToGpu()) return reassignedResult();
             releaseKokoroLocalOpenerSlot();
             localOpenerHeld = false;
             const modalSlot =
@@ -4355,6 +4386,10 @@ async function runClaimedTick(
           }
         }
         if (!synthesized.ok) {
+          // Reassigned to a GPU lane: release the claim without the
+          // retry/failed write below (and without parking the book on a
+          // held/cold result this abort produced).
+          if (reassignedToGpu()) return reassignedResult();
           if (synthesized.held) {
             if (synthesized.deployFault) kokoroDeployHold = true;
             if (kokoroBook) kokoroHoldError = synthesized.error;
@@ -4434,6 +4469,11 @@ async function runClaimedTick(
           }
         }
 
+        // A provider that ignored the reassignment abort and answered
+        // late must not hand its take off to be stored: the GPU lane
+        // reclaiming this section would race this store.
+        if (reassignedToGpu()) return reassignedResult();
+
         // Speech is finished. The container permit goes back **now**, so the
         // next section can speak while this one is mastered. Mastering and
         // the final join are separate CPU placements.
@@ -4443,8 +4483,13 @@ async function runClaimedTick(
         handedOff = true;
         return {
           result: synthesized,
+          // Re-checked at store time: an abort landing between the
+          // hand-off above and this call discards the take instead of
+          // publishing it beside the GPU reclaim.
           store: () =>
-            storeSection(index, synthesized, nextWriteIndex, life.end),
+            reassignedToGpu()
+              ? Promise.resolve()
+              : storeSection(index, synthesized, nextWriteIndex, life.end),
           ...(usedGpu ? { usedGpu: true } : {}),
           ...gpuMissFields(),
         };
@@ -6259,14 +6304,24 @@ async function runClaimedTick(
 
   tickRequeuedForNextTick = true;
   return { done: false, nextIndex, total, yieldSlot: false };
+  } catch (err) {
+    // A lost lease is the other immediate-next-tick return: the wrapper
+    // hands the token back when it is still ours and the wave claims
+    // again at once. The lease is already gone here, so a bounded wait
+    // would only idle — the repair's lease guard refuses its publish.
+    if (err instanceof LeaseLostError) tickRequeuedForNextTick = true;
+    throw err;
   } finally {
-    // A playlist repair still copying when the tick returns writes
-    // `live.m3u8` into the next run on this job. Wait it out, but a writer
-    // stuck on a section read must not hold the tick (one 2s bound, the
-    // same ceiling as the first-audio playlist check). On the requeue
-    // return the next tick follows immediately in the same wave and
-    // repairs again, so the wait is skipped there — it was up to 2 s of
-    // dead time at every tick boundary while the GPU sat idle.
+    // A playlist repair still copying when the tick returns must not
+    // write `live.m3u8` into the next run. It cannot: both writers in
+    // `repairLivePlaylist` check this tick's lease before publishing,
+    // and the handback above (or the lost lease) makes that check fail.
+    // Wait it out (one 2s bound, the same ceiling as the first-audio
+    // playlist check) only on returns where the next run is not the
+    // wave's immediate next tick — there the repair settling while the
+    // lease is still held is the work, not dead time. On an immediate
+    // re-claim the wait is skipped (it was up to 2 s of dead time at
+    // the tick boundary while the GPU sat idle).
     if (playlistRepairLoop && !tickRequeuedForNextTick) {
       await Promise.race([
         (async () => {
