@@ -203,7 +203,9 @@ function unrefPrepTimer(timer: ReturnType<typeof setInterval>): void {
  * or the {@link KOKORO_GPU_PREP_WARM_MAX_MS} safety ceiling passes. The
  * timer is unref'd so a hold never keeps a process alive on its own.
  * Release is idempotent. `jobId` identifies the book for callers; the warm
- * itself is the shared GPU app.
+ * itself is the shared GPU app. When the GPU target is unconfigured there
+ * is nothing to warm, so this returns a no-op release without starting a
+ * timer.
  */
 export function holdKokoroGpuWarmDuringPrep(
   jobId: string,
@@ -211,6 +213,7 @@ export function holdKokoroGpuWarmDuringPrep(
   fetchImpl: typeof fetch = kokoroGpuFetch
 ): () => void {
   void jobId;
+  if (!gpuWarmTarget(env)) return () => {};
   beginKokoroGpuWarm(env, fetchImpl);
   const deadline = Date.now() + KOKORO_GPU_PREP_WARM_MAX_MS;
   let released = false;

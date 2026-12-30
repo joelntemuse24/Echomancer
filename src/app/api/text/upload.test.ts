@@ -67,12 +67,14 @@ describe("POST /api/text/upload", () => {
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.uploadId).toBeTruthy();
-      const warmCall = restFetch.mock.calls.find(([url]) =>
-        String(url).includes("/kokoro-warm")
-      );
-      expect(warmCall).toBeTruthy();
-      expect(JSON.parse(String(warmCall?.[1]?.body))).toMatchObject({
-        userId: USER_A,
+      await vi.waitFor(() => {
+        const warmCall = restFetch.mock.calls.find(([url]) =>
+          String(url).includes("/kokoro-warm")
+        );
+        expect(warmCall).toBeTruthy();
+        expect(JSON.parse(String(warmCall?.[1]?.body))).toMatchObject({
+          userId: USER_A,
+        });
       });
     } finally {
       releaseFetch?.();

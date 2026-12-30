@@ -23,6 +23,7 @@ import {
   OMNIVOICE_PREP_WARM_INTERVAL_MS,
   OMNIVOICE_PREP_WARM_MAX_MS,
   omnivoicePrewarmDelays,
+  omnivoicePrewarmLive,
   omnivoicePrewarmTracked,
   postOmniVoiceWarm,
   resetOmniVoicePrewarmForTests,
@@ -649,6 +650,52 @@ describe("omnivoice prewarm", () => {
       expect(atCeiling).toBeGreaterThan(1);
       await vi.advanceTimersByTimeAsync(30_000);
       expect(fetchImpl.mock.calls.length).toBe(atCeiling);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("releasing a prep hold does not stop a visible browser tab's warm", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      const release = holdOmniVoiceWarmDuringPrep(
+        "user_prep_release",
+        ENV,
+        fetchImpl as typeof fetch
+      );
+      // Let the cold POST settle so the slot's hold loop is scheduled.
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      showOmniVoiceTab("user_prep_release", "tab-a");
+      // Scoped release drops only the prep tab; the browser tab keeps
+      // the warm pinging. A global stop would clear the hold here.
+      release();
+      const atRelease = fetchImpl.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREP_WARM_INTERVAL_MS);
+      expect(fetchImpl.mock.calls.length).toBeGreaterThan(atRelease);
+      stopOmniVoicePrewarm("user_prep_release", "tab-a");
+      expect(omnivoicePrewarmLive("user_prep_release")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not start a timer when OmniVoice is unconfigured", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn();
+      const timersBefore = vi.getTimerCount();
+      const release = holdOmniVoiceWarmDuringPrep(
+        "user_prep_unconfigured",
+        {} as NodeJS.ProcessEnv,
+        fetchImpl as typeof fetch
+      );
+      expect(vi.getTimerCount()).toBe(timersBefore);
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREP_WARM_INTERVAL_MS * 2);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(() => release()).not.toThrow();
     } finally {
       vi.useRealTimers();
     }

@@ -77,12 +77,14 @@ describe("POST /api/pdf/upload (presign)", () => {
       const body = await response.json();
       expect(body.uploadId).toBeTruthy();
       // The warm POST started even though this response did not wait for it.
-      const warmCall = restFetch.mock.calls.find(([url]) =>
-        String(url).includes("/kokoro-warm")
-      );
-      expect(warmCall).toBeTruthy();
-      expect(JSON.parse(String(warmCall?.[1]?.body))).toMatchObject({
-        userId: USER_A,
+      await vi.waitFor(() => {
+        const warmCall = restFetch.mock.calls.find(([url]) =>
+          String(url).includes("/kokoro-warm")
+        );
+        expect(warmCall).toBeTruthy();
+        expect(JSON.parse(String(warmCall?.[1]?.body))).toMatchObject({
+          userId: USER_A,
+        });
       });
       // A stock-only user never starts the OmniVoice GPU from an upload.
       await new Promise((resolve) => setTimeout(resolve, 50));

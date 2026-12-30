@@ -583,24 +583,30 @@ function unrefPrepTimer(timer: ReturnType<typeof setInterval>): void {
  * Starts (or extends) the warm with the action hold immediately, then
  * re-pings every {@link OMNIVOICE_PREP_WARM_INTERVAL_MS} until the
  * returned release runs or the {@link OMNIVOICE_PREP_WARM_MAX_MS} safety
- * ceiling passes. Each ping goes through {@link beginOmniVoicePrewarm},
- * whose action hold clears a hidden tab's stop, so a prep hold keeps
- * pinging after its tab hides. The timer is unref'd so a hold never keeps
- * a process alive on its own. Release is idempotent and stops this
- * process's warm pings for the user; section rendering then joins (or
- * restores) the GPU on its first POST as before.
+ * ceiling passes. Each ping goes through {@link beginOmniVoicePrewarm}
+ * under this hold's own synthetic `prep:` tab id, whose action hold clears
+ * a hidden tab's stop, so a prep hold keeps pinging after a browser tab
+ * hides. The timer is unref'd so a hold never keeps a process alive on its
+ * own. Release is idempotent and drops only this hold's prep tab: pings
+ * stop only when no visible tab (browser or another prep hold) remains;
+ * section rendering then joins (or restores) the GPU on its first POST as
+ * before. When OmniVoice is unconfigured there is nothing to warm, so this
+ * returns a no-op release without starting a timer.
  */
 export function holdOmniVoiceWarmDuringPrep(
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch
 ): () => void {
+  if (!omnivoiceConfigured(env)) return () => {};
+  const prepTabId = `prep:${randomUUID()}`;
   const ping = (): void => {
     void beginOmniVoicePrewarm(
       userId,
       env,
       fetchImpl,
-      OMNIVOICE_PREWARM_HOLD_MS
+      OMNIVOICE_PREWARM_HOLD_MS,
+      prepTabId
     ).catch(() => undefined);
   };
   ping();
@@ -610,7 +616,7 @@ export function holdOmniVoiceWarmDuringPrep(
     if (released) return;
     released = true;
     clearInterval(timer);
-    stopOmniVoicePrewarm(userId);
+    stopOmniVoicePrewarm(userId, prepTabId);
   };
   const timer = setInterval(() => {
     if (released) return;
