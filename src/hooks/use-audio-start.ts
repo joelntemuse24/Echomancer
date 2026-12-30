@@ -83,11 +83,14 @@ export function useAudioStart({
   /** Recovery `load()`s spent on the current start request. */
   const recoveryRef = useRef(0);
   /**
-   * This start request began with a real Play tap. It survives the deferred
-   * retry after a seek's file loads (`canplay`, a landed live seek), so a
-   * blocked rejection there is not reported as "Tap play again." — the
-   * listener did press Play. Cleared when audio actually starts, when the
-   * request is reset for a new source, or when playback is stopped.
+   * This start request began with a real listener tap (Play, a chapter or
+   * read-along seek that intends playback, a Parts tap). It survives the
+   * deferred retry after a seek's file loads (`canplay`, a landed live
+   * seek) — including the source change that loads that file, which is
+   * part of the same request — so a blocked rejection there is not
+   * reported as "Tap play again." Cleared when audio actually starts,
+   * when playback is stopped, or when the request fails terminally.
+   * Automatic starts (reload restore, section advance) never set it.
    */
   const gestureRef = useRef(false);
   /** When the current start request began. */
@@ -154,7 +157,10 @@ export function useAudioStart({
         } catch (error) {
           clearWatchdog();
           const notice = startFailureNotice(error, listenerWantsPlayback(element), gesture);
-          if (notice) onNotice(notice);
+          if (notice) {
+            gestureRef.current = false;
+            onNotice(notice);
+          }
           return;
         }
         pending.then(
@@ -183,6 +189,7 @@ export function useAudioStart({
             const notice = startFailureNotice(error, false, gesture);
             if (notice) {
               recoveryRef.current = 0;
+              gestureRef.current = false;
               onNotice(notice);
             }
           }
@@ -206,6 +213,7 @@ export function useAudioStart({
         if (!startIsStuck(baseline, now, waited)) return;
         if (planStart(now, recoveryRef.current, true) === "unavailable") {
           recoveryRef.current = 0;
+          gestureRef.current = false;
           onNotice(START_FAILED_NOTICE);
           return;
         }
@@ -233,6 +241,7 @@ export function useAudioStart({
       if (plan === "unavailable") {
         clearWatchdog();
         recoveryRef.current = 0;
+        gestureRef.current = false;
         onNotice(START_FAILED_NOTICE);
         return;
       }
@@ -251,11 +260,17 @@ export function useAudioStart({
     audioRef.current?.pause();
   }, [audioRef, clearWatchdog]);
 
-  /** A new source is a new start request. */
+  /**
+   * A new source is a new start request for recovery/watchdog purposes.
+   * The gesture mark deliberately survives: loading the seek's file is
+   * part of the listener-initiated request that armed it, and the
+   * deferred start after that load must still know about the tap. It is
+   * cleared by `settle` (audio flowing), `stop` (listener paused), or a
+   * terminal failure above.
+   */
   const reset = useCallback(() => {
     clearWatchdog();
     recoveryRef.current = 0;
-    gestureRef.current = false;
     baselineRef.current = null;
   }, [clearWatchdog]);
 

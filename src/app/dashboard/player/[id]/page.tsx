@@ -2074,6 +2074,11 @@ function PlayerPageInner({ id }: { id: string }) {
     const token = liveAttachToken(audio);
     const play = listenerPlayIntent(audio, start, true);
     listenerPausedRef.current = !play;
+    // Every seekLive caller is a listener action (chapter, read-along,
+    // Parts, scrub, skip, bookmark, media-session seek). When playback is
+    // intended, the landed/fallback start is that tap's start, however
+    // long the target file takes to load.
+    if (play) markGesturePlay();
     edgeHoldRef.current = null;
     resetAudioStart();
     clearPendingSeekRef.current();
@@ -2199,6 +2204,7 @@ function PlayerPageInner({ id }: { id: string }) {
         sectionIndex: place.sectionIndex,
       });
       playAfterLoadRef.current = wasPlaying;
+      if (wasPlaying) markGesturePlay();
       setLiveSeekPlaying(wasPlaying);
       setSegmentIndex(place.sectionIndex);
       setCurrentTime(place.localSeconds);
@@ -2210,7 +2216,7 @@ function PlayerPageInner({ id }: { id: string }) {
     lastRequestedSeekRef.current = place.localSeconds;
     audio.currentTime = place.localSeconds;
     setCurrentTime(place.localSeconds);
-    if (wasPlaying) audio.play().catch(() => {});
+    if (wasPlaying) startAudio(audio, { gesture: true });
   };
 
   const handleScrub = (seconds: number) => {
@@ -2247,6 +2253,7 @@ function PlayerPageInner({ id }: { id: string }) {
         sectionIndex: onSectionFile ? segmentIndex : null,
       });
       playAfterLoadRef.current = wasPlaying;
+      if (wasPlaying) markGesturePlay();
       setCurrentTime(seconds);
       return;
     }
@@ -2270,7 +2277,7 @@ function PlayerPageInner({ id }: { id: string }) {
     lastRequestedSeekRef.current = seconds;
     audio.currentTime = seconds;
     if (wasPlaying) {
-      audio.play().catch(() => {});
+      startAudio(audio, { gesture: true });
     }
   };
 
@@ -2317,6 +2324,7 @@ function PlayerPageInner({ id }: { id: string }) {
       armPendingSeekRef.current({ seconds: null, fraction, charIndex, document: localDoc, bookSeconds, sectionIndex: index });
       listenerPausedRef.current = false;
       playAfterLoadRef.current = true;
+      markGesturePlay();
       setSegmentIndex(index);
       setCurrentTime(0);
       waitingForNextRef.current = false;
@@ -2371,7 +2379,7 @@ function PlayerPageInner({ id }: { id: string }) {
           placed.absolute ? null : onSection ? segmentIndex : null
         );
       }
-      if (audio) audio.play().catch(() => { audio.load(); });
+      if (audio) startAudio(audio, { gesture: true });
       return;
     }
     clearPendingSeekRef.current();
@@ -2385,7 +2393,7 @@ function PlayerPageInner({ id }: { id: string }) {
       spans,
     });
     rememberBookRef.current(placed.seconds, "seek", placed.absolute ? null : onSection ? segmentIndex : null);
-    if (audio.paused) audio.play().catch(() => {});
+    if (audio.paused) startAudio(audio, { gesture: true });
   };
 
   const openChapter = (chapter: {
@@ -2433,6 +2441,7 @@ function PlayerPageInner({ id }: { id: string }) {
     if (full && audioUrl?.split("?")[0] !== full && !liveSessionAttached(audio)) {
       armPendingSeekRef.current(pending);
       playAfterLoadRef.current = true;
+      markGesturePlay();
       setAudioUrl(versionedAudioUrl(full, job?.updated_at));
       if (targetSeconds != null) setCurrentTime(targetSeconds);
       return;
@@ -2441,7 +2450,7 @@ function PlayerPageInner({ id }: { id: string }) {
       armPendingSeekRef.current(pending);
       playAfterLoadRef.current = true;
       if (targetSeconds != null) setCurrentTime(targetSeconds);
-      if (audio) audio.play().catch(() => { audio.load(); });
+      if (audio) startAudio(audio, { gesture: true });
       return;
     }
     clearPendingSeekRef.current();
@@ -2450,7 +2459,7 @@ function PlayerPageInner({ id }: { id: string }) {
     setCurrentTime(targetSeconds);
     if (!audio.error) setNotice(null);
     if (audio.paused) {
-      audio.play().catch(() => {});
+      startAudio(audio, { gesture: true });
     }
   };
 
@@ -2491,8 +2500,8 @@ function PlayerPageInner({ id }: { id: string }) {
       spans,
     });
     rememberBookRef.current(placed.seconds, "seek", onSectionFile ? segmentIndex : null);
-    if (wasPlaying) {
-      audioRef.current.play().catch(() => {});
+    if (wasPlaying && audioRef.current) {
+      startAudio(audioRef.current, { gesture: true });
     }
   };
 
@@ -2918,7 +2927,7 @@ function PlayerPageInner({ id }: { id: string }) {
         lastRequestedSeekRef.current = seconds;
         audio.currentTime = seconds;
         setCurrentTime(seconds);
-        if (audio.paused) audio.play().catch(() => {});
+        if (audio.paused) startAudio(audio, { gesture: true });
         return;
       }
       armPendingSeekRef.current({
@@ -2928,6 +2937,7 @@ function PlayerPageInner({ id }: { id: string }) {
         sectionIndex: bookmark.sectionIndex,
       });
       playAfterLoadRef.current = true;
+      markGesturePlay();
       setSegmentIndex(bookmark.sectionIndex);
       setCurrentTime(seconds);
       setAudioUrl(`/api/storage/${seg.path}`);
@@ -2941,6 +2951,7 @@ function PlayerPageInner({ id }: { id: string }) {
     if (!onFull || !audio || audio.readyState < 1) {
       armPendingSeekRef.current({ seconds, fraction: 0, bookSeconds: seconds });
       playAfterLoadRef.current = true;
+      markGesturePlay();
       setCurrentTime(seconds);
       if (!onFull) setAudioUrl(full);
       return;
@@ -2950,7 +2961,7 @@ function PlayerPageInner({ id }: { id: string }) {
     audio.currentTime = seconds;
     setCurrentTime(seconds);
     if (!audio.error) setNotice(null);
-    if (audio.paused) audio.play().catch(() => {});
+    if (audio.paused) startAudio(audio, { gesture: true });
   };
 
   const bookmarkControl = (
@@ -3309,9 +3320,10 @@ function PlayerPageInner({ id }: { id: string }) {
                         setSegmentIndex(index);
                         setCurrentTime(0);
                         playAfterLoadRef.current = true;
+                        markGesturePlay();
                         if (audioUrl === nextUrl && audio) {
                           audio.currentTime = 0;
-                          audio.play().catch(() => {});
+                          startAudio(audio, { gesture: true });
                         } else {
                           setAudioUrl(nextUrl);
                         }

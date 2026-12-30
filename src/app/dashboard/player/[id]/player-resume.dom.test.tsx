@@ -1097,6 +1097,66 @@ describe("player resume", () => {
     await settle();
     expect(document.body.textContent).not.toContain("Tap play again.");
   });
+
+  it("does not blame a chapter tap when the deferred start to a loading part is blocked", async () => {
+    jobBody = threeSectionJob([
+      { index: 0, title: "Chapter One", startFraction: 0, startSeconds: 0 },
+      { index: 1, title: "Chapter Two", startFraction: 2 / 3, startSeconds: 200 },
+    ]);
+    await openPlayer();
+    const element = audio();
+    // Land playing on section 2 via the next chapter, then pause there.
+    fireEvent.click(screen.getByRole("button", { name: "Next chapter" }));
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.src).toContain("0002.mp3");
+    expect(element.paused).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    element.play = () =>
+      Promise.reject(new DOMException("blocked", "NotAllowedError"));
+    // Previous chapter resolves through seekAbsolute(start=true) onto
+    // section 0, whose file is still loading: playback is deferred to
+    // canplay, outside the tap's synchronous call stack.
+    fireEvent.click(screen.getByRole("button", { name: "Previous chapter" }));
+    expect(element.src).toContain("0000.mp3");
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(document.body.textContent).not.toContain("Tap play again.");
+  });
+
+  it("does not blame a read-along tap when the deferred start to a loading part is blocked", async () => {
+    jobBody = threeSectionJob();
+    transcriptDoc = {
+      blocks: [
+        { id: "p1", kind: "paragraph", text: "Wait. Now go.", charStart: 0, charEnd: 13, sectionIndex: 0 },
+        { id: "p2", kind: "paragraph", text: "Later. Again.", charStart: 13, charEnd: 26, sectionIndex: 1 },
+      ],
+      charCount: 26,
+      sections: [
+        { index: 0, charStart: 0, charEnd: 13, durationSeconds: 100, startSeconds: 0,
+          sentences: [{ start: 0, weight: 5, pauseAfter: 0 }, { start: 6, weight: 7, pauseAfter: 0 }] },
+        { index: 1, charStart: 13, charEnd: 26, durationSeconds: 100, startSeconds: 100,
+          sentences: [{ start: 0, weight: 5, pauseAfter: 0 }, { start: 6, weight: 7, pauseAfter: 0 }] },
+      ],
+    };
+    await openPlayer();
+    const element = audio();
+    mediaOf(element).duration = 100;
+    mediaOf(element).ready = 4;
+    element.play = () =>
+      Promise.reject(new DOMException("blocked", "NotAllowedError"));
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    fireEvent.click(document.querySelector("[data-block='1']")!);
+    expect(element.src).toContain("0001.mp3");
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(document.body.textContent).not.toContain("Tap play again.");
+  });
 });
 
 function installLiveBook() {
@@ -1275,6 +1335,30 @@ describe("live seek through the player page", () => {
     await settle();
     expect(element.currentTime).toBe(5);
     expect(element.paused).toBe(false);
+    expect(document.body.textContent).not.toContain("Tap play again.");
+  });
+
+  it("does not blame a Parts tap when the fallback file's deferred start is blocked", async () => {
+    const { element, fail } = await livePlayer();
+    fail();
+    element.play = () =>
+      Promise.reject(new DOMException("blocked", "NotAllowedError"));
+    fireEvent.click(screen.getByRole("button", { name: "Parts" }));
+    const readyRows = screen
+      .getAllByRole("button")
+      .filter((button) => button.textContent?.trim() === "Ready");
+    await act(async () => {
+      fireEvent.click(readyRows[2]!);
+    });
+    await settle();
+    // The live append failed, so the tap fell back to the section file and
+    // its start is deferred to canplay — still this tap's start.
+    expect(element.src).toContain("/sections/0002.mp3");
+    mediaOf(element).duration = 20;
+    mediaOf(element).ready = 4;
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
     expect(document.body.textContent).not.toContain("Tap play again.");
   });
 
