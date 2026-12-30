@@ -342,13 +342,14 @@ describe("L4 eligibility and lane budget", () => {
         DREW_ONNX_PROSODY_G: "0",
       })
     ).toBe(true);
+    // Heart renders stock: Drew's G flag and Fujisaki never require the L4.
     expect(
       kokoroGpuRequiredForDrewProsody("heart", {
         ...BASE,
         DREW_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",
       })
-    ).toBe(true);
+    ).toBe(false);
     expect(
       kokoroGpuRequiredForDrewProsody("heart", {
         ...BASE,
@@ -374,13 +375,14 @@ describe("L4 eligibility and lane budget", () => {
         KOKORO_RUNTIME: "torch",
       })
     ).toBe(false);
+    // Walter renders stock: Arthur's G flag never requires the L4.
     expect(
       kokoroGpuRequiredForDrewProsody("sowell", {
         ...BASE,
         ARTHUR_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",
       })
-    ).toBe(true);
+    ).toBe(false);
     expect(
       kokoroGpuRequiredForDrewProsody("sowell", {
         ...BASE,
@@ -406,12 +408,13 @@ describe("L4 eligibility and lane budget", () => {
     ).toBe(false);
   });
 
-  it("requires the L4 for every Fujisaki voice on an ONNX CPU fleet", () => {
+  it("requires the L4 only for Arthur's Fujisaki on an ONNX CPU fleet", () => {
     // Fujisaki still cannot run on ONNX CPU (only Drew Prosody G was added
-    // there). `kokoroGpuRequiredForDrewProsody` must stay true for the
-    // Fujisaki voices so `gpuRequired` in the tick never lets them fall
-    // back to ONNX CPU after an L4 miss or while the L4 is cold.
-    for (const providerId of ["heart", "sowell", "arthur"] as const) {
+    // there), and it is Arthur-only. `kokoroGpuRequiredForDrewProsody`
+    // must stay true for Arthur so `gpuRequired` in the tick never lets
+    // him fall back to ONNX CPU after an L4 miss or while the L4 is cold.
+    // Heart and Walter render stock, so they fall back freely.
+    for (const providerId of ["arthur"] as const) {
       expect(
         kokoroGpuRequiredForDrewProsody(providerId, {
           ...BASE,
@@ -430,6 +433,15 @@ describe("L4 eligibility and lane budget", () => {
         kokoroGpuRequiredForDrewProsody(providerId, {
           ...BASE,
           KOKORO_FUJISAKI: "0",
+          KOKORO_RUNTIME: "onnx",
+        }),
+        providerId
+      ).toBe(false);
+    }
+    for (const providerId of ["heart", "sowell"] as const) {
+      expect(
+        kokoroGpuRequiredForDrewProsody(providerId, {
+          ...BASE,
           KOKORO_RUNTIME: "onnx",
         }),
         providerId

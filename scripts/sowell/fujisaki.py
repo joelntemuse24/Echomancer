@@ -12,8 +12,9 @@ is no waveform pitch shift. Yes/no questions rise on the last voiced vowel,
 not on a voiceless coda such as the ``/p/`` in ``stop``. wh-questions keep
 the statement fall.
 
-``KOKORO_FUJISAKI=0`` is the rollback: Drew and Arthur return to the previous
-G / Track 8 path, and Heart and Walter stay on the stock forward.
+Fujisaki is Arthur-only in production: Drew stays on Prosody G and Heart
+and Walter render the stock forward on every fleet, whatever request field
+arrives. ``KOKORO_FUJISAKI=0`` is Arthur's rollback to the Track 8 / G path.
 """
 
 from __future__ import annotations

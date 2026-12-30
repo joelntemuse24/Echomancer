@@ -18,7 +18,7 @@ ONNX runtime can apply Prosody G to F0 between the predictor and the decoder
 in pure numpy, with no torch import. Arthur's export uses
 ``ArthurTrack8ForONNX`` on the stock Kokoro graph, which calls
 ``arthur_track8_forward`` so the ONNX rollback matches the L4 PyTorch Track 8
-path. Production Fujisaki stays on the L4 torch path.
+path. Production Arthur Fujisaki stays on the L4 torch path.
 
 Packs are written as ``.npy`` in their *pinned* form (``style.pin_style``), so
 the ONNX process indexes them exactly as ``KPipeline.infer`` indexes the torch

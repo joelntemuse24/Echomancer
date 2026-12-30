@@ -48,12 +48,7 @@ import {
   arthurProsodyRulesEnabled,
   arthurTakeMismatch,
 } from "@/lib/tts/arthur-voice";
-import {
-  kokoroFujisakiCpuBlocked,
-  kokoroFujisakiEnabled,
-  kokoroFujisakiField,
-  kokoroFujisakiMismatch,
-} from "@/lib/tts/kokoro-fujisaki";
+import { kokoroFujisakiEnabled } from "@/lib/tts/kokoro-fujisaki";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
@@ -128,11 +123,11 @@ export const KOKORO_GPU_ENGINE = "gpu" as const;
  * (`DREW_ONNX_PROSODY_G=0`, see `drewProsodyCpuBlocked`). Otherwise the
  * ONNX CPU fleet applies G itself and a CPU fallback is the same voice.
  *
- * Fujisaki was *not* added to ONNX CPU, so the Fujisaki voices (Heart,
- * Walter/`sowell`, and Arthur) still require the L4 on an ONNX fleet:
- * `arthurProsodyCpuBlocked` and `kokoroFujisakiCpuBlocked` stay true
- * there while Fujisaki is on, and the tick's `gpuRequired` never lets
- * them fall back to ONNX CPU.
+ * Fujisaki was *not* added to ONNX CPU, and it is Arthur-only, so only
+ * Arthur still requires the L4 on an ONNX fleet while Fujisaki is on
+ * (`arthurProsodyCpuBlocked` stays true there). Heart and Walter render
+ * the stock forward, so an ONNX CPU fallback speaks the same voice and
+ * `gpuRequired` never holds them on the L4.
  */
 export function kokoroGpuRequiredForDrewProsody(
   providerId: string,
@@ -141,7 +136,6 @@ export function kokoroGpuRequiredForDrewProsody(
   if (!kokoroGpuEnabled(env)) return false;
   if (providerId === "drew") return drewProsodyCpuBlocked(env);
   if (providerId === "arthur") return arthurProsodyCpuBlocked(env);
-  if (providerId === "heart" || providerId === "sowell") return kokoroFujisakiCpuBlocked(env);
   return false;
 }
 
@@ -282,7 +276,7 @@ export async function synthesizeKokoroGpu(input: {
       ? drewProsodyField()
       : input.providerId === "arthur"
         ? arthurProsodyField(env)
-        : kokoroFujisakiField(env);
+        : undefined;
   // A split section is joined by the caller, so only a one-call section can
   // come back mastered — the same rule the CPU adapter uses.
   const master = pieces.length === 1 && kokoroContainerMasterEnabled(env);
@@ -426,8 +420,6 @@ async function oneGpuPiece(opts: {
   } else {
     const pronunciation = kokoroPronunciationMismatch(response.headers);
     if (pronunciation) throw new KokoroGpuUnavailableError(pronunciation);
-    const fujisaki = kokoroFujisakiMismatch(response.headers, opts.env);
-    if (fujisaki) throw new KokoroGpuUnavailableError(fujisaki);
   }
   const take = parseKokoroBody(
     Buffer.from(await response.arrayBuffer()),

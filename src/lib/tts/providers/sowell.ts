@@ -16,12 +16,6 @@ import {
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
 import { mapPool } from "@/lib/async-pool";
-import {
-  KOKORO_FUJISAKI_CPU_BLOCKED,
-  kokoroFujisakiCpuBlocked,
-  kokoroFujisakiField,
-  kokoroFujisakiMismatch,
-} from "@/lib/tts/kokoro-fujisaki";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
 import type {
   SynthesizeInput,
@@ -128,9 +122,6 @@ async function onePiece(
   master = false
 ): Promise<KokoroTake> {
   const token = process.env.SOWELL_TOKEN?.trim() || "";
-  if (kokoroFujisakiCpuBlocked()) {
-    throw new Error(KOKORO_FUJISAKI_CPU_BLOCKED);
-  }
   const sentAt = Date.now();
   const { remoteFetch, remoteSectionKey } = await import("@/lib/remote/http");
   let busyAttempt = 0;
@@ -170,7 +161,6 @@ async function onePiece(
           body: JSON.stringify({
             text,
             speed: kokoroSpeedForRequest("sowell", input.speed),
-            ...(kokoroFujisakiField() ? { prosody: kokoroFujisakiField() } : {}),
             // The container masters this take too (one section, one call).
             ...(master ? { master: kokoroMasterRecipe() } : {}),
             ...(input.jobId ? { jobId: input.jobId } : {}),
@@ -188,8 +178,6 @@ async function onePiece(
   if (!input.audition) {
     const pronunciation = kokoroPronunciationMismatch(res.headers);
     if (pronunciation) throw new Error(pronunciation);
-    const fujisaki = kokoroFujisakiMismatch(res.headers);
-    if (fujisaki) throw new Error(fujisaki);
   }
   const take = parseKokoroBody(Buffer.from(await res.arrayBuffer()), res.headers);
   const audio = take.wav;

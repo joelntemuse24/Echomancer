@@ -47,7 +47,8 @@ Browser → POST /api/jobs                         (enqueue only)
 
 Stock Kokoro voices run on `echomancer-sowell` with an L4 `echomancer-kokoro-gpu`
 handoff that starts with section 0. Fujisaki prosody is on by default for
-Arthur, Heart, and Walter (`KOKORO_FUJISAKI=0` restores those previous paths).
+Arthur only (`KOKORO_FUJISAKI=0` restores his previous path); Heart and
+Walter render stock.
 Drew stays on Prosody G. Clone synthesis defaults to
 OmniVoice when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set; new clones
 store an `omni:` id and do not call Fish or need `FISH_API_KEY`. Delivery is

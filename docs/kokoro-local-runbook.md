@@ -226,7 +226,9 @@ and start without waiting for section 0. A miss falls back to Modal.
 
 Do not set this URL when the worker is on torch. Drew never uses the
 opener: Prosody G is not the local ONNX forward, so section 0 stays on
-Modal. A host missing Walter's pack or Drew's export skips that voice only.
+Modal. Arthur stays off the opener while Fujisaki is on, for the same
+reason; Heart and Walter render stock and may use it. A host missing
+Walter's pack or Drew's export skips that voice only.
 
 ## Checks
 
