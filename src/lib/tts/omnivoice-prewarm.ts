@@ -45,6 +45,10 @@ export const OMNIVOICE_SCALEDOWN_S = 10;
 export const OMNIVOICE_L4_USD_PER_HOUR = 0.8;
 /** Cold restore measured on book ee478c9b (Make to first audio, ~75s). */
 export const OMNIVOICE_COLD_START_S = 75;
+/** Prep-hold ping cadence. Safely under the 10 s scaledown window. */
+export const OMNIVOICE_PREP_WARM_INTERVAL_MS = 7_000;
+/** Prep holds never ping past this, even if the caller forgets to release. */
+export const OMNIVOICE_PREP_WARM_MAX_MS = 5 * 60_000;
 
 const COLD_TIMEOUT_MS = 120_000;
 const PING_TIMEOUT_MS = 15_000;
@@ -237,7 +241,11 @@ type Slot = {
   joined: boolean;
   /** The book finished with this warm. The hold loop must not ping again. */
   released: boolean;
-  /** Pings stop at readyAt + holdMs. A longer explicit hold raises this. */
+  /**
+   * Pings stop at {@link Slot.holdUntil}. Anchored at readyAt + holdMs when
+   * the container answers; a refresh by an action/prep ping slides it (see
+   * `applyHold`). A longer explicit hold raises this.
+   */
   holdMs: number;
   holdUntil: number;
   /** When the container answered. 0 while the restore POST is still open. */
@@ -327,8 +335,36 @@ export function omnivoicePrewarmTracked(userId: string): boolean {
 
 function applyHold(slot: Slot, holdMs: number): void {
   if (holdMs > slot.holdMs) slot.holdMs = holdMs;
-  if (slot.readyAt) slot.holdUntil = slot.readyAt + slot.holdMs;
+  if (slot.readyAt) {
+    // A refresh slides the expiry instead of staying pinned to
+    // readyAt + holdMs. Prep pings every 7s with the prep ceiling, so a
+    // pinned expiry would let a 150s action hold expire mid-prep and the
+    // next prep ping would spawn a second cold slot (and orphan the old
+    // hold loop). Sliding keeps one slot alive through the prep ceiling;
+    // the prep release (or its ceiling release) still stops the slot.
+    slot.holdUntil = Math.max(slot.holdUntil, slot.readyAt + slot.holdMs, Date.now() + holdMs);
+    // The hold loop pings on delays derived from holdMs, so widen it to
+    // cover the slid expiry or it would stop at the old anchored last ping
+    // while the slot is still nominally live.
+    const anchoredHoldMs = slot.holdUntil - slot.readyAt;
+    if (anchoredHoldMs > slot.holdMs) slot.holdMs = anchoredHoldMs;
+  } else {
+    slot.holdUntil = Math.max(slot.holdUntil, Date.now() + slot.holdMs);
+  }
   slot.wake?.();
+}
+
+/**
+ * Retire a slot being replaced in `slots`. Marks it stopped/released and
+ * wakes any sleeper so its hold loop exits instead of being orphaned
+ * pinging for a slot nobody tracks any more.
+ */
+function retireSlot(slot: Slot): void {
+  slot.stopped = true;
+  slot.released = true;
+  slot.holdUntil = 0;
+  slot.wake?.();
+  slot.wake = null;
 }
 
 function ensureHoldLoop(slot: Slot, userId: string): void {
@@ -336,7 +372,7 @@ function ensureHoldLoop(slot: Slot, userId: string): void {
   slot.holding = true;
   void (async () => {
     try {
-      while (!slot.stopped && !slot.joined && !slot.released) {
+      while (!slot.stopped && !slot.joined && !slot.released && slots.get(userId) === slot) {
         const delays = omnivoicePrewarmDelays(slot.holdMs);
         const next = delays[slot.sent];
         if (next == null || slot.readyAt + next >= slot.holdUntil) break;
@@ -435,7 +471,12 @@ export function beginOmniVoicePrewarm(
     env,
     fetchImpl,
   };
+  const previous = slots.get(userId);
   slots.set(userId, slot);
+  // A replaced slot must never keep pinging untracked. Retiring it stops
+  // and wakes its hold loop (and blocks a late cold reply from starting
+  // a hold on it) before the new slot's POST settles.
+  if (previous && previous !== slot) retireSlot(previous);
   const postedAt = Date.now();
   const outcome = postOmniVoiceWarm(env, fetchImpl, COLD_TIMEOUT_MS);
   const cold = outcome.then((row) => row.result);
@@ -559,6 +600,75 @@ export async function awaitOmniVoiceWarm(userId: string | null | undefined): Pro
   ) {
     return;
   }
+}
+
+function unrefPrepTimer(timer: ReturnType<typeof setInterval>): void {
+  try {
+    const candidate = timer as { unref?: unknown };
+    if (typeof candidate.unref === "function") {
+      (candidate.unref as () => void).call(timer);
+    }
+  } catch {
+    // A fake or exotic timer without unref still holds correctly.
+  }
+}
+
+/**
+ * Keep the OmniVoice GPU warm through book prep (extract, normalize,
+ * split), independent of any browser tab or page-visit hold window.
+ *
+ * Starts (or extends) the warm with the prep ceiling hold immediately,
+ * then re-pings every {@link OMNIVOICE_PREP_WARM_INTERVAL_MS} until the
+ * returned release runs or the {@link OMNIVOICE_PREP_WARM_MAX_MS} safety
+ * ceiling passes. Each ping goes through {@link beginOmniVoicePrewarm}
+ * with {@link OMNIVOICE_PREP_WARM_MAX_MS} under this hold's own synthetic
+ * `prep:` tab id (whose action hold clears a hidden tab's stop, so a prep
+ * hold keeps pinging after a browser tab hides). Passing the ceiling —
+ * and sliding the slot expiry on each refresh in `applyHold` — keeps a
+ * single slot alive through the whole prep instead of expiring at the
+ * 150s action hold and spawning a new slot. The timer is unref'd so a
+ * hold never keeps a process alive on its own. Release is idempotent and
+ * drops only this hold's prep tab: pings
+ * stop only when no visible tab (browser or another prep hold) remains;
+ * section rendering then joins (or restores) the GPU on its first POST as
+ * before. When OmniVoice is unconfigured there is nothing to warm, so this
+ * returns a no-op release without starting a timer.
+ */
+export function holdOmniVoiceWarmDuringPrep(
+  userId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch
+): () => void {
+  if (!omnivoiceConfigured(env)) return () => {};
+  const prepTabId = `prep:${randomUUID()}`;
+  const ping = (): void => {
+    void beginOmniVoicePrewarm(
+      userId,
+      env,
+      fetchImpl,
+      OMNIVOICE_PREP_WARM_MAX_MS,
+      prepTabId
+    ).catch(() => undefined);
+  };
+  ping();
+  const deadline = Date.now() + OMNIVOICE_PREP_WARM_MAX_MS;
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    clearInterval(timer);
+    stopOmniVoicePrewarm(userId, prepTabId);
+  };
+  const timer = setInterval(() => {
+    if (released) return;
+    if (Date.now() >= deadline) {
+      release();
+      return;
+    }
+    ping();
+  }, OMNIVOICE_PREP_WARM_INTERVAL_MS);
+  unrefPrepTimer(timer);
+  return release;
 }
 
 function sleepUntil(ms: number, slot: Slot): Promise<void> {

@@ -38,6 +38,7 @@ import {
   rejectOversizedFunctionBody,
 } from "@/lib/uploads/http";
 import { isProductionDispatch } from "@/lib/jobs/takehome-dispatch";
+import { fireUploadPrewarm } from "@/lib/tts/upload-prewarm";
 import {
   PRESIGN_EXPIRES_SECONDS,
   getUploadUrl,
@@ -51,6 +52,10 @@ const presignSchema = z.object({
   fileName: z.string().trim().min(1).max(240),
   contentType: z.string().trim().max(200).optional(),
   byteSize: z.number().int().positive(),
+  // Optional pick a client already knows. Only used to start the right
+  // GPU warm on upload; never stored or trusted for synthesis.
+  voiceId: z.string().trim().max(200).optional(),
+  catalogVoiceId: z.string().trim().max(200).optional(),
 });
 
 export async function POST(request: NextRequest) {
@@ -131,6 +136,13 @@ export async function POST(request: NextRequest) {
       (format !== "unknown" ? format : "bin");
     const sourcePath = `pdfs/${fileId}/source.${sourceExt}`;
     const storagePath = `pdfs/${fileId}/content.txt`;
+
+    // Start GPU startup now so it overlaps the PUT and extraction.
+    // Fire-and-forget: a warm must never block or fail this response.
+    fireUploadPrewarm(
+      session.userId,
+      parsed.data.voiceId ?? parsed.data.catalogVoiceId
+    );
 
     await insertPendingUpload({
       id: fileId,

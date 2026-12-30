@@ -40,6 +40,18 @@ export async function getClonedVoiceForUser(
   );
 }
 
+/** Whether this person owns any live clone. Used to gate upload GPU warms. */
+export async function userHasClonedVoice(userId: string): Promise<boolean> {
+  await ensureTtsJobColumns();
+  const row = await queryOne<{ id: string }>(
+    `SELECT id FROM cloned_voices
+     WHERE user_id = ? AND deleted_at IS NULL
+     LIMIT 1`,
+    [userId]
+  );
+  return Boolean(row);
+}
+
 export async function insertClonedVoice(opts: {
   id?: string;
   userId: string;

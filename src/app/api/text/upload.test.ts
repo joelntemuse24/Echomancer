@@ -44,6 +44,46 @@ describe("POST /api/text/upload", () => {
     ]);
   });
 
+  it("starts the Kokoro warm on upload without blocking the response", async () => {
+    process.env.WORKER_URL = "https://worker.example.com";
+    process.env.WORKER_SECRET = "worker-secret";
+    let releaseFetch: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const restFetch = vi.fn(async () => {
+      await gate;
+      return new Response("{}", { status: 202 });
+    });
+    vi.stubGlobal("fetch", restFetch);
+    try {
+      const { POST } = await import("@/app/api/text/upload/route");
+      const response = await POST(
+        await buildRequest("/api/text/upload", {
+          userId: USER_A,
+          body: { text: CHAPTERED },
+        })
+      );
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.uploadId).toBeTruthy();
+      await vi.waitFor(() => {
+        const warmCall = restFetch.mock.calls.find(([url]) =>
+          String(url).includes("/kokoro-warm")
+        );
+        expect(warmCall).toBeTruthy();
+        expect(JSON.parse(String(warmCall?.[1]?.body))).toMatchObject({
+          userId: USER_A,
+        });
+      });
+    } finally {
+      releaseFetch?.();
+      vi.unstubAllGlobals();
+      delete process.env.WORKER_URL;
+      delete process.env.WORKER_SECRET;
+    }
+  });
+
   it("writes an empty outline for text without chapters, never a failure", async () => {
     const { POST } = await import("@/app/api/text/upload/route");
     const response = await POST(

@@ -36,6 +36,7 @@ import {
 import { readPublicUrl } from "@/lib/fetch-public-page";
 import { PASTE_MAX_CHARS, URL_MAX_CHARS } from "@/lib/paste-limits";
 import { PublicUrlError } from "@/lib/public-url";
+import { fireUploadPrewarm } from "@/lib/tts/upload-prewarm";
 import { z } from "zod";
 
 export const runtime = "nodejs";
@@ -52,6 +53,10 @@ const bodySchema = z
     text: z.string().min(1).max(PASTE_MAX_CHARS).optional(),
     url: z.string().trim().min(1).max(2048).optional(),
     title: z.string().trim().max(200).optional(),
+    // Optional pick a client already knows. Only used to start the right
+    // GPU warm on upload; never stored or trusted for synthesis.
+    voiceId: z.string().trim().max(200).optional(),
+    catalogVoiceId: z.string().trim().max(200).optional(),
   })
   .superRefine((value, ctx) => {
     const hasText = Boolean(value.text?.trim());
@@ -122,6 +127,13 @@ export async function POST(request: NextRequest) {
     const raw = await request.json().catch(() => null);
     const parsed = bodySchema.safeParse(raw);
     if (!parsed.success) throw pasteBodyError(parsed.error);
+
+    // Start GPU startup now so it overlaps the fetch/prep ahead.
+    // Fire-and-forget: a warm must never block or fail this response.
+    fireUploadPrewarm(
+      session.userId,
+      parsed.data.voiceId ?? parsed.data.catalogVoiceId
+    );
 
     let sourceText = "";
     let pageTitle: string | null = null;
