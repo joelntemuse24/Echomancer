@@ -22,7 +22,6 @@ import { ModalCloneReferenceError } from "@/lib/tts/clone-reference";
 import type { OmniVoiceReferenceCut } from "@/lib/tts/omnivoice-reference";
 
 type StoredCut =
-  | { kind: "whole"; transcript: string }
   | {
       kind: "window";
       audioPath: string;
@@ -31,7 +30,6 @@ type StoredCut =
       wholeSample: boolean;
       transcript: string;
     }
-  | { kind: "trim"; audioPath: string; clipTranscript: string; transcript: string }
   | { kind: "none" }
   | { kind: "error"; message: string };
 
@@ -102,22 +100,19 @@ export async function executeReferenceTask(row: CpuTaskRow): Promise<void> {
       payload.speculative,
       payload.label
     );
-    if (cut.kind === "window" || cut.kind === "trim") {
+    if (cut.kind === "window") {
       const audioPath = audioPathFor(row.output_path);
       const key = splitKey(audioPath);
       await assertReferenceClaim(row);
       await uploadFile(key.directory, key.filename, cut.audio, "audio/mpeg");
-      stored =
-        cut.kind === "window"
-          ? {
-              kind: "window",
-              audioPath,
-              clipTranscript: cut.clipTranscript,
-              sampleTranscript: cut.sampleTranscript,
-              wholeSample: cut.wholeSample,
-              transcript: cut.transcript,
-            }
-          : { kind: "trim", audioPath, clipTranscript: cut.clipTranscript, transcript: cut.transcript };
+      stored = {
+        kind: "window",
+        audioPath,
+        clipTranscript: cut.clipTranscript,
+        sampleTranscript: cut.sampleTranscript,
+        wholeSample: cut.wholeSample,
+        transcript: cut.transcript,
+      };
     } else {
       stored = cut;
     }
@@ -135,7 +130,7 @@ export async function executeReferenceTask(row: CpuTaskRow): Promise<void> {
 async function readCut(outputPath: string): Promise<OmniVoiceReferenceCut> {
   const stored = JSON.parse((await downloadFile(outputPath)).toString("utf8")) as StoredCut;
   if (stored.kind === "error") throw new ModalCloneReferenceError(stored.message);
-  if (stored.kind === "window" || stored.kind === "trim") {
+  if (stored.kind === "window") {
     const { audioPath, ...rest } = stored;
     return { ...rest, audio: await downloadFile(audioPath) };
   }

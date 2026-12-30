@@ -2,11 +2,15 @@
  * One stored OmniVoice reference per clone.
  *
  * Built on the first OmniVoice use and again when the sample or the
- * stored transcript changes. The clip runs from the sample's first word to
- * the last sentence end within OmniVoice's 20 s ceiling, plus the speaker's
- * pause after it, and the transcript is exactly the words inside that cut. A
- * sample with no sentence end in range ends on its last word that fits. A
- * sample that fits whole is used whole, minus the silence at the start.
+ * stored transcript changes. The clip is whole sentences only: it starts
+ * at a sentence start and ends at a sentence end within OmniVoice's 20 s
+ * ceiling, padded halfway into the neighbouring silence, and the
+ * transcript is exactly the words inside that cut. A sample with no
+ * complete sentence span — no sentence end in range, no sentence start,
+ * no word timestamps, an unreadable duration, a cut that cannot be
+ * encoded, or a re-transcription that does not match the cut — is
+ * rejected ({@link ModalCloneReferenceError}); the sample is never sent
+ * whole, cut at a word, or trimmed by silence fraction instead.
  *
  * The clip's pace against the whole sample is measured once, here, and stored
  * with the clone, so a book does no extra work (`omnivoice-pace.ts`).
@@ -28,11 +32,12 @@ import {
 import type { PaceAudio } from "@/lib/tts/omnivoice-pace";
 import {
   decodeToWav,
+  detectSilenceSpans,
   encodeOmniVoiceReferenceSlice,
   probeOmniVoiceAudioDuration,
-  trimOmniVoiceReference,
 } from "@/lib/tts/omnivoice-silence";
 import { transcribeReferenceWithCohereNano } from "@/lib/tts/stt/cohere-nano";
+import { checkTranscriptAlignment } from "@/lib/tts/transcript-qa";
 
 const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
 
@@ -44,13 +49,32 @@ const MAX_REFERENCE_BYTES = 15 * 1024 * 1024;
  * was the first word up to OmniVoice's 20 s ceiling, v5 ends the clip on a
  * sentence end with the speaker's pause and carries a measured pace, v6
  * transcribes the sample with Cohere Transcribe 2 Nano instead of Whisper
- * base. A row
- * stored as omnivoice-ref.mp3 has no version and rebuilds on its next
+ * base, v7 starts and ends only on complete sentence boundaries, pads into
+ * the neighbouring measured silence, drops the whole-sample and
+ * proportional-trim fallbacks, and verifies the cut by re-transcribing it.
+ * A row stored as omnivoice-ref.mp3 has no version and rebuilds on its next
  * OmniVoice use.
  */
-export const OMNIVOICE_REFERENCE_VERSION = 6;
+export const OMNIVOICE_REFERENCE_VERSION = 7;
 
-/** `clones/<id>/omnivoice-ref-v6.mp3`. */
+/**
+ * The user-facing rejection for a clip with no usable complete sentence.
+ * Thrown as {@link ModalCloneReferenceError}, which stops the book with
+ * this message instead of speaking it in a substituted voice.
+ */
+export const OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE =
+  "This clip has no complete sentence we can use as a voice reference. Please upload another clip with at least one full sentence.";
+
+/**
+ * Verification could not run at all (the transcriber failed, as opposed to
+ * hearing something different). That says nothing about the clip, so the
+ * message asks for a retry rather than another upload — but the cut is
+ * still rejected: an unverified transcript is never stored or sent.
+ */
+export const OMNIVOICE_REFERENCE_UNVERIFIED_MESSAGE =
+  "This clip could not be verified as a voice reference. Please try again.";
+
+/** `clones/<id>/omnivoice-ref-v7.mp3`. */
 function referenceFilename(): string {
   return `omnivoice-ref-v${OMNIVOICE_REFERENCE_VERSION}.mp3`;
 }
@@ -435,18 +459,181 @@ async function loadReference(
   return result;
 }
 
+/** Tokens for the endpoint check: case- and punctuation-insensitive. */
+function referenceTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}']+/gu, " ")
+    .replace(/'/g, "")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/** Filler tokens ASR appends at a clip edge that carry no sentence word. */
+const REFERENCE_FILLER_TOKENS = new Set([
+  "um",
+  "uh",
+  "umm",
+  "uhh",
+  "hmm",
+  "mm",
+  "mhm",
+  "er",
+  "ah",
+  "eh",
+]);
+
+/**
+ * Does a re-transcription of the cut say the same words as the words
+ * inside the cut? Case and punctuation are normalised away. The first and
+ * last words must survive — hearing a different start or end means the
+ * cut is not the sentence span it claims to be — and the word-level
+ * comparison must be clean under the section-QA rules
+ * ({@link checkTranscriptAlignment}: word error rate over `QA_WER_MAX`,
+ * or a skipped/repeated run of `QA_RUN_WORDS`, is a mismatch).
+ *
+ * Edge tolerance, for normal ASR variation at the boundaries only:
+ *
+ * - Leading (and trailing) filler tokens the transcriber heard around the
+ *   sentence ("Um, …") are dropped first, unless the expected edge word is
+ *   that filler itself. A filler before a missing first word does not
+ *   rescue the clip: once fillers are gone the first word must still be
+ *   the expected one.
+ * - A word the transcriber split into two tokens at an edge ("some thing"
+ *   for "something"), or merged from two into one, is unified before the
+ *   endpoint and alignment checks, so the split does not count as two
+ *   word errors against a short clip.
+ *
+ * Everything stricter stays strict: a missing, substituted, or merely
+ * similar first or last word is still a mismatch, because endpoint
+ * agreement is the evidence that the cut starts and ends where the word
+ * timestamps claimed. Interior substitutions and insertions are judged
+ * only by the alignment rules above.
+ */
+export function referenceTranscriptMatches(expected: string, heard: string): boolean {
+  const exp = referenceTokens(expected);
+  const got = referenceTokens(heard);
+  if (exp.length === 0 || got.length === 0) return false;
+
+  while (
+    got.length > 1 &&
+    REFERENCE_FILLER_TOKENS.has(got[0]!) &&
+    got[0] !== exp[0]
+  ) {
+    got.shift();
+  }
+  while (
+    got.length > 1 &&
+    REFERENCE_FILLER_TOKENS.has(got[got.length - 1]!) &&
+    got[got.length - 1] !== exp[exp.length - 1]
+  ) {
+    got.pop();
+  }
+
+  const expAdj = [...exp];
+  const gotAdj = [...got];
+  if (!unifyEdgeWord(expAdj, gotAdj, "first")) return false;
+  if (!unifyEdgeWord(expAdj, gotAdj, "last")) return false;
+  return (
+    checkTranscriptAlignment(expAdj.join(" "), gotAdj.join(" ")).flags.length === 0
+  );
+}
+
+/**
+ * Unify a split or merged word at one edge. Returns false when the edge
+ * words neither match nor join up — a missing or different edge word.
+ */
+function unifyEdgeWord(
+  exp: string[],
+  got: string[],
+  edge: "first" | "last"
+): boolean {
+  const expAt = edge === "first" ? 0 : exp.length - 1;
+  const gotAt = edge === "first" ? 0 : got.length - 1;
+  if (exp[expAt] === got[gotAt]) return true;
+  // The two edge tokens in spoken order, joined: "some"+"thing" at the
+  // start, "new"+"world" at the end.
+  const gotPair =
+    edge === "first"
+      ? got[1] !== undefined
+        ? got[0]! + got[1]
+        : null
+      : got[gotAt - 1] !== undefined
+        ? got[gotAt - 1]! + got[gotAt]!
+        : null;
+  const expPair =
+    edge === "first"
+      ? exp[1] !== undefined
+        ? exp[0]! + exp[1]
+        : null
+      : exp[expAt - 1] !== undefined
+        ? exp[expAt - 1]! + exp[expAt]!
+        : null;
+  // Heard split the expected edge word into two tokens.
+  if (gotPair !== null && gotPair === exp[expAt]) {
+    if (edge === "first") got.splice(0, 2, exp[expAt]!);
+    else got.splice(got.length - 2, 2, exp[expAt]!);
+    return true;
+  }
+  // Heard merged the two expected edge words into one token.
+  if (expPair !== null && expPair === got[gotAt]) {
+    if (edge === "first") exp.splice(0, 2, got[gotAt]!);
+    else exp.splice(exp.length - 2, 2, got[gotAt]!);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Re-transcribe the encoded cut with the same transcriber used for
+ * alignment (Cohere Nano in production, the test hook in tests) and
+ * compare it with the words inside the cut.
+ *
+ * A mismatch rejects with {@link OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE}:
+ * the clip that was cut is not the sentence span the timestamps claimed,
+ * so it is not a usable reference. A transcriber failure is different —
+ * nothing was heard either way — so it rejects with
+ * {@link OMNIVOICE_REFERENCE_UNVERIFIED_MESSAGE} instead of blaming the
+ * clip, and still never accepts the cut on trust.
+ */
+async function verifyReferenceCut(
+  audio: Buffer,
+  expectedTranscript: string,
+  label: string
+): Promise<void> {
+  let heard: WordTranscript | null;
+  try {
+    heard = await hearOnce(await bytesForWhisper(audio));
+  } catch {
+    throw new ModalCloneReferenceError(OMNIVOICE_REFERENCE_UNVERIFIED_MESSAGE);
+  }
+  if (!heard) {
+    throw new ModalCloneReferenceError(OMNIVOICE_REFERENCE_UNVERIFIED_MESSAGE);
+  }
+  // Timed words, when the transcriber returned them, are the same kind of
+  // evidence the expected transcript was built from; the plain text is the
+  // fallback for a transcriber that returned no timings.
+  const heardText = heard.words.length > 0
+    ? heard.words.map((word) => word.word).join(" ")
+    : heard.text;
+  if (!referenceTranscriptMatches(expectedTranscript, heardText)) {
+    console.warn(`[omnivoice-ref] ${label} re-transcription does not match the cut`);
+    throw new ModalCloneReferenceError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
+  }
+}
+
 /**
  * The CPU half of a reference build: decode, transcribe with Cohere, and cut.
  * It writes nothing and calls no GPU, so it runs the same on this process
  * or in a Modal CPU container (\`reference\` task in \`cpu/runner.ts\`).
  *
- * - \`whole\`: the sample has no duration; it is sent as-is at pace 1.
- * - \`window\`: cut on a word window. The pace is measured by the publisher.
- * - \`trim\`: no word window; the proportional trim.
- * - \`none\`: a speculative build found no window and stores nothing.
+ * - \`window\`: cut on complete sentences, re-transcription verified. The
+ *   pace is measured by the publisher.
+ * - \`none\`: a speculative build found no usable sentence span and stores
+ *   nothing. A book (non-speculative) never gets this: it throws
+ *   {@link ModalCloneReferenceError} with the user-facing message instead.
  */
 export type OmniVoiceReferenceCut =
-  | { kind: "whole"; transcript: string }
   | {
       kind: "window";
       audio: Buffer;
@@ -458,7 +645,6 @@ export type OmniVoiceReferenceCut =
       /** Stored transcript, else what Cohere heard. May be empty. */
       transcript: string;
     }
-  | { kind: "trim"; audio: Buffer; clipTranscript: string; transcript: string }
   | { kind: "none" };
 
 export async function cutOmniVoiceReference(
@@ -467,54 +653,67 @@ export async function cutOmniVoiceReference(
   speculative: boolean,
   label: string
 ): Promise<OmniVoiceReferenceCut> {
-  const duration = await probeOmniVoiceAudioDuration(sample);
-  // Without a duration there is nothing to cut against; send the sample as-is.
-  if (duration == null) {
-    const heard = await hearOnce(await bytesForWhisper(sample));
-    const transcript = storedTranscript || (heard?.text ?? "").trim();
-    if (!transcript) {
-      throw new ModalCloneReferenceError("Clone reference could not be transcribed");
+  try {
+    const duration = await probeOmniVoiceAudioDuration(sample);
+    // Without a readable duration there is nothing to cut against, and no
+    // sentence span can be verified inside it.
+    if (duration == null) {
+      throw new ModalCloneReferenceError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
     }
-    return { kind: "whole", transcript };
-  }
-  // A sample with no word timings cannot be cut on a word; the proportional
-  // trim below handles it and the reason is logged.
-  const heard = await alignWords(sample);
-  const timed = heard && heard.words.length > 0 ? heard.words : [];
-  const transcript = storedTranscript || (heard?.text ?? "").trim();
+    const heard = await alignWords(sample);
+    const timed = heard && heard.words.length > 0 ? heard.words : [];
+    const transcript = storedTranscript || (heard?.text ?? "").trim();
+    if (timed.length === 0) {
+      throw new ModalCloneReferenceError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
+    }
 
-  const chosen =
-    timed.length > 0 ? referenceWindowForWords(timed, { sampleEndSec: duration }) : null;
-  if (chosen) {
+    const silenceSpans = await detectSilenceSpans(sample, duration);
+    const chosen = referenceWindowForWords(timed, {
+      sampleEndSec: duration,
+      silenceSpans,
+      storedTranscript,
+    });
+    if (!chosen) {
+      throw new ModalCloneReferenceError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
+    }
     console.log(
       `[omnivoice-ref] ${label} chosen=${chosen.start.toFixed(2)}-${chosen.end.toFixed(2)} ` +
-        `of ${duration.toFixed(2)}s ends_on=${chosen.endsOn} whole_sample=${chosen.wholeSample}`
+        `of ${duration.toFixed(2)}s sentences=${chosen.startIndex}-${chosen.endIndex} ` +
+        `whole_sample=${chosen.wholeSample}`
     );
     const audio = await encodeOmniVoiceReferenceSlice(sample, chosen.start, chosen.end);
-    if (audio) {
-      return {
-        kind: "window",
-        audio,
-        clipTranscript: chosen.transcript,
-        sampleTranscript: timed.map((word) => word.word.trim()).filter(Boolean).join(" "),
-        wholeSample: chosen.wholeSample,
-        transcript,
-      };
+    if (!audio) {
+      throw new ModalCloneReferenceError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
     }
+    await verifyReferenceCut(audio, chosen.transcript, label);
+    return {
+      kind: "window",
+      audio,
+      clipTranscript: chosen.transcript,
+      sampleTranscript: timed.map((word) => word.word.trim()).filter(Boolean).join(" "),
+      wholeSample: chosen.wholeSample,
+      transcript,
+    };
+  } catch (err) {
+    // A speculative (background) build stores nothing on a rejection and
+    // the first book retries the cut itself, where the same rejection
+    // stops the book with the message.
+    if (speculative && err instanceof ModalCloneReferenceError) {
+      console.warn(
+        `[omnivoice-ref] speculative cut for ${label} rejected: ${err.message}`
+      );
+      return { kind: "none" };
+    }
+    throw err;
   }
-
-  if (speculative) return { kind: "none" };
-  const reason = timed.length === 0 ? "no word timestamps" : "the window could not be cut";
-  console.warn(`[omnivoice-ref] ${reason} for ${label}; using the proportional trim`);
-  const trimmed = await trimOmniVoiceReference(sample, transcript);
-  return { kind: "trim", audio: trimmed.audio, clipTranscript: trimmed.transcript, transcript };
 }
 
 /**
  * The cut, from a Modal CPU container when this worker dispatches CPU work
  * there, else in this process. A container that cannot be reached or fails
- * falls back to this process for a book, so the book still gets the same
- * cut (or the trim) it got before. A speculative build just stops.
+ * (other than a rejection, which is an answer) falls back to this process
+ * for a book, so the book still gets the same cut it got before. A
+ * speculative build just stops.
  */
 async function cutReference(
   opts: ReferenceId,
@@ -564,107 +763,49 @@ async function buildReference(
   }
   const cut = await cutReference(opts, cloneId, samplePath, sample, storedTranscript, speculative);
   if (cut.kind === "none") return;
-  if (cut.kind === "whole") {
-    await persistRef({
-      cloneId,
-      voiceId: opts.voiceId,
-      samplePath,
-      refPath: samplePath,
-      refTranscript: cut.transcript,
-      pace: 1,
-      sourceTranscript: cut.transcript,
-      fillTranscript: storedTranscript ? null : cut.transcript,
-    });
-    const prepared = preparedFrom(opts.catalogVoiceId, userId, sample, cut.transcript, 1);
-    rememberPreparedReference(
-      preparedReferenceKey(cloneId, opts.voiceId, {
-        omnivoice_ref_path: samplePath,
-        omnivoice_ref_transcript: cut.transcript,
-        omnivoice_pace: 1,
-      }),
-      prepared
-    );
-    return prepared;
-  }
-  if (cut.kind === "window") {
-    // A clip that is the whole sample has no other pace to be compared with.
-    // Otherwise the container compares the two once, here.
-    const pace = cut.wholeSample
-      ? 1
-      : await measurePace(
-          { audio: cut.audio, transcript: cut.clipTranscript },
-          { audio: sample, transcript: cut.sampleTranscript }
-        );
-    const uploaded = await uploadFile(
-      "clones",
-      `${cloneId}/${referenceFilename()}`,
-      cut.audio,
-      "audio/mpeg"
-    );
-    // No pace means the container could not be reached. The book renders at
-    // the clip's own pace, and the reference is built again on the next use.
-    if (pace != null) {
-      await persistRef({
-        cloneId,
-        voiceId: opts.voiceId,
-        samplePath,
-        refPath: uploaded.path,
-        refTranscript: cut.clipTranscript,
-        pace,
-        sourceTranscript: cut.transcript || cut.clipTranscript,
-        fillTranscript: storedTranscript ? null : cut.transcript || cut.clipTranscript,
-      });
-      const prepared = preparedFrom(
-        opts.catalogVoiceId,
-        userId,
-        cut.audio,
-        cut.clipTranscript,
-        pace
+  // A clip that is the whole sample has no other pace to be compared with.
+  // Otherwise the container compares the two once, here.
+  const pace = cut.wholeSample
+    ? 1
+    : await measurePace(
+        { audio: cut.audio, transcript: cut.clipTranscript },
+        { audio: sample, transcript: cut.sampleTranscript }
       );
-      rememberPreparedReference(
-        preparedReferenceKey(cloneId, opts.voiceId, {
-          omnivoice_ref_path: uploaded.path,
-          omnivoice_ref_transcript: cut.clipTranscript,
-          omnivoice_pace: pace,
-        }),
-        prepared
-      );
-      return prepared;
-    }
-    return preparedFrom(opts.catalogVoiceId, userId, cut.audio, cut.clipTranscript, pace);
-  }
-
-  const source = cut.transcript;
   const uploaded = await uploadFile(
     "clones",
     `${cloneId}/${referenceFilename()}`,
     cut.audio,
     "audio/mpeg"
   );
-  await persistRef({
-    cloneId,
-    voiceId: opts.voiceId,
-    samplePath,
-    refPath: uploaded.path,
-    refTranscript: cut.clipTranscript || source,
-    pace: 1,
-    sourceTranscript: source || cut.clipTranscript,
-    fillTranscript: storedTranscript ? null : source || cut.clipTranscript || null,
-  });
-  const prepared = preparedFrom(
-    opts.catalogVoiceId,
-    userId,
-    cut.audio,
-    cut.clipTranscript || source,
-    1
-  );
-  rememberPreparedReference(
-    preparedReferenceKey(cloneId, opts.voiceId, {
-      omnivoice_ref_path: uploaded.path,
-      omnivoice_ref_transcript: cut.clipTranscript || source,
-      omnivoice_pace: 1,
-    }),
-    prepared
-  );
-  return prepared;
+  // No pace means the container could not be reached. The book renders at
+  // the clip's own pace, and the reference is built again on the next use.
+  if (pace != null) {
+    await persistRef({
+      cloneId,
+      voiceId: opts.voiceId,
+      samplePath,
+      refPath: uploaded.path,
+      refTranscript: cut.clipTranscript,
+      pace,
+      sourceTranscript: cut.transcript || cut.clipTranscript,
+      fillTranscript: storedTranscript ? null : cut.transcript || cut.clipTranscript,
+    });
+    const prepared = preparedFrom(
+      opts.catalogVoiceId,
+      userId,
+      cut.audio,
+      cut.clipTranscript,
+      pace
+    );
+    rememberPreparedReference(
+      preparedReferenceKey(cloneId, opts.voiceId, {
+        omnivoice_ref_path: uploaded.path,
+        omnivoice_ref_transcript: cut.clipTranscript,
+        omnivoice_pace: pace,
+      }),
+      prepared
+    );
+    return prepared;
+  }
+  return preparedFrom(opts.catalogVoiceId, userId, cut.audio, cut.clipTranscript, pace);
 }
