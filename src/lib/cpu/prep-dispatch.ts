@@ -68,7 +68,6 @@ import {
   frozenScriptPrefix,
   frozenSectionsPath,
   loadFrozenScript,
-  parseFrozenSectionsJson,
   uploadIdFromContentPath,
   type FrozenScript,
 } from "@/lib/tts/frozen-script";
@@ -117,8 +116,6 @@ export interface PrepOpeningState {
   /** Whether window 0 emitted at least one section. */
   priorHadContent: boolean;
 }
-
-const EMPTY_CHAPTERS: ChaptersDocument = { version: 1, source: "heading-lines", chapters: [] };
 
 export function prepOpeningSectionsPath(jobId: string): string {
   return `${frozenScriptPrefix(jobId)}/${PREP_OPENING_SECTIONS_NAME}`;
