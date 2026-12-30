@@ -159,7 +159,7 @@ describe("modal cpu contract", () => {
     expect(docker).not.toContain("snapshot_download");
     expect(docker).not.toContain("fastapi==");
     expect(once).toContain("CPU_RUNNER");
-    for (const kind of ["master", "whisper", "concat", "extract"]) {
+    for (const kind of ["master", "whisper", "concat", "extract", "prep"]) {
       expect(readFileSync(path.join(process.cwd(), "src/lib/cpu/runner.ts"), "utf8")).toContain(
         `"${kind}"`
       );

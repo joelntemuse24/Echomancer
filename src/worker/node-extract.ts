@@ -8,6 +8,12 @@
  * stripped, tsx loader kept), so a heap cap the process was started
  * with still applies. `EXTRACT_CHILD_MEMORY_MB` sets an explicit V8
  * old-space cap on top of that.
+ *
+ * Placement lives in `src/lib/cpu/extract-dispatch.ts`: under
+ * `CPU_RUNNER=modal` only tiny plain text reaches this pool (structured
+ * formats and large text dispatch to Modal instead), so the
+ * `EXTRACT_NODE_CONCURRENCY=1` warm-child queue never serialises a burst
+ * of uploads. Under a local runner everything parses here.
  */
 
 import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
