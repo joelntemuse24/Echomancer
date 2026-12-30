@@ -246,6 +246,7 @@ function serialPackInput(input: BuildFrozenScriptInput): FrozenPrepPackInput {
     evenFanout: input.evenFanout,
     normalizeTitles: input.normalizeTitles,
     packProvider: input.packProvider,
+    kokoroSectionPlan: input.kokoroSectionPlan,
     pdfStoragePath: input.pdfStoragePath,
     prepWindowWords: input.prepWindowWords,
   };

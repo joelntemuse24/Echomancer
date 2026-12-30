@@ -12,7 +12,7 @@ import { resetClientSearchForTests } from "@/lib/nav/client-search";
 import { PlaybackProvider } from "@/components/playback-provider";
 import PlayerPage from "./page";
 import { hlsEventPlaylist } from "@/lib/player/live-playlist";
-import { liveSessionAttached } from "@/lib/player/live-session";
+import { liveSessionAttached, releaseLiveSession, syncLivePlayback } from "@/lib/player/live-session";
 import { markAutoplayIntent } from "@/lib/player/autoplay-intent";
 
 const JOB = "resume-book";
@@ -1531,8 +1531,11 @@ function installLiveBook() {
     })),
   });
   let holdLast: Promise<void> | undefined;
+  let playlistHold: Promise<void> | undefined;
+  let releasePlaylistHold: (() => void) | undefined;
   let missing = false;
   let requested = 0;
+  let playlists = 0;
   class Buffer extends EventTarget {
     mode = "sequence";
     timestampOffset = 0;
@@ -1560,6 +1563,8 @@ function installLiveBook() {
   });
   liveFixture = async (url) => {
     if (url.endsWith(".m3u8")) {
+      playlists++;
+      if (playlistHold) await playlistHold;
       return new Response(hlsEventPlaylist([0, 1, 2].map((index) => ({
         uri: "live/" + index + ".mp3", seconds: 20,
       })), 100, jobBody.status === "ready"));
@@ -1580,6 +1585,15 @@ function installLiveBook() {
     },
     fail: () => { missing = true; },
     requested: () => requested,
+    playlists: () => playlists,
+    holdPlaylists: () => {
+      playlistHold = new Promise<void>((resolve) => { releasePlaylistHold = resolve; });
+      return () => {
+        playlistHold = undefined;
+        releasePlaylistHold?.();
+        releasePlaylistHold = undefined;
+      };
+    },
   };
 }
 
@@ -1736,5 +1750,108 @@ describe("live seek through the player page", () => {
     expect(screen.getByText("That audio isn't ready yet.")).toBeTruthy();
     expect(element.currentTime).toBe(55);
     expect(puts.at(-1)?.positionSeconds).toBe(55);
+  });
+
+  it("keeps the clock on the live element without re-attaching on playhead renders", async () => {
+    const { element, playlists } = await livePlayer();
+    expect(liveSessionAttached(element)).toBe(true);
+    const before = playlists();
+    for (const at of [10, 15, 20, 25, 30, 35]) {
+      element.currentTime = at;
+      await emit(element, "timeupdate");
+    }
+    await settle();
+    // Playhead renders must not re-run the live attach: each re-run queues
+    // another playlist sync behind the appends, starving them, and its
+    // cleanup discards the audioUrl update that tells the page the element
+    // is on the live timeline (the clock then clips to the first part).
+    // One watch-ahead sync may append the next segment as the playhead
+    // nears the buffered end; a re-attach per render would fetch per emit.
+    expect(playlists() - before).toBeLessThanOrEqual(1);
+    expect(screen.getByTestId("play-clock").textContent).toBe("0:35");
+  });
+
+  it("keeps the clock on the live element while page state still holds the section URL", async () => {
+    const fixture = installLiveBook();
+    const unhold = fixture.holdPlaylists();
+    await openPlayer();
+    const element = audio();
+    // The page seeded the first part file and its live attach is still
+    // waiting on the held playlist.
+    expect(element.src).toContain("/sections/0000.mp3");
+    // Invalidate that attach (as a release would), then put the same
+    // element on the live timeline directly. Page audioUrl still names
+    // the part file: the clock must follow the element, not clip to the
+    // part's 20 s span.
+    releaseLiveSession(element);
+    unhold();
+    const result = await syncLivePlayback({
+      audio: element,
+      playlistUrl: `/api/storage/audiobooks/${JOB}/live.m3u8`,
+      jobId: JOB,
+      resumeAt: 0,
+      play: false,
+      listenerPaused: true,
+    });
+    expect(result.attached).toBe(true);
+    expect(liveSessionAttached(element)).toBe(true);
+    // Hold the playlist again so the page's own attach cannot catch
+    // audioUrl up before the assertion: page state still names the part.
+    const unholdAgain = fixture.holdPlaylists();
+    element.currentTime = 35;
+    await emit(element, "timeupdate");
+    expect(screen.getByTestId("play-clock").textContent).toBe("0:35");
+    unholdAgain();
+    await settle();
+  });
+
+  function setupLiveTranscript(timingDuration: number) {
+    transcriptDoc = {
+      blocks: [
+        { id: "p1", kind: "paragraph", level: 1, text: "Wait. Now go.", charStart: 0, charEnd: 13, sectionIndex: 0 },
+        { id: "p2", kind: "paragraph", level: 1, text: "Later part.", charStart: 15, charEnd: 26, sectionIndex: 1 },
+        { id: "p3", kind: "paragraph", level: 1, text: "Last part.", charStart: 28, charEnd: 38, sectionIndex: 2 },
+      ],
+      charCount: 38,
+      sections: [
+        { index: 0, charStart: 0, charEnd: 14, durationSeconds: 20, startSeconds: 0,
+          sentences: [{ start: 0, weight: 5, pauseAfter: 0 }, { start: 6, weight: 7, pauseAfter: 0 }] },
+        { index: 1, charStart: 15, charEnd: 27, durationSeconds: 20, startSeconds: 20, sentences: [{ start: 0, weight: 11, pauseAfter: 0 }] },
+        { index: 2, charStart: 28, charEnd: 38, durationSeconds: 20, startSeconds: 40, sentences: [{ start: 0, weight: 10, pauseAfter: 0 }] },
+      ],
+    };
+    transcriptTiming = {
+      durationSeconds: timingDuration,
+      cues: [{ start: 0, seconds: 0 }, { start: 6, seconds: 16 }],
+    };
+  }
+
+  it("uses measured sentence onsets on the live timeline", async () => {
+    setupLiveTranscript(20);
+    const { element } = await livePlayer();
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    expect(transcriptTimingRequests).toBeGreaterThan(0);
+    const highlight = () => document.querySelector("[data-active-sentence]")?.textContent;
+    // Weight-model onset for "Now go." is ~8.3 s; the measured onset is
+    // 16 s, so at 12 s the measured highlight still sits on "Wait.".
+    element.currentTime = 12;
+    await emit(element, "timeupdate");
+    expect(highlight()).toBe("Wait.");
+    element.currentTime = 16;
+    await emit(element, "timeupdate");
+    expect(highlight()).toBe("Now go.");
+  });
+
+  it("ignores measured onsets from a different-length take on the live timeline", async () => {
+    setupLiveTranscript(10);
+    const { element } = await livePlayer();
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    element.currentTime = 12;
+    await emit(element, "timeupdate");
+    // Timing describes a 10 s take; the live part is 20 s, so the
+    // weight-model highlight (sentence two by 12 s) stands.
+    expect(document.querySelector("[data-active-sentence]")?.textContent).toBe("Now go.");
   });
 });

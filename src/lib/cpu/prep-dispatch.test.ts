@@ -39,7 +39,7 @@ import {
   buildAndPersistFrozenScript,
   shutdownFrozenPrepWorker,
 } from "@/lib/tts/frozen-script";
-import { downloadFile, fileExists } from "@/lib/storage";
+import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { USER_A, resetDatabase, seedJob, seedUpload } from "@/test/harness";
 
 interface PostedBody {
@@ -541,6 +541,98 @@ describe("windowed prep on Modal", () => {
       const ordered = [...byTitle.entries()].sort((a, b) => a[1] - b[1]);
       expect(ordered.map(([title]) => title)).toEqual(["Chapter 1", "Chapter 2", "Chapter 3"]);
       expect(ordered.map(([, index]) => index)).toEqual([0, 1, 2]);
+    } finally {
+      await close(live.server);
+      server = null;
+    }
+  }, 60_000);
+
+  it("keeps the opening as the full pack prefix when the background row never claims", async () => {
+    // Single-pass book: the container's opening dispatch packs the capped
+    // prefix into staging; the background row is accepted but never
+    // adopted, so `finishPack` falls back to the orchestrator. The
+    // fallback must repack from the raw text through the identical
+    // pipeline: repacking from the staging speakable rebuilds units
+    // with the stored outline's pairs, which differ here because the
+    // stored outline is invalid and the container resolved (rebuilt)
+    // chapters instead — a different partition, which the by-index
+    // swap would seam-repeat/skip.
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "5000";
+    const jobId = "prep-opening-full-seam";
+    const live = await listen(async (body) => {
+      if (body.taskId === prepOpeningTaskId(jobId) && body.ownerToken) {
+        void runCpuTask(body.taskId, { adoptOwner: body.ownerToken }).catch(() => undefined);
+      }
+      return { status: 202, json: { ok: true, accepted: true } };
+    });
+    server = live.server;
+    process.env.MODAL_CPU_URL = live.url;
+    const paras: string[] = [];
+    for (let chapter = 1; chapter <= 3; chapter++) {
+      paras.push(`Chapter ${chapter}`);
+      for (let para = 0; para < 14; para++) {
+        paras.push(
+          `Chapter ${chapter} paragraph ${para} continues the story past the harbour wall and the old lighthouse road.`
+        );
+      }
+    }
+    const pdfStoragePath = await seedUpload({
+      id: "prep-opening-full-seam-upload",
+      userId: USER_A,
+      text: paras.join("\n\n"),
+    });
+    // Invalid stored outline (no chapters): the container rebuilds it
+    // from the headings; a speakable-only repack would not.
+    await uploadFile(
+      "pdfs/prep-opening-full-seam-upload",
+      "chapters.json",
+      Buffer.from(JSON.stringify({ version: 1, source: "heading-lines", chapters: [] }), "utf8"),
+      "application/json"
+    );
+    const input = {
+      pdfStoragePath,
+      maxChars: 300,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    };
+    try {
+      await seedJob({ id: jobId, userId: USER_A, pdfStoragePath });
+      const built = await buildAndPersistFrozenScript(jobId, input);
+      expect(built.finishPack).toBeDefined();
+      expect(built.sections.length).toBeGreaterThanOrEqual(8);
+      const full = await built.finishPack!;
+      await built.persist;
+      expect(live.posts().map((body) => body.taskId)).toEqual([
+        prepOpeningTaskId(jobId),
+        prepBackgroundTaskId(jobId),
+      ]);
+      // The full pack begins with the exact opening texts, and the two
+      // together cover the speakable exactly once: contiguous ranges,
+      // no gap or overlap at the seam.
+      expect(full.sections.slice(0, built.sections.length).map((s) => s.text)).toEqual(
+        built.sections.map((s) => s.text)
+      );
+      expect(full.sections[0]!.charStart).toBe(0);
+      for (let i = 1; i < full.sections.length; i++) {
+        expect(full.sections[i]!.charStart).toBe(full.sections[i - 1]!.charEnd);
+      }
+      // Every speakable word appears exactly once across the full
+      // pack, in order (section texts are packer-normalized joins, so
+      // word sequence — not raw slices — is the partition property).
+      const wordsOf = (text: string) => text.split(/\s+/).filter(Boolean);
+      expect(full.sections.flatMap((s) => wordsOf(s.text))).toEqual(wordsOf(full.speakable));
+      expect(full.sections[built.sections.length]!.charStart).toBe(
+        built.sections.at(-1)!.charEnd
+      );
+
+      // And the fallback pack is the local single-pass pack, byte for byte.
+      delete process.env.CPU_RUNNER;
+      const localBuilt = await buildAndPersistFrozenScript(`${jobId}-local`, input);
+      const localFull = localBuilt.finishPack ? await localBuilt.finishPack : localBuilt;
+      await localBuilt.persist;
+      expect(full.sections).toEqual(localFull.sections);
     } finally {
       await close(live.server);
       server = null;

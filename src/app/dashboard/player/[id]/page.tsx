@@ -99,6 +99,7 @@ import { useJobBookmarks } from "@/hooks/use-job-bookmarks";
 import { usePlaybackResume } from "@/hooks/use-playback-resume";
 import { type JobBookmark } from "@/lib/player/bookmarks";
 import {
+  RESUME_EDGE_SECONDS,
   RESUME_SAVE_INTERVAL_MS,
   absoluteBookmarkSeconds,
   availableBookSeconds,
@@ -929,7 +930,8 @@ function PlayerPageInner({ id }: { id: string }) {
   const readSnapshot = (reason: ResumeSaveReason) => {
     const audio = audioRef.current;
     if (liveSeekInFlightRef.current || pendingChapterSeekRef.current?.persistOnLand) return null;
-    const onSection = Boolean(audioUrlRef.current?.includes("/sections/"));
+    const onSection =
+      Boolean(audioUrlRef.current?.includes("/sections/")) && !liveSessionAttached(audio);
     const sectionIndex = onSection ? segmentIndexRef.current : null;
     const pending = pendingChapterSeekRef.current;
     const current = jobRef.current;
@@ -1507,7 +1509,8 @@ function PlayerPageInner({ id }: { id: string }) {
         const sought = lastRequestedSeekRef.current;
         const seekPending = sought != null && Math.abs(audio.currentTime - sought) > 1.5;
         if (!droppedSeekHoldRef.current && !seekPending) {
-          const onSection = Boolean(audioUrlRef.current?.includes("/sections/"));
+          const onSection =
+            Boolean(audioUrlRef.current?.includes("/sections/")) && !liveSessionAttached(audio);
           const next = bookTimeFromElement({
             mode: onSection ? "section" : "full",
             elementSeconds: audio.currentTime,
@@ -1621,6 +1624,7 @@ function PlayerPageInner({ id }: { id: string }) {
     const onCanPlay = () => {
       clearNoticeIfHealthy();
       consumePending();
+      ensurePendingExpiryRef.current();
       const mayStart = !pendingChapterSeekRef.current?.persistOnLand;
       // A just-created book's one automatic start. Arming playAfterLoad at
       // consume time makes the branch below fire it; the second branch is
@@ -2076,19 +2080,35 @@ function PlayerPageInner({ id }: { id: string }) {
     const segment = readyTranscriptSegments.get(index);
     return segment ? transcriptTimingKey(id, index, segment.path, segment.durationSeconds) : null;
   };
-  const currentTimingKey = onLiveTranscript || activeIndex == null ? null : timingKey(activeIndex);
-  const nextTimingKey = onLiveTranscript || activeIndex == null ? null : timingKey(activeIndex + 1);
+  const currentTimingKey = activeIndex == null ? null : timingKey(activeIndex);
+  const nextTimingKey = activeIndex == null ? null : timingKey(activeIndex + 1);
   const timings = useTranscriptTiming(id, activeIndex, currentTimingKey,
     activeIndex == null ? null : activeIndex + 1, nextTimingKey);
   const timedTranscript = useMemo(() => {
-    // Published live parts can retain an older take after a section is replaced.
-    if (!playbackDoc || isStreamMode || onLiveTranscript) return playbackDoc;
+    if (!playbackDoc || isStreamMode) return playbackDoc;
     return {
       ...playbackDoc,
       sections: playbackDoc.sections.map((section) => {
         const segment = readyTranscriptSegments.get(section.index);
         const timing = segment && timings[transcriptTimingKey(id, section.index, segment.path, segment.durationSeconds)];
         if (!timing || timing.cues.some((cue) => cue.start >= section.charEnd - section.charStart)) return section;
+        // Published live parts can retain an older take after a section
+        // is replaced, while timing is measured on the current section
+        // file. On the live timeline only trust cues measured from the
+        // same-length take the listener is hearing: the live part's
+        // seconds are the section clock's duration here (EXTINF on the
+        // parts doc, the row hint otherwise), and a replacement take of
+        // the same text lands on a different length. Off the live
+        // timeline the element plays that very section file, so the
+        // cues always describe the audio.
+        if (
+          onLiveTranscript &&
+          typeof section.durationSeconds === "number" &&
+          section.durationSeconds > 0 &&
+          Math.abs(timing.durationSeconds - section.durationSeconds) > RESUME_EDGE_SECONDS
+        ) {
+          return section;
+        }
         return { ...section, timing };
       }),
     };
@@ -2120,7 +2140,12 @@ function PlayerPageInner({ id }: { id: string }) {
     visit(job?.chapters ?? null);
     return furthest;
   }, [job?.chapters]);
-  const onSectionFile = Boolean(audioUrl?.includes("/sections/"));
+  // The element is the truth for which timeline is playing: the live
+  // session points it at its own source directly, ahead of this page's
+  // audioUrl state catching up. Reading the section mode off the state
+  // alone clips the live book clock to the current part's length.
+  const elementLive = liveSessionAttached(audioRef.current);
+  const onSectionFile = Boolean(audioUrl?.includes("/sections/")) && !elementLive;
   const bookClock =
     onSectionFile && sectionOnBookClock(spans, segmentIndex) && !isStreamMode;
   const chaining =
@@ -2137,9 +2162,15 @@ function PlayerPageInner({ id }: { id: string }) {
   // file's (or 0), so the pending book target is the committed position.
   // Reading it here keeps the clock and chapter label on the target instead
   // of flickering to the section start.
-  const pendingBookSeconds = pendingChapterSeekRef.current?.bookSeconds;
+  const pendingSeekNow = pendingChapterSeekRef.current;
+  const pendingBookSeconds = pendingSeekNow?.bookSeconds;
   const bookNow =
-    typeof pendingBookSeconds === "number" && pendingBookSeconds > 0.05
+    typeof pendingBookSeconds === "number" &&
+    pendingBookSeconds > 0.05 &&
+    // A section-local pending seek stranded by the live attach can never
+    // land (consumePending leaves it for the section file it replaced);
+    // the live element's own clock is the position while it is attached.
+    !(elementLive && pendingSeekNow?.sectionIndex != null)
       ? pendingBookSeconds
       : bookClock
         ? bookTimeFromElement({
@@ -2817,9 +2848,28 @@ function PlayerPageInner({ id }: { id: string }) {
       play: playing && !listenerPausedRef.current,
       listenerPaused: listenerPausedRef.current,
     }).then((result) => {
+      // The element is already playing this source. Page state must catch
+      // up even when this run was superseded by a newer poll, or the
+      // section-mode reads below keep treating the live element as the
+      // part file it replaced. The ready handoff decision stays behind
+      // the stopped check: it reads the job this run started with.
+      // The element-src match is the navigation guard: this page
+      // instance is reused across book ids on the one shared element,
+      // and a seed for the new book re-points the element before any
+      // token bump lands, so a late completion for the old book must
+      // not overwrite the new book's source.
+      if (
+        liveAttachToken(audio) === token &&
+        liveSessionAttached(audio) &&
+        result.attached &&
+        result.url &&
+        samePlaybackSource(audio.getAttribute("src") || audio.src, result.url) &&
+        audioUrlRef.current !== result.url
+      ) {
+        setAudioUrl(result.url);
+      }
       if (stopped || liveAttachToken(audio) !== token || !liveSessionAttached(audio)) return;
       if (!result.attached || !result.url) return;
-      if (audioUrlRef.current !== result.url) setAudioUrl(result.url);
       if (liveSeekInFlightRef.current || seekRequest !== liveSeekRequestRef.current) return;
       const decision = liveReadyTransition({
         transport: result.transport,
