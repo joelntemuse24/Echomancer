@@ -51,7 +51,7 @@ function sentences(count: number): TimedWord[] {
   let at = 0.3;
   for (let s = 0; s < count; s++) {
     for (let i = 0; i < 5; i++) {
-      words.push({ word: "s" + (s + 1) + "w" + (i + 1) + (i === 4 ? "." : ""), start: at, end: at + 0.35 });
+      words.push({ word: (i === 0 ? "S" : "s") + (s + 1) + "w" + (i + 1) + (i === 4 ? "." : ""), start: at, end: at + 0.35 });
       at += i === 4 ? 1.15 : 0.4;
     }
   }
@@ -107,7 +107,10 @@ async function close(server: Server): Promise<void> {
 
 beforeEach(async () => {
   await resetDatabase();
-  setOmniVoiceWordTranscriberForTests(async () => ({ text: "heard words", words: sentences(6) }));
+  setOmniVoiceWordTranscriberForTests(async () => ({
+    text: sentences(6).map((word) => word.word).join(" "),
+    words: sentences(6),
+  }));
   setOmniVoicePaceMeasurerForTests(async () => 0.9);
 });
 
@@ -146,7 +149,7 @@ describe("clone reference cut on the CPU fleet", () => {
       `SELECT id, omnivoice_ref_path, omnivoice_ref_transcript, omnivoice_pace FROM cloned_voices ORDER BY id`
     );
     const [fleetRow, localRow] = rows;
-    expect(fleetRow.omnivoice_ref_path).toBe("clones/fleet-clone/omnivoice-ref-v6.mp3");
+    expect(fleetRow.omnivoice_ref_path).toBe("clones/fleet-clone/omnivoice-ref-v7.mp3");
     expect(fleetRow.omnivoice_ref_transcript).toBe(localRow.omnivoice_ref_transcript);
     expect(fleetRow.omnivoice_pace).toBe(localRow.omnivoice_pace);
 
@@ -168,7 +171,7 @@ describe("clone reference cut on the CPU fleet", () => {
     try {
       const prepared = await ensureOmniVoiceReference({ catalogVoiceId: "clone:refused-clone", voiceId: VOICE });
       expect(fleet.posts()).toBe(1);
-      expect(prepared.transcript).toContain("s1w1");
+      expect(prepared.transcript).toContain("S1w1");
       const [task] = await query<{ status: string }>(`SELECT status FROM cpu_tasks`);
       expect(task.status).toBe("cancelled");
     } finally {
@@ -199,7 +202,7 @@ describe("clone reference cut on the CPU fleet", () => {
         voiceId: VOICE,
       });
       expect(fleet.posts()).toBe(1);
-      expect(prepared.transcript).toContain("s1w1");
+      expect(prepared.transcript).toContain("S1w1");
       const [task] = await query<{ status: string; lease_expires_at: number | null }>(
         `SELECT status, lease_expires_at FROM cpu_tasks`
       );

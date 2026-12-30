@@ -10,14 +10,18 @@ import { resetDatabase } from "@/test/harness";
 import { probeOmniVoiceAudioDuration } from "@/lib/tts/omnivoice-silence";
 import {
   ensureOmniVoiceReference,
+  OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE,
+  OMNIVOICE_REFERENCE_UNVERIFIED_MESSAGE,
+  OMNIVOICE_REFERENCE_VERSION,
   prepareCloneReferenceForUse,
   prepareOwnedOmniVoiceReference,
+  referenceTranscriptMatches,
   resetOmniVoiceReferenceCacheForTests,
   setOmniVoicePaceMeasurerForTests,
   setOmniVoiceWordTranscriberForTests,
   type OmniVoicePrepared,
 } from "@/lib/tts/omnivoice-reference";
-import type { TimedWord } from "@/lib/tts/omnivoice-align";
+import { referenceWindowForWords, type TimedWord } from "@/lib/tts/omnivoice-align";
 
 const VOICE = "fish-ref";
 
@@ -45,16 +49,24 @@ function toneWav(seconds: number, rate = 8000): Buffer {
   return Buffer.concat([header, data]);
 }
 
+/**
+ * Six five-word sentences: sentence-initial words capitalised, each sentence
+ * closed with a full stop, so the whole list is one valid reference span.
+ */
 function timedWords(): TimedWord[] {
+  const sentenceWord = (label: string, n: number): string => {
+    const initial = (n - 1) % 5 === 0;
+    return `${initial ? label[0]!.toUpperCase() + label.slice(1) : label}${n}${n % 5 === 0 ? "." : ""}`;
+  };
   const spoken = Array.from({ length: 20 }, (_, i) => ({
-    word: `spoken${i + 1}`,
+    word: sentenceWord("spoken", i + 1),
     start: 0.2 + i * 0.42,
     end: 0.5 + i * 0.42,
   }));
-  const later = Array.from({ length: 8 }, (_, i) => ({
-    word: `later${i + 1}`,
-    start: 11 + i * 0.15,
-    end: 11.1 + i * 0.15,
+  const later = Array.from({ length: 10 }, (_, i) => ({
+    word: sentenceWord("later", i + 1),
+    start: 9.0 + i * 0.18,
+    end: 9.12 + i * 0.18,
   }));
   return [...spoken, ...later];
 }
@@ -84,7 +96,8 @@ function sentencesFrom(count: number): TimedWord[] {
   for (let s = 0; s < count; s++) {
     for (let i = 0; i < 5; i++) {
       words.push({
-        word: "s" + (s + 1) + "w" + (i + 1) + (i === 4 ? "." : ""),
+        word:
+          (i === 0 ? "S" : "s") + (s + 1) + "w" + (i + 1) + (i === 4 ? "." : ""),
         start: at,
         end: at + 0.35,
       });
@@ -103,7 +116,10 @@ describe("stored OmniVoice reference", () => {
     const transcribe = vi.fn(async () => {
       started();
       await release;
-      return { text: "spoken words", words: timedWords() };
+      return {
+        text: timedWords().map((word) => word.word).join(" "),
+        words: timedWords(),
+      };
     });
     setOmniVoiceWordTranscriberForTests(transcribe);
 
@@ -115,12 +131,13 @@ describe("stored OmniVoice reference", () => {
     const [prepared] = await Promise.all([book, prep, repeated]);
     const later = await ensureOmniVoiceReference({ catalogVoiceId: "clone:selected-clone", voiceId: VOICE });
 
-    expect(transcribe).toHaveBeenCalledTimes(1);
+    // One alignment plus one verification of the cut, shared by all callers.
+    expect(transcribe).toHaveBeenCalledTimes(2);
     expect(later).toEqual(prepared);
     expect(later.transcript).toContain("spoken20");
   });
 
-  it("retries alignment for a book joining a speculative miss without storing the trim", async () => {
+  it("retries alignment for a book joining a speculative miss without storing anything", async () => {
     await resetDatabase();
     const id = "selection-miss";
     const catalogVoiceId = `clone:${id}`;
@@ -137,8 +154,13 @@ describe("stored OmniVoice reference", () => {
       .mockImplementationOnce(async () => {
         expect(await queryOne(`SELECT omnivoice_ref_path FROM cloned_voices WHERE id = ?`, [id]))
           .toMatchObject({ omnivoice_ref_path: null });
-        expect(await getFileMetadata(`clones/${id}/omnivoice-ref.mp3`)).toBeNull();
+        expect(await getFileMetadata(`clones/${id}/omnivoice-ref-v7.mp3`)).toBeNull();
         return { text: "spoken words", words: timedWords() };
+      })
+      // The book's verification of its cut hears the same whole span.
+      .mockResolvedValue({
+        text: timedWords().map((word) => word.word).join(" "),
+        words: timedWords(),
       });
     setOmniVoiceWordTranscriberForTests(transcribe);
 
@@ -149,7 +171,8 @@ describe("stored OmniVoice reference", () => {
     const [prepared] = await Promise.all([book, prep]);
 
     expect(prepared.transcript).toContain("spoken20");
-    expect(transcribe).toHaveBeenCalledTimes(3);
+    // Two speculative align attempts, one book alignment, one verification.
+    expect(transcribe).toHaveBeenCalledTimes(4);
   });
 
   it("skips foreign and deleted clones before reference preparation", async () => {
@@ -187,16 +210,17 @@ describe("stored OmniVoice reference", () => {
       catalogVoiceId: "clone:long-clone",
       voiceId: VOICE,
     });
-    expect(calls).toBe(1);
+    // One alignment and one verification re-transcription of the cut.
+    expect(calls).toBe(2);
     expect(first.audio.equals(source)).toBe(false);
     const duration = await probeOmniVoiceAudioDuration(first.audio);
     expect(duration).not.toBeNull();
-    // The sample is under the 20 s ceiling, so every word is kept; only the
-    // 0.2 s of silence before the first word and the tail after the last go.
+    // Every word is inside the ceiling, so every word is kept; the clip adds
+    // lead-in and release padding (half the neighbouring silence) around them.
     const timed = timedWords();
     const spokenSpan = timed[timed.length - 1]!.end - timed[0]!.start;
     expect(duration!).toBeGreaterThan(spokenSpan - 0.2);
-    expect(duration!).toBeLessThan(spokenSpan + 0.2);
+    expect(duration!).toBeLessThan(spokenSpan + 1);
     // The transcript is exactly the words inside the cut, in cut order.
     expect(first.transcript.split(/\s+/)).toEqual(timed.map((word) => word.word));
     expect(first.speed).toBe(1);
@@ -221,7 +245,7 @@ describe("stored OmniVoice reference", () => {
       catalogVoiceId: "clone:long-clone",
       voiceId: VOICE,
     });
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
     expect(second.transcript).toBe(first.transcript);
 
     await execute(`UPDATE cloned_voices SET reference_transcript = ? WHERE id = ?`, [
@@ -232,53 +256,61 @@ describe("stored OmniVoice reference", () => {
       catalogVoiceId: "clone:long-clone",
       voiceId: VOICE,
     });
-    expect(calls).toBe(2);
+    expect(calls).toBe(4);
   });
 
-  it("keeps a whole sample when it has no word timings to pick from", async () => {
+  it("rejects a sample with no word timings instead of sending it whole", async () => {
     await resetDatabase();
     const source = toneWav(4);
     await seed("short-clone", "sample.wav", source, "already short");
     setOmniVoiceWordTranscriberForTests(async () => ({ text: "already short", words: [] }));
-    const prepared = await ensureOmniVoiceReference({
-      catalogVoiceId: "clone:short-clone",
-      voiceId: VOICE,
-    });
-    expect(prepared.audio.equals(source)).toBe(true);
-    expect(prepared.transcript).toBe("already short");
-    expect(prepared.speed).toBe(1);
+    await expect(
+      ensureOmniVoiceReference({ catalogVoiceId: "clone:short-clone", voiceId: VOICE })
+    ).rejects.toThrowError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
+    const row = await queryOne<{ omnivoice_ref_path: string | null }>(
+      `SELECT omnivoice_ref_path FROM cloned_voices WHERE id = ?`,
+      ["short-clone"]
+    );
+    expect(row?.omnivoice_ref_path).toBeNull();
   });
 
-  it("stores a whisper transcript when the clone has none", async () => {
+  it("stores a heard transcript when the clone has none", async () => {
     await resetDatabase();
-    const source = toneWav(4);
+    const source = toneWav(12);
     await seed("empty-clone", "sample.wav", source, null);
-    setOmniVoiceWordTranscriberForTests(async () => ({
-      text: "heard on the sample",
-      words: [],
-    }));
+    const heardText = timedWords().map((word) => word.word).join(" ");
+    setOmniVoiceWordTranscriberForTests(async () => ({ text: heardText, words: timedWords() }));
     const prepared: OmniVoicePrepared = await ensureOmniVoiceReference({
       catalogVoiceId: "clone:empty-clone",
       voiceId: VOICE,
     });
-    expect(prepared.transcript).toBe("heard on the sample");
-    expect(prepared.audio.equals(source)).toBe(true);
+    expect(prepared.transcript).toBe(heardText);
+    expect(prepared.audio.equals(source)).toBe(false);
     const row = await queryOne<{ reference_transcript: string }>(
       `SELECT reference_transcript FROM cloned_voices WHERE id = ?`,
       ["empty-clone"]
     );
-    expect(row?.reference_transcript).toBe("heard on the sample");
+    expect(row?.reference_transcript).toBe(heardText);
   });
 
   it("rebuilds when the sample path changes", async () => {
     await resetDatabase();
-    await seed("swap-clone", "sample.wav", toneWav(4), "first sample");
-    setOmniVoiceWordTranscriberForTests(async () => ({ text: "first sample", words: [] }));
+    await seed("swap-clone", "sample.wav", toneWav(12), "first sample");
+    let calls = 0;
+    setOmniVoiceWordTranscriberForTests(async () => {
+      calls += 1;
+      return {
+        text: timedWords().map((word) => word.word).join(" "),
+        words: timedWords(),
+      };
+    });
     await ensureOmniVoiceReference({
       catalogVoiceId: "clone:swap-clone",
       voiceId: VOICE,
     });
-    const next = toneWav(3);
+    const rebuiltAt = calls;
+    expect(rebuiltAt).toBeGreaterThan(0);
+    const next = toneWav(12);
     await uploadFile("clones/swap-clone", "next.wav", next, "audio/wav");
     await execute(`UPDATE cloned_voices SET sample_storage_path = ? WHERE id = ?`, [
       "clones/swap-clone/next.wav",
@@ -288,27 +320,29 @@ describe("stored OmniVoice reference", () => {
       catalogVoiceId: "clone:swap-clone",
       voiceId: VOICE,
     });
-    expect(prepared.audio.equals(next)).toBe(true);
-    expect(prepared.transcript).toBe("first sample");
+    expect(calls).toBeGreaterThan(rebuiltAt);
+    expect(prepared.audio.equals(next)).toBe(false);
+    expect(prepared.transcript).toBe(timedWords().map((word) => word.word).join(" "));
   });
 
-  it("retries a cold align once and then keeps the proportional trim", async () => {
+  it("rejects when alignment produces no words instead of trimming by proportion", async () => {
     await resetDatabase();
     const source = toneWav(24);
     const stored = Array.from({ length: 40 }, (_, i) => `guess${i + 1}`).join(" ");
     await seed("miss-clone", "sample.wav", source, stored);
     setOmniVoiceWordTranscriberForTests(async () => null);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const prepared = await ensureOmniVoiceReference({
-      catalogVoiceId: "clone:miss-clone",
-      voiceId: VOICE,
-    });
-    expect(prepared.audio.length).toBeGreaterThan(128);
-    expect(prepared.transcript.split(/\s+/).length).toBeGreaterThan(0);
-    expect(prepared.transcript.split(/\s+/).length).toBeLessThan(40);
+    await expect(
+      ensureOmniVoiceReference({ catalogVoiceId: "clone:miss-clone", voiceId: VOICE })
+    ).rejects.toThrowError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
     expect(warn.mock.calls.some((call) => String(call[0]).includes("proportional trim"))).toBe(
-      true
+      false
     );
+    const row = await queryOne<{ omnivoice_ref_path: string | null }>(
+      `SELECT omnivoice_ref_path FROM cloned_voices WHERE id = ?`,
+      ["miss-clone"]
+    );
+    expect(row?.omnivoice_ref_path).toBeNull();
     warn.mockRestore();
   });
 
@@ -331,8 +365,9 @@ describe("stored OmniVoice reference", () => {
       catalogVoiceId: "clone:retry-clone",
       voiceId: VOICE,
     });
-    expect(calls).toBe(2);
-    expect(prepared.transcript.startsWith("spoken1")).toBe(true);
+    // Failed align, successful align, verification of the cut.
+    expect(calls).toBe(3);
+    expect(prepared.transcript.startsWith("Spoken1")).toBe(true);
   });
 
   it("rebuilds a stored cut that has no pace", async () => {
@@ -360,7 +395,8 @@ describe("stored OmniVoice reference", () => {
       catalogVoiceId: "clone:stale-clone",
       voiceId: VOICE,
     });
-    expect(calls).toBe(2);
+    // Two builds, each one alignment plus one verification.
+    expect(calls).toBe(4);
     const row = await queryOne<{ omnivoice_pace: number }>(
       `SELECT omnivoice_pace FROM cloned_voices WHERE id = ?`,
       ["stale-clone"]
@@ -371,11 +407,20 @@ describe("stored OmniVoice reference", () => {
   describe("pace against the whole sample", () => {
     async function seedLong(id: string) {
       const words = sentencesFrom(30);
-      await seed(id, "sample.wav", toneWav(words[words.length - 1]!.end + 1), "stored words");
-      setOmniVoiceWordTranscriberForTests(async () => ({
-        text: words.map((word) => word.word).join(" "),
-        words,
-      }));
+      const duration = words[words.length - 1]!.end + 1;
+      await seed(id, "sample.wav", toneWav(duration), "stored words");
+      const clip = referenceWindowForWords(words, { sampleEndSec: duration })!;
+      // Odd calls are alignments of the whole sample; even calls are the
+      // verification re-transcription of the cut, which hears only the clip.
+      let calls = 0;
+      setOmniVoiceWordTranscriberForTests(async () => {
+        calls += 1;
+        const heardWords = calls % 2 === 0 ? clip.words : words;
+        return {
+          text: heardWords.map((word) => word.word).join(" "),
+          words: heardWords,
+        };
+      });
       return words;
     }
 
@@ -471,7 +516,10 @@ describe("stored OmniVoice reference", () => {
         await resetDatabase();
         const words = sentencesFrom(sentences);
         await seed("short-clone", "sample.wav", toneWav(words[words.length - 1]!.end + 0.8), "stored");
-        setOmniVoiceWordTranscriberForTests(async () => ({ text: "x", words }));
+        setOmniVoiceWordTranscriberForTests(async () => ({
+          text: words.map((word) => word.word).join(" "),
+          words,
+        }));
         const measure = vi.fn(async () => 0.5);
         setOmniVoicePaceMeasurerForTests(measure);
         const prepared = await ensureOmniVoiceReference({ catalogVoiceId: "clone:short-clone", voiceId: VOICE });
@@ -481,6 +529,193 @@ describe("stored OmniVoice reference", () => {
         expect(prepared.transcript.split(/\s+/)).toHaveLength(5 * sentences);
       }
     });
+  });
+
+  it("rejects a sample with no sentence end instead of cutting at a word", async () => {
+    await resetDatabase();
+    const words: TimedWord[] = Array.from({ length: 8 }, (_, i) => ({
+      word: (i === 0 ? "No" : "no") + `pen${i + 1}`,
+      start: 0.3 + i * 0.4,
+      end: 0.6 + i * 0.4,
+    }));
+    await seed("word-clone", "sample.wav", toneWav(5), "stored words");
+    setOmniVoiceWordTranscriberForTests(async () => ({
+      text: words.map((word) => word.word).join(" "),
+      words,
+    }));
+    await expect(
+      ensureOmniVoiceReference({ catalogVoiceId: "clone:word-clone", voiceId: VOICE })
+    ).rejects.toThrowError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
+  });
+
+  it("starts at the next sentence when the sample begins mid-sentence", async () => {
+    await resetDatabase();
+    const words: TimedWord[] = [
+      { word: "and", start: 0.3, end: 0.6 },
+      { word: "then", start: 0.65, end: 0.9 },
+      { word: "goes.", start: 0.95, end: 1.3 },
+      { word: "Now", start: 2.1, end: 2.4 },
+      { word: "we", start: 2.45, end: 2.7 },
+      { word: "speak", start: 2.75, end: 3.0 },
+      { word: "clearly.", start: 3.05, end: 3.35 },
+      { word: "More", start: 4.15, end: 4.45 },
+      { word: "words", start: 4.5, end: 4.75 },
+      { word: "follow.", start: 4.8, end: 5.1 },
+    ];
+    const stored = words.map((word) => word.word).join(" ");
+    await seed("mid-clone", "sample.wav", toneWav(6), stored);
+    const clip = referenceWindowForWords(words, { sampleEndSec: 6, storedTranscript: stored })!;
+    let calls = 0;
+    setOmniVoiceWordTranscriberForTests(async () => {
+      calls += 1;
+      const heardWords = calls % 2 === 0 ? clip.words : words;
+      return { text: heardWords.map((word) => word.word).join(" "), words: heardWords };
+    });
+    const prepared = await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:mid-clone",
+      voiceId: VOICE,
+    });
+    expect(prepared.transcript).toBe("Now we speak clearly. More words follow.");
+  });
+
+  it("rejects a cut whose re-transcription clearly does not match", async () => {
+    await resetDatabase();
+    await seed("mismatch-clone", "sample.wav", toneWav(12), "stored words");
+    let calls = 0;
+    setOmniVoiceWordTranscriberForTests(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          text: timedWords().map((word) => word.word).join(" "),
+          words: timedWords(),
+        };
+      }
+      return { text: "Totally unrelated spoken words here", words: [] };
+    });
+    await expect(
+      ensureOmniVoiceReference({ catalogVoiceId: "clone:mismatch-clone", voiceId: VOICE })
+    ).rejects.toThrowError(OMNIVOICE_NO_COMPLETE_SENTENCE_MESSAGE);
+    const row = await queryOne<{ omnivoice_ref_path: string | null }>(
+      `SELECT omnivoice_ref_path FROM cloned_voices WHERE id = ?`,
+      ["mismatch-clone"]
+    );
+    expect(row?.omnivoice_ref_path).toBeNull();
+  });
+
+  it("accepts a cut whose re-transcription differs only slightly", async () => {
+    await resetDatabase();
+    await seed("tolerant-clone", "sample.wav", toneWav(12), "stored words");
+    let calls = 0;
+    setOmniVoiceWordTranscriberForTests(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          text: timedWords().map((word) => word.word).join(" "),
+          words: timedWords(),
+        };
+      }
+      const heard = timedWords()
+        .map((word, i) => (i === 9 ? "spokenX" : word.word.replace(/\.$/, "")))
+        .join(" ")
+        .toUpperCase();
+      return { text: heard, words: [] };
+    });
+    const prepared = await ensureOmniVoiceReference({
+      catalogVoiceId: "clone:tolerant-clone",
+      voiceId: VOICE,
+    });
+    expect(prepared.transcript).toBe(timedWords().map((word) => word.word).join(" "));
+  });
+
+  it("rejects without blaming the clip when re-transcription is unavailable", async () => {
+    await resetDatabase();
+    await seed("unverified-clone", "sample.wav", toneWav(12), "stored words");
+    let calls = 0;
+    setOmniVoiceWordTranscriberForTests(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          text: timedWords().map((word) => word.word).join(" "),
+          words: timedWords(),
+        };
+      }
+      return null;
+    });
+    await expect(
+      ensureOmniVoiceReference({ catalogVoiceId: "clone:unverified-clone", voiceId: VOICE })
+    ).rejects.toThrowError(OMNIVOICE_REFERENCE_UNVERIFIED_MESSAGE);
+  });
+
+  it("matches re-transcriptions by normalised words, endpoints included", () => {
+    expect(referenceTranscriptMatches("Hello brave world.", "hello BRAVE world")).toBe(true);
+    expect(referenceTranscriptMatches("Hello brave world.", "Hello brave new world")).toBe(
+      false
+    );
+    expect(referenceTranscriptMatches("Hello brave world.", "Brave world.")).toBe(false);
+    expect(referenceTranscriptMatches("Hello brave world.", "Hello brave new")).toBe(false);
+    expect(referenceTranscriptMatches("Hello brave world.", "")).toBe(false);
+    expect(referenceTranscriptMatches("", "Hello brave world.")).toBe(false);
+  });
+
+  it("tolerates ASR filler and split/merged words at the edges, not missing edge words", () => {
+    // A leading filler the transcriber heard around the sentence is dropped.
+    expect(
+      referenceTranscriptMatches("Hello brave world.", "Um, hello brave world")
+    ).toBe(true);
+    expect(
+      referenceTranscriptMatches("Hello brave world.", "Uh hello brave world um")
+    ).toBe(true);
+    // ...but only around a clip whose edge words are actually present.
+    expect(referenceTranscriptMatches("Hello brave world.", "Um brave world")).toBe(false);
+    expect(referenceTranscriptMatches("Hello brave world.", "Hello brave um")).toBe(false);
+    // A split first or last word is one word, not two errors.
+    expect(
+      referenceTranscriptMatches("Something bright shines.", "Some thing bright shines")
+    ).toBe(true);
+    expect(
+      referenceTranscriptMatches("Hello brave world.", "Hello brave wor ld")
+    ).toBe(true);
+    // A merged pair at an edge is the same two words.
+    expect(
+      referenceTranscriptMatches("Hello brave new world.", "Hello brave newworld")
+    ).toBe(true);
+    expect(
+      referenceTranscriptMatches("New world order.", "Newworld order")
+    ).toBe(true);
+    expect(referenceTranscriptMatches("New world order.", "Newworld")).toBe(false);
+    // A merely similar edge word is still a different start or end.
+    expect(
+      referenceTranscriptMatches("Hello brave world.", "Jello brave world")
+    ).toBe(false);
+    expect(
+      referenceTranscriptMatches("Hello brave world.", "Hello brave words")
+    ).toBe(false);
+  });
+
+  it("bumps the stored reference version so v7 rebuilds older clips", async () => {
+    expect(OMNIVOICE_REFERENCE_VERSION).toBe(7);
+    await resetDatabase();
+    await seed("version-clone", "sample.wav", toneWav(12), "stored words");
+    setOmniVoiceWordTranscriberForTests(async () => ({
+      text: timedWords().map((word) => word.word).join(" "),
+      words: timedWords(),
+    }));
+    await ensureOmniVoiceReference({ catalogVoiceId: "clone:version-clone", voiceId: VOICE });
+    const row = await queryOne<{ omnivoice_ref_path: string }>(
+      `SELECT omnivoice_ref_path FROM cloned_voices WHERE id = ?`,
+      ["version-clone"]
+    );
+    expect(row?.omnivoice_ref_path).toBe("clones/version-clone/omnivoice-ref-v7.mp3");
+  });
+
+  it("has no silence-fraction fallback helpers left to cut with", async () => {
+    const mod = (await import("@/lib/tts/omnivoice-silence")) as Record<string, unknown>;
+    expect(mod.trimOmniVoiceReference).toBeUndefined();
+    expect(mod.transcriptForCut).toBeUndefined();
+    expect(mod.referenceKeepWindow).toBeUndefined();
+    expect(mod.speechSeconds).toBeUndefined();
+    expect(typeof mod.detectSilenceSpans).toBe("function");
+    expect(typeof mod.silenceSpansFromDetectLog).toBe("function");
   });
 
   it("waits for the worker to accept a reference even when this process has no OmniVoice URL", async () => {

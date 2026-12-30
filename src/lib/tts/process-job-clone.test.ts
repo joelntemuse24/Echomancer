@@ -60,6 +60,32 @@ async function seedCloneJob(text: string) {
   await seedCloneVoice();
 }
 
+/**
+ * The frozen script, once its deferred persist has landed.
+ *
+ * The first tick packs an opening prefix and persists `sections.json`
+ * detached (`deferPersist` in `runClaimedTick`), so section 0 speech can
+ * start before the whole-book pack and its two uploads finish. A tick that
+ * then parks the book on a clone hold returns without awaiting that persist
+ * (the "packs" case), and so does a tick that rendered the head sections and
+ * then held on the next one (the "continuous prose" case). Either way the
+ * persist keeps running in this process and lands shortly after the tick
+ * returns; production is safe either way because the pack is deterministic
+ * and the next claim reloads `sections.json` or rebuilds it. Poll for it
+ * instead of reading a file the detached persist has not written yet — under
+ * full-suite load the tick can return before the uploads land, which made
+ * the prose test read `null` here while passing alone.
+ */
+async function loadFrozenScriptWhenPersisted() {
+  let frozen = await loadFrozenScript(JOB_ID);
+  for (let i = 0; i < 500 && !frozen; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    frozen = await loadFrozenScript(JOB_ID);
+  }
+  expect(frozen).not.toBeNull();
+  return frozen!;
+}
+
 /** A stored clone row and its sample object. */
 async function seedCloneVoice() {
   const { uploadFile } = await import("@/lib/storage");
@@ -75,12 +101,23 @@ async function seedCloneVoice() {
     ]),
     "audio/wav"
   ).catch(() => undefined);
+  // A current v7 reference is already stored, as it is for a clone whose
+  // reference was built at creation. These tests drive dispatch given a
+  // prepared reference; the cut itself is covered in omnivoice-reference.test.ts.
+  await uploadFile(
+    "clones/saved",
+    "omnivoice-ref-v7.mp3",
+    Buffer.concat([Buffer.from("ID3"), Buffer.alloc(4096, 1)]),
+    "audio/mpeg"
+  ).catch(() => undefined);
   await execute(
     `INSERT OR REPLACE INTO cloned_voices
        (id, user_id, fish_voice_id, title, sample_storage_path, state,
-        model, reference_transcript)
-     VALUES (?, ?, ?, ?, ?, 'trained', 's2.1-pro-base', 'the sample words')`,
-    [CLONE_ID.slice("clone:".length), SIGNED_IN_A, "clone-ref", "Test Clone", samplePath]
+        model, reference_transcript, omnivoice_ref_path, omnivoice_ref_transcript,
+        omnivoice_pace, omnivoice_ref_sample_path, omnivoice_ref_source_transcript)
+     VALUES (?, ?, ?, ?, ?, 'trained', 's2.1-pro-base', 'the sample words',
+        'clones/saved/omnivoice-ref-v7.mp3', 'the sample words', 1, ?, 'the sample words')`,
+    [CLONE_ID.slice("clone:".length), SIGNED_IN_A, "clone-ref", "Test Clone", samplePath, samplePath]
   );
 }
 
@@ -370,7 +407,7 @@ describe("clone provider pinning", () => {
     vi.stubGlobal("fetch", fetchMock);
     await processTakehomeTick(JOB_ID, { sectionsPerTick: 1 });
 
-    const frozen = (await loadFrozenScript(JOB_ID))!;
+    const frozen = await loadFrozenScriptWhenPersisted();
     const first = frozen.sections[0]!.text;
     if (legacy) {
       expect(first.length).toBeGreaterThan(1000);
@@ -435,7 +472,9 @@ describe("clone provider pinning", () => {
     expect(OMNIVOICE_OPENING_SECTION_CHARS).toBe(300);
     expect(next.text.length).toBeLessThanOrEqual(OMNIVOICE_SECOND_SECTION_CHARS);
     // Every word of the book is still spoken exactly once, in order.
-    const frozen = (await loadFrozenScript(JOB_ID))!;
+    // Section 1 timed out, so the tick held the book and returned before
+    // its deferred frozen-script persist landed; wait for that persist.
+    const frozen = await loadFrozenScriptWhenPersisted();
     expect(frozen.sections.map(({ text }) => text).join(" ").replace(/\s+/g, " ")).toBe(
       `${prose} ${paragraph}`.replace(/\s+/g, " ")
     );

@@ -76,6 +76,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
@@ -137,6 +142,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
@@ -221,6 +231,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     vi.stubGlobal(
@@ -267,6 +282,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     const audio = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(32, 1)]).toString("base64");
@@ -393,6 +413,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     const cap = vi.spyOn(omniSilence, "capOmniVoicePauses");
@@ -544,6 +569,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
@@ -577,6 +607,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     const seen: Array<string | undefined> = [];
@@ -610,6 +645,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     let release: (() => void) | undefined;
@@ -672,6 +712,11 @@ describe("OmniVoice is the default clone engine", () => {
       sample_storage_path: "clones/saved/sample.wav",
       reference_transcript: "the spoken text of the sample",
       user_id: "user_a",
+      omnivoice_ref_path: "clones/saved/omnivoice-ref-v7.mp3",
+      omnivoice_ref_transcript: "the spoken text of the sample",
+      omnivoice_pace: 1,
+      omnivoice_ref_sample_path: "clones/saved/sample.wav",
+      omnivoice_ref_source_transcript: "the spoken text of the sample",
     });
     vi.mocked(downloadFile).mockResolvedValue(Buffer.from("reference-bytes"));
     vi.mocked(execute).mockImplementation(async (sql: unknown) => {

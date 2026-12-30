@@ -3,13 +3,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   capOmniVoicePauses,
+  detectSilenceSpans,
   omnivoiceSectionCacheText,
   omnivoiceSilenceFilter,
+  silenceSpansFromDetectLog,
   OMNIVOICE_EDGE_DB,
   OMNIVOICE_EDGE_LEAD_SEC,
   OMNIVOICE_EDGE_TAIL_SEC,
-  OMNIVOICE_REFERENCE_MAX_SEC,
-  referenceKeepWindow,
 } from "@/lib/tts/omnivoice-silence";
 
 function toneWav(
@@ -131,22 +131,28 @@ describe("OmniVoice section cache text", () => {
   });
 });
 
-describe("OmniVoice reference keep window (no word timings)", () => {
-  it("sends a sample at or under the 20 s ceiling whole", () => {
-    expect(OMNIVOICE_REFERENCE_MAX_SEC).toBe(20);
-    expect(referenceKeepWindow(20, [])).toBeNull();
-  });
-
-  it("cuts a longer sample on the last silence before the ceiling", () => {
-    const window = referenceKeepWindow(40, [
-      { start: 8, end: 8.5 },
-      { start: 17.5, end: 18 },
-      { start: 24, end: 24.5 },
+describe("OmniVoice reference silence spans", () => {
+  it("parses silencedetect spans, closing an open span at the duration", () => {
+    const log = [
+      "[silencedetect @ 0x0] silence_start: 1.2",
+      "[silencedetect @ 0x0] silence_end: 2.3 | silence_duration: 1.1",
+      "[silencedetect @ 0x0] silence_start: 4",
+    ].join("\n");
+    expect(silenceSpansFromDetectLog(log, 5)).toEqual([
+      { start: 1.2, end: 2.3 },
+      { start: 4, end: 5 },
     ]);
-    expect(window).toEqual({ start: 0, end: 17.5 });
   });
 
-  it("cuts at the ceiling when there is no silence to cut on", () => {
-    expect(referenceKeepWindow(40, [])).toEqual({ start: 0, end: 20 });
+  it("measures the silence between tones", async () => {
+    const source = toneWav([
+      { sec: 0.5, hz: 220 },
+      { sec: 0.6, hz: 0 },
+      { sec: 0.5, hz: 330 },
+    ]);
+    const spans = await detectSilenceSpans(source, 1.6);
+    expect(
+      spans.some((span) => span.start >= 0.4 && span.start <= 0.65 && span.end >= 1.0)
+    ).toBe(true);
   });
 });
