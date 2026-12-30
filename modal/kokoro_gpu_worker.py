@@ -352,7 +352,9 @@ def _authorized(request: Request) -> bool:
     # spread too, and it costs 2.68x an L4, so it stays off the list. Each
     # GPU type keeps its own memory snapshot; the first A10 boot may load
     # rather than restore, and that is still shorter than an empty L4 queue.
-    gpu=["L4", "A10"],
+    # T4 is fp32-capable and cheaper than L4/A10, expanding the fallback pool
+    # when L4/A10 queues are congested.
+    gpu=["L4", "A10", "T4"],
     cpu=2,
     memory=8192,
     timeout=180,
@@ -402,6 +404,7 @@ class GpuSpeaker:
                 "Kokoro on the L4 needs a CUDA torch build; this image has none"
             )
         self.device = "cuda"
+        self._gpu_model = str(torch.cuda.get_device_name(0) or "")
         self._snap_mono = time.monotonic()
         self.engine = SowellEngine()
         self.engine.load(Path(PACK), Path(MANIFEST), device=self.device)
@@ -465,15 +468,46 @@ class GpuSpeaker:
         snap = getattr(self, "_snap_mono", None)
         now = time.monotonic()
         self.boot = "restored" if isinstance(snap, float) and now + 0.5 < snap else "unknown"
+        # Post-restore timing for the response headers: the caller subtracts
+        # this from its wall clock, so queue time is logged separately.
+        self.restore_s = (
+            max(0.0, time.monotonic() - self._snap_mono)
+            if isinstance(snap, float)
+            else 0.0
+        )
+        self._gpu_model = getattr(self, "_gpu_model", "") or ""
         self.gate = threading.BoundedSemaphore(1)
 
         def _touch_cuda() -> None:
             import torch
 
+            try:
+                self._gpu_model = (
+                    str(torch.cuda.get_device_name(0) or "")
+                    if torch.cuda.is_available()
+                    else ""
+                )
+            except Exception:
+                self._gpu_model = getattr(self, "_gpu_model", "") or ""
             torch.cuda.synchronize()
 
         self._gpu.submit(_touch_cuda, timeout=60)
-        print(f"[kokoro-gpu] boot={self.boot} device={self.device}", flush=True)
+        print(
+            f"[kokoro-gpu] boot={self.boot} device={self.device} "
+            f"restore_s={self.restore_s} gpu={self._gpu_model}",
+            flush=True,
+        )
+
+    def _modal_headers(self) -> dict[str, str]:
+        """Restore time and placed GPU for the HTTP response."""
+        try:
+            restore_ms = int(round(self.restore_s * 1000))
+        except (AttributeError, TypeError, ValueError):
+            restore_ms = 0
+        return {
+            "x-modal-restore-ms": str(restore_ms),
+            "x-modal-gpu": str(getattr(self, "_gpu_model", "") or ""),
+        }
 
     @modal.fastapi_endpoint(method="POST", docs=False)
     def speak(self, item: dict, request: Request):
@@ -495,7 +529,10 @@ class GpuSpeaker:
         # job create send that ping so a cold queue starts before section 0.
         # Section 0 joins an in-flight warm and then posts the opening text.
         if item.get("warm") is True:
-            return {"ok": True, "state": "warm", "device": self.device}
+            return JSONResponse(
+                {"ok": True, "state": "warm", "device": self.device},
+                headers=self._modal_headers(),
+            )
         text = str(item.get("text") or "")
         if not text.strip() or len(text) > MAX_CHARS:
             return JSONResponse({"ok": False, "error": "text cap"}, status_code=400)
@@ -591,6 +628,9 @@ class GpuSpeaker:
                 # contract identical to the CPU fleet so checked synthesis accepts it.
                 headers["x-kokoro-runtime"] = "torch"
                 headers["x-kokoro-engine"] = "gpu"
+                modal_headers = self._modal_headers()
+                headers["x-modal-restore-ms"] = modal_headers["x-modal-restore-ms"]
+                headers["x-modal-gpu"] = modal_headers["x-modal-gpu"]
                 job_id = str(item.get("jobId") or "")[:80]
                 section = item.get("sectionIndex")
                 print(

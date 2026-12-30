@@ -93,7 +93,56 @@ export type OmniVoiceWarmOutcome = {
   callId?: string;
   /** When the container answered (HTTP Date when sane), else when the reply settled. */
   answeredAt: number;
+  /** Client wall clock for the POST, when it was sent. */
+  totalMs?: number;
+  /** Container restore time from `x-modal-restore-ms`, when the image sends it. */
+  restoreMs?: number;
+  /** Placed GPU from `x-modal-gpu`, when the image sends it. */
+  gpu?: string;
+  /** Render wall time from `x-sowell-wall-ms`, when present. */
+  execMs?: number;
+  /** Queue estimate: total minus restore (minus exec when present). */
+  queueEstMs?: number;
 };
+
+/**
+ * Modal queue estimate: total wall clock minus the container's restore
+ * (and render wall time when the response carries it), so queue time is
+ * logged separately from restore time.
+ */
+export function warmQueueEstMs(
+  totalMs: number,
+  restoreMs?: number,
+  execMs?: number
+): number | undefined {
+  if (execMs !== undefined && Number.isFinite(execMs)) {
+    return Math.max(0, Math.round(totalMs - execMs - (restoreMs ?? 0)));
+  }
+  if (restoreMs !== undefined && restoreMs > 0) {
+    return Math.max(0, Math.round(totalMs - restoreMs));
+  }
+  return undefined;
+}
+
+function warmTiming(response: Response, postedAt: number) {
+  const totalMs = Math.max(0, Date.now() - postedAt);
+  const restoreRaw = response.headers.get("x-modal-restore-ms")?.trim();
+  const restoreValue = restoreRaw ? Number(restoreRaw) : NaN;
+  const restoreMs =
+    Number.isFinite(restoreValue) && restoreValue >= 0 ? Math.round(restoreValue) : undefined;
+  const execRaw = response.headers.get("x-sowell-wall-ms")?.trim();
+  const execValue = execRaw ? Number(execRaw) : NaN;
+  const execMs =
+    Number.isFinite(execValue) && execValue >= 0 ? Math.round(execValue) : undefined;
+  const gpu = response.headers.get("x-modal-gpu")?.trim() || undefined;
+  return {
+    totalMs,
+    restoreMs,
+    gpu,
+    execMs,
+    queueEstMs: warmQueueEstMs(totalMs, restoreMs, execMs),
+  };
+}
 
 /**
  * Whether Vercel can hand a warm to the take-home worker.
@@ -161,13 +210,16 @@ export async function postOmniVoiceWarm(
     });
     const callId = modalCallId(response);
     const answeredAt = responseAnsweredAt(response, postedAt, Date.now());
-    if (response.status === 401) return { result: "unconfigured", callId, answeredAt };
-    if (response.status === 429) return { result: "busy", callId, answeredAt };
-    if (response.status === 200 || response.status === 422) return { result: "ready", callId, answeredAt };
-    return { result: "unreachable", callId, answeredAt };
+    const timing = warmTiming(response, postedAt);
+    if (response.status === 401) return { result: "unconfigured", callId, answeredAt, ...timing };
+    if (response.status === 429) return { result: "busy", callId, answeredAt, ...timing };
+    if (response.status === 200 || response.status === 422)
+      return { result: "ready", callId, answeredAt, ...timing };
+    return { result: "unreachable", callId, answeredAt, ...timing };
   } catch (err) {
-    if (isTimeout(err)) return { result: "timeout", answeredAt: Date.now() };
-    return { result: "unreachable", answeredAt: Date.now() };
+    const totalMs = Math.max(0, Date.now() - postedAt);
+    if (isTimeout(err)) return { result: "timeout", answeredAt: Date.now(), totalMs };
+    return { result: "unreachable", answeredAt: Date.now(), totalMs };
   }
 }
 
@@ -302,7 +354,15 @@ function ensureHoldLoop(slot: Slot, userId: string): void {
         slot.sent += 1;
         const ping = postOmniVoiceWarm(slot.env, slot.fetchImpl, PING_TIMEOUT_MS).then(
           (pingResult) => {
-            logOmniVoiceWarm({ userId, phase: "ping", result: pingResult.result });
+            logOmniVoiceWarm({
+              userId,
+              phase: "ping",
+              result: pingResult.result,
+              total_ms: pingResult.totalMs,
+              restore_ms: pingResult.restoreMs,
+              queue_est_ms: pingResult.queueEstMs,
+              gpu: pingResult.gpu,
+            });
           },
           () => {
             logOmniVoiceWarm({ userId, phase: "ping", result: "unreachable" });
@@ -385,7 +445,16 @@ export function beginOmniVoicePrewarm(
   );
   void outcome.then(async (row) => {
     const result = row.result;
-    logOmniVoiceWarm({ userId, phase: "post", result, hasCallId: Boolean(row.callId) });
+    logOmniVoiceWarm({
+      userId,
+      phase: "post",
+      result,
+      hasCallId: Boolean(row.callId),
+      total_ms: row.totalMs ?? Date.now() - postedAt,
+      restore_ms: row.restoreMs,
+      queue_est_ms: row.queueEstMs,
+      gpu: row.gpu,
+    });
     void recordOmniVoiceWarm(userId, result, postedAt, row.callId);
     if (slots.get(userId) === slot) slot.inflight = null;
     if (slot.released || slot.joined || result !== "ready") {

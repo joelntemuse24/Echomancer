@@ -122,10 +122,35 @@ def test_the_l4_is_never_kept_warm() -> None:
     at = text[:start].rindex("@app.cls(")
     decorators = text[at:start]
     assert "min_containers=0" in decorators
-    assert 'gpu=["L4", "A10"]' in decorators
+    assert 'gpu=["L4", "A10", "T4"]' in decorators
     assert 'gpu=["L4", "A10", "L40S"]' not in decorators
+    # T4 is fp32-capable and cheaper than L4/A10, so it widens the fallback
+    # pool when L4/A10 queues are congested.
+    assert "T4 is fp32-capable and cheaper than L4/A10" in decorators
     # A short idle, so a book that does not use the GPU leaves nothing behind.
     assert "scaledown_window=scaledown_seconds()" in decorators
+
+
+def test_gpu_warm_and_speak_report_restore_and_gpu_headers() -> None:
+    text = worker()
+    block = gpu_class_block()
+    # Post-restore enter tracks how long the restore took and which GPU
+    # Modal placed, so the caller can log queue separately from restore.
+    open_gate = block[block.index("def open_gate(") : block.index("def _modal_headers(")]
+    assert "self.restore_s" in open_gate
+    assert "time.monotonic() - self._snap_mono" in open_gate
+    assert "self._gpu_model" in open_gate
+    assert "torch.cuda.get_device_name(0)" in open_gate
+    assert "int(round(self.restore_s * 1000))" in text
+    assert '"x-modal-restore-ms"' in block
+    assert '"x-modal-gpu"' in block
+    # Both the warm reply and a spoken section carry the headers.
+    warm = block[block.index('if item.get("warm") is True:') :]
+    warm = warm[: warm.index("text = str(item.get")]
+    assert "JSONResponse(" in warm
+    assert "_modal_headers()" in warm
+    assert 'headers["x-modal-restore-ms"]' in block
+    assert 'headers["x-modal-gpu"]' in block
 
 
 def test_l4_fleet_has_no_container_ceiling() -> None:

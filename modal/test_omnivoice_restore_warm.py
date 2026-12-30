@@ -291,7 +291,12 @@ def test_restore_warm_keeps_the_synthetic_clip_out_of_the_prompt_cache(
     warm_branch = source[
         source.index("if is_warm_request(body):") : source.index("try:\n            if is_pace_request")
     ]
-    assert "return {\"ok\": True, \"warm\": True" in warm_branch
+    assert '"ok": True' in warm_branch
+    assert '"warm": True' in warm_branch
+    assert "JSONResponse(" in warm_branch
+    assert '"restore_ms"' in warm_branch
+    assert '"gpu"' in warm_branch
+    assert "_modal_headers()" in warm_branch
     assert "generate" not in warm_branch
     assert "_restore_warm" not in warm_branch
 
