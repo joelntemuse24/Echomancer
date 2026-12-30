@@ -1,0 +1,13 @@
+✓ Created objects.
+├── ✓ Uploaded /workspace/ech216/ech216-src/modal/omnivoice_worker.py
+├── ✓ Uploaded PythonPackage:omnivoice_kernels
+├── ✓ Uploaded PythonPackage:omnivoice_contract, 
+│   PythonPackage:omnivoice_delivery, PythonPackage:omnivoice_kernels
+└── ✓ Created Function OmniVoiceWorker.*.
+    └── OmniVoiceWorker.synthesize_batch -> 
+        https://ntemusejoel--echomancer-omnivoice-omnivoiceworker-synthe-6a9e54.
+        us-east.modal.run (unauthenticated)
+✓ Deployment skipped: no changes detected! ⏭️
+
+View Deployment: 
+https://modal.com/apps/ntemusejoel/main/deployed/echomancer-omnivoice

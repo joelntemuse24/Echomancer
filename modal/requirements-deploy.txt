@@ -1,0 +1,15 @@
+# Deploy-time Python dependencies for `modal deploy` on a CI runner.
+#
+# `modal deploy` imports the worker module locally before uploading it, so
+# module-scope imports in modal/*_worker.py must resolve on the runner, not
+# just inside the Modal image:
+#
+#   modal            the CLI itself
+#   fastapi[standard]  cpu_worker, sowell_worker and kokoro_gpu_worker import
+#                    `fastapi.Request` at module scope (same pin as the
+#                    worker images)
+#   numpy            omnivoice_delivery (imported by omnivoice_worker) does
+#                    `import numpy as np` at module scope
+modal==1.6.1
+fastapi[standard]==0.115.6
+numpy==1.26.4

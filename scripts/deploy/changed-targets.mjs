@@ -19,7 +19,7 @@ class CommandError extends Error {
   }
 }
 
-function safeCommandError(label, error) {
+export function safeCommandError(label, error) {
   if (error instanceof CommandError) return new CommandError(label, error.category, error.exitCode);
   const exitCode = Number.isInteger(error?.status) && error.status >= 0 ? error.status : undefined;
   // CLI diagnostics may contain credentials. Use their content only to select a fixed category.

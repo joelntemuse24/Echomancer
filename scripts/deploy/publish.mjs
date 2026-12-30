@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { computeInputs, readLive, rootDir, run, summary, targets, wrangler } from './changed-targets.mjs';
+import { computeInputs, readLive, rootDir, run, safeCommandError, summary, targets, wrangler } from './changed-targets.mjs';
 
 const gitSha = /^[a-f0-9]{40}$/;
 const workerVersion = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -27,8 +27,14 @@ function cleanOutput(output) {
 }
 
 function modalHost(url, target) {
-  const match = /^https:\/\/([a-z0-9-]+)\.modal\.run\/?$/.exec(url);
+  // Modal 1.6.1 reports regional hosts (<label>.<region>.modal.run, e.g.
+  // us-east) as well as the older bare <label>.modal.run. Exactly one label
+  // plus at most one region label may precede modal.run: extra labels,
+  // suffixes, paths, queries, ports, and userinfo all fail this anchored
+  // pattern, as do non-https URLs.
+  const match = /^https:\/\/([a-z0-9-]+)(?:\.([a-z0-9-]+))?\.modal\.run\/?$/.exec(url);
   if (!match || !dnsLabel.test(match[1])) return false;
+  if (match[2] !== undefined && !dnsLabel.test(match[2])) return false;
   const separator = match[1].indexOf('--');
   if (separator < 1 || !dnsLabel.test(match[1].slice(0, separator))) return false;
   const prefix = `${target.app}-`;
@@ -36,22 +42,124 @@ function modalHost(url, target) {
   return label.startsWith(prefix) && label.length > prefix.length;
 }
 
+function normalizeEndpointMethod(name) {
+  return name.trim().replace(/\.$/, '').toLowerCase().replace(/[._]/g, '-');
+}
+
+export function modalDeploymentSkipped(output) {
+  if (typeof output !== 'string') return false;
+  return /Deployment skipped:\s*no\s+changes\s+detected\b/i.test(cleanOutput(output));
+}
+
+// Strip Rich tree decoration (indentation, box-drawing markers, and the
+// leading check mark) from one output line, leaving its text content.
+function stripTree(line) {
+  let text = line.replace(/^\s+/, '');
+  for (;;) {
+    const stripped = text.replace(/^[│├└┌─┬─✓]+[ \t]*/, '');
+    if (stripped === text) return text;
+    text = stripped.replace(/^\s+/, '');
+  }
+}
+
+function isUrlFragment(token) {
+  return token === ''
+    || /^https?:?\/?\/?$/.test(token)
+    || (/^https:\/\/[a-z0-9.\-]*$/.test(token) && !token.endsWith('.modal.run'));
+}
+
+// Read the first whitespace-separated token starting at `initial`, joining
+// continuation lines while it is still a URL fragment. Rich wraps a long
+// line by breaking it across indented lines with no separator, so fragments
+// join directly; a completed token (one ending in .modal.run, or any token
+// that is not a plausible fragment, such as one carrying a path, query, or
+// userinfo) is returned as-is for modalHost to accept or reject.
+function readWrappedUrl(initial, lines, nextIndex) {
+  let joined = (initial ?? '').trim();
+  let index = nextIndex;
+  for (;;) {
+    const token = joined.split(/\s+/)[0] ?? '';
+    if (token && !isUrlFragment(token)) return token;
+    if (index >= lines.length) return token;
+    const next = lines[index];
+    if (!next.trim() || !/^[ \t│]/.test(next)) return token;
+    const content = stripTree(next);
+    if (/^(?:Created (?:Function|web)\b|✓|View Deployment\b|App deployed\b)/.test(content)) return token;
+    joined += content.trimStart();
+    index++;
+  }
+}
+
 export function modalEndpoint(output, target) {
   const text = cleanOutput(output);
   const urls = new Set();
-  // A Rich row may wrap at the arrow or inside the URL. Only continuation
-  // lines can be joined, and the displayed method must match the target.
+  const add = (url) => {
+    if (url && modalHost(url, target)) urls.add(new URL(url).origin);
+  };
+  // Older format: "Created web function <method> => <url>" and "Created web
+  // endpoint for <Class.method> => <url>". A Rich row may wrap at the arrow
+  // or inside the URL. Only continuation lines can be joined, and the
+  // displayed method must match the target.
   const rows = text.split(/(?=Created web (?:function|endpoint for)\b)/);
   for (const record of rows) {
     const match = /^Created web (?:function|endpoint for)\s+([\w.]+)\s*=>\s*(?:│[ \t]+)?([^\r\n]*(?:\r?\n[ \t│]+[^\r\n]*)*)/.exec(record);
-    if (!match || match[1].toLowerCase().replace(/[._]/g, '-') !== target.endpoint) continue;
+    if (!match || normalizeEndpointMethod(match[1]) !== target.endpoint) continue;
     let joined = '';
     for (const line of match[2].split(/\r?\n[ \t│]+/)) {
       joined += line.replace(/[ \t]*│$/, '');
       const [url] = joined.split(/\s+/);
       if (/^(?:https:\/\/[a-z0-9.-]*|https?:?\/?\/?)$/.test(url) && !url.endsWith('.modal.run')) continue;
-      if (modalHost(url, target)) urls.add(new URL(url).origin);
+      add(url);
       break;
+    }
+  }
+  // Modal 1.6.1 tree format. A plain function prints its method on the
+  // "Created Function" line and the URL alone on the next indented child
+  // line; a class method prints a wildcard "Created Function <Class>.*."
+  // line whose child names the concrete "<Class.method> ->" and the URL
+  // (possibly wrapped across indented lines) below it. An unwrapped deploy
+  // may keep the arrow and URL on the method line itself.
+  const lines = text.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index++) {
+    const line = stripTree(lines[index]);
+    const created = /^Created Function\s+(\S+)(?:\s+(.*))?$/.exec(line);
+    if (created) {
+      const method = created[1];
+      const rest = (created[2] ?? '').trim();
+      const arrow = /^(?:->|=>)\s*(.*)$/.exec(rest);
+      if (arrow) {
+        if (normalizeEndpointMethod(method) === target.endpoint) add(readWrappedUrl(arrow[1], lines, index + 1));
+        continue;
+      }
+      if (rest && /^https?:\/\//.test(rest)) {
+        if (normalizeEndpointMethod(method) === target.endpoint) add(readWrappedUrl(rest, lines, index + 1));
+        continue;
+      }
+      if (rest || method.includes('*') || normalizeEndpointMethod(method) !== target.endpoint) continue;
+      // The URL is a child line of this function. Scan indented child lines
+      // until the next top-level row; a child method arrow belongs to the
+      // class case and is handled when that line is reached.
+      for (let child = index + 1; child < lines.length; child++) {
+        const raw = lines[child];
+        if (!raw.trim()) break;
+        const childLine = stripTree(raw);
+        if (/^(?:Created (?:Function|web)\b|App deployed\b|Deployment skipped\b|View Deployment\b)/.test(childLine)) break;
+        if (!/^[ \t│└├]/.test(raw)) break;
+        const childArrow = /^([\w.*]+)\s*(?:->|=>)\s*(.*)$/.exec(childLine);
+        if (childArrow) break;
+        const urlAt = childLine.indexOf('https://');
+        const httpAt = childLine.indexOf('http://');
+        const at = urlAt >= 0 ? urlAt : httpAt;
+        if (at < 0) continue;
+        add(readWrappedUrl(childLine.slice(at), lines, child + 1));
+        break;
+      }
+      continue;
+    }
+    if (/^Created web\b/.test(line)) continue; // handled by the older-format pass above
+    const childArrow = /^([\w.*]+)\s*(?:->|=>)\s*(.*)$/.exec(line);
+    if (childArrow && normalizeEndpointMethod(childArrow[1]) === target.endpoint) {
+      add(readWrappedUrl(childArrow[2], lines, index + 1));
     }
   }
   if (urls.size !== 1) {
@@ -70,12 +178,32 @@ function extractEndpoint(output, target, fallback) {
   throw new PublishError('Could not identify the production extract URL.');
 }
 
+// Report a failed stage with its safe command category (for example
+// "CLI error (exit 1)" or "CLI setup error") when the failure came from a
+// provider command, instead of only "<label> failed.". Raw CLI stderr and
+// messages may contain credentials, so they are never included: commands run
+// through changed-targets carry a category from a fixed list, and anything
+// else exec-shaped is reclassified through safeCommandError, which selects
+// a category from stderr without reproducing it.
+function stageError(label, error) {
+  if (error instanceof PublishError) return error;
+  const category = typeof error?.category === 'string' ? error.category.trim() : '';
+  if (category && /^[A-Za-z][A-Za-z ]{0,48}$/.test(category)) {
+    const exitCode = Number.isInteger(error?.exitCode) ? error.exitCode
+      : Number.isInteger(error?.status) ? error.status : undefined;
+    return new PublishError(`${label} failed: ${category}${exitCode === undefined ? '' : ` (exit ${exitCode})`}.`);
+  }
+  if (error && typeof error === 'object' && ('stderr' in error || 'status' in error || 'code' in error || 'exitCode' in error)) {
+    return new PublishError(safeCommandError(label, error).message);
+  }
+  return new PublishError(`${label} failed.`);
+}
+
 function stage(label, work) {
   try {
     return work();
   } catch (error) {
-    if (error instanceof PublishError) throw error;
-    throw new PublishError(`${label} failed.`);
+    throw stageError(label, error);
   }
 }
 
@@ -230,7 +358,7 @@ export async function publish(target, {
         steps.push('Walter pack checksum verified.');
       }
       if (!provider) {
-        try { await inputs(target, root); } catch { throw new PublishError('Wrangler dry-run bundle failed.'); }
+        try { await inputs(target, root); } catch (error) { throw stageError('Wrangler dry-run bundle', error); }
         steps.push('Wrangler dry-run bundle verified.');
       }
       result = 'Dry run passed; no deployment or endpoint smoke was attempted.';
@@ -265,6 +393,12 @@ export async function publish(target, {
     };
     const deployment = target.pack ? await pack(target, root, { env: childEnv, dry, deploy, command }) : deploy();
     steps.push('Provider deploy command succeeded.');
+    // A no-op Modal deploy ("Deployment skipped: no changes detected!")
+    // exits 0 without recording the new --tag, because the live app already
+    // matches this commit's definition exactly. Keep that live version
+    // instead of requiring its older tag to equal DEPLOY_SHA; the endpoint
+    // is still parsed and smoke-tested below.
+    const skippedNoChanges = provider && modalDeploymentSkipped(deployment);
 
     const versionId = provider ? null : /^\s*Current Version ID:\s*([a-f0-9-]+)\s*$/im.exec(cleanOutput(deployment))?.[1];
     if (!provider && !workerVersion.test(versionId ?? '')) throw new PublishError('Wrangler output did not include a valid deployed version ID.');
@@ -277,7 +411,7 @@ export async function publish(target, {
         return { retry: error.message };
       }
       if (!validVersion.test(current?.version ?? '')) return { retry: 'no valid single live version reported' };
-      if (provider && current.tag !== sha) return { retry: 'live Modal tag did not match DEPLOY_SHA' };
+      if (provider && !skippedNoChanges && current.tag !== sha) return { retry: 'live Modal tag did not match DEPLOY_SHA' };
       if (!provider && current.version.toLowerCase() !== versionId.toLowerCase()) {
         return { retry: 'live Cloudflare version did not match the deployed version' };
       }
@@ -287,7 +421,10 @@ export async function publish(target, {
       return { value: current };
     }, { ...retryOptions, budget: METADATA_WAIT_MS });
     if (provider) {
-      steps.push(`Live Modal version: ${row.version}.`, 'Live Modal tag verified.');
+      steps.push(`Live Modal version: ${row.version}.`);
+      steps.push(skippedNoChanges
+        ? 'Modal reported no changes, so the live version was kept.'
+        : 'Live Modal tag verified.');
       await smokeModal(target, modalEndpoint(deployment, target), token, { ...retryOptions, authOnly, fetcher });
       if (authOnly) steps.push('Modal smoke confirmed the unauthenticated HTTP 401 contract (auth-only mode).');
     } else {
