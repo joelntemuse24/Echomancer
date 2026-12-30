@@ -957,11 +957,9 @@ export async function buildAndPersistFrozenScript(
       return null;
     }
   })();
-  let outcome: PrepOutcome;
-  try {
-    if (!prepWorkerDisabledForTests && !hasWorkerBlockingFit(input)) {
-      outcome = await prepWithWorker(jobId, input, loadedChapters).catch(
-        async (err: unknown) => {
+  const localPrep = (): Promise<PrepOutcome> =>
+    !prepWorkerDisabledForTests && !hasWorkerBlockingFit(input)
+      ? prepWithWorker(jobId, input, loadedChapters).catch(async (err: unknown) => {
           // Per-job fallback only: the failed worker was terminated and
           // its slot cleared, so a later book respawns it rather than
           // losing off-thread prep for the rest of the process.
@@ -970,11 +968,34 @@ export async function buildAndPersistFrozenScript(
             err instanceof Error ? err.message : err
           );
           return prepYielding(jobId, input, loadedChapters);
-        }
+        })
+      : prepYielding(jobId, input, loadedChapters);
+  let outcome: PrepOutcome;
+  try {
+    // Modal CPU prep first when eligible: the opening dispatch runs in its
+    // own container and is awaited, the full pack follows as a background
+    // dispatch. Dynamic import keeps the frozen-script module graph free
+    // of a static cycle through the CPU runner. Any Modal failure falls
+    // back to the local worker/yielding prep below with identical output.
+    const modalOutcome = await (async (): Promise<PrepOutcome | null> => {
+      if (prepWorkerDisabledForTests) return null;
+      const prep = await import("@/lib/cpu/prep-dispatch");
+      if (!prep.modalPrepEligible(input)) return null;
+      const modal = await prep.runModalPrep(jobId, input, loadedChapters);
+      return {
+        built: { speakable: modal.speakable, sections: modal.sections, rebuilt: true },
+        openingComplete: modal.openingComplete,
+        chaptersDoc: modal.chaptersDoc,
+        ...(modal.finishPack ? { fullPack: modal.finishPack } : {}),
+      };
+    })().catch(async (err: unknown) => {
+      console.warn(
+        `[Job ${jobId}] modal prep unavailable, local prep:`,
+        err instanceof Error ? err.message : err
       );
-    } else {
-      outcome = await prepYielding(jobId, input, loadedChapters);
-    }
+      return localPrep();
+    });
+    outcome = modalOutcome ?? (await localPrep());
   } catch (err) {
     lagMonitor?.disable();
     throw err;

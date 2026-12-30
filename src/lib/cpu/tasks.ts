@@ -14,7 +14,7 @@ import { withTransientDbRetry } from "@/lib/transient-error";
 export const CPU_TASK_MAX_ATTEMPTS = 3;
 export const CPU_TASK_LEASE_SECONDS = 90;
 
-export type CpuTaskKind = "master" | "whisper" | "concat" | "extract" | "reference";
+export type CpuTaskKind = "master" | "whisper" | "concat" | "extract" | "reference" | "prep";
 export type CpuTaskStatus = "queued" | "claimed" | "done" | "failed" | "cancelled";
 
 export interface CpuTaskRow {

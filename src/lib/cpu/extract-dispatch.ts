@@ -1,16 +1,16 @@
 /**
- * Document extract as a CPU task. Local mode still uses the warm child
- * and holds the task so a second host does not parse the same upload.
- * Modal mode POSTs the task and does not fork a child here. The POST
- * returns when the container accepts, so this process keeps reading that
- * row until the read finishes and then uses the same wake the local
- * child uses.
+ * Document extract as a CPU task. Local mode uses the warm child for
+ * everything. Modal mode POSTs structured extracts (PDF, EPUB, DOCX, RTF,
+ * MOBI/Kindle) and large plain-text uploads straight to `echomancer-cpu` —
+ * one container per upload, no `EXTRACT_NODE_CONCURRENCY=1` queue on this
+ * host — and keeps only tiny plain text on the warm child, where parsing
+ * is cheaper than a container cold start. The POST returns when the
+ * container accepts, so this process keeps reading that row until the
+ * read finishes and then uses the same wake the local child uses.
  */
 
 import { detectFormat, type DocumentFormat } from "@/lib/document-formats";
 import { CPU_ROW_POLL_MS, cpuRunner, runCpuTask } from "@/lib/cpu/runner";
-import { readPdfTextLayer } from "@/lib/pdf-pdftotext";
-import { downloadFile } from "@/lib/storage";
 import {
   CPU_TASK_LEASE_SECONDS,
   claimCpuTask,
@@ -35,12 +35,16 @@ const STRUCTURED: ReadonlySet<DocumentFormat> = new Set([
 ]);
 
 /**
- * Plain text stays on the warm worker. Extract moved to Modal so a full
- * host would not spend its CPU on ffmpeg and on parsing a large PDF
- * (`b03dcc4d`). A txt or markdown file does neither, and the warm
- * child already wakes the drain when it finishes. The bytes are read by
- * the same extractor, so the cleaned text does not change.
+ * Plain-text uploads at or under {@link LOCAL_PLAIN_TEXT_MAX_BYTES} stay
+ * on the warm worker even in Modal mode: the warm child wakes the drain
+ * when it finishes and parsing a tiny file costs less than a container
+ * start. Larger text goes to Modal with everything structured, so a
+ * burst of big uploads never serialises through the one warm child. The
+ * bytes are read by the same extractor either way, so the cleaned text
+ * does not change. A row with no recorded size (older rows) reads as
+ * tiny, preserving the previous local behaviour for it.
  */
+export const LOCAL_PLAIN_TEXT_MAX_BYTES = 100 * 1024;
 export function plainTextExtract(row: Pick<UploadRow, "file_name" | "content_type" | "format">): boolean {
   const name = row.file_name || "";
   const declared = detectFormat(name, row.content_type || undefined);
@@ -54,15 +58,10 @@ export function plainTextExtract(row: Pick<UploadRow, "file_name" | "content_typ
   return mime === "text/markdown" || mime === "text/x-markdown";
 }
 
-function isPdfUpload(row: Pick<UploadRow, "file_name" | "content_type" | "format">): boolean {
-  if (row.format === "pdf") return true;
-  return detectFormat(row.file_name || "", row.content_type || undefined) === "pdf";
-}
-
 /**
- * EPUB is zipped XHTML. The warm child already runs `extractEPUB` through
- * `extractUploadedDocument`, so it stays on this host the same way a txt
- * file does. A failed local read still falls back to Modal.
+ * EPUB is zipped XHTML. Under a local runner the warm child reads it via
+ * `extractUploadedDocument`; under Modal it dispatches like every other
+ * structured format (see {@link placementForUpload}).
  */
 export function epubExtract(
   row: Pick<UploadRow, "file_name" | "content_type" | "format">
@@ -72,19 +71,17 @@ export function epubExtract(
 }
 
 /**
- * A PDF with a real text layer is read on the warm child by the existing
- * PDF parser. `pdftotext` only answers whether that layer exists: poppler's
- * own words keep running heads and do not read the outline, so they are
- * not the narration. A missing or failed `pdftotext`, or a layer with no
- * more words than pages (a scan), stays on Modal. EPUB is read on the
- * warm child; Modal is the fallback when that local read fails.
+ * Where one upload is read. Local runner: the warm child reads everything.
+ * Modal runner: structured formats and large plain text go to Modal, one
+ * container per upload; tiny plain text stays on the warm child. The
+ * container runs the same extractor, so placement never changes the text.
  *
- * A thrown lookup or download, a missing row, or a row that has no path
- * yet is tried once more. Those are the races where Create asks for the
- * extract before the upload row or the object is visible. A second miss
- * is the reason logged when the PDF goes to Modal.
+ * A thrown or missing lookup is tried once more by the caller. Those are
+ * the races where Create asks for the extract before the upload row is
+ * visible. A second miss is the reason logged when the upload goes to
+ * Modal anyway.
  */
-async function readOnWorker(uploadId: string): Promise<{
+async function placementForUpload(uploadId: string): Promise<{
   onWorker: boolean;
   modalReason: string | null;
   retry: boolean;
@@ -103,34 +100,23 @@ async function readOnWorker(uploadId: string): Promise<{
   if (!row) {
     return { onWorker: false, modalReason: "upload row missing", retry: true };
   }
-  if (plainTextExtract(row) || epubExtract(row)) {
+  if (cpuRunner() !== "modal") {
     return { onWorker: true, modalReason: null, retry: false };
   }
-  if (!isPdfUpload(row)) {
-    return { onWorker: false, modalReason: null, retry: false };
-  }
-  const key = row.source_path || row.storage_path;
-  if (!key) {
-    return { onWorker: false, modalReason: "no storage path", retry: true };
-  }
-  try {
-    const bytes = await downloadFile(key);
-    const layer = await readPdfTextLayer(bytes);
-    if (layer.kind === "text") {
-      return { onWorker: true, modalReason: null, retry: false };
+  if (plainTextExtract(row)) {
+    const bytes = Number(row.byte_size || 0);
+    if (bytes > LOCAL_PLAIN_TEXT_MAX_BYTES) {
+      return {
+        onWorker: false,
+        modalReason: `large plain text (${bytes} bytes)`,
+        retry: false,
+      };
     }
-    if (layer.kind === "empty") {
-      return { onWorker: false, modalReason: "no text layer", retry: false };
-    }
-    return { onWorker: false, modalReason: "pdftotext unavailable", retry: false };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      onWorker: false,
-      modalReason: `download failed: ${message}`,
-      retry: true,
-    };
+    return { onWorker: true, modalReason: null, retry: false };
   }
+  const format =
+    row.format || detectFormat(row.file_name || "", row.content_type || undefined);
+  return { onWorker: false, modalReason: `structured ${format} extract`, retry: false };
 }
 
 const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);
@@ -197,12 +183,11 @@ export async function acceptDocumentExtract(
     );
   }
 
-  let place = await readOnWorker(uploadId);
-  if (!place.onWorker && place.retry) place = await readOnWorker(uploadId);
+  let place = await placementForUpload(uploadId);
+  if (!place.onWorker && place.retry) place = await placementForUpload(uploadId);
   const onWorker = place.onWorker;
-  // A PDF whose text layer could not be read stays on Modal, and the
-  // reason is logged so a text-layer PDF is not sent there silently.
-  // EPUB is read on the warm child; Modal is only the fallback.
+  // Every Modal placement logs its reason, so an upload is never sent to
+  // a container silently.
   if (cpuRunner() === "modal" && !onWorker) {
     if (place.modalReason) {
       console.info(`[extract] ${uploadId} sent to modal: ${place.modalReason}`);
