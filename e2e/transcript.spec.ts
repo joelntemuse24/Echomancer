@@ -112,8 +112,8 @@ test("focus mode fills the viewport with a slim player bar, and Esc exits", asyn
   expect(box.width).toBeGreaterThanOrEqual(viewport.width - 1);
   expect(box.height).toBeGreaterThanOrEqual(viewport.height - 1);
   await expect(focus.getByRole("button", { name: "Play", exact: true })).toBeVisible();
-  await expect(focus.getByRole("button", { name: "Back 15 seconds" })).toBeVisible();
-  await expect(focus.getByRole("button", { name: "Forward 15 seconds" })).toBeVisible();
+  await expect(focus.getByRole("button", { name: "Back 10 seconds" })).toBeVisible();
+  await expect(focus.getByRole("button", { name: "Forward 10 seconds" })).toBeVisible();
   await expect(focus.getByRole("slider").first()).toBeVisible();
   await expect(focus.getByRole("button", { name: "Playback speed" })).toHaveText("1×");
   await expect(focus.getByText("Chapter One")).toHaveCount(0);
@@ -202,25 +202,69 @@ test("streams explicitly show unsynchronized text without seek controls", async 
 /* The real player page                                                */
 /* ------------------------------------------------------------------ */
 
-async function mockMedia(page: Page) {
-  await page.addInitScript(() => {
-    const state = new WeakMap<HTMLMediaElement, { time: number; paused: boolean }>();
+async function mockMedia(page: Page, serveAudio = false) {
+  // Serve real audio for storage URLs, as production does. The harness
+  // server answers HTML for every path, and a native decode error on that
+  // HTML drives error-recovery reloads that race the mocked playhead.
+  // Opt-in: the seek-bar tests below simulate an element with no metadata
+  // yet and keep the harness response they've always run against.
+  if (serveAudio) {
+    const audioBody = readFileSync("public/voice-previews/standard.mp3");
+    await page.route("**/api/storage/**", (route) => route.fulfill({
+      status: 200,
+      headers: { "content-type": "audio/mpeg" },
+      body: audioBody,
+    }));
+  }
+  await page.addInitScript((serveAudio: boolean) => {
+    const state = new WeakMap<HTMLMediaElement, { time: number; paused: boolean; ready: boolean }>();
     const forMedia = (media: HTMLMediaElement) => {
       let value = state.get(media);
-      if (!value) { value = { time: 0, paused: true }; state.set(media, value); }
+      if (!value) { value = { time: 0, paused: true, ready: false }; state.set(media, value); }
       return value;
     };
     Object.defineProperties(HTMLMediaElement.prototype, {
       duration: { get() { return this.src.includes("full") ? 128 : this.src.includes("1.mp3") ? 50 : 20; } },
       currentTime: { get() { return forMedia(this).time; }, set(value) { forMedia(this).time = value; this.dispatchEvent(new Event("timeupdate")); } },
       paused: { get() { return forMedia(this).paused; } },
-      readyState: { get() { return 4; } },
+      readyState: { get() { return forMedia(this).ready ? 4 : 0; } },
     });
+    // The routed sample is a few seconds long; the mocked durations above
+    // are the book's. Report the range the player is told about so a
+    // pending seek is not held back for bytes the mock pretends exist.
+    if (serveAudio) {
+      Object.defineProperty(HTMLMediaElement.prototype, "seekable", {
+        get() { return { length: 1, start: () => 0, end: () => this.duration } as TimeRanges; },
+      });
+    }
+    // A real element drops to HAVE_NOTHING synchronously when its source is
+    // replaced; the page reads that to defer a seek to loadedmetadata. The
+    // observer below only learns of the change in a microtask, after the
+    // page's effects have already run, so reset here as the setter does.
+    const srcProperty = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
+    if (srcProperty?.get && srcProperty.set) {
+      const nativeGet = srcProperty.get;
+      const nativeSet = srcProperty.set;
+      Object.defineProperty(HTMLMediaElement.prototype, "src", {
+        configurable: srcProperty.configurable,
+        enumerable: srcProperty.enumerable,
+        get: nativeGet,
+        set(value: string) {
+          const media = forMedia(this);
+          media.time = 0;
+          media.paused = true;
+          media.ready = false;
+          nativeSet.call(this, value);
+        },
+      });
+    }
     HTMLMediaElement.prototype.play = async function () { forMedia(this).paused = false; this.dispatchEvent(new Event("play")); };
     HTMLMediaElement.prototype.pause = function () { forMedia(this).paused = true; this.dispatchEvent(new Event("pause")); };
     const metadata = (media: HTMLMediaElement) => {
-      forMedia(media).time = 0;
-      forMedia(media).paused = true;
+      const value = forMedia(media);
+      value.time = 0;
+      value.paused = true;
+      value.ready = true;
       media.dispatchEvent(new Event("loadedmetadata"));
       media.dispatchEvent(new Event("canplay"));
     };
@@ -231,7 +275,7 @@ async function mockMedia(page: Page) {
         for (const node of record.addedNodes) if (node instanceof HTMLMediaElement) metadata(node);
       }
     }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
-  });
+  }, serveAudio);
 }
 
 function auditJob(ready: boolean) {
@@ -248,7 +292,7 @@ async function audioTime(page: Page) {
 }
 
 test("real player refreshes on finalization, preserves unequal-section position and shares requests", async ({ page }) => {
-  await mockMedia(page);
+  await mockMedia(page, true);
   let ready = false;
   let transcriptRequests = 0;
   const frozenSections = ["First section.", "Second section.", "Third section."].map((text, index) => ({ text, index }));
@@ -264,7 +308,7 @@ test("real player refreshes on finalization, preserves unequal-section position 
   await page.locator("audio").evaluate((audio: HTMLAudioElement) => { audio.currentTime = 25; });
   ready = true;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.locator("audio")).toHaveAttribute("src", "/api/storage/full.mp3");
+  await expect(page.locator("audio")).toHaveAttribute("src", /^\/api\/storage\/full\.mp3\?pb=2(&r=\d+)?$/);
   await expect.poll(() => audioTime(page)).toBe(58);
   expect(transcriptRequests).toBe(2);
   await page.getByRole("button", { name: "Hide transcript" }).click();
@@ -273,7 +317,7 @@ test("real player refreshes on finalization, preserves unequal-section position 
 });
 
 test("real player retries transcript failures and seeks missing-timing sections from destination start", async ({ page }) => {
-  await mockMedia(page);
+  await mockMedia(page, true);
   let requests = 0;
   const doc = fixtureDocument([
     { index: 0, text: "First section." }, { index: 1, text: "Second section." },
@@ -294,7 +338,7 @@ test("real player retries transcript failures and seeks missing-timing sections 
 });
 
 test("real player maps a tap inside the playing section onto that section file", async ({ page }) => {
-  await mockMedia(page);
+  await mockMedia(page, true);
   // Section 1's own file is 50 s; the book is 128 s. A tap in the back half
   // of its text must land in the back half of *the file*, not of the book.
   const doc = fixtureDocument([
@@ -341,7 +385,7 @@ test("real live stream follows media time through pause, rate change, seek and r
   const poll = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   const setTime = (seconds: number) =>
     page.locator("audio").evaluate((audio: HTMLAudioElement, at) => { audio.currentTime = at; }, seconds);
-  const activeBlock = () => page.locator("[data-block].text-foreground").first().getAttribute("data-block");
+  const activeBlock = () => page.locator("[data-block][data-state='current']").first().getAttribute("data-block");
 
   await page.goto("/player?mode=stream");
   await page.getByRole("button", { name: "Transcript", exact: true }).click();

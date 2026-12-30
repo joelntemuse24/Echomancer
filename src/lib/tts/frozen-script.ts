@@ -24,8 +24,10 @@ import { stripNarrationFrontMatter } from "@/lib/tts/front-matter";
 import {
   chapterPairsFor,
   finishPackedSections,
+  formatPrepWindowLog,
   hasWorkerBlockingFit,
   packOptions,
+  prepWindow,
   resolveFrozenChapters,
   resolvePackChars,
   splitOpts,
@@ -33,7 +35,12 @@ import {
   type FrozenPrepWorkerJob,
   type FrozenPrepWorkerMessage,
   type FrozenPrepPackInput,
+  type PrepWindowResult,
 } from "@/lib/tts/frozen-pack";
+import {
+  assembleWindowedResults,
+  splitRawTextIntoWindows,
+} from "@/lib/tts/prep-windows";
 import {
   packSpeakableSections,
   packSpeakableSectionsYielding,
@@ -48,6 +55,7 @@ import { toSpeakableText } from "@/lib/tts/speakable-text";
 import type { FrozenSection } from "@/lib/tts/types";
 
 export type { BuildFrozenScriptInput } from "@/lib/tts/frozen-pack";
+export { PREP_WINDOW_WORDS, splitRawTextIntoWindows } from "@/lib/tts/prep-windows";
 
 export const FROZEN_SPEAKABLE_NAME = "speakable.txt";
 export const FROZEN_SECTIONS_NAME = "sections.json";
@@ -82,6 +90,23 @@ let finishPackGateForTests: Promise<void> | null = null;
 
 export function setFinishPackGateForTests(gate: Promise<void> | null): void {
   finishPackGateForTests = gate;
+}
+
+const inflightFrozenPersists = new Set<Promise<void>>();
+
+/**
+ * Wait for detached frozen-script persists to land. A tick can return
+ * before its pack persist finishes (the opening sections dispatch while
+ * `sections.json` uploads in the background), and tests reuse job ids
+ * across cases while wiping storage between them: a persist that lands
+ * after the wipe would resurrect the previous test's pack for the next
+ * test's first tick. Draining before the wipe keeps each test's frozen
+ * script its own. Production job ids are unique, so this is test-only.
+ */
+export async function awaitFrozenPersistsForTests(): Promise<void> {
+  while (inflightFrozenPersists.size > 0) {
+    await Promise.allSettled([...inflightFrozenPersists]);
+  }
 }
 
 export function frozenScriptPrefix(jobId: string): string {
@@ -173,6 +198,13 @@ type PrepOutcome = {
   chaptersDoc: ChaptersDocument;
   /** Full pack, present only while the opening pack is a prefix. */
   fullPack?: () => Promise<FrozenScript>;
+  /**
+   * Whole-book chapters document once the full pack lands. Present only
+   * on the windowed path, whose opening carries window 0's outline alone;
+   * the playback-chapter walk must anchor against the full text/doc.
+   */
+  fullChaptersDoc?: () => Promise<ChaptersDocument>;
+  windowed?: boolean;
 };
 
 function yieldToLoop(): Promise<void> {
@@ -215,6 +247,7 @@ function serialPackInput(input: BuildFrozenScriptInput): FrozenPrepPackInput {
     normalizeTitles: input.normalizeTitles,
     packProvider: input.packProvider,
     pdfStoragePath: input.pdfStoragePath,
+    prepWindowWords: input.prepWindowWords,
   };
 }
 
@@ -512,6 +545,7 @@ async function prepWithWorker(
   const job: FrozenPrepWorkerJob = {
     type: "job",
     id,
+    jobId,
     rawText: input.rawText ?? "",
     loadedChapters,
     packInput: serialPackInput(input),
@@ -526,15 +560,37 @@ async function prepWithWorker(
     throw err;
   }
   void openingPromise.catch(() => undefined);
-  const fullPromise: Promise<FrozenScript> = fullPayloadPromise.then(
-    (payload) => payload.script,
+  // A worker that dies after its opening leaves the full pack to the
+  // yielding path. The single-pass opening speakable is the whole book,
+  // so it can be repacked directly; a windowed opening speakable is
+  // window 0 only, so that fallback re-runs windowed prep from raw text.
+  const fullOutcomePromise: Promise<WorkerFullPayload> = fullPayloadPromise.catch(
     async (err) => {
       if (!pending.openingCtx) throw err;
+      if (pending.openingCtx.windowed) {
+        const yielded = await prepYielding(jobId, input, loadedChapters);
+        const script = yielded.openingComplete
+          ? yielded.built
+          : await yielded.fullPack!();
+        const chaptersDoc = yielded.fullChaptersDoc
+          ? await yielded.fullChaptersDoc()
+          : yielded.chaptersDoc;
+        return { script, chaptersDoc };
+      }
       const pairs = chapterPairsFor(pending.openingCtx.chaptersDoc);
-      return packFromSpeakableYielding(pending.openingCtx.speakable, input, pairs);
+      const script = await packFromSpeakableYielding(
+        pending.openingCtx.speakable,
+        input,
+        pairs
+      );
+      return { script, chaptersDoc: pending.openingCtx.chaptersDoc };
     }
   );
+  const fullPromise: Promise<FrozenScript> = fullOutcomePromise.then(
+    (payload) => payload.script
+  );
   void fullPromise.catch(() => undefined);
+  void fullOutcomePromise.catch(() => undefined);
   try {
     if (!openingFirst) {
       const payload = await fullPayloadPromise;
@@ -550,6 +606,13 @@ async function prepWithWorker(
       openingComplete: false,
       chaptersDoc: opening.chaptersDoc,
       fullPack: () => fullPromise,
+      ...(opening.windowed
+        ? {
+            windowed: true,
+            fullChaptersDoc: async () =>
+              (await fullOutcomePromise).chaptersDoc,
+          }
+        : {}),
     };
   } catch (err) {
     // Worker-originated failures already terminated the shared worker in
@@ -576,6 +639,80 @@ async function prepYielding(
   loadedChapters: ChaptersDocument | null
 ): Promise<PrepOutcome> {
   await yieldToLoop();
+  // Structural windowed prep, the yielding twin of the worker path:
+  // window 0 returns as the opening while the rest pack behind yields
+  // between windows. One window (or no opening-first ask) keeps the
+  // single pass below byte-identical.
+  if (input.openingFirst === true) {
+    const windows = splitRawTextIntoWindows(input.rawText ?? "", input.prepWindowWords);
+    if (windows.length > 1) {
+      const results: PrepWindowResult[] = [];
+      let cleanedLogged = false;
+      const logWindow = (result: PrepWindowResult) =>
+        console.log(
+          formatPrepWindowLog(jobId, result.window, windows.length, result.words, result.timings)
+        );
+      const first = prepWindow(windows[0]!, {
+        loadedChapters,
+        packInput: input,
+        isFirstWindow: true,
+        chapterNumberOffset: 0,
+        priorHadContent: false,
+        onCleaned: () => {
+          if (!cleanedLogged) {
+            cleanedLogged = true;
+            console.log(`[Job ${jobId}] clean deterministic`);
+          }
+        },
+      });
+      results.push(first);
+      logWindow(first);
+      let fullCache: Promise<{
+        script: FrozenScript;
+        chaptersDoc: ChaptersDocument;
+      }> | null = null;
+      const getFull = () => {
+        fullCache ??= (async () => {
+          let chapterNumberOffset = first.finalChapterIndex;
+          let priorHadContent = first.sections.length > 0;
+          for (let i = 1; i < windows.length; i++) {
+            await yieldToLoop();
+            const result = prepWindow(windows[i]!, {
+              loadedChapters,
+              packInput: input,
+              isFirstWindow: false,
+              chapterNumberOffset,
+              priorHadContent,
+            });
+            chapterNumberOffset = result.finalChapterIndex;
+            priorHadContent = priorHadContent || result.sections.length > 0;
+            results.push(result);
+            logWindow(result);
+          }
+          const assembled = assembleWindowedResults(results, {
+            rawLength: (input.rawText ?? "").length,
+          });
+          return {
+            script: {
+              speakable: assembled.speakable,
+              sections: assembled.sections,
+              rebuilt: true,
+            } satisfies FrozenScript,
+            chaptersDoc: assembled.chaptersDoc,
+          };
+        })();
+        return fullCache;
+      };
+      return {
+        built: { speakable: first.speakable, sections: first.sections, rebuilt: true },
+        openingComplete: false,
+        chaptersDoc: first.chaptersDoc,
+        windowed: true,
+        fullPack: async () => (await getFull()).script,
+        fullChaptersDoc: async () => (await getFull()).chaptersDoc,
+      };
+    }
+  }
   const chaptersDoc = resolveFrozenChapters(input.rawText ?? "", loadedChapters);
   await yieldToLoop();
   const chapterPairs = chapterPairsFor(chaptersDoc);
@@ -1016,19 +1153,51 @@ export async function buildAndPersistFrozenScript(
         persistFailure = err;
       })
     : persistWork;
+  inflightFrozenPersists.add(persist);
+  const forgetPersist = () => {
+    inflightFrozenPersists.delete(persist);
+  };
+  void persist.then(forgetPersist, forgetPersist);
   const anchoredText = built.speakable;
   const sourceChapters = chaptersDoc?.chapters ?? [];
-  const schedule = (sections: FrozenScript["sections"]) =>
+  const schedule = (
+    sections: FrozenScript["sections"],
+    anchoredTextOverride?: string,
+    sourceChaptersOverride?: BookChapter[]
+  ) =>
     schedulePlaybackChapters(jobId, (token) =>
-      writeAnchoredPlaybackChapters(jobId, token, anchoredText, sourceChapters, sections)
+      writeAnchoredPlaybackChapters(
+        jobId,
+        token,
+        anchoredTextOverride ?? anchoredText,
+        sourceChaptersOverride ?? sourceChapters,
+        sections
+      )
     );
   if (!input.deferPersist && !finishPack) await persist;
   if (!input.deferPlaybackChapters) {
     const ready = finishPack ?? Promise.resolve(built);
     if (input.deferPersist || finishPack) {
-      void ready.then((script) => {
-        if (persistFailure === undefined) schedule(script.sections);
-      });
+      void ready
+        .then(async (script) => {
+          if (persistFailure !== undefined) return;
+          // A windowed opening anchors only window 0; once the full pack
+          // lands, anchor the whole book against the full text and the
+          // merged outline instead.
+          if (outcome.fullChaptersDoc) {
+            const fullDoc = await outcome.fullChaptersDoc().catch(() => null);
+            if (persistFailure === undefined) {
+              schedule(
+                script.sections,
+                script.speakable,
+                fullDoc?.chapters ?? sourceChapters
+              );
+            }
+            return;
+          }
+          schedule(script.sections);
+        })
+        .catch(() => undefined);
     } else schedule(built.sections);
   }
   const deferred = input.deferPersist || Boolean(finishPack);

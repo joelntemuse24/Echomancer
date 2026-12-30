@@ -60,19 +60,18 @@ describe("Kokoro host in-flight cap", () => {
   });
 
   it("ramps up after a take and halves on 429", () => {
-    const env = { KOKORO_WORKER_INFLIGHT: "32" } as NodeJS.ProcessEnv;
-    // The live limit seeds from the real core count, so the expected start
-    // must use the same count on any host (not a hardcoded 4).
-    const start = kokoroInFlightStart(
-      env,
-      16 * 1024 * 1024 * 1024,
-      availableParallelism()
-    );
-    expect(kokoroLiveInFlightLimit(env)).toBe(start);
-    const grown = noteKokoroTakeOk(env);
+    const hostMem = 16 * 1024 * 1024 * 1024;
+    const cores = availableParallelism();
+    // Ceiling twice the host-derived start, so the doubling on a take is
+    // observable on any core count instead of saturating at 32.
+    const cap = Math.max(8, cores * 2) * 2;
+    const env = { KOKORO_WORKER_INFLIGHT: String(cap) } as NodeJS.ProcessEnv;
+    const start = kokoroInFlightStart(env, hostMem, cores);
+    expect(kokoroLiveInFlightLimit(env, hostMem)).toBe(start);
+    const grown = noteKokoroTakeOk(env, hostMem);
     expect(grown).toBeGreaterThan(start);
-    expect(grown).toBeLessThanOrEqual(32);
-    const halved = noteKokoroBusy(env);
+    expect(grown).toBeLessThanOrEqual(cap);
+    const halved = noteKokoroBusy(env, hostMem);
     expect(halved).toBe(Math.max(1, Math.floor(grown / 2)));
   });
 });

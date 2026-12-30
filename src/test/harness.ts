@@ -23,6 +23,7 @@ import { resetLiveJoinCachesForTests } from "@/lib/tts/live-join";
 import { resetChapterOverlayCacheForTests } from "@/lib/tts/chapter-overlay";
 import { resetChapterServeCachesForTests } from "@/lib/player/chapter-serve-cache";
 import { resetOmniVoiceReferenceCacheForTests } from "@/lib/tts/omnivoice-reference";
+import { awaitFrozenPersistsForTests } from "@/lib/tts/frozen-script";
 import { resetAppHandoffTableCache } from "@/lib/auth/app-handoff";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/session";
 import type {
@@ -55,6 +56,10 @@ export async function resetDatabase(): Promise<void> {
   resetChapterServeCachesForTests();
   resetOmniVoiceReferenceCacheForTests();
   resetAppHandoffTableCache();
+  // A detached pack persist from the previous test must land before the
+  // wipe below, or it recreates that test's sections.json afterwards
+  // and the next test's tick loads it as its own frozen script.
+  await awaitFrozenPersistsForTests();
   await resetLocalStorageRoot();
   await ensureTtsJobColumns();
 }
