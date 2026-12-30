@@ -1,0 +1,10 @@
+{
+  "name": "run",
+  "web_info": {
+    "web_url": "https://ntemusejoel--echomancer-cpu-run.us-east.modal.run",
+    "method": "POST",
+    "unauthenticated": true
+  },
+  "method_names": null,
+  "method_details": null
+}

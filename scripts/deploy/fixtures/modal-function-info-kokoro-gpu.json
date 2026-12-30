@@ -1,0 +1,28 @@
+{
+  "name": "GpuSpeaker.*",
+  "gpus": [
+    [
+      "L4",
+      1
+    ],
+    [
+      "A10G",
+      1
+    ],
+    [
+      "T4",
+      1
+    ]
+  ],
+  "web_info": null,
+  "method_names": [
+    "speak"
+  ],
+  "method_details": {
+    "speak": {
+      "web_url": "https://ntemusejoel--echomancer-kokoro-gpu-gpuspeaker-speak.us-east.modal.run",
+      "method": "POST",
+      "unauthenticated": true
+    }
+  }
+}

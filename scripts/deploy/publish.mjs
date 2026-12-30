@@ -90,11 +90,17 @@ function readWrappedUrl(initial, lines, nextIndex) {
   }
 }
 
-export function modalEndpoint(output, target) {
+const uniqueModalEndpointError = 'Could not identify a unique Modal HTTPS endpoint for the deployed method.';
+
+function parseModalEndpoint(output, target) {
   const text = cleanOutput(output);
   const urls = new Set();
+  const candidates = new Set();
   const add = (url) => {
-    if (url && modalHost(url, target)) urls.add(new URL(url).origin);
+    const token = typeof url === 'string' ? url.trim() : '';
+    if (!token) return;
+    candidates.add(token);
+    if (modalHost(token, target)) urls.add(new URL(token).origin);
   };
   // Older format: "Created web function <method> => <url>" and "Created web
   // endpoint for <Class.method> => <url>". A Rich row may wrap at the arrow
@@ -162,8 +168,15 @@ export function modalEndpoint(output, target) {
       add(readWrappedUrl(childArrow[2], lines, index + 1));
     }
   }
-  if (urls.size !== 1) {
-    throw new PublishError('Could not identify a unique Modal HTTPS endpoint for the deployed method.');
+  return { urls, candidates };
+}
+
+export function modalEndpoint(output, target) {
+  const { urls, candidates } = parseModalEndpoint(output, target);
+  // A URL the deploy printed for this method must be valid and unambiguous:
+  // an invalid printed candidate is never hidden by a later valid one.
+  if (!candidates.size || urls.size !== 1 || [...candidates].some((candidate) => !modalHost(candidate, target))) {
+    throw new PublishError(uniqueModalEndpointError);
   }
   return [...urls][0];
 }
@@ -205,6 +218,98 @@ function stage(label, work) {
   } catch (error) {
     throw stageError(label, error);
   }
+}
+
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// Modal 1.6.1 prints no web URL when a class uses a GPU fallback list
+// (gpu=[...]); the endpoint still exists in the deployed function metadata.
+// Derive the one function to query from the deploy's "Created Function"
+// lines: a wildcard class token ("GpuSpeaker.*.") whose class prefix matches
+// the target endpoint, a concrete "<Class.method>" token that normalizes to
+// the endpoint, or a plain function token that does. Other functions in the
+// same app (e.g. CPU `work`, Sowell exporters) do not match and are ignored.
+function modalFunctionQuery(output, target) {
+  const byName = new Map();
+  const addCandidate = (candidate) => {
+    const existing = byName.get(candidate.name);
+    if (!existing) {
+      byName.set(candidate.name, candidate);
+      return;
+    }
+    if (candidate.method && existing.method && candidate.method !== existing.method) existing.ambiguous = true;
+    else if (candidate.method) existing.method = candidate.method;
+  };
+  for (const rawLine of cleanOutput(output).split(/\r?\n/)) {
+    const created = /^Created Function\s+(\S+)(?:\s+(.*))?$/.exec(stripTree(rawLine));
+    if (!created) continue;
+    const token = created[1].replace(/\.$/, '');
+    if (token.endsWith('.*')) {
+      const className = token.slice(0, -2);
+      if (!/^[\w]+$/.test(className)) continue;
+      if (!target.endpoint.startsWith(`${normalizeEndpointMethod(className)}-`)) continue;
+      addCandidate({ name: token, kind: 'class', className });
+    } else if (token.includes('.')) {
+      const dot = token.indexOf('.');
+      const className = token.slice(0, dot);
+      const method = token.slice(dot + 1);
+      if (!/^[\w]+$/.test(className) || !/^[\w]+$/.test(method)) continue;
+      if (normalizeEndpointMethod(token) !== target.endpoint) continue;
+      addCandidate({ name: `${className}.*`, kind: 'class', className, method });
+    } else {
+      if (!/^[\w]+$/.test(token) || normalizeEndpointMethod(token) !== target.endpoint) continue;
+      addCandidate({ name: token, kind: 'plain' });
+    }
+  }
+  if (byName.size !== 1) throw new PublishError(uniqueModalEndpointError);
+  const [candidate] = byName.values();
+  if (candidate.ambiguous) throw new PublishError(uniqueModalEndpointError);
+  return candidate;
+}
+
+function modalEndpointFromMetadata(output, target, query) {
+  let metadata;
+  try {
+    metadata = JSON.parse(output);
+  } catch {
+    throw new PublishError(uniqueModalEndpointError);
+  }
+  if (!isRecord(metadata)) throw new PublishError(uniqueModalEndpointError);
+  let url;
+  if (query.kind === 'class') {
+    if (!isRecord(metadata.method_details)) throw new PublishError(uniqueModalEndpointError);
+    // Exact method matching: a concrete deploy token names its method; a
+    // wildcard names only the class, so the method is the one metadata key
+    // whose "<Class.method>" normalizes to the target endpoint.
+    const methods = query.method
+      ? (Object.hasOwn(metadata.method_details, query.method) ? [query.method] : [])
+      : Object.keys(metadata.method_details)
+        .filter((method) => normalizeEndpointMethod(`${query.className}.${method}`) === target.endpoint);
+    if (methods.length !== 1 || !isRecord(metadata.method_details[methods[0]])) {
+      throw new PublishError(uniqueModalEndpointError);
+    }
+    url = metadata.method_details[methods[0]].web_url;
+  } else {
+    if (!isRecord(metadata.web_info)) throw new PublishError(uniqueModalEndpointError);
+    url = metadata.web_info.web_url;
+  }
+  if (typeof url !== 'string' || !modalHost(url, target)) throw new PublishError(uniqueModalEndpointError);
+  return new URL(url).origin;
+}
+
+// Resolve the smoke-test endpoint for a Modal deploy. A URL printed for the
+// target method wins and is validated by modalEndpoint as before; only when
+// the deploy printed no candidate for the method at all is the endpoint read
+// from the deployed function metadata through the injected command runner.
+// Raw CLI output is never reported: command failures go through stageError.
+export function resolveModalEndpoint(output, target, { command = run, root = rootDir, env } = {}) {
+  if (parseModalEndpoint(output, target).candidates.size) return modalEndpoint(output, target);
+  const query = modalFunctionQuery(output, target);
+  const metadata = stage('Modal function info', () => command(
+    'modal', ['function', 'info', `${target.app}/${query.name}`, '--json'], { cwd: root, env },
+  ));
+  if (typeof metadata !== 'string') throw new PublishError(uniqueModalEndpointError);
+  return modalEndpointFromMetadata(metadata, target, query);
 }
 
 async function pack(target, root, { env, dry, deploy, command }) {
@@ -425,7 +530,7 @@ export async function publish(target, {
       steps.push(skippedNoChanges
         ? 'Modal reported no changes, so the live version was kept.'
         : 'Live Modal tag verified.');
-      await smokeModal(target, modalEndpoint(deployment, target), token, { ...retryOptions, authOnly, fetcher });
+      await smokeModal(target, resolveModalEndpoint(deployment, target, { command, root, env: childEnv }), token, { ...retryOptions, authOnly, fetcher });
       if (authOnly) steps.push('Modal smoke confirmed the unauthenticated HTTP 401 contract (auth-only mode).');
     } else {
       const labels = [row.tag === sha && 'tag', row.message === sha && 'message'].filter(Boolean);

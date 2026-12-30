@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { targets } from './changed-targets.mjs';
-import { modalDeploymentSkipped, modalEndpoint, publish, smokeModal } from './publish.mjs';
+import { modalDeploymentSkipped, modalEndpoint, publish, resolveModalEndpoint, smokeModal } from './publish.mjs';
 
 const target = (id) => targets.find((row) => row.id === id);
 const sha = 'a'.repeat(40);
@@ -61,6 +61,13 @@ test('rejects unrelated, ambiguous, and unsafe Modal endpoints', () => {
 
 const cpuTreeLog = readFileSync(new URL('./fixtures/modal-deploy-cpu-1.6.1.log', import.meta.url), 'utf8');
 const omniTreeLog = readFileSync(new URL('./fixtures/modal-deploy-omnivoice-1.6.1.log', import.meta.url), 'utf8');
+// Real Modal 1.6.1 captures: a GPU-fallback class deploy prints no web URL,
+// while `modal function info --json` still reports it in method_details.
+const gpuNoUrlLog = readFileSync(new URL('./fixtures/modal-deploy-kokoro-gpu-1.6.1.log', import.meta.url), 'utf8');
+const gpuProbeLog = readFileSync(new URL('./fixtures/modal-deploy-gpu-fallback-probe-1.6.1.log', import.meta.url), 'utf8');
+const gpuFunctionInfo = readFileSync(new URL('./fixtures/modal-function-info-kokoro-gpu.json', import.meta.url), 'utf8');
+const cpuFunctionInfo = readFileSync(new URL('./fixtures/modal-function-info-cpu.json', import.meta.url), 'utf8');
+const gpuURL = 'https://ntemusejoel--echomancer-kokoro-gpu-gpuspeaker-speak.us-east.modal.run';
 
 test('extracts endpoints from real Modal 1.6.1 tree output using regional hosts', () => {
   assert.equal(
@@ -159,6 +166,167 @@ test('detects a skipped no-changes Modal deploy from cleaned output only', () =>
   assert.equal(modalDeploymentSkipped('✓ Deployment skipped: \x1b[33mno changes detected!\x1b[0m ⏭️'), true);
   assert.equal(modalDeploymentSkipped('✓ App deployed in 10s!'), false);
   assert.equal(modalDeploymentSkipped(undefined), false);
+});
+
+test('resolves a missing GPU-fallback URL from deployed function metadata', () => {
+  // The printed deploy alone still has no endpoint to return.
+  assert.throws(() => modalEndpoint(gpuNoUrlLog, target('kokoro_gpu')), /unique Modal HTTPS/);
+  const calls = [];
+  const url = resolveModalEndpoint(gpuNoUrlLog, target('kokoro_gpu'), {
+    command: (exe, args, options) => {
+      calls.push([exe, args, options]);
+      return gpuFunctionInfo;
+    },
+    root: '/fixture-root',
+    env: { MODAL_TOKEN_ID: 'fixture' },
+  });
+  assert.equal(url, gpuURL);
+  assert.deepEqual(calls, [[
+    'modal',
+    ['function', 'info', 'echomancer-kokoro-gpu/GpuSpeaker.*', '--json'],
+    { cwd: '/fixture-root', env: { MODAL_TOKEN_ID: 'fixture' } },
+  ]]);
+  // In the probe capture only the GPU-fallback class printed no URL; the
+  // single-GPU and CPU classes around it did, and are not the target method.
+  const probeCalls = [];
+  const probeTarget = { app: 'ech220-cifix-parser-probe', endpoint: 'gpuspeaker-speak' };
+  const probeMetadata = JSON.stringify({
+    name: 'GpuSpeaker.*',
+    web_info: null,
+    method_details: {
+      speak: {
+        web_url: 'https://ntemusejoel--ech220-cifix-parser-probe-gpuspeaker-speak.us-east.modal.run',
+        method: 'POST',
+        unauthenticated: true,
+      },
+    },
+  });
+  assert.equal(resolveModalEndpoint(gpuProbeLog, probeTarget, {
+    command: (exe, args) => {
+      probeCalls.push([exe, args]);
+      return probeMetadata;
+    },
+  }), 'https://ntemusejoel--ech220-cifix-parser-probe-gpuspeaker-speak.us-east.modal.run');
+  assert.deepEqual(probeCalls, [['modal', ['function', 'info', 'ech220-cifix-parser-probe/GpuSpeaker.*', '--json']]]);
+});
+
+test('resolves missing URLs for every Modal target shape from function metadata', () => {
+  const sowellRegional = 'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run';
+  const omniURL = 'https://ntemusejoel--echomancer-omnivoice-omnivoiceworker-synthe-6a9e54.us-east.modal.run';
+  const cases = [
+    {
+      deploy: '└── ✓ Created Function Speaker.*.',
+      id: 'sowell',
+      ref: 'echomancer-sowell/Speaker.*',
+      metadata: JSON.stringify({ name: 'Speaker.*', web_info: null, method_details: { speak: { web_url: sowellRegional } } }),
+      expected: sowellRegional,
+    },
+    {
+      deploy: '└── ✓ Created Function OmniVoiceWorker.*.\n✓ Deployment skipped: no changes detected! ⏭️',
+      id: 'omnivoice',
+      ref: 'echomancer-omnivoice/OmniVoiceWorker.*',
+      metadata: JSON.stringify({ name: 'OmniVoiceWorker.*', web_info: null, method_details: { synthesize_batch: { web_url: omniURL } } }),
+      expected: omniURL,
+    },
+    {
+      // A plain function has no wildcard or method_details; its URL is web_info.
+      deploy: '└── ✓ Created Function run',
+      id: 'cpu',
+      ref: 'echomancer-cpu/run',
+      metadata: cpuFunctionInfo,
+      expected: 'https://ntemusejoel--echomancer-cpu-run.us-east.modal.run',
+    },
+  ];
+  for (const { deploy, id, ref, metadata, expected } of cases) {
+    const calls = [];
+    assert.equal(resolveModalEndpoint(deploy, target(id), {
+      command: (exe, args) => {
+        calls.push([exe, args]);
+        return metadata;
+      },
+    }), expected, id);
+    assert.deepEqual(calls, [['modal', ['function', 'info', ref, '--json']]], id);
+  }
+  // A printed URL still wins without any metadata query.
+  assert.equal(resolveModalEndpoint(cpuTreeLog, target('cpu'), {
+    command: () => assert.fail('must not query function info'),
+  }), 'https://ntemusejoel--echomancer-cpu-run.us-east.modal.run');
+});
+
+test('metadata fallback never hides a printed invalid or ambiguous endpoint', () => {
+  const command = () => assert.fail('must not query function metadata');
+  const regional = (url) => [
+    '└── ✓ Created Function Speaker.*.',
+    '    └── Speaker.speak -> ',
+    `        ${url} (unauthenticated)`,
+  ].join('\n');
+  // An explicitly printed http (unsafe) URL for the target method.
+  assert.throws(
+    () => resolveModalEndpoint(regional('http://demo--echomancer-sowell-speaker-speak.us-east.modal.run'), target('sowell'), { command }),
+    /unique Modal HTTPS/,
+  );
+  // Two different valid printed URLs for the same method are ambiguous.
+  const first = 'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run';
+  const other = 'https://another--echomancer-sowell-speaker-speak.us-east.modal.run';
+  assert.throws(() => resolveModalEndpoint(`${regional(first)}\n${regional(other)}`, target('sowell'), { command }), /unique Modal HTTPS/);
+  // A valid printed URL beside an invalid one for the same method is not unique either.
+  assert.throws(() => resolveModalEndpoint(
+    `${regional(first)}\n${regional(first.replace('https://', 'http://'))}`,
+    target('sowell'),
+    { command },
+  ), /unique Modal HTTPS/);
+  // No Created Function line matches the target method: nothing to query.
+  assert.throws(() => resolveModalEndpoint('└── ✓ Created Function work.', target('cpu'), { command }), /unique Modal HTTPS/);
+});
+
+test('metadata fallback rejects wrong-method, ambiguous, unsafe, and malformed metadata without leaking output', () => {
+  const deploy = '└── ✓ Created Function Speaker.*.';
+  const good = 'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run';
+  const cases = [
+    // Wrong method in metadata.
+    JSON.stringify({ method_details: { other: { web_url: good } } }),
+    // Two metadata methods normalize to the target endpoint.
+    JSON.stringify({ method_details: { speak: { web_url: good }, Speak: { web_url: good.replace('demo', 'another') } } }),
+    // Unsafe or invalid URLs in metadata.
+    JSON.stringify({ method_details: { speak: { web_url: good.replace('https://', 'http://') } } }),
+    JSON.stringify({ method_details: { speak: { web_url: `${good}/audio` } } }),
+    JSON.stringify({ method_details: { speak: { web_url: 'https://demo--wrong-speaker-speak.us-east.modal.run' } } }),
+    JSON.stringify({ method_details: { speak: { web_url: `${good}.evil.example` } } }),
+    // Wrong shape for a class: web_info alone does not name the method.
+    JSON.stringify({ web_info: { web_url: good } }),
+    JSON.stringify({ method_details: null }),
+    JSON.stringify({ method_details: { speak: {} } }),
+    JSON.stringify({ method_details: { speak: { web_url: 42 } } }),
+    // Not an object, or not JSON at all.
+    '[]',
+    'null',
+    '"text"',
+    'not json sensitive-fixture-value',
+  ];
+  for (const text of cases) {
+    assert.throws(
+      () => resolveModalEndpoint(deploy, target('sowell'), { command: () => text }),
+      (error) => {
+        assert.match(error.message, /unique Modal HTTPS/);
+        assert.equal(error.message.includes('sensitive-fixture-value'), false);
+        return true;
+      },
+      text,
+    );
+  }
+  // A plain function needs web_info, not method_details.
+  assert.throws(() => resolveModalEndpoint('└── ✓ Created Function run', target('cpu'), {
+    command: () => JSON.stringify({ method_details: { run: { web_url: 'https://ntemusejoel--echomancer-cpu-run.us-east.modal.run' } } }),
+  }), /unique Modal HTTPS/);
+  // A failed metadata command reports only its safe category, never raw output.
+  const secret = 'ak-secretfixturetoken';
+  assert.throws(() => resolveModalEndpoint(deploy, target('sowell'), {
+    command: () => { throw Object.assign(new Error(secret), { category: 'CLI error', exitCode: 3, stderr: secret }); },
+  }), (error) => {
+    assert.equal(error.message, 'Modal function info failed: CLI error (exit 3).');
+    assert.equal(error.message.includes(secret), false);
+    return true;
+  });
 });
 
 test('Modal smoke stays on one validated URL, retries startup and busy, and sends warm-only requests', async () => {
@@ -392,6 +560,75 @@ test('Modal deploy skipped for no changes keeps the live version and still smoke
     { warm: true },
   ]]);
   assert.match(summaries.join('\n'), /Modal reported no changes, so the live version was kept\./);
+});
+
+test('publish smoke-tests the metadata endpoint when a GPU fallback deploy prints no URL', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'echomancer-publish-test-'));
+  try {
+    const folder = path.join(root, 'voices', 'sowell');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify({ packFile: 'fixture.pt', sha256: 'b'.repeat(64) }));
+    const opts = helpers({ DEPLOY_DRY_RUN: 'false', MODAL_TOKEN_ID: 'test', MODAL_TOKEN_SECRET: 'test', SOWELL_TOKEN: 'test-token' });
+    const commands = [];
+    const smoked = [];
+    await publish(target('kokoro_gpu'), {
+      ...opts, root,
+      command: (exe, args, options) => {
+        if (exe === 'git') return opts.command(exe, args);
+        commands.push(exe === 'modal' ? args[0] : exe);
+        if (args[0] === 'volume') {
+          assert.deepEqual(args.slice(0, 4), ['volume', 'get', 'echomancer-deploy-assets', '/voices/sowell/fixture.pt']);
+          writeFileSync(args[4], 'fixture pack');
+          return '';
+        }
+        if (exe === 'sha256sum') {
+          assert.deepEqual(args, ['-c', 'pack.sha256']);
+          return '';
+        }
+        assert.equal(exe, 'modal');
+        assert.equal(options.env.SOWELL_TOKEN, undefined);
+        if (args[0] === 'deploy') {
+          assert.deepEqual(args, ['deploy', '--name', 'echomancer-kokoro-gpu', '--tag', sha, 'modal/kokoro_gpu_worker.py']);
+          return gpuNoUrlLog;
+        }
+        if (args[0] === 'function') {
+          assert.deepEqual(args, ['function', 'info', 'echomancer-kokoro-gpu/GpuSpeaker.*', '--json']);
+          return gpuFunctionInfo;
+        }
+        assert.fail(`Unexpected command ${args[0]}`);
+      },
+      live: () => ({ version: 'v18', tag: sha }),
+      fetcher: async (url, options) => {
+        smoked.push([url, options.headers.authorization, JSON.parse(options.body)]);
+        return Response.json({ ok: true, state: 'warm' });
+      },
+    });
+    assert.deepEqual(smoked, [[gpuURL, 'Bearer test-token', { warm: true }]]);
+    assert.deepEqual(commands, ['volume', 'sha256sum', 'deploy', 'function']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('publish keeps failing on a printed invalid endpoint without metadata fallback or smoke', async () => {
+  const opts = helpers({ DEPLOY_DRY_RUN: 'false', DEPLOY_MODAL_AUTH_ONLY: 'true', MODAL_TOKEN_ID: 'test', MODAL_TOKEN_SECRET: 'test' });
+  const calls = [];
+  let smoked = false;
+  await assert.rejects(publish(target('cpu'), {
+    ...opts,
+    command: (exe, args) => {
+      if (exe === 'git') return opts.command(exe, args);
+      calls.push(args);
+      return [
+        '└── ✓ Created Function run',
+        '    └── http://ntemusejoel--echomancer-cpu-run.us-east.modal.run (unauthenticated)',
+      ].join('\n');
+    },
+    live: () => ({ version: 'v1', tag: sha }),
+    fetcher: () => { smoked = true; return assert.fail('must not smoke'); },
+  }), /unique Modal HTTPS/);
+  assert.deepEqual(calls.map((args) => args[0]), ['deploy']);
+  assert.equal(smoked, false);
 });
 
 test('Modal deploy failures report the safe command category without raw CLI output', async () => {
