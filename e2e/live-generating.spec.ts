@@ -544,6 +544,112 @@ test("Play pressed while a seek's file is loading starts with no retry notice", 
   }
 });
 
+test("two quick drags on a generating book keep clock, slider and element in sync", async ({ page }) => {
+  test.setTimeout(240_000);
+  const server = await startLiveGeneratingServer({
+    initialReady: 10,
+    total: 36,
+    growMs: 700,
+    sectionDelayMs: 300,
+    sliceBytes: 32768,
+  });
+  try {
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
+    await expect.poll(() => elementSrc(page), { timeout: 20_000 }).toMatch(/^blob:/);
+    await expect.poll(
+      async () => parseClock(await page.getByTestId("play-duration").first().innerText()),
+      { timeout: 30_000 }
+    ).toBeGreaterThanOrEqual(330);
+    const total = parseClock(await page.getByTestId("play-duration").first().innerText());
+    await scrubTo(page, 235 / total);
+    await page.waitForTimeout(800);
+    const total2 = parseClock(await page.getByTestId("play-duration").first().innerText());
+    await scrubTo(page, 328 / total2);
+    // The second target must actually play, with the displayed clock
+    // tracking the element's book time instead of freezing at the target.
+    await expect
+      .poll(async () => {
+        const row = await bookTime(page);
+        return row.t >= 328 && !row.paused;
+      }, { timeout: 20_000 })
+      .toBe(true);
+    const start = await bookTime(page);
+    const startedClock = await displayedClock(page);
+    await expect
+      .poll(async () => {
+        const row = await bookTime(page);
+        const clock = await displayedClock(page);
+        return !row.paused && row.t >= start.t + 4 && Math.abs(clock - row.t) <= 2;
+      }, { timeout: 20_000 })
+      .toBe(true);
+    expect(startedClock).toBeGreaterThanOrEqual(326);
+    await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  } finally {
+    await page.close().catch(() => undefined);
+    await server.close();
+  }
+});
+
+test("chapter taps work while ready but the download is still preparing", async ({ page }) => {
+  test.setTimeout(180_000);
+  const server = await startLiveGeneratingServer({
+    initialReady: 18,
+    total: 18,
+    growMs: 0,
+    titledChapters: true,
+  });
+  try {
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "Play", exact: true }).click({ force: true });
+    await expect.poll(() => elementSrc(page), { timeout: 20_000 }).toMatch(/^blob:/);
+    await scrubTo(page, 200 / 270);
+    await expect.poll(async () => (await bookTime(page)).t, { timeout: 15_000 }).toBeGreaterThan(190);
+    await expect.poll(async () => !(await bookTime(page)).paused, { timeout: 15_000 }).toBe(true);
+
+    server.beginPreparing();
+    await expect.poll(
+      async () => page.getByText(/Preparing download/).isVisible().catch(() => false),
+      { timeout: 20_000 }
+    ).toBe(true);
+
+    const tapChapter = async (title: RegExp) => {
+      // A row tap may leave the sheet open; only reopen when its row is
+      // not already visible (the opener toggles).
+      const row = page.getByRole("button", { name: new RegExp(`Chapter \\d+ of 3, ${title.source}`) }).first();
+      if (!(await row.isVisible().catch(() => false))) {
+        await page.getByRole("button", { name: /Opening ·|The Investigation ·|The Resolution ·/ }).first().click({ force: true });
+      }
+      await row.click({ force: true });
+    };
+    await tapChapter(/The Investigation/);
+    await expect
+      .poll(async () => {
+        const row = await bookTime(page);
+        return row.t >= 55 && row.t < 90 && !row.paused;
+      }, { timeout: 15_000 })
+      .toBe(true);
+    expect(Math.abs((await displayedClock(page)) - (await bookTime(page)).t)).toBeLessThanOrEqual(2);
+
+    await tapChapter(/The Resolution/);
+    await expect
+      .poll(async () => {
+        const row = await bookTime(page);
+        return row.t >= 250 && !row.paused;
+      }, { timeout: 15_000 })
+      .toBe(true);
+
+    server.finish();
+    await page.waitForTimeout(3000);
+    const after = await bookTime(page);
+    expect(after.t).toBeGreaterThanOrEqual(250);
+    expect(after.paused).toBe(false);
+  } finally {
+    await page.close().catch(() => undefined);
+    await server.close();
+  }
+});
+
 for (const mobile of [false, true]) {
   test.describe(mobile ? "titled chapters on mobile" : "titled chapters on desktop", () => {
     test.use(mobile ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 850 } });

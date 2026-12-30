@@ -33,6 +33,10 @@ export async function startLiveGeneratingServer(options?: {
   titledChapters?: boolean;
   /** Hold every section-file (`/sections/`) response this long, in ms. */
   sectionDelayMs?: number;
+  /** Start ready with the final file still joining (no audio_url yet). */
+  readyPreparing?: boolean;
+  /** Cap each range response to this many bytes, like the storage proxy's slices. */
+  sliceBytes?: number;
 }) {
   const total = options?.total ?? 12;
   const initialReady = options?.initialReady ?? 8;
@@ -45,9 +49,10 @@ export async function startLiveGeneratingServer(options?: {
   let position: { positionSeconds: number; sectionIndex: number | null; updatedAt: number } | null =
     null;
   let positionConflicts = 0;
-  let finished = false;
+  let phase: "generating" | "preparing" | "finished" = options?.readyPreparing ? "preparing" : "generating";
+  const finished = () => phase === "finished";
   const jobBody = () => {
-    const n = finished ? total : readyCount();
+    const n = phase === "generating" ? readyCount() : total;
     const segments = [];
     for (let i = 0; i < total; i++) {
       const gapped = gapIndex === i;
@@ -63,13 +68,16 @@ export async function startLiveGeneratingServer(options?: {
       id: JOB,
       book_title: "Holmes",
       voice_name: "Drew",
-      status: finished ? "ready" : "processing",
-      progress: Math.min(99, 40 + Math.floor((Date.now() - started) / 2000)),
+      status: phase === "generating" ? "processing" : "ready",
+      progress: phase === "generating" ? Math.min(99, 40 + Math.floor((Date.now() - started) / 2000)) : 100,
       current_section: n,
       total_sections: total,
-      audio_url: `/api/storage/audiobooks/${JOB}/full.mp3`,
+      // While the joined file is still being prepared there is no
+      // audio_url yet: playback stays on the live/section path.
+      audio_url: phase === "preparing" ? null : `/api/storage/audiobooks/${JOB}/full.mp3`,
+      ...(phase === "preparing" ? { download_preparing: true } : {}),
       // Production writes no duration until the final file is joined.
-      duration_seconds: finished ? total * LIVE_SECTION_SECONDS : null,
+      duration_seconds: phase === "generating" ? null : total * LIVE_SECTION_SECONDS,
       error_message: null,
       created_at: "2026-11-27T08:00:00.000Z",
       updated_at: "2026-11-27T08:45:00.000Z",
@@ -89,7 +97,7 @@ export async function startLiveGeneratingServer(options?: {
     };
   };
   const playlist = () => {
-    const published = finished ? total : readyCount();
+    const published = phase === "generating" ? readyCount() : total;
     const n = gapIndex == null ? published : Math.min(published, gapIndex);
     const lines = [
       "#EXTM3U",
@@ -102,7 +110,7 @@ export async function startLiveGeneratingServer(options?: {
     for (let i = 0; i < n; i++) {
       lines.push(`#EXTINF:${LIVE_SECTION_SECONDS}.000,`, `live/${String(i).padStart(4, "0")}.mp3`);
     }
-    if (finished) lines.push("#EXT-X-ENDLIST");
+    if (phase !== "generating") lines.push("#EXT-X-ENDLIST");
     return `${lines.join("\n")}\n`;
   };
 
@@ -230,7 +238,7 @@ export async function startLiveGeneratingServer(options?: {
       return;
     }
     const section = url.pathname.match(/\/(?:sections|live)\/(\d{4})\.mp3$/);
-    const full = finished && url.pathname.endsWith("/full.mp3");
+    const full = finished() && url.pathname.endsWith("/full.mp3");
     if (section || full) {
       if (options?.sectionDelayMs && url.pathname.includes("/sections/")) {
         await new Promise((resolve) => setTimeout(resolve, options.sectionDelayMs));
@@ -244,7 +252,10 @@ export async function startLiveGeneratingServer(options?: {
       if (match) {
         const start = Number(match[1] ?? 0);
         const requested = match[2] ? Number(match[2]) : file.length - 1;
-        const end = Math.min(file.length - 1, Number.isFinite(requested) ? requested : file.length - 1);
+        const capped = options?.sliceBytes
+          ? Math.min(Number.isFinite(requested) ? requested : file.length - 1, start + options.sliceBytes - 1)
+          : requested;
+        const end = Math.min(file.length - 1, Number.isFinite(capped) ? capped : file.length - 1);
         if (!Number.isFinite(start) || start < 0 || start >= file.length || end < start) {
           res.writeHead(416, { "content-range": `bytes */${file.length}` });
           res.end();
@@ -280,7 +291,8 @@ export async function startLiveGeneratingServer(options?: {
   const port = typeof address === "object" && address ? address.port : 0;
   return {
     url: `http://127.0.0.1:${port}/`,
-    finish: () => { finished = true; },
+    finish: () => { phase = "finished"; },
+    beginPreparing: () => { phase = "preparing"; },
     positionConflicts: () => positionConflicts,
     close: () =>
       new Promise<void>((resolve) => {
