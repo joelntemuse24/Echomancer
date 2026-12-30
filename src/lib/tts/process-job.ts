@@ -78,6 +78,7 @@ import {
 import {
   awaitOmniVoiceWarm,
   finishOmniVoicePrewarm,
+  holdOmniVoiceWarmDuringPrep,
   joinOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
 import {
@@ -92,6 +93,7 @@ import {
 import { warmCpuForBookJoin } from "@/lib/capacity/warm";
 import {
   beginKokoroGpuWarm,
+  holdKokoroGpuWarmDuringPrep,
   kokoroGpuWarmReady,
 } from "@/lib/tts/kokoro-gpu-warm";
 import {
@@ -2334,66 +2336,79 @@ async function runClaimedTick(
   let frozenPersist: Promise<void> | null = null;
   let frozenPersistError: (() => unknown) | null = null;
   if (!frozen) {
-    const uploadId = uploadIdFromContentPath(job.pdf_storage_path);
-    const [rawText, chaptersDoc] = await Promise.all([
-      loadBookRaw(job.pdf_storage_path),
-      uploadId ? readUploadChapters(uploadId) : Promise.resolve(null),
-    ]);
-    const delivery = resolveDeliverySettings(
-      rawText,
-      deliveryUserInputFromUnknown(ttsOptions)
-    );
-    ttsOptions = applyResolvedDelivery(ttsOptions, delivery);
-    frozen = await buildAndPersistFrozenScript(jobId, {
-      rawText,
-      pdfStoragePath: job.pdf_storage_path,
-      chaptersDoc,
-      deferPersist: true,
-      deferPlaybackChapters: true,
-      openingFirst: true,
-      maxChars: kokoroPlan ? kokoroPackChars : packChars,
-      hardMaxChars: omnivoiceBook
-        ? packChars
-        : kokoroPlan
-          ? kokoroHardMax
-          : hardMaxChars,
-      // Section 0 stays the short opening. Later targets come from the
-      // book's length: one call for a short book, a 1–2 minute page then
-      // a 5–6 minute page then even steady pages for a long one. The
-      // packer still closes on a sentence.
-      //
-      // A Kokoro CPU book's target, opening ramp, and heading threshold come
-      // from `resolvePackChars` (the same place a load-test script gets them),
-      // so only the hard max is passed here.
-      ...(omnivoiceBook
-          ? {
-              // A short opening is what makes first audio early. 300
-              // characters is about one 15 s OmniVoice piece, so section 0
-              // renders as a single pass. Section 1 still renders alone, so
-              // it stays inside that playback window (700 characters).
-              // Sections 2+ pack at the steady target.
-              firstSectionMaxChars: Math.min(
-                OMNIVOICE_OPENING_SECTION_CHARS,
-                packChars
-              ),
-              secondSectionMaxChars: Math.min(
-                OMNIVOICE_SECOND_SECTION_CHARS,
-                packChars
-              ),
-            }
-          : {}),
-      // Even packing is for parallel Fish workers, where sections only need to
-      // be similar to each other. A clone section is bounded by what one GPU
-      // call can render, and the remainder-absorbing pass that goes with even
-      // packing is allowed to grow the last section past its target — which
-      // would hand the clone path a row it cannot finish.
-      evenFanout:
-        providerId === "fish" && !omnivoiceBook ? fanout : undefined,
-      normalizeTitles: delivery.normalizeTitles,
-      packProvider: providerId,
-    });
-    frozenPersist = frozen.persist ?? null;
-    frozenPersistError = frozen.persistError ?? null;
+    // Keep the GPU warm through prep (load, normalize, split), independent
+    // of any browser page hold. Released in the finally below, right when
+    // prep finishes and section rendering begins — or on any prep error.
+    let releasePrepWarm: (() => void) | null = null;
+    if (kokoroBook && kokoroGpuEnabled()) {
+      releasePrepWarm = holdKokoroGpuWarmDuringPrep(jobId);
+    } else if (omnivoiceBook && job.user_id) {
+      releasePrepWarm = holdOmniVoiceWarmDuringPrep(job.user_id);
+    }
+    try {
+      const uploadId = uploadIdFromContentPath(job.pdf_storage_path);
+      const [rawText, chaptersDoc] = await Promise.all([
+        loadBookRaw(job.pdf_storage_path),
+        uploadId ? readUploadChapters(uploadId) : Promise.resolve(null),
+      ]);
+      const delivery = resolveDeliverySettings(
+        rawText,
+        deliveryUserInputFromUnknown(ttsOptions)
+      );
+      ttsOptions = applyResolvedDelivery(ttsOptions, delivery);
+      frozen = await buildAndPersistFrozenScript(jobId, {
+        rawText,
+        pdfStoragePath: job.pdf_storage_path,
+        chaptersDoc,
+        deferPersist: true,
+        deferPlaybackChapters: true,
+        openingFirst: true,
+        maxChars: kokoroPlan ? kokoroPackChars : packChars,
+        hardMaxChars: omnivoiceBook
+          ? packChars
+          : kokoroPlan
+            ? kokoroHardMax
+            : hardMaxChars,
+        // Section 0 stays the short opening. Later targets come from the
+        // book's length: one call for a short book, a 1–2 minute page then
+        // a 5–6 minute page then even steady pages for a long one. The
+        // packer still closes on a sentence.
+        //
+        // A Kokoro CPU book's target, opening ramp, and heading threshold come
+        // from `resolvePackChars` (the same place a load-test script gets them),
+        // so only the hard max is passed here.
+        ...(omnivoiceBook
+            ? {
+                // A short opening is what makes first audio early. 300
+                // characters is about one 15 s OmniVoice piece, so section 0
+                // renders as a single pass. Section 1 still renders alone, so
+                // it stays inside that playback window (700 characters).
+                // Sections 2+ pack at the steady target.
+                firstSectionMaxChars: Math.min(
+                  OMNIVOICE_OPENING_SECTION_CHARS,
+                  packChars
+                ),
+                secondSectionMaxChars: Math.min(
+                  OMNIVOICE_SECOND_SECTION_CHARS,
+                  packChars
+                ),
+              }
+            : {}),
+        // Even packing is for parallel Fish workers, where sections only need to
+        // be similar to each other. A clone section is bounded by what one GPU
+        // call can render, and the remainder-absorbing pass that goes with even
+        // packing is allowed to grow the last section past its target — which
+        // would hand the clone path a row it cannot finish.
+        evenFanout:
+          providerId === "fish" && !omnivoiceBook ? fanout : undefined,
+        normalizeTitles: delivery.normalizeTitles,
+        packProvider: providerId,
+      });
+      frozenPersist = frozen.persist ?? null;
+      frozenPersistError = frozen.persistError ?? null;
+    } finally {
+      releasePrepWarm?.();
+    }
   } else {
     const delivery = resolveDeliverySettings(
       frozen.speakable,

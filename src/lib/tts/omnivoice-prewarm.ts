@@ -45,6 +45,10 @@ export const OMNIVOICE_SCALEDOWN_S = 10;
 export const OMNIVOICE_L4_USD_PER_HOUR = 0.8;
 /** Cold restore measured on book ee478c9b (Make to first audio, ~75s). */
 export const OMNIVOICE_COLD_START_S = 75;
+/** Prep-hold ping cadence. Safely under the 10 s scaledown window. */
+export const OMNIVOICE_PREP_WARM_INTERVAL_MS = 7_000;
+/** Prep holds never ping past this, even if the caller forgets to release. */
+export const OMNIVOICE_PREP_WARM_MAX_MS = 5 * 60_000;
 
 const COLD_TIMEOUT_MS = 120_000;
 const PING_TIMEOUT_MS = 15_000;
@@ -559,6 +563,65 @@ export async function awaitOmniVoiceWarm(userId: string | null | undefined): Pro
   ) {
     return;
   }
+}
+
+function unrefPrepTimer(timer: ReturnType<typeof setInterval>): void {
+  try {
+    const candidate = timer as { unref?: unknown };
+    if (typeof candidate.unref === "function") {
+      (candidate.unref as () => void).call(timer);
+    }
+  } catch {
+    // A fake or exotic timer without unref still holds correctly.
+  }
+}
+
+/**
+ * Keep the OmniVoice GPU warm through book prep (extract, normalize,
+ * split), independent of any browser tab or page-visit hold window.
+ *
+ * Starts (or extends) the warm with the action hold immediately, then
+ * re-pings every {@link OMNIVOICE_PREP_WARM_INTERVAL_MS} until the
+ * returned release runs or the {@link OMNIVOICE_PREP_WARM_MAX_MS} safety
+ * ceiling passes. Each ping goes through {@link beginOmniVoicePrewarm},
+ * whose action hold clears a hidden tab's stop, so a prep hold keeps
+ * pinging after its tab hides. The timer is unref'd so a hold never keeps
+ * a process alive on its own. Release is idempotent and stops this
+ * process's warm pings for the user; section rendering then joins (or
+ * restores) the GPU on its first POST as before.
+ */
+export function holdOmniVoiceWarmDuringPrep(
+  userId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = fetch
+): () => void {
+  const ping = (): void => {
+    void beginOmniVoicePrewarm(
+      userId,
+      env,
+      fetchImpl,
+      OMNIVOICE_PREWARM_HOLD_MS
+    ).catch(() => undefined);
+  };
+  ping();
+  const deadline = Date.now() + OMNIVOICE_PREP_WARM_MAX_MS;
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    clearInterval(timer);
+    stopOmniVoicePrewarm(userId);
+  };
+  const timer = setInterval(() => {
+    if (released) return;
+    if (Date.now() >= deadline) {
+      release();
+      return;
+    }
+    ping();
+  }, OMNIVOICE_PREP_WARM_INTERVAL_MS);
+  unrefPrepTimer(timer);
+  return release;
 }
 
 function sleepUntil(ms: number, slot: Slot): Promise<void> {

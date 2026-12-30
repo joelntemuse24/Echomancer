@@ -53,6 +53,87 @@ describe("POST /api/pdf/upload (presign)", () => {
     expect(cookie?.httpOnly).toBe(true);
   });
 
+  it("starts the Kokoro warm on upload without blocking the presign response", async () => {
+    process.env.WORKER_URL = "https://worker.example.com";
+    process.env.WORKER_SECRET = "worker-secret";
+    let releaseFetch: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const restFetch = vi.fn(async () => {
+      await gate;
+      return new Response("{}", { status: 202 });
+    });
+    vi.stubGlobal("fetch", restFetch);
+    try {
+      const { POST } = await import("@/app/api/pdf/upload/route");
+      const response = await POST(
+        await buildRequest("/api/pdf/upload", {
+          userId: USER_A,
+          body: { fileName: "book.txt", contentType: "text/plain", byteSize: BOOK.length },
+        })
+      );
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.uploadId).toBeTruthy();
+      // The warm POST started even though this response did not wait for it.
+      const warmCall = restFetch.mock.calls.find(([url]) =>
+        String(url).includes("/kokoro-warm")
+      );
+      expect(warmCall).toBeTruthy();
+      expect(JSON.parse(String(warmCall?.[1]?.body))).toMatchObject({
+        userId: USER_A,
+      });
+      // A stock-only user never starts the OmniVoice GPU from an upload.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(
+        restFetch.mock.calls.some(([url]) => String(url).includes("/omnivoice-warm"))
+      ).toBe(false);
+    } finally {
+      releaseFetch?.();
+      vi.unstubAllGlobals();
+      delete process.env.WORKER_URL;
+      delete process.env.WORKER_SECRET;
+    }
+  });
+
+  it("starts the OmniVoice warm on upload when the user has a clone", async () => {
+    const { insertClonedVoice } = await import("@/lib/turso/cloned-voices");
+    await insertClonedVoice({
+      userId: USER_A,
+      fishVoiceId: "omni:clone-1",
+      title: "Me",
+      state: "ready",
+      model: "omnivoice",
+    });
+    process.env.WORKER_URL = "https://worker.example.com";
+    process.env.WORKER_SECRET = "worker-secret";
+    const restFetch = vi.fn(async () => new Response("{}", { status: 202 }));
+    vi.stubGlobal("fetch", restFetch);
+    try {
+      const { POST } = await import("@/app/api/pdf/upload/route");
+      const response = await POST(
+        await buildRequest("/api/pdf/upload", {
+          userId: USER_A,
+          body: { fileName: "book.txt", contentType: "text/plain", byteSize: BOOK.length },
+        })
+      );
+      expect(response.status).toBe(200);
+      await vi.waitFor(() => {
+        expect(
+          restFetch.mock.calls.some(([url]) => String(url).includes("/kokoro-warm"))
+        ).toBe(true);
+        expect(
+          restFetch.mock.calls.some(([url]) => String(url).includes("/omnivoice-warm"))
+        ).toBe(true);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      delete process.env.WORKER_URL;
+      delete process.env.WORKER_SECRET;
+    }
+  });
+
   it("rejects multipart bodies so the file cannot enter the function payload", async () => {
     const { POST } = await import("@/app/api/pdf/upload/route");
     const formData = new FormData();

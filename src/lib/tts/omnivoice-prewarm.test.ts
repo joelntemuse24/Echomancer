@@ -18,7 +18,10 @@ import {
   dispatchOmniVoicePrewarm,
   finishOmniVoicePrewarm,
   awaitOmniVoiceWarm,
+  holdOmniVoiceWarmDuringPrep,
   joinOmniVoicePrewarm,
+  OMNIVOICE_PREP_WARM_INTERVAL_MS,
+  OMNIVOICE_PREP_WARM_MAX_MS,
   omnivoicePrewarmDelays,
   omnivoicePrewarmTracked,
   postOmniVoiceWarm,
@@ -590,6 +593,62 @@ describe("omnivoice prewarm", () => {
       expect(fetchImpl).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(1);
       expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds the warm through prep, independent of a hidden tab, until release", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      const release = holdOmniVoiceWarmDuringPrep(
+        "user_prep",
+        ENV,
+        fetchImpl as typeof fetch
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+      // A hidden tab stops page pings. Prep pings use the action hold,
+      // so the warm keeps being posted through prep regardless.
+      stopOmniVoicePrewarm("user_prep", "tab-a");
+      const whileHidden = fetchImpl.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREP_WARM_INTERVAL_MS * 2);
+      expect(fetchImpl.mock.calls.length).toBeGreaterThan(whileHidden);
+
+      release();
+      const atRelease = fetchImpl.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREP_WARM_INTERVAL_MS * 3);
+      expect(fetchImpl.mock.calls.length).toBe(atRelease);
+      // Idempotent, like the Kokoro prep hold.
+      release();
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREP_WARM_INTERVAL_MS);
+      expect(fetchImpl.mock.calls.length).toBe(atRelease);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops prep pings at the five-minute safety ceiling without a release", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      holdOmniVoiceWarmDuringPrep(
+        "user_prep_ceiling",
+        ENV,
+        fetchImpl as typeof fetch
+      );
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREP_WARM_MAX_MS + 60_000);
+      const atCeiling = fetchImpl.mock.calls.length;
+      expect(atCeiling).toBeGreaterThan(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetchImpl.mock.calls.length).toBe(atCeiling);
     } finally {
       vi.useRealTimers();
     }

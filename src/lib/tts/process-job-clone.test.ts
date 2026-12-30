@@ -362,12 +362,13 @@ describe("clone provider pinning", () => {
     expect(row?.status).toBe("queued");
     expect(row?.processing_lease_token).toBeNull();
     expect(Number(row?.sched_not_before ?? 0)).toBeGreaterThan(Math.floor(Date.now() / 1000));
-    // No browser prewarm is active, so the cold render is the only POST.
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // No browser prewarm is active. Prep starts one warm (the prep hold),
+    // and the cold render is the only render POST after it.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     const bodies = fetchMock.mock.calls.map((call) =>
       JSON.parse(String((call[1] as RequestInit | undefined)?.body))
     );
-    expect(bodies.some((body) => body.warm === true)).toBe(false);
+    expect(bodies.filter((body) => body.warm === true)).toEqual([{ warm: true }]);
     const renderBody = bodies.find((body) => Array.isArray(body.items));
     expect(renderBody).toMatchObject({
       items: [expect.objectContaining({ key: "0", text: expect.any(String) })],

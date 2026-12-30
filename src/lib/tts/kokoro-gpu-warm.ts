@@ -93,15 +93,21 @@ function gpuWarmTarget(env: NodeJS.ProcessEnv): { url: string; token: string } |
 /**
  * Start the GPU warm if none is in flight. Returns immediately. A caller that
  * must not POST section 0 beside a queued warm awaits {@link joinKokoroGpuWarm}.
+ *
+ * `force` skips the recent-answer window: a prep hold's periodic ping must
+ * land inside the 5 s scaledown window even when the last warm answered
+ * moments ago. An in-flight warm still dedupes, so a forced ping never opens
+ * a second queued input.
  */
 export function beginKokoroGpuWarm(
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = kokoroGpuFetch
+  fetchImpl: typeof fetch = kokoroGpuFetch,
+  opts?: { force?: boolean }
 ): void {
   const target = gpuWarmTarget(env);
   if (!target) return;
   if (warmFlight) return;
-  if (kokoroGpuWarmReady()) return;
+  if (!opts?.force && kokoroGpuWarmReady()) return;
   // The page warm passes the process fetch. That clock is 300 s, which is
   // shorter than a cold L4 queue. Tests pass their own fetch and keep it.
   const gpuFetch = fetchImpl === fetch ? kokoroGpuFetch : fetchImpl;
@@ -170,6 +176,59 @@ export async function joinKokoroGpuWarm(signal?: AbortSignal): Promise<void> {
       }
     );
   });
+}
+
+/** Prep-hold ping cadence. Safely under the 5 s scaledown window. */
+export const KOKORO_GPU_PREP_WARM_INTERVAL_MS = 3_500;
+/** Prep holds never ping past this, even if the caller forgets to release. */
+export const KOKORO_GPU_PREP_WARM_MAX_MS = 5 * 60_000;
+
+function unrefPrepTimer(timer: ReturnType<typeof setInterval>): void {
+  try {
+    const candidate = timer as { unref?: unknown };
+    if (typeof candidate.unref === "function") {
+      (candidate.unref as () => void).call(timer);
+    }
+  } catch {
+    // A fake or exotic timer without unref still holds correctly.
+  }
+}
+
+/**
+ * Keep the Kokoro GPU warm through book prep (extract, normalize, split),
+ * independent of any browser tab or page hold window.
+ *
+ * Posts a warm immediately, then re-pings every
+ * {@link KOKORO_GPU_PREP_WARM_INTERVAL_MS} until the returned release runs
+ * or the {@link KOKORO_GPU_PREP_WARM_MAX_MS} safety ceiling passes. The
+ * timer is unref'd so a hold never keeps a process alive on its own.
+ * Release is idempotent. `jobId` identifies the book for callers; the warm
+ * itself is the shared GPU app.
+ */
+export function holdKokoroGpuWarmDuringPrep(
+  jobId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fetchImpl: typeof fetch = kokoroGpuFetch
+): () => void {
+  void jobId;
+  beginKokoroGpuWarm(env, fetchImpl);
+  const deadline = Date.now() + KOKORO_GPU_PREP_WARM_MAX_MS;
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    clearInterval(timer);
+  };
+  const timer = setInterval(() => {
+    if (released) return;
+    if (Date.now() >= deadline) {
+      release();
+      return;
+    }
+    beginKokoroGpuWarm(env, fetchImpl, { force: true });
+  }, KOKORO_GPU_PREP_WARM_INTERVAL_MS);
+  unrefPrepTimer(timer);
+  return release;
 }
 
 async function postKokoroGpuWarm(
