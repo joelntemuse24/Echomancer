@@ -3664,7 +3664,21 @@ async function runClaimedTick(
        * and the warm POST has answered. The first `ok: true` wins, the
        * loser is aborted and dropped, and only the winner is stored.
        */
-      kokoroGpuHedge?: boolean
+      kokoroGpuHedge?: boolean,
+      /**
+       * Fired synchronously when the hedged GPU attempt starts. The pool
+       * uses it to tell a hedge that never started a GPU promise (so its
+       * own finally may clear the in-flight flag) from one whose GPU
+       * promise is still settling in the background after a CPU win.
+       */
+      onKokoroGpuHedgeStarted?: () => void,
+      /**
+       * Fired from the hedged GPU promise's own `finally`. When CPU wins
+       * the hedge this section returns while the aborted GPU attempt is
+       * still settling; the pool must keep its single-probe flag set
+       * until this fires, or the next section starts an overlapping probe.
+       */
+      onKokoroGpuHedgeSettled?: () => void
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
@@ -3868,13 +3882,17 @@ async function runClaimedTick(
               }
               return r;
             };
+            onKokoroGpuHedgeStarted?.();
             const gpuPromise = synthesizeChecked(
               { ...synthArgs, kokoroGpuOnly: true, abortSignal: gpuAbort.signal },
               speechRate
             )
               .then(noteGpuResult)
               .catch((err) => noteGpuResult(hedgeFailure(err)))
-              .finally(() => releaseKokoroGpu?.());
+              .finally(() => {
+                releaseKokoroGpu?.();
+                onKokoroGpuHedgeSettled?.();
+              });
             const cpuPromise = (async (): Promise<
               SynthesisSuccess | SynthesisFailure
             > => {
@@ -4867,8 +4885,17 @@ async function runClaimedTick(
       const claimedSet = new Set<number>();
       // At most one hedged GPU probe in flight per book. Other lanes keep
       // rendering on CPU ahead of the playhead while that probe runs; a
-      // GPU win confirms the L4 and every lane flips to it.
+      // GPU win confirms the L4 and every lane flips to it. The flag is
+      // cleared by the GPU attempt's own `finally` (see
+      // `onKokoroGpuHedgeSettled` below), not when the CPU winner returns:
+      // the aborted loser can still be settling in the background then,
+      // and clearing early would let the next section start a second,
+      // overlapping probe. `activeKokoroGpuHedgeTrack` identifies which
+      // attempt owns the flag so a stale settle cannot clear a newer
+      // probe's flag, and `started` tells the pool finally whether a GPU
+      // promise was ever created for its hedge.
       let kokoroGpuHedgeInFlight = false;
+      let activeKokoroGpuHedgeTrack: { started: boolean } | null = null;
       const sleepMs = (ms: number) =>
         new Promise<void>((resolve) => setTimeout(resolve, ms));
       startGpuLeaseWatch();
@@ -5072,6 +5099,7 @@ async function runClaimedTick(
                   Boolean(firstSegment.path))
             );
             let hedgeGpu = false;
+            let hedgeTrack: { started: boolean } | null = null;
             if (
               onGpu &&
               !gpuRequired &&
@@ -5083,6 +5111,8 @@ async function runClaimedTick(
               if (!kokoroGpuHedgeInFlight) {
                 hedgeGpu = true;
                 kokoroGpuHedgeInFlight = true;
+                hedgeTrack = { started: false };
+                activeKokoroGpuHedgeTrack = hedgeTrack;
               } else {
                 // Another lane is already probing the unconfirmed L4.
                 // This lane must not wait on it exclusively: render on
@@ -5162,16 +5192,33 @@ async function runClaimedTick(
                 }
               }
             }
-            const renderOnce = (useGpu: boolean) =>
-              renderSection(
+            const renderOnce = (useGpu: boolean) => {
+              const track = useGpu && hedgeGpu ? hedgeTrack : null;
+              return renderSection(
                 index,
                 () => lowestUnclaimedAfter(segments, total, [...claimedSet]),
                 undefined,
                 useGpu,
                 useGpu ? releaseGpuSlot : undefined,
                 undefined,
-                useGpu && hedgeGpu
+                useGpu && hedgeGpu,
+                track
+                  ? () => {
+                      track.started = true;
+                    }
+                  : undefined,
+                track
+                  ? () => {
+                      // Only the attempt that owns the flag clears it; a
+                      // stale settle must not drop a newer probe's flag.
+                      if (activeKokoroGpuHedgeTrack === track) {
+                        activeKokoroGpuHedgeTrack = null;
+                        kokoroGpuHedgeInFlight = false;
+                      }
+                    }
+                  : undefined
               );
+            };
             try {
               let rendered = await renderOnce(onGpu);
               while (
@@ -5187,6 +5234,26 @@ async function runClaimedTick(
                   onGpu = false;
                   rendered = await renderOnce(false);
                   break;
+                }
+                if (hedgeGpu) {
+                  if (
+                    kokoroGpuHedgeInFlight &&
+                    activeKokoroGpuHedgeTrack !== hedgeTrack
+                  ) {
+                    // Another lane took the single hedged probe while this
+                    // lane waited for a slot. Retrying on GPU here would
+                    // overlap it; keep the CPU take instead.
+                    onGpu = false;
+                    rendered = await renderOnce(false);
+                    break;
+                  }
+                  if (!kokoroGpuHedgeInFlight) {
+                    // This lane's busy attempt settled and cleared the
+                    // flag; retake it for the retry probe.
+                    kokoroGpuHedgeInFlight = true;
+                    hedgeTrack = { started: false };
+                    activeKokoroGpuHedgeTrack = hedgeTrack;
+                  }
                 }
                 rendered = await renderOnce(true);
               }
@@ -5226,7 +5293,21 @@ async function runClaimedTick(
                 store: async () => {},
               };
             } finally {
-              if (hedgeGpu) kokoroGpuHedgeInFlight = false;
+              // Clear the flag here only when this hedge never started a
+              // GPU promise (the lane flipped to CPU before rendering, or
+              // rendering threw before the hedge branch). When a GPU
+              // promise did start, its own `finally` clears the flag on
+              // settle — after a CPU win that can be after this finally
+              // runs, with the aborted attempt still settling behind us.
+              if (
+                hedgeGpu &&
+                hedgeTrack &&
+                !hedgeTrack.started &&
+                activeKokoroGpuHedgeTrack === hedgeTrack
+              ) {
+                activeKokoroGpuHedgeTrack = null;
+                kokoroGpuHedgeInFlight = false;
+              }
               releaseGpuSlot();
             }
           },

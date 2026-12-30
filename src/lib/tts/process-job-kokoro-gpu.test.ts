@@ -708,6 +708,72 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(elapsedMs).toBeLessThan(15_000);
   });
 
+  it("does not start a second hedged GPU probe while the first GPU attempt is still settling", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    process.env.TTS_SECTION_CACHE = "1";
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
+      "ready"
+    );
+
+    // Hold the first hedged GPU attempt unsettled. The GPU side of the
+    // section-1 hedge is started first, so it is the first section-cache
+    // read of this tick; holding that read keeps the GPU promise pending
+    // (its abort signal is not consulted until synthesis starts) while the
+    // CPU side wins the hedge and renders later sections. With the pool
+    // clearing the hedge flag as soon as the CPU winner returns, section 2
+    // would start a second, overlapping GPU probe here.
+    const sectionCache = await import("@/lib/tts/section-cache");
+    const realReadSectionCache = sectionCache.readSectionCache;
+    let releaseGpuCacheRead!: () => void;
+    const gpuCacheReadHeld = new Promise<void>((resolve) => {
+      releaseGpuCacheRead = resolve;
+    });
+    let cacheReadsHeld = 0;
+    vi.spyOn(sectionCache, "readSectionCache").mockImplementation(
+      async (key, extension) => {
+        if (cacheReadsHeld++ === 0) await gpuCacheReadHeld;
+        return realReadSectionCache(key, extension);
+      }
+    );
+
+    process.env.SOWELL_BOOK_LANES = "1";
+    const { gpuCalls } = gpuFetch();
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await vi.waitFor(
+        () => {
+          expect(cpu.calls.map((call) => call.sectionIndex)).toContain(2);
+        },
+        { timeout: 10_000 }
+      );
+      expect(cpu.calls.map((call) => call.sectionIndex)).toContain(1);
+      expect(cacheReadsHeld).toBeGreaterThan(0);
+      // CPU has already won section 1 and rendered section 2 ahead of the
+      // playhead, yet no hedged GPU probe has POSTed: the first attempt
+      // is still settling, so a second probe must not start.
+      expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+    } finally {
+      releaseGpuCacheRead();
+    }
+    await tick;
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const nonWarm = gpuCalls.filter((call) => !call.warm);
+    // Once the held GPU attempt settles, its `finally` clears the flag
+    // and later sections may probe the L4 again: the flag is not stuck.
+    expect(nonWarm.length).toBeGreaterThan(0);
+  });
+
   it("confirms the L4 when the GPU wins the hedge and routes later sections straight to it", { timeout: 20_000 }, async () => {
     pinOnnx();
     await seedKokoroJob();
