@@ -13,6 +13,7 @@ import { PlaybackProvider } from "@/components/playback-provider";
 import PlayerPage from "./page";
 import { hlsEventPlaylist } from "@/lib/player/live-playlist";
 import { liveSessionAttached } from "@/lib/player/live-session";
+import { markAutoplayIntent } from "@/lib/player/autoplay-intent";
 
 const JOB = "resume-book";
 
@@ -311,6 +312,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   resetClientSearchForTests();
   localStorage.clear();
+  sessionStorage.clear();
   forgetJob(JOB);
   puts = [];
   staleWrite = false;
@@ -405,6 +407,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
+  sessionStorage.clear();
   forgetJob(JOB);
 });
 
@@ -1363,6 +1366,159 @@ describe("player resume", () => {
     await settle();
     expect(document.body.textContent).toContain("Tap play again.");
     expect(screen.getByRole("button", { name: "Play" })).toBeTruthy();
+  });
+
+  function generatingWithFirstSection() {
+    return baseJob({
+      status: "processing",
+      progress: 50,
+      current_section: 0,
+      total_sections: 2,
+      audio_url: null,
+      duration_seconds: null,
+      segments: [
+        {
+          index: 0,
+          status: "ready",
+          path: `audiobooks/${JOB}/sections/0000.mp3`,
+          durationSeconds: 200,
+        },
+      ],
+    });
+  }
+
+  function generatingWithoutAudio() {
+    return baseJob({
+      status: "processing",
+      progress: 10,
+      current_section: 0,
+      total_sections: 2,
+      audio_url: null,
+      duration_seconds: null,
+      segments: [],
+    });
+  }
+
+  it("autoplays a just-created book when its first section becomes playable", async () => {
+    jobBody = generatingWithoutAudio();
+    // The voice page's Create marks the fresh job before replacing here.
+    markAutoplayIntent(JOB);
+    await openPlayer();
+    const element = audio();
+    expect(element.paused).toBe(true);
+    expect(element.src).not.toContain(".mp3");
+
+    // The first section lands on a poll and attaches, still paused: the
+    // start waits for the data, not just the URL.
+    jobBody = generatingWithFirstSection();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await settle();
+    expect(element.src).toContain("0000.mp3");
+    expect(element.paused).toBe(true);
+
+    await emit(element, "canplay");
+    await settle();
+    expect(element.paused).toBe(false);
+    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain(
+      "Your audiobook is ready. Tap play to listen."
+    );
+  });
+
+  it("does not autoplay when an existing book is opened from the library", async () => {
+    jobBody = generatingWithFirstSection();
+    await openPlayer();
+    const element = audio();
+    expect(element.src).toContain("0000.mp3");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.paused).toBe(true);
+    expect(screen.getByRole("button", { name: "Play" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain(
+      "Your audiobook is ready. Tap play to listen."
+    );
+    expect(document.body.textContent).not.toContain("Tap play again.");
+  });
+
+  it("shows the ready prompt with an emphasized Play when autoplay is blocked, once only", async () => {
+    jobBody = generatingWithFirstSection();
+    markAutoplayIntent(JOB);
+    await openPlayer();
+    const element = audio();
+    expect(element.src).toContain("0000.mp3");
+    const blocked = vi.fn(() =>
+      Promise.reject(new DOMException("blocked", "NotAllowedError"))
+    );
+    element.play = blocked;
+    await emit(element, "canplay");
+    await settle();
+    expect(element.paused).toBe(true);
+    expect(blocked).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain(
+      "Your audiobook is ready. Tap play to listen."
+    );
+    expect(document.body.textContent).not.toContain("Tap play again.");
+    const playButton = screen.getByRole("button", { name: "Play" });
+    expect(playButton.dataset.emphasized).toBe("true");
+    expect(playButton.className).toContain("bg-primary");
+
+    // A second canplay is not a second automatic try.
+    await emit(element, "canplay");
+    await settle();
+    expect(blocked).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain(
+      "Your audiobook is ready. Tap play to listen."
+    );
+  });
+
+  it("cancels the automatic start when the listener pauses before the first audio plays", async () => {
+    jobBody = generatingWithFirstSection();
+    markAutoplayIntent(JOB);
+    await openPlayer();
+    const element = audio();
+    let calls = 0;
+    element.play = vi.fn(() => {
+      calls += 1;
+      mediaOf(element).paused = false;
+      element.dispatchEvent(new Event("play"));
+      element.dispatchEvent(new Event("playing"));
+      return Promise.resolve();
+    });
+    // Play is tapped while the section is still loading (no canplay yet),
+    // then paused again. The later canplay must not restart it.
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    await settle();
+    expect(element.paused).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await settle();
+    expect(element.paused).toBe(true);
+    await emit(element, "canplay");
+    await settle();
+    expect(element.paused).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it("does not autoplay after leaving and returning to a just-created book", async () => {
+    jobBody = generatingWithoutAudio();
+    markAutoplayIntent(JOB);
+    const first = render(<Player />);
+    await settle();
+    first.unmount();
+    await settle();
+
+    jobBody = generatingWithFirstSection();
+    render(<Player />);
+    await settle();
+    const element = audio();
+    expect(element.src).toContain("0000.mp3");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.paused).toBe(true);
+    expect(document.body.textContent).not.toContain(
+      "Your audiobook is ready. Tap play to listen."
+    );
   });
 });
 

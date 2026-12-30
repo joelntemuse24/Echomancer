@@ -3102,6 +3102,19 @@ button dead. `playing` — not `play` — settles the request, since `play` fire
 when `paused` flips, before a byte is decoded. Our own pause or a newer load
 still resolves as an interruption and shows nothing.
 
+**A just-created book starts itself.** The voice page marks the new job in
+session storage (`src/lib/player/autoplay-intent.ts`, keyed by job id) before
+replacing to the player — every voice, clones included, goes through that one
+create. The player consumes the mark once for that id and arms the same
+`playAfterLoad` canplay start a tap would use, so the first section (or the
+live window, which counts the pending start as play intent) begins playing
+when it lands, with no muted-start trick. Library opens never mark, so they
+stay paused. A pause, a failed book, or leaving the page before the first
+audio cancels the pending start, and the attempt flag makes it fire at most
+once. If the browser blocks that automatic `play()` (`NotAllowedError`), the
+blocked notice is swapped for "Your audiobook is ready. Tap play to listen."
+and the Play transport is emphasized until playback actually starts.
+
 A queued take-home whose upload is not ready yet shows **Reading your book**
 (`waiting_for_text` from `GET /api/jobs/[id]`, which also calls
 `advanceStuckExtract`). Sparse chrome: Cormorant title, muted one-line status

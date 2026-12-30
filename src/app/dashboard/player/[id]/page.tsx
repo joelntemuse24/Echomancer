@@ -64,6 +64,8 @@ import {
   type StreamTimeline,
 } from "@/lib/player/stream-clock";
 import { clampSeekSeconds, seekableDuration } from "@/lib/player/seek";
+import { consumeAutoplayIntent } from "@/lib/player/autoplay-intent";
+import { AUTOPLAY_BLOCKED_NOTICE, START_BLOCKED_NOTICE } from "@/lib/player/audio-start";
 import { useAudioStart } from "@/hooks/use-audio-start";
 import {
   elementIsPlaying,
@@ -326,6 +328,12 @@ function PlayerPageInner({ id }: { id: string }) {
   const streamIdlePollsRef = useRef(0);
   /** Last playback or action problem, shown quietly under the title. */
   const [notice, setNotice] = useState<string | null>(null);
+  /**
+   * The just-created book's first audio arrived but the browser refused
+   * the automatic start. Drives the "tap play" prompt and the emphasized
+   * Play transport until playback actually starts.
+   */
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [showSections, setShowSections] = useState(false);
   /**
    * Precise seek is a disclosure, remembered between visits. Off by
@@ -369,6 +377,32 @@ function PlayerPageInner({ id }: { id: string }) {
   const transcriptResource = useMemo(() => createTranscriptResource(id), [id]);
   const revision = useMemo(() => job ? transcriptRevision(job) : "", [job]);
   const playAfterLoadRef = useRef(false);
+  /**
+   * Autoplay for a book created a moment ago on the voice page. The mark
+   * is consumed for this job id exactly once, on first sight of the book,
+   * and arming `playAfterLoadRef` here (before any seed or poll can attach
+   * a source) is what lets `canplay` start the first section. `pending`
+   * is cleared by the first start, by a pause, or by the book changing;
+   * `attempted` makes that first start the only automatic one, so a later
+   * section, a handoff to the finished file, or a second `canplay` never
+   * re-triggers it. Opening the book again reads no mark and stays paused.
+   */
+  const autoplayRef = useRef<{ jobId: string; pending: boolean; attempted: boolean }>({
+    jobId: "",
+    pending: false,
+    attempted: false,
+  });
+  /** An automatic start is in flight: its blocked rejection is ours to word. */
+  const autoplayStartInFlightRef = useRef(false);
+  if (autoplayRef.current.jobId !== id) {
+    const pending = consumeAutoplayIntent(id);
+    autoplayRef.current = { jobId: id, pending, attempted: false };
+    autoplayStartInFlightRef.current = false;
+    // A new book starts with no load-time play intent of its own, except
+    // this fresh-book one: an intent armed for the previous book must not
+    // carry across the id change and start this one.
+    playAfterLoadRef.current = pending;
+  }
   /**
    * Seek to apply once the file's metadata is loaded.
    * `bookSeconds` is the absolute time that seek stands for, so a source
@@ -479,6 +513,7 @@ function PlayerPageInner({ id }: { id: string }) {
     setStreamConn(null);
     setHeldStreamChar(null);
     setError(null);
+    setAutoplayBlocked(false);
     processorInitialized.current = false;
   }, [id]);
 
@@ -508,8 +543,21 @@ function PlayerPageInner({ id }: { id: string }) {
   // A failure notice is terminal for the start that produced it: drop the
   // load-time play-intent override so the transport falls back to the
   // element (paused) instead of showing Pause over stopped audio.
+  // The one automatic start this page makes — a just-created book's first
+  // audio — words its blocked rejection as a ready prompt with an
+  // emphasized Play, instead of the generic retry line a tap produces.
+  // Every other terminal outcome (started, or a real failure) clears the
+  // blocked state: playback is flowing, or its own notice now applies.
   const onStartNotice = useCallback((message: string | null) => {
     if (message) setLiveSeekPlaying(null);
+    if (autoplayStartInFlightRef.current && message === START_BLOCKED_NOTICE) {
+      autoplayStartInFlightRef.current = false;
+      setAutoplayBlocked(true);
+      setNotice(AUTOPLAY_BLOCKED_NOTICE);
+      return;
+    }
+    autoplayStartInFlightRef.current = false;
+    setAutoplayBlocked(false);
     setNotice(message);
   }, []);
 
@@ -1012,6 +1060,9 @@ function PlayerPageInner({ id }: { id: string }) {
   useEffect(() => {
     if (playbackAllowed(jobStatus)) return;
     if (jobStatus !== "failed") return;
+    // A failed book never becomes playable, so its automatic start dies here.
+    autoplayRef.current.pending = false;
+    autoplayStartInFlightRef.current = false;
     if (audioUrl != null) setAudioUrl(null);
   }, [jobStatus, audioUrl]);
   // Opening a file that just became ready uses the same resume seed.
@@ -1379,6 +1430,10 @@ function PlayerPageInner({ id }: { id: string }) {
     lastRequestedSeekRef.current = null;
     // A new source is a new start request: its own recovery and watchdog.
     resetAudioStart();
+    // The previous source's start was superseded (its rejection, when it
+    // comes, is an interruption the hook reports nowhere), so a later
+    // blocked rejection must not borrow the autoplay wording.
+    autoplayStartInFlightRef.current = false;
     if (seenAudioUrlRef.current === audioUrl) return;
     seenAudioUrlRef.current = audioUrl;
     // The element clock restarted. A timer armed on the previous file must
@@ -1564,12 +1619,40 @@ function PlayerPageInner({ id }: { id: string }) {
     const onCanPlay = () => {
       clearNoticeIfHealthy();
       consumePending();
-      if (playAfterLoadRef.current && !pendingChapterSeekRef.current?.persistOnLand) {
+      const mayStart = !pendingChapterSeekRef.current?.persistOnLand;
+      // A just-created book's one automatic start. Arming playAfterLoad at
+      // consume time makes the branch below fire it; the second branch is
+      // the same start for the case a seed or a handoff overwrote that
+      // flag before the first canplay. Either way it fires once, only
+      // while this book is the pending one and the listener has not
+      // paused, and only on a paused element: an element already playing
+      // was started by a tap (or the live session kept it), so the tap's
+      // own outcome — never the autoplay wording — must report it.
+      const autoplay = autoplayRef.current;
+      const wantsAutoplay =
+        mayStart &&
+        autoplay.jobId === id &&
+        autoplay.pending &&
+        !autoplay.attempted &&
+        !listenerPausedRef.current;
+      if (playAfterLoadRef.current && mayStart) {
         playAfterLoadRef.current = false;
+        if (wantsAutoplay) {
+          autoplay.pending = false;
+          autoplay.attempted = true;
+          if (audio.paused) autoplayStartInFlightRef.current = true;
+        }
         // Same guarded start as the transport: this is the reload path, and a
         // second failure here must not leave the button dead either.
         startAudio(audio);
+        return;
       }
+      if (!wantsAutoplay) return;
+      autoplay.pending = false;
+      autoplay.attempted = true;
+      if (!audio.paused) return;
+      autoplayStartInFlightRef.current = true;
+      startAudio(audio);
     };
     const onEnded = () => {
       if (liveSeekInFlightRef.current || pendingChapterSeekRef.current?.persistOnLand) return;
@@ -1708,6 +1791,7 @@ function PlayerPageInner({ id }: { id: string }) {
     const onPlaying = () => {
       settleAudioStart();
       setNotice(null);
+      setAutoplayBlocked(false);
       // Audio is actually flowing: the transport reads the element, not the
       // intent recorded while a seek was loading.
       setLiveSeekPlaying(null);
@@ -1846,6 +1930,10 @@ function PlayerPageInner({ id }: { id: string }) {
   const pausePlayback = () => {
     listenerPausedRef.current = true;
     playAfterLoadRef.current = false;
+    // Pausing before the first audio lands cancels the automatic start:
+    // the listener said stop, so a later canplay must not play over it.
+    autoplayRef.current.pending = false;
+    autoplayStartInFlightRef.current = false;
     setLivePlayIntent(audioRef.current, false);
     setLiveSeekPlaying(false);
     stopAudio();
@@ -2702,9 +2790,20 @@ function PlayerPageInner({ id }: { id: string }) {
       savedSectionStart:
         saved?.sectionIndex != null ? elementClockOffset(spansRef.current, saved.sectionIndex) : 0,
     });
+    // A freshly created book may become playable as this live window
+    // rather than as a section file, so its pending first start counts as
+    // play intent here too. The canplay start above still owns the
+    // once-only attempt and its blocked wording; this only lets the
+    // session start the element as its buffer arrives.
+    const autoplayPending =
+      autoplayRef.current.jobId === job.id &&
+      autoplayRef.current.pending &&
+      !autoplayRef.current.attempted &&
+      !listenerPausedRef.current;
     const playing =
       elementIsPlaying(audio) ||
-      (audio.ended && !listenerPausedRef.current && onSection);
+      (audio.ended && !listenerPausedRef.current && onSection) ||
+      autoplayPending;
     const token = liveAttachToken(audio);
     const seekRequest = liveSeekRequestRef.current;
     void syncLivePlayback({
@@ -3178,9 +3277,14 @@ function PlayerPageInner({ id }: { id: string }) {
             ) : null}
           </div>
         ) : null}
-        {seekNotice || notice ? (
+        {seekNotice || (!autoplayBlocked && notice) ? (
           <p className="text-xs text-muted-foreground" role="status">
             {seekNotice ?? notice}
+          </p>
+        ) : null}
+        {autoplayBlocked && !seekNotice ? (
+          <p className="text-sm font-medium text-foreground" role="status">
+            {AUTOPLAY_BLOCKED_NOTICE}
           </p>
         ) : null}
       </div>
@@ -3206,6 +3310,7 @@ function PlayerPageInner({ id }: { id: string }) {
         <PlayerTransport
           audioReady={Boolean(audioUrl)}
           playing={liveSeekPlaying ?? isPlaying}
+          emphasizePlay={autoplayBlocked}
           skipDisabled={isStreamMode}
           showChapters={chapterNav}
           previousDisabled={!view.previous}

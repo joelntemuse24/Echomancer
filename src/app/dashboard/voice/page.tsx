@@ -31,6 +31,7 @@ import {
   type UploadedCloneVoice,
 } from "@/lib/upload-client";
 import { startStockBook } from "@/lib/stock-job-create";
+import { markAutoplayIntent } from "@/lib/player/autoplay-intent";
 import { useUploadExtractStatus } from "@/lib/use-upload-extract-status";
 import { DEFAULT_CLONE_ACCENT } from "@/lib/tts/clone-accent";
 import {
@@ -1068,6 +1069,11 @@ export default function VoiceSelectionPage() {
       });
       // The voice step is spent once the book exists: replace it so Back
       // from the player returns to where the book came from, not here.
+      // Mark this fresh book before leaving: the player starts it on its
+      // own when the first audio lands (for every voice, clones included,
+      // since both go through this create). The mark is consumed once, so
+      // a later library open of the same book stays paused.
+      markAutoplayIntent(started.jobId);
       router.replace(`/dashboard/player/${started.jobId}`);
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : "Couldn't start. Try again.";
