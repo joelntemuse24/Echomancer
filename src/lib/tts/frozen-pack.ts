@@ -10,11 +10,22 @@
 import {
   chapterMatchList,
   resolveChapters,
+  restoreProtectedHeadingBreaks,
   type BookChapter,
   type ChapterTitleHint,
   type ChaptersDocument,
 } from "@/lib/book-chapters";
 import { hasValidChapterStructure } from "@/lib/tts/chapter-choice";
+import { deterministicCleanText } from "@/lib/tts/deterministic-clean";
+import { stripNarrationFrontMatter } from "@/lib/tts/front-matter";
+import {
+  countWordsInText,
+  sliceChaptersForWindow,
+  type PrepWindow,
+  type PrepWindowTimings,
+  type WindowPrepSlice,
+} from "@/lib/tts/prep-windows";
+import { toSpeakableText } from "@/lib/tts/speakable-text";
 import { FISH_ACCOUNT_CONCURRENCY } from "@/lib/tts/fish-slots";
 import {
   FIRST_SECTION_CHARS,
@@ -26,6 +37,7 @@ import {
 } from "@/lib/tts/section-size";
 import {
   absorbSmallFanoutRemainder,
+  buildBookUnits,
   packSpeakableSectionsFromUnits,
   type BookUnit,
 } from "@/lib/tts/split-text";
@@ -83,6 +95,12 @@ export type BuildFrozenScriptInput = {
    * packed on `finishPack`, with the same section text a full pack writes.
    */
   openingFirst?: boolean;
+  /**
+   * Words per structural prep window when `openingFirst` splits a long
+   * book window-by-window. Defaults to `PREP_WINDOW_WORDS`; tests pass a
+   * small value instead of generating a 20,000-word book.
+   */
+  prepWindowWords?: number;
 };
 
 export function resolvePackChars(
@@ -318,6 +336,202 @@ export function chapterPairsFor(
     : undefined;
 }
 
+/** Windowed-prep helpers, re-exported so callers need one import site. */
+export {
+  PREP_WINDOW_WORDS,
+  assembleWindowedResults,
+  countWordsInText,
+  formatPrepWindowLog,
+  sliceChaptersForWindow,
+  splitRawTextIntoWindows,
+} from "@/lib/tts/prep-windows";
+export type {
+  PrepWindow,
+  PrepWindowTimings,
+  WindowPrepSlice,
+} from "@/lib/tts/prep-windows";
+
+export type PrepWindowResult = WindowPrepSlice & {
+  timings: PrepWindowTimings;
+  words: number;
+  chapterPairs?: { match: string; title: string }[];
+  /** Offset actually added to local chapter indexes (see `prepWindow`). */
+  appliedChapterOffset: number;
+  /** Global chapter index in force at this window's end; chain it onward. */
+  finalChapterIndex: number;
+};
+
+export type PrepWindowOptions = {
+  loadedChapters?: ChaptersDocument | null;
+  packInput: BuildFrozenScriptInput;
+  isFirstWindow: boolean;
+  /**
+   * Global chapter index in force before this window (the previous
+   * window's `finalChapterIndex`). Window 0 passes 0. When a later
+   * window opens on a chapter heading that heading is the next chapter,
+   * so `prepWindow` advances the offset by one for it, exactly as the
+   * single-pass packer increments when it meets that heading mid-book.
+   */
+  chapterNumberOffset?: number;
+  /** Fired once the deterministic clean lands (the worker's `cleaned` post). */
+  onCleaned?: () => void;
+};
+
+/**
+ * The pack input for a later window: steady sections at the normal
+ * target for this window's length, with no opening ramp. The first /
+ * second / third caps and the fit functions describe the book's opening
+ * only, and the branch targets in `resolvePackChars` (Edge, Kokoro CPU,
+ * even fanout) hardcode their own first-section cap, so the steady
+ * target is restated as a plain input whose first cap equals it.
+ * `minSectionChars` carries over from the resolved branch plan (Kokoro
+ * headings still break at its own target).
+ */
+function steadyWindowPackInput(
+  spoken: string,
+  packInput: BuildFrozenScriptInput
+): BuildFrozenScriptInput {
+  const resolved = resolvePackChars(spoken, packInput);
+  return {
+    ...packInput,
+    packProvider: undefined,
+    evenFanout: undefined,
+    maxChars: resolved.maxChars,
+    firstSectionMaxChars: resolved.maxChars,
+    secondSectionMaxChars: undefined,
+    thirdSectionMaxChars: undefined,
+    fitSecondSection: undefined,
+    fitThirdSection: undefined,
+    fitNextSection: undefined,
+    fillFirstSection: undefined,
+    minSectionChars: resolved.minSectionChars,
+  };
+}
+
+/**
+ * Run the full six-stage freeze pipeline over one structural window:
+ * chapter resolution (the stored outline sliced and rebased to the
+ * window), the deterministic clean, protected-heading restore, the
+ * speakable pass, front-matter stripping on window 0 only, unit
+ * building, and the section pack. Later windows pack at the steady
+ * target (see `steadyWindowPackInput`).
+ *
+ * Front-matter / printed-contents skipping runs only on window 0, where
+ * it keeps its full window of lookahead; a later window that opens on a
+ * boilerplate-shaped block mid-book keeps its text, as a single pass
+ * would. Returned sections carry window-local `index`/`charStart`, but
+ * global `chapterIndex` values (local indexes plus the applied offset)
+ * so windows chain without renumbering chapters twice.
+ */
+export function prepWindow(
+  window: PrepWindow,
+  opts: PrepWindowOptions
+): PrepWindowResult {
+  const startedAt = performance.now();
+  const lap = (from: number) => {
+    const now = performance.now();
+    return { ms: now - from, at: now };
+  };
+
+  let mark = performance.now();
+  const slicedLoaded = opts.loadedChapters
+    ? sliceChaptersForWindow(opts.loadedChapters, window)
+    : null;
+  const chaptersDoc = resolveFrozenChapters(window.text, slicedLoaded);
+  const chapterPairs = chapterPairsFor(chaptersDoc);
+  const protectLines = chapterPairs?.map((chapter) => chapter.match);
+  let stage = lap(mark);
+  const chapMs = stage.ms;
+  mark = stage.at;
+
+  const cleaned = deterministicCleanText(window.text, protectLines);
+  opts.onCleaned?.();
+  stage = lap(mark);
+  const cleanMs = stage.ms;
+  mark = stage.at;
+
+  const restored = protectLines?.length
+    ? restoreProtectedHeadingBreaks(cleaned, protectLines)
+    : cleaned;
+  stage = lap(mark);
+  const restoreMs = stage.ms;
+  mark = stage.at;
+
+  const speakableText = toSpeakableText(restored, {
+    normalizeTitles: opts.packInput.normalizeTitles,
+  });
+  stage = lap(mark);
+  const speakableMs = stage.ms;
+  mark = stage.at;
+
+  const spoken = opts.isFirstWindow
+    ? stripNarrationFrontMatter(speakableText)
+    : speakableText;
+  stage = lap(mark);
+  const frontMatterMs = opts.isFirstWindow ? stage.ms : 0;
+  mark = stage.at;
+
+  const units = buildBookUnits(spoken, chapterPairs);
+  stage = lap(mark);
+  const unitsMs = stage.ms;
+  mark = stage.at;
+
+  const windowPackInput = opts.isFirstWindow
+    ? opts.packInput
+    : steadyWindowPackInput(spoken, opts.packInput);
+  const packed = packSectionsFromUnits(spoken, units, windowPackInput, chapterPairs);
+  stage = lap(mark);
+  const packMs = stage.ms;
+
+  const baseOffset = opts.chapterNumberOffset ?? 0;
+  const opensOnChapter =
+    !opts.isFirstWindow && packed.length > 0 && packed[0]!.joinKind === "chapter";
+  const appliedChapterOffset = baseOffset + (opensOnChapter ? 1 : 0);
+  const sections =
+    appliedChapterOffset === 0
+      ? packed
+      : packed.map((section) => ({
+          ...section,
+          chapterIndex: section.chapterIndex + appliedChapterOffset,
+          ...(section.chapterMarks?.length
+            ? {
+                chapterMarks: section.chapterMarks.map((chapterMark) => ({
+                  ...chapterMark,
+                  chapterIndex: chapterMark.chapterIndex + appliedChapterOffset,
+                })),
+              }
+            : {}),
+        }));
+  let finalChapterIndex = appliedChapterOffset;
+  for (const section of sections) {
+    finalChapterIndex = Math.max(finalChapterIndex, section.chapterIndex);
+    for (const chapterMark of section.chapterMarks ?? []) {
+      finalChapterIndex = Math.max(finalChapterIndex, chapterMark.chapterIndex);
+    }
+  }
+
+  return {
+    window,
+    speakable: spoken,
+    sections,
+    chaptersDoc,
+    chapterPairs,
+    words: countWordsInText(window.text),
+    appliedChapterOffset,
+    finalChapterIndex,
+    timings: {
+      chapMs,
+      cleanMs,
+      restoreMs,
+      speakableMs,
+      frontMatterMs,
+      unitsMs,
+      packMs,
+      totalMs: performance.now() - startedAt,
+    },
+  };
+}
+
 /** Serializable subset of {@link BuildFrozenScriptInput} for the prep worker. */
 export type FrozenPrepPackInput = Omit<
   BuildFrozenScriptInput,
@@ -340,6 +554,8 @@ export type FrozenPrepPackInput = Omit<
 export type FrozenPrepWorkerJob = {
   type: "job";
   id: number;
+  /** Book job id, for timing logs only. Absent on older callers. */
+  jobId?: string;
   rawText: string;
   loadedChapters: ChaptersDocument | null;
   packInput: FrozenPrepPackInput;
@@ -360,6 +576,14 @@ export type FrozenPrepWorkerMessage =
       sections: FrozenSection[];
       openingComplete: boolean;
       chaptersDoc: ChaptersDocument;
+      /**
+       * Structural windowed prep: the opening is window 0 only (its
+       * speakable/chapters cover the first window, not the book), so a
+       * dead worker's full pack must be recomputed from the raw text,
+       * never from this speakable. Absent on the single-pass opening.
+       */
+      windowed?: boolean;
+      windows?: number;
     }
   | {
       type: "full";
