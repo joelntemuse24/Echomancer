@@ -17,6 +17,7 @@
  * **one** container — a warm never pre-starts the whole sixteen-container fleet.
  */
 
+import { responseAnsweredAt } from "@/lib/capacity/warm-answer";
 import { execute, queryOne } from "@/lib/turso";
 import { arthurEndpoint, arthurReady } from "@/lib/tts/arthur-voice";
 import { heartEndpoint, heartReady } from "@/lib/tts/heart-voice";
@@ -185,15 +186,16 @@ function unreachable(err: unknown): boolean {
  * POST would be another container. Only a connection that never left is
  * `unreachable`, and that hold is released so a later click can try.
  */
-export async function postWarm(
+export async function postWarmDetailed(
   pool: WarmPool,
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch
-): Promise<WarmPostResult> {
+): Promise<{ result: WarmPostResult; answeredAt: number }> {
   const target = warmTarget(pool, env);
-  if (!target) return "unconfigured";
+  if (!target) return { result: "unconfigured", answeredAt: Date.now() };
+  const postedAt = Date.now();
   try {
-    await fetchImpl(target.url, {
+    const response = await fetchImpl(target.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -202,11 +204,23 @@ export async function postWarm(
       body: JSON.stringify({ warm: true }),
       signal: AbortSignal.timeout(45_000),
     });
-    return "ready";
+    return {
+      result: "ready",
+      answeredAt: responseAnsweredAt(response, postedAt, Date.now()),
+    };
   } catch (err) {
-    if (unreachable(err)) return "unreachable";
-    return "ready";
+    const settledAt = Date.now();
+    if (unreachable(err)) return { result: "unreachable", answeredAt: settledAt };
+    return { result: "ready", answeredAt: settledAt };
   }
+}
+
+export async function postWarm(
+  pool: WarmPool,
+  env: NodeJS.ProcessEnv,
+  fetchImpl: typeof fetch
+): Promise<WarmPostResult> {
+  return (await postWarmDetailed(pool, env, fetchImpl)).result;
 }
 
 function workerTarget(env: NodeJS.ProcessEnv): { url: string; secret: string } | null {

@@ -21,6 +21,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { responseAnsweredAt } from "@/lib/capacity/warm-answer";
 import { claimWarmPool, releaseWarmPool } from "@/lib/capacity/warm";
 import { persistRemoteEvent } from "@/lib/remote/store";
 import { execute, queryOne } from "@/lib/turso";
@@ -90,6 +91,8 @@ export type OmniVoiceWarmPost = "ready" | "busy" | "unconfigured" | "unreachable
 export type OmniVoiceWarmOutcome = {
   result: OmniVoiceWarmPost;
   callId?: string;
+  /** When the container answered (HTTP Date when sane), else when the reply settled. */
+  answeredAt: number;
 };
 
 /**
@@ -135,15 +138,16 @@ export async function postOmniVoiceWarm(
   timeoutMs: number,
   signal?: AbortSignal
 ): Promise<OmniVoiceWarmOutcome> {
-  if (!omnivoiceConfigured(env)) return { result: "unconfigured" };
+  if (!omnivoiceConfigured(env)) return { result: "unconfigured", answeredAt: Date.now() };
   let url: string;
   try {
     url = omnivoiceBatchUrl(env);
   } catch {
-    return { result: "unconfigured" };
+    return { result: "unconfigured", answeredAt: Date.now() };
   }
   const token = env.OMNIVOICE_TOKEN?.trim() || "";
-  if (!token) return { result: "unconfigured" };
+  if (!token) return { result: "unconfigured", answeredAt: Date.now() };
+  const postedAt = Date.now();
   try {
     const response = await fetchImpl(url, {
       method: "POST",
@@ -156,13 +160,14 @@ export async function postOmniVoiceWarm(
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
     const callId = modalCallId(response);
-    if (response.status === 401) return { result: "unconfigured", callId };
-    if (response.status === 429) return { result: "busy", callId };
-    if (response.status === 200 || response.status === 422) return { result: "ready", callId };
-    return { result: "unreachable", callId };
+    const answeredAt = responseAnsweredAt(response, postedAt, Date.now());
+    if (response.status === 401) return { result: "unconfigured", callId, answeredAt };
+    if (response.status === 429) return { result: "busy", callId, answeredAt };
+    if (response.status === 200 || response.status === 422) return { result: "ready", callId, answeredAt };
+    return { result: "unreachable", callId, answeredAt };
   } catch (err) {
-    if (isTimeout(err)) return { result: "timeout" };
-    return { result: "unreachable" };
+    if (isTimeout(err)) return { result: "timeout", answeredAt: Date.now() };
+    return { result: "unreachable", answeredAt: Date.now() };
   }
 }
 
@@ -288,11 +293,12 @@ function ensureHoldLoop(slot: Slot, userId: string): void {
           await sleepUntil(wait, slot);
           continue;
         }
-        // A ping that was due while the tab was hidden is not sent in a burst.
-        if (Date.now() > slot.readyAt + next + 500) {
-          slot.sent += 1;
-          continue;
-        }
+        if (Date.now() >= slot.holdUntil) break;
+        // Due, or overdue because the loop was blocked while prep ran: send
+        // this ping now. Points missed in the meantime are skipped after it,
+        // so a stall costs one catch-up ping, never a burst. A hidden tab
+        // sets `stopped` and never reaches here, so returning tabs cannot
+        // burst either.
         slot.sent += 1;
         const ping = postOmniVoiceWarm(slot.env, slot.fetchImpl, PING_TIMEOUT_MS).then(
           (pingResult) => {
@@ -305,6 +311,10 @@ function ensureHoldLoop(slot: Slot, userId: string): void {
         slot.inflight = ping;
         await ping;
         if (slots.get(userId) === slot) slot.inflight = null;
+        const fresh = omnivoicePrewarmDelays(slot.holdMs);
+        while (slot.sent < fresh.length && slot.readyAt + fresh[slot.sent]! <= Date.now()) {
+          slot.sent += 1;
+        }
       }
     } finally {
       slot.holding = false;
@@ -388,7 +398,10 @@ export function beginOmniVoicePrewarm(
       slot.holdUntil = 0;
       return;
     }
-    slot.readyAt = Date.now();
+    // Time the hold from when the container answered (its Date header when
+    // sane), not from when a busy loop processed the reply. Pings already
+    // due by then go out as one catch-up in the hold loop.
+    slot.readyAt = row.answeredAt;
     slot.holdUntil = slot.readyAt + slot.holdMs;
     ensureHoldLoop(slot, userId);
   });

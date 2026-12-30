@@ -13,6 +13,7 @@ import {
   kokoroPrewarmDelays,
   kokoroWarmVoiceId,
   resetKokoroPrewarmForTests,
+  showKokoroTab,
   stopKokoroPrewarm,
   KOKORO_SCALEDOWN_DEFAULT_S,
 } from "@/lib/tts/kokoro-prewarm";
@@ -193,6 +194,85 @@ describe("Kokoro CPU page warm", () => {
       (c) => c.url === "/api/capacity/kokoro-warm" && !c.body.release
     ).length;
     expect(countAfterVisibility).toBe(countBeforeVisibility);
+  });
+
+  it("times the hold from the container answer and sends one catch-up ping after a stall", async () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = Math.floor(Date.now() / 1000) * 1000;
+      vi.setSystemTime(t0);
+      let release: (response: Response) => void = () => {};
+      const gate = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      let first = true;
+      const fetchImpl = vi.fn(() => {
+        if (first) {
+          first = false;
+          return gate;
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+      const started = beginKokoroPrewarm(
+        "user_date",
+        ENV,
+        fetchImpl as typeof fetch,
+        KOKORO_WARM_HOLD_MS
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      // The container answered at t0+2s; this loop was blocked until t0+12s.
+      vi.setSystemTime(t0 + 12_000);
+      release(
+        new Response("{}", {
+          status: 200,
+          headers: { date: new Date(t0 + 2_000).toUTCString() },
+        })
+      );
+      await started;
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      // Points at ready+2.5s..ready+10s were due while blocked: one catch-up ping.
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      // The next point is ready+12.5s (t0+14.5s); nothing fires before it.
+      await vi.advanceTimersByTimeAsync(2_499);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops pings while hidden and sends one, not a burst, when visible again", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+      await beginKokoroPrewarm(
+        "user_hidden",
+        ENV,
+        fetchImpl as typeof fetch,
+        KOKORO_WARM_HOLD_MS,
+        "tab-a"
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      stopKokoroPrewarm("user_hidden", "tab-a");
+      const t0 = Date.now();
+      vi.setSystemTime(t0 + 9_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      showKokoroTab("user_hidden", "tab-a");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      // The next point is ready+10s (t0+10s); nothing fires before it.
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses the same hide and close rule as the OmniVoice tab stop", () => {

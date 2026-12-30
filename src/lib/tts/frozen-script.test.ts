@@ -7,9 +7,12 @@ import {
   buildFrozenScript,
   loadOrBuildFrozenScript,
   persistFrozenScript,
+  setFrozenPrepWorkerDisabledForTests,
+  shutdownFrozenPrepWorker,
   dropPlaybackChapterWalkForTests,
   playbackChapterAnchor,
   playbackChaptersPath,
+  warmFrozenPrepWorker,
 } from "@/lib/tts/frozen-script";
 import {
   FIRST_SECTION_CHARS,
@@ -126,6 +129,133 @@ describe("frozen script", () => {
       (await downloadFile(`audiobooks/${jobId}/sections.json`)).toString("utf8")
     ) as { text: string }[];
     expect(stored).toHaveLength(full.sections.length);
+  });
+
+  it("produces the same opening and full pack on the yielding fallback as on the worker", async () => {
+    const rawText = Array.from(
+      { length: 60 },
+      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
+    ).join("\n\n");
+    const input = {
+      rawText,
+      maxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    } as const;
+    const workerBuilt = await buildAndPersistFrozenScript("fallback-compare-worker", { ...input });
+    expect(workerBuilt.openingCount).toBe(8);
+    expect(workerBuilt.finishPack).toBeDefined();
+    const workerFull = await workerBuilt.finishPack!;
+    await workerBuilt.persist;
+
+    setFrozenPrepWorkerDisabledForTests(true);
+    try {
+      const fallbackBuilt = await buildAndPersistFrozenScript("fallback-compare-yielding", {
+        ...input,
+      });
+      expect(fallbackBuilt.openingCount).toBe(8);
+      expect(fallbackBuilt.finishPack).toBeDefined();
+      expect(fallbackBuilt.speakable).toBe(workerBuilt.speakable);
+      expect(fallbackBuilt.sections.map((section) => section.text)).toEqual(
+        workerBuilt.sections.map((section) => section.text)
+      );
+      const fallbackFull = await fallbackBuilt.finishPack!;
+      await fallbackBuilt.persist;
+      expect(fallbackFull.speakable).toBe(workerFull.speakable);
+      expect(fallbackFull.sections).toEqual(workerFull.sections);
+    } finally {
+      setFrozenPrepWorkerDisabledForTests(false);
+    }
+  });
+
+  it("reads env set after the shared prep worker was warmed", async () => {
+    // The shared prep worker is long-lived, so a copy of `process.env`
+    // taken at spawn would freeze the values it sees for packing
+    // (`kokoroCpuSectionPlan` reads `KOKORO_CPU_SECTION_CHARS` in the
+    // worker). Warm it first, then change the variable: the worker path
+    // must pack exactly like the yielding main-thread path.
+    const previousSectionChars = process.env.KOKORO_CPU_SECTION_CHARS;
+    const previousRuntime = process.env.KOKORO_RUNTIME;
+    const para = "A clause of academic prose continues without a heading. ";
+    const rawText = Array.from({ length: 160 }, () => para.repeat(2)).join("\n\n");
+    const input = {
+      rawText,
+      maxChars: 2000,
+      packProvider: "arthur",
+      deferPersist: true,
+      deferPlaybackChapters: true,
+    } as const;
+    setFrozenPrepWorkerDisabledForTests(false);
+    delete process.env.KOKORO_CPU_SECTION_CHARS;
+    delete process.env.KOKORO_RUNTIME;
+    try {
+      await shutdownFrozenPrepWorker();
+      await warmFrozenPrepWorker();
+      process.env.KOKORO_CPU_SECTION_CHARS = "1200";
+
+      const workerBuilt = await buildAndPersistFrozenScript(
+        "prep-worker-env-after-warm",
+        { ...input }
+      );
+      await workerBuilt.persist;
+      const steady = workerBuilt.sections
+        .slice(2)
+        .map((section) => section.text.length);
+      const steadyAvg =
+        steady.reduce((sum, length) => sum + length, 0) / steady.length;
+      expect(steadyAvg).toBeGreaterThan(900);
+
+      setFrozenPrepWorkerDisabledForTests(true);
+      const fallbackBuilt = await buildAndPersistFrozenScript(
+        "prep-worker-env-after-warm-yielding",
+        { ...input }
+      );
+      await fallbackBuilt.persist;
+      expect(fallbackBuilt.speakable).toBe(workerBuilt.speakable);
+      expect(workerBuilt.sections).toEqual(fallbackBuilt.sections);
+    } finally {
+      setFrozenPrepWorkerDisabledForTests(false);
+      if (previousSectionChars === undefined) {
+        delete process.env.KOKORO_CPU_SECTION_CHARS;
+      } else {
+        process.env.KOKORO_CPU_SECTION_CHARS = previousSectionChars;
+      }
+      if (previousRuntime === undefined) {
+        delete process.env.KOKORO_RUNTIME;
+      } else {
+        process.env.KOKORO_RUNTIME = previousRuntime;
+      }
+    }
+  }, 30_000);
+
+  it("respawns the prep worker after shutdown for later books", async () => {
+    await shutdownFrozenPrepWorker();
+    const rawText = Array.from(
+      { length: 20 },
+      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
+    ).join("\n\n");
+    const first = await buildAndPersistFrozenScript("prep-worker-respawn-a", {
+      rawText,
+      maxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+    });
+    expect(first.sections.length).toBeGreaterThan(0);
+    await first.persist;
+    // The respawned worker is reused, not respawned again per book.
+    const second = await buildAndPersistFrozenScript("prep-worker-respawn-b", {
+      rawText,
+      maxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    });
+    expect(second.sections.map((section) => section.text)).toEqual(
+      first.sections.slice(0, second.sections.length).map((section) => section.text)
+    );
+    if (second.finishPack) await second.finishPack;
+    await second.persist;
   });
 
   it("returns packed sections before sections.json is stored when persist is deferred", async () => {
@@ -548,4 +678,100 @@ describe("frozen script", () => {
       else process.env.OPENROUTER_API_KEY = previousKey;
     }
   });
+
+  it("packs with caller fit functions on the yielding path", async () => {
+    const rawText = Array.from(
+      { length: 60 },
+      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
+    ).join("\n\n");
+    const plainFits = {
+      fitSecondSection: (openingChars: number) => Math.max(200, 800 - openingChars),
+      fitThirdSection: (openingChars: number, secondChars: number) =>
+        Math.max(200, 1200 - openingChars - secondChars),
+      fitNextSection: (priorChars: number[]) =>
+        Math.max(200, 1600 - priorChars.reduce((sum, n) => sum + n, 0)),
+    };
+    let secondCalls = 0;
+    let thirdCalls = 0;
+    let nextCalls = 0;
+    const built = await buildAndPersistFrozenScript("fit-functions-pack", {
+      rawText,
+      maxChars: 400,
+      secondSectionMaxChars: 400,
+      thirdSectionMaxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+      fitSecondSection: (openingChars) => {
+        secondCalls += 1;
+        return plainFits.fitSecondSection(openingChars);
+      },
+      fitThirdSection: (openingChars, secondChars) => {
+        thirdCalls += 1;
+        return plainFits.fitThirdSection(openingChars, secondChars);
+      },
+      fitNextSection: (priorChars) => {
+        nextCalls += 1;
+        return plainFits.fitNextSection(priorChars);
+      },
+    });
+    expect(secondCalls).toBeGreaterThan(0);
+    expect(thirdCalls).toBeGreaterThan(0);
+    expect(nextCalls).toBeGreaterThan(0);
+    const full = await built.finishPack!;
+    await built.persist;
+    expect(full.sections.length).toBeGreaterThan(built.sections.length);
+    expect(full.speakable).toBe(built.speakable);
+    expect(built.sections.map((section) => section.text)).toEqual(
+      full.sections.slice(0, built.sections.length).map((section) => section.text)
+    );
+  });
+
+  it("keeps the loop turning through a 1M-char book and returns the opening first", async () => {
+    const para =
+      "The harbour bell rang over the water while the crews hauled the nets ashore and the gulls cried above the masts. ";
+    let rawText = "";
+    for (let chapter = 1; rawText.length < 1_020_000; chapter++) {
+      rawText += `Chapter ${chapter}\n\n${Array.from({ length: 10 }, () => para.repeat(6)).join("\n\n")}\n\n`;
+    }
+    expect(rawText.length).toBeGreaterThanOrEqual(1_000_000);
+    let last = performance.now();
+    let maxStall = 0;
+    let beats = 0;
+    const heartbeat = setInterval(() => {
+      const now = performance.now();
+      maxStall = Math.max(maxStall, now - last - 10);
+      last = now;
+      beats += 1;
+    }, 10);
+    try {
+      const t0 = performance.now();
+      const built = await buildAndPersistFrozenScript("opening-big-book", {
+        rawText,
+        maxChars: 2500,
+        deferPersist: true,
+        deferPlaybackChapters: true,
+        openingFirst: true,
+        packProvider: "omnivoice",
+      });
+      const openingMs = performance.now() - t0;
+      const stallAtOpening = maxStall;
+      expect(built.finishPack).toBeDefined();
+      expect(built.sections).toHaveLength(8);
+      const full = await built.finishPack!;
+      await built.persist;
+      const totalMs = performance.now() - t0;
+      expect(full.sections.length).toBeGreaterThan(8);
+      expect(full.sections.slice(0, 8).map((section) => section.text)).toEqual(
+        built.sections.map((section) => section.text)
+      );
+      // The loop kept turning for the whole prep: the longest stall is well
+      // under the measured prep time, on any machine speed.
+      expect(beats).toBeGreaterThan(10);
+      expect(stallAtOpening).toBeLessThan(openingMs * 0.5);
+      expect(maxStall).toBeLessThan(totalMs * 0.5);
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }, 180_000);
 });

@@ -14,6 +14,7 @@
  * before section 0. The enable check is the same three conditions.
  */
 
+import { responseAnsweredAt } from "@/lib/capacity/warm-answer";
 import { kokoroGpuFetch } from "@/lib/tts/kokoro-gpu-fetch";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 
@@ -68,8 +69,10 @@ export function beginKokoroGpuWarm(
   const gpuFetch = fetchImpl === fetch ? kokoroGpuFetch : fetchImpl;
   const started = Date.now();
   const promise = postKokoroGpuWarm(target.url, target.token, gpuFetch).then(
-    (ok) => {
-      if (ok) warmReadyAt = Date.now();
+    ({ ok, answeredAt }) => {
+      // The container's own answer time, so a busy loop processing the reply
+      // late does not stretch the 5 s readiness window past scaledown.
+      if (ok) warmReadyAt = answeredAt;
       console.info(
         `[kokoro-gpu-warm] ${JSON.stringify({
           ok,
@@ -130,9 +133,10 @@ async function postKokoroGpuWarm(
   url: string,
   token: string,
   fetchImpl: typeof fetch
-): Promise<boolean> {
+): Promise<{ ok: boolean; answeredAt: number }> {
   // No short timeout. A cold L4 queue can outlast the old 45 s CPU warm
   // clock and the 150 s section clock, and aborting leaves the input queued.
+  const postedAt = Date.now();
   const response = await fetchImpl(url, {
     method: "POST",
     headers: {
@@ -141,5 +145,8 @@ async function postKokoroGpuWarm(
     },
     body: JSON.stringify({ warm: true }),
   });
-  return response.ok || response.status === 429;
+  return {
+    ok: response.ok || response.status === 429,
+    answeredAt: responseAnsweredAt(response, postedAt, Date.now()),
+  };
 }

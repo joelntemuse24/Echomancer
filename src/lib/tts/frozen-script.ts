@@ -10,29 +10,31 @@
  * `packSpeakableSections`.
  */
 
+import { monitorEventLoopDelay } from "node:perf_hooks";
+import { SHARE_ENV, Worker } from "node:worker_threads";
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { queryOne } from "@/lib/turso";
 import {
-  chapterMatchList,
-  resolveChapters,
   type BookChapter,
-  type ChapterTitleHint,
   type ChaptersDocument,
   restoreProtectedHeadingBreaks,
 } from "@/lib/book-chapters";
 import { readUploadChapters } from "@/lib/uploads/chapters-store";
-import { FISH_ACCOUNT_CONCURRENCY } from "@/lib/tts/fish-slots";
-import {
-  FIRST_SECTION_CHARS,
-  FISH_HARD_MAX_CHARS,
-  edgeGoogleTakehomeTargetChars,
-  evenTakehomeTargetChars,
-  isKokoroCpuProvider,
-  kokoroCpuSectionPlan,
-} from "@/lib/tts/section-size";
 import { stripNarrationFrontMatter } from "@/lib/tts/front-matter";
 import {
-  absorbSmallFanoutRemainder,
+  chapterPairsFor,
+  finishPackedSections,
+  hasWorkerBlockingFit,
+  packOptions,
+  resolveFrozenChapters,
+  resolvePackChars,
+  splitOpts,
+  type BuildFrozenScriptInput,
+  type FrozenPrepWorkerJob,
+  type FrozenPrepWorkerMessage,
+  type FrozenPrepPackInput,
+} from "@/lib/tts/frozen-pack";
+import {
   packSpeakableSections,
   packSpeakableSectionsYielding,
 } from "@/lib/tts/split-text";
@@ -45,7 +47,7 @@ import { deterministicCleanText } from "@/lib/tts/deterministic-clean";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
 import type { FrozenSection } from "@/lib/tts/types";
 
-import { hasValidChapterStructure } from "@/lib/tts/chapter-choice";
+export type { BuildFrozenScriptInput } from "@/lib/tts/frozen-pack";
 
 export const FROZEN_SPEAKABLE_NAME = "speakable.txt";
 export const FROZEN_SECTIONS_NAME = "sections.json";
@@ -81,60 +83,6 @@ let finishPackGateForTests: Promise<void> | null = null;
 export function setFinishPackGateForTests(gate: Promise<void> | null): void {
   finishPackGateForTests = gate;
 }
-
-export type BuildFrozenScriptInput = {
-  rawText?: string;
-  maxChars: number;
-  hardMaxChars?: number;
-  firstSectionMaxChars?: number;
-  fillFirstSection?: boolean;
-  /** Clone section 1. Steady sections stay on `maxChars`. */
-  secondSectionMaxChars?: number;
-  /** Clone section 2. Section 3 onward stays on `maxChars`. */
-  thirdSectionMaxChars?: number;
-  /** Tighten section 1 once section 0 has closed on a sentence. */
-  fitSecondSection?: (openingChars: number) => number;
-  /** Tighten section 2 once section 0 and section 1 have closed. */
-  fitThirdSection?: (openingChars: number, secondChars: number) => number;
-  /**
-   * Cap every section after the opening from the sections already closed.
-   * The clone ramp stays under 2,000 characters until that row fits the
-   * 2× buffer. When set, this wins over the fixed second and third caps.
-   */
-  fitNextSection?: (priorChars: number[]) => number;
-  /**
-   * How much an open section must hold before a heading opens a new one.
-   * Defaults to `MIN_SECTION_CHARS` (1,500) inside the packer.
-   */
-  minSectionChars?: number;
-  /**
-   * Take-home Fish / clone: even-pack so `fanout` workers
-   * get similar-sized slices. Section 0 still uses the fast first-section cap.
-   */
-  evenFanout?: number;
-  normalizeTitles?: boolean;
-  /** Whole-book packing identity (edge / kokoro / fish / omnivoice). */
-  packProvider?: string;
-  /** `pdfs/<uploadId>/content.txt`, so a cleaned copy can be reused. */
-  pdfStoragePath?: string | null;
-  /** Already-downloaded `chapters.json`, so freeze does not fetch it again. */
-  chaptersDoc?: ChaptersDocument | null;
-  /**
-   * Return as soon as the script is packed. The caller starts Section 0
-   * and awaits `persist` before later claims or the end of the tick.
-   */
-  deferPersist?: boolean;
-  /**
-   * Leave the chapter walk unscheduled. The tick starts it after Section 0
-   * has been dispatched.
-   */
-  deferPlaybackChapters?: boolean;
-  /**
-   * Pack and return the opening sections first. The rest of the book is
-   * packed on `finishPack`, with the same section text a full pack writes.
-   */
-  openingFirst?: boolean;
-};
 
 export function frozenScriptPrefix(jobId: string): string {
   return `audiobooks/${jobId}`;
@@ -176,147 +124,6 @@ export function parseFrozenSectionsJson(raw: string): FrozenSection[] | null {
   }
 }
 
-function resolvePackChars(
-  speakable: string,
-  input: BuildFrozenScriptInput
-): {
-  maxChars: number;
-  firstSectionMaxChars: number | undefined;
-  secondSectionMaxChars: number | undefined;
-  thirdSectionMaxChars: number | undefined;
-  fitSecondSection: ((openingChars: number) => number) | undefined;
-  fitThirdSection: ((openingChars: number, secondChars: number) => number) | undefined;
-  fitNextSection: ((priorChars: number[]) => number) | undefined;
-  evenFanout: number | undefined;
-  minSectionChars: number | undefined;
-} {
-  if (input.packProvider === "edge") {
-    return {
-      maxChars: edgeGoogleTakehomeTargetChars(speakable.length, input.maxChars),
-      firstSectionMaxChars: FIRST_SECTION_CHARS,
-      secondSectionMaxChars: undefined,
-      thirdSectionMaxChars: undefined,
-      fitSecondSection: undefined,
-      fitThirdSection: undefined,
-      fitNextSection: undefined,
-      evenFanout: 8,
-      minSectionChars: undefined,
-    };
-  }
-  if (isKokoroCpuProvider(input.packProvider)) {
-    // One section is one container call, so the Kokoro CPU voices pack at
-    // `KOKORO_CPU_SECTION_CHARS` (700 by default) with a short opening. The
-    // request cap stays 2,000; the target is a packing decision.
-    const plan = kokoroCpuSectionPlan();
-    return {
-      maxChars: plan.maxChars,
-      firstSectionMaxChars: plan.firstSectionMaxChars,
-      secondSectionMaxChars: plan.secondSectionMaxChars,
-      thirdSectionMaxChars: plan.thirdSectionMaxChars,
-      fitSecondSection: undefined,
-      fitThirdSection: undefined,
-      fitNextSection: undefined,
-      evenFanout: undefined,
-      // A heading ends a section once the open one reaches the target, so a
-      // short chapter is not swallowed by a 1,500-character floor.
-      minSectionChars: plan.maxChars,
-    };
-  }
-  const evenFanout =
-    typeof input.evenFanout === "number" &&
-    Number.isFinite(input.evenFanout) &&
-    input.evenFanout >= 1
-      ? Math.floor(input.evenFanout)
-      : undefined;
-  if (evenFanout) {
-    return {
-      // Even packing sizes sections from the book length, which is the right
-      // shape for parallel Fish workers but must never *raise* a caller's
-      // ceiling: a clone book is packed to what one GPU call can render, and
-      // ignoring `maxChars` here is what put four 4.2k sections into a book
-      // sized for 2k ones (`job 12534aaa`, 2026-11-06).
-      maxChars: Math.min(
-        input.maxChars,
-        evenTakehomeTargetChars(speakable.length, evenFanout)
-      ),
-      firstSectionMaxChars: FIRST_SECTION_CHARS,
-      secondSectionMaxChars: undefined,
-      thirdSectionMaxChars: undefined,
-      fitSecondSection: undefined,
-      fitThirdSection: undefined,
-      fitNextSection: undefined,
-      evenFanout,
-      minSectionChars: undefined,
-    };
-  }
-  return {
-    maxChars: input.maxChars,
-    firstSectionMaxChars: input.firstSectionMaxChars ?? FIRST_SECTION_CHARS,
-    secondSectionMaxChars: input.secondSectionMaxChars,
-    thirdSectionMaxChars: input.thirdSectionMaxChars,
-    fitSecondSection: input.fitSecondSection,
-    fitThirdSection: input.fitThirdSection,
-    fitNextSection: input.fitNextSection,
-    evenFanout: undefined,
-    minSectionChars: input.minSectionChars,
-  };
-}
-
-function packOptions(
-  spoken: string,
-  input: BuildFrozenScriptInput,
-  chapters?: { match: string; title: string }[]
-): {
-  spoken: string;
-  maxChars: number;
-  hardMaxChars: number | undefined;
-  pack: ReturnType<typeof resolvePackChars>;
-  chapters?: { match: string; title: string }[];
-} {
-  const pack = resolvePackChars(spoken, input);
-  return {
-    spoken,
-    maxChars: pack.maxChars,
-    hardMaxChars: input.hardMaxChars,
-    pack,
-    chapters,
-  };
-}
-
-function splitOpts(
-  packed: ReturnType<typeof packOptions>,
-  input: BuildFrozenScriptInput,
-  maxSections?: number
-) {
-  return {
-    hardMaxChars: packed.hardMaxChars,
-    firstSectionMaxChars: packed.pack.firstSectionMaxChars,
-    fillFirstSection: input.fillFirstSection,
-    secondSectionMaxChars: packed.pack.secondSectionMaxChars,
-    thirdSectionMaxChars: packed.pack.thirdSectionMaxChars,
-    fitSecondSection: packed.pack.fitSecondSection,
-    fitThirdSection: packed.pack.fitThirdSection,
-    fitNextSection: packed.pack.fitNextSection,
-    minSectionChars: packed.pack.minSectionChars,
-    chapters: packed.chapters,
-    ...(maxSections != null ? { maxSections } : {}),
-  };
-}
-
-function finishPackedSections(
-  sections: FrozenSection[],
-  input: BuildFrozenScriptInput,
-  hardMaxChars: number | undefined
-): FrozenSection[] {
-  if (input.evenFanout && input.packProvider !== "edge") {
-    return absorbSmallFanoutRemainder(sections, {
-      fanout: FISH_ACCOUNT_CONCURRENCY,
-      hardMaxChars: hardMaxChars ?? FISH_HARD_MAX_CHARS,
-    });
-  }
-  return sections;
-}
-
 function packFromSpeakable(
   speakable: string,
   input: BuildFrozenScriptInput,
@@ -340,19 +147,464 @@ function packFromSpeakable(
 async function packFromSpeakableYielding(
   speakable: string,
   input: BuildFrozenScriptInput,
-  chapters?: { match: string; title: string }[]
+  chapters?: { match: string; title: string }[],
+  maxSections?: number
 ): Promise<FrozenScript> {
   const spoken = stripNarrationFrontMatter(speakable);
   const packed = packOptions(spoken, input, chapters);
-  const sections = finishPackedSections(
-    await packSpeakableSectionsYielding(packed.spoken, packed.maxChars, splitOpts(packed, input)),
-    input,
-    packed.hardMaxChars
+  let sections = await packSpeakableSectionsYielding(
+    packed.spoken,
+    packed.maxChars,
+    splitOpts(packed, input, maxSections)
   );
+  if (maxSections == null) {
+    sections = finishPackedSections(sections, input, packed.hardMaxChars);
+  }
   return {
     speakable: spoken,
     sections,
     rebuilt: true,
+  };
+}
+
+type PrepOutcome = {
+  built: FrozenScript;
+  openingComplete: boolean;
+  chaptersDoc: ChaptersDocument;
+  /** Full pack, present only while the opening pack is a prefix. */
+  fullPack?: () => Promise<FrozenScript>;
+};
+
+function yieldToLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+/**
+ * Test-only switch for the yielding fallback. Production failures are
+ * per-job (see `prepWithWorker`): the shared worker is terminated and the
+ * slot cleared, so the next book respawns it instead of losing off-thread
+ * prep for the rest of the process.
+ */
+let prepWorkerDisabledForTests = false;
+
+export function setFrozenPrepWorkerDisabledForTests(disabled: boolean): void {
+  prepWorkerDisabledForTests = disabled;
+}
+
+function prepWorkerExecArgv(): string[] {
+  const argv = [...process.execArgv];
+  // The production worker runs under tsx, whose loader is already in
+  // execArgv. A host without it (tests) still needs the loader for the
+  // TypeScript worker entry.
+  if (!argv.some((arg) => arg.includes("tsx"))) argv.push("--import", "tsx");
+  return argv;
+}
+
+function serialPackInput(input: BuildFrozenScriptInput): FrozenPrepPackInput {
+  return {
+    maxChars: input.maxChars,
+    hardMaxChars: input.hardMaxChars,
+    firstSectionMaxChars: input.firstSectionMaxChars,
+    fillFirstSection: input.fillFirstSection,
+    secondSectionMaxChars: input.secondSectionMaxChars,
+    thirdSectionMaxChars: input.thirdSectionMaxChars,
+    minSectionChars: input.minSectionChars,
+    evenFanout: input.evenFanout,
+    normalizeTitles: input.normalizeTitles,
+    packProvider: input.packProvider,
+    pdfStoragePath: input.pdfStoragePath,
+  };
+}
+
+type WorkerOpeningMessage = Extract<FrozenPrepWorkerMessage, { type: "opening" }>;
+type WorkerFullPayload = { script: FrozenScript; chaptersDoc: ChaptersDocument };
+
+type PendingPrepJob = {
+  id: number;
+  jobId: string;
+  worker: Worker;
+  cleanedLogged: boolean;
+  openingCtx: WorkerOpeningMessage | null;
+  settledOpening: boolean;
+  settledFull: boolean;
+  resolveOpening: (message: WorkerOpeningMessage) => void;
+  rejectOpening: (err: unknown) => void;
+  resolveFull: (payload: WorkerFullPayload) => void;
+  rejectFull: (err: unknown) => void;
+};
+
+type SharedPrepWorker = {
+  worker: Worker;
+  ready: Promise<void>;
+  resolveReady: () => void;
+  rejectReady: (err: unknown) => void;
+  readySettled: boolean;
+  terminated: boolean;
+};
+
+/**
+ * One long-lived prep worker for the whole process, spawned on first use
+ * (or by `warmFrozenPrepWorker` at take-home worker startup) and reused by
+ * every later book. Spawning per book reloads tsx and the module graph
+ * before any text is touched, which made small books slower to first
+ * audio. Jobs run one at a time in the worker (message order) and replies
+ * carry the job id, so concurrent books route correctly; a book whose
+ * opening has landed keeps its full-pack promise while the next job waits
+ * behind it in the worker's port queue, exactly as one CPU thread must.
+ *
+ * The worker is `ref`ed while a job is in flight and `unref`ed when idle,
+ * so it never holds a test runner or a shutting-down process open.
+ */
+let sharedPrepWorker: SharedPrepWorker | null = null;
+const pendingPrepJobs = new Map<number, PendingPrepJob>();
+let nextPrepJobId = 1;
+
+function failPendingPrepJob(pending: PendingPrepJob, err: unknown): void {
+  pendingPrepJobs.delete(pending.id);
+  if (!pending.settledOpening) {
+    pending.settledOpening = true;
+    pending.rejectOpening(err);
+  }
+  if (!pending.settledFull) {
+    pending.settledFull = true;
+    pending.rejectFull(err instanceof Error ? err : new Error(String(err)));
+  }
+}
+
+function failPendingPrepJobsForWorker(shared: SharedPrepWorker, err: unknown): void {
+  for (const pending of [...pendingPrepJobs.values()]) {
+    if (pending.worker === shared.worker) failPendingPrepJob(pending, err);
+  }
+}
+
+function maybeUnrefPrepWorker(shared: SharedPrepWorker): void {
+  if (sharedPrepWorker !== shared || shared.terminated) return;
+  const busy = [...pendingPrepJobs.values()].some((pending) => pending.worker === shared.worker);
+  if (!busy) {
+    try {
+      shared.worker.unref();
+    } catch {
+      // Already unrefed or terminating; nothing to release.
+    }
+  }
+}
+
+/**
+ * Terminate a shared worker and clear the slot, so the next book respawns
+ * a fresh one. Every job still pending on it fails: jobs whose opening
+ * already landed recompute the full pack on the yielding path, and jobs
+ * with no opening yet fall back to yielding prep for that book.
+ */
+function terminateSharedPrepWorker(shared: SharedPrepWorker, err: unknown): void {
+  if (shared.terminated) return;
+  shared.terminated = true;
+  if (sharedPrepWorker === shared) sharedPrepWorker = null;
+  if (!shared.readySettled) {
+    shared.readySettled = true;
+    shared.rejectReady(err instanceof Error ? err : new Error(String(err)));
+  }
+  failPendingPrepJobsForWorker(shared, err);
+  try {
+    shared.worker.unref();
+  } catch {
+    // Terminating below releases the handle either way.
+  }
+  void shared.worker.terminate().catch(() => undefined);
+}
+
+function handlePrepWorkerMessage(
+  shared: SharedPrepWorker,
+  message: FrozenPrepWorkerMessage
+): void {
+  if (message.type === "ready") {
+    if (!shared.readySettled) {
+      shared.readySettled = true;
+      shared.resolveReady();
+      maybeUnrefPrepWorker(shared);
+    }
+    return;
+  }
+  const pending = pendingPrepJobs.get(message.id);
+  if (!pending || pending.worker !== shared.worker) return;
+  if (message.type === "cleaned") {
+    if (!pending.cleanedLogged) {
+      pending.cleanedLogged = true;
+      console.log(`[Job ${pending.jobId}] clean deterministic`);
+    }
+    return;
+  }
+  if (message.type === "error") {
+    // The job's own prep threw. Terminate the worker rather than trusting
+    // its state for the next book; pending jobs fail to their fallbacks
+    // and the next book respawns.
+    terminateSharedPrepWorker(
+      shared,
+      new Error(`frozen prep worker: ${message.message}`)
+    );
+    return;
+  }
+  if (message.type === "opening") {
+    pending.openingCtx = message;
+    if (!pending.settledOpening) {
+      pending.settledOpening = true;
+      pending.resolveOpening(message);
+    }
+    return;
+  }
+  // full
+  pendingPrepJobs.delete(pending.id);
+  if (!pending.settledFull) {
+    pending.settledFull = true;
+    pending.resolveFull({
+      script: { speakable: message.speakable, sections: message.sections, rebuilt: true },
+      chaptersDoc: message.chaptersDoc,
+    });
+  }
+  maybeUnrefPrepWorker(shared);
+}
+
+function ensureSharedPrepWorker(): SharedPrepWorker {
+  if (sharedPrepWorker && !sharedPrepWorker.terminated) return sharedPrepWorker;
+  const worker = new Worker(new URL("./frozen-prep-worker.ts", import.meta.url), {
+    execArgv: prepWorkerExecArgv(),
+    // The worker is long-lived, but prep code reads env at call time
+    // (`kokoroCpuSectionPlan`, `stripNarrationFrontMatter`). The default
+    // env copy would freeze the spawn-time values for the process's life;
+    // share the parent's env so prep reads exactly what the main thread
+    // sees, as the old per-book spawn and the yielding fallback do.
+    env: SHARE_ENV,
+  });
+  let resolveReady!: () => void;
+  let rejectReady!: (err: unknown) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  // A warm call may be the only awaiter; keep a rejection before any job
+  // posts from surfacing as unhandled. Awaiters of `ready` still see it.
+  void ready.catch(() => undefined);
+  const shared: SharedPrepWorker = {
+    worker,
+    ready,
+    resolveReady,
+    rejectReady,
+    readySettled: false,
+    terminated: false,
+  };
+  sharedPrepWorker = shared;
+  worker.on("message", (message: FrozenPrepWorkerMessage) =>
+    handlePrepWorkerMessage(shared, message)
+  );
+  worker.on("error", (err) => {
+    terminateSharedPrepWorker(shared, err);
+  });
+  worker.on("exit", (code) => {
+    if (sharedPrepWorker === shared) sharedPrepWorker = null;
+    shared.terminated = true;
+    const err = new Error(`frozen prep worker exited ${code}`);
+    if (!shared.readySettled) {
+      shared.readySettled = true;
+      shared.rejectReady(err);
+    }
+    failPendingPrepJobsForWorker(shared, err);
+  });
+  return shared;
+}
+
+/**
+ * Start (or join) the shared prep worker and wait until its module graph
+ * has loaded. The take-home worker calls this at startup so no book pays
+ * the spawn. Resolves even if the worker fails: the next job then tries a
+ * fresh worker and falls back to yielding prep if that also fails.
+ */
+export async function warmFrozenPrepWorker(): Promise<void> {
+  if (prepWorkerDisabledForTests) return;
+  let shared: SharedPrepWorker;
+  try {
+    shared = ensureSharedPrepWorker();
+  } catch {
+    return;
+  }
+  try {
+    shared.worker.ref();
+  } catch {
+    // A terminating worker needs no ref.
+  }
+  try {
+    await shared.ready;
+  } catch {
+    return;
+  } finally {
+    maybeUnrefPrepWorker(shared);
+  }
+}
+
+/** Terminate the shared prep worker, if any. Later books respawn it. */
+export async function shutdownFrozenPrepWorker(): Promise<void> {
+  const shared = sharedPrepWorker;
+  if (!shared) return;
+  sharedPrepWorker = null;
+  shared.terminated = true;
+  const err = new Error("frozen prep worker shutdown");
+  if (!shared.readySettled) {
+    shared.readySettled = true;
+    shared.rejectReady(err);
+  }
+  failPendingPrepJobsForWorker(shared, err);
+  await shared.worker.terminate().catch(() => undefined);
+}
+
+/**
+ * Run chapter resolution, clean, speakable, and the pack on the shared
+ * prep worker thread. Resolves with the opening pack as soon as that
+ * message arrives; the full pack follows on the returned `fullPack`.
+ * Throws only before the built pack is ready — a worker that dies after
+ * the opening has its full pack recomputed here with the yielding packer,
+ * so results never change. A failure terminates the shared worker and
+ * clears its slot; the caller falls back to yielding prep for this book
+ * and the next book respawns the worker.
+ */
+async function prepWithWorker(
+  jobId: string,
+  input: BuildFrozenScriptInput,
+  loadedChapters: ChaptersDocument | null
+): Promise<PrepOutcome> {
+  const openingFirst = input.openingFirst === true;
+  const shared = ensureSharedPrepWorker();
+  await shared.ready;
+  if (shared.terminated || sharedPrepWorker !== shared) {
+    throw new Error("frozen prep worker unavailable");
+  }
+  const id = nextPrepJobId++;
+  let resolveOpening!: (message: WorkerOpeningMessage) => void;
+  let rejectOpening!: (err: unknown) => void;
+  let resolveFull!: (payload: WorkerFullPayload) => void;
+  let rejectFull!: (err: unknown) => void;
+  const openingPromise = new Promise<WorkerOpeningMessage>((resolve, reject) => {
+    resolveOpening = resolve;
+    rejectOpening = reject;
+  });
+  const fullPayloadPromise = new Promise<WorkerFullPayload>((resolve, reject) => {
+    resolveFull = resolve;
+    rejectFull = reject;
+  });
+  const pending: PendingPrepJob = {
+    id,
+    jobId,
+    worker: shared.worker,
+    cleanedLogged: false,
+    openingCtx: null,
+    settledOpening: false,
+    settledFull: false,
+    resolveOpening,
+    rejectOpening,
+    resolveFull,
+    rejectFull,
+  };
+  pendingPrepJobs.set(id, pending);
+  try {
+    shared.worker.ref();
+  } catch {
+    // Terminating; the ready check above already passed.
+  }
+  const job: FrozenPrepWorkerJob = {
+    type: "job",
+    id,
+    rawText: input.rawText ?? "",
+    loadedChapters,
+    packInput: serialPackInput(input),
+    openingFirst,
+    openingSections: OPENING_PACK_SECTIONS,
+  };
+  try {
+    shared.worker.postMessage(job);
+  } catch (err) {
+    failPendingPrepJob(pending, err);
+    terminateSharedPrepWorker(shared, err);
+    throw err;
+  }
+  void openingPromise.catch(() => undefined);
+  const fullPromise: Promise<FrozenScript> = fullPayloadPromise.then(
+    (payload) => payload.script,
+    async (err) => {
+      if (!pending.openingCtx) throw err;
+      const pairs = chapterPairsFor(pending.openingCtx.chaptersDoc);
+      return packFromSpeakableYielding(pending.openingCtx.speakable, input, pairs);
+    }
+  );
+  void fullPromise.catch(() => undefined);
+  try {
+    if (!openingFirst) {
+      const payload = await fullPayloadPromise;
+      return { built: payload.script, openingComplete: true, chaptersDoc: payload.chaptersDoc };
+    }
+    const opening = await openingPromise;
+    if (opening.openingComplete) {
+      const script = await fullPromise;
+      return { built: script, openingComplete: true, chaptersDoc: opening.chaptersDoc };
+    }
+    return {
+      built: { speakable: opening.speakable, sections: opening.sections, rebuilt: true },
+      openingComplete: false,
+      chaptersDoc: opening.chaptersDoc,
+      fullPack: () => fullPromise,
+    };
+  } catch (err) {
+    // Worker-originated failures already terminated the shared worker in
+    // the handlers above. Belt and braces: drop this job's entry and
+    // terminate its worker if it is somehow still the shared one.
+    pendingPrepJobs.delete(id);
+    if (sharedPrepWorker === shared && !shared.terminated) {
+      terminateSharedPrepWorker(shared, err);
+    } else {
+      maybeUnrefPrepWorker(shared);
+    }
+    throw err;
+  }
+}
+
+/**
+ * The same prep on the main thread, yielding between stages and inside unit
+ * building and the pack loop. Used when fit functions keep the work here and
+ * when a prep worker cannot start. No single stretch runs the whole book.
+ */
+async function prepYielding(
+  jobId: string,
+  input: BuildFrozenScriptInput,
+  loadedChapters: ChaptersDocument | null
+): Promise<PrepOutcome> {
+  await yieldToLoop();
+  const chaptersDoc = resolveFrozenChapters(input.rawText ?? "", loadedChapters);
+  await yieldToLoop();
+  const chapterPairs = chapterPairsFor(chaptersDoc);
+  const protectLines = chapterPairs?.map((chapter) => chapter.match);
+  const cleaned = frozenCleanText(jobId, input, protectLines);
+  await yieldToLoop();
+  const speakable = toSpeakableText(cleaned, {
+    normalizeTitles: input.normalizeTitles,
+  });
+  await yieldToLoop();
+  if (input.openingFirst !== true) {
+    const built = await packFromSpeakableYielding(speakable, input, chapterPairs);
+    return { built, openingComplete: true, chaptersDoc };
+  }
+  const opening = await packFromSpeakableYielding(
+    speakable,
+    input,
+    chapterPairs,
+    OPENING_PACK_SECTIONS
+  );
+  if (opening.sections.length < OPENING_PACK_SECTIONS) {
+    const built = await packFromSpeakableYielding(speakable, input, chapterPairs);
+    return { built, openingComplete: true, chaptersDoc };
+  }
+  return {
+    built: opening,
+    openingComplete: false,
+    chaptersDoc,
+    fullPack: () => packFromSpeakableYielding(speakable, input, chapterPairs),
   };
 }
 
@@ -675,57 +927,44 @@ export async function buildAndPersistFrozenScript(
         : Promise.resolve("");
   const [rawText, loadedChapters] = await Promise.all([rawPromise, chaptersPromise]);
   input = { ...input, rawText };
-  let chaptersDoc = loadedChapters;
-  // The stored outline was resolved against this same text at extract time, so
-  // it is reused as-is. The heuristics only run when the stored one is missing
-  // or fails the boundary check.
-  if (!chaptersDoc || !hasValidChapterStructure(rawText, chaptersDoc)) {
-    const hints = (nodes: BookChapter[]): ChapterTitleHint[] => nodes.flatMap((chapter) => [
-      { title: chapter.title, level: chapter.level, anchors: [chapter.match ?? chapter.title] },
-      ...hints(chapter.children ?? []),
-    ]);
-    const rebuilt = resolveChapters(rawText, {
-      source: chaptersDoc?.source ?? "heading-lines",
-      titles: hints(chaptersDoc?.chapters ?? []),
-    });
-    const structured = new Set([
-      "epub-spine",
-      "pdf-outline",
-      "docx-heading",
-      "html-heading",
-      "mobi-toc",
-    ]);
-    // A stored structured outline is never replaced by heading-line guesses.
-    if (
-      chaptersDoc &&
-      structured.has(chaptersDoc.source) &&
-      chaptersDoc.chapters.length >= 2
-    ) {
-      // keep the extract-time outline
-    } else if (!chaptersDoc || hasValidChapterStructure(rawText, rebuilt)) {
-      chaptersDoc = rebuilt;
+  // Chapter resolution, clean, speakable, and packing run off this thread so
+  // warm pings and GPU replies keep flowing while a big book is prepared.
+  // Storage stays here; only text crosses to the worker.
+  const prepStartedAt = Date.now();
+  const lagMonitor = (() => {
+    try {
+      const monitor = monitorEventLoopDelay({ resolution: 10 });
+      monitor.enable();
+      return monitor;
+    } catch {
+      return null;
     }
+  })();
+  let outcome: PrepOutcome;
+  try {
+    if (!prepWorkerDisabledForTests && !hasWorkerBlockingFit(input)) {
+      outcome = await prepWithWorker(jobId, input, loadedChapters).catch(
+        async (err: unknown) => {
+          // Per-job fallback only: the failed worker was terminated and
+          // its slot cleared, so a later book respawns it rather than
+          // losing off-thread prep for the rest of the process.
+          console.warn(
+            `[Job ${jobId}] prep worker unavailable, yielding on main thread:`,
+            err instanceof Error ? err.message : err
+          );
+          return prepYielding(jobId, input, loadedChapters);
+        }
+      );
+    } else {
+      outcome = await prepYielding(jobId, input, loadedChapters);
+    }
+  } catch (err) {
+    lagMonitor?.disable();
+    throw err;
   }
-  const chapterPairs =
-    chaptersDoc && chaptersDoc.chapters.length > 0
-      ? chapterMatchList(chaptersDoc)
-      : undefined;
-  const protectLines = chapterPairs?.map((chapter) => chapter.match);
-  const cleaned = frozenCleanText(jobId, input, protectLines);
-  const speakable = toSpeakableText(cleaned, {
-    normalizeTitles: input.normalizeTitles,
-  });
-  const openingFirst = input.openingFirst === true;
-  const opening = openingFirst
-    ? packFromSpeakable(speakable, input, chapterPairs, OPENING_PACK_SECTIONS)
-    : packFromSpeakable(speakable, input, chapterPairs);
-  const openingComplete =
-    !openingFirst || opening.sections.length < OPENING_PACK_SECTIONS;
-  const built = openingComplete
-    ? openingFirst
-      ? packFromSpeakable(speakable, input, chapterPairs)
-      : opening
-    : opening;
+  const built = outcome.built;
+  const openingComplete = outcome.openingComplete;
+  const chaptersDoc = outcome.chaptersDoc;
   const pack = resolvePackChars(built.speakable, input);
   const first = built.sections[0]?.text.length ?? 0;
   const max = built.sections.reduce(
@@ -735,6 +974,12 @@ export async function buildAndPersistFrozenScript(
   console.log(
     `[Job ${jobId}] pack evenFanout=${pack.evenFanout ?? "off"} sections=${built.sections.length} target=${pack.maxChars} first=${first} max=${max}${openingComplete ? "" : " opening"}`
   );
+  if (lagMonitor) {
+    lagMonitor.disable();
+    console.log(
+      `[Job ${jobId}] prep event-loop lag max_ms=${Math.round(lagMonitor.max / 1_000_000)} opening_ms=${Date.now() - prepStartedAt}`
+    );
+  }
   let persistFailure: unknown;
   const persistBuilt = (script: FrozenScript) =>
     persistFrozenScript(jobId, script).then(() => {
@@ -748,11 +993,12 @@ export async function buildAndPersistFrozenScript(
         );
       });
     });
-  const finishPack = openingComplete
+  const fullPackFn = outcome.fullPack;
+  const finishPack = openingComplete || !fullPackFn
     ? undefined
     : (async () => {
         if (finishPackGateForTests) await finishPackGateForTests;
-        const full = await packFromSpeakableYielding(speakable, input, chapterPairs);
+        const full = await fullPackFn();
         const fullPack = resolvePackChars(full.speakable, input);
         console.log(
           `[Job ${jobId}] pack evenFanout=${fullPack.evenFanout ?? "off"} sections=${full.sections.length} target=${fullPack.maxChars} first=${full.sections[0]?.text.length ?? 0} max=${full.sections.reduce((n, s) => Math.max(n, s.text.length), 0)}`

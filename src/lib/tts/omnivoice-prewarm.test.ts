@@ -23,6 +23,7 @@ import {
   omnivoicePrewarmTracked,
   postOmniVoiceWarm,
   resetOmniVoicePrewarmForTests,
+  showOmniVoiceTab,
   stopOmniVoicePrewarm,
 } from "@/lib/tts/omnivoice-prewarm";
 
@@ -434,5 +435,108 @@ describe("omnivoice prewarm", () => {
     await vi.advanceTimersByTimeAsync(OMNIVOICE_SCALEDOWN_S * 1000);
     expect(fetchImpl.mock.calls.length).toBeGreaterThan(1);
     vi.useRealTimers();
+  });
+
+  it("times the hold from the container answer and sends one catch-up ping after a stall", async () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = Math.floor(Date.now() / 1000) * 1000;
+      vi.setSystemTime(t0);
+      let release: (response: Response) => void = () => {};
+      const gate = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      let first = true;
+      const fetchImpl = vi.fn(() => {
+        if (first) {
+          first = false;
+          return gate;
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+      const started = beginOmniVoicePrewarm(
+        "user_date",
+        ENV,
+        fetchImpl as typeof fetch,
+        OMNIVOICE_PREWARM_VISIT_HOLD_MS
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      // The container answered at t0+5s; this loop was blocked until t0+40s.
+      vi.setSystemTime(t0 + 40_000);
+      release(
+        new Response("{}", {
+          status: 200,
+          headers: { date: new Date(t0 + 5_000).toUTCString() },
+        })
+      );
+      await started;
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      // Points at ready+5s..ready+35s were due while blocked: one catch-up ping.
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      // The next point is ready+40s (t0+45s); nothing fires before it.
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends an overdue ping instead of skipping it after the loop stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+      await beginOmniVoicePrewarm(
+        "user_stall",
+        ENV,
+        fetchImpl as typeof fetch,
+        OMNIVOICE_PREWARM_VISIT_HOLD_MS
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const t0 = Date.now();
+      vi.setSystemTime(t0 + 22_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      // One catch-up ping for the points at +5s..+25s, not a burst of five.
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops pings while hidden and sends one, not a burst, when visible again", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+      await beginOmniVoicePrewarm(
+        "user_hidden",
+        ENV,
+        fetchImpl as typeof fetch,
+        OMNIVOICE_PREWARM_VISIT_HOLD_MS,
+        "tab-a"
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      stopOmniVoicePrewarm("user_hidden", "tab-a");
+      const t0 = Date.now();
+      vi.setSystemTime(t0 + 22_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      showOmniVoiceTab("user_hidden", "tab-a");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
