@@ -56,6 +56,16 @@ export function SonalitStackedLockup({ className }: { className?: string }) {
   );
 }
 
+/**
+ * Corner home button anchored to the top-left of its page.
+ * 16px left inset and centred in a 64px top band, matching the dashboard
+ * chrome header (`px-4`, `h-16`) so the symbol does not jump between pages.
+ * The parent must be positioned (`relative`).
+ */
+export function SonalitHomeCorner() {
+  return <SonalitHomeLink className="absolute left-4 top-4" />;
+}
+
 /** Corner home button shown on every page except the homepage. */
 export function SonalitHomeLink({ className }: { className?: string }) {
   return (

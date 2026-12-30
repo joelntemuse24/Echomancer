@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { AppCallbackClient } from "@/components/app-callback-client";
-import { SonalitHomeLink } from "@/components/sonalit-logo";
+import { SonalitHomeCorner } from "@/components/sonalit-logo";
 
 export const dynamic = "force-dynamic";
 
@@ -21,11 +21,9 @@ export default async function AppCallbackPage({
   const code = typeof params.code === "string" ? params.code : "";
 
   return (
-    <main className="min-h-screen px-8 py-24 font-serif text-foreground">
+    <main className="relative min-h-screen px-8 py-24 font-serif text-foreground">
+      <SonalitHomeCorner />
       <div className="mx-auto max-w-sm space-y-12 font-sans">
-        <p>
-          <SonalitHomeLink />
-        </p>
         <h1
           className="font-serif text-5xl tracking-tight"
           style={{ fontWeight: 400 }}

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { SonalitHomeLink } from "@/components/sonalit-logo";
+import { SonalitHomeCorner } from "@/components/sonalit-logo";
 import { safeNextPath } from "@/lib/auth/email-login";
 import { SIGN_IN } from "@/lib/ux-copy";
 
@@ -31,11 +31,9 @@ export default async function ConfirmSignInPage({
   const looksValid = /^[0-9a-f]{64}$/.test(token);
 
   return (
-    <main className="min-h-screen px-8 py-24 font-serif text-foreground">
+    <main className="relative min-h-screen px-8 py-24 font-serif text-foreground">
+      <SonalitHomeCorner />
       <div className="mx-auto max-w-sm space-y-12 font-sans">
-        <p>
-          <SonalitHomeLink />
-        </p>
         <h1
           className="font-serif text-5xl tracking-tight"
           style={{ fontWeight: 400 }}
