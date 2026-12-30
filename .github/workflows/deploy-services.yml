@@ -1,0 +1,209 @@
+name: deploy services
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Service selection (all checks all baselines; force overrides)
+        type: choice
+        default: changed
+        options:
+          - changed
+          - all
+          - echomancer-kokoro-gpu
+          - echomancer-sowell
+          - echomancer-cpu
+          - echomancer-omnivoice
+          - echomancer-extract
+      force:
+        description: Deploy selected apps even if inputs are unchanged
+        type: boolean
+        default: false
+      dry_run:
+        description: Check the plan, bundles, recipes, and assets without publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  DEPLOY_APP_MODE: ${{ inputs.app || 'changed' }}
+  DEPLOY_FORCE: ${{ inputs.force == true }}
+  DEPLOY_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run != 'false' }}
+
+jobs:
+  plan:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      head: ${{ steps.plan.outputs.head }}
+      kokoro_gpu: ${{ steps.plan.outputs.kokoro_gpu }}
+      sowell: ${{ steps.plan.outputs.sowell }}
+      cpu: ${{ steps.plan.outputs.cpu }}
+      omnivoice: ${{ steps.plan.outputs.omnivoice }}
+      extract: ${{ steps.plan.outputs.extract }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            workers/extract/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm ci --prefix workers/extract
+      - run: python -m pip install modal==1.6.1
+      - name: Calculate the service deployment plan
+        id: plan
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/deploy/changed-targets.mjs
+      - name: Validate Modal image recipes offline
+        if: steps.plan.outputs.modal == 'true'
+        run: |
+          python -m pip install -r modal/requirements-test.txt
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m pytest modal -q
+
+  kokoro_gpu:
+    needs: plan
+    if: needs.plan.outputs.kokoro_gpu == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: deploy-echomancer-kokoro-gpu
+      cancel-in-progress: false
+    env:
+      DEPLOY_TARGET: kokoro_gpu
+      DEPLOY_SHA: ${{ needs.plan.outputs.head }}
+    steps: &modal_steps
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: env.DEPLOY_TARGET == 'cpu'
+        run: npm ci
+      - run: python -m pip install modal==1.6.1
+      - name: Recheck live baseline under the deploy lock
+        id: recheck
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: node scripts/deploy/changed-targets.mjs "$DEPLOY_TARGET"
+      - name: Validate assets or deploy and smoke test
+        if: steps.recheck.outputs.selected == 'true'
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          MODAL_CPU_TOKEN: ${{ env.DEPLOY_TARGET == 'cpu' && secrets.MODAL_CPU_TOKEN || '' }}
+          SOWELL_TOKEN: ${{ (env.DEPLOY_TARGET == 'sowell' || env.DEPLOY_TARGET == 'kokoro_gpu') && secrets.SOWELL_TOKEN || '' }}
+          OMNIVOICE_TOKEN: ${{ env.DEPLOY_TARGET == 'omnivoice' && secrets.OMNIVOICE_TOKEN || '' }}
+          DEPLOY_MODAL_AUTH_ONLY: ${{ vars.DEPLOY_MODAL_AUTH_ONLY }}
+        run: node scripts/deploy/publish.mjs "$DEPLOY_TARGET"
+
+  sowell:
+    needs: plan
+    if: needs.plan.outputs.sowell == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: deploy-echomancer-sowell
+      cancel-in-progress: false
+    env:
+      DEPLOY_TARGET: sowell
+      DEPLOY_SHA: ${{ needs.plan.outputs.head }}
+    steps: *modal_steps
+
+  cpu:
+    needs: plan
+    if: needs.plan.outputs.cpu == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: deploy-echomancer-cpu
+      cancel-in-progress: false
+    env:
+      DEPLOY_TARGET: cpu
+      DEPLOY_SHA: ${{ needs.plan.outputs.head }}
+    steps: *modal_steps
+
+  omnivoice:
+    needs: plan
+    if: needs.plan.outputs.omnivoice == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: deploy-echomancer-omnivoice
+      cancel-in-progress: false
+    env:
+      DEPLOY_TARGET: omnivoice
+      DEPLOY_SHA: ${{ needs.plan.outputs.head }}
+    steps: *modal_steps
+
+  extract:
+    needs: plan
+    if: needs.plan.outputs.extract == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: deploy-echomancer-extract
+      cancel-in-progress: false
+    env:
+      DEPLOY_SHA: ${{ needs.plan.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            workers/extract/package-lock.json
+      - run: npm ci
+      - run: npm ci --prefix workers/extract
+      - name: Recheck live baseline and bundle under the deploy lock
+        id: recheck
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/deploy/changed-targets.mjs extract
+      - name: Confirm bundle check or deploy and smoke test
+        if: steps.recheck.outputs.selected == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/deploy/publish.mjs extract

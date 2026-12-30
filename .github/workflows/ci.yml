@@ -19,6 +19,7 @@ jobs:
       # ffmpeg, and the LUFS check imports numpy.
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg python3-numpy poppler-utils
       - run: npm ci
+      - run: node --test scripts/deploy/*.test.mjs
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run test:run

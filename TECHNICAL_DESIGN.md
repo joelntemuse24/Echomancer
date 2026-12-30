@@ -1245,8 +1245,8 @@ at all on Android Chrome. The new contract:
   diagnosable from the server log.
 
 `src/lib/text-extraction.ts` and `src/lib/document-formats.ts` are bundled
-into the Cloudflare extract worker — **redeploy it** (`npm run extract:deploy`)
-to pick up the Google-shortcut rejection and the plain-text sniff fallback.
+into the Cloudflare extract worker. The [service deploy workflow](DEPLOYMENT.md#service-deploys)
+rolls out extract changes after successful CI for a push to `main`.
 
 
 ### `POST /api/text/upload` — paste intake
@@ -2322,7 +2322,8 @@ books finishes under a cap of two ticks at a time. A second test runs two
 worker loops against one database with `TAKEHOME_GLOBAL_ACTIVE=2` and
 finishes 8 books with overlapping synthesis at or under that cap. Neither
 test is 200 simultaneous provider calls, and neither calls Modal. The
-deploy in `docs/cpu-modal-runbook.md` was not run here.
+[CPU runbook](docs/cpu-modal-runbook.md#smoke) covers the separate manual
+synthetic smoke after the Actions deploy.
 
 What did land, so a second worker can be added later without double-creating
 books or doubling provider calls:
@@ -3709,7 +3710,16 @@ STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMI
   `https://echomancer.xyz`, package `xyz.echomancer.app` (v1.0.3); the older TWA
   `xyz.echomancer.twa` is separate. `public/.well-known/assetlinks.json` lists
   both packages and the proxy skips `/.well-known/`.
-- Procedures live in `DEPLOYMENT.md` (Vercel + Turso + R2), `WORKER.md` (pm2
+- [Service deploys](DEPLOYMENT.md#service-deploys) use GitHub Actions for
+  Cloudflare Extract and the Modal CPU, Sowell, OmniVoice, and Kokoro GPU
+  apps. The workflows run on `main` after successful push CI or by manual
+  dispatch. Dispatch defaults to dry-run: offline pytest and bundle checks,
+  plus private pack verification for selected builds that need it. A dry run
+  starts no live services. Sowell deploys ONNX with four streams and leaves
+  `DREW_ONNX_DIR` and `ARTHUR_ONNX_DIR` unset. Remote CPU synthetic smoke
+  remains an operator step.
+- Procedures live in `DEPLOYMENT.md` (Vercel + Turso + R2, service deploys, and
+  the tagged operator fallback), `WORKER.md` (pm2
   worker, deploy and rollback), `mobile/capacitor-android/README.md` (APK), and
   `docs/*-runbook.md` (`cpu-modal`, `drew-walter-voice`, `heart-voice`,
   `sowell-voice`, `kokoro-local`, `kokoro-onnx`). This doc does not duplicate them.

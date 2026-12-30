@@ -65,11 +65,10 @@ the Next.js route with `DREW_ENABLED` unset hides the card entirely.
 ## Memory
 
 Walter and Heart share one stock Kokoro kmodel (about 330 MB). Drew is a
-**second** kmodel of its own, so the container ceiling moved **4 GB → 6 GB**
-(`memory=6144` in `modal/sowell_worker.py`). That is per container and does
-not change with the lane count: sixteen lanes are sixteen containers of the
-same size. CPU (2), `min_containers` (0) and `@modal.concurrent(max_inputs=1)`
-are unchanged.
+**second** kmodel of its own. The memory request defaults to 8192 MB per
+container and does not change with the lane count. CPU stays at 2 and
+`min_containers` at 0. The Torch path serves one
+call per container; the production ONNX deploy serves four.
 
 There is no `max_containers` ceiling. `scaledown_window` is **5 s**
 (clamped to Modal's 2..1200). The measured book was 15.7k characters: 16
@@ -81,8 +80,8 @@ workspace account limit.
 ## Sections
 
 Kokoro-CPU books (Drew, Walter, Arthur) pack at `KOKORO_CPU_SECTION_CHARS`
-(**default 700**, clamped 300..2000) with a 400-character opening and a
-550-character second section. One section is one container call, so a shorter
+(default **350** with ONNX, **700** with Torch, clamped 300..2000),
+with separate caps for the opening sections. One section is one container call, so a shorter
 section means a shorter tail: ~30 s of audio and 8-15 s of wall per section
 against ~90 s and 22-47 s at 2,000. Other engines are unchanged. The
 container still refuses a request over 2,000 characters and splits at 510
@@ -100,7 +99,7 @@ One Modal fleet serves all three narrators. These numbers decide concurrency:
 |--|--|--|
 | `SOWELL_BOOK_LANES` | host in-flight cap | Lanes one Modal book may ask for. Unset is the Contabo RAM/WAV budget. A local server still clamps to its host lanes. `TTS_SECTIONS_PER_TICK` does not lower it. |
 | `KOKORO_WORKER_INFLIGHT` | RAM/WAV budget | Caps in-flight Kokoro calls in this process. |
-| `KOKORO_CPU_SECTION_CHARS` | 700 | Section target for the three Kokoro-CPU voices, clamped 300..2000. Read by the worker, so no redeploy. |
+| `KOKORO_CPU_SECTION_CHARS` | 350 ONNX / 700 Torch | Section target for the Kokoro-CPU voices, clamped 300..2000. The worker reads it without a Modal rebuild. |
 | `SOWELL_SCALEDOWN_SECONDS` | 5 | Idle time before a container goes away, clamped to Modal's 2..1200. |
 | `SOWELL_TORCH_THREADS` | 4 | Torch intra-op threads, applied in `@modal.enter`. Benchmarked ~1.5× faster than 2 on cpu=2. |
 | `SOWELL_TORCH_INTEROP_THREADS` | 1 | Torch inter-op threads, same place. |
@@ -115,20 +114,14 @@ start, then yields without spending the section's attempts.
 
 ## Deploy
 
-```bash
-# Same app as before. This does not deploy echomancer-cpu or
-# echomancer-omnivoice.
-SOWELL_SCALEDOWN_SECONDS=5 \
-SOWELL_TORCH_THREADS=4 \
-KOKORO_CPU_SECTION_CHARS=700 \
-modal deploy modal/sowell_worker.py
+GitHub Actions deploys the shared `echomancer-sowell` app. See
+[Service deploys](../DEPLOYMENT.md#service-deploys) for the workflow and the
+[tagged operator fallback](../DEPLOYMENT.md#operator-fallback-tagged-release).
+The production deploy uses ONNX with four streams and keeps `DREW_ONNX_DIR`
+and `ARTHUR_ONNX_DIR` unset. See the [Kokoro ONNX runbook](kokoro-onnx-runbook.md)
+for export prerequisites and supported requests.
 
-# Re-measure thread counts on the same image (CPU only, no GPU):
-modal run modal/sowell_bench.py --threads 2
-modal run modal/sowell_bench.py --threads 4
-```
-
-`SOWELL_TORCH_THREADS=4` is the default for a measured reason. On
+For the Torch path, `SOWELL_TORCH_THREADS=4` is the default for a measured reason. On
 `echomancer-sowell` (Drew, `cpu=2`, two rounds × 2 repeats,
 `modal/sowell_bench.py`), the 719-character harbor paragraph is 39.7 s of
 audio:
@@ -228,10 +221,11 @@ is how the Python tests keep a bit-identical unruled take. A response
 that does not return `x-kokoro-prosody: G` is not stored. A Fujisaki Drew
 take is not replayed under `-prosodyG`.
 
-Deploy `echomancer-sowell` and `echomancer-kokoro-gpu` after this remap
-ships (owner deploy, not an agent command). Vercel does not synthesize
-Drew take-home. Re-record `public/voice-previews/drew.mp3` if the sample
-was recorded on Fujisaki.
+The [service workflows](../DEPLOYMENT.md#service-deploys) roll out affected
+Sowell and Kokoro GPU images. Requests for Drew Prosody G require the Torch
+path; the [ONNX runbook](kokoro-onnx-runbook.md) describes that routing
+constraint. Vercel does not synthesize Drew take-home. Re-record
+`public/voice-previews/drew.mp3` if the sample was recorded on Fujisaki.
 
 Measured on the Hamlet passage in
 `scripts/sowell/fixtures/drew_prosody_passage.json` (the A/B's text, about
@@ -269,9 +263,8 @@ changing voice in the middle.
 the voice is loaded. `KPipeline.infer` still indexes with the phoneme count
 and still receives `drew_speed(speed)`. The speed argument is not scaled a
 second time. Walter (`SOWELL_FIXED_STYLE_INDEX`) stays `None`. Arthur uses
-the length-bucketed pack lookup. Walter's pack is not in this repository and was not on a Modal
-volume, so it is not pinned and its cache key is unchanged. The hook is
-there for a later measurement.
+the length-bucketed pack lookup. Walter's private pack keeps length indexing
+and its cache key is unchanged. The hook is there for a later measurement.
 
 Drew's row is tensor index **300**. Mean speaker cosine against the Andrew
 pilot paragraph and the Edge rate-0 reading of the same words is a 0.005 tie

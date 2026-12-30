@@ -268,6 +268,43 @@ def test_onnx_runtime_uses_four_streams_and_8192_mb(monkeypatch) -> None:
     assert worker.cgroup_peak_mb() == worker.process_high_water_mb()
 
 
+def test_worker_warm_reports_runtime_and_preserves_auth_and_gate(monkeypatch) -> None:
+    import sys
+    from threading import BoundedSemaphore
+    from types import ModuleType, SimpleNamespace
+
+    monkeypatch.setenv("SOWELL_TOKEN", "test-token")
+    worker = _load_worker_with_fake_modal(monkeypatch)
+    responses = ModuleType("fastapi.responses")
+    responses.JSONResponse = lambda body, status_code=200, headers=None: SimpleNamespace(
+        body=body, status_code=status_code, headers=headers or {},
+    )
+    responses.Response = object
+    monkeypatch.setitem(sys.modules, "fastapi.responses", responses)
+    speaker = worker.Speaker()
+    speaker.gate = BoundedSemaphore(1)
+    auth = SimpleNamespace(headers={"authorization": "Bearer test-token"})
+    outsider = SimpleNamespace(headers={})
+
+    denied = speaker.speak({"warm": True}, outsider)
+    assert denied.status_code == 401
+    assert "x-kokoro-runtime" not in denied.headers
+    for runtime in ("onnx", "torch"):
+        speaker.runtime = runtime
+        warm = speaker.speak({"warm": True}, auth)
+        assert warm.status_code == 200
+        assert warm.headers["x-kokoro-runtime"] == runtime
+        assert warm.body == {"ok": True, "state": "warm"}
+        assert speaker.gate.acquire(blocking=False)
+        try:
+            busy = speaker.speak({"warm": True}, auth)
+            assert busy.status_code == 200
+            assert busy.headers["x-kokoro-runtime"] == runtime
+            assert busy.body == {"ok": True, "state": "busy"}
+        finally:
+            speaker.gate.release()
+
+
 def test_torch_runtime_keeps_one_call_and_8192_mb(monkeypatch) -> None:
     monkeypatch.setenv("KOKORO_RUNTIME", "torch")
     worker = _load_worker_with_fake_modal(monkeypatch)

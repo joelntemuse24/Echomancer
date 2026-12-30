@@ -12,7 +12,7 @@
     "test:run": "vitest run",
     "test:clip-slider": "playwright test",
     "typecheck": "tsc --noEmit",
-    "extract:deploy": "npm --prefix workers/extract run deploy",
+    "extract:deploy": "npm --prefix workers/extract run deploy --",
     "worker:takehome": "tsx src/worker/takehome-server.ts"
   },
   "dependencies": {
