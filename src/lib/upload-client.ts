@@ -4,7 +4,7 @@
  *
  * Books: presign (tiny JSON) → PUT bytes → complete. Extract continues in
  * the background; voice selection must not wait on it.
- * Clones: presign → PUT bytes → POST /api/tts/clones { uploadId }.
+ * Clones: presign → PUT bytes → POST /api/tts/clones { uploadId, consent: true }.
  */
 
 import {
@@ -525,6 +525,8 @@ export async function uploadCloneVoice(
     title?: string;
     transcript?: string;
     accent?: string;
+    /** The person checked the consent statement for this voice. */
+    consent?: boolean;
     youtube?: { videoId: string; startSec: number; endSec: number };
   } & UploadProgressOptions
 ): Promise<UploadedCloneVoice> {
@@ -623,6 +625,8 @@ export async function completeCloneUpload(
     title?: string;
     transcript?: string;
     accent?: string;
+    /** The person checked the consent statement for this voice. */
+    consent?: boolean;
     youtube?: { videoId: string; startSec: number; endSec: number };
   },
   extra?: { acceptQualityRisk?: boolean }
@@ -634,6 +638,7 @@ export async function completeCloneUpload(
       uploadId,
       title: opts?.title,
       transcript: opts?.transcript,
+      ...(opts?.consent ? { consent: true } : {}),
       ...(opts?.accent ? { accent: opts.accent } : {}),
       ...(extra?.acceptQualityRisk ? { acceptQualityRisk: true } : {}),
       ...(opts?.youtube

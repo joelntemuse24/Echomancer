@@ -23,7 +23,8 @@ export type VoiceContinueDecision =
         | "quality-checking"
         | "nothing"
         | "voices-loading"
-        | "clone-missing";
+        | "clone-missing"
+        | "consent-required";
     };
 
 export function resolveVoiceContinue(input: {
@@ -38,6 +39,8 @@ export function resolveVoiceContinue(input: {
   voicesLoading?: boolean;
   /** The selected id is `clone:` and it is not in this person's loaded list. */
   cloneMissing?: boolean;
+  /** The person confirmed they have the right to use this voice. */
+  consentGiven: boolean;
 }): VoiceContinueDecision {
   if (input.voicesLoading) return { type: "blocked", reason: "voices-loading" };
   if (input.cloneMissing) return { type: "blocked", reason: "clone-missing" };
@@ -49,6 +52,9 @@ export function resolveVoiceContinue(input: {
     }
     if (input.qualityVerdict === "fail") {
       return { type: "blocked", reason: "quality-fail" };
+    }
+    if (!input.consentGiven) {
+      return { type: "blocked", reason: "consent-required" };
     }
     return input.hasBook
       ? { type: "clone-and-start" }

@@ -2,7 +2,8 @@
  * Finish a clone from a sample already in storage.
  * File uploads and YouTube clips both land here. The row is saved with a
  * local `omni:` id. Fish `POST /model` is not called.
- * YouTube rows store the source URL, range, and consent time.
+ * Every source stores its consent time. YouTube rows also store the
+ * source URL and range.
  */
 
 import { AppError } from "@/lib/errors";
@@ -26,6 +27,7 @@ import { transcribeCloneReference } from "@/lib/tts/transcript-qa";
 import { prepareCloneReferenceForUse } from "@/lib/tts/omnivoice-reference";
 import { markCloneUploadCompleted, markCloneUploadFailed, type CloneUploadRow } from "@/lib/turso/clone-uploads";
 import { insertClonedVoice } from "@/lib/turso/cloned-voices";
+import { CLONE_CONSENT_REQUIRED_MESSAGE } from "@/lib/clone-consent";
 
 export type YoutubeCloneSource = {
   kind: "youtube";
@@ -41,6 +43,11 @@ export async function completeStoredClone(opts: {
   title: string;
   transcript?: string;
   accent: CloneAccent;
+  /**
+   * When the person confirmed they may use this voice (epoch seconds).
+   * Required for every source; a YouTube `source` carries its own time.
+   */
+  consentedAt?: number | null;
   source?: YoutubeCloneSource | null;
   /** The user saw the "may not clone well" warning and chose to continue. */
   acceptQualityRisk?: boolean;
@@ -60,6 +67,18 @@ export async function completeStoredClone(opts: {
    */
   waitForReferencePrep?: boolean;
 }): Promise<ClonedVoiceRow> {
+  const consentedAt = opts.consentedAt ?? opts.source?.consentedAt ?? null;
+  if (
+    consentedAt == null ||
+    !Number.isFinite(consentedAt) ||
+    consentedAt <= 0
+  ) {
+    throw new AppError(
+      "CONSENT_REQUIRED",
+      CLONE_CONSENT_REQUIRED_MESSAGE,
+      400
+    );
+  }
   const uploadId = opts.upload.id;
   const samplePath = opts.upload.sample_storage_path;
   const meta = await getFileMetadata(samplePath);
@@ -163,7 +182,7 @@ export async function completeStoredClone(opts: {
       sourceUrl: source?.url ?? null,
       sourceStartSec: source?.startSec ?? null,
       sourceEndSec: source?.endSec ?? null,
-      sourceConsentedAt: source?.consentedAt ?? null,
+      sourceConsentedAt: consentedAt,
       referenceTranscript: transcript ?? null,
     });
     await markCloneUploadCompleted(uploadId, row.id);

@@ -39,6 +39,7 @@ import {
   validateClipRange,
 } from "@/lib/youtube/range";
 import { YOUTUBE_COPY } from "@/lib/youtube/messages";
+import { CLONE_CONSENT_REQUIRED_MESSAGE } from "@/lib/clone-consent";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -53,6 +54,9 @@ const createSchema = z.object({
   title: z.string().trim().max(80).optional(),
   transcript: z.string().trim().max(4000).optional(),
   accent: z.enum(CLONE_ACCENTS).optional(),
+  // Required for a new clone from any source. Checked after the
+  // idempotent already-created return below, so a re-read still works.
+  consent: z.boolean().optional(),
   acceptQualityRisk: z.boolean().optional(),
   youtube: z
     .object({
@@ -120,7 +124,7 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       throw new AppError(
         "INVALID_BODY",
-        "Send JSON { uploadId, title?, accent? } after PUTting the sample to storage. accent is american, british, australian, or irish.",
+        "Send JSON { uploadId, consent: true, title?, accent? } after PUTting the sample to storage. accent is american, british, australian, or irish.",
         400
       );
     }
@@ -185,6 +189,17 @@ export async function POST(request: NextRequest) {
       if (existing) return NextResponse.json(cloneResponse(existing));
     }
 
+    // A direct YouTube create may carry consent only in its `youtube`
+    // object (the schema above already requires that literal there).
+    if (parsed.data.consent !== true && parsed.data.youtube?.consent !== true) {
+      throw new AppError(
+        "CONSENT_REQUIRED",
+        CLONE_CONSENT_REQUIRED_MESSAGE,
+        400
+      );
+    }
+    const consentedAt = source?.consentedAt ?? Math.floor(Date.now() / 1000);
+
     const existing = await listClonedVoicesForUser(session.userId);
     if (existing.length >= 20) {
       throw new AppError(
@@ -201,6 +216,7 @@ export async function POST(request: NextRequest) {
       transcript,
       accent,
       source,
+      consentedAt,
       acceptQualityRisk: parsed.data.acceptQualityRisk === true,
     });
     return NextResponse.json(cloneResponse(row));

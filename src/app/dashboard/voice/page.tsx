@@ -89,6 +89,7 @@ import {
 } from "@/lib/tts/clone-preview-preload";
 import { rowIsPressed, voiceIdAfterRowAction } from "@/lib/voice-row-selection";
 import { cloneUploadLead } from "@/lib/youtube/clone-upload-copy";
+import { CLONE_CONSENT_TEXT } from "@/lib/clone-consent";
 import {
   clearStockVoicePick,
   readStockVoicePick,
@@ -344,6 +345,7 @@ export default function VoiceSelectionPage() {
     null
   );
   const [cloneQualityChecking, setCloneQualityChecking] = useState(false);
+  const [cloneConsentGiven, setCloneConsentGiven] = useState(false);
   /** Worker gate said "may not clone well"; the sample is already uploaded. */
   const [cloneRisk, setCloneRisk] = useState<{
     uploadId: string;
@@ -634,6 +636,7 @@ export default function VoiceSelectionPage() {
     setCloneNameDraft("");
     setCloneQuality(null);
     setCloneQualityChecking(false);
+    setCloneConsentGiven(false);
     setCloneUploadPct(null);
     if (cloneFileRef.current) cloneFileRef.current.value = "";
   };
@@ -1081,6 +1084,7 @@ export default function VoiceSelectionPage() {
   const onCloneFileChange = async (file: File | null) => {
     setCloneRisk(null);
     setCloneQuality(null);
+    setCloneConsentGiven(false);
     if (!file) {
       setCloneFile(null);
       setCloneNameDraft("");
@@ -1150,6 +1154,7 @@ export default function VoiceSelectionPage() {
     busy: creating || cloning,
     hasSelectedVoice: selectedVoice != null,
     hasBook: Boolean(pdfPath),
+    consentGiven: cloneConsentGiven,
     voicesLoading: loading || voicesLoadError,
     cloneMissing:
       !loading &&
@@ -1190,6 +1195,7 @@ export default function VoiceSelectionPage() {
       const clone = await uploadCloneVoice(cloneFile, {
         title: cloneTitleFromDraft(cloneNameDraft),
         accent: DEFAULT_CLONE_ACCENT,
+        consent: cloneConsentGiven,
         onPhase: (phase) => setCloneUploadPct(phase === "reading" ? 0 : 1),
         onProgress: (fraction) =>
           setCloneUploadPct(Math.max(1, Math.round(fraction * 100))),
@@ -1214,14 +1220,18 @@ export default function VoiceSelectionPage() {
 
   /** "Continue anyway" on the quality warning: clone the uploaded sample. */
   const continueRiskyClone = async () => {
-    if (!cloneRisk || continueLockRef.current) return;
+    if (!cloneRisk || continueLockRef.current || !cloneConsentGiven) return;
     const { uploadId, startBook } = cloneRisk;
     continueLockRef.current = true;
     setCloning(true);
     try {
       const clone = await completeCloneUpload(
         uploadId,
-        { title: cloneTitleFromDraft(cloneNameDraft), accent: DEFAULT_CLONE_ACCENT },
+        {
+          title: cloneTitleFromDraft(cloneNameDraft),
+          accent: DEFAULT_CLONE_ACCENT,
+          consent: cloneConsentGiven,
+        },
         { acceptQualityRisk: true }
       );
       setCloneRisk(null);
@@ -1520,6 +1530,18 @@ export default function VoiceSelectionPage() {
               </button>
             </p>
           )}
+          {cloneFile && (
+            <label className="flex min-h-12 items-start gap-3 text-sm leading-snug">
+              <input
+                type="checkbox"
+                checked={cloneConsentGiven}
+                disabled={cloning || creating || clipBusy}
+                onChange={(event) => setCloneConsentGiven(event.target.checked)}
+                className="mt-0.5 size-6 shrink-0 accent-foreground"
+              />
+              <span>{CLONE_CONSENT_TEXT}</span>
+            </label>
+          )}
           <YoutubeClipPicker
             disabled={cloning || creating}
             hideUnavailable={Boolean(cloneFile)}
@@ -1561,6 +1583,7 @@ export default function VoiceSelectionPage() {
             <CloneQualityRiskNotice
               risk={cloneRisk.risk}
               busy={cloning || creating}
+              continueDisabled={!cloneConsentGiven}
               onChooseAnother={() => {
                 clearPendingSample();
                 cloneFileRef.current?.click();
