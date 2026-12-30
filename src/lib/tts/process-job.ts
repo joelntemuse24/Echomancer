@@ -1453,52 +1453,83 @@ async function noteCloneGpuWait(
  *
  * `measuredSecPerSection` starts null for every tick: no width past one
  * row is taken until a render in this chain has actually been timed.
- * `firstReadyAtMs` is stamped the first time a ready section is observed
- * (a section stored by an earlier tick counts from this tick's first
- * observation, which is the earliest this chain could have known it).
+ *
+ * `initialReadyIndexes` is the set of sections that were already `ready`
+ * before this tick began, recorded once when the state is seeded.
+ * `bufferClockStartMs` is that same seeding instant.
+ *
+ * A resumed tick must not credit those pre-existing sections as buffer
+ * ahead of the playhead. Sections 0..N-1 ready before the tick tells us
+ * nothing about where the listener is: they may be at 0:00 with all of
+ * that audio still ahead of them, or at the very end of section N-1
+ * with none of it left to play. The stored playback position is not a
+ * safe substitute either — it can be stale by however long the listener
+ * kept playing while no tick was running. So a resumed tick guarantees
+ * itself 0 s of buffer at the outset and only counts sections that
+ * became ready ahead of that initial frontier during this tick; the
+ * width then widens as fresh audio actually lands. Starting the clock
+ * at seeding (rather than when the first fresh section is observed,
+ * which can lag its landing by a whole render) keeps the subtraction
+ * conservative: playback cannot have consumed fresh audio for longer
+ * than the tick has been running.
  */
 export interface OmniVoiceAdaptiveBatchState {
   measuredSecPerSection: number | null;
-  firstReadyAtMs: number | null;
+  bufferClockStartMs: number | null;
+  initialReadyIndexes: ReadonlySet<number> | null;
 }
 
-export function createOmniVoiceAdaptiveBatchState(): OmniVoiceAdaptiveBatchState {
-  return { measuredSecPerSection: null, firstReadyAtMs: null };
+export function createOmniVoiceAdaptiveBatchState(
+  initialSegments?: readonly JobSegment[],
+  nowMs: number = Date.now()
+): OmniVoiceAdaptiveBatchState {
+  const state: OmniVoiceAdaptiveBatchState = {
+    measuredSecPerSection: null,
+    bufferClockStartMs: null,
+    initialReadyIndexes: null,
+  };
+  if (initialSegments) seedOmniVoiceAdaptiveBatchState(state, initialSegments, nowMs);
+  return state;
 }
 
-/** Stamp the first-ready clock once, when a ready section is first seen. */
-export function noteOmniVoiceFirstReady(
+/**
+ * Record the tick-start snapshot once: the indexes already `ready`, and
+ * the instant the buffered-ahead clock starts. Later calls (one per
+ * dispatch stage) are no-ops, so sections rendered by this tick are
+ * never folded into the initial set.
+ */
+export function seedOmniVoiceAdaptiveBatchState(
   state: OmniVoiceAdaptiveBatchState,
   segments: readonly JobSegment[],
   nowMs: number = Date.now()
 ): void {
-  if (state.firstReadyAtMs != null) return;
-  const seen = segments.some(
-    (segment) =>
-      segment.status === "ready" &&
-      segment.durationSeconds != null &&
-      Number.isFinite(segment.durationSeconds) &&
-      segment.durationSeconds > 0
+  if (state.initialReadyIndexes != null) return;
+  state.initialReadyIndexes = new Set(
+    segments.filter((segment) => segment.status === "ready").map((segment) => segment.index)
   );
-  if (seen) state.firstReadyAtMs = nowMs;
+  state.bufferClockStartMs = nowMs;
 }
 
 /**
- * Audio buffered ahead of the playhead: every ready section's stored
- * duration, minus the wall time elapsed since the first ready section
- * (the listener is assumed to start playing as soon as it lands).
- * Clamped at zero — a chain that has fallen behind reports no buffer.
+ * Audio guaranteed buffered ahead of the playhead: the stored durations
+ * of sections that became ready during this tick (never the sections
+ * that were already ready when the tick began — those may already have
+ * been played), minus the wall time elapsed since this tick's chain
+ * started. Clamped at zero — a chain that has fallen behind reports no
+ * buffer. An unseeded state reports no buffer rather than guessing.
  */
 export function omnivoiceBufferedAheadSec(
   segments: readonly JobSegment[],
-  firstReadyAtMs: number | null,
+  state: OmniVoiceAdaptiveBatchState,
   nowMs: number = Date.now()
 ): number {
-  if (firstReadyAtMs == null) return 0;
+  if (state.bufferClockStartMs == null || state.initialReadyIndexes == null) return 0;
+  const initialReadyIndexes = state.initialReadyIndexes;
   let total = 0;
   for (const segment of segments) {
     if (
       segment.status === "ready" &&
+      !initialReadyIndexes.has(segment.index) &&
       segment.durationSeconds != null &&
       Number.isFinite(segment.durationSeconds) &&
       segment.durationSeconds > 0
@@ -1506,7 +1537,7 @@ export function omnivoiceBufferedAheadSec(
       total += segment.durationSeconds;
     }
   }
-  const elapsedSec = Math.max(0, (nowMs - firstReadyAtMs) / 1000);
+  const elapsedSec = Math.max(0, (nowMs - state.bufferClockStartMs) / 1000);
   return Math.max(0, total - elapsedSec);
 }
 
@@ -1663,9 +1694,9 @@ async function stageOmniVoiceWave(opts: {
   // its limit callback repeatedly; recomputing mid-scan would let the
   // budget drift between the cache probes and the split.
   const adaptive = opts.adaptive;
-  if (adaptive) noteOmniVoiceFirstReady(adaptive, opts.segments);
+  if (adaptive) seedOmniVoiceAdaptiveBatchState(adaptive, opts.segments);
   const bufferedAheadSec = adaptive
-    ? omnivoiceBufferedAheadSec(opts.segments, adaptive.firstReadyAtMs)
+    ? omnivoiceBufferedAheadSec(opts.segments, adaptive)
     : 0;
   const missLimit = adaptive
     ? adaptiveOmniVoiceBatchRows({
@@ -1777,9 +1808,7 @@ async function renderOmniVoiceMisses(
     const sincePin = opts.pinnedAt == null ? "na" : Date.now() - opts.pinnedAt;
     const bufferedAheadSec =
       opts.bufferedAheadSec ??
-      (opts.adaptive
-        ? omnivoiceBufferedAheadSec(opts.segments, opts.adaptive.firstReadyAtMs)
-        : 0);
+      (opts.adaptive ? omnivoiceBufferedAheadSec(opts.segments, opts.adaptive) : 0);
     const measuredSecPerSection = opts.adaptive?.measuredSecPerSection ?? null;
     console.log(
       `[Job ${opts.jobId}] omnivoice dispatch since_pin_ms=${sincePin} prewarm_ms=${Date.now() - warmAt} sections=${misses.join(",")} batch=${misses.length} buffered_ahead_sec=${bufferedAheadSec.toFixed(1)} measured_sec_per_section=${measuredSecPerSection == null ? "na" : measuredSecPerSection.toFixed(3)} speed=${(opts.pace ?? 1).toFixed(2)}`
@@ -4288,10 +4317,15 @@ async function runClaimedTick(
       // Adaptive page width for this tick's chain: each finished render
       // times itself (wall seconds per row) into this state before the
       // follow-up call is posted, and each stage reads the buffered audio
-      // ahead of the playhead from the ready segments. The opening solos
-      // still go alone; the width past them is sized so the batch lands
-      // before playback runs out of buffered audio.
-      const adaptiveBatch = createOmniVoiceAdaptiveBatchState();
+      // ahead of the playhead from it. The state is seeded with the
+      // segments as they stand now, so sections an earlier tick left
+      // ready never count as buffer ahead on a resumed tick — the
+      // listener may already have played them. Only audio this tick
+      // renders or confirms ahead of that initial frontier widens the
+      // page. The opening solos still go alone; the width past them is
+      // sized so the batch lands before playback runs out of buffered
+      // audio.
+      const adaptiveBatch = createOmniVoiceAdaptiveBatchState(segments);
       /**
        * Write one landed master and republish the playlist.
        *
