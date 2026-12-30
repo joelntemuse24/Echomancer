@@ -1235,19 +1235,26 @@ function PlayerPageInner({ id }: { id: string }) {
         armPendingSeekRef.current({ seconds, fraction: 0, bookSeconds: seconds });
         playAfterLoadRef.current = Boolean(audio && (!audio.paused || waitingForNextRef.current));
         waitingForNextRef.current = false;
+        setCurrentTime(seconds);
         setAudioUrl(fullUrl);
       } catch {
         if (stopped) return;
         if (++attempts < 3) timer = setTimeout(handoff, attempts * 2000);
         else {
           const fallbackFrac = (job.total_sections ?? 0) > 0 ? segmentIndexRef.current / job.total_sections : 0;
+          const fullDuration = jobRef.current?.duration_seconds;
+          const fallbackBookSeconds =
+            typeof fullDuration === "number" && fullDuration > 0
+              ? fallbackFrac * fullDuration
+              : null;
           armPendingSeekRef.current({
             seconds: null,
             fraction: fallbackFrac,
-            bookSeconds: null,
+            bookSeconds: fallbackBookSeconds,
           });
           playAfterLoadRef.current = Boolean(audioRef.current && (!audioRef.current.paused || waitingForNextRef.current));
           waitingForNextRef.current = false;
+          if (fallbackBookSeconds != null) setCurrentTime(fallbackBookSeconds);
           setAudioUrl(fullUrl);
         }
       }
@@ -2041,16 +2048,17 @@ function PlayerPageInner({ id }: { id: string }) {
   // Reading it here keeps the clock and chapter label on the target instead
   // of flickering to the section start.
   const pendingBookSeconds = pendingChapterSeekRef.current?.bookSeconds;
-  const bookNow = bookClock
-    ? typeof pendingBookSeconds === "number" && pendingBookSeconds > 0.05
+  const bookNow =
+    typeof pendingBookSeconds === "number" && pendingBookSeconds > 0.05
       ? pendingBookSeconds
-      : bookTimeFromElement({
-          mode: "section",
-          elementSeconds: sectionLocal,
-          sectionIndex: segmentIndex,
-          spans,
-        }).seconds
-    : currentTime;
+      : bookClock
+        ? bookTimeFromElement({
+            mode: "section",
+            elementSeconds: sectionLocal,
+            sectionIndex: segmentIndex,
+            spans,
+          }).seconds
+        : currentTime;
   const fileDuration = duration > 0 ? duration : (job?.duration_seconds ?? 0);
   const shownTime = scrubBookTime ?? bookNow;
   const liveNow = audioRef.current;
@@ -2817,7 +2825,7 @@ function PlayerPageInner({ id }: { id: string }) {
   // The chapter label follows the same committed book position as the
   // clock: on a section file the raw element time is section-local, so
   // reading it here put every seek back in the first chapter.
-  const view = preparedChapters(bookClock ? shownTime : currentTime);
+  const view = preparedChapters(shownTime);
   const [chaptersOpen, toggleChapters] = useChapterListOpen(id);
   const chapterNav = view.enabled;
   const chapterKeys = useRef({
@@ -2868,7 +2876,7 @@ function PlayerPageInner({ id }: { id: string }) {
    * Android notification alive while the listener is in another app.
    */
   const sessionActive = mediaSessionActive(job?.status, Boolean(audioUrl));
-  const sessionPosition = bookClock ? shownTime : currentTime;
+  const sessionPosition = shownTime;
   const sessionDuration = bookClock ? bookDuration : playDuration;
   /**
    * The parts with their playback URLs, so the shell can change parts after
@@ -3214,7 +3222,7 @@ function PlayerPageInner({ id }: { id: string }) {
         {showPlay && audioUrl ? (
           <>
             <PlayerSeekGroup
-              currentTime={bookClock ? shownTime : currentTime}
+              currentTime={shownTime}
               duration={bookClock ? bookDuration : playDuration}
               disabled={isStreamMode}
               fineVisible={preciseSeek}
@@ -3296,7 +3304,7 @@ function PlayerPageInner({ id }: { id: string }) {
           playback={showPlay}
           playing={liveSeekPlaying ?? isPlaying}
           speed={speed}
-          currentTime={bookClock ? shownTime : currentTime}
+          currentTime={shownTime}
           duration={bookClock ? bookDuration : playDuration}
           streamMode={isStreamMode}
           onToggle={() => {
