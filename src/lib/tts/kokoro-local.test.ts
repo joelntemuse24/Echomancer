@@ -12,8 +12,10 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  kokoroLocalDrewProsodyGAllowed,
   KOKORO_LOCAL_CONCURRENCY_CEILING,
   KOKORO_LOCAL_CONCURRENCY_DEFAULT,
+  KOKORO_LOCAL_DREW_PROSODY_G_SKIP_REASON,
   kokoroLocalConcurrency,
   kokoroLocalEnabled,
 } from "@/lib/tts/kokoro-local";
@@ -147,6 +149,22 @@ describe("Kokoro on this host", () => {
     expect(
       kokoroLocalConcurrency(withLocal({ KOKORO_LOCAL_CONCURRENCY: "nope" }))
     ).toBe(KOKORO_LOCAL_CONCURRENCY_DEFAULT);
+  });
+
+  it("keeps Drew off the local daemon unless its two-stage G graphs are installed", () => {
+    // Contabo's daemon lacks drew_pre.onnx / drew_dec.onnx and refuses
+    // Prosody G, so the opener must skip Drew by default and let the
+    // Modal CPU ONNX fleet (which has the graphs) speak it.
+    expect(KOKORO_LOCAL_DREW_PROSODY_G_SKIP_REASON).toBe(
+      "local opener lacks Drew Prosody G two-stage ONNX"
+    );
+    expect(kokoroLocalDrewProsodyGAllowed({})).toBe(false);
+    expect(kokoroLocalDrewProsodyGAllowed({ KOKORO_LOCAL_DREW_PROSODY_G: "0" })).toBe(
+      false
+    );
+    expect(kokoroLocalDrewProsodyGAllowed({ KOKORO_LOCAL_DREW_PROSODY_G: "1" })).toBe(
+      true
+    );
   });
 
   it("names the same defaults the Python server clamps to", () => {

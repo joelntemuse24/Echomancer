@@ -115,6 +115,28 @@ export const KOKORO_GPU_RUNTIME = "torch" as const;
 export const KOKORO_GPU_ENGINE = "gpu" as const;
 
 /**
+ * Wall clock for one L4 attempt when the CPU fleet can serve the same
+ * voice (`gpuRequired` is false). A warm L4 renders a Kokoro section in
+ * 0.3–1.5 s (measured); a healthy cold restore plus render is 3–9 s.
+ * Waiting 95–150 s for an unconfirmed or stalled L4 call is what froze
+ * live playback after the opening CPU section ran out: the pool held one
+ * lane on a hung GPU POST while the playhead reached the end of the
+ * stored audio. 15 s is far above a healthy render and bounds the stall
+ * before the section fails over to CPU. The long cold-restore budget
+ * (`KOKORO_GPU_COLD_RESTORE_BUDGET_MS` in process-job) is kept ONLY for
+ * books the CPU fleet cannot speak (`gpuRequired`), where there is no
+ * fallback to fail over to.
+ */
+export const KOKORO_GPU_HEDGE_TIMEOUT_MS = 15_000;
+
+export function kokoroGpuHedgeTimeoutMs(text: string): number {
+  return Math.max(
+    KOKORO_GPU_HEDGE_TIMEOUT_MS,
+    Math.ceil(text.length / 700) * 1_000
+  );
+}
+
+/**
  * Whether a book must stay on the L4 because the ONNX CPU fleet cannot
  * speak its prosody.
  *

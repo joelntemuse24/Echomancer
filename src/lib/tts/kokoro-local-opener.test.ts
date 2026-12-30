@@ -95,10 +95,11 @@ describe("Kokoro local opener", () => {
       drew: true,
       arthur: true,
     };
-    expect(kokoroLocalOpenerSkipReason("drew", health, ENV)).toBe("prosody");
+    const drewSkip = "local opener lacks Drew Prosody G two-stage ONNX";
+    expect(kokoroLocalOpenerSkipReason("drew", health, ENV)).toBe(drewSkip);
     expect(
       kokoroLocalOpenerSkipReason("drew", health, { ...ENV, KOKORO_FUJISAKI: undefined })
-    ).toBe("prosody");
+    ).toBe(drewSkip);
     expect(kokoroLocalOpenerSkipReason("heart", health, ENV)).toBeNull();
     // Fujisaki is Arthur-only: Heart and Walter may use the opener while
     // it is on; Arthur may not, because ONNX cannot edit F0.
@@ -118,13 +119,20 @@ describe("Kokoro local opener", () => {
     expect(kokoroLocalOpenerSkipReason("sowell", health, ENV)).toBe("voice-missing");
     expect(
       kokoroLocalOpenerSkipReason("drew", { ...health, drew: false }, ENV)
-    ).toBe("prosody");
+    ).toBe(drewSkip);
+    // An operator who installed the two-stage Drew graphs locally may opt
+    // the opener in; the daemon's own health flag then gates it.
+    const drewOptIn = { ...ENV, KOKORO_LOCAL_DREW_PROSODY_G: "1" };
+    expect(kokoroLocalOpenerSkipReason("drew", health, drewOptIn)).toBeNull();
+    expect(
+      kokoroLocalOpenerSkipReason("drew", { ...health, drew: false }, drewOptIn)
+    ).toBe("drew-missing");
     expect(kokoroLocalOpenerSkipReason("drew", health, { ...ENV, KOKORO_RUNTIME: "torch" })).toBe(
       "runtime"
     );
     expect(
       kokoroLocalOpenerSkipReason("drew", health, { ...ENV, DREW_PROSODY_RULES: "0" })
-    ).toBe("prosody");
+    ).toBe(drewSkip);
     expect(
       kokoroLocalOpenerSkipReason("arthur", health, { ...ENV, DREW_PROSODY_RULES: "1" })
     ).toBeNull();
