@@ -61,6 +61,15 @@ export type StripPrintedTocOptions = {
   spinePaths?: ReadonlySet<string> | readonly string[];
   /** Normalised path of the document being cleaned, same form as `spinePaths`. */
   currentPath?: string;
+  /**
+   * Chapter titles the book itself declares (EPUB nav/NCX labels, a Kindle
+   * filepos/NCX TOC). When known, a bare run of three or more linked entries
+   * with no Contents heading and no toc-marked container only drops when at
+   * least half its entries name one of these titles — an untyped bibliography
+   * or index of internal links does not. Heading titles in the same document
+   * are used for the same check alongside any titles supplied here.
+   */
+  knownTocTitles?: readonly string[];
 };
 
 /** Remove PG boilerplate and typed copyright/toc/index sections, including nested tails. */
@@ -202,6 +211,10 @@ function hrefDir(path: string): string {
 function isInternalHref(href: string, spinePaths: ReadonlySet<string> | null, currentPath?: string): boolean {
   const h = href.trim();
   if (!h || h.startsWith("//")) return false;
+  // Kindle targets stay inside the book: MOBI6 `filepos:` offsets and KF8
+  // `kindle:pos:`/`kindle:fragment:` positions (foliate-js `isExternal`
+  // excludes exactly these schemes). They never resolve to a spine path.
+  if (/^(?:filepos|kindle):/i.test(h)) return true;
   if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return false;
   if (!spinePaths) return true;
   const pathPart = h.split("#")[0] ?? "";
@@ -213,8 +226,13 @@ function isInternalHref(href: string, spinePaths: ReadonlySet<string> | null, cu
 function internalLinks(el: Elementish, spinePaths: ReadonlySet<string> | null, currentPath?: string): Elementish[] {
   return descendants(el).filter((node) => {
     if (tagOf(node) !== "a") return false;
+    if (textOf(node).length === 0) return false;
+    // MOBI6 sections reach us through foliate-js `createDocument`, which —
+    // unlike `loadSection` — never rewrites `<a filepos="…">` into an href.
+    // The attribute itself is the in-book target.
+    if ((node.getAttribute?.("filepos") ?? "").trim()) return true;
     const href = node.getAttribute?.("href") ?? "";
-    return textOf(node).length > 0 && isInternalHref(href, spinePaths, currentPath);
+    return isInternalHref(href, spinePaths, currentPath);
   });
 }
 
@@ -241,6 +259,30 @@ function isTocContext(el: Elementish, root: Elementish): boolean {
     if (/(?:^|[^a-z])toc(?:[^a-z]|$)/.test(ident) || /(?:^|[^a-z])contents(?:[^a-z]|$)/.test(ident)) {
       return true;
     }
+    if (cur === root) break;
+    cur = cur.parentNode ?? null;
+  }
+  return false;
+}
+
+/**
+ * Containers that hold references, not a chapter list: a run of short linked
+ * items under one of these is a bibliography/index the reader may want read,
+ * however link-dominant its items are. (`epub:type="index"` sections are
+ * already dropped whole by `stripEpubFurniture`; this guards the untyped
+ * `class`/`id` shapes that reach the printed-TOC pass.)
+ */
+const PROTECTED_CONTEXT_RE =
+  /(?:^|[^a-z])(?:bibliograph\w*|references?|endnotes?|works[- ]cited|index)(?:[^a-z]|$)/;
+const PROTECTED_HEADING_RE = /^(?:bibliograph\w*|references?|works cited|endnotes?|index)\b/i;
+
+function isProtectedContext(el: Elementish, root: Elementish): boolean {
+  let cur: Elementish | null = el;
+  while (cur) {
+    const types = (cur.getAttribute?.("epub:type") ?? "").toLowerCase().split(/\s+/);
+    if (types.some((type) => PROTECTED_CONTEXT_RE.test(` ${type} `))) return true;
+    const ident = `${cur.getAttribute?.("class") ?? ""} ${cur.getAttribute?.("id") ?? ""}`.toLowerCase();
+    if (PROTECTED_CONTEXT_RE.test(ident)) return true;
     if (cur === root) break;
     cur = cur.parentNode ?? null;
   }
@@ -285,6 +327,9 @@ type TocCandidate = {
   el: Elementish;
   kind: "entry" | "contents-heading" | "empty" | "other";
   tocContext: boolean;
+  text: string;
+  isHeading: boolean;
+  protectedContext: boolean;
 };
 
 /** A leaf block: a candidate element holding no further candidate inside it. */
@@ -309,12 +354,31 @@ function isLeafCandidate(el: Elementish): boolean {
 
 function classify(el: Elementish, root: Elementish, spinePaths: ReadonlySet<string> | null, currentPath?: string): TocCandidate {
   const text = textOf(el);
-  if (!text) return { el, kind: "empty", tocContext: false };
-  if (CONTENTS_HEADING_RE.test(text)) return { el, kind: "contents-heading", tocContext: true };
-  if (isTocEntry(el, text, spinePaths, currentPath)) {
-    return { el, kind: "entry", tocContext: isTocContext(el, root) };
+  const isHeading = /^h[1-6]$/.test(tagOf(el));
+  if (!text) {
+    return { el, kind: "empty", tocContext: false, text, isHeading, protectedContext: false };
   }
-  return { el, kind: "other", tocContext: false };
+  if (CONTENTS_HEADING_RE.test(text)) {
+    return { el, kind: "contents-heading", tocContext: true, text, isHeading, protectedContext: false };
+  }
+  if (isTocEntry(el, text, spinePaths, currentPath)) {
+    return {
+      el,
+      kind: "entry",
+      tocContext: isTocContext(el, root),
+      text,
+      isHeading,
+      protectedContext: isProtectedContext(el, root),
+    };
+  }
+  return {
+    el,
+    kind: "other",
+    tocContext: false,
+    text,
+    isHeading,
+    protectedContext: isProtectedContext(el, root),
+  };
 }
 
 function collectCandidates(
@@ -336,13 +400,47 @@ function collectCandidates(
   }
 }
 
+/** Lower-cased, punctuation-free form of a title or entry, page number dropped. */
+function tocTitleKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .replace(/\s+\d{1,4}$/, "")
+    .trim();
+}
+
+function entryMatchesKnownTitle(entryText: string, knownKeys: readonly string[]): boolean {
+  const key = tocTitleKey(entryText);
+  if (key.length < 2) return false;
+  // Exact, or one side carries the other's label: an entry "Loomings" against
+  // a nav title "Chapter 1. Loomings.", or "I. A Scandal in Bohemia" in the
+  // nav against the entry "A Scandal in Bohemia".
+  return knownKeys.some(
+    (known) => known === key || known.endsWith(` ${key}`) || key.endsWith(` ${known}`)
+  );
+}
+
+/** The nearest non-empty candidate above `index` is a bibliography-style heading. */
+function precededByProtectedHeading(candidates: TocCandidate[], index: number): boolean {
+  for (let k = index - 1; k >= 0; k -= 1) {
+    const cand = candidates[k]!;
+    if (cand.kind === "empty") continue;
+    return cand.isHeading && PROTECTED_HEADING_RE.test(cand.text);
+  }
+  return false;
+}
+
 /**
  * Remove a printed contents region from one spine document's HTML, before
  * blocks are built, so block indexes and the outline resolved from them stay
  * consistent. A region is a run of link-dominant entries (see above) under a
  * Contents heading, inside a toc-marked container, or three or more long —
- * with blank spacers allowed inside the run. Pages with no such run are
- * returned byte-for-byte unchanged.
+ * with blank spacers allowed inside the run. The bare three-or-more shape is
+ * the weak signal: when chapter titles are known (nav/NCX/Kindle TOC labels
+ * passed in, or heading blocks in this document) it must also match
+ * those titles, and a run under a bibliography/index heading or container is
+ * never dropped. Pages with no such run are returned byte-for-byte unchanged.
  */
 export function stripPrintedToc(html: string, opts?: StripPrintedTocOptions): string {
   let root: Elementish | null = null;
@@ -359,6 +457,19 @@ export function stripPrintedToc(html: string, opts?: StripPrintedTocOptions): st
 
   const candidates: TocCandidate[] = [];
   collectCandidates(root, root, candidates, spinePaths, opts?.currentPath);
+
+  // Titles a bare run can be checked against: the caller's declared TOC
+  // labels, plus this document's own heading blocks.
+  const knownKeys = [
+    ...new Set([
+      ...(opts?.knownTocTitles ?? []),
+      ...candidates
+        .filter((cand) => cand.kind === "other" && cand.isHeading)
+        .map((cand) => cand.text),
+    ]),
+  ]
+    .map(tocTitleKey)
+    .filter((key) => key.length >= 2);
 
   const doomed = new Set<Elementish>();
   let i = 0;
@@ -390,10 +501,27 @@ export function stripPrintedToc(html: string, opts?: StripPrintedTocOptions): st
       }
       break;
     }
-    const qualifies =
-      entries.length >= 3 ||
-      (heading != null && entries.length >= 1) ||
-      entries.some((entry) => entry.tocContext);
+    // Strong signals drop unconditionally: a Contents heading over the run,
+    // or a toc-marked container (`<p class="toc">` and friends). Those are
+    // the Gutenberg shapes, where nav titles need not match verbatim.
+    const strong =
+      heading != null || entries.some((entry) => entry.tocContext);
+    let qualifies = strong || entries.length >= 3;
+    if (qualifies && !heading) {
+      if (
+        entries.some((entry) => entry.protectedContext) ||
+        precededByProtectedHeading(candidates, i)
+      ) {
+        // An untyped bibliography/index of internal links is prose, not a
+        // contents list that happens to lack its heading.
+        qualifies = false;
+      } else if (!strong && knownKeys.length > 0) {
+        const matched = entries.filter((entry) =>
+          entryMatchesKnownTitle(entry.text, knownKeys)
+        ).length;
+        if (matched * 2 < entries.length) qualifies = false;
+      }
+    }
     if (qualifies) {
       if (heading) doomed.add(heading.el);
       for (const entry of entries) doomed.add(entry.el);

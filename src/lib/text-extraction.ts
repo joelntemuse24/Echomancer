@@ -263,6 +263,13 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
     );
   }
   if (tocLines && tocLines.length > 0) hint.tocLines = tocLines;
+  // A PDF has no links, so the HTML printed-TOC strip in `epub-html` (used by
+  // EPUB spine docs and Kindle sections) cannot apply here. Its printed
+  // contents pages are the text-based path above: `contentsLinesFromPages`
+  // feeds printed-toc detection via `hint.tocLines`, and contents rows are
+  // refused as headings by `pdf-blocks`/`front-matter`. The words stay in
+  // the narration (see `front-matter.ts`); stripping them here would also
+  // invalidate the exact page starts relocated above.
 
   // A PDF's embedded outline is its own chapter list. Resolve each destination
   // to the block it starts at, so the outline does not have to be re-found in

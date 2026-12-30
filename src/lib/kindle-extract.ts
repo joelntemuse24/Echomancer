@@ -14,6 +14,7 @@ import type { BlockOutlineEntry } from "@/lib/block-chapters";
 import { speakableFromBlocks } from "@/lib/block-projection";
 import type { ChapterHint } from "@/lib/book-chapters";
 import type { EpubTocEntry } from "@/lib/epub-blocks";
+import { stripEpubFurniture } from "@/lib/epub-html";
 import { htmlRegionToBlocks } from "@/lib/html-blocks";
 import { installKindleDom } from "@/lib/kindle-dom";
 
@@ -276,6 +277,12 @@ export async function extractKindle(bytes: Uint8Array): Promise<KindleExtract> {
     throw new Error(KINDLE_DRM_MESSAGE);
   }
 
+  // The book's own TOC labels, known before any section is read. They let
+  // the printed-TOC pass tell a contents list from a bibliography.
+  const toc: EpubTocEntry[] = [];
+  flattenToc(book.toc, 1, toc);
+  const knownTocTitles = toc.map((entry) => entry.label);
+
   const blocks: BookBlock[] = [];
   try {
     for (let i = 0; i < book.sections.length; i++) {
@@ -283,8 +290,14 @@ export async function extractKindle(bytes: Uint8Array): Promise<KindleExtract> {
       if (section.linear === "no") continue;
       try {
         const doc = await section.createDocument();
-        const html = sectionHtml(doc);
-        if (!html.trim()) continue;
+        const rawHtml = sectionHtml(doc);
+        if (!rawHtml.trim()) continue;
+        // Same printed-contents stripping as an EPUB spine document, before
+        // blocks are built so outline resolution below never sees the list.
+        // Kindle link targets are not hrefs a spine-path check can resolve —
+        // MOBI6 `<a filepos="…">`, `filepos:`/`kindle:pos:` hrefs — so no
+        // spinePaths are passed; `epub-html` treats those as internal.
+        const html = stripEpubFurniture(rawHtml, { knownTocTitles });
         for (const block of htmlRegionToBlocks(html)) {
           blocks.push({
             ...block,
@@ -297,9 +310,6 @@ export async function extractKindle(bytes: Uint8Array): Promise<KindleExtract> {
     }
 
     if (blocks.length === 0) throw new Error(KINDLE_EMPTY_MESSAGE);
-
-    const toc: EpubTocEntry[] = [];
-    flattenToc(book.toc, 1, toc);
 
     const outline: BlockOutlineEntry[] = [];
     const claimed = new Set<number>();

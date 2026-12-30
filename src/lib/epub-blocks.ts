@@ -32,12 +32,15 @@ export type EpubSpineDoc = {
 export function spineDocBlocks(
   doc: EpubSpineDoc,
   spineIndex: number,
-  spinePaths?: ReadonlySet<string>
+  spinePaths?: ReadonlySet<string>,
+  knownTocTitles?: readonly string[]
 ): BookBlock[] {
   // Printed contents regions are removed from the HTML first, so the blocks
-  // (and every index the outline resolves to below) never see them.
+  // (and every index the outline resolves to below) never see them. The nav/
+  // NCX labels are passed so a bare linked run that matches none of them
+  // (a bibliography, say) is not mistaken for a contents list.
   const blocks = htmlRegionToBlocks(
-    stripEpubFurniture(doc.html, { spinePaths, currentPath: doc.path })
+    stripEpubFurniture(doc.html, { spinePaths, currentPath: doc.path, knownTocTitles })
   );
   for (const block of blocks) {
     block.source = { ...(block.source ?? {}), spine: spineIndex };
@@ -163,10 +166,11 @@ export function assembleEpub(docs: EpubSpineDoc[], toc: EpubTocEntry[]): EpubAss
   const blocks: BookBlock[] = [];
   const byPath = new Map<string, { firstBlock: number; blockCount: number }>();
   const spinePaths = new Set(docs.map((doc) => doc.path));
+  const knownTocTitles = toc.map((entry) => entry.label);
   for (let spine = 0; spine < docs.length; spine++) {
     const doc = docs[spine]!;
     const first = blocks.length;
-    const docBlocks = spineDocBlocks(doc, spine, spinePaths);
+    const docBlocks = spineDocBlocks(doc, spine, spinePaths, knownTocTitles);
     blocks.push(...docBlocks);
     if (!byPath.has(doc.path)) {
       byPath.set(doc.path, { firstBlock: first, blockCount: docBlocks.length });

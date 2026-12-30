@@ -394,6 +394,48 @@ describe("extractTextFromDocument", () => {
     expect(stripEpubFurniture(external)).toBe(external);
   });
 
+  it("does not drop an untyped bibliography or index run of internal links", () => {
+    // Three link-dominant items would drop on length alone; the Bibliography
+    // heading above them (and the nav titles naming none of them) protects it.
+    const underHeading = `<h2>Chapter One</h2><p>The lamps were lit along the quay and the tide was turning.</p><h2>Bibliography</h2><ul><li><a href="notes.xhtml#smith">Smith, The Quay</a></li><li><a href="notes.xhtml#jones">Jones, Night Harbour</a></li><li><a href="notes.xhtml#lee">Lee, Returning Boats</a></li></ul>`;
+    const kept = stripEpubFurniture(underHeading, {
+      knownTocTitles: ["Chapter One", "Chapter Two"],
+    });
+    expect(kept).toMatch(/Bibliography/);
+    expect(kept).toMatch(/Smith, The Quay/);
+    expect(kept).toMatch(/Jones, Night Harbour/);
+    expect(kept).toMatch(/Lee, Returning Boats/);
+
+    // The same run inside a bibliography-marked container, with no heading.
+    const inContainer = `<p>Closing prose stays.</p><section class="bibliography"><p><a href="notes.xhtml#smith">Smith, The Quay</a></p><p><a href="notes.xhtml#jones">Jones, Night Harbour</a></p><p><a href="notes.xhtml#lee">Lee, Returning Boats</a></p></section>`;
+    expect(stripEpubFurniture(inContainer)).toBe(inContainer);
+
+    // Bare run, no heading or container: the known chapter titles are the
+    // only signal, and these entries match none of them.
+    const bare = `<ul><li><a href="notes.xhtml#smith">Smith, The Quay</a></li><li><a href="notes.xhtml#jones">Jones, Night Harbour</a></li><li><a href="notes.xhtml#lee">Lee, Returning Boats</a></li></ul><p>Kept prose.</p>`;
+    expect(
+      stripEpubFurniture(bare, { knownTocTitles: ["Chapter One", "Chapter Two"] })
+    ).toBe(bare);
+  });
+
+  it("drops a bare Kindle-style contents run whose entries match known titles", () => {
+    // MOBI6 links carry a `filepos` attribute instead of an href; KF8 links
+    // use `kindle:pos:` hrefs. Neither resolves to a spine path.
+    const fileposRun = `<p><a filepos="120">Chapter One</a></p><p><a filepos="240">Chapter Two</a></p><p><a filepos="360">Chapter Three</a></p><p>First chapter prose follows the lamps.</p>`;
+    const strippedFilepos = stripEpubFurniture(fileposRun, {
+      knownTocTitles: ["Chapter One", "Chapter Two", "Chapter Three"],
+    });
+    expect(strippedFilepos).not.toMatch(/filepos/);
+    expect(strippedFilepos).toMatch(/First chapter prose/);
+
+    const kindlePosRun = `<p><a href="kindle:pos:fid:0001:off:0000000000">Chapter One</a></p><p><a href="kindle:pos:fid:0001:off:0000000100">Chapter Two</a></p><p><a href="kindle:pos:fid:0001:off:0000000200">Chapter Three</a></p><p>First chapter prose follows the lamps.</p>`;
+    const strippedPos = stripEpubFurniture(kindlePosRun, {
+      knownTocTitles: ["Chapter One", "Chapter Two", "Chapter Three"],
+    });
+    expect(strippedPos).not.toMatch(/kindle:pos/);
+    expect(strippedPos).toMatch(/First chapter prose/);
+  });
+
   it("does not narrate a printed contents page inside the first spine file", async () => {
     const extracted = await extractDocument(
       await buildPrintedTocEpub(),
