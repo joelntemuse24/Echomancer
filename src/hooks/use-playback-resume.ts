@@ -35,7 +35,9 @@ export type ResumeHost = {
  * Local copy of the listening position, plus a server copy so a signed-in
  * library follows the listener to another device.
  *
- * The device being listened on wins. A tab that is playing, or that the
+ * Saves from this tab are serialized (one PUT in flight, the newest
+ * pending snapshot coalesced after it), so they never 409 against each
+ * other. The device being listened on wins. A tab that is playing, or that the
  * listener has seeked on since the last confirmed write, retries once
  * after a 409 with the clock the server just returned. An idle tab takes
  * that row instead. A rejected position is not stored as the winner.
@@ -69,8 +71,26 @@ export function usePlaybackResume(jobId: string, enabled: boolean) {
   const sendRef = useRef<
     (snapshot: Playhead, force: boolean, allowRetry: boolean) => Promise<void>
   >(async () => {});
+  /**
+   * Saves are serialized per tab. Two saves fired together (a seek plus the
+   * pause its source change causes, hide plus pagehide) used to carry the
+   * same `expectedUpdatedAt`: the first won and bumped the row, the second
+   * 409'd against our own write. Now at most one PUT is in flight; saves
+   * that arrive during it coalesce into the newest pending snapshot, which
+   * is sent after the first settles with the `updated_at` it returned. The
+   * compare-and-swap still guards against a genuine other-device write.
+   */
+  const inFlightRef = useRef(false);
+  const pendingSaveRef = useRef<{ snapshot: Playhead; force: boolean; allowRetry: boolean } | null>(
+    null
+  );
+  /** Bumped when the job changes, so a late response cannot store into the new book. */
+  const sendGenerationRef = useRef(0);
 
   useLayoutEffect(() => {
+    sendGenerationRef.current += 1;
+    pendingSaveRef.current = null;
+    inFlightRef.current = false;
     savedRef.current = readStoredResume(browserPrefStore(), jobId);
     movedRef.current = false;
     movedSinceConfirmRef.current = false;
@@ -122,7 +142,13 @@ export function usePlaybackResume(jobId: string, enabled: boolean) {
   }, [assignBase, storeRow]);
 
   useLayoutEffect(() => {
-  sendRef.current = async (snapshot, force, allowRetry) => {
+  const performSend = async (
+    snapshot: Playhead,
+    force: boolean,
+    allowRetry: boolean,
+    generation: number
+  ) => {
+    const staleGeneration = () => generation !== sendGenerationRef.current;
     const expectedUpdatedAt = baseUpdatedAtRef.current;
     let response: Response;
     try {
@@ -140,6 +166,7 @@ export function usePlaybackResume(jobId: string, enabled: boolean) {
     } catch {
       return;
     }
+    if (staleGeneration()) return;
     if (response.status === 409) {
       let body: PositionPayload | null = null;
       try {
@@ -159,7 +186,7 @@ export function usePlaybackResume(jobId: string, enabled: boolean) {
       if (!serverRow) {
         if (!allowRetry) return;
         serverRow = await readServer().catch(() => null);
-        if (!serverRow) return;
+        if (!serverRow || staleGeneration()) return;
         updatedAt = serverRow.updatedAt;
       }
       if (
@@ -182,6 +209,9 @@ export function usePlaybackResume(jobId: string, enabled: boolean) {
           return;
         }
       }
+      // An idle tab takes the server row. A snapshot queued behind this
+      // write predates it, so it must not overwrite the adopted row.
+      pendingSaveRef.current = null;
       adoptServer(serverRow);
       return;
     }
@@ -192,7 +222,7 @@ export function usePlaybackResume(jobId: string, enabled: boolean) {
     } catch {
       return;
     }
-    if (typeof body.updatedAt !== "number") return;
+    if (typeof body.updatedAt !== "number" || staleGeneration()) return;
     if (
       confirmedUpdatedAtRef.current != null &&
       body.updatedAt < confirmedUpdatedAtRef.current
@@ -207,6 +237,39 @@ export function usePlaybackResume(jobId: string, enabled: boolean) {
       sectionIndex: snapshot.sectionIndex,
       updatedAt: body.updatedAt,
     });
+  };
+
+  // One PUT at a time per tab. A save that arrives while one is in flight
+  // replaces the pending snapshot instead of firing a second PUT with the
+  // same base; the loop sends the newest one with the base the first
+  // response returned. The 409 retry inside `performSend` re-enters here
+  // and coalesces the same way, so it cannot deadlock against itself.
+  sendRef.current = async (snapshot, force, allowRetry) => {
+    if (inFlightRef.current) {
+      pendingSaveRef.current = {
+        snapshot,
+        force: pendingSaveRef.current?.force || force,
+        allowRetry,
+      };
+      return;
+    }
+    inFlightRef.current = true;
+    const generation = sendGenerationRef.current;
+    let current: { snapshot: Playhead; force: boolean; allowRetry: boolean } | null = {
+      snapshot,
+      force,
+      allowRetry,
+    };
+    try {
+      while (current) {
+        await performSend(current.snapshot, current.force, current.allowRetry, generation);
+        if (generation !== sendGenerationRef.current) break;
+        current = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+      }
+    } finally {
+      if (generation === sendGenerationRef.current) inFlightRef.current = false;
+    }
   };
   }, [adoptServer, assignBase, jobId, readServer, storeRow]);
 

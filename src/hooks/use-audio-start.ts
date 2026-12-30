@@ -82,6 +82,26 @@ export function useAudioStart({
 }: AudioStartOptions) {
   /** Recovery `load()`s spent on the current start request. */
   const recoveryRef = useRef(0);
+  /**
+   * This start request began with a real listener tap (Play, a chapter or
+   * read-along seek that intends playback, a Parts tap). It survives the
+   * deferred retry after a seek's file loads (`canplay`, a landed live
+   * seek) — including the source change that loads that file, which is
+   * part of the same request — so a blocked rejection there is not
+   * reported as "Tap play again." Cleared when audio actually starts,
+   * when playback is stopped, or when the request fails terminally.
+   * Automatic starts (reload restore, section advance) never set it.
+   */
+  const gestureRef = useRef(false);
+  /**
+   * A `play()` issued synchronously inside a gesture-flagged `start()` is
+   * still in flight. Only while this is true (or while a deferred retry is
+   * armed via `playAfterLoadRef`) may a blocked rejection stay quiet: the
+   * tap's own play is still coming, so playback has not failed yet. The
+   * first rejection clears it, so a later deferred attempt that is also
+   * blocked surfaces the notice instead of leaving a silent dead state.
+   */
+  const syncGesturePlayPendingRef = useRef(false);
   /** When the current start request began. */
   const startedAtRef = useRef(0);
   /** The element as it looked when the request began (playhead, readyState). */
@@ -104,7 +124,14 @@ export function useAudioStart({
   const settle = useCallback(() => {
     clearWatchdog();
     recoveryRef.current = 0;
+    gestureRef.current = false;
+    syncGesturePlayPendingRef.current = false;
   }, [clearWatchdog]);
+
+  /** Remember that the listener tapped Play for the pending deferred start. */
+  const markGesturePlay = useCallback(() => {
+    gestureRef.current = true;
+  }, []);
 
   /** Re-select the source; `canplay` then starts it. */
   const reloadForPlayback = useCallback(
@@ -132,14 +159,22 @@ export function useAudioStart({
   const playElement = useCallback(
     (audio: HTMLAudioElement) => {
       function attempt(element: HTMLAudioElement) {
+        const gesture = gestureRef.current;
+        const syncGesturePendingAtStart = syncGesturePlayPendingRef.current;
         const startedSrc = element.currentSrc || element.getAttribute("src") || element.src || "";
         let pending: Promise<void>;
         try {
           pending = element.play();
         } catch (error) {
-          clearWatchdog();
-          const notice = startFailureNotice(error, listenerWantsPlayback(element));
-          if (notice) onNotice(notice);
+          syncGesturePlayPendingRef.current = false;
+          const suppress =
+            gesture && (syncGesturePendingAtStart || playAfterLoadRef.current);
+          const notice = startFailureNotice(error, listenerWantsPlayback(element), suppress);
+          if (notice) {
+            clearWatchdog();
+            gestureRef.current = false;
+            onNotice(notice);
+          }
           return;
         }
         pending.then(
@@ -151,6 +186,7 @@ export function useAudioStart({
             const wants = listenerWantsPlayback(element);
             // A pause or a section change. The listener stopped; stay quiet.
             if (isPlayInterruption(error, wants)) {
+              syncGesturePlayPendingRef.current = false;
               clearWatchdog();
               return;
             }
@@ -160,14 +196,30 @@ export function useAudioStart({
             // of that start still surfaces the usual notice.
             const replaced = isPlayInterruption(error, false) && wants;
             if (replaced && nowSrc !== startedSrc && element.paused && !element.ended) {
+              syncGesturePlayPendingRef.current = false;
               attempt(element);
               return;
             }
-            if (replaced) return;
-            clearWatchdog();
-            const notice = startFailureNotice(error);
+            if (replaced) {
+              syncGesturePlayPendingRef.current = false;
+              return;
+            }
+            // Stay quiet only while the tap's synchronous play() is still
+            // in flight or a deferred retry is still armed (its `canplay`
+            // start may yet succeed). Otherwise this blocked result is
+            // terminal for the request: surface the notice, clear the
+            // gesture scope, and let the button fall back to the paused
+            // element instead of leaving a silent dead state. A suppressed
+            // rejection keeps the watchdog, so a stuck load still recovers
+            // through the reload path and reaches a terminal result there.
+            const suppress =
+              gesture && (syncGesturePendingAtStart || playAfterLoadRef.current);
+            syncGesturePlayPendingRef.current = false;
+            const notice = startFailureNotice(error, false, suppress);
             if (notice) {
+              clearWatchdog();
               recoveryRef.current = 0;
+              gestureRef.current = false;
               onNotice(notice);
             }
           }
@@ -175,7 +227,7 @@ export function useAudioStart({
       }
       attempt(audio);
     },
-    [clearWatchdog, onNotice, settle]
+    [clearWatchdog, onNotice, playAfterLoadRef, settle]
   );
 
   const scheduleWatchdog = useCallback(
@@ -191,6 +243,8 @@ export function useAudioStart({
         if (!startIsStuck(baseline, now, waited)) return;
         if (planStart(now, recoveryRef.current, true) === "unavailable") {
           recoveryRef.current = 0;
+          gestureRef.current = false;
+          syncGesturePlayPendingRef.current = false;
           onNotice(START_FAILED_NOTICE);
           return;
         }
@@ -202,7 +256,8 @@ export function useAudioStart({
 
   /** Play, or repair the element once and then play. */
   const start = useCallback(
-    (audio: HTMLAudioElement) => {
+    (audio: HTMLAudioElement, options?: { gesture?: boolean }) => {
+      if (options?.gesture) gestureRef.current = true;
       // Never await before `play()`. Transient user activation is what lets a
       // tap start audio, and on stricter engines it does not survive an await
       // that crosses a task. The Parts row played synchronously inside its
@@ -217,6 +272,8 @@ export function useAudioStart({
       if (plan === "unavailable") {
         clearWatchdog();
         recoveryRef.current = 0;
+        gestureRef.current = false;
+        syncGesturePlayPendingRef.current = false;
         onNotice(START_FAILED_NOTICE);
         return;
       }
@@ -224,6 +281,10 @@ export function useAudioStart({
         reloadForPlayback(audio);
         return;
       }
+      // A gesture-flagged start that actually calls play() now: remember
+      // that the call is in flight so its outcome can be told apart from
+      // a later deferred attempt that fails on its own.
+      if (options?.gesture) syncGesturePlayPendingRef.current = true;
       playElement(audio);
     },
     [clearWatchdog, onNotice, playElement, reloadForPlayback, resume, scheduleWatchdog]
@@ -231,10 +292,19 @@ export function useAudioStart({
 
   const stop = useCallback(() => {
     clearWatchdog();
+    gestureRef.current = false;
+    syncGesturePlayPendingRef.current = false;
     audioRef.current?.pause();
   }, [audioRef, clearWatchdog]);
 
-  /** A new source is a new start request. */
+  /**
+   * A new source is a new start request for recovery/watchdog purposes.
+   * The gesture mark deliberately survives: loading the seek's file is
+   * part of the listener-initiated request that armed it, and the
+   * deferred start after that load must still know about the tap. It is
+   * cleared by `settle` (audio flowing), `stop` (listener paused), or a
+   * terminal failure above.
+   */
   const reset = useCallback(() => {
     clearWatchdog();
     recoveryRef.current = 0;
@@ -243,5 +313,5 @@ export function useAudioStart({
 
   useEffect(() => clearWatchdog, [clearWatchdog]);
 
-  return { start, stop, settle, reset };
+  return { start, stop, settle, reset, markGesturePlay };
 }

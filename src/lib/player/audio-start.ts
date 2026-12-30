@@ -166,12 +166,23 @@ export function startIsStuck(
  * for voice samples; the player reuses it so an interruption is still never
  * surfaced as an error.
  */
-export function startFailureNotice(error: unknown, wantsPlayback = false): string | null {
+export function startFailureNotice(
+  error: unknown,
+  wantsPlayback = false,
+  gestureInitiated = false
+): string | null {
   if (isPlayInterruption(error, wantsPlayback)) return null;
   const name =
     error && typeof error === "object"
       ? (error as { name?: unknown }).name
       : undefined;
-  if (name === "NotAllowedError") return RETRY_NOTICE;
+  // `gestureInitiated` is the caller's terminal-state judgment, not just
+  // "a tap happened sometime": the tap's synchronous `play()` is still in
+  // flight, or a deferred retry is still armed and may yet start. Then a
+  // blocked rejection is not reported as autoplay-blocked. Once neither
+  // holds, the caller passes false and the notice surfaces — a listener
+  // whose start was ultimately blocked is told, never left silently
+  // stopped. Starts nobody asked for keep the notice.
+  if (name === "NotAllowedError") return gestureInitiated ? null : RETRY_NOTICE;
   return START_FAILED_NOTICE;
 }

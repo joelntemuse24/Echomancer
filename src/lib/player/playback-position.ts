@@ -192,6 +192,56 @@ export function availableBookSeconds(
   return last.startSeconds + last.durationSeconds;
 }
 
+/** End of the rendered prefix that starts at section 0, with no holes. */
+export function contiguousBookSeconds(rows: readonly SpanSource[]): number {
+  const spans = contiguousSpans(rows);
+  if (spans.length === 0) return 0;
+  const last = spans[spans.length - 1]!;
+  return last.startSeconds + last.durationSeconds;
+}
+
+function positiveSeconds(value: number | null | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * The total the player displays, derived from the book clock rather than the
+ * element: the element's own duration is a section file's length on a section
+ * seek, and it only updates on media events, so while paused on the live
+ * session it freezes even as the job polls render more of the book.
+ *
+ * A ready book is its measured full length. While generating it is the
+ * rendered contiguous prefix (the clock the timed chapters use), with the
+ * live session's published length, a trusted full/rolling file length, the
+ * furthest timed chapter start, and the displayed position as floors.
+ * `sectionSpanSeconds` is passed only while a section file is loaded, so a
+ * part past a hole extends the total to that part's end; on the live session
+ * the total stays the contiguous prefix the playlist publishes.
+ */
+export function displayedBookDuration(input: {
+  complete: boolean;
+  fullDuration: number | null | undefined;
+  segmentRows: readonly SpanSource[];
+  liveSeconds?: number | null;
+  elementSeconds?: number | null;
+  sectionSpanSeconds?: number | null;
+  timedChapterStartSeconds?: number | null;
+  positionSeconds?: number | null;
+}): number {
+  const position = Math.max(0, positiveSeconds(input.positionSeconds));
+  const full = positiveSeconds(input.fullDuration);
+  if (input.complete && full > 0) return Math.max(full, position);
+  return Math.max(
+    contiguousBookSeconds(input.segmentRows),
+    positiveSeconds(input.liveSeconds),
+    positiveSeconds(input.elementSeconds),
+    positiveSeconds(input.sectionSpanSeconds),
+    positiveSeconds(input.timedChapterStartSeconds),
+    full,
+    position
+  );
+}
+
 export function clampToAvailableEnd(position: number, availableSeconds: number): number {
   if (!(availableSeconds > 0)) return 0;
   const at = Number.isFinite(position) ? Math.max(0, position) : 0;

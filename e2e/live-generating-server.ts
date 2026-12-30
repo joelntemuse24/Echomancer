@@ -31,6 +31,8 @@ export async function startLiveGeneratingServer(options?: {
   /** One index stays pending so a later ready part sits past a hole. */
   gapIndex?: number;
   titledChapters?: boolean;
+  /** Hold every section-file (`/sections/`) response this long, in ms. */
+  sectionDelayMs?: number;
 }) {
   const total = options?.total ?? 12;
   const initialReady = options?.initialReady ?? 8;
@@ -42,6 +44,7 @@ export async function startLiveGeneratingServer(options?: {
     growMs > 0 ? Math.min(total, initialReady + Math.floor((Date.now() - started) / growMs)) : Math.min(total, initialReady);
   let position: { positionSeconds: number; sectionIndex: number | null; updatedAt: number } | null =
     null;
+  let positionConflicts = 0;
   let finished = false;
   const jobBody = () => {
     const n = finished ? total : readyCount();
@@ -65,7 +68,8 @@ export async function startLiveGeneratingServer(options?: {
       current_section: n,
       total_sections: total,
       audio_url: `/api/storage/audiobooks/${JOB}/full.mp3`,
-      duration_seconds: (gapIndex == null ? n : Math.min(n, gapIndex)) * LIVE_SECTION_SECONDS,
+      // Production writes no duration until the final file is joined.
+      duration_seconds: finished ? total * LIVE_SECTION_SECONDS : null,
       error_message: null,
       created_at: "2026-11-27T08:00:00.000Z",
       updated_at: "2026-11-27T08:45:00.000Z",
@@ -184,11 +188,28 @@ export async function startLiveGeneratingServer(options?: {
           req.on("data", (chunk) => chunks.push(chunk as Buffer));
           req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
         });
-        const body = JSON.parse(raw) as { positionSeconds?: number; sectionIndex?: number | null };
+        const body = JSON.parse(raw) as {
+          positionSeconds?: number;
+          sectionIndex?: number | null;
+          expectedUpdatedAt?: number | null;
+          force?: boolean;
+        };
+        // The production compare-and-swap on `updated_at`, so a test can
+        // count the 409s a same-tab race would produce.
+        if (
+          position &&
+          body.force !== true &&
+          body.expectedUpdatedAt != null &&
+          body.expectedUpdatedAt !== position.updatedAt
+        ) {
+          positionConflicts += 1;
+          send(409, JSON.stringify({ stale: true, ...position }), "application/json");
+          return;
+        }
         position = {
           positionSeconds: typeof body.positionSeconds === "number" ? body.positionSeconds : 0,
           sectionIndex: typeof body.sectionIndex === "number" ? body.sectionIndex : null,
-          updatedAt: Date.now(),
+          updatedAt: Math.max(Date.now(), (position?.updatedAt ?? 0) + 1),
         };
         send(200, JSON.stringify(position), "application/json");
         return;
@@ -211,6 +232,9 @@ export async function startLiveGeneratingServer(options?: {
     const section = url.pathname.match(/\/(?:sections|live)\/(\d{4})\.mp3$/);
     const full = finished && url.pathname.endsWith("/full.mp3");
     if (section || full) {
+      if (options?.sectionDelayMs && url.pathname.includes("/sections/")) {
+        await new Promise((resolve) => setTimeout(resolve, options.sectionDelayMs));
+      }
       const file = section
         ? readFileSync(path.join(audioDir, `${section[1]}.mp3`))
         : Buffer.concat(Array.from({ length: total }, (_, index) =>
@@ -257,8 +281,12 @@ export async function startLiveGeneratingServer(options?: {
   return {
     url: `http://127.0.0.1:${port}/`,
     finish: () => { finished = true; },
+    positionConflicts: () => positionConflicts,
     close: () =>
       new Promise<void>((resolve) => {
+        // Media preload can hold keep-alive connections open after a test;
+        // destroying them lets close() settle instead of waiting on the client.
+        server.closeAllConnections?.();
         server.close(() => resolve());
       }),
   };

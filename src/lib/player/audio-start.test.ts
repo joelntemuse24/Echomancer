@@ -145,6 +145,21 @@ describe("startFailureNotice", () => {
     ).toBe("Tap play again.");
   });
 
+  it("stays quiet when a real Play tap's deferred start is blocked", () => {
+    // The listener pressed Play while a seek's file was still loading; the
+    // deferred `play()` outside that gesture must not blame them.
+    expect(
+      startFailureNotice(new DOMException("blocked", "NotAllowedError"), false, true)
+    ).toBeNull();
+    expect(
+      startFailureNotice(new DOMException("blocked", "NotAllowedError"), true, true)
+    ).toBeNull();
+    // A start nobody asked for still gets the notice.
+    expect(
+      startFailureNotice(new DOMException("blocked", "NotAllowedError"), true, false)
+    ).toBe("Tap play again.");
+  });
+
   it("reports a real failure", () => {
     expect(
       startFailureNotice(new DOMException("no source", "NotSupportedError"))
