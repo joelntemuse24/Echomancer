@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   enterKokoroGpuBook,
   kokoroGpuEnabled,
@@ -16,6 +16,7 @@ import {
   beginKokoroGpuWarm,
   joinKokoroGpuWarm,
   resetKokoroGpuWarmForTests,
+  warmQueueEstMs,
 } from "@/lib/tts/kokoro-gpu-warm";
 
 const BASE = {
@@ -92,6 +93,67 @@ describe("L4 cold-start single flight", () => {
     expect(bodies).toEqual([{ warm: true }]);
     release();
     await joined;
+  });
+
+  it("estimates Modal queue time from total, restore, and exec", () => {
+    expect(warmQueueEstMs(10_000, 3_000)).toBe(7_000);
+    expect(warmQueueEstMs(10_000, 3_000, 2_000)).toBe(5_000);
+    expect(warmQueueEstMs(100, 3_000)).toBe(0);
+    expect(warmQueueEstMs(10_000, 0)).toBeUndefined();
+    expect(warmQueueEstMs(10_000)).toBeUndefined();
+    expect(warmQueueEstMs(10_000, undefined, 2_000)).toBe(8_000);
+  });
+
+  it("logs total, restore, queue estimate, and gpu from the warm response", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      const fetchImpl = (async () =>
+        Response.json(
+          { ok: true, state: "warm" },
+          {
+            headers: {
+              "x-modal-restore-ms": "1200",
+              "x-modal-gpu": "NVIDIA L4",
+            },
+          }
+        )) as typeof fetch;
+      beginKokoroGpuWarm(BASE, fetchImpl);
+      await joinKokoroGpuWarm();
+      const line = info.mock.calls
+        .map((call) => String(call[0]))
+        .find((text) => text.startsWith("[kokoro-gpu-warm]"));
+      expect(line).toBeTruthy();
+      const parsed = JSON.parse(line!.slice("[kokoro-gpu-warm] ".length));
+      expect(parsed).toMatchObject({ ok: true, restore_ms: 1200, gpu: "NVIDIA L4" });
+      expect(parsed.total_ms).toBeGreaterThanOrEqual(0);
+      expect(parsed.ms).toBe(parsed.total_ms);
+      expect(parsed.queue_est_ms).toBe(Math.max(0, parsed.total_ms - 1200));
+
+      // With a render wall time present, it comes out of the queue too.
+      resetKokoroGpuWarmForTests();
+      info.mockClear();
+      const execFetch = (async () =>
+        Response.json(
+          { ok: true, state: "warm" },
+          {
+            headers: {
+              "x-modal-restore-ms": "200",
+              "x-modal-gpu": "NVIDIA T4",
+              "x-sowell-wall-ms": "100",
+            },
+          }
+        )) as typeof fetch;
+      beginKokoroGpuWarm(BASE, execFetch);
+      await joinKokoroGpuWarm();
+      const execLine = info.mock.calls
+        .map((call) => String(call[0]))
+        .find((text) => text.startsWith("[kokoro-gpu-warm]"));
+      const execParsed = JSON.parse(execLine!.slice("[kokoro-gpu-warm] ".length));
+      expect(execParsed).toMatchObject({ restore_ms: 200, gpu: "NVIDIA T4" });
+      expect(execParsed.queue_est_ms).toBe(Math.max(0, execParsed.total_ms - 100 - 200));
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it("lets a later tick join the open section POST after the first waiter cancels", async () => {

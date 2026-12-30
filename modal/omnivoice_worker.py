@@ -91,6 +91,7 @@ from omnivoice_contract import (
     crossfade_gains,
     crossfade_samples,
     gpu_name,
+    gpu_spec,
     num_step,
     parse_batch_request,
     plan_pieces,
@@ -582,9 +583,21 @@ def _touch_cuda() -> None:
     torch.cuda.synchronize()
 
 
+def _gpu_model_name() -> str:
+    """The placed GPU's name, or "" when CUDA is not there to ask."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return str(torch.cuda.get_device_name(0) or "")
+    except Exception:
+        return ""
+    return ""
+
+
 _cls_kwargs: dict[str, Any] = dict(
     image=image,
-    gpu=GPU,
+    gpu=gpu_spec(),
     cpu=4,
     memory=16384,
     timeout=CONTAINER_TIMEOUT_S,
@@ -605,6 +618,7 @@ class OmniVoiceWorker:
     def load(self) -> None:
         started = time.perf_counter()
         self._snap_mono = time.monotonic()
+        self.gpu_model = ""
         self._lane = _GpuLane()
         # GPU snapshot: weights, FlashInfer, and the graphs live on the GPU
         # thread that the snapshot restores. CPU snapshot: weights stay on
@@ -616,6 +630,10 @@ class OmniVoiceWorker:
             timeout=CONTAINER_TIMEOUT_S,
         )
         self._keep_warmup(warmup)
+        try:
+            self.gpu_model = self._lane.submit(_gpu_model_name, timeout=60)
+        except Exception:
+            self.gpu_model = ""
         self.load_s = round(time.perf_counter() - started, 3)
         self.restore_s = 0.0
         self.restore_warm_s = 0.0
@@ -651,6 +669,17 @@ class OmniVoiceWorker:
             except Exception as err:
                 print(f"[omnivoice] restore warm failed: {err}", flush=True)
         self.restore_warm_s = round(time.perf_counter() - warm_started, 3)
+        # The placed GPU, asked on the lane that owns CUDA. A stub lane or a
+        # missing torch leaves "" rather than failing the enter.
+        lane = getattr(self, "_lane", None)
+        try:
+            self.gpu_model = (
+                lane.submit(_gpu_model_name, timeout=60)
+                if lane is not None
+                else _gpu_model_name()
+            )
+        except Exception:
+            self.gpu_model = getattr(self, "gpu_model", "") or ""
         # Fresh cache after the synthetic warmup, so that clip cannot occupy
         # an LRU slot or collide with a real clone reference.
         self._prompt_cache = PromptLru()
@@ -661,6 +690,21 @@ class OmniVoiceWorker:
             f"kernel={self.kernel} load_s={self.load_s}",
             flush=True,
         )
+
+    def _modal_headers(self) -> dict[str, str]:
+        """Restore time and placed GPU for the HTTP response.
+
+        The caller subtracts the restore from its own wall clock, so Modal
+        queue time is logged separately from snapshot restore.
+        """
+        try:
+            restore_ms = int(round(self.restore_s * 1000))
+        except (AttributeError, TypeError, ValueError):
+            restore_ms = 0
+        return {
+            "x-modal-restore-ms": str(restore_ms),
+            "x-modal-gpu": str(getattr(self, "gpu_model", "") or ""),
+        }
 
     def _keep_warmup(self, warmup: dict[str, Any] | None) -> None:
         if not warmup:
@@ -1027,11 +1071,22 @@ class OmniVoiceWorker:
         # Enter has already restored the snapshot. This returns without
         # generate, so a prewarm does not speak.
         if is_warm_request(body):
-            return {"ok": True, "warm": True, "boot": self.boot, "kernel": self.kernel}
+            headers = self._modal_headers()
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "warm": True,
+                    "boot": self.boot,
+                    "kernel": self.kernel,
+                    "restore_ms": int(headers["x-modal-restore-ms"]),
+                    "gpu": str(getattr(self, "gpu_model", "") or ""),
+                },
+                headers=headers,
+            )
         try:
             if is_pace_request(body):
-                return self._pace(body)
-            return self._render(body)
+                return JSONResponse(self._pace(body), headers=self._modal_headers())
+            return JSONResponse(self._render(body), headers=self._modal_headers())
         except OmniVoiceRequestError as err:
             return JSONResponse({"ok": False, "error": str(err)}, status_code=422)
         except Exception as err:

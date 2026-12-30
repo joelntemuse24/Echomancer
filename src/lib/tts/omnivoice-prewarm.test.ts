@@ -25,6 +25,7 @@ import {
   resetOmniVoicePrewarmForTests,
   showOmniVoiceTab,
   stopOmniVoicePrewarm,
+  warmQueueEstMs,
 } from "@/lib/tts/omnivoice-prewarm";
 
 const ENV = {
@@ -184,6 +185,60 @@ describe("omnivoice prewarm", () => {
       { url: "https://omnivoice.example.modal.run", body: { warm: true } },
     ]);
     expect(JSON.stringify(calls)).not.toContain("s2.example");
+  });
+
+  it("estimates Modal queue time from total, restore, and exec", () => {
+    expect(warmQueueEstMs(10_000, 3_000)).toBe(7_000);
+    expect(warmQueueEstMs(10_000, 3_000, 2_000)).toBe(5_000);
+    expect(warmQueueEstMs(100, 3_000)).toBe(0);
+    expect(warmQueueEstMs(10_000, 0)).toBeUndefined();
+    expect(warmQueueEstMs(10_000)).toBeUndefined();
+  });
+
+  it("reads restore and gpu headers off the warm response", async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, warm: true }), {
+        status: 200,
+        headers: {
+          "x-modal-restore-ms": "2500",
+          "x-modal-gpu": "NVIDIA A10",
+        },
+      })
+    );
+    const result = await postOmniVoiceWarm(ENV, fetchImpl as typeof fetch, 5_000);
+    expect(result.result).toBe("ready");
+    expect(result.restoreMs).toBe(2500);
+    expect(result.gpu).toBe("NVIDIA A10");
+    expect(result.totalMs).toBeGreaterThanOrEqual(0);
+    expect(result.queueEstMs).toBe(Math.max(0, result.totalMs! - 2500));
+  });
+
+  it("logs total, restore, queue estimate, and gpu on the warm post", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      const fetchImpl = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), {
+          status: 200,
+          headers: {
+            "x-modal-restore-ms": "2500",
+            "x-modal-gpu": "NVIDIA A10",
+          },
+        })
+      );
+      await beginOmniVoicePrewarm("user_queue_log", ENV, fetchImpl as typeof fetch);
+      await Promise.resolve();
+      await Promise.resolve();
+      const lines = info.mock.calls
+        .map((call) => String(call[0]))
+        .filter((text) => text.startsWith("[omnivoice-warm]"))
+        .map((text) => JSON.parse(text.slice("[omnivoice-warm] ".length)));
+      const post = lines.find((row) => row.phase === "post");
+      expect(post).toMatchObject({ result: "ready", restore_ms: 2500, gpu: "NVIDIA A10" });
+      expect(post.total_ms).toBeGreaterThanOrEqual(0);
+      expect(post.queue_est_ms).toBe(Math.max(0, post.total_ms - 2500));
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it("stores the Modal call id on the warm row", async () => {

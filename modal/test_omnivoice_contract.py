@@ -19,7 +19,9 @@ from omnivoice_contract import (
     OPENING_SECTION_CHARS,
     SECOND_SECTION_CHARS,
     STARTUP_TIMEOUT_S,
+    GPU_CHOICES,
     GPU_DEFAULT,
+    GPU_FALLBACK_DEFAULT,
     NUM_STEP_DEFAULT,
     SCALEDOWN_DEFAULT_S,
     SCALEDOWN_MAX_S,
@@ -29,6 +31,7 @@ from omnivoice_contract import (
     crossfade_gains,
     crossfade_samples,
     gpu_name,
+    gpu_spec,
     num_step,
     is_pace_request,
     is_warm_request,
@@ -107,6 +110,50 @@ def test_defaults_are_a_small_scale_to_zero_gpu():
     pace = worker[worker.index("    def _pace(") : worker.index("    @modal.method()\n    def render_batch")]
     assert pace.count("create_voice_clone_prompt") == 1
     assert "_preprocessed_prompt_size(" in pace
+
+
+def test_gpu_spec_defaults_to_l4_then_a10_fallback():
+    assert "L4" in GPU_CHOICES
+    assert "A10G" in GPU_CHOICES
+    assert "A10" in GPU_CHOICES
+    assert GPU_FALLBACK_DEFAULT == ("L4", "A10")
+    # Unset or empty: Modal can fall back to A10 while L4 is congested.
+    assert gpu_spec({}) == ["L4", "A10"]
+    assert gpu_spec({"OMNIVOICE_GPU": ""}) == ["L4", "A10"]
+    assert gpu_spec({"OMNIVOICE_GPU": "   "}) == ["L4", "A10"]
+    # A single valid choice stays a single string (older single-GPU deploys).
+    assert gpu_spec({"OMNIVOICE_GPU": "L4"}) == "L4"
+    assert gpu_spec({"OMNIVOICE_GPU": "A10"}) == "A10"
+    assert gpu_spec({"OMNIVOICE_GPU": "A10G"}) == "A10G"
+    assert gpu_spec({"OMNIVOICE_GPU": "H100"}) == ["L4", "A10"]
+    # Comma lists keep valid choices in order, deduped; none valid -> fallback.
+    assert gpu_spec({"OMNIVOICE_GPU": "L4,A10"}) == ["L4", "A10"]
+    assert gpu_spec({"OMNIVOICE_GPU": " A10 , L4 ,A10, H100 ,L4"}) == ["A10", "L4"]
+    assert gpu_spec({"OMNIVOICE_GPU": "H100,foo"}) == ["L4", "A10"]
+    assert gpu_spec({"OMNIVOICE_GPU": ","}) == ["L4", "A10"]
+    # gpu_name is unchanged for callers that want the single pinned GPU.
+    assert gpu_name({"OMNIVOICE_GPU": "A10"}) == "A10"
+    assert gpu_name({"OMNIVOICE_GPU": "L4,A10"}) == "L4"
+    assert gpu_name({}) == "L4"
+
+
+def test_worker_uses_gpu_spec_and_reports_restore_and_gpu_headers():
+    worker = Path(__file__).with_name("omnivoice_worker.py").read_text(encoding="utf-8")
+    assert "gpu=gpu_spec()" in worker
+    assert "gpu=GPU," not in worker
+    assert "min_containers=0" in worker
+    assert "self.gpu_model" in worker
+    assert "torch.cuda.get_device_name(0)" in worker
+    assert "int(round(self.restore_s * 1000))" in worker
+    assert '"x-modal-restore-ms"' in worker
+    assert '"x-modal-gpu"' in worker
+    warm = worker[worker.index("if is_warm_request(body):") :]
+    warm = warm[: warm.index("try:")]
+    assert '"restore_ms"' in warm
+    assert '"gpu"' in warm
+    assert "_modal_headers()" in warm
+    # The render response carries the same headers.
+    assert "JSONResponse(self._render(body), headers=self._modal_headers())" in worker
 
 
 def test_recipe_moves_when_the_step_count_changes():

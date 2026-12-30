@@ -28,8 +28,11 @@ UPSTREAM_COMMIT = "4d5ed0f0621507e8aebd4560bde316549e85c553"
 
 # Cheapest GPU that still fits fp16 OmniVoice with a small batch. L4 (24 GB)
 # over A10G. T4 is cheaper and is not the requested class. H100 is not used.
-GPU_CHOICES = ("L4", "A10G")
+GPU_CHOICES = ("L4", "A10G", "A10")
 GPU_DEFAULT = "L4"
+# Modal tries these in order when `OMNIVOICE_GPU` is unset: an A10 can start
+# while the L4 queue is congested instead of waiting behind it.
+GPU_FALLBACK_DEFAULT = ("L4", "A10")
 
 # The GPU is off at most 10s after the last call. Modal's own floor is 2s;
 # an env override cannot sit above 10.
@@ -188,6 +191,32 @@ def gpu_name(env: dict[str, str] | None = None) -> str:
     if raw not in GPU_CHOICES:
         return GPU_DEFAULT
     return raw
+
+
+def gpu_spec(env: dict[str, str] | None = None) -> str | list[str]:
+    """The GPU argument for the Modal class.
+
+    Unset or empty means the fallback list, so Modal can place on A10 when
+    L4 is congested. A comma list keeps its valid choices in order (deduped);
+    a single valid choice stays a single string, for older deploys that pin
+    one GPU.
+    """
+
+    import os
+
+    raw = str((env if env is not None else os.environ).get("OMNIVOICE_GPU", "")).strip()
+    if not raw:
+        return list(GPU_FALLBACK_DEFAULT)
+    if "," in raw:
+        choices: list[str] = []
+        for part in raw.split(","):
+            choice = part.strip()
+            if choice in GPU_CHOICES and choice not in choices:
+                choices.append(choice)
+        return choices if choices else list(GPU_FALLBACK_DEFAULT)
+    if raw in GPU_CHOICES:
+        return raw
+    return list(GPU_FALLBACK_DEFAULT)
 
 
 # Overlap used to join two rendered pieces. Upstream's `cross_fade_chunks`
