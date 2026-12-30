@@ -48,7 +48,7 @@ describe("google font build", () => {
     );
     const layout = readFileSync(path.join(root, "src/app/layout.tsx"), "utf8");
     expect(layout).toContain('from "next/font/google"');
-    expect(layout).toContain("Cormorant_Garamond");
+    expect(layout).toContain("EB_Garamond");
     expect(layout).toContain("Inter");
     expect(layout).not.toContain("next/font/local");
   });

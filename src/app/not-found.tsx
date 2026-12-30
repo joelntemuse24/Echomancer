@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Wordmark } from "@/components/wordmark";
+import { SonalitHomeLink } from "@/components/sonalit-logo";
 
 /** Unmatched routes, including /terms. No legal page is invented here. */
 export default function NotFound() {
@@ -7,13 +7,11 @@ export default function NotFound() {
     <main className="min-h-screen px-8 py-24 font-sans text-foreground">
       <div className="mx-auto max-w-xl space-y-12">
         <p>
-          <Link href="/" aria-label="Sonalit" className="text-foreground hover:opacity-70">
-            <Wordmark size="mark" />
-          </Link>
+          <SonalitHomeLink />
         </p>
         <h1
           className="font-serif text-5xl tracking-tight"
-          style={{ fontWeight: 300 }}
+          style={{ fontWeight: 400 }}
         >
           This page is not here.
         </h1>

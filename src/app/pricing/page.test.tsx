@@ -13,9 +13,6 @@ import { execute } from "@/lib/turso";
 import { resetDatabase } from "@/test/harness";
 import PricingPage from "./page";
 
-vi.mock("next/font/google", () => ({
-  Cormorant_SC: () => ({ className: "font-cormorant-sc", style: { fontFamily: "Cormorant SC", fontWeight: 400 } }),
-}));
 vi.mock("next/headers", () => ({ cookies: vi.fn() }));
 vi.mock("@/lib/billing/stripe", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/billing/stripe")>();

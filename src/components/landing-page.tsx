@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { AuthControls } from "@/components/auth-controls";
 import { useViewerIdentity } from "@/components/viewer-identity";
-import { Wordmark } from "@/components/wordmark";
+import { SonalitStackedLockup } from "@/components/sonalit-logo";
 import {
   SUPPORTED_DOCUMENT_ACCEPT,
 } from "@/lib/document-formats";
@@ -251,7 +251,7 @@ export function LandingPage() {
         <div className="mx-auto max-w-lg space-y-10 sm:space-y-14 text-center">
           <div>
             <h1>
-              <Wordmark size="hero" />
+              <SonalitStackedLockup className="text-6xl sm:text-7xl" />
             </h1>
           </div>
 

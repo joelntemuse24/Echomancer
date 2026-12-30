@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AppReturnTrigger } from "@/components/app-return-trigger";
-import { Wordmark } from "@/components/wordmark";
+import { SonalitHomeLink } from "@/components/sonalit-logo";
 import { isValidCode } from "@/lib/auth/app-handoff-format";
 
 export const dynamic = "force-dynamic";
@@ -30,13 +30,11 @@ export default async function AppReturnPage({
     <main className="min-h-screen px-8 py-24 font-serif text-foreground">
       <div className="mx-auto max-w-sm space-y-12 font-sans">
         <p>
-          <Link href="/" aria-label="Sonalit" className="text-foreground hover:opacity-70">
-            <Wordmark size="mark" />
-          </Link>
+          <SonalitHomeLink />
         </p>
         <h1
           className="font-serif text-5xl tracking-tight"
-          style={{ fontWeight: 300 }}
+          style={{ fontWeight: 400 }}
         >
           Sign in
         </h1>

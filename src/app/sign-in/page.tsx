@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { EmailSignInForm } from "@/components/email-sign-in-form";
 import { GoogleSignInButton } from "@/components/google-sign-in-button";
-import { Wordmark } from "@/components/wordmark";
+import { SonalitHomeLink } from "@/components/sonalit-logo";
 import { safeNextPath } from "@/lib/auth/email-login";
 import { getViewerIdentity } from "@/lib/auth/identity";
 import { SIGN_IN } from "@/lib/ux-copy";
@@ -37,13 +36,11 @@ export default async function SignInPage({
     <main className="min-h-screen px-8 py-24 font-serif text-foreground">
       <div className="mx-auto max-w-sm space-y-12 font-sans">
         <p>
-          <Link href="/" aria-label="Sonalit" className="text-foreground hover:opacity-70">
-            <Wordmark size="mark" />
-          </Link>
+          <SonalitHomeLink />
         </p>
         <h1
           className="font-serif text-5xl tracking-tight"
-          style={{ fontWeight: 300 }}
+          style={{ fontWeight: 400 }}
         >
           {SIGN_IN.title}
         </h1>

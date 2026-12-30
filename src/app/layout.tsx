@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Cormorant_Garamond, Inter } from "next/font/google";
+import { EB_Garamond, Inter } from "next/font/google";
 import { Toaster } from "sonner";
 import { AUTH_HINT_BOOT } from "@/lib/auth/auth-hint";
 import { NavigationWarmup } from "@/components/navigation-warmup";
@@ -7,10 +7,10 @@ import { PlaybackProvider } from "@/components/playback-provider";
 import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
 
-const cormorantGaramond = Cormorant_Garamond({
-  variable: "--font-cormorant-garamond",
+const ebGaramond = EB_Garamond({
+  variable: "--font-eb-garamond",
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
+  weight: ["400", "500", "600", "700"],
   style: ["normal", "italic"],
 });
 
@@ -45,7 +45,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning className="dark">
       <body
-        className={`${cormorantGaramond.variable} ${inter.variable} antialiased min-h-screen bg-background font-serif`}
+        className={`${ebGaramond.variable} ${inter.variable} antialiased min-h-screen bg-background font-serif`}
       >
         <ThemeProvider
           attribute="class"

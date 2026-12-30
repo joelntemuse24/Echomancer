@@ -3127,7 +3127,7 @@ function PlayerPageInner({ id }: { id: string }) {
                 "min-w-0 max-w-full wrap-break-word font-serif tracking-tight text-balance text-foreground",
                 bookTitleHeadingClass(job.book_title)
               )}
-              style={{ fontWeight: 300 }}
+              style={{ fontWeight: 400 }}
               title={job.book_title}
             >
               {job.book_title}

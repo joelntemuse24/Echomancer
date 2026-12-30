@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { BillingButton } from "@/components/pricing-actions";
-import { Wordmark } from "@/components/wordmark";
+import { SonalitHomeLink } from "@/components/sonalit-logo";
 import { PLANS, type Plan } from "@/lib/billing/plans";
 import { displayPriceForPlan } from "./display-price";
 import { pricingViewer } from "./viewer";
@@ -59,16 +59,10 @@ export default async function PricingPage() {
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-6 py-16 md:px-10 md:py-24">
-      <Link
-        href="/"
-        aria-label="Sonalit"
-        className="self-start text-foreground transition-opacity hover:opacity-70"
-      >
-        <Wordmark size="mark" />
-      </Link>
+      <SonalitHomeLink className="self-start" />
 
       <header className="mt-16 max-w-xl">
-        <h1 className="font-serif text-5xl tracking-tight" style={{ fontWeight: 300 }}>
+        <h1 className="font-serif text-5xl tracking-tight" style={{ fontWeight: 400 }}>
           Plans
         </h1>
       </header>

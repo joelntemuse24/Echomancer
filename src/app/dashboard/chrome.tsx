@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { Mic2, Library, Plus, SlidersHorizontal } from "lucide-react";
 import { AuthControls } from "@/components/auth-controls";
 import { useViewerIdentity } from "@/components/viewer-identity";
-import { Wordmark } from "@/components/wordmark";
+import { SonalitHomeLink } from "@/components/sonalit-logo";
 import { prepareNewAudiobook } from "@/lib/capacity/client";
 import {
   CREATE_HREF,
@@ -84,14 +84,7 @@ export function DashboardChrome({
       <header className="sticky top-0 z-50 bg-background">
         <div className="container mx-auto px-4">
           <div className="flex h-16 items-center justify-between gap-4">
-            <Link
-              href={CREATE_HREF}
-              prefetch={PREFETCH_SCREEN}
-              aria-label="Sonalit"
-              className="text-foreground hover:opacity-70 transition-opacity"
-            >
-              <Wordmark size="mark" />
-            </Link>
+            <SonalitHomeLink />
 
             <div className="flex items-center gap-6">
               <nav className="hidden md:flex items-center gap-6">

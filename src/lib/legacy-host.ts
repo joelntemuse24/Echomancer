@@ -93,10 +93,10 @@ export const LEGACY_MINIMAL_PAGE_HTML = `<!doctype html>
 <title>Sonalit</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=EB+Garamond:wght@400&display=swap" rel="stylesheet">
 <style>
 html,body{margin:0;height:100%;background:#0a0a0a;color:#f5f5f5}
-body{min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:"Cormorant Garamond",Georgia,serif;font-weight:300;font-variant:small-caps;letter-spacing:-0.03em}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:"EB Garamond",Georgia,serif;font-weight:400;font-variant:small-caps;letter-spacing:-0.03em}
 p{margin:0;font-size:2rem;line-height:1.4}
 a{color:inherit;text-decoration:underline;text-underline-offset:0.18em}
 </style>
