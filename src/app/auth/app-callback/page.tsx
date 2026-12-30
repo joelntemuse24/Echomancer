@@ -6,7 +6,7 @@ import { Wordmark } from "@/components/wordmark";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Sign in — Echomancer",
+  title: "Sign in — Sonalit",
   robots: { index: false },
   referrer: "no-referrer",
 };
@@ -25,7 +25,7 @@ export default async function AppCallbackPage({
     <main className="min-h-screen px-8 py-24 font-serif text-foreground">
       <div className="mx-auto max-w-sm space-y-12 font-sans">
         <p>
-          <Link href="/" aria-label="Echomancer" className="text-foreground hover:opacity-70">
+          <Link href="/" aria-label="Sonalit" className="text-foreground hover:opacity-70">
             <Wordmark size="mark" />
           </Link>
         </p>

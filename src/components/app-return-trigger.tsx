@@ -13,10 +13,10 @@ export function AppReturnTrigger({ deepLink }: { deepLink: string }) {
         href={deepLink}
         className="inline-flex w-full items-center justify-center gap-2 bg-foreground px-5 py-2.5 text-sm text-background hover:bg-foreground/85 transition-colors"
       >
-        Open Echomancer
+        Open Sonalit
       </a>
       <p className="text-sm text-muted-foreground">
-        If the app did not open, tap Open Echomancer.
+        If the app did not open, tap Open Sonalit.
       </p>
     </div>
   );

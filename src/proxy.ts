@@ -7,6 +7,10 @@ import {
   mintSession,
   readSession,
 } from "@/lib/auth/session";
+import {
+  LEGACY_MINIMAL_PAGE_HTML,
+  shouldServeLegacyMinimalPage,
+} from "@/lib/legacy-host";
 
 /**
  * Give every signed-out visitor a signed anonymous session before they reach
@@ -18,6 +22,32 @@ import {
  * identity of its own.
  */
 export async function proxy(request: NextRequest) {
+  // The old domain serves only the minimal page (see `@/lib/legacy-host`):
+  // API routes, assets, static files, the Android app-link paths, and the
+  // installed Android app (recognised by `X-Requested-With: <package>`)
+  // are exempt and fall through to the session logic below. No session
+  // cookie is minted for the minimal page itself.
+  const host =
+    request.headers.get("x-forwarded-host") ??
+    request.headers.get("host") ??
+    request.nextUrl.host;
+  if (
+    shouldServeLegacyMinimalPage(
+      host,
+      request.nextUrl.pathname,
+      request.headers.get("x-requested-with")
+    )
+  ) {
+    return new NextResponse(LEGACY_MINIMAL_PAGE_HTML, {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        Vary: "X-Requested-With",
+      },
+    });
+  }
+
   // Signed clone-preview bytes are cached at the edge. A session cookie on
   // this response would make that cache refuse the entry, and minting one
   // for a cookieless fetch would do the same.

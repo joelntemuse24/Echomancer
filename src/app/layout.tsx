@@ -23,7 +23,7 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Echomancer — document to audiobook",
+  title: "Sonalit — document to audiobook",
   description:
     "Upload a book or paste text. Turn it into an audiobook.",
 };

@@ -849,7 +849,7 @@ async function requestAnchorBatch(opts: {
           Authorization: `Bearer ${config.apiKey}`,
           "Content-Type": "application/json",
           "HTTP-Referer": referer,
-          "X-Title": "Echomancer chapter anchors",
+          "X-Title": "Sonalit chapter anchors",
         },
         body: JSON.stringify({
           model: config.model,
@@ -975,7 +975,7 @@ export async function detectChapterAnchors(
     return null;
   }
   const batches = batchSectionPackets(packets, effective.maxPacketChars);
-  const referer = env.NEXT_PUBLIC_APP_URL || "https://echomancer.xyz";
+  const referer = env.NEXT_PUBLIC_APP_URL || "https://sonalit.io";
 
   // Batches are independent. Running them together keeps a long book inside
   // one overlay pass instead of summing every request's latency.

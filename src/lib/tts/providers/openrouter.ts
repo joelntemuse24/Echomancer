@@ -32,8 +32,8 @@ function headers(apiKey: string): Record<string, string> {
     Authorization: `Bearer ${apiKey}`,
     "Content-Type": "application/json",
     "HTTP-Referer":
-      process.env.NEXT_PUBLIC_APP_URL || "https://echomancer-v2.vercel.app",
-    "X-Title": "Echomancer",
+      process.env.NEXT_PUBLIC_APP_URL || "https://sonalit.io",
+    "X-Title": "Sonalit",
   };
 }
 

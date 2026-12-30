@@ -28,11 +28,11 @@ export function Wordmark({
     >
       {size === "mark" ? (
         <>
-          <span className="md:hidden">E</span>
-          <span className="hidden whitespace-nowrap md:inline">Echomancer</span>
+          <span className="md:hidden">S</span>
+          <span className="hidden whitespace-nowrap md:inline">Sonalit</span>
         </>
       ) : (
-        "Echomancer"
+        "Sonalit"
       )}
     </span>
   );

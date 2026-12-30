@@ -1,13 +1,15 @@
 {
   "appId": "xyz.echomancer.app",
-  "appName": "Echomancer",
+  "appName": "Sonalit",
   "webDir": "www",
   "backgroundColor": "#0a0a0a",
   "server": {
-    "url": "https://echomancer.xyz",
+    "url": "https://sonalit.io",
     "cleartext": false,
     "androidScheme": "https",
     "allowNavigation": [
+      "sonalit.io",
+      "*.sonalit.io",
       "echomancer.xyz",
       "*.echomancer.xyz"
     ]

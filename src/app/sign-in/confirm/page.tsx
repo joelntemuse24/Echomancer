@@ -8,7 +8,7 @@ import { SIGN_IN } from "@/lib/ux-copy";
 // and out of search results. Not "no-referrer": that makes the confirm form
 // post `Origin: null`, which the same-origin check cannot tell from an attack.
 export const metadata: Metadata = {
-  title: "Sign in — Echomancer",
+  title: "Sign in — Sonalit",
   robots: { index: false },
   referrer: "same-origin",
 };
@@ -34,7 +34,7 @@ export default async function ConfirmSignInPage({
     <main className="min-h-screen px-8 py-24 font-serif text-foreground">
       <div className="mx-auto max-w-sm space-y-12 font-sans">
         <p>
-          <Link href="/" aria-label="Echomancer" className="text-foreground hover:opacity-70">
+          <Link href="/" aria-label="Sonalit" className="text-foreground hover:opacity-70">
             <Wordmark size="mark" />
           </Link>
         </p>
