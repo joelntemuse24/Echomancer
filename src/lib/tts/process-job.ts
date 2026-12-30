@@ -2323,6 +2323,7 @@ async function runClaimedTick(
   yieldSlot?: boolean;
   /** The drain aborted this run. The lease is already gone, so it is not released again. */
   abandoned?: boolean;
+  requeued?: boolean;
 }> {
   const jobId = job.id;
   const providerId = job.tts_provider || "";
@@ -2367,6 +2368,26 @@ async function runClaimedTick(
         `[Job ${jobId}] waiting for extract (${uploadState}) — parking waiting`
       );
       await releaseLease(jobId, lease, { status: "waiting" }).catch(() => {});
+      // Extract can finish while this park is being written. The finish
+      // wake only queues rows that are already `waiting`, so a wake that
+      // lands first updates nothing and the book then sits until the drain
+      // interval (job bed9a342, 30 Dec 2026). Re-read after the park: if
+      // the text is ready, queue this book and let the settle drain it.
+      const parkedUpload = job.pdf_storage_path
+        ? await getUploadByStoragePath(job.pdf_storage_path).catch(() => null)
+        : null;
+      if (parkedUpload && uploadStatus(parkedUpload) === "ready") {
+        const { releaseWaitingTakehomesForUpload } = await import(
+          "@/lib/jobs/release-waiting-takehomes"
+        );
+        await releaseWaitingTakehomesForUpload(parkedUpload.id).catch(() => undefined);
+        return {
+          done: false,
+          requeued: true,
+          nextIndex: job.next_section_index ?? 0,
+          total: job.total_sections ?? 0,
+        };
+      }
       return {
         done: false,
         busy: true,
@@ -5062,17 +5083,13 @@ async function runClaimedTick(
             // section 0 itself is still in flight on the L4, the one-lane
             // GPU opening budget still applies, so later sections cannot
             // 429-starve the opener.
-            const hedgeMode =
-              onGpu &&
-              !gpuRequired &&
-              !gpuConfirmedThisTick &&
-              kokoroGpuWarmReady() &&
-              settled(first);
-            const full =
-              onGpu && !hedgeMode
+            // A warm-ready L4 is past the cold window. Do not widen CPU
+            // lanes to render ahead of the playhead while it is warm.
+                        const full =
+              onGpu
                 ? kokoroGpuLaneBudget(maxClaim)
                 : await kokoroLaneBudget();
-            if (onGpu && !hedgeMode) {
+            if (onGpu) {
               return kokoroGpuOpeningLaneBudget({
                 full,
                 l4ConfirmedThisTick: gpuConfirmedThisTick,
@@ -5163,8 +5180,11 @@ async function runClaimedTick(
             }
             // Hedge decision: warm-ready but unconfirmed, CPU can serve,
             // section 0 already settled, and no other lane is probing the
-            // GPU. This lane races GPU against CPU for its section; other
-            // lanes render on CPU ahead of the playhead.
+            // GPU. This lane races GPU against CPU for its own section.
+            // Other lanes stay on the GPU: once the warm has answered, the
+            // cold window is over, and a CPU Prosody G section next to the
+            // playhead is slower than the warm L4 (job bed9a342 section 2,
+            // 32.6 s on CPU while section 1 took 271 ms on the GPU).
             const firstSegment = segments.find((segment) => segment.index === 0);
             const section0Settled = Boolean(
               firstSegment &&
@@ -5187,11 +5207,6 @@ async function runClaimedTick(
                 kokoroGpuHedgeInFlight = true;
                 hedgeTrack = { started: false };
                 activeKokoroGpuHedgeTrack = hedgeTrack;
-              } else {
-                // Another lane is already probing the unconfirmed L4.
-                // This lane must not wait on it exclusively: render on
-                // CPU ahead of the playhead instead.
-                onGpu = false;
               }
             }
             // A lane can claim while the L4 is still serving, then start

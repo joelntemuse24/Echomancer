@@ -1093,31 +1093,39 @@ export async function buildAndPersistFrozenScript(
       : prepYielding(jobId, input, loadedChapters);
   let outcome: PrepOutcome;
   try {
-    // Modal CPU prep first when eligible: the opening dispatch runs in its
-    // own container and is awaited, the full pack follows as a background
-    // dispatch. Dynamic import keeps the frozen-script module graph free
-    // of a static cycle through the CPU runner. Any Modal failure falls
-    // back to the local worker/yielding prep below with identical output.
-    const modalOutcome = await (async (): Promise<PrepOutcome | null> => {
-      if (prepWorkerDisabledForTests) return null;
-      const prep = await import("@/lib/cpu/prep-dispatch");
-      if (!prep.modalPrepEligible(input)) return null;
-      const modal = await prep.runModalPrep(jobId, input, loadedChapters);
-      return {
-        built: { speakable: modal.speakable, sections: modal.sections, rebuilt: true },
-        openingComplete: modal.openingComplete,
-        chaptersDoc: modal.chaptersDoc,
-        ...(modal.finishPack ? { fullPack: modal.finishPack } : {}),
-        ...(modal.fullChaptersDoc ? { fullChaptersDoc: modal.fullChaptersDoc } : {}),
-      };
-    })().catch(async (err: unknown) => {
-      console.warn(
-        `[Job ${jobId}] modal prep unavailable, local prep:`,
-        err instanceof Error ? err.message : err
-      );
-      return localPrep();
-    });
-    outcome = modalOutcome ?? (await localPrep());
+    // Window 0 always runs on this worker. When Modal CPU prep is eligible,
+    // only the background full-book pack is dispatched there, and only after
+    // the local opening is in hand. The background payload carries the same
+    // pack input, including kokoroSectionPlan, so the full pack stays an
+    // extension of the opening prefix. Dynamic import keeps the frozen-script
+    // module graph free of a static cycle through the CPU runner.
+    const local = await localPrep();
+    outcome = local;
+    if (!prepWorkerDisabledForTests && !local.openingComplete && local.fullPack) {
+      try {
+        const prep = await import("@/lib/cpu/prep-dispatch");
+        if (prep.modalPrepEligible(input)) {
+          const bg = prep.startModalBackgroundPrep(
+            jobId,
+            input,
+            loadedChapters,
+            local.windowed === true,
+            local.fullPack,
+            local.fullChaptersDoc
+          );
+          outcome = {
+            ...local,
+            fullPack: bg.finishPack,
+            ...(bg.fullChaptersDoc ? { fullChaptersDoc: bg.fullChaptersDoc } : {}),
+          };
+        }
+      } catch (err) {
+        console.warn(
+          `[Job ${jobId}] modal background prep unavailable, local pack:`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
   } catch (err) {
     lagMonitor?.disable();
     throw err;

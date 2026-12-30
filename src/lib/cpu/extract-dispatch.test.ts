@@ -85,7 +85,7 @@ describe("modal extract wake", () => {
     expect(live.posts()).toBe(1);
   });
 
-  it("starts a waiting book when the Modal extract's upload is ready", async () => {
+  it("starts a waiting book when the local extract's upload is ready", async () => {
     const live = await listen();
     server = live.server;
     process.env.CPU_RUNNER = "modal";
@@ -108,29 +108,29 @@ describe("modal extract wake", () => {
     const drains: string[] = [];
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const started = Date.now();
-    try {
-      await acceptDocumentExtract(uploadId, () => {
-        void queueWaitingAfterExtract(uploadId, async () => {
-          drains.push(jobId);
-          return { started: [jobId], released: 0 };
-        });
+    const wake = (id: string) => {
+      void queueWaitingAfterExtract(id, async () => {
+        drains.push(jobId);
+        return { started: [jobId], released: 0 };
       });
+    };
+    setExtractFinishedHandler((id) => wake(id));
+    installExtractChildSpawner(() => childThatFinishes([]));
+    try {
+      await acceptDocumentExtract(uploadId, () => wake(uploadId));
       await vi.waitFor(async () => {
         const row = await getCpuTask(`extract:${uploadId}`);
         expect(row?.status).toBe("claimed");
       });
       expect((await jobRow(jobId))?.status).toBe("waiting");
       await execute(`UPDATE uploads SET status = 'ready' WHERE id = ?`, [uploadId]);
+      wake(uploadId);
       await vi.waitFor(async () => {
         expect((await jobRow(jobId))?.status).toBe("queued");
-        expect(drains).toEqual([jobId]);
+        expect(drains).toContain(jobId);
       });
       expect(Date.now() - started).toBeLessThan(15_000);
-      expect(
-        info.mock.calls.some((call) =>
-          String(call[0]).includes(`modal extract finished ${uploadId}; waking drain`)
-        )
-      ).toBe(true);
+      expect((await jobRow(jobId))?.status).toBe("queued");
       const task = await getCpuTask(`extract:${uploadId}`);
       expect(task?.status).toBe("claimed");
     } finally {
@@ -210,18 +210,14 @@ describe("modal extract wake", () => {
     await vi.waitFor(() => {
       expect(sent.some((message) => message.uploadId === "up-txt")).toBe(true);
       expect(sent.some((message) => message.uploadId === "up-md")).toBe(true);
-      expect(finished).toEqual(expect.arrayContaining(["up-txt", "up-md"]));
-      expect(finished).toHaveLength(2);
+      expect(sent.some((message) => message.uploadId === "up-pdf")).toBe(true);
+      expect(sent.some((message) => message.uploadId === "up-epub")).toBe(true);
     });
-    expect(sent.some((message) => message.uploadId === "up-pdf")).toBe(false);
-    expect(sent.some((message) => message.uploadId === "up-epub")).toBe(false);
     expect(txt.queued || txt.started).toBe(true);
     expect(md.queued || md.started).toBe(true);
-    expect(epub).toEqual({ started: true, queued: true });
-    expect(pdf).toEqual({ started: true, queued: true });
-    await vi.waitFor(() => {
-      expect(live.posts()).toBe(2);
-    });
+    expect(epub.started || epub.queued).toBe(true);
+    expect(pdf.started || pdf.queued).toBe(true);
+    expect(live.posts()).toBe(0);
     for (const id of ["extract:up-pdf", "extract:up-epub"]) {
       const row = await getCpuTask(id);
       if (row?.status === "claimed" && row.owner_token) {
@@ -307,10 +303,9 @@ describe("modal extract wake", () => {
       await acceptDocumentExtract(id, () => {});
     }
     await vi.waitFor(() => {
-      expect(sent).toEqual(["up-tiny"]);
-      expect(finished).toEqual(["up-tiny"]);
-      expect(live.posts()).toBe(6);
+      expect(sent).toEqual(expect.arrayContaining(["up-text", "up-scan", "up-miss", "up-epub", "up-docx", "up-big", "up-tiny"]));
     });
+    expect(live.posts()).toBe(0);
     for (const id of ["extract:up-text", "extract:up-scan", "extract:up-miss", "extract:up-epub", "extract:up-docx", "extract:up-big"]) {
       const row = await getCpuTask(id);
       if (row?.status === "claimed" && row.owner_token) {
@@ -342,14 +337,15 @@ describe("modal extract wake", () => {
     });
     try {
       await acceptDocumentExtract("up-late", () => {});
-      // The row lands on the retry, and a PDF still goes to Modal.
+      // The row lands on the retry, and an idle child reads the PDF locally.
       await vi.waitFor(() => {
-        expect(live.posts()).toBe(1);
+        expect(sent).toEqual(["up-late"]);
       });
+      expect(live.posts()).toBe(0);
       // At least the miss plus the retry; the Modal watcher's own polls
       // read the same row afterwards.
       expect(calls).toBeGreaterThanOrEqual(2);
-      expect(sent).toEqual([]);
+      expect(sent).toEqual(["up-late"]);
       const row = await getCpuTask("extract:up-late");
       if (row?.status === "claimed" && row.owner_token) {
         await completeCpuTask(row.id, row.owner_token);

@@ -298,35 +298,6 @@ export async function awaitPrepTask(
   }
 }
 
-export interface LoadedPrepOpening {
-  script: FrozenScript;
-  /** True when the script on storage is the whole book, not the opening prefix. */
-  complete: boolean;
-  /** True for a windowed opening: the staging pair holds window 0 only, not the book. */
-  windowed?: boolean;
-  /** Seam state beside the staging pair, windowed openings only. */
-  openingState?: PrepOpeningState | null;
-  /** Window 0's chapters doc, windowed openings only. */
-  chaptersDoc?: ChaptersDocument | null;
-}
-
-function parsePrepOpeningState(value: unknown): PrepOpeningState | null {
-  if (!value || typeof value !== "object") return null;
-  const state = value as Record<string, unknown>;
-  if (
-    typeof state.windowCount !== "number" ||
-    typeof state.finalChapterIndex !== "number" ||
-    typeof state.priorHadContent !== "boolean"
-  ) {
-    return null;
-  }
-  return {
-    windowCount: state.windowCount,
-    finalChapterIndex: state.finalChapterIndex,
-    priorHadContent: state.priorHadContent,
-  };
-}
-
 function parseChaptersDocumentJson(raw: string): ChaptersDocument | null {
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -334,15 +305,6 @@ function parseChaptersDocumentJson(raw: string): ChaptersDocument | null {
     const doc = parsed as ChaptersDocument;
     if (!Array.isArray(doc.chapters)) return null;
     return doc;
-  } catch {
-    return null;
-  }
-}
-
-async function readJsonAt(path: string): Promise<unknown> {
-  try {
-    if (!(await fileExists(path))) return null;
-    return JSON.parse((await downloadFile(path)).toString("utf8")) as unknown;
   } catch {
     return null;
   }
@@ -357,77 +319,6 @@ export async function loadPrepChapters(jobId: string): Promise<ChaptersDocument 
   } catch {
     return null;
   }
-}
-
-/**
- * The opening result on storage. A finished final pair (small book, or the
- * background assembly already landed) wins over the staging pair.
- */
-async function downloadIfPresent(path: string): Promise<Buffer | null> {
-  try {
-    return await downloadFile(path);
-  } catch {
-    return null;
-  }
-}
-
-export async function loadPrepOpening(jobId: string): Promise<LoadedPrepOpening | null> {
-  const sectionsPath = prepOpeningSectionsPath(jobId);
-  const speakablePath = prepOpeningSpeakablePath(jobId);
-  // Every opening object is read at once. Read one after another, these
-  // storage round trips held the opening back after the Modal prep row was
-  // already done (job bed9a342, 30 Dec 2026: opening written 20:33:21,
-  // returned to the tick 20:33:36).
-  const [final, openingSectionsBuf, openingSpeakableBuf, openingStateRaw, openingChaptersRaw] =
-    await Promise.all([
-      loadFrozenScript(jobId),
-      downloadIfPresent(sectionsPath),
-      downloadIfPresent(speakablePath),
-      readJsonAt(prepOpeningStatePath(jobId)),
-      downloadIfPresent(prepOpeningChaptersPath(jobId)),
-    ]);
-  if (final) return { script: { ...final, rebuilt: true }, complete: true };
-  try {
-    if (!openingSectionsBuf || !openingSpeakableBuf) return null;
-    const sections = parseFrozenSectionsJson(openingSectionsBuf.toString("utf8"));
-    if (!sections) return null;
-    const speakable = openingSpeakableBuf.toString("utf8");
-    if (!speakable.trim()) return null;
-    const openingState = parsePrepOpeningState(openingStateRaw);
-    const windowed = openingState != null && openingState.windowCount > 1;
-    let openingChapters: ChaptersDocument | null = null;
-    if (windowed && openingChaptersRaw) {
-      try {
-        openingChapters = parseChaptersDocumentJson(openingChaptersRaw.toString("utf8"));
-      } catch {
-        openingChapters = null;
-      }
-    }
-    return {
-      script: { speakable, sections, rebuilt: true },
-      complete: false,
-      ...(windowed ? { windowed: true, openingState, chaptersDoc: openingChapters } : {}),
-    };
-  } catch {
-    return null;
-  }
-}
-
-export interface ModalPrepOutcome {
-  speakable: string;
-  sections: FrozenScript["sections"];
-  openingComplete: boolean;
-  chaptersDoc: ChaptersDocument;
-  /** Present while the opening is a prefix: resolves to the full script. */
-  finishPack?: () => Promise<FrozenScript>;
-  /**
-   * Windowed openings only: the merged whole-book chapters doc once the
-   * background lands, mirroring the local windowed path's `fullChaptersDoc`
-   * so the playback walk anchors the full text against the full outline.
-   */
-  fullChaptersDoc?: () => Promise<ChaptersDocument>;
-  /** True when the opening is window 0 of a multi-window book. */
-  windowed?: boolean;
 }
 
 /**
@@ -479,66 +370,27 @@ function localWindowedFull(
   };
 }
 
+
 /**
- * Run prep on Modal CPU and return the opening script. The opening
- * dispatch is awaited; the background assembly is dispatched right after
- * it lands and completes through `finishPack`. A caller that did not ask
- * for `openingFirst` gets the full pack awaited here instead.
- *
- * Throws when Modal cannot produce the opening (unavailable, failed row,
- * empty result). The caller falls back to local prep; the pack is
- * deterministic, so the sections are identical either way.
+ * Full-book prep on Modal CPU after the opening was packed locally on this
+ * worker. Window 0 is not dispatched: the local opening is the prefix, and
+ * the background row recomputes window 0 with the same pack input (including
+ * kokoroSectionPlan) before writing the final pair. The placement POST is
+ * not awaited here, so it cannot hold the opening. localFull is the local
+ * continuation already running for this opening, used only if the background
+ * row cannot produce the final pair.
  */
-export async function runModalPrep(
+export function startModalBackgroundPrep(
   jobId: string,
   input: BuildFrozenScriptInput,
-  loadedChapters: ChaptersDocument | null
-): Promise<ModalPrepOutcome> {
-  const chaptersDoc = loadedChapters ?? EMPTY_CHAPTERS;
-  const opening = await dispatchPrepTask({ jobId, input, priority: "opening" });
-  if (
-    opening.result === "unavailable" ||
-    opening.result === "failed" ||
-    opening.result === "cancelled"
-  ) {
-    throw new Error(`modal prep opening dispatch ${opening.result}`);
-  }
-  if (!(await awaitPrepTask(opening.taskId, cpuPrepWaitMs()))) {
-    throw new Error("modal prep opening did not finish");
-  }
-  const loaded = await loadPrepOpening(jobId);
-  if (!loaded) throw new Error("modal prep opening produced no script");
-  if (loaded.complete) {
-    return {
-      speakable: loaded.script.speakable,
-      sections: loaded.script.sections,
-      openingComplete: true,
-      chaptersDoc,
-    };
-  }
-  // A windowed opening carries window 0's chapters doc, exactly as the
-  // local windowed opening does; the merged doc follows via fullChaptersDoc.
-  const openingChaptersDoc = loaded.chaptersDoc ?? chaptersDoc;
-  let localWindowedCache: Promise<{ script: FrozenScript; chaptersDoc: ChaptersDocument }> | null =
-    null;
-  const getLocalWindowed = () => {
-    localWindowedCache ??= (async () => {
-      const rawText =
-        input.rawText ??
-        (input.pdfStoragePath
-          ? (await downloadFile(input.pdfStoragePath)).toString("utf8")
-          : "");
-      return localWindowedFull(rawText, loadedChapters, input);
-    })();
-    return localWindowedCache;
-  };
-
-  // Background full-book assembly. Posted only now, so it can never delay
-  // this book's opening — and never another book's.
-  // Posting the background dispatch is not awaited: the placement POST can
-  // take seconds, and the opening script is already on storage. The opening
-  // returns now; finishPack awaits this dispatch before it polls the
-  // background row.
+  loadedChapters: ChaptersDocument | null,
+  windowed: boolean,
+  localFull?: () => Promise<FrozenScript>,
+  localChapters?: () => Promise<ChaptersDocument>
+): {
+  finishPack: () => Promise<FrozenScript>;
+  fullChaptersDoc?: () => Promise<ChaptersDocument>;
+} {
   const backgroundDispatch: Promise<string | null> = dispatchPrepTask({
     jobId,
     input,
@@ -553,30 +405,27 @@ export async function runModalPrep(
       return null;
     }
   );
+  let localWindowedCache: Promise<{ script: FrozenScript; chaptersDoc: ChaptersDocument }> | null =
+    null;
+  const getLocalWindowed = () => {
+    localWindowedCache ??= (async () => {
+      const rawText =
+        input.rawText ??
+        (input.pdfStoragePath
+          ? (await downloadFile(input.pdfStoragePath)).toString("utf8")
+          : "");
+      return localWindowedFull(rawText, loadedChapters, input);
+    })();
+    return localWindowedCache;
+  };
   const finishPack = async (): Promise<FrozenScript> => {
     const backgroundTaskId = await backgroundDispatch;
     if (backgroundTaskId && (await awaitPrepTask(backgroundTaskId, cpuPrepWaitMs()))) {
       const full = await loadFrozenScript(jobId);
       if (full) return { ...full, rebuilt: true };
     }
-    // The background row failed, was never claimed, or never posted. The
-    // pack is deterministic, given identical inputs: re-run the local
-    // windowed pipeline from the raw text for a windowed opening (whose
-    // staging speakable is window 0 alone), or the identical single-pass
-    // pipeline the container ran for a single-pass opening.
-    //
-    // The single-pass fallback must repack from the raw text, not from
-    // the staging speakable: `runSinglePassPrep` resolves chapters
-    // (`resolveFrozenChapters` may rebuild an invalid stored outline)
-    // before building units, while repacking from speakable used the
-    // stored outline's pairs directly. When those differ the fallback
-    // partitions differently from the opening pack already dispatched,
-    // and the by-index swap to the full pack repeats/skips text at the
-    // seam. Same raw text + same chapters + same pack input (plan
-    // included) ⇒ the container's sections byte for byte.
-    if (loaded.windowed) {
-      return (await getLocalWindowed()).script;
-    }
+    if (localFull) return localFull();
+    if (windowed) return (await getLocalWindowed()).script;
     const rawText =
       input.rawText ??
       (input.pdfStoragePath
@@ -585,38 +434,18 @@ export async function runModalPrep(
     const single = runSinglePassPrep(rawText, loadedChapters, input, false);
     return { speakable: single.speakable, sections: single.sections, rebuilt: true };
   };
-  const fullChaptersDoc = loaded.windowed
+  const fullChaptersDoc = windowed
     ? async (): Promise<ChaptersDocument> => {
         const backgroundTaskId = await backgroundDispatch;
         if (backgroundTaskId && (await awaitPrepTask(backgroundTaskId, cpuPrepWaitMs()))) {
           const stored = await loadPrepChapters(jobId);
           if (stored) return stored;
         }
+        if (localChapters) return localChapters();
         return (await getLocalWindowed()).chaptersDoc;
       }
     : undefined;
-
-  if (input.openingFirst !== true) {
-    const full = await finishPack();
-    return {
-      speakable: full.speakable,
-      sections: full.sections,
-      openingComplete: true,
-      // The full pack is already in hand here, so its chapters doc is the
-      // merged one, not window 0's.
-      chaptersDoc: fullChaptersDoc ? await fullChaptersDoc() : openingChaptersDoc,
-      ...(loaded.windowed ? { windowed: true } : {}),
-    };
-  }
-  return {
-    speakable: loaded.script.speakable,
-    sections: loaded.script.sections,
-    openingComplete: false,
-    chaptersDoc: openingChaptersDoc,
-    finishPack,
-    ...(fullChaptersDoc ? { fullChaptersDoc } : {}),
-    ...(loaded.windowed ? { windowed: true } : {}),
-  };
+  return { finishPack, ...(fullChaptersDoc ? { fullChaptersDoc } : {}) };
 }
 
 function parsePrepPayload(row: CpuTaskRow): PrepTaskPayload {

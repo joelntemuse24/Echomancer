@@ -24,7 +24,7 @@ import {
 } from "@/lib/cpu/tasks";
 import { execute } from "@/lib/turso";
 import { getUploadById, type UploadRow } from "@/lib/turso/uploads";
-import { startNodeExtract } from "@/worker/node-extract";
+import { extractInflightCount, startNodeExtract } from "@/worker/node-extract";
 
 const STRUCTURED: ReadonlySet<DocumentFormat> = new Set([
   "pdf",
@@ -103,20 +103,34 @@ async function placementForUpload(uploadId: string): Promise<{
   if (cpuRunner() !== "modal") {
     return { onWorker: true, modalReason: null, retry: false };
   }
+  // Measured on Contabo, 30 Dec 2026: parsing 2701.epub took 4.3-5.6 s and
+  // 1661.epub 2.0-2.1 s; the same books' earlier local extracts finished in
+  // 7-13 s end to end. Modal structured extracts that evening spent 9-18 s
+  // queued and 6-9 s running, 16-27 s end to end. An idle warm child is
+  // therefore the faster first-audio path. A child already reading another
+  // upload would serialise this one, so that case stays on Modal, where
+  // each upload gets its own container.
+  if (extractInflightCount() === 0) {
+    return { onWorker: true, modalReason: null, retry: false };
+  }
   if (plainTextExtract(row)) {
     const bytes = Number(row.byte_size || 0);
-    if (bytes > LOCAL_PLAIN_TEXT_MAX_BYTES) {
-      return {
-        onWorker: false,
-        modalReason: `large plain text (${bytes} bytes)`,
-        retry: false,
-      };
+    if (bytes <= LOCAL_PLAIN_TEXT_MAX_BYTES) {
+      return { onWorker: true, modalReason: null, retry: false };
     }
-    return { onWorker: true, modalReason: null, retry: false };
+    return {
+      onWorker: false,
+      modalReason: `large plain text (${bytes} bytes) while the local extract child is busy`,
+      retry: false,
+    };
   }
   const format =
     row.format || detectFormat(row.file_name || "", row.content_type || undefined);
-  return { onWorker: false, modalReason: `structured ${format} extract`, retry: false };
+  return {
+    onWorker: false,
+    modalReason: `structured ${format} extract while the local extract child is busy`,
+    retry: false,
+  };
 }
 
 const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);
