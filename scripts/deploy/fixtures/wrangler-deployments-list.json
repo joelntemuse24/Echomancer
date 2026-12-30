@@ -1,0 +1,32 @@
+[
+  {
+    "id": "f22717dd-9add-453a-89c9-a4e95b53c299",
+    "source": "wrangler",
+    "strategy": "percentage",
+    "annotations": {
+      "workers/triggered_by": "deployment"
+    },
+    "versions": [
+      {
+        "version_id": "8e694ccf-46d6-44af-a1e2-ab41fe5bfd53",
+        "percentage": 100
+      }
+    ],
+    "created_on": "2026-10-03T23:12:33.619785Z"
+  },
+  {
+    "id": "b84d4e63-601b-4361-bb07-4fb69d78cc0d",
+    "source": "wrangler",
+    "strategy": "percentage",
+    "annotations": {
+      "workers/triggered_by": "deployment"
+    },
+    "versions": [
+      {
+        "version_id": "f6056e0e-4ccc-40e3-bb77-c40e84f27d54",
+        "percentage": 100
+      }
+    ],
+    "created_on": "2026-12-29T21:45:08.300985Z"
+  }
+]

@@ -1,0 +1,16 @@
+[
+  {
+    "version": "v18",
+    "time_deployed": "2026-12-25 13:57:19+00:00",
+    "client": "1.6.1",
+    "deployed_by": "ntemusejoel",
+    "commit": "0097ae6"
+  },
+  {
+    "version": "v17",
+    "time_deployed": "2026-12-23 10:58:47+00:00",
+    "client": "1.6.1",
+    "deployed_by": "ntemusejoel",
+    "commit": "2c0bf65"
+  }
+]

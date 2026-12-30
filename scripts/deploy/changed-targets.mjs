@@ -113,9 +113,21 @@ export function readLive(target, root = rootDir, { timeout = liveTimeout, comman
     if (!Array.isArray(rows)) throw invalidMetadata(label);
     if (!rows.length) return {};
     const row = rows[0]; // Modal returns the latest deployment first.
-    if (!isRecord(row) || typeof row.Version !== 'string' || !/^v\d+$/.test(row.Version) ||
-        !optionalLabel(row.Tag) || !optionalLabel(row.Commit)) throw invalidMetadata(label);
-    return { version: row.Version, tag: row.Tag ?? undefined, commit: row.Commit ?? undefined };
+    if (!isRecord(row)) throw invalidMetadata(label);
+    // Modal 1.6.1 emits lowercase keys and may omit `tag` entirely; accept the
+    // capitalised spellings too, but reject a row that disagrees with itself.
+    const field = (lowercase, capitalised) => {
+      const hasLowercase = Object.hasOwn(row, lowercase);
+      const hasCapitalised = Object.hasOwn(row, capitalised);
+      if (hasLowercase && hasCapitalised && row[lowercase] !== row[capitalised]) throw invalidMetadata(label);
+      return hasLowercase ? row[lowercase] : row[capitalised];
+    };
+    const version = field('version', 'Version');
+    const tag = field('tag', 'Tag');
+    const commit = field('commit', 'Commit');
+    if (typeof version !== 'string' || !/^v\d+$/.test(version) ||
+        !optionalLabel(tag) || !optionalLabel(commit)) throw invalidMetadata(label);
+    return { version, tag: tag ?? undefined, commit: commit ?? undefined };
   }
   if (target.kind !== 'cloudflare') throw new Error('Unsupported live metadata provider.');
   const options = { cwd: path.join(root, target.path), timeout };
