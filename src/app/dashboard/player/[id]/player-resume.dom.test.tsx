@@ -997,6 +997,61 @@ describe("player resume", () => {
     expect(document.body.textContent).toContain("Chapter Two · 2 of 2");
   });
 
+  it("opens a chapter on the section clock while ready but still preparing the download", async () => {
+    jobBody = {
+      ...threeSectionJob([
+        { index: 0, title: "Chapter One", startFraction: 0, startSeconds: 0 },
+        { index: 1, title: "Chapter Two", startFraction: 2 / 3, startSeconds: 200 },
+      ]),
+      status: "ready",
+      progress: 100,
+      current_section: 3,
+      audio_url: null,
+      download_preparing: true,
+      duration_seconds: 300,
+    };
+    await openPlayer();
+    const element = audio();
+    fireEvent.click(screen.getByRole("button", { name: "Next chapter" }));
+    await emit(element, "loadedmetadata");
+    await emit(element, "canplay");
+    await settle();
+    expect(element.src).toContain("0002.mp3");
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous chapter" }));
+    // Book time 0 must open section 0's file, not seek to 0s inside the
+    // section already loaded (the ready-status fallthrough).
+    expect(element.src).toContain("0000.mp3");
+    await emit(element, "loadedmetadata");
+    await settle();
+    expect(document.body.textContent).toContain("Chapter One · 1 of 2");
+  });
+
+  it("keeps play intent for a second seek after the first seek lands at loadedmetadata", async () => {
+    jobBody = threeSectionJob();
+    await openPlayer();
+    const element = audio();
+    const play = vi.fn(() => new Promise<void>(() => {}));
+    element.play = play;
+    fireEvent.click(screen.getByRole("button", { name: "Parts" }));
+    await act(async () => {
+      fireEvent.click(readyPartRows()[1]!);
+    });
+    // The tap issued play() on the loading part; metadata lands the seek
+    // and clears its pending seek before canplay (and its start) fires.
+    await emit(element, "loadedmetadata");
+    await settle();
+    expect(play.mock.calls.length).toBe(1);
+    expect(element.paused).toBe(true);
+
+    fireEvent.keyDown(screen.getByRole("slider"), { key: "End" });
+    // The second seek must still read the armed play intent and issue
+    // its own play() in this handler, not element.paused.
+    expect(play.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(element.src).toContain("0002.mp3");
+  });
+
   it("keeps playing after two quick seeks while the first file is still loading", async () => {
     jobBody = threeSectionJob();
     await openPlayer();

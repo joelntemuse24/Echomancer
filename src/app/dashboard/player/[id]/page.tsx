@@ -1770,8 +1770,17 @@ function PlayerPageInner({ id }: { id: string }) {
       clearNoticeIfHealthy();
       consumePending();
     };
+    // A pending seek whose target sits past the bytes loaded so far
+    // (storage slices) exits consumePending until the seekable range
+    // grows to cover it. Progress is that growth signal: without a retry
+    // here the pending seek strands — the clock stays pinned to its
+    // target while the element plays/finishes elsewhere.
+    const onProgress = () => {
+      consumePending();
+    };
 
     audio.addEventListener("canplay", onCanPlay);
+    audio.addEventListener("progress", onProgress);
     audio.addEventListener("seeked", onSeeked);
     audio.addEventListener("ended", onEnded);
     audio.addEventListener("play", onPlay);
@@ -1785,6 +1794,7 @@ function PlayerPageInner({ id }: { id: string }) {
       audio.removeEventListener("durationchange", onDurationChange);
       audio.removeEventListener("loadedmetadata", onLoadedMetadata);
       audio.removeEventListener("canplay", onCanPlay);
+      audio.removeEventListener("progress", onProgress);
       audio.removeEventListener("seeked", onSeeked);
       audio.removeEventListener("ended", onEnded);
       audio.removeEventListener("play", onPlay);
@@ -1817,7 +1827,13 @@ function PlayerPageInner({ id }: { id: string }) {
     }
     if (liveSeekInFlightRef.current) return !listenerPausedRef.current;
     if (endedAsIntent && audio.ended) return !listenerPausedRef.current;
-    return elementIsPlaying(audio);
+    // No seek is pending any more, but a play-after-load may still be
+    // armed: the previous seek landed at loadedmetadata (clearing its
+    // pending seek) while its canplay start has not fired yet, so the
+    // element is paused mid-start. That armed intent is the listener's
+    // intent — reading element.paused here would discard it and strand
+    // the next seek paused at its target.
+    return elementIsPlaying(audio) || playAfterLoadRef.current;
   };
 
   const pausePlayback = () => {
@@ -2455,7 +2471,12 @@ function PlayerPageInner({ id }: { id: string }) {
       seekLive(audio, targetSeconds, true);
       return;
     }
-    if (bookClock && job?.status !== "ready" && chapter.startSeconds != null) {
+    // On a section file the chapter time is book time, whatever the job
+    // status: while a ready book's joined file is still preparing it
+    // stays on the section/live path, and the generic branch below would
+    // set the book time as element seconds on that section file (clamped
+    // to its end, advancing a part instead of opening the chapter).
+    if (bookClock && chapter.startSeconds != null) {
       seekAbsolute(chapter.startSeconds, true);
       return;
     }
