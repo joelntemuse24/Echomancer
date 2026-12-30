@@ -293,7 +293,11 @@ function gpuFetch(opts: {
           // The container names the lexicon its phonemes came from. A take
           // without it is not stored, on either fleet.
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": voice === "drew" ? "G" : "fujisaki-v1",
+          ...(voice === "drew"
+            ? { "x-kokoro-prosody": "G" }
+            : voice === "arthur"
+              ? { "x-kokoro-prosody": "fujisaki-v1" }
+              : {}),
           ...(voice === "arthur"
             ? {
                 "x-kokoro-arthur-prosody": "track8p",
@@ -1025,8 +1029,8 @@ describe("Kokoro L4 handoff through the real tick", () => {
   });
 
   it("falls back to CPU, including section 0, when the first L4 call misses", async () => {
+    // Heart renders stock, so it falls back to ONNX CPU with Fujisaki on.
     pinOnnx();
-    process.env.KOKORO_FUJISAKI = "0";
     process.env.SOWELL_MAX_CONTAINERS = "16";
     await seedKokoroJob({ provider: "heart" });
     const cpu = await installCpuAdapter("heart");
@@ -1046,18 +1050,17 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpu.calls).toHaveLength(total);
     expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
     expect(gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)).toEqual([0]);
-    delete process.env.KOKORO_FUJISAKI;
   });
 
-  it("does not fall back to ONNX CPU when Fujisaki cannot run there", async () => {
-    // Heart (Esther) is a Fujisaki voice. Drew is not: only Drew Prosody G
-    // was added to the ONNX CPU fleet, so a Drew book may fall back there
-    // after an L4 miss, but a Fujisaki book must stay off ONNX CPU
-    // (`kokoroGpuRequiredForDrewProsody("heart")` -> `gpuRequired`).
+  it("does not fall back to ONNX CPU when Arthur's Fujisaki cannot run there", async () => {
+    // Arthur is the Fujisaki voice. Drew is not: only Drew Prosody G was
+    // added to the ONNX CPU fleet, so a Drew book may fall back there
+    // after an L4 miss, but Arthur must stay off ONNX CPU while Fujisaki
+    // is on (`kokoroGpuRequiredForDrewProsody("arthur")` -> `gpuRequired`).
     pinOnnx();
     process.env.KOKORO_FUJISAKI = "1";
-    await seedKokoroJob({ provider: "heart" });
-    const cpu = await installCpuAdapter("heart");
+    await seedKokoroJob({ provider: "arthur" });
+    const cpu = await installCpuAdapter("arthur");
     await stubConcat();
     const { gpuCalls } = gpuFetch({
       render: () =>
@@ -1578,7 +1581,6 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
   it("falls back to the local opener when the first L4 call misses", async () => {
     pinOnnx();
-    process.env.KOKORO_FUJISAKI = "0";
     process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
     await seedKokoroJob({ provider: "heart" });
     await stubConcat();
@@ -1855,7 +1857,6 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
   it("does not POST Modal after the lease is lost during the local opener", async () => {
     pinOnnx();
-    process.env.KOKORO_FUJISAKI = "0";
     process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
     await seedKokoroJob({ provider: "heart", text: SHORT_BOOK_TEXT });
     await stubConcat();

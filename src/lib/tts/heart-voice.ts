@@ -10,7 +10,6 @@
 
 import { KOKORO_PRONUNCIATION_SUFFIX } from "@/lib/tts/kokoro-pronunciation";
 import { kokoroLocalLoopbackAllowed } from "@/lib/tts/kokoro-local";
-import { kokoroFujisakiSuffix } from "@/lib/tts/kokoro-fujisaki";
 import { KOKORO_FAST_MP3_CACHE_SUFFIX } from "@/lib/tts/kokoro-master";
 
 export const HEART_CATALOG_VOICE_ID = "heart";
@@ -23,8 +22,9 @@ export const HEART_KOKORO_REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987";
  * American phonemes (`a`), so this key cannot collide with Arthur's British
  * take or with Drew's fine-tuned checkpoint key.
  */
-export function heartCacheVariant(env: NodeJS.ProcessEnv = process.env): string {
-  return `kokoro82m-a-${HEART_PROVIDER_VOICE_ID}-${HEART_KOKORO_REVISION.slice(0, 12)}${KOKORO_PRONUNCIATION_SUFFIX}${KOKORO_FAST_MP3_CACHE_SUFFIX}${kokoroFujisakiSuffix(env)}`;
+/** Heart renders the stock forward, so the key carries no prosody suffix. */
+export function heartCacheVariant(): string {
+  return `kokoro82m-a-${HEART_PROVIDER_VOICE_ID}-${HEART_KOKORO_REVISION.slice(0, 12)}${KOKORO_PRONUNCIATION_SUFFIX}${KOKORO_FAST_MP3_CACHE_SUFFIX}`;
 }
 export const HEART_CACHE_VARIANT = heartCacheVariant();
 export const HEART_MAX_CHARS = 2000;

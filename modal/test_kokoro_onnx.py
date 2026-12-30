@@ -343,6 +343,27 @@ def test_drew_prosody_g_refuses_missing_graphs(monkeypatch) -> None:
         assert single.calls == []
 
 
+def test_leftover_fujisaki_for_heart_renders_stock_and_arthur_is_refused(monkeypatch) -> None:
+    import numpy as np
+
+    import onnx_engine as mod
+
+    engine, _drew_single = _drew_g_engine(mod, np, pre=None, dec=None)
+    engine._stock = _FakeSession(
+        ["input_ids", "style", "speed"],
+        lambda feeds: [np.full((24000,), 0.1, dtype=np.float32)],
+    )
+    engine._packs["af_heart"] = np.zeros((510, 1, 4), dtype=np.float32)
+    wav, report = engine.speak(
+        "Is the harbor quiet?", voice="af_heart", speed=1.0, prosody="fujisaki-v1"
+    )
+    assert len(wav) > 1000
+    assert report["prosody"] is None
+    assert report["voice"] == "af_heart"
+    with pytest.raises(OnnxEngineError, match="fujisaki-v1 needs KOKORO_RUNTIME=torch"):
+        engine.speak("Is the harbor quiet?", voice="arthur", speed=1.0, prosody="fujisaki-v1")
+
+
 def test_block_torch_import_is_reversible(monkeypatch) -> None:
     monkeypatch.delenv("KOKORO_ONNX_ALLOW_TORCH", raising=False)
     prior = sys.modules.get("torch", "missing")

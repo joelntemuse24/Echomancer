@@ -16,15 +16,14 @@ import {
 } from "@/lib/tts/kokoro-local";
 import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { SOWELL_CATALOG_VOICE_ID } from "@/lib/tts/sowell-id";
-import { kokoroFujisakiSuffix } from "@/lib/tts/kokoro-fujisaki";
 import { KOKORO_FAST_MP3_CACHE_SUFFIX } from "@/lib/tts/kokoro-master";
 
 export { SOWELL_CATALOG_VOICE_ID };
 export const SOWELL_PACK_SHA256 =
   "a9fa4422864e0048d035ead9ad6a304170f73aec409271903b05c9a789c7510d";
 /** Cache identity. The pack hash is in it so another file cannot replay. */
-export function sowellCacheVariant(env: NodeJS.ProcessEnv = process.env): string {
-  return `sowell-kokoro82m-v1_0-${SOWELL_PACK_SHA256.slice(0, 12)}${KOKORO_PRONUNCIATION_SUFFIX}${KOKORO_FAST_MP3_CACHE_SUFFIX}${kokoroFujisakiSuffix(env)}`;
+export function sowellCacheVariant(): string {
+  return `sowell-kokoro82m-v1_0-${SOWELL_PACK_SHA256.slice(0, 12)}${KOKORO_PRONUNCIATION_SUFFIX}${KOKORO_FAST_MP3_CACHE_SUFFIX}`;
 }
 export const SOWELL_CACHE_VARIANT = sowellCacheVariant();
 /**

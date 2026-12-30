@@ -62,9 +62,8 @@ beforeEach(async () => {
   process.env.TTS_SECTION_QA_ENABLED = "0";
   process.env.KOKORO_RUNTIME = "onnx";
   process.env.KOKORO_LOCAL_OPENER_URL = "http://127.0.0.1:8794";
-  // These cases cover the opener rollback. Fujisaki stays on the L4.
+  // Heart renders stock, so the opener serves it with Fujisaki on.
   // Drew never uses the opener: Prosody G is always on.
-  process.env.KOKORO_FUJISAKI = "0";
 });
 
 afterEach(() => {

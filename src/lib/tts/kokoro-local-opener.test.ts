@@ -101,6 +101,20 @@ describe("Kokoro local opener", () => {
       kokoroLocalOpenerSkipReason("drew", health, { ...ENV, KOKORO_FUJISAKI: undefined })
     ).toBe(drewSkip);
     expect(kokoroLocalOpenerSkipReason("heart", health, ENV)).toBeNull();
+    // Fujisaki is Arthur-only: Heart and Walter may use the opener while
+    // it is on; Arthur may not, because ONNX cannot edit F0.
+    expect(
+      kokoroLocalOpenerSkipReason("heart", health, { ...ENV, KOKORO_FUJISAKI: undefined })
+    ).toBeNull();
+    expect(
+      kokoroLocalOpenerSkipReason("sowell", { ...health, voices: ["af_heart", "am_sowell"] }, {
+        ...ENV,
+        KOKORO_FUJISAKI: undefined,
+      })
+    ).toBeNull();
+    expect(
+      kokoroLocalOpenerSkipReason("arthur", health, { ...ENV, KOKORO_FUJISAKI: undefined })
+    ).toBe("prosody");
     expect(kokoroLocalOpenerSkipReason("arthur", health, ENV)).toBeNull();
     expect(kokoroLocalOpenerSkipReason("sowell", health, ENV)).toBe("voice-missing");
     expect(
@@ -184,7 +198,6 @@ describe("Kokoro local opener", () => {
         "x-kokoro-voice": "af_heart",
         "x-kokoro-runtime": "onnx",
         "x-kokoro-pronunciation": "lex1",
-        "x-kokoro-prosody": "fujisaki-v1",
       });
       res.end(wavBody());
     });

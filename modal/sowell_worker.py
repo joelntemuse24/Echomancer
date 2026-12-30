@@ -12,7 +12,7 @@ Runtime (Nov 2026). ``KOKORO_RUNTIME`` is read at deploy time:
   a request, not an OOM guard (``ONNX_MEMORY_MB``). Drew's graphs are exported once into
   his volume: ``modal run modal/sowell_worker.py::export_drew_onnx``.
   Drew Prosody G runs on the two-stage export (F0 edited in numpy between
-  the pre and dec graphs). Fujisaki still needs the torch runtime.
+  the pre and dec graphs). Arthur's Fujisaki still needs the torch runtime.
 
 Mastering. A request may carry ``master`` (the recipe the worker builds in
 ``src/lib/tts/kokoro-master.ts``). The container then returns the podcast-
@@ -406,14 +406,15 @@ class Speaker:
                 {"ok": False, "error": "prosody is not supported"},
                 status_code=400,
             )
-        from prosody_rules import drew_request_prosody
+        from prosody_rules import fujisaki_request_prosody
 
-        remapped = drew_request_prosody(voice, None if raw_prosody is None else prosody)
+        remapped = fujisaki_request_prosody(voice, None if raw_prosody is None else prosody)
         prosody = "" if remapped is None else remapped
         if prosody and self.runtime == "onnx":
-            # Drew G runs on ONNX via the two-stage export. Fujisaki (every
-            # voice) and Arthur G still edit tensors this graph does not
-            # expose, so they stay torch-only.
+            # Drew G runs on ONNX via the two-stage export. Arthur's
+            # Fujisaki and Arthur G still edit tensors this graph does not
+            # expose, so they stay torch-only. A leftover Fujisaki request
+            # for Heart or Walter was remapped to stock above.
             if not (prosody == "G" and voice == DREW_VOICE_ID):
                 needed = (
                     "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"

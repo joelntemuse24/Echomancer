@@ -1,10 +1,11 @@
 /**
- * Fujisaki prosody for Arthur, Heart, and Walter. Drew stays on Prosody G.
- * The torch forward edits F0 and pred_dur before the decoder. ONNX cannot:
- * the exported graph returns waveform and duration only.
+ * Fujisaki prosody for Arthur only. Drew stays on Prosody G; Heart and
+ * Walter render the stock forward on every fleet. The torch forward edits
+ * F0 and pred_dur before the decoder. ONNX cannot: the exported graph
+ * returns waveform and duration only.
  *
- * On unless `KOKORO_FUJISAKI` is `0`, `false`, `off`, or `no`. That rollback
- * restores Arthur's Track 8 path and stock Heart and Walter.
+ * On for Arthur unless `KOKORO_FUJISAKI` is `0`, `false`, `off`, or `no`.
+ * That rollback restores Arthur's Track 8 path.
  */
 
 export const KOKORO_FUJISAKI_ID = "fujisaki-v1";
@@ -22,20 +23,9 @@ export function kokoroFujisakiEnabled(env: FujisakiEnv = process.env): boolean {
   return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
 }
 
-/** Request field. Omitted on rollback so an older container stays on its previous forward. */
-export function kokoroFujisakiField(
-  env: FujisakiEnv = process.env
-): typeof KOKORO_FUJISAKI_ID | undefined {
-  return kokoroFujisakiEnabled(env) ? KOKORO_FUJISAKI_ID : undefined;
-}
-
-export function kokoroFujisakiSuffix(env: FujisakiEnv = process.env): string {
-  return kokoroFujisakiEnabled(env) ? KOKORO_FUJISAKI_SUFFIX : "";
-}
-
 /**
- * ONNX cannot apply Fujisaki. A CPU fallback in that state would either
- * refuse the request or, on an older image, speak stock audio.
+ * ONNX cannot apply Arthur's Fujisaki. A CPU fallback in that state would
+ * either refuse the request or, on an older image, speak stock audio.
  */
 export function kokoroFujisakiCpuBlocked(env: FujisakiEnv = process.env): boolean {
   const runtime = (env.KOKORO_RUNTIME ?? "").trim().toLowerCase();
@@ -45,7 +35,7 @@ export function kokoroFujisakiCpuBlocked(env: FujisakiEnv = process.env): boolea
 export const KOKORO_FUJISAKI_CPU_BLOCKED =
   "Kokoro Fujisaki prosody needs the L4 or KOKORO_RUNTIME=torch";
 
-/** Null when the response carries the Fujisaki proof header. */
+/** Null when Arthur's response carries the Fujisaki proof header. */
 export function kokoroFujisakiMismatch(
   headers: { get(name: string): string | null },
   env: FujisakiEnv = process.env

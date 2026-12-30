@@ -303,7 +303,9 @@ class SowellEngine:
 
         ``prosody=""`` is the stock forward. Drew otherwise speaks Prosody G,
         including a missing field and a leftover ``fujisaki-v1`` request.
-        ``prosody=None`` is the CLI: Drew is G, and the other voices read
+        Fujisaki is Arthur-only: Heart and Walter render stock even on a
+        leftover ``fujisaki-v1`` request. ``prosody=None`` is the CLI: Drew
+        is G, Arthur reads the Fujisaki env, and the other voices read
         their own flags.
         """
         started = time.perf_counter()
@@ -437,7 +439,7 @@ class SowellEngine:
         if len(cleaned) > MAX_CHARS:
             raise PackError(f"{len(cleaned)} characters exceeds the {MAX_CHARS} cap")
         prosody = drew_request_prosody(voice, prosody)
-        use_fujisaki = _wants_fujisaki(prosody)
+        use_fujisaki = _wants_fujisaki(voice, prosody)
         if not use_fujisaki:
             # Rollback keeps the previous single stream. Paragraph marks are
             # only a duration tier on the Fujisaki forward.
@@ -594,12 +596,16 @@ class SowellEngine:
         return audio, joined, first_audio, chunk_seconds, prosody_name
 
 
-def _wants_fujisaki(prosody: str | None) -> bool:
-    """The request field decides. ``None`` is the CLI and reads the env.
+def _wants_fujisaki(voice: str, prosody: str | None) -> bool:
+    """Arthur only. The request field decides; ``None`` is the CLI and reads the env.
 
     ``""`` forces the previous forward, so a rollback request cannot pick
-    up Fujisaki from the container environment.
+    up Fujisaki from the container environment. A leftover
+    ``fujisaki-v1`` for any other voice renders stock and reports no
+    Fujisaki prosody.
     """
+    if voice != ARTHUR_VOICE_ID:
+        return False
     if prosody == FUJISAKI_ID:
         return True
     if prosody is None:

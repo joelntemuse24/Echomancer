@@ -109,6 +109,26 @@ class ResidentRuntime(unittest.TestCase):
         self.assertEqual(eng.init_count, 1)
 
 
+class FujisakiGate(unittest.TestCase):
+    """Fujisaki is Arthur-only in the torch engine, whatever the request says."""
+
+    def test_only_arthur_wants_fujisaki(self) -> None:
+        from unittest.mock import patch
+
+        wants = engine_module._wants_fujisaki
+        with patch.dict(os.environ, {"KOKORO_FUJISAKI": "1"}):
+            self.assertTrue(wants("arthur", "fujisaki-v1"))
+            self.assertTrue(wants("arthur", None))
+            self.assertFalse(wants("arthur", ""))
+            self.assertFalse(wants("af_heart", "fujisaki-v1"))
+            self.assertFalse(wants("af_heart", None))
+            self.assertFalse(wants("am_sowell", "fujisaki-v1"))
+            self.assertFalse(wants("am_sowell", None))
+            self.assertFalse(wants("drew", "fujisaki-v1"))
+        with patch.dict(os.environ, {"KOKORO_FUJISAKI": "0"}):
+            self.assertFalse(wants("arthur", None))
+
+
 class DrewSpeedMultiply(unittest.TestCase):
     """1.0 is applied once, in `_render_locked`, and only for Drew."""
 

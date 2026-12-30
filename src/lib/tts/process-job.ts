@@ -2651,14 +2651,15 @@ async function runClaimedTick(
    * still cold, sections render on the warm CPU fleet and the GPU takes
    * over as soon as its warm answers. A hard L4 miss falls back to the
    * local opener and the CPU fleet, except when the CPU fleet cannot speak
-   * the same prosody. Fujisaki on an ONNX CPU fleet stays on the L4, as do
-   * Arthur Prosody G on rollback and Drew G when its ONNX two-stage graphs
-   * are marked absent (`DREW_ONNX_PROSODY_G=0`).
+   * the same prosody. Arthur's Fujisaki on an ONNX CPU fleet stays on the
+   * L4, as do Arthur Prosody G on rollback and Drew G when its ONNX
+   * two-stage graphs are marked absent (`DREW_ONNX_PROSODY_G=0`). Heart and
+   * Walter render stock, so they may fall back to ONNX CPU.
    */
   const gpuEligible = kokoroBook && kokoroGpuEnabled();
-  // ONNX CPU cannot apply Fujisaki (or Drew G when disabled above). When
-  // the L4 is configured, a miss stays on the L4 instead of POSTing a
-  // contour the CPU fleet refuses.
+  // ONNX CPU cannot apply Arthur's Fujisaki (or Drew G when disabled
+  // above). When the L4 is configured, a miss stays on the L4 instead of
+  // POSTing a contour the CPU fleet refuses.
 
   const gpuRequired = kokoroGpuRequiredForDrewProsody(providerId);
   let gpuGaveUp = false;
@@ -5189,9 +5190,7 @@ async function runClaimedTick(
                       ? DREW_PROSODY_CPU_BLOCKED
                       : kokoroFujisakiCpuBlocked()
                         ? KOKORO_FUJISAKI_CPU_BLOCKED
-                        : providerId === "arthur"
-                          ? ARTHUR_PROSODY_CPU_BLOCKED
-                          : DREW_PROSODY_CPU_BLOCKED,
+                        : ARTHUR_PROSODY_CPU_BLOCKED,
                 },
                 store: async () => {},
               };
@@ -5216,9 +5215,7 @@ async function runClaimedTick(
                           ? DREW_PROSODY_CPU_BLOCKED
                           : kokoroFujisakiCpuBlocked()
                             ? KOKORO_FUJISAKI_CPU_BLOCKED
-                            : providerId === "arthur"
-                              ? ARTHUR_PROSODY_CPU_BLOCKED
-                              : DREW_PROSODY_CPU_BLOCKED,
+                            : ARTHUR_PROSODY_CPU_BLOCKED,
                     },
                     store: async () => {},
                   };
@@ -5238,9 +5235,7 @@ async function runClaimedTick(
                             ? DREW_PROSODY_CPU_BLOCKED
                             : kokoroFujisakiCpuBlocked()
                               ? KOKORO_FUJISAKI_CPU_BLOCKED
-                              : providerId === "arthur"
-                                ? ARTHUR_PROSODY_CPU_BLOCKED
-                                : DREW_PROSODY_CPU_BLOCKED,
+                              : ARTHUR_PROSODY_CPU_BLOCKED,
                       },
                       store: async () => {},
                     };

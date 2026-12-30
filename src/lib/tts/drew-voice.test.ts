@@ -159,8 +159,9 @@ describe("Drew identity", () => {
     expect(drewCacheVariant()).not.toContain("-fujisaki1");
   });
 
-  it("keeps Drew on Prosody G while Fujisaki stays on for the other Kokoro voices", () => {
+  it("keeps Drew on Prosody G and Fujisaki on Arthur only", () => {
     const sowell = takehomeCacheVariant("sowell", "sowell");
+    const heart = takehomeCacheVariant("heart", "heart");
     const arthur = takehomeCacheVariant("arthur", "arthur");
     process.env.DREW_PROSODY_RULES = "0";
     process.env.KOKORO_FUJISAKI = "1";
@@ -169,6 +170,9 @@ describe("Drew identity", () => {
       expect(takehomeCacheVariant("drew", "drew")).toBe(`${DREW_CACHE_VARIANT}-prosodyG`);
       expect(DREW_PROSODY_G_SUFFIX).toBe("-prosodyG");
       expect(takehomeCacheVariant("sowell", "sowell")).toBe(sowell);
+      expect(takehomeCacheVariant("sowell", "sowell")).not.toContain("-fujisaki1");
+      expect(takehomeCacheVariant("heart", "heart")).toBe(heart);
+      expect(takehomeCacheVariant("heart", "heart")).not.toContain("-fujisaki1");
       expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthur);
       expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-fujisaki1$/);
       expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("-prosodyG");
