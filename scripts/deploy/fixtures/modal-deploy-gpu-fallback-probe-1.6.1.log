@@ -1,0 +1,15 @@
+✓ Created objects.
+├── ✓ Uploaded /tmp/ech220-cifix-probe/probe.py
+├── ✓ Created Function GpuSpeaker.*.
+├── ✓ Created Function SingleSpeaker.*.
+│   └── SingleSpeaker.speak -> 
+│       https://ntemusejoel--ech220-cifix-parser-probe-singlespeaker-speak.us-ea
+│       st.modal.run (unauthenticated)
+└── ✓ Created Function CpuSpeaker.*.
+    └── CpuSpeaker.speak -> 
+        https://ntemusejoel--ech220-cifix-parser-probe-cpuspeaker-speak.us-east.
+        modal.run (unauthenticated)
+✓ App deployed in 1.326s! 🎉
+
+View Deployment: 
+https://modal.com/apps/ntemusejoel/main/deployed/ech220-cifix-parser-probe

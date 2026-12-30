@@ -394,7 +394,7 @@ export async function overlayPlaybackChapters(
   return overlay.chapters;
 }
 
-const overlayRefreshInFlight = new Set<string>();
+const overlayRefreshInFlight = new Map<string, Promise<void>>();
 const overlayRetryAfter = new Map<string, number>();
 const OVERLAY_RETRY_MS = 10 * 60 * 1000;
 let overlayScanInFlight = false;
@@ -404,9 +404,29 @@ let overlayScanInFlight = false;
  * container exits when its task ends, so the overlay cannot live there.
  * A ready book that still has no overlay is retried by the worker drain.
  */
-export async function refreshChapterOverlayForJob(jobId: string): Promise<void> {
-  if (overlayRefreshInFlight.has(jobId)) return;
-  overlayRefreshInFlight.add(jobId);
+export function refreshChapterOverlayForJob(jobId: string): Promise<void> {
+  if (overlayRefreshInFlight.has(jobId)) return Promise.resolve();
+  const refresh = runChapterOverlayRefreshForJob(jobId).finally(() => {
+    if (overlayRefreshInFlight.get(jobId) === refresh) {
+      overlayRefreshInFlight.delete(jobId);
+    }
+  });
+  overlayRefreshInFlight.set(jobId, refresh);
+  return refresh;
+}
+
+/**
+ * Wait for detached overlay refreshes to settle. The tick that finishes a
+ * book does not await its overlay, so a short-lived caller (a test worker)
+ * drains them here instead of logging past its own teardown.
+ */
+export async function flushPendingChapterOverlayRefreshes(): Promise<void> {
+  while (overlayRefreshInFlight.size > 0) {
+    await Promise.all([...overlayRefreshInFlight.values()]);
+  }
+}
+
+async function runChapterOverlayRefreshForJob(jobId: string): Promise<void> {
   const log = (message: string) => console.log(message);
   try {
     const row = await queryOne<{
@@ -469,8 +489,6 @@ export async function refreshChapterOverlayForJob(jobId: string): Promise<void> 
     log(
       `[Job ${jobId}] chapter overlay skipped: ${err instanceof Error ? err.message : err}`
     );
-  } finally {
-    overlayRefreshInFlight.delete(jobId);
   }
 }
 

@@ -6,6 +6,7 @@ import { flushDeferredWrites } from "@/lib/async-write";
 import { startFishHttpStream } from "./fish";
 import { resolveCloneProviderPin } from "@/lib/tts/clone-provider-pin";
 import {
+  adaptiveOmniVoiceBatchRows,
   omnivoiceBatchRows,
   omnivoiceMissLimit,
   omnivoiceTimeoutHoldSec,
@@ -67,6 +68,71 @@ describe("OmniVoice is the default clone engine", () => {
     expect(omnivoiceBatchRows({} as NodeJS.ProcessEnv)).toBe(6);
     expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "99" } as NodeJS.ProcessEnv)).toBe(8);
     expect(omnivoiceBatchRows({ OMNIVOICE_BATCH_SIZE: "3" } as NodeJS.ProcessEnv)).toBe(3);
+  });
+
+  it("sizes later calls by buffered audio, keeping the opening alone", () => {
+    const rows = (opts: Parameters<typeof adaptiveOmniVoiceBatchRows>[0]) =>
+      adaptiveOmniVoiceBatchRows(opts);
+
+    // The opening dispatches render the section the listener is waiting on
+    // alone, whatever the buffer or the measured speed.
+    expect(rows({ opening: true, bufferedAheadSec: 600, measuredSecPerSection: 0.1 })).toBe(1);
+    expect(rows({ opening: true, bufferedAheadSec: 600, measuredSecPerSection: null })).toBe(1);
+
+    // Nothing measured yet in this chain: an unmeasured render speed
+    // widens nothing, and a non-positive measurement is not a measurement.
+    expect(rows({ opening: false, bufferedAheadSec: 600, measuredSecPerSection: null })).toBe(1);
+    expect(rows({ opening: false, bufferedAheadSec: 600, measuredSecPerSection: 0 })).toBe(1);
+    expect(rows({ opening: false, bufferedAheadSec: 600, measuredSecPerSection: -3 })).toBe(1);
+    expect(
+      rows({ opening: false, bufferedAheadSec: 600, measuredSecPerSection: Number.NaN })
+    ).toBe(1);
+
+    // No buffer ahead of the playhead: one row, so whatever is missing
+    // lands as soon as its own render finishes.
+    expect(rows({ opening: false, bufferedAheadSec: 0, measuredSecPerSection: 10 })).toBe(1);
+    expect(rows({ opening: false, bufferedAheadSec: -12, measuredSecPerSection: 10 })).toBe(1);
+    expect(
+      rows({ opening: false, bufferedAheadSec: Number.NaN, measuredSecPerSection: 10 })
+    ).toBe(1);
+
+    // The Moby-Dick case: 48 s buffered at 10 s measured per section is two
+    // rows — Math.floor(48 * 0.5 / 10) — where the fixed six-row page
+    // (~60 s) would have stalled playback.
+    expect(rows({ opening: false, bufferedAheadSec: 48, measuredSecPerSection: 10 })).toBe(2);
+    // The 0.5 factor is a floor, not a round: 49 s still buys two rows and
+    // 39.9 s buys one, while exactly 40 s buys two.
+    expect(rows({ opening: false, bufferedAheadSec: 49, measuredSecPerSection: 10 })).toBe(2);
+    expect(rows({ opening: false, bufferedAheadSec: 39.9, measuredSecPerSection: 10 })).toBe(1);
+    expect(rows({ opening: false, bufferedAheadSec: 40, measuredSecPerSection: 10 })).toBe(2);
+    // Fractional measured speeds divide the same way.
+    expect(rows({ opening: false, bufferedAheadSec: 10, measuredSecPerSection: 2.5 })).toBe(2);
+    // A tiny buffer never rounds down to zero rows.
+    expect(rows({ opening: false, bufferedAheadSec: 1, measuredSecPerSection: 10 })).toBe(1);
+
+    // Once the buffer is deep enough the width reaches the page default,
+    // and an explicit cap binds below it.
+    expect(rows({ opening: false, bufferedAheadSec: 120, measuredSecPerSection: 10 })).toBe(6);
+    expect(rows({ opening: false, bufferedAheadSec: 10_000, measuredSecPerSection: 1 })).toBe(6);
+    expect(
+      rows({
+        opening: false,
+        bufferedAheadSec: 10_000,
+        measuredSecPerSection: 1,
+        maxBatchRows: 3,
+      })
+    ).toBe(3);
+    expect(
+      rows({
+        opening: false,
+        bufferedAheadSec: 10_000,
+        measuredSecPerSection: 1,
+        maxBatchRows: 0,
+      })
+    ).toBe(1);
+    // The default cap follows the configured page size.
+    vi.stubEnv("OMNIVOICE_BATCH_SIZE", "4");
+    expect(rows({ opening: false, bufferedAheadSec: 10_000, measuredSecPerSection: 1 })).toBe(4);
   });
 
   it("posts the reference, the transcript, and the section text", async () => {
