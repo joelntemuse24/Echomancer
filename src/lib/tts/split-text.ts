@@ -140,7 +140,7 @@ export function isLayoutNoiseBlock(block: string): boolean {
   return false;
 }
 
-type BookUnit =
+export type BookUnit =
   | { kind: "heading"; text: string; title?: string }
   | { kind: "para"; text: string };
 
@@ -178,15 +178,20 @@ function foldedHeadingMatches(blockKey: string, keys: string[]): boolean {
 /** How many outline entries may be skipped when one is missing from the text. */
 const FORCED_CHAPTER_LOOKAHEAD = 12;
 
+type ForcedHeadingPlan = { flags: boolean[]; titles: (string | undefined)[] };
+
 /**
  * Walk the stored outline in order against the paragraphs. Returns null when
  * under half the outline matched — the outline then describes another text
  * (stale chapters.json) and heading detection is the safer source.
+ *
+ * Yields periodically so the main-thread fallback can turn the loop between
+ * block batches; the walk order and state are unchanged.
  */
-function forcedHeadingPlan(
+function* forcedHeadingPlanSteps(
   blocks: string[],
   chapters: { match: string; title: string }[]
-): { flags: boolean[]; titles: (string | undefined)[] } | null {
+): Generator<void, ForcedHeadingPlan | null, void> {
   const flags: boolean[] = new Array(blocks.length).fill(false);
   const titles: (string | undefined)[] = new Array(blocks.length).fill(undefined);
   const blockKeyCache = new Map<string, string>();
@@ -208,6 +213,7 @@ function forcedHeadingPlan(
   let next = 0;
   let matched = 0;
   for (let i = 0; i < blocks.length && next < chapters.length; i++) {
+    if (i % 16 === 0) yield;
     if (isContentsEntryLine(blocks[i]!)) continue;
     // A contents row is an outline label whose next block is another
     // outline label. The body heading is the one followed by prose, so a
@@ -250,21 +256,27 @@ function forcedHeadingPlan(
   return matched >= needed ? { flags, titles } : null;
 }
 
-function bookUnits(
+/**
+ * The same units as the synchronous packer, yielding between block batches so
+ * a main-thread fallback does not hold the loop for the whole book. Heading
+ * detection itself is unchanged and still runs over every block.
+ */
+function* bookUnitsSteps(
   text: string,
   chapters?: { match: string; title: string }[]
-): BookUnit[] {
+): Generator<void, BookUnit[], void> {
   const normalized = normalizeBookText(text);
   if (!normalized) return [];
 
   const rawBlocks = normalized.split(/\n\s*\n/);
   const cleaned: string[] = [];
-  for (const raw of rawBlocks) {
-    const block = raw.replace(/[^\S\n]+/g, " ").replace(/\n/g, " ").trim();
+  for (let i = 0; i < rawBlocks.length; i++) {
+    if (i % 64 === 0) yield;
+    const block = rawBlocks[i]!.replace(/[^\S\n]+/g, " ").replace(/\n/g, " ").trim();
     if (!block || isLayoutNoiseBlock(block)) continue;
     cleaned.push(block);
   }
-  const forced = chapters?.length ? forcedHeadingPlan(cleaned, chapters) : null;
+  const forced = chapters?.length ? yield* forcedHeadingPlanSteps(cleaned, chapters) : null;
   const detected = forced?.flags ?? playbackHeadingFlags(cleaned);
   const flags = narrationHeadingFlags(cleaned, detected, forced?.titles);
   const units: BookUnit[] = [];
@@ -277,6 +289,40 @@ function bookUnits(
   }
 
   return units;
+}
+
+function bookUnits(
+  text: string,
+  chapters?: { match: string; title: string }[]
+): BookUnit[] {
+  const steps = bookUnitsSteps(text, chapters);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** Units for packing `text` (already front-matter stripped by the caller). */
+export function buildBookUnits(
+  text: string,
+  chapters?: { match: string; title: string }[]
+): BookUnit[] {
+  return bookUnits(text, chapters);
+}
+
+/** {@link buildBookUnits} with event-loop turns between block batches. */
+export async function buildBookUnitsYielding(
+  text: string,
+  chapters?: { match: string; title: string }[]
+): Promise<BookUnit[]> {
+  const steps = bookUnitsSteps(text, chapters);
+  let step = steps.next();
+  while (!step.done) {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    step = steps.next();
+  }
+  return step.value;
 }
 
 function splitSentences(para: string): string[] {
@@ -522,7 +568,35 @@ export async function packSpeakableSectionsYielding(
   maxChars: number,
   opts?: SplitTextOptions
 ): Promise<FrozenSection[]> {
-  const steps = packSpeakableSectionSteps(text, maxChars, opts);
+  const source =
+    opts?.skipFrontMatter === false ? text : stripNarrationFrontMatter(text);
+  const units = await buildBookUnitsYielding(source, opts?.chapters);
+  return packSpeakableSectionsFromUnitsYielding(units, maxChars, opts);
+}
+
+/**
+ * Pack prebuilt units. The caller built them from the front-matter-stripped
+ * text with {@link buildBookUnits}, so no second strip runs here. Opening and
+ * full packs from the same units share one heading pass.
+ */
+export function packSpeakableSectionsFromUnits(
+  units: BookUnit[],
+  maxChars: number,
+  opts?: SplitTextOptions
+): FrozenSection[] {
+  const steps = packUnitsSteps(units, packParams(maxChars, opts), opts);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** {@link packSpeakableSectionsFromUnits} with event-loop turns in the pack loop. */
+export async function packSpeakableSectionsFromUnitsYielding(
+  units: BookUnit[],
+  maxChars: number,
+  opts?: SplitTextOptions
+): Promise<FrozenSection[]> {
+  const steps = packUnitsSteps(units, packParams(maxChars, opts), opts);
   let n = 0;
   let step = steps.next();
   while (!step.done) {
@@ -537,11 +611,16 @@ export async function packSpeakableSectionsYielding(
   return step.value;
 }
 
-function* packSpeakableSectionSteps(
-  text: string,
-  maxChars: number,
-  opts?: SplitTextOptions
-): Generator<void, FrozenSection[], void> {
+type PackParams = {
+  maxChars: number;
+  hardMax: number;
+  minSectionChars: number;
+  firstTarget: number;
+  secondTarget: number | null;
+  thirdTarget: number | null;
+};
+
+function packParams(maxChars: number, opts?: SplitTextOptions): PackParams {
   if (maxChars < 10) maxChars = 10;
   const hardMax = opts?.hardMaxChars ?? hardMaxForTarget(maxChars);
   maxChars = Math.min(maxChars, hardMax);
@@ -560,19 +639,38 @@ function* packSpeakableSectionSteps(
       ? Math.min(requestedFirst, maxChars)
       : Math.min(FIRST_SECTION_CHARS, maxChars);
   const requestedSecond = opts?.secondSectionMaxChars;
-  let secondTarget =
+  const secondTarget =
     typeof requestedSecond === "number" && requestedSecond >= 10
       ? Math.min(requestedSecond, maxChars)
       : null;
   const requestedThird = opts?.thirdSectionMaxChars;
-  let thirdTarget =
+  const thirdTarget =
     typeof requestedThird === "number" && requestedThird >= 10
       ? Math.min(requestedThird, maxChars)
       : null;
+  return { maxChars, hardMax, minSectionChars, firstTarget, secondTarget, thirdTarget };
+}
 
+function* packSpeakableSectionSteps(
+  text: string,
+  maxChars: number,
+  opts?: SplitTextOptions
+): Generator<void, FrozenSection[], void> {
+  const params = packParams(maxChars, opts);
   const source =
     opts?.skipFrontMatter === false ? text : stripNarrationFrontMatter(text);
   const units = bookUnits(source, opts?.chapters);
+  return yield* packUnitsSteps(units, params, opts);
+}
+
+function* packUnitsSteps(
+  units: BookUnit[],
+  params: PackParams,
+  opts?: SplitTextOptions
+): Generator<void, FrozenSection[], void> {
+  const { maxChars, hardMax, minSectionChars, firstTarget } = params;
+  let secondTarget = params.secondTarget;
+  let thirdTarget = params.thirdTarget;
   if (units.length === 0) return [];
 
   const finished: FrozenSection[] = [];

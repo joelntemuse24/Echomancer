@@ -13,7 +13,7 @@
  * A clone never reaches this file. A missing Kokoro URL fails open.
  */
 
-import { KOKORO_WARM_HOLD_MS, postWarm, warmTarget } from "@/lib/capacity/warm";
+import { KOKORO_WARM_HOLD_MS, postWarm, postWarmDetailed, warmTarget } from "@/lib/capacity/warm";
 import {
   beginKokoroGpuWarm,
   joinKokoroGpuWarm,
@@ -174,10 +174,11 @@ function ensureHoldLoop(current: Slot): void {
           await sleepUntil(wait, current);
           continue;
         }
-        if (Date.now() > current.readyAt + next + 500) {
-          current.sent += 1;
-          continue;
-        }
+        if (Date.now() >= current.holdUntil) break;
+        // Due, or overdue because the loop was blocked while prep ran: send
+        // this ping now. Points missed in the meantime are skipped after it,
+        // so a stall costs one catch-up ping, never a burst. A hidden tab
+        // sets `stopped` and never reaches here.
         current.sent += 1;
         // Keep the L4 up for the same hold. A ping while the cold warm is
         // still queued would be a second input, so wait until that warm ends.
@@ -200,6 +201,10 @@ function ensureHoldLoop(current: Slot): void {
         );
         await ping;
         if (slot === current) current.inflight = null;
+        const fresh = kokoroPrewarmDelays(current.holdMs, kokoroScaledownSeconds(current.env));
+        while (current.sent < fresh.length && current.readyAt + fresh[current.sent]! <= Date.now()) {
+          current.sent += 1;
+        }
       }
     } finally {
       current.holding = false;
@@ -257,12 +262,13 @@ export function beginKokoroPrewarm(
   };
   slot = current;
   const postedAt = Date.now();
-  const cold = postWarm("kokoro", env, fetchImpl);
+  const coldDetailed = postWarmDetailed("kokoro", env, fetchImpl);
+  const cold = coldDetailed.then((row) => row.result);
   current.inflight = cold.then(
     () => undefined,
     () => undefined
   );
-  void cold.then((result) => {
+  void coldDetailed.then(({ result, answeredAt }) => {
     logKokoroWarm({ userId, phase: "post", result, ms: Date.now() - postedAt });
     if (slot === current) current.inflight = null;
     if (result !== "ready") {
@@ -273,7 +279,9 @@ export function beginKokoroPrewarm(
       current.holdUntil = 0;
       return;
     }
-    current.readyAt = Date.now();
+    // Time the hold from when the container answered (its Date header when
+    // sane), not from when a busy loop processed the reply.
+    current.readyAt = answeredAt;
     current.holdUntil = current.readyAt + current.holdMs;
     ensureHoldLoop(current);
   });

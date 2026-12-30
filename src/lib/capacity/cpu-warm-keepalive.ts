@@ -73,8 +73,8 @@ export function startCpuWarmKeepalive(
   const started = now;
   void (async () => {
     try {
-      for (const delay of delays) {
-        const wait = started + delay - Date.now();
+      for (let i = 0; i < delays.length; i++) {
+        const wait = started + delays[i]! - Date.now();
         if (wait > 0) {
           await new Promise((resolve) => {
             const timer = setTimeout(() => {
@@ -86,6 +86,11 @@ export function startCpuWarmKeepalive(
         }
         if (Date.now() >= holdUntil) break;
         await post().catch(() => undefined);
+        // Points missed while the loop was blocked (or while this POST was
+        // on the wire) collapse into the one ping just sent, never a burst.
+        while (i + 1 < delays.length && started + delays[i + 1]! <= Date.now()) {
+          i += 1;
+        }
       }
     } finally {
       running = false;

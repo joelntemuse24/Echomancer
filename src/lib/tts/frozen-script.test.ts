@@ -548,4 +548,100 @@ describe("frozen script", () => {
       else process.env.OPENROUTER_API_KEY = previousKey;
     }
   });
+
+  it("packs with caller fit functions on the yielding path", async () => {
+    const rawText = Array.from(
+      { length: 60 },
+      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
+    ).join("\n\n");
+    const plainFits = {
+      fitSecondSection: (openingChars: number) => Math.max(200, 800 - openingChars),
+      fitThirdSection: (openingChars: number, secondChars: number) =>
+        Math.max(200, 1200 - openingChars - secondChars),
+      fitNextSection: (priorChars: number[]) =>
+        Math.max(200, 1600 - priorChars.reduce((sum, n) => sum + n, 0)),
+    };
+    let secondCalls = 0;
+    let thirdCalls = 0;
+    let nextCalls = 0;
+    const built = await buildAndPersistFrozenScript("fit-functions-pack", {
+      rawText,
+      maxChars: 400,
+      secondSectionMaxChars: 400,
+      thirdSectionMaxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+      fitSecondSection: (openingChars) => {
+        secondCalls += 1;
+        return plainFits.fitSecondSection(openingChars);
+      },
+      fitThirdSection: (openingChars, secondChars) => {
+        thirdCalls += 1;
+        return plainFits.fitThirdSection(openingChars, secondChars);
+      },
+      fitNextSection: (priorChars) => {
+        nextCalls += 1;
+        return plainFits.fitNextSection(priorChars);
+      },
+    });
+    expect(secondCalls).toBeGreaterThan(0);
+    expect(thirdCalls).toBeGreaterThan(0);
+    expect(nextCalls).toBeGreaterThan(0);
+    const full = await built.finishPack!;
+    await built.persist;
+    expect(full.sections.length).toBeGreaterThan(built.sections.length);
+    expect(full.speakable).toBe(built.speakable);
+    expect(built.sections.map((section) => section.text)).toEqual(
+      full.sections.slice(0, built.sections.length).map((section) => section.text)
+    );
+  });
+
+  it("keeps the loop turning through a 1M-char book and returns the opening first", async () => {
+    const para =
+      "The harbour bell rang over the water while the crews hauled the nets ashore and the gulls cried above the masts. ";
+    let rawText = "";
+    for (let chapter = 1; rawText.length < 1_020_000; chapter++) {
+      rawText += `Chapter ${chapter}\n\n${Array.from({ length: 10 }, () => para.repeat(6)).join("\n\n")}\n\n`;
+    }
+    expect(rawText.length).toBeGreaterThanOrEqual(1_000_000);
+    let last = performance.now();
+    let maxStall = 0;
+    let beats = 0;
+    const heartbeat = setInterval(() => {
+      const now = performance.now();
+      maxStall = Math.max(maxStall, now - last - 10);
+      last = now;
+      beats += 1;
+    }, 10);
+    try {
+      const t0 = performance.now();
+      const built = await buildAndPersistFrozenScript("opening-big-book", {
+        rawText,
+        maxChars: 2500,
+        deferPersist: true,
+        deferPlaybackChapters: true,
+        openingFirst: true,
+        packProvider: "omnivoice",
+      });
+      const openingMs = performance.now() - t0;
+      const stallAtOpening = maxStall;
+      expect(built.finishPack).toBeDefined();
+      expect(built.sections).toHaveLength(8);
+      const full = await built.finishPack!;
+      await built.persist;
+      const totalMs = performance.now() - t0;
+      expect(full.sections.length).toBeGreaterThan(8);
+      expect(full.sections.slice(0, 8).map((section) => section.text)).toEqual(
+        built.sections.map((section) => section.text)
+      );
+      // The loop kept turning for the whole prep: the longest stall is well
+      // under the measured prep time, on any machine speed.
+      expect(beats).toBeGreaterThan(10);
+      expect(stallAtOpening).toBeLessThan(openingMs * 0.5);
+      expect(maxStall).toBeLessThan(totalMs * 0.5);
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }, 180_000);
 });

@@ -41,6 +41,36 @@ describe("cpu warm keepalive", () => {
   });
 });
 
+describe("cpu warm keepalive stalls", () => {
+  it("collapses points missed in a stall into one ping", async () => {
+    const { vi } = await import("vitest");
+    vi.useFakeTimers();
+    try {
+      const env = { CPU_SCALEDOWN_SECONDS: "10" } as NodeJS.ProcessEnv;
+      const t0 = Date.now();
+      let posts = 0;
+      expect(
+        startCpuWarmKeepalive(
+          async () => void posts++,
+          env,
+          t0
+        )
+      ).toBe(true);
+      // The loop was blocked past the points at +5s..+30s.
+      vi.setSystemTime(t0 + 32_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(posts).toBe(1);
+      // The next point is +40s; nothing fires before it.
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(posts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(posts).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("cpu warm keepalive timers", () => {
   it("drops a timer from the set once it has fired", async () => {
     const { vi } = await import("vitest");
