@@ -26,7 +26,7 @@ export default async function AppCallbackPage({
       <div className="mx-auto max-w-sm space-y-12 font-sans">
         <h1
           className="font-serif text-5xl tracking-tight"
-          style={{ fontWeight: 400 }}
+          style={{ fontWeight: 300 }}
         >
           Sign in
         </h1>

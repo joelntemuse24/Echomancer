@@ -38,7 +38,7 @@ export default async function SignInPage({
       <div className="mx-auto max-w-sm space-y-12 font-sans">
         <h1
           className="font-serif text-5xl tracking-tight"
-          style={{ fontWeight: 400 }}
+          style={{ fontWeight: 300 }}
         >
           {SIGN_IN.title}
         </h1>

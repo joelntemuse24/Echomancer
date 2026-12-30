@@ -1357,7 +1357,7 @@ export default function VoiceSelectionPage() {
       <div className="mb-16 text-center">
         <h1
           className="font-serif text-5xl tracking-tight md:text-6xl"
-          style={{ fontWeight: 400 }}
+          style={{ fontWeight: 300 }}
         >
           {VOICE_PATH.title}
         </h1>
@@ -1454,7 +1454,7 @@ export default function VoiceSelectionPage() {
               ? "font-medium text-foreground"
               : "text-muted-foreground hover:text-foreground"
           }`}
-          style={{ fontWeight: 400 }}
+          style={{ fontWeight: 300 }}
         >
           {VOICE_PATH.cloneTitle}
         </button>
