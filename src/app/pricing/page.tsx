@@ -1,15 +1,18 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { BillingButton } from "@/components/pricing-actions";
+import { PublicFooter } from "@/components/public-footer";
 import { SonalitHomeCorner } from "@/components/sonalit-logo";
 import { PLANS, type Plan } from "@/lib/billing/plans";
+import { publicPageMetadata } from "@/lib/seo";
 import { displayPriceForPlan } from "./display-price";
 import { pricingViewer } from "./viewer";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = publicPageMetadata({
   title: "Pricing · Sonalit",
   description: "Standard, Go, and Premium.",
-};
+  path: "/pricing",
+});
 
 const ORDER = ["standard", "go", "premium"] as const;
 const ACTION_LINK = "self-start font-sans text-sm text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground";
@@ -156,6 +159,7 @@ export default async function PricingPage() {
           );
         })}
       </section>
+      <PublicFooter />
     </main>
   );
 }

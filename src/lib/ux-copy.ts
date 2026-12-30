@@ -154,8 +154,8 @@ export const NAV = {
 } as const;
 
 /**
- * A /privacy page was removed at the owner's request. No other surface
- * carries the anonymous-cookie disclosure, so nothing here replaces it.
+ * The anonymous-cookie disclosure lives on /privacy only. No other surface
+ * carries it, so nothing here replaces it.
  */
 
 export type LibraryStatus =

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { SonalitHomeCorner } from "@/components/sonalit-logo";
 
-/** Unmatched routes, including /terms. No legal page is invented here. */
+/** Unmatched routes, including /terms. /privacy is a real page; terms are not. */
 export default function NotFound() {
   return (
     <main className="relative min-h-screen px-8 py-24 font-sans text-foreground">

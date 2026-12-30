@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { AuthControls } from "@/components/auth-controls";
 import { useViewerIdentity } from "@/components/viewer-identity";
+import { PublicFooter } from "@/components/public-footer";
 import { SonalitStackedLockup } from "@/components/sonalit-logo";
 import {
   SUPPORTED_DOCUMENT_ACCEPT,
@@ -439,7 +440,7 @@ export function LandingPage() {
         </div>
       </section>
 
-      <footer className="mt-auto px-8 py-12 font-sans" />
+      <PublicFooter />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Cormorant_Garamond, Inter } from "next/font/google";
 import { Toaster } from "sonner";
 import { AUTH_HINT_BOOT } from "@/lib/auth/auth-hint";
+import { OG_IMAGE, SITE_URL } from "@/lib/seo";
 import { NavigationWarmup } from "@/components/navigation-warmup";
 import { PlaybackProvider } from "@/components/playback-provider";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -23,9 +24,27 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: "Sonalit — document to audiobook",
   description:
-    "Upload a book or paste text. Turn it into an audiobook.",
+    "Upload a PDF, EPUB, Word, text, or DRM-free Kindle document and turn it into a natural-sounding audiobook. Start listening while the rest is made.",
+  alternates: { canonical: "/" },
+  openGraph: {
+    title: "Sonalit — document to audiobook",
+    description:
+      "Upload a PDF, EPUB, Word, text, or DRM-free Kindle document and turn it into a natural-sounding audiobook. Start listening while the rest is made.",
+    url: SITE_URL,
+    siteName: "Sonalit",
+    type: "website",
+    images: [OG_IMAGE],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Sonalit — document to audiobook",
+    description:
+      "Upload a PDF, EPUB, Word, text, or DRM-free Kindle document and turn it into a natural-sounding audiobook. Start listening while the rest is made.",
+    images: [OG_IMAGE.url],
+  },
 };
 
 export const viewport: Viewport = {
