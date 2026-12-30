@@ -12,10 +12,18 @@ vi.mock("next/link", () => ({
   default: ({
     children,
     href,
+    className,
+    "aria-label": ariaLabel,
   }: {
     children?: React.ReactNode;
     href: string;
-  }) => <a href={href}>{children}</a>,
+    className?: string;
+    "aria-label"?: string;
+  }) => (
+    <a href={href} className={className} aria-label={ariaLabel}>
+      {children}
+    </a>
+  ),
 }));
 
 vi.mock("@/components/viewer-identity", () => ({
@@ -71,5 +79,24 @@ describe("dashboard chrome", () => {
     expect(screen.queryByRole("link", { name: "Studio" })).toBeNull();
     expect(screen.getAllByRole("link", { name: "Library" }).length).toBeGreaterThan(0);
     expect(screen.getAllByRole("link", { name: "Voices" }).length).toBeGreaterThan(0);
+  });
+
+  it("puts the home symbol in the fixed top-left corner, outside the centred container", () => {
+    render(
+      <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+        <DashboardChrome>
+          <p>Library</p>
+        </DashboardChrome>
+      </ThemeProvider>
+    );
+    expect(screen.getAllByRole("link", { name: "Sonalit home" })).toHaveLength(1);
+    const home = screen.getByRole("link", { name: "Sonalit home" });
+    expect(home.getAttribute("href")).toBe("/");
+    // `fixed left-4 top-4` is x=16, y=16 against the viewport at every
+    // width; inside the centred `container` it drifted to ~208px at 1920px.
+    expect(home.className).toContain("fixed");
+    expect(home.className).toContain("left-4");
+    expect(home.className).toContain("top-4");
+    expect(home.closest(".container")).toBeNull();
   });
 });
