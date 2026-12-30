@@ -152,6 +152,16 @@ async function heldLeaseToken(jobId: string): Promise<string> {
 
 beforeEach(async () => {
   vi.restoreAllMocks();
+  // The fake L4 returns WAV takes, so without this stub the worker spawns
+  // ffmpeg to fast-encode every section (49 per book, twice in the cache
+  // case). These cases assert L4 eligibility, cutover, fallback, and cache
+  // identity — never the encoded bytes, which
+  // `kokoro-fast-encode.test.ts` covers against real ffmpeg. Returning
+  // MP3-shaped bytes keeps the publish and cache paths running for real.
+  const kokoroFastEncode = await import("@/lib/tts/kokoro-fast-encode");
+  vi.spyOn(kokoroFastEncode, "encodeKokoroWavFast").mockImplementation(async () =>
+    fakeMp3()
+  );
   JOB_ID = randomUUID();
   await resetDatabase();
   process.env.TTS_SECTION_QA_ENABLED = "0";
