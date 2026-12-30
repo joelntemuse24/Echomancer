@@ -97,7 +97,7 @@ describe("pricing", () => {
     expect(screen.getByText("100 hours of narration")).toBeTruthy();
     expect(screen.getByText("Unlimited")).toBeTruthy();
     expect(paidCard("Go").getByText("€8")).toBeTruthy();
-    expect(paidCard("Premium").getByText("€20")).toBeTruthy();
+    expect(paidCard("Premium").getByText("€16")).toBeTruthy();
     expectSignedOut();
   });
 
@@ -196,7 +196,7 @@ describe("pricing", () => {
     expect(retrieve).toHaveBeenCalledWith("price_test_go");
     expect(paidCard("Go").getByText("$12.34")).toBeTruthy();
     expect(paidCard("Go").getByText("every 3 months")).toBeTruthy();
-    expect(paidCard("Premium").getByText("€20")).toBeTruthy();
+    expect(paidCard("Premium").getByText("€16")).toBeTruthy();
   });
 
   it("uses the local price when a price ID is configured but the Stripe key is missing", async () => {
@@ -217,7 +217,7 @@ describe("pricing", () => {
     await show(null);
     expect(paidCard("Go").getByText("Price unavailable")).toBeTruthy();
     expect(paidCard("Go").queryByText("€8")).toBeNull();
-    expect(paidCard("Premium").getByText("€20")).toBeTruthy();
+    expect(paidCard("Premium").getByText("€16")).toBeTruthy();
   });
 
   it("clears the signed-in pricing actions when the same session cookie is replaced at logout", async () => {

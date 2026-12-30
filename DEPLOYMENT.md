@@ -104,7 +104,7 @@ their Echomancer account.
 #### Stripe Dashboard setup (test and live)
 
 - **Products:** create separate Go and Premium products with one recurring EUR
-  monthly price each: Go €8, Premium €20. Copy the `price_…` IDs; leave the free
+  monthly price each: Go €8, Premium €16. Copy the `price_…` IDs; leave the free
   Standard plan in Echomancer. Set up both Stripe modes independently.
 - **Business and Checkout:** set the public business name, support details,
   terms URL, and privacy URL. Enable cards and the wallets you want to offer

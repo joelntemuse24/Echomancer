@@ -6,7 +6,7 @@ export type DisplayPrice = { amount: string; interval: string };
 
 const LOCAL_PRICES: Record<PaidPlanId, DisplayPrice> = {
   go: { amount: "€8", interval: "per month" },
-  premium: { amount: "€20", interval: "per month" },
+  premium: { amount: "€16", interval: "per month" },
 };
 
 const ZERO_DECIMAL = new Set([
