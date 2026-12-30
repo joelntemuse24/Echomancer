@@ -327,10 +327,14 @@ re-pinned to Fish before synthesis.
 src/
   proxy.ts                     # Next.js middleware (anonymous session mint, ec_signed_in hint)
   app/
-    page.tsx                   # Landing upload / paste
-    layout.tsx                 # Fonts, theme, PlaybackProvider (root <audio>)
+    page.tsx                   # Landing upload / paste (+ homepage JSON-LD)
+    layout.tsx                 # Fonts, theme, PlaybackProvider (root <audio>), root search/share metadata
     pricing/page.tsx           # Standard / Go / Premium plans + Stripe checkout
-    not-found.tsx              # Dark not-found screen (also /privacy, /terms)
+    about/page.tsx             # What Sonalit is, three steps, why it exists
+    privacy/page.tsx           # Standard privacy policy (plain English, no vendor names)
+    {pdf,epub,kindle}-to-audiobook/page.tsx # Format landing pages
+    sitemap.ts, robots.ts      # Public sitemap / robots on sonalit.io (app + API disallowed)
+    not-found.tsx              # Dark not-found screen (also /terms)
     sign-in/                   # Google + email sign-in, /sign-in/confirm
     auth/
       app-start/route.ts       # Capacitor custom-tab sign-in start (CSRF + PKCE challenge cookie)
@@ -2949,9 +2953,14 @@ Landing chrome is quiet: native buttons, inputs, and a thin underline tab.
 Copy lives in `LANDING` (`src/lib/ux-copy.ts`): title, Upload / Paste,
 Text / URL, primary CTA. No hero essay, format tip, feature grid, or
 privacy blurb: the wordmark and the composer are the page. The `/privacy`
-page was removed (owner request); it and `/terms` fall through to
-`src/app/not-found.tsx`, and no other surface carries the anonymous-cookie
-disclosure (`ux-copy.ts` records the decision). Voices, Library, and Studio are not in the
+page carries the anonymous-cookie disclosure, and no other surface does
+(`ux-copy.ts` records that). `/terms` still falls through to
+`src/app/not-found.tsx`. Public pages (`/`, `/pricing`, `/about`, `/privacy`,
+and the `{pdf,epub,kindle}-to-audiobook` landings) share `PublicFooter`
+(`src/components/public-footer.tsx`) and `publicPageMetadata`
+(`src/lib/seo.ts`): canonical/OG/Twitter tags on `https://sonalit.io` with
+the static `public/og-image.png`, plus `sitemap.ts`/`robots.ts`. The app and
+player pages never render the footer. Voices, Library, and Studio are not in the
 bar. Sign in opens a menu that lists them, and a signed-in name opens the
 same destinations. Home does not
 show a cookie or “books will move” sentence, or the plus. That plus
