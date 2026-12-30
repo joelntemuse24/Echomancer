@@ -7,7 +7,7 @@ import { displayPriceForPlan } from "./display-price";
 import { pricingViewer } from "./viewer";
 
 export const metadata: Metadata = {
-  title: "Pricing · Echomancer",
+  title: "Pricing · Sonalit",
   description: "Standard, Go, and Premium.",
 };
 
@@ -61,7 +61,7 @@ export default async function PricingPage() {
     <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-6 py-16 md:px-10 md:py-24">
       <Link
         href="/"
-        aria-label="Echomancer"
+        aria-label="Sonalit"
         className="self-start text-foreground transition-opacity hover:opacity-70"
       >
         <Wordmark size="mark" />

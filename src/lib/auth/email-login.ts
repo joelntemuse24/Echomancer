@@ -128,7 +128,7 @@ async function sendLoginEmail(to: string, link: string): Promise<void> {
 
   const minutes = Math.round(EMAIL_LOGIN_TTL_SECONDS / 60);
   const text = [
-    "Sign in to Echomancer",
+    "Sign in to Sonalit",
     "",
     link,
     "",
@@ -136,7 +136,7 @@ async function sendLoginEmail(to: string, link: string): Promise<void> {
   ].join("\n");
   const safeLink = link.replace(/&/g, "&amp;");
   const html = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;color:#111">
-<p>Sign in to Echomancer</p>
+<p>Sign in to Sonalit</p>
 <p><a href="${safeLink}" style="display:inline-block;padding:10px 18px;background:#111;color:#fff;text-decoration:none">Sign in</a></p>
 <p style="color:#666;font-size:14px">This link works once and expires in ${minutes} minutes. If you did not ask for it, you can ignore this email.</p>
 </div>`;
@@ -152,7 +152,7 @@ async function sendLoginEmail(to: string, link: string): Promise<void> {
       body: JSON.stringify({
         from,
         to: [to],
-        subject: "Sign in to Echomancer",
+        subject: "Sign in to Sonalit",
         text,
         html,
       }),

@@ -78,8 +78,8 @@ const init = {
   headers: {
     Authorization: "Bearer " + apiKey,
     "Content-Type": "application/json",
-    "HTTP-Referer": referer || "https://echomancer.xyz",
-    "X-Title": "Echomancer",
+    "HTTP-Referer": referer || "https://sonalit.io",
+    "X-Title": "Sonalit",
   },
   body: JSON.stringify({
     model,
@@ -535,7 +535,7 @@ export async function transcribeWithOpenRouter(
     audio,
     format: extOf(contentType),
     waitMs,
-    referer: env.NEXT_PUBLIC_APP_URL || "https://echomancer.xyz",
+    referer: env.NEXT_PUBLIC_APP_URL || "https://sonalit.io",
     model: OPENROUTER_MODEL,
   });
 }

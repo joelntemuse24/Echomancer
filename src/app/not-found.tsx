@@ -7,7 +7,7 @@ export default function NotFound() {
     <main className="min-h-screen px-8 py-24 font-sans text-foreground">
       <div className="mx-auto max-w-xl space-y-12">
         <p>
-          <Link href="/" aria-label="Echomancer" className="text-foreground hover:opacity-70">
+          <Link href="/" aria-label="Sonalit" className="text-foreground hover:opacity-70">
             <Wordmark size="mark" />
           </Link>
         </p>

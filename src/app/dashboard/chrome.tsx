@@ -87,7 +87,7 @@ export function DashboardChrome({
             <Link
               href={CREATE_HREF}
               prefetch={PREFETCH_SCREEN}
-              aria-label="Echomancer"
+              aria-label="Sonalit"
               className="text-foreground hover:opacity-70 transition-opacity"
             >
               <Wordmark size="mark" />

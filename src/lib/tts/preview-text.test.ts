@@ -7,7 +7,7 @@ import {
 describe("preview-text", () => {
   it("keeps the sample to one short sentence", () => {
     expect(PREVIEW_TEXT.length).toBeLessThan(90);
-    expect(PREVIEW_TEXT.toLowerCase()).toContain("echomancer");
+    expect(PREVIEW_TEXT.toLowerCase()).toContain("sonalit");
   });
 
   it("sniffs wav / mpeg from magic bytes", () => {

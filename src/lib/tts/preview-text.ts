@@ -21,7 +21,7 @@
  * served Arthur's sample.
  */
 export const PREVIEW_TEXT =
-  "Hi — I'm an AI narrator on Echomancer. Here's how I sound.";
+  "Hi — I'm an AI narrator on Sonalit. Here's how I sound.";
 
 /** Browser-safe MIME sniff for preview playback (no Node Buffer). */
 export function sniffPreviewMime(

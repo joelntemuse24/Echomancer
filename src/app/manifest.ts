@@ -2,8 +2,8 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Echomancer",
-    short_name: "Echomancer",
+    name: "Sonalit",
+    short_name: "Sonalit",
     description: "Upload a book or paste text. Turn it into an audiobook.",
     start_url: "/",
     display: "standalone",
