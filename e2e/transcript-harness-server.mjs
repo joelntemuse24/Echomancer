@@ -42,9 +42,9 @@ createServer((req, res) => {
   res.end(`<!doctype html><html><head><style>
     [role=region]{height:400px;overflow-y:auto} [data-block]{min-height:64px}
     button:focus-visible{outline:2px solid blue}
-    .relative{position:relative}.flex{display:flex}.w-full{width:100%}.touch-none{touch-action:none}
+    .relative{position:relative}.flex{display:flex}.flex-col{flex-direction:column}.w-full{width:100%}.touch-none{touch-action:none}
     .items-center{align-items:center}.select-none{user-select:none}.min-h-11{min-height:2.75rem}
-    .py-3{padding-top:.75rem;padding-bottom:.75rem}.grow{flex-grow:1}.overflow-hidden{overflow:hidden}
+    .py-3{padding-top:.75rem;padding-bottom:.75rem}.px-3{padding-left:.75rem;padding-right:.75rem}.grow{flex-grow:1}.overflow-hidden{overflow:hidden}
     .h-0\\.5{height:.125rem}.h-full{height:100%}.absolute{position:absolute}.block{display:block}
     .shrink-0{flex-shrink:0}.size-5{width:1.25rem;height:1.25rem}.bg-foreground{background:#222}
     .bg-foreground\\/20{background:rgba(0,0,0,.2)}

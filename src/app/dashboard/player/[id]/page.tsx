@@ -1261,6 +1261,7 @@ function PlayerPageInner({ id }: { id: string }) {
         seconds: snapshot.at,
         fraction: 0,
         bookSeconds: snapshot.at,
+        source: snapshot.url,
       });
       playAfterLoadRef.current = snapshot.play;
       waitingForNextRef.current = false;
@@ -1283,7 +1284,7 @@ function PlayerPageInner({ id }: { id: string }) {
           transcriptResource.invalidate(revision);
           throw new Error("Section timing unavailable");
         }
-        armPendingSeekRef.current({ seconds, fraction: 0, bookSeconds: seconds });
+        armPendingSeekRef.current({ seconds, fraction: 0, bookSeconds: seconds, source: fullUrl });
         playAfterLoadRef.current = Boolean(audio && (!audio.paused || waitingForNextRef.current));
         waitingForNextRef.current = false;
         setCurrentTime(seconds);
@@ -1302,6 +1303,7 @@ function PlayerPageInner({ id }: { id: string }) {
             seconds: null,
             fraction: fallbackFrac,
             bookSeconds: fallbackBookSeconds,
+            source: fullUrl,
           });
           playAfterLoadRef.current = Boolean(audioRef.current && (!audioRef.current.paused || waitingForNextRef.current));
           waitingForNextRef.current = false;

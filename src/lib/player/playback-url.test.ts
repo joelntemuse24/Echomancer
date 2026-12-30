@@ -3,6 +3,7 @@ import {
   PLAYBACK_CONTRACT,
   cacheBustPlaybackUrl,
   playbackRecoveryCount,
+  playbackSourceKey,
   versionedAudioUrl,
 } from "./playback-url";
 
@@ -24,6 +25,16 @@ describe("versionedAudioUrl", () => {
   it("leaves a live stream URL alone", () => {
     expect(versionedAudioUrl("/api/jobs/j/stream", "1")).toBe("/api/jobs/j/stream");
     expect(versionedAudioUrl(null, "1")).toBeNull();
+  });
+});
+
+describe("playbackSourceKey", () => {
+  it("keeps a rotated grant on the same source, but a new stream connection is a different one", () => {
+    const first = playbackSourceKey("/api/storage/audiobooks/j/full.mp3?pb=2&g=one");
+    expect(playbackSourceKey("/api/storage/audiobooks/j/full.mp3?pb=2&g=two")).toBe(first);
+    expect(playbackSourceKey("/api/jobs/j/stream?conn=two")).not.toBe(
+      playbackSourceKey("/api/jobs/j/stream?conn=one")
+    );
   });
 });
 

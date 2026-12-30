@@ -45,12 +45,14 @@ export function playbackRecoveryCount(url: string | null | undefined): number {
  */
 /**
  * What makes the element load again. A grant (`g`) can rotate without
- * restarting playback. A cache-bust (`r`) or a finished-file version (`v`) does.
+ * restarting playback. A cache-bust (`r`), a finished-file version (`v`),
+ * or a new stream connection (`conn`) does: the connection's timeline
+ * starts at 0, so reusing the old connection would never load the new one.
  */
 export function playbackSourceKey(url: string | null | undefined): string {
   if (!url) return "";
   const { path, params } = splitUrl(url);
-  return `${path}\0${params.get("r") ?? ""}\0${params.get("v") ?? ""}`;
+  return `${path}\0${params.get("r") ?? ""}\0${params.get("v") ?? ""}\0${params.get("conn") ?? ""}`;
 }
 
 /** Attach the session-bound playback grant. Other URLs are unchanged. */
