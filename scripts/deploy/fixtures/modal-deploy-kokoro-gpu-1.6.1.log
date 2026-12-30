@@ -1,0 +1,8 @@
+✓ Created objects.
+├── ✓ Uploaded /tmp/ech-main/modal/kokoro_gpu_worker.py
+├── ✓ Uploaded /tmp/ech-main
+└── ✓ Created Function GpuSpeaker.*.
+✓ App deployed in 1.271s! 🎉
+
+View Deployment: 
+https://modal.com/apps/ntemusejoel/main/deployed/echomancer-kokoro-gpu
