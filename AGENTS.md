@@ -448,10 +448,11 @@ accept a loopback URL under `WORKER=1`, and it makes the `kokoro` provider-slot
 cap the lane count instead of containers × streams. When Modal stays the
 fleet, `KOKORO_LOCAL_OPENER_URL` may point at that same loopback daemon
 without `KOKORO_LOCAL=1`. Only section 0 uses it, and only when the worker
-is on `KOKORO_RUNTIME=onnx`, `/health` reports that voice, and Fujisaki is
-off (`KOKORO_FUJISAKI=0`). Drew never uses the opener: Prosody G is a torch
-hook the ONNX daemon refuses. While Fujisaki is on, the local opener stays
-idle for Arthur, Heart, and Walter because that ONNX daemon cannot edit F0. The opener bearer is `KOKORO_TOKEN` when that is
+is on `KOKORO_RUNTIME=onnx`, `/health` reports that voice, and, for
+Arthur, Fujisaki is off (`KOKORO_FUJISAKI=0`). Drew never uses the opener:
+Prosody G is a torch hook the ONNX daemon refuses. While Fujisaki is on,
+the local opener stays idle for Arthur because that ONNX daemon cannot
+edit F0; Heart and Walter render stock and may use it. The opener bearer is `KOKORO_TOKEN` when that is
 set, because the per-voice tokens stay the Modal secrets. Sections 1+ start
 on Modal immediately. A miss, 429, or busy opener falls back to Modal. The
 Contabo daemon in opener mode (`KOKORO_LOCAL` unset) defaults to one lane and
@@ -615,9 +616,9 @@ returns section 0 audio. Later sections follow once this tick's first L4
 reply has landed.
 The local opener stays idle while the L4 is taking the book. A hard miss
 restores the CPU lane budget and the local opener only when the CPU fleet
-can speak the same prosody. With Fujisaki on and `KOKORO_RUNTIME=onnx`, a
-hard L4 miss does not fall back to ONNX CPU or the local opener, because
-that graph cannot apply the contour. It is its own Modal app, not a class on `echomancer-sowell`,
+can speak the same prosody. With Arthur's Fujisaki on and
+`KOKORO_RUNTIME=onnx`, an Arthur hard L4 miss does not fall back to ONNX
+CPU or the local opener, because that graph cannot apply the contour. It is its own Modal app, not a class on `echomancer-sowell`,
 because that app is CPU-only by construction (its image has no CUDA wheels and
 `modal/test_sowell_image.py` fails if the source mentions a GPU). Same image,
 same contract, same `SOWELL_TOKEN`, fp32 only — fp16 produced non-finite audio
@@ -660,22 +661,23 @@ keeps the input slot busy and lets Modal start another L4. A 429 waits and
 retries the L4. A hard miss (5xx, timeout, network, header mismatch)
 keeps the rest of the tick on CPU, tries the local opener for section 0
 when that daemon is configured, and restores the CPU lane budget, but only
-when the CPU fleet can speak the same prosody. With Fujisaki on and
-`KOKORO_RUNTIME=onnx`, that miss does not fall back to ONNX CPU or the
-local opener.
+when the CPU fleet can speak the same prosody. With Arthur's Fujisaki on
+and `KOKORO_RUNTIME=onnx`, that miss does not fall back to ONNX CPU or the
+local opener. Heart and Walter render stock, so their miss falls back.
 Rolling master adoption loads that job's master `cpu_tasks` in one
 query, publishes only `done` rows while the pool is speaking, and walks
 the lowest indexes first in passes of 32. Claimed tasks are not HEADed
 on that poll; the tick-end recovery pass still adopts a file written
 after `started_at`.
 Fujisaki (`scripts/sowell/fujisaki.py`, proof `fujisaki-v1`) is the default
-prosody for Esther, Arthur, and Walter. Drew stays on Prosody G. Fujisaki
-edits F0 and `pred_dur` inside the torch forward. Modal ONNX refuses
-`prosody: "fujisaki-v1"` and `prosody: "G"`. With `KOKORO_RUNTIME=onnx`, a
-configured L4 takes every Kokoro book. A hard L4 miss does not fall back
-to the ONNX CPU fleet while Fujisaki is on, and a Drew miss stays on the
-L4 because G cannot run on ONNX. `KOKORO_FUJISAKI=0` restores Arthur Track
-8 and stock Heart and Walter. Drew stays on Prosody G.
+prosody for Arthur only. Drew stays on Prosody G; Esther and Walter render
+stock. Fujisaki edits F0 and `pred_dur` inside the torch forward. Modal
+ONNX refuses Arthur's `prosody: "fujisaki-v1"` (a leftover such request
+for Heart or Walter renders stock and reports no Fujisaki). With
+`KOKORO_RUNTIME=onnx`, a configured L4 takes every Kokoro book. An Arthur
+hard L4 miss does not fall back to the ONNX CPU fleet while Fujisaki is
+on, and a Drew miss stays on the L4 because G cannot run on ONNX.
+`KOKORO_FUJISAKI=0` restores Arthur Track 8. Drew stays on Prosody G.
 
 **Drew speed:** Drew renders at Kokoro speed **0.88**. The app sends 1.0
 for natural pace and the container applies 0.88 **once**
@@ -756,17 +758,22 @@ disk finalize use that keep. The mastered MP3 copy-join leaves a longer
 pause in the copied body and fades only its last window; shrinking that
 window clicks a clean splice.
 
-**Kokoro Fujisaki prosody:** `scripts/sowell/fujisaki.py` is on for Arthur,
-Heart, and Walter unless `KOKORO_FUJISAKI` is `0`, `false`, `off`, or
-`no`. Drew does not use it. The request sends `prosody: "fujisaki-v1"`, the
-cache key gains `-fujisaki1`, and the take is stored only when
-`x-kokoro-prosody` is `fujisaki-v1`. Paragraph breaks stay as `\n\n`
+**Kokoro Fujisaki prosody:** `scripts/sowell/fujisaki.py` is on for Arthur
+only unless `KOKORO_FUJISAKI` is `0`, `false`, `off`, or `no`. Drew does
+not use it (Prosody G), and Heart and Walter render stock on every fleet:
+no `prosody` field is sent for them, their cache keys carry no
+`-fujisaki1`, and they may use the plain ONNX CPU fleet and the local
+opener. A leftover `fujisaki-v1` request for Heart or Walter renders stock
+in the Python engines and reports no Fujisaki; Drew's is remapped to G.
+For Arthur the request sends `prosody: "fujisaki-v1"`, the cache key gains
+`-fujisaki1`, and the take is stored only when `x-kokoro-prosody` is
+`fujisaki-v1`. Paragraph breaks stay as `\n\n`
 through `prepare_kokoro_text` and `splitSowellText`. A paragraph-final
 stop is at least the full-stop pause plus 100 ms. Commas keep the model's
 own pause. Phrase-final vowels gain 40–75 ms. Yes/no questions rise on the
 last clearly voiced frames; wh-questions fall. An exclamation keeps those
 frames within the 0.12 final drop, so the ending does not collapse.
-`KOKORO_FUJISAKI=0` restores Arthur Track 8 and stock Heart and Walter.
+`KOKORO_FUJISAKI=0` restores Arthur Track 8.
 
 **Drew prosody G:** sentence-type F0 rules (`scripts/sowell/prosody_rules.py`,
 variant `G_rules_phrase`) are Drew's contour. The request always sends

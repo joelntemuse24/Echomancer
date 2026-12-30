@@ -150,7 +150,6 @@ describe("sowell voice", () => {
         res.writeHead(200, {
           "content-type": "audio/wav",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": "fujisaki-v1",
         });
         res.end(Buffer.alloc(1200, 1));
       });
@@ -167,7 +166,8 @@ describe("sowell voice", () => {
       });
       expect(audio.contentType).toBe("audio/wav");
       expect(audio.audio.length).toBeGreaterThan(1000);
-      const sent = JSON.parse(body) as { text: string };
+      const sent = JSON.parse(body) as { text: string; prosody?: string };
+      expect(sent.prosody).toBeUndefined();
       expect(sent.text.length).toBeLessThanOrEqual(SOWELL_MAX_CHARS);
       expect(sent.text).toContain("The harbor was quiet.");
       expect(auth).toBe("Bearer token");
@@ -231,7 +231,6 @@ describe("sowell voice", () => {
           "x-kokoro-mp3-bytes": String(mp3.length),
           "x-kokoro-wav-bytes": String(wav.length),
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": "fujisaki-v1",
           "x-kokoro-master": "fast-encode",
         });
         res.end(body);
@@ -299,7 +298,6 @@ describe("sowell voice", () => {
           res.writeHead(200, {
             "content-type": "audio/wav",
             "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": "fujisaki-v1",
           });
           res.end(Buffer.concat([header, mark]));
         }, 80);

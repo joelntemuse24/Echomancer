@@ -79,8 +79,9 @@ describe("heart voice", () => {
 
   it("keeps a cache key apart from Arthur, Drew, Walter, and stored Edge Ava", () => {
     expect(HEART_CACHE_VARIANT).toBe(
-      "kokoro82m-a-af_heart-f3ff3571791e-g2plex1-fastMp3-fujisaki1"
+      "kokoro82m-a-af_heart-f3ff3571791e-g2plex1-fastMp3"
     );
+    expect(HEART_CACHE_VARIANT).not.toContain("-fujisaki1");
     expect(takehomeCacheVariant("heart", "heart")).toBe(HEART_CACHE_VARIANT);
     expect(HEART_CACHE_VARIANT).not.toBe(ARTHUR_CACHE_VARIANT);
     expect(HEART_CACHE_VARIANT).not.toBe(DREW_CACHE_VARIANT);
@@ -118,7 +119,6 @@ describe("heart voice", () => {
           "content-type": "audio/wav",
           "x-kokoro-voice": "af_heart",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": "fujisaki-v1",
           "x-sowell-infer-ms": "850",
         });
         res.end(Buffer.concat([header, Buffer.alloc(200, 7)]));
@@ -138,9 +138,10 @@ describe("heart voice", () => {
       expect(adapter.id).toBe("heart");
       const audio = await adapter.synthesize({ text: "The harbor was quiet.", voice: "af_heart" });
       expect(audio.contentType).toBe("audio/wav");
-      const body = JSON.parse(posted) as { voice?: string; speed?: number };
+      const body = JSON.parse(posted) as { voice?: string; speed?: number; prosody?: string };
       expect(body.voice).toBe("af_heart");
       expect(body.speed).toBe(1);
+      expect(body.prosody).toBeUndefined();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

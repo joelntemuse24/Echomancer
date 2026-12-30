@@ -180,7 +180,7 @@ export function kokoroFaultGaveUp(detail: string | null | undefined): string {
   return "A voice call for this book never finished, so it stopped. Finished sections are kept. Retry to continue.";
 }
 
-/** Drew always asks for Prosody G. Fujisaki stays on the other Kokoro voices. */
+/** Drew always asks for Prosody G. Fujisaki is Arthur-only; Heart and Walter render stock. */
 export function drewProsodyField(): "G" {
   return "G";
 }
