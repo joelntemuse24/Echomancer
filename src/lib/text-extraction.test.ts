@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 const { mammothCalls } = vi.hoisted(() => ({
@@ -355,6 +356,147 @@ describe("extractTextFromDocument", () => {
     expect(text).toMatch(/Third chapter body/);
     expect(text).not.toMatch(/Contents/);
   });
+
+  it("removes printed contents regions in paragraphs, lists, and tables", () => {
+    // Gutenberg 2701 shape: a blockquote of linked `<p class="toc">` entries.
+    const blockquote = stripEpubFurniture(
+      `<h1>MOBY-DICK;</h1><p>By Herman Melville</p><blockquote><div><p class="toc"><b>CONTENTS</b></p><p class="toc"><a href="b.xhtml#e" class="pginternal">ETYMOLOGY.</a></p><p class="toc"><a href="b.xhtml#c1" class="pginternal">CHAPTER 1. Loomings.</a></p><p class="toc"><a href="b.xhtml#c2" class="pginternal">CHAPTER 2. The Carpet-Bag.</a></p></div></blockquote><p>Original notes prose stays.</p>`
+    );
+    expect(blockquote).not.toMatch(/CONTENTS/);
+    expect(blockquote).not.toMatch(/Loomings/);
+    expect(blockquote).toMatch(/By Herman Melville/);
+    expect(blockquote).toMatch(/Original notes prose stays/);
+
+    // A list under a Contents heading, with a preface before it.
+    const list = stripEpubFurniture(
+      `<h2>Preface</h2><p>The lamps were lit along the quay before midnight.</p><h2>Table of Contents</h2><ul><li><a href="c1.xhtml">Chapter One 12</a></li><li><a href="c2.xhtml">Chapter Two 30</a></li></ul><h2>Chapter One</h2><p>Body prose follows.</p>`
+    );
+    expect(list).not.toMatch(/Table of Contents/);
+    expect(list).not.toMatch(/Chapter One 12/);
+    expect(list).not.toMatch(/Chapter Two 30/);
+    expect(list).toMatch(/lamps were lit along the quay/);
+    expect(list).toMatch(/Body prose follows/);
+
+    // Gutenberg 1661 shape: ordinal cell plus linked title cell per row.
+    const table = stripEpubFurniture(
+      `<h2>Contents</h2><table><tbody><tr><td>I.</td><td><a href="c1.xhtml#chap01" class="pginternal">A Scandal in Bohemia</a></td></tr><tr><td>II.</td><td><a href="c2.xhtml#chap02" class="pginternal">The Red-Headed League</a></td></tr><tr><td>III.</td><td><a href="c3.xhtml#chap03" class="pginternal">A Case of Identity</a></td></tr></tbody></table><p>First chapter prose.</p>`
+    );
+    expect(table).not.toMatch(/Contents/);
+    expect(table).not.toMatch(/Scandal in Bohemia/);
+    expect(table).not.toMatch(/Red-Headed League/);
+    expect(table).toMatch(/First chapter prose/);
+  });
+
+  it("keeps ordinary prose paragraphs that merely contain a link", () => {
+    const prose = `<p>This preface explains the lamps, and <a href="c1.xhtml#start">Chapter One</a> tells the first night in full at <a href="https://example.com/quay">the harbour office</a> before midnight.</p><p><a href="c1.xhtml">Chapter One</a></p><p>Night settled over the harbour and the boats were still.</p>`;
+    expect(stripEpubFurniture(prose)).toBe(prose);
+    const external = `<ul><li><a href="https://example.com/one">One</a></li><li><a href="https://example.com/two">Two</a></li><li><a href="https://example.com/three">Three</a></li></ul><p>Kept prose.</p>`;
+    expect(stripEpubFurniture(external)).toBe(external);
+  });
+
+  it("does not narrate a printed contents page inside the first spine file", async () => {
+    const extracted = await extractDocument(
+      await buildPrintedTocEpub(),
+      "quay.epub",
+      "application/epub+zip"
+    );
+    // Title, author, preface (with its in-prose link), and both chapters stay.
+    expect(extracted.text).toMatch(/The Quay/);
+    expect(extracted.text).toMatch(/by A\. Writer/);
+    expect(extracted.text).toMatch(/This preface tells how the lamps were lit/);
+    expect(extracted.text).toMatch(/Chapter One/);
+    expect(extracted.text).toMatch(/first night on the quay/);
+    expect(extracted.text).toMatch(/second night on the quay/);
+    expect(extracted.text).toMatch(/first, then the rest of the book/);
+    // The printed list (page numbers make its copies distinct) is gone.
+    expect(extracted.text).not.toMatch(/^Contents$/m);
+    expect(extracted.text).not.toContain("Preface 5");
+    expect(extracted.text).not.toContain("Chapter One 12");
+    expect(extracted.text).not.toContain("Chapter Two 30");
+    // The NCX outline still resolves, and its Contents entry (which pointed
+    // at the removed heading) no longer claims a block.
+    expect(extracted.outline?.map((entry) => entry.title)).toEqual([
+      "Preface",
+      "Chapter One",
+      "Chapter Two",
+    ]);
+    for (const entry of extracted.outline ?? []) {
+      expect(extracted.blocks?.[entry.blockIndex]?.text).toContain(entry.title);
+    }
+    const spoken = toSpeakableText(extracted.text, { normalizeTitles: false });
+    const chapters = safeResolveChapters(spoken, extracted.hint);
+    expect(chapters.chapters.map((chapter) => chapter.title)).toEqual([
+      "Preface",
+      "Chapter One",
+      "Chapter Two",
+    ]);
+    expect(spoken.slice(chapters.chapters[1]!.charStart)).toMatch(/^Chapter One/);
+  });
+
+  it.skipIf(!epubFixturePath("2701.epub"))(
+    "does not narrate the printed contents of Gutenberg 2701 (Moby-Dick)",
+    async () => {
+      const extracted = await extractDocument(
+        readFileSync(epubFixturePath("2701.epub") as string),
+        "2701.epub",
+        "application/epub+zip"
+      );
+      expect(extracted.text.startsWith("MOBY-DICK;")).toBe(true);
+      expect(extracted.text).toContain("By Herman Melville");
+      // The contents heading and its copies of the headings are gone; the
+      // body headings themselves remain, exactly once each.
+      expect(extracted.text).not.toContain("CONTENTS");
+      expect(countOccurrences(extracted.text, "CHAPTER 1. Loomings.")).toBe(1);
+      expect(countOccurrences(extracted.text, "CHAPTER 135. The Chase")).toBe(1);
+      expect(countOccurrences(extracted.text, "ETYMOLOGY.")).toBe(1);
+      // Front matter around the list is prose, not furniture: it stays.
+      expect(extracted.text).toContain("Original Transcriber’s Notes:");
+      expect(extracted.text).toContain("The pale Usher—threadbare in coat");
+      expect(extracted.text).toContain("mere painstaking burrower");
+      expect(extracted.text.indexOf("ETYMOLOGY.")).toBeLessThan(
+        extracted.text.indexOf("Call me Ishmael")
+      );
+      expect(extracted.text).toContain("Call me Ishmael");
+      // The NCX outline resolves onto the kept heading blocks.
+      expect(extracted.outline?.length).toBeGreaterThan(100);
+      expect(extracted.outline?.some((entry) => entry.title === "CONTENTS")).toBe(false);
+      for (const title of ["ETYMOLOGY.", "CHAPTER 1. Loomings.", "CHAPTER 135. The Chase.—Third Day."]) {
+        const entry = extracted.outline?.find((candidate) => candidate.title === title);
+        expect(entry, title).toBeDefined();
+        expect(extracted.blocks?.[entry!.blockIndex]?.text).toContain(title);
+      }
+    }
+  );
+
+  it.skipIf(!epubFixturePath("1661.epub"))(
+    "does not narrate the printed contents table of Gutenberg 1661 (Sherlock Holmes)",
+    async () => {
+      const extracted = await extractDocument(
+        readFileSync(epubFixturePath("1661.epub") as string),
+        "1661.epub",
+        "application/epub+zip"
+      );
+      // Title-case rows exist only in the printed table; the body headings
+      // are upper case and stay.
+      expect(extracted.text).not.toContain("Contents");
+      expect(extracted.text).not.toContain("A Scandal in Bohemia");
+      expect(extracted.text).not.toContain("The Red-Headed League");
+      expect(extracted.text).not.toContain("The Adventure of the Blue Carbuncle");
+      expect(extracted.text).toContain("The Adventures of Sherlock Holmes");
+      expect(extracted.text).toContain("by Arthur Conan Doyle");
+      expect(extracted.text).toContain("To Sherlock Holmes she is always the woman");
+      expect(extracted.text).toContain("A SCANDAL IN BOHEMIA");
+      // The NCX outline resolves without a Contents chapter.
+      expect(extracted.outline?.some((entry) => entry.title === "Contents")).toBe(false);
+      for (const title of ["I. A SCANDAL IN BOHEMIA", "II. THE RED-HEADED LEAGUE"]) {
+        const entry = extracted.outline?.find((candidate) => candidate.title === title);
+        expect(entry, title).toBeDefined();
+        expect(extracted.blocks?.[entry!.blockIndex]?.text).toContain(
+          title.split(". ").pop() as string
+        );
+      }
+    }
+  );
 
   it("uses DOCX heading styles as the chapter outline", async () => {
     const extracted = await extractDocument(
@@ -749,6 +891,51 @@ function assemblePdf(objects: string[]): Buffer {
   body += xref;
   body += `trailer<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
   return Buffer.from(body, "latin1");
+}
+
+function epubFixturePath(name: string): string | null {
+  const inRepo = join(dirname(fileURLToPath(import.meta.url)), "fixtures/epub", name);
+  if (existsSync(inRepo)) return inRepo;
+  const live = `/workspace/${name}`;
+  return existsSync(live) ? live : null;
+}
+
+function countOccurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+/**
+ * EPUB 2 whose first file prints its contents as a linked list between the
+ * preface and the chapters, with an NCX that also lists the contents page.
+ */
+async function buildPrintedTocEpub(): Promise<Uint8Array> {
+  const JSZip = (await import("jszip")).default;
+  const zip = new JSZip();
+  zip.file(
+    "META-INF/container.xml",
+    `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+  );
+  zip.file(
+    "OEBPS/content.opf",
+    `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Quay</dc:title></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="front" href="front.xhtml" media-type="application/xhtml+xml"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="front"/><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>`
+  );
+  zip.file(
+    "OEBPS/toc.ncx",
+    `<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap><navPoint id="n1" playOrder="1"><navLabel><text>Preface</text></navLabel><content src="front.xhtml#preface"/></navPoint><navPoint id="n2" playOrder="2"><navLabel><text>Contents</text></navLabel><content src="front.xhtml#contents-heading"/></navPoint><navPoint id="n3" playOrder="3"><navLabel><text>Chapter One</text></navLabel><content src="ch1.xhtml#chapter-one"/></navPoint><navPoint id="n4" playOrder="4"><navLabel><text>Chapter Two</text></navLabel><content src="ch2.xhtml#chapter-two"/></navPoint></navMap></ncx>`
+  );
+  zip.file(
+    "OEBPS/front.xhtml",
+    `<html xmlns="http://www.w3.org/1999/xhtml"><body><p>The Quay</p><p>by A. Writer</p><h2 id="preface">Preface</h2><p>This preface tells how the lamps were lit along the quay, and <a href="ch1.xhtml#chapter-one">Chapter One</a> tells the first night in full.</p><h2 id="contents-heading">Contents</h2><ul><li><a href="front.xhtml#preface">Preface</a> 5</li><li><a href="ch1.xhtml#chapter-one">Chapter One</a> 12</li><li><a href="ch2.xhtml#chapter-two">Chapter Two</a> 30</li></ul><p>Read <a href="ch1.xhtml#chapter-one">Chapter One</a> first, then the rest of the book in order.</p></body></html>`
+  );
+  zip.file(
+    "OEBPS/ch1.xhtml",
+    `<html xmlns="http://www.w3.org/1999/xhtml"><body><h2 id="chapter-one">Chapter One</h2><p>The first night on the quay brought the lamps out one by one.</p></body></html>`
+  );
+  zip.file(
+    "OEBPS/ch2.xhtml",
+    `<html xmlns="http://www.w3.org/1999/xhtml"><body><h2 id="chapter-two">Chapter Two</h2><p>The second night on the quay was quieter than the first.</p></body></html>`
+  );
+  return zip.generateAsync({ type: "uint8array" });
 }
 
 async function buildChapterEpub(): Promise<Uint8Array> {

@@ -5,6 +5,8 @@
  * without importing the whole extractor (which would be a cycle).
  */
 
+import { parseHTML } from "linkedom";
+
 function attr(tag: string, name: string): string | null {
   const match = tag.match(new RegExp(`\\b${name}="([^"]+)"`, "i"));
   return match?.[1] ?? null;
@@ -50,8 +52,19 @@ export function normalizeEpubHref(baseDir: string, href: string): string | null 
   return parts.length ? parts.join("/") : null;
 }
 
+export type StripPrintedTocOptions = {
+  /**
+   * Normalised paths of every spine document in the book, in the same form as
+   * `currentPath` (container-relative, e.g. `OEBPS/ch1.xhtml`). When given, an
+   * internal link is one that resolves to one of these documents.
+   */
+  spinePaths?: ReadonlySet<string> | readonly string[];
+  /** Normalised path of the document being cleaned, same form as `spinePaths`. */
+  currentPath?: string;
+};
+
 /** Remove PG boilerplate and typed copyright/toc/index sections, including nested tails. */
-export function stripEpubFurniture(html: string): string {
+export function stripEpubFurniture(html: string, opts?: StripPrintedTocOptions): string {
   const withoutPg = html.replace(
     /<(section|div|header|footer)\b[^>]*\bid=["']pg-(?:header|footer)["'][^>]*>[\s\S]*?<\/\1>/gi,
     ""
@@ -85,9 +98,314 @@ export function stripEpubFurniture(html: string): string {
       }
     }
   }
-  if (dropping) out += withoutPg.slice(dropStart);
-  else out += withoutPg.slice(last);
-  return out;
+  let stripped: string;
+  if (dropping) stripped = out + withoutPg.slice(dropStart);
+  else stripped = out + withoutPg.slice(last);
+  return stripPrintedToc(stripped, opts);
+}
+
+// ── Printed table of contents ───────────────────────────────────────────
+//
+// A printed contents page is not always a separate nav document. Gutenberg
+// EPUBs print it inside the first content file: a `<blockquote>` of
+// `<p class="toc"><a class="pginternal">` entries (2701), or an `<h2>Contents</h2>`
+// over a `<table>` of linked titles (1661). The file-level drops (nav/guide/
+// landmark hrefs, `epub:type="toc"` sections) miss both, so the narrator read
+// the whole list aloud. The signal that works for every book is the link
+// structure itself, the same one a spine item made of chapter-title links
+// shows (and the one foliate-js collects for a Kindle TOC in
+// `vendor/foliate-js/mobi.js`): a run of short block elements whose text is
+// essentially one internal link — to another spine document, or to a fragment
+// of one. Ordinary prose that merely contains a link is not link-dominant, is
+// usually longer than a chapter title, and does not arrive in such a run.
+
+type Elementish = {
+  nodeType: number;
+  nodeName?: string;
+  textContent?: string | null;
+  childNodes?: ArrayLike<Elementish>;
+  parentNode?: Elementish | null;
+  innerHTML?: string;
+  getAttribute?: (name: string) => string | null;
+  querySelectorAll?: (selector: string) => ArrayLike<Elementish>;
+  remove?: () => void;
+};
+
+/** Same bound `assembleEpub` applies to a chapter title (longer is dropped). */
+const MAX_TOC_ENTRY_CHARS = 160;
+/** Same label `front-matter.ts` masks for detection; here it also removes. */
+const CONTENTS_HEADING_RE = /^(?:table of )?contents\.?$/i;
+
+/** Subtrees the block walker never narrates, so they hold no TOC entries. */
+const SKIP_TAGS = new Set([
+  "script", "style", "head", "noscript", "svg", "template", "nav", "footer",
+  "aside", "form", "button", "iframe", "object", "embed", "link", "meta",
+  "input", "title", "figure", "sup",
+]);
+const LEAF_TAGS = new Set(["p", "li", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"]);
+const BLOCK_TAGS = new Set([
+  "div", "section", "article", "main", "header", "footer", "figure",
+  "figcaption", "blockquote", "table", "ul", "ol", "dl", "pre", "p", "li",
+  "tr", "h1", "h2", "h3", "h4", "h5", "h6",
+]);
+
+function tagOf(node: Elementish): string {
+  return (node.nodeName ?? "").toLowerCase();
+}
+
+function normalizeWs(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function textOf(node: Elementish): string {
+  return normalizeWs(node.textContent ?? "");
+}
+
+function elementChildren(node: Elementish): Elementish[] {
+  return Array.from(node.childNodes ?? []).filter((child) => child.nodeType === 1);
+}
+
+function descendants(node: Elementish): Elementish[] {
+  return Array.from(node.querySelectorAll?.("*") ?? []);
+}
+
+function hasDescendantTag(node: Elementish, tags: ReadonlySet<string>): boolean {
+  for (const desc of descendants(node)) {
+    if (tags.has(tagOf(desc))) return true;
+  }
+  return false;
+}
+
+/** Text outside every `<a>`: the label/page-number residue around the link. */
+function textOutsideLinks(node: Elementish): string {
+  if (node.nodeType === 3) return node.textContent ?? "";
+  if (node.nodeType !== 1) return "";
+  if (tagOf(node) === "a") return "";
+  return elementChildrenAll(node).map(textOutsideLinks).join(" ");
+}
+
+function elementChildrenAll(node: Elementish): Elementish[] {
+  return Array.from(node.childNodes ?? []);
+}
+
+function hrefDir(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash >= 0 ? path.slice(0, slash + 1) : "";
+}
+
+/**
+ * An internal link points elsewhere in the book. In an EPUB package every
+ * relative href does; a scheme (`https:`, `mailto:`) or a protocol-relative
+ * `//` href leaves it. When the spine paths are known, the target must also
+ * resolve to a spine document — the same set the nav/NCX entries point into.
+ */
+function isInternalHref(href: string, spinePaths: ReadonlySet<string> | null, currentPath?: string): boolean {
+  const h = href.trim();
+  if (!h || h.startsWith("//")) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return false;
+  if (!spinePaths) return true;
+  const pathPart = h.split("#")[0] ?? "";
+  if (!pathPart) return !currentPath || spinePaths.has(currentPath);
+  const resolved = normalizeEpubHref(currentPath ? hrefDir(currentPath) : "", pathPart);
+  return resolved != null && spinePaths.has(resolved);
+}
+
+function internalLinks(el: Elementish, spinePaths: ReadonlySet<string> | null, currentPath?: string): Elementish[] {
+  return descendants(el).filter((node) => {
+    if (tagOf(node) !== "a") return false;
+    const href = node.getAttribute?.("href") ?? "";
+    return textOf(node).length > 0 && isInternalHref(href, spinePaths, currentPath);
+  });
+}
+
+function sentenceBreak(text: string): boolean {
+  return /[.!?]["”’)\]]?\s+\p{Lu}/u.test(text);
+}
+
+/** Outside-link text that is only a label: an ordinal, a page number, punctuation. */
+function isLabelLike(text: string): boolean {
+  const t = text.trim();
+  if (!t) return true;
+  const words = t.split(/\s+/).filter(Boolean);
+  return words.length <= 4 && !sentenceBreak(t);
+}
+
+function isTocContext(el: Elementish, root: Elementish): boolean {
+  let cur: Elementish | null = el;
+  while (cur) {
+    const tag = tagOf(cur);
+    if (tag === "nav") return true;
+    const types = (cur.getAttribute?.("epub:type") ?? "").toLowerCase().split(/\s+/);
+    if (types.includes("toc")) return true;
+    const ident = `${cur.getAttribute?.("class") ?? ""} ${cur.getAttribute?.("id") ?? ""}`.toLowerCase();
+    if (/(?:^|[^a-z])toc(?:[^a-z]|$)/.test(ident) || /(?:^|[^a-z])contents(?:[^a-z]|$)/.test(ident)) {
+      return true;
+    }
+    if (cur === root) break;
+    cur = cur.parentNode ?? null;
+  }
+  return false;
+}
+
+function isTocEntry(el: Elementish, text: string, spinePaths: ReadonlySet<string> | null, currentPath?: string): boolean {
+  if (text.length > MAX_TOC_ENTRY_CHARS) return false;
+  const links = internalLinks(el, spinePaths, currentPath);
+  if (links.length === 0) return false;
+  const linkText = normalizeWs(links.map((link) => link.textContent ?? "").join(" "));
+  if (!linkText) return false;
+  const tag = tagOf(el);
+
+  if (tag === "tr") {
+    const cells = elementChildren(el).filter((cell) => ["td", "th"].includes(tagOf(cell)));
+    if (cells.length >= 2) {
+      if (linkText.length * 2 < text.length) return false;
+      // A linked title cell plus label cells (ordinal, page number). A data
+      // row's prose cell is none of those, so the table stays.
+      return cells.every((cell) => {
+        const cellText = textOf(cell);
+        if (!cellText) return true;
+        const cellLinks = internalLinks(cell, spinePaths, currentPath);
+        if (cellLinks.length === 0) return isLabelLike(cellText);
+        const cellLinkText = normalizeWs(cellLinks.map((link) => link.textContent ?? "").join(" "));
+        const outside = normalizeWs(textOutsideLinks(cell));
+        return cellLinkText.length * 2 >= cellText.length || (isLabelLike(outside) && cellLinkText.length >= outside.length);
+      });
+    }
+  }
+
+  const outside = normalizeWs(textOutsideLinks(el));
+  if (linkText.length * 2 >= text.length && isLabelLike(outside)) return true;
+  // "<p>Chapter One: <a>Loomings</a></p>" — only a short chapter label
+  // precedes the link, with no sentence of its own.
+  const outsideWords = outside ? outside.split(/\s+/).filter(Boolean) : [];
+  return outsideWords.length <= 2 && !sentenceBreak(outside);
+}
+
+type TocCandidate = {
+  el: Elementish;
+  kind: "entry" | "contents-heading" | "empty" | "other";
+  tocContext: boolean;
+};
+
+/** A leaf block: a candidate element holding no further candidate inside it. */
+function isLeafCandidate(el: Elementish): boolean {
+  const tag = tagOf(el);
+  if (LEAF_TAGS.has(tag)) {
+    // A row/list item holding its own blocks is a container for them (the
+    // `<td><p><a>` and `<li><p><a>` shapes); its cells are not candidates.
+    const inner = new Set(BLOCK_TAGS);
+    if (tag === "tr") {
+      inner.delete("td");
+      inner.delete("th");
+      for (const cellTag of ["td", "th"]) inner.delete(cellTag);
+      // The row itself is the entry; only block descendants disqualify it.
+      return !descendants(el).some((desc) => inner.has(tagOf(desc)) && tagOf(desc) !== "tr");
+    }
+    return !hasDescendantTag(el, inner);
+  }
+  if (tag === "div") return !hasDescendantTag(el, BLOCK_TAGS);
+  return false;
+}
+
+function classify(el: Elementish, root: Elementish, spinePaths: ReadonlySet<string> | null, currentPath?: string): TocCandidate {
+  const text = textOf(el);
+  if (!text) return { el, kind: "empty", tocContext: false };
+  if (CONTENTS_HEADING_RE.test(text)) return { el, kind: "contents-heading", tocContext: true };
+  if (isTocEntry(el, text, spinePaths, currentPath)) {
+    return { el, kind: "entry", tocContext: isTocContext(el, root) };
+  }
+  return { el, kind: "other", tocContext: false };
+}
+
+function collectCandidates(
+  node: Elementish,
+  root: Elementish,
+  out: TocCandidate[],
+  spinePaths: ReadonlySet<string> | null,
+  currentPath?: string
+): void {
+  for (const child of elementChildrenAll(node)) {
+    if (child.nodeType !== 1) continue;
+    const tag = tagOf(child);
+    if (SKIP_TAGS.has(tag)) continue;
+    if (isLeafCandidate(child)) {
+      out.push(classify(child, root, spinePaths, currentPath));
+      continue;
+    }
+    collectCandidates(child, root, out, spinePaths, currentPath);
+  }
+}
+
+/**
+ * Remove a printed contents region from one spine document's HTML, before
+ * blocks are built, so block indexes and the outline resolved from them stay
+ * consistent. A region is a run of link-dominant entries (see above) under a
+ * Contents heading, inside a toc-marked container, or three or more long —
+ * with blank spacers allowed inside the run. Pages with no such run are
+ * returned byte-for-byte unchanged.
+ */
+export function stripPrintedToc(html: string, opts?: StripPrintedTocOptions): string {
+  let root: Elementish | null = null;
+  try {
+    const { document } = parseHTML(
+      `<!doctype html><html><body><div id="ec-article">${html}</div></body></html>`
+    ) as unknown as { document: { documentElement: Elementish } };
+    root = document.documentElement.querySelectorAll?.("#ec-article")?.[0] ?? null;
+  } catch {
+    root = null;
+  }
+  if (!root) return html;
+  const spinePaths = opts?.spinePaths ? new Set(opts.spinePaths) : null;
+
+  const candidates: TocCandidate[] = [];
+  collectCandidates(root, root, candidates, spinePaths, opts?.currentPath);
+
+  const doomed = new Set<Elementish>();
+  let i = 0;
+  while (i < candidates.length) {
+    const first = candidates[i]!;
+    if (first.kind !== "entry" && first.kind !== "contents-heading") {
+      i += 1;
+      continue;
+    }
+    let heading: TocCandidate | null = first.kind === "contents-heading" ? first : null;
+    const entries: TocCandidate[] = [];
+    // A heading-led run starts collecting after its heading, not on it.
+    let j = heading ? i + 1 : i;
+    while (j < candidates.length) {
+      const cand = candidates[j]!;
+      if (cand.kind === "empty") {
+        j += 1;
+        continue;
+      }
+      if (cand.kind === "entry") {
+        entries.push(cand);
+        j += 1;
+        continue;
+      }
+      if (cand.kind === "contents-heading" && entries.length === 0 && !heading) {
+        heading = cand;
+        j += 1;
+        continue;
+      }
+      break;
+    }
+    const qualifies =
+      entries.length >= 3 ||
+      (heading != null && entries.length >= 1) ||
+      entries.some((entry) => entry.tocContext);
+    if (qualifies) {
+      if (heading) doomed.add(heading.el);
+      for (const entry of entries) doomed.add(entry.el);
+    }
+    i = Math.max(j, i + 1);
+  }
+
+  if (doomed.size === 0) return html;
+  for (const el of doomed) {
+    if (el !== root) el.remove?.();
+  }
+  return typeof root.innerHTML === "string" ? root.innerHTML : html;
 }
 
 /** A nav, contents, or cover file is not a chapter. */

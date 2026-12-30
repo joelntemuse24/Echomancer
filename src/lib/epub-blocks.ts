@@ -29,8 +29,16 @@ export type EpubSpineDoc = {
 };
 
 /** Blocks for one spine document, each tagged with its spine index and anchors. */
-export function spineDocBlocks(doc: EpubSpineDoc, spineIndex: number): BookBlock[] {
-  const blocks = htmlRegionToBlocks(stripEpubFurniture(doc.html));
+export function spineDocBlocks(
+  doc: EpubSpineDoc,
+  spineIndex: number,
+  spinePaths?: ReadonlySet<string>
+): BookBlock[] {
+  // Printed contents regions are removed from the HTML first, so the blocks
+  // (and every index the outline resolves to below) never see them.
+  const blocks = htmlRegionToBlocks(
+    stripEpubFurniture(doc.html, { spinePaths, currentPath: doc.path })
+  );
   for (const block of blocks) {
     block.source = { ...(block.source ?? {}), spine: spineIndex };
   }
@@ -121,6 +129,12 @@ function resolveEntry(
       if (printed === wanted || (wanted.length >= 6 && printed.startsWith(wanted))) return i;
     }
   }
+  // A fragment that no kept block carries names a place that is gone — a
+  // Contents heading removed with the printed contents, or a dead anchor in a
+  // per-paragraph NCX. Gluing it to the file's first block would publish a
+  // chapter at the wrong place, so the entry drops instead. File-only hrefs
+  // (no fragment) still fall back to the first block, once per file.
+  if (hash >= 0) return -1;
   const first = range.firstBlock;
   if (!claimedFirstBlock.has(first)) {
     claimedFirstBlock.add(first);
@@ -148,10 +162,11 @@ export type EpubAssembly = {
 export function assembleEpub(docs: EpubSpineDoc[], toc: EpubTocEntry[]): EpubAssembly {
   const blocks: BookBlock[] = [];
   const byPath = new Map<string, { firstBlock: number; blockCount: number }>();
+  const spinePaths = new Set(docs.map((doc) => doc.path));
   for (let spine = 0; spine < docs.length; spine++) {
     const doc = docs[spine]!;
     const first = blocks.length;
-    const docBlocks = spineDocBlocks(doc, spine);
+    const docBlocks = spineDocBlocks(doc, spine, spinePaths);
     blocks.push(...docBlocks);
     if (!byPath.has(doc.path)) {
       byPath.set(doc.path, { firstBlock: first, blockCount: docBlocks.length });
