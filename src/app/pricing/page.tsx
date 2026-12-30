@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { BillingButton } from "@/components/pricing-actions";
-import { SonalitHomeLink } from "@/components/sonalit-logo";
+import { SonalitHomeCorner } from "@/components/sonalit-logo";
 import { PLANS, type Plan } from "@/lib/billing/plans";
 import { displayPriceForPlan } from "./display-price";
 import { pricingViewer } from "./viewer";
@@ -58,10 +58,10 @@ export default async function PricingPage() {
         ? `Renews ${renewalDate}` : null;
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-6 py-16 md:px-10 md:py-24">
-      <SonalitHomeLink className="self-start" />
+    <main className="relative mx-auto flex min-h-screen w-full max-w-5xl flex-col px-6 py-16 md:px-10 md:py-24">
+      <SonalitHomeCorner />
 
-      <header className="mt-16 max-w-xl">
+      <header className="mt-24 max-w-xl">
         <h1 className="font-serif text-5xl tracking-tight" style={{ fontWeight: 400 }}>
           Plans
         </h1>
