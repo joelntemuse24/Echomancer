@@ -236,6 +236,51 @@ export function omnivoiceMissLimit(opening: boolean): number {
   return opening ? 1 : omnivoiceBatchRows();
 }
 
+/**
+ * Rows in one dispatch, sized by how much audio is already buffered.
+ *
+ * A `generate` returns every row together, so a six-row page is withheld
+ * until its slowest row finishes. Once the opening solos have landed, the
+ * page width must therefore fit inside the buffered audio ahead of the
+ * playhead: with only 48 s buffered and 10 s measured per rendered
+ * section, six rows (~60 s) would stall playback, while two rows land
+ * with headroom to spare. The 0.5 factor leaves 2x headroom for
+ * network/mastering variance so the batch lands before playback runs out.
+ *
+ * Until at least one section has been measured in this dispatch chain the
+ * width stays at one row: an unmeasured render speed widens nothing.
+ */
+export function adaptiveOmniVoiceBatchRows(opts: {
+  opening: boolean;
+  bufferedAheadSec: number;
+  measuredSecPerSection: number | null;
+  maxBatchRows?: number;
+}): number {
+  if (opts.opening) return 1;
+  const maxRows = Math.max(
+    1,
+    Math.floor(
+      opts.maxBatchRows != null && Number.isFinite(opts.maxBatchRows)
+        ? opts.maxBatchRows
+        : omnivoiceBatchRows()
+    )
+  );
+  if (
+    opts.measuredSecPerSection == null ||
+    !Number.isFinite(opts.measuredSecPerSection) ||
+    opts.measuredSecPerSection <= 0
+  ) {
+    return 1;
+  }
+  if (!Number.isFinite(opts.bufferedAheadSec) || opts.bufferedAheadSec <= 0) {
+    return 1;
+  }
+  const safeRows = Math.floor(
+    (opts.bufferedAheadSec * 0.5) / opts.measuredSecPerSection
+  );
+  return Math.max(1, Math.min(maxRows, safeRows));
+}
+
 export function omnivoiceSectionChars(env: NodeJS.ProcessEnv = process.env): number {
   return clampInt(
     env.OMNIVOICE_SECTION_CHARS,

@@ -67,6 +67,8 @@ import {
   OMNIVOICE_SECOND_SECTION_CHARS,
   omnivoicePlaysBeforeMaster,
   omnivoiceMissLimit,
+  adaptiveOmniVoiceBatchRows,
+  omnivoiceBatchRows,
   omnivoiceConfigured,
   omnivoiceSectionChars,
   omnivoiceCacheVariant,
@@ -1446,6 +1448,89 @@ async function noteCloneGpuWait(
   );
 }
 
+/**
+ * Per-tick adaptive batching state for one OmniVoice dispatch chain.
+ *
+ * `measuredSecPerSection` starts null for every tick: no width past one
+ * row is taken until a render in this chain has actually been timed.
+ * `firstReadyAtMs` is stamped the first time a ready section is observed
+ * (a section stored by an earlier tick counts from this tick's first
+ * observation, which is the earliest this chain could have known it).
+ */
+export interface OmniVoiceAdaptiveBatchState {
+  measuredSecPerSection: number | null;
+  firstReadyAtMs: number | null;
+}
+
+export function createOmniVoiceAdaptiveBatchState(): OmniVoiceAdaptiveBatchState {
+  return { measuredSecPerSection: null, firstReadyAtMs: null };
+}
+
+/** Stamp the first-ready clock once, when a ready section is first seen. */
+export function noteOmniVoiceFirstReady(
+  state: OmniVoiceAdaptiveBatchState,
+  segments: readonly JobSegment[],
+  nowMs: number = Date.now()
+): void {
+  if (state.firstReadyAtMs != null) return;
+  const seen = segments.some(
+    (segment) =>
+      segment.status === "ready" &&
+      segment.durationSeconds != null &&
+      Number.isFinite(segment.durationSeconds) &&
+      segment.durationSeconds > 0
+  );
+  if (seen) state.firstReadyAtMs = nowMs;
+}
+
+/**
+ * Audio buffered ahead of the playhead: every ready section's stored
+ * duration, minus the wall time elapsed since the first ready section
+ * (the listener is assumed to start playing as soon as it lands).
+ * Clamped at zero — a chain that has fallen behind reports no buffer.
+ */
+export function omnivoiceBufferedAheadSec(
+  segments: readonly JobSegment[],
+  firstReadyAtMs: number | null,
+  nowMs: number = Date.now()
+): number {
+  if (firstReadyAtMs == null) return 0;
+  let total = 0;
+  for (const segment of segments) {
+    if (
+      segment.status === "ready" &&
+      segment.durationSeconds != null &&
+      Number.isFinite(segment.durationSeconds) &&
+      segment.durationSeconds > 0
+    ) {
+      total += segment.durationSeconds;
+    }
+  }
+  const elapsedSec = Math.max(0, (nowMs - firstReadyAtMs) / 1000);
+  return Math.max(0, total - elapsedSec);
+}
+
+/**
+ * Fold one completed render into the measured seconds-per-section
+ * (exponential moving average, newest sample weighted equally with the
+ * history). `Date.now` has 1 ms resolution, so a sub-millisecond render
+ * is floored at 1 ms rather than recorded as an impossible zero.
+ */
+export function recordOmniVoiceRenderMeasure(
+  state: OmniVoiceAdaptiveBatchState,
+  wallSec: number,
+  renderedRowCount: number
+): void {
+  if (!Number.isFinite(wallSec) || renderedRowCount <= 0) return;
+  const flooredWallSec = wallSec > 0 ? wallSec : 0.001;
+  const sample = flooredWallSec / renderedRowCount;
+  if (!Number.isFinite(sample) || sample <= 0) return;
+  state.measuredSecPerSection =
+    state.measuredSecPerSection == null
+      ? sample
+      : state.measuredSecPerSection * 0.5 + sample * 0.5;
+}
+
 /** One OmniVoice call for the uncached prefix. A failure moves the pin. */
 async function stageOmniVoiceWave(opts: {
   jobId: string;
@@ -1486,6 +1571,13 @@ async function stageOmniVoiceWave(opts: {
    * missing index alone.
    */
   opening?: boolean;
+  /**
+   * Adaptive batching state shared across this tick's chain. When present
+   * it replaces the fixed opening/page limit with
+   * {@link adaptiveOmniVoiceBatchRows} sized by the buffered audio and the
+   * measured render speed. Absent, the page size is the old fixed limit.
+   */
+  adaptive?: OmniVoiceAdaptiveBatchState;
   /** Indexes already proven absent this tick. Not read again. */
   knownMiss?: Set<number>;
   /** Indexes already proven cached this tick. Not read again. */
@@ -1566,6 +1658,23 @@ async function stageOmniVoiceWave(opts: {
     });
   const knownMiss = opts.knownMiss ?? new Set<number>();
   const knownHit = opts.knownHit ?? new Set<number>();
+  // One width for the whole stage, decided once from the segments and the
+  // measurements this chain has actually seen so far. The scan may call
+  // its limit callback repeatedly; recomputing mid-scan would let the
+  // budget drift between the cache probes and the split.
+  const adaptive = opts.adaptive;
+  if (adaptive) noteOmniVoiceFirstReady(adaptive, opts.segments);
+  const bufferedAheadSec = adaptive
+    ? omnivoiceBufferedAheadSec(opts.segments, adaptive.firstReadyAtMs)
+    : 0;
+  const missLimit = adaptive
+    ? adaptiveOmniVoiceBatchRows({
+        opening: opts.opening === true,
+        bufferedAheadSec,
+        measuredSecPerSection: adaptive.measuredSecPerSection,
+        maxBatchRows: omnivoiceBatchRows(),
+      })
+    : omnivoiceMissLimit(opts.opening === true);
   const scanAt = Date.now();
   const retrying = (index: number) =>
     opts.segments.some((segment) => segment.index === index && segment.status === "retry");
@@ -1574,8 +1683,8 @@ async function stageOmniVoiceWave(opts: {
         pending: opts.pending,
         // The head dispatch budgets one row, so the scan reads just enough
         // to locate the lowest miss and that miss renders alone. Later
-        // dispatches budget a page.
-        limitFor: () => omnivoiceMissLimit(opts.opening === true),
+        // dispatches budget the adaptive width.
+        limitFor: () => missLimit,
         knownMiss,
         knownHit,
         retry: retrying,
@@ -1586,7 +1695,7 @@ async function stageOmniVoiceWave(opts: {
       })
     : {
         leading: [] as number[],
-        misses: opts.pending.slice(0, omnivoiceMissLimit(opts.opening === true)),
+        misses: opts.pending.slice(0, missLimit),
         reads: 0,
       };
   const { leading, misses } = scanned;
@@ -1599,7 +1708,7 @@ async function stageOmniVoiceWave(opts: {
   // The cached prefix is playable now. Master it while the misses render,
   // and do not return it in `staged` or the chain masters it twice.
   const gpu = renderOmniVoiceMisses(
-    { ...opts, prepared, pace },
+    { ...opts, prepared, pace, bufferedAheadSec },
     misses,
     cacheOn,
     cacheKeyFor
@@ -1632,6 +1741,10 @@ async function renderOmniVoiceMisses(
     onResponse?: (status: number, indexes: number[]) => void;
     /** Opening call of this chain: the listener's next section. */
     opening?: boolean;
+    /** Adaptive batching state shared across this tick's chain. */
+    adaptive?: OmniVoiceAdaptiveBatchState;
+    /** Buffered-ahead seconds at the width decision, for the dispatch log. */
+    bufferedAheadSec?: number;
     knownMiss?: Set<number>;
     knownHit?: Set<number>;
   },
@@ -1662,9 +1775,17 @@ async function renderOmniVoiceMisses(
       throw new LeaseLostError(opts.jobId);
     }
     const sincePin = opts.pinnedAt == null ? "na" : Date.now() - opts.pinnedAt;
+    const bufferedAheadSec =
+      opts.bufferedAheadSec ??
+      (opts.adaptive
+        ? omnivoiceBufferedAheadSec(opts.segments, opts.adaptive.firstReadyAtMs)
+        : 0);
+    const measuredSecPerSection = opts.adaptive?.measuredSecPerSection ?? null;
     console.log(
-      `[Job ${opts.jobId}] omnivoice dispatch since_pin_ms=${sincePin} prewarm_ms=${Date.now() - warmAt} sections=${misses.join(",")} speed=${(opts.pace ?? 1).toFixed(2)}`
+      `[Job ${opts.jobId}] omnivoice dispatch since_pin_ms=${sincePin} prewarm_ms=${Date.now() - warmAt} sections=${misses.join(",")} batch=${misses.length} buffered_ahead_sec=${bufferedAheadSec.toFixed(1)} measured_sec_per_section=${measuredSecPerSection == null ? "na" : measuredSecPerSection.toFixed(3)} speed=${(opts.pace ?? 1).toFixed(2)}`
     );
+    const dispatchAt = Date.now();
+    let measureRecorded = false;
     const batch = await synthesizeOmniVoiceBatch({
       jobId: opts.jobId,
       catalogVoiceId: opts.catalogVoiceId,
@@ -1681,8 +1802,31 @@ async function renderOmniVoiceMisses(
         cloneSeedEpoch(opts.segments)
       ),
       pauseStyle: opts.pauseStyle,
-      onResponse: opts.onResponse,
+      onResponse: (status, indexes) => {
+        // Time this render before the chain hook starts the follow-up
+        // call, so that call's width decision sees this measurement
+        // instead of racing the pause-cap and cache write that follow.
+        if (opts.adaptive && status >= 200 && status < 300 && indexes.length > 0) {
+          recordOmniVoiceRenderMeasure(
+            opts.adaptive,
+            (Date.now() - dispatchAt) / 1000,
+            indexes.length
+          );
+          measureRecorded = true;
+        }
+        opts.onResponse?.(status, indexes);
+      },
     });
+    // A success that never fired the body hook still counts once; a call
+    // already timed at body-read is not timed again over the local work.
+    if (opts.adaptive && !measureRecorded && batch.items.length > 0) {
+      recordOmniVoiceRenderMeasure(
+        opts.adaptive,
+        (Date.now() - dispatchAt) / 1000,
+        batch.items.length
+      );
+      measureRecorded = true;
+    }
     const writeTake = (
       index: number,
       audio: Buffer,
@@ -4141,6 +4285,13 @@ async function runClaimedTick(
       // call still publishes it instead of rendering it twice.
       const knownMiss = new Set<number>();
       const knownHit = new Set<number>();
+      // Adaptive page width for this tick's chain: each finished render
+      // times itself (wall seconds per row) into this state before the
+      // follow-up call is posted, and each stage reads the buffered audio
+      // ahead of the playhead from the ready segments. The opening solos
+      // still go alone; the width past them is sized so the batch lands
+      // before playback runs out of buffered audio.
+      const adaptiveBatch = createOmniVoiceAdaptiveBatchState();
       /**
        * Write one landed master and republish the playlist.
        *
@@ -4249,6 +4400,7 @@ async function runClaimedTick(
           publishCached: publishOmniVoiceIndexes,
           onResponse: hooks.onResponse,
           opening: hooks.opening,
+          adaptive: adaptiveBatch,
           knownMiss,
           knownHit,
           dictSuffix,

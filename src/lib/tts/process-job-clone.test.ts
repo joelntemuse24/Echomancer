@@ -576,8 +576,49 @@ describe("clone provider pinning", () => {
     await seedCloneJob(Array<string>(10).fill(paragraph).join("\n\n"));
     const audio = fakeMp3(2048, 13);
     vi.spyOn(omniSilence, "capOmniVoicePauses").mockImplementation(async (buf) => ({ audio: buf, durationSec: null }));
+    // Publish each take as ready with a realistic duration. Without this
+    // the fake clip masters through CPU tasks and stays `mastering`, so no
+    // audio is buffered ahead of the playhead and the adaptive width
+    // correctly stays at one row — the opposite of what this test measures.
+    vi.spyOn(sectionPublish, "commitSectionAudio").mockImplementation(
+      async ({ jobId, index, audio: take, contentType }) => {
+        const filename = `${String(index).padStart(4, "0")}.mp3`;
+        const uploaded = await uploadTestFile(
+          `audiobooks/${jobId}`,
+          `sections/${filename}`,
+          take,
+          contentType
+        );
+        return {
+          ready: true,
+          path: uploaded.path,
+          contentType,
+          durationSeconds: 48,
+          mastered: true,
+        };
+      }
+    );
+    const renderedKeys: string[] = [];
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
+      // A real render takes seconds while the previous call publishes
+      // beside it, so the buffered audio the adaptive width reads has
+      // landed by the next decision. An instant mock would outrun every
+      // publish and pin the width at one row. Wait for the previous
+      // renders to be published before answering this one.
+      for (let attempt = 0; renderedKeys.length > 0 && attempt < 500; attempt += 1) {
+        const row = await jobRow(JOB_ID);
+        const segments = JSON.parse(String(row?.segments_json ?? "[]")) as Array<{
+          index: number;
+          status: string;
+        }>;
+        const ready = new Set(
+          segments.filter((segment) => segment.status === "ready").map((s) => s.index)
+        );
+        if (renderedKeys.every((key) => ready.has(Number(key)))) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      renderedKeys.push(...body.items.map(({ key }: { key: string }) => key));
       return Response.json({
         // A duration proportional to the text, like a real take. A constant
         // 4 s clip would trip the duration-drift retake on every long
@@ -618,7 +659,167 @@ describe("clone provider pinning", () => {
       );
       expect(retakeCalls.length).toBeGreaterThan(1);
     }
-  });
+  }, 30_000);
+
+  it("widens OmniVoice batches from buffered audio: 48s ahead at 10s a section sends two rows, then six", async () => {
+    process.env.OMNIVOICE_TTS_URL =
+      "https://acme--echomancer-omnivoice-synthesize-batch.modal.run";
+    process.env.OMNIVOICE_TOKEN = "omni-token";
+    vi.stubEnv("OMNIVOICE_SECTION_CHARS", "800");
+    vi.stubEnv("TTS_SECTION_CACHE", "1");
+    vi.stubEnv("OMNIVOICE_BATCH_SIZE", "6");
+    vi.stubEnv("OMNIVOICE_SECTION_QA", "0");
+    // The Moby-Dick shape (`job 252d55ad`): a short stored opening, then a
+    // long book behind it. The opening here is section 0 at 7.8 s, already
+    // stored, so this tick's solos are sections 1 and 2.
+    // Each paragraph is unique: identical section texts share one cache
+    // key, so a repeated paragraph would be a cache hit after its first
+    // render instead of a dispatch whose width this test measures.
+    const paragraph = (day: number) =>
+      Array<string>(9)
+        .fill(
+          `Mara stopped at the bridge on day ${day} and listened to the water as it passed through the reeds.`
+        )
+        .join(" ");
+    const text = Array.from({ length: 24 }, (_, day) => paragraph(day + 1)).join("\n\n");
+    await seedCloneJob(text);
+    const outline = await buildAndPersistFrozenScript(JOB_ID, {
+      rawText: text,
+      maxChars: 800,
+      hardMaxChars: 800,
+      firstSectionMaxChars: 800,
+    });
+    expect(outline.sections.length).toBeGreaterThanOrEqual(16);
+    await execute(
+      `UPDATE jobs SET total_sections = ?, segments_json = ?,
+         next_section_index = 1, first_section_at = unixepoch()
+       WHERE id = ?`,
+      [
+        outline.sections.length,
+        JSON.stringify([
+          {
+            index: 0,
+            path: `audiobooks/${JOB_ID}/sections/0000.mp3`,
+            status: "ready",
+            contentType: "audio/mpeg",
+            durationSeconds: 7.8,
+          },
+        ]),
+        JOB_ID,
+      ]
+    );
+    await fakeAdapter();
+    const audio = fakeMp3(2048, 13);
+    vi.spyOn(omniSilence, "capOmniVoicePauses").mockImplementation(async (buf) => ({
+      audio: buf,
+      durationSec: null,
+    }));
+    // Every rendered section publishes as a 60 s take, so the buffered
+    // audio ahead of the playhead is known exactly at each decision.
+    vi.spyOn(sectionPublish, "commitSectionAudio").mockImplementation(
+      async ({ jobId, index, audio: take, contentType }) => {
+        const filename = `${String(index).padStart(4, "0")}.mp3`;
+        const uploaded = await uploadTestFile(
+          `audiobooks/${jobId}`,
+          `sections/${filename}`,
+          take,
+          contentType
+        );
+        return {
+          ready: true,
+          path: uploaded.path,
+          contentType,
+          durationSeconds: 60,
+          mastered: true,
+        };
+      }
+    );
+
+    // A fake wall clock that only moves inside the fetch mock, by exactly
+    // 10 s per rendered row. Measured speed is therefore 10 s/section and
+    // elapsed-since-first-ready is exact, while real async publish work
+    // still overlaps the next render as it does against the GPU.
+    let fakeNow = Date.now();
+    const readyInDb = async () => {
+      const row = await jobRow(JOB_ID);
+      const segments = JSON.parse(String(row?.segments_json ?? "[]")) as Array<{
+        index: number;
+        status: string;
+      }>;
+      return new Set(
+        segments.filter((segment) => segment.status === "ready").map((s) => s.index)
+      );
+    };
+    const waitForReady = async (indexes: number[]) => {
+      for (let i = 0; i < 500; i += 1) {
+        const ready = await readyInDb();
+        if (indexes.every((index) => ready.has(index))) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`timed out waiting for published sections ${indexes.join(",")}`);
+    };
+    let renderCalls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        warm?: boolean;
+        items?: Array<{ key: string; text: string }>;
+      };
+      if (!Array.isArray(body.items)) {
+        return Response.json({ ok: true, warm: true });
+      }
+      renderCalls += 1;
+      // The previous call's publish overlaps this render. Wait for it in
+      // real time, then charge this render its 10 s per row.
+      if (renderCalls === 2) await waitForReady([1]);
+      else if (renderCalls === 3) await waitForReady([2]);
+      else if (renderCalls === 4) await waitForReady([3, 4]);
+      else if (renderCalls === 5) await waitForReady([5, 6, 7, 8]);
+      fakeNow += body.items.length * 10_000;
+      return Response.json({
+        items: body.items.map(({ key, text }) => ({
+          key,
+          audio_b64: audio.toString("base64"),
+          duration_s: Math.max(1, text.length / 15),
+        })),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const logs: string[] = [];
+    const logSpy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    });
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    try {
+      await processTakehomeTick(JOB_ID);
+    } finally {
+      nowSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+
+    const renders = fetchMock.mock.calls
+      .map((call) => JSON.parse(String((call[1] as RequestInit | undefined)?.body)))
+      .filter((body) => Array.isArray(body.items));
+    const widths = renders.map((body) => body.items.length);
+    // Solos first, then the adaptive widths: at the third call the buffer
+    // is 7.8 + 60 published seconds minus 20 elapsed = 47.8 s ahead, and
+    // Math.floor(47.8 * 0.5 / 10) is two rows. By the fifth call the
+    // published sections have grown the buffer past 120 s, so the width
+    // reaches the configured six-row page.
+    expect(widths.slice(0, 5)).toEqual([1, 1, 2, 4, 6]);
+    const dispatched = renders
+      .slice(0, 5)
+      .flatMap((body) => body.items.map((item: { key: string }) => item.key));
+    expect(dispatched).toEqual(
+      Array.from({ length: 14 }, (_, index) => String(index + 1))
+    );
+    const dispatchLogs = logs.filter((line) => line.includes("omnivoice dispatch"));
+    expect(dispatchLogs[2]).toContain("batch=2");
+    expect(dispatchLogs[2]).toContain("buffered_ahead_sec=47.8");
+    expect(dispatchLogs[2]).toContain("measured_sec_per_section=10.000");
+    expect(dispatchLogs[4]).toContain("batch=6");
+    expect(Math.max(...widths)).toBe(OMNIVOICE_BATCH_DEFAULT);
+  }, 30_000);
 
   it("publishes the next OmniVoice section while the opening cache upload is blocked", async () => {
     process.env.TTS_SECTION_CACHE = "1";
