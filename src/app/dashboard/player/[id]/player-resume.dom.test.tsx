@@ -1028,6 +1028,76 @@ describe("player resume", () => {
     expect(document.body.textContent).toContain("Chapter One · 1 of 2");
   });
 
+  it("does not flash chapter one while the finished file replaces the section", async () => {
+    jobBody = {
+      ...threeSectionJob([
+        { index: 0, title: "Chapter One", startFraction: 0, startSeconds: 0 },
+        { index: 1, title: "Chapter Two", startFraction: 0.5, startSeconds: 100 },
+      ]),
+      status: "ready",
+      progress: 100,
+      current_section: 2,
+      total_sections: 2,
+      audio_url: null,
+      download_preparing: true,
+      duration_seconds: 200,
+      segments: [0, 1].map((index) => ({
+        index,
+        status: "ready",
+        path: `audiobooks/resume-book/sections/${String(index).padStart(4, "0")}.mp3`,
+        durationSeconds: 100,
+      })),
+    };
+    transcriptDoc = {
+      blocks: [
+        { id: "p1", kind: "paragraph", level: 1, text: "First.", charStart: 0, charEnd: 6, sectionIndex: 0 },
+        { id: "p2", kind: "paragraph", level: 1, text: "Second.", charStart: 7, charEnd: 14, sectionIndex: 1 },
+      ],
+      charCount: 14,
+      sections: [
+        { index: 0, charStart: 0, charEnd: 6, durationSeconds: 100, startSeconds: 0,
+          sentences: [{ start: 0, weight: 1, pauseAfter: 0 }] },
+        { index: 1, charStart: 7, charEnd: 14, durationSeconds: 100, startSeconds: 100,
+          sentences: [{ start: 7, weight: 1, pauseAfter: 0 }] },
+      ],
+    };
+    await openPlayer();
+    const element = audio();
+    // Move into chapter two on its section file and play five seconds in.
+    fireEvent.click(screen.getByRole("button", { name: "Next chapter" }));
+    await emit(element, "loadedmetadata");
+    mediaOf(element).duration = 100;
+    element.currentTime = 5;
+    await emit(element, "timeupdate");
+    expect(document.body.textContent).toContain("Chapter Two · 2 of 2");
+    expect(screen.getByTestId("play-clock").textContent).toBe("1:45");
+
+    // The download finishes. The poll hands the element the finished file;
+    // its metadata has not landed yet, so the element clock is back at 0.
+    jobBody = {
+      ...jobBody,
+      download_preparing: false,
+      audio_url: `/api/storage/audiobooks/${JOB}/full.mp3`,
+    };
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    await settle();
+    expect(element.src).toContain("full.mp3");
+    mediaOf(element).duration = 200;
+    // Neither the restarted element clock nor a timeupdate from the new
+    // file may move the display back to chapter one or 0:00.
+    await emit(element, "timeupdate");
+    expect(document.body.textContent).toContain("Chapter Two · 2 of 2");
+    expect(document.body.textContent).not.toContain("Chapter One · 1 of 2");
+    expect(screen.getByTestId("play-clock").textContent).toBe("1:45");
+
+    // When the seek lands the same place is playing on the finished file.
+    await emit(element, "loadedmetadata");
+    await settle();
+    expect(element.currentTime).toBeCloseTo(105, 0);
+    expect(document.body.textContent).toContain("Chapter Two · 2 of 2");
+    expect(screen.getByTestId("play-clock").textContent).toBe("1:45");
+  });
+
   it("keeps play intent for a second seek after the first seek lands at loadedmetadata", async () => {
     jobBody = threeSectionJob();
     await openPlayer();
