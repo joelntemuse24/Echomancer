@@ -57,17 +57,18 @@ export function SonalitStackedLockup({ className }: { className?: string }) {
 }
 
 /**
- * Corner home button fixed to the top-left of the viewport.
- * 16px left inset and centred in a 64px top band, matching the dashboard
- * chrome header (`px-4`, sticky `h-16`) so the symbol does not jump between
- * pages. Fixed (not absolute) because some pages centre their `<main>`
- * column (`mx-auto max-w-*`), which would offset an absolute anchor.
+ * Corner home button fixed to the top-left of the viewport: 16px from the
+ * left edge, centred in a 64px top band. Fixed (not absolute or in-flow)
+ * because pages centre their content (`mx-auto max-w-*` / `container`),
+ * which would otherwise offset the symbol by the column's inset at wide
+ * viewports. The dashboard renders this inside its sticky `h-16` header,
+ * so the symbol stays in the header band without covering page content.
  */
 export function SonalitHomeCorner() {
   return <SonalitHomeLink className="fixed left-4 top-4 z-50" />;
 }
 
-/** Corner home button shown on every page except the homepage. */
+/** The home symbol link itself; placement is the caller's (see Corner). */
 export function SonalitHomeLink({ className }: { className?: string }) {
   return (
     <Link

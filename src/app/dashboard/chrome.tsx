@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import { Mic2, Library, Plus, SlidersHorizontal } from "lucide-react";
 import { AuthControls } from "@/components/auth-controls";
 import { useViewerIdentity } from "@/components/viewer-identity";
-import { SonalitHomeLink } from "@/components/sonalit-logo";
+import { SonalitHomeCorner } from "@/components/sonalit-logo";
 import { prepareNewAudiobook } from "@/lib/capacity/client";
 import {
   CREATE_HREF,
@@ -82,10 +82,9 @@ export function DashboardChrome({
   return (
     <div className="min-h-screen flex flex-col font-sans">
       <header className="sticky top-0 z-50 bg-background">
+        <SonalitHomeCorner />
         <div className="container mx-auto px-4">
-          <div className="flex h-16 items-center justify-between gap-4">
-            <SonalitHomeLink />
-
+          <div className="flex h-16 items-center justify-end gap-4">
             <div className="flex items-center gap-6">
               <nav className="hidden md:flex items-center gap-6">
                 {navItems.map((item) => {
