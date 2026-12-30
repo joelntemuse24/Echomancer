@@ -137,6 +137,7 @@ function runJobWindowed(
     packInput,
     isFirstWindow: true,
     chapterNumberOffset: 0,
+    priorHadContent: false,
     onCleaned: () => {
       if (!cleanedPosted) {
         cleanedPosted = true;
@@ -158,14 +159,17 @@ function runJobWindowed(
   });
 
   let chapterNumberOffset = first.finalChapterIndex;
+  let priorHadContent = first.sections.length > 0;
   for (let i = 1; i < windows.length; i++) {
     const result = prepWindow(windows[i]!, {
       loadedChapters: input.loadedChapters,
       packInput,
       isFirstWindow: false,
       chapterNumberOffset,
+      priorHadContent,
     });
     chapterNumberOffset = result.finalChapterIndex;
+    priorHadContent = priorHadContent || result.sections.length > 0;
     results.push(result);
     logPrepWindow(input, result, windows.length);
   }

@@ -196,6 +196,7 @@ describe("prepWindow", () => {
       loadedChapters: null,
       packInput: { maxChars: 400 },
       isFirstWindow: true,
+      priorHadContent: false,
     });
     expect(first.speakable).not.toContain("All rights reserved");
     expect(first.timings.frontMatterMs).toBeGreaterThanOrEqual(0);
@@ -205,6 +206,7 @@ describe("prepWindow", () => {
       loadedChapters: null,
       packInput: { maxChars: 400 },
       isFirstWindow: false,
+      priorHadContent: true,
     });
     expect(later.speakable).toContain("All rights reserved");
     expect(later.timings.frontMatterMs).toBe(0);
@@ -219,6 +221,7 @@ describe("prepWindow", () => {
       packInput,
       isFirstWindow: false,
       chapterNumberOffset: 0,
+      priorHadContent: true,
     });
     expect(later.sections.length).toBeGreaterThan(1);
     // The opening cap would have closed this near 300 chars.
@@ -226,7 +229,7 @@ describe("prepWindow", () => {
 
     const first = prepWindow(
       { ...window, windowIndex: 0 },
-      { loadedChapters: null, packInput, isFirstWindow: true }
+      { loadedChapters: null, packInput, isFirstWindow: true, priorHadContent: false }
     );
     expect(first.sections[0]!.text.length).toBeLessThanOrEqual(500);
   });
@@ -244,6 +247,7 @@ describe("prepWindow", () => {
       packInput: { maxChars: 400 },
       isFirstWindow: false,
       chapterNumberOffset: 2,
+      priorHadContent: true,
     });
     // Window opens on a chapter heading: that heading is chapter 3.
     expect(opened.sections[0]!.joinKind).toBe("chapter");
@@ -257,16 +261,59 @@ describe("prepWindow", () => {
         packInput: { maxChars: 400 },
         isFirstWindow: false,
         chapterNumberOffset: opened.finalChapterIndex,
+        priorHadContent: opened.sections.length > 0,
       }
     );
     expect(midChapter.sections[0]!.chapterIndex).toBe(opened.finalChapterIndex);
+  });
+
+  it("starts chapter numbering at 0 when window 0 emitted no sections", () => {
+    // Window 0 fully stripped by front-matter/TOC (empty after the
+    // strip) emits no sections, so its finalChapterIndex stays 0 and
+    // priorHadContent is false for window 1.
+    const first = prepWindow(
+      { text: "", startOffset: 0, endOffset: 0, windowIndex: 0 },
+      {
+        loadedChapters: null,
+        packInput: { maxChars: 400 },
+        isFirstWindow: true,
+        chapterNumberOffset: 0,
+        priorHadContent: false,
+      }
+    );
+    expect(first.sections).toHaveLength(0);
+    expect(first.finalChapterIndex).toBe(0);
+
+    const chapterText = `Chapter 1\n\n${prose(8)}`;
+    const second = prepWindow(
+      {
+        text: chapterText,
+        startOffset: 0,
+        endOffset: chapterText.length,
+        windowIndex: 1,
+      },
+      {
+        loadedChapters: null,
+        packInput: { maxChars: 400 },
+        isFirstWindow: false,
+        chapterNumberOffset: first.finalChapterIndex,
+        priorHadContent: first.sections.length > 0,
+      }
+    );
+    expect(second.sections[0]!.joinKind).toBe("chapter");
+    // No prior content: this heading is chapter 0, not chapter 1.
+    expect(second.sections[0]!.chapterIndex).toBe(0);
+    expect(second.appliedChapterOffset).toBe(0);
+    for (const mark of second.sections[0]!.chapterMarks ?? []) {
+      expect(mark.chapterIndex).toBe(0);
+    }
   });
 
   it("records per-stage timings", () => {
     const text = prose(10);
     const result = prepWindow(
       { text, startOffset: 0, endOffset: text.length, windowIndex: 0 },
-      { loadedChapters: null, packInput: { maxChars: 400 }, isFirstWindow: true }
+      { loadedChapters: null, packInput: { maxChars: 400 }, isFirstWindow: true, priorHadContent: false }
     );
     for (const key of [
       "chapMs",

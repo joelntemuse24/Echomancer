@@ -640,6 +640,7 @@ async function prepYielding(
         packInput: input,
         isFirstWindow: true,
         chapterNumberOffset: 0,
+        priorHadContent: false,
         onCleaned: () => {
           if (!cleanedLogged) {
             cleanedLogged = true;
@@ -656,6 +657,7 @@ async function prepYielding(
       const getFull = () => {
         fullCache ??= (async () => {
           let chapterNumberOffset = first.finalChapterIndex;
+          let priorHadContent = first.sections.length > 0;
           for (let i = 1; i < windows.length; i++) {
             await yieldToLoop();
             const result = prepWindow(windows[i]!, {
@@ -663,8 +665,10 @@ async function prepYielding(
               packInput: input,
               isFirstWindow: false,
               chapterNumberOffset,
+              priorHadContent,
             });
             chapterNumberOffset = result.finalChapterIndex;
+            priorHadContent = priorHadContent || result.sections.length > 0;
             results.push(result);
             logWindow(result);
           }

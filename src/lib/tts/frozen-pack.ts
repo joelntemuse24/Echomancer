@@ -371,8 +371,18 @@ export type PrepWindowOptions = {
    * window opens on a chapter heading that heading is the next chapter,
    * so `prepWindow` advances the offset by one for it, exactly as the
    * single-pass packer increments when it meets that heading mid-book.
+   * The advance only applies when `priorHadContent` is true: if every
+   * prior window emitted no sections (window 0 fully stripped by
+   * front-matter/TOC), this window's first chapter is still chapter 0.
    */
   chapterNumberOffset?: number;
+  /**
+   * Whether any prior window emitted content (produced at least one
+   * section). Window 0 passes false. Later windows pass whether any
+   * earlier window produced a section, so a chapter-opening window
+   * after an all-stripped window 0 starts at chapterIndex 0, not 1.
+   */
+  priorHadContent: boolean;
   /** Fired once the deterministic clean lands (the worker's `cleaned` post). */
   onCleaned?: () => void;
 };
@@ -486,7 +496,8 @@ export function prepWindow(
   const baseOffset = opts.chapterNumberOffset ?? 0;
   const opensOnChapter =
     !opts.isFirstWindow && packed.length > 0 && packed[0]!.joinKind === "chapter";
-  const appliedChapterOffset = baseOffset + (opensOnChapter ? 1 : 0);
+  const appliedChapterOffset =
+    baseOffset + (opensOnChapter && opts.priorHadContent ? 1 : 0);
   const sections =
     appliedChapterOffset === 0
       ? packed
