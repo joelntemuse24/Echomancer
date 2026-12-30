@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   enterKokoroGpuBook,
   kokoroGpuEnabled,
+  kokoroGpuHedgeTimeoutMs,
+  KOKORO_GPU_HEDGE_TIMEOUT_MS,
   kokoroGpuRequiredForDrewProsody,
   kokoroGpuFleetLanes,
   kokoroGpuLaneBudget,
@@ -270,6 +272,18 @@ describe("L4 cold-start single flight", () => {
     release();
     await joinKokoroGpuWarm();
     expect(posts).toBe(1);
+  });
+});
+
+describe("kokoroGpuHedgeTimeoutMs", () => {
+  it("bounds a hedged L4 attempt at 15 s, far above a healthy render", () => {
+    // A warm L4 renders a section in 0.3-1.5 s and a healthy cold restore
+    // plus render is 3-9 s. The long cold-restore budget is kept only for
+    // gpuRequired books, where CPU cannot serve as a fallback.
+    expect(KOKORO_GPU_HEDGE_TIMEOUT_MS).toBe(15_000);
+    expect(kokoroGpuHedgeTimeoutMs("a".repeat(350))).toBe(15_000);
+    expect(kokoroGpuHedgeTimeoutMs("a".repeat(700))).toBe(15_000);
+    expect(kokoroGpuHedgeTimeoutMs("")).toBe(15_000);
   });
 });
 

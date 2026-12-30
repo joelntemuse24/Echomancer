@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   KOKORO_INFLIGHT_BYTES,
@@ -60,7 +61,13 @@ describe("Kokoro host in-flight cap", () => {
 
   it("ramps up after a take and halves on 429", () => {
     const env = { KOKORO_WORKER_INFLIGHT: "32" } as NodeJS.ProcessEnv;
-    const start = kokoroInFlightStart(env, 16 * 1024 * 1024 * 1024, 4);
+    // The live limit seeds from the real core count, so the expected start
+    // must use the same count on any host (not a hardcoded 4).
+    const start = kokoroInFlightStart(
+      env,
+      16 * 1024 * 1024 * 1024,
+      availableParallelism()
+    );
     expect(kokoroLiveInFlightLimit(env)).toBe(start);
     const grown = noteKokoroTakeOk(env);
     expect(grown).toBeGreaterThan(start);

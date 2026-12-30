@@ -58,3 +58,20 @@ export function kokoroLocalLoopbackAllowed(
 ): boolean {
   return kokoroLocalEnabled(env);
 }
+
+/**
+ * Skip reason for Drew on the local opener daemon. Contabo's daemon at
+ * `127.0.0.1:8794` lacks the two-stage ONNX graphs (`drew_pre.onnx` /
+ * `drew_dec.onnx`) and refuses Prosody G, so Drew must route to the Modal
+ * CPU ONNX fleet, which HAS those graphs. Only an operator who has
+ * installed them locally may opt in with `KOKORO_LOCAL_DREW_PROSODY_G=1`.
+ */
+export const KOKORO_LOCAL_DREW_PROSODY_G_SKIP_REASON =
+  "local opener lacks Drew Prosody G two-stage ONNX" as const;
+
+/** True only when the local daemon is known to carry Drew's G graphs. */
+export function kokoroLocalDrewProsodyGAllowed(
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return env.KOKORO_LOCAL_DREW_PROSODY_G === "1";
+}

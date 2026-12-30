@@ -306,6 +306,8 @@ import {
 import {
   enterKokoroGpuBook,
   kokoroGpuEnabled,
+  kokoroGpuHedgeTimeoutMs,
+  KOKORO_GPU_HEDGE_TIMEOUT_MS,
   kokoroGpuRequiredForDrewProsody,
   kokoroGpuLaneBudget,
   leaveKokoroGpuBook,
@@ -448,8 +450,20 @@ export function sectionAttemptBudgetMs(providerId: string, text: string): number
  * An unconfirmed attempt therefore keeps the section clock only as a floor
  * and otherwise waits until the wave deadline. There is no separate cold
  * cap. A confirmed L4 keeps the ordinary section clock.
+ *
+ * This long budget is kept ONLY when `gpuRequired` is true — the CPU fleet
+ * cannot speak the voice, so there is no fallback to fail over to. When
+ * CPU can serve the book, an unconfirmed (hedged) or confirmed L4 attempt
+ * uses the tight {@link kokoroGpuHedgeTimeoutMs} clock instead: a warm L4
+ * renders in well under a second and a healthy cold restore in a few
+ * seconds, so waiting 95–150 s only stalls live playback behind a hung
+ * GPU POST. The hedged section races CPU concurrently (see the Kokoro
+ * pool), so the CPU take lands in milliseconds-to-seconds while the GPU
+ * verdict is still out.
  */
 export const KOKORO_GPU_COLD_RESTORE_BUDGET_MS = 150_000;
+
+export { kokoroGpuHedgeTimeoutMs, KOKORO_GPU_HEDGE_TIMEOUT_MS };
 
 export function kokoroGpuSectionAttemptBudgetMs(
   text: string,
@@ -3643,7 +3657,14 @@ async function runClaimedTick(
        * section is no longer using.
        */
       releaseKokoroGpu?: () => void,
-      openingPremastered?: boolean
+      openingPremastered?: boolean,
+      /**
+       * Race this section on the L4 and the CPU fleet concurrently. Set by
+       * the pool only while the L4 is unconfirmed, CPU can serve the voice,
+       * and the warm POST has answered. The first `ok: true` wins, the
+       * loser is aborted and dropped, and only the winner is stored.
+       */
+      kokoroGpuHedge?: boolean
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
@@ -3657,6 +3678,14 @@ async function runClaimedTick(
       gpuMiss?: string;
       /** True when that miss was a 429. Later claims may try the L4 again. */
       gpuBusy?: boolean;
+      /**
+       * True when the CPU side won a hedge while the L4 attempt was still
+       * pending (not failed). The pool keeps CPU serving and re-hedges a
+       * later section instead of giving up on the L4 for this tick.
+       */
+      gpuHedgeCpuWon?: boolean;
+      /** True when the L4 attempt failed or timed out before the CPU win. */
+      gpuHardMiss?: boolean;
     }> => {
       if (await takehomeLeaseStopped(jobId, lease)) {
         throw new LeaseLostError(jobId);
@@ -3696,13 +3725,15 @@ async function runClaimedTick(
         jobId,
         provider.id,
         sections[index]!,
-        kokoroGpu && !gpuConfirmedThisTick
+        kokoroGpu && gpuRequired && !gpuConfirmedThisTick
           ? kokoroGpuSectionAttemptBudgetMs(
               sections[index]!,
               false,
               opts?.deadlineMs
             )
-          : undefined
+          : kokoroGpu && !gpuRequired
+            ? kokoroGpuHedgeTimeoutMs(sections[index]!)
+            : undefined
       );
       let slotReleased = false;
       const releaseSlot = async () => {
@@ -3715,13 +3746,18 @@ async function runClaimedTick(
       let handedOff = false;
       let usedGpu = false;
       let gpuMiss: string | undefined;
-      const gpuMissFields = () =>
-        gpuMiss
+      let gpuHedgeCpuWon = false;
+      let gpuHardMiss = false;
+      const gpuMissFields = () => ({
+        ...(gpuMiss
           ? {
               gpuMiss,
               ...(/Kokoro L4 is busy/i.test(gpuMiss) ? { gpuBusy: true } : {}),
             }
-          : {};
+          : {}),
+        ...(gpuHedgeCpuWon ? { gpuHedgeCpuWon: true } : {}),
+        ...(gpuHardMiss ? { gpuHardMiss: true } : {}),
+      });
       const stopIfLeaseLost = async () => {
         if (await takehomeLeaseStopped(jobId, lease)) {
           throw new LeaseLostError(jobId);
@@ -3784,27 +3820,181 @@ async function runClaimedTick(
               segments.find((segment) => segment.index === index)?.status === "retry"
                 ? false
                 : undefined,
-            kokoroGpuColdRestore: kokoroGpu && !gpuConfirmedThisTick,
+            // The long cold-restore wait (no abort clock) is kept only
+            // when the CPU fleet cannot speak this voice. Otherwise the
+            // L4 attempt uses the tight hedge timeout and fails over.
+            kokoroGpuColdRestore:
+              kokoroGpu && !gpuConfirmedThisTick && gpuRequired,
           };
         let synthesized: SynthesisSuccess | SynthesisFailure;
+        let hedgeTriedCpu = false;
         if (kokoroGpu) {
-          // Route L4 takes through `synthesizeChecked` so section cache,
-          // duration settle, and Drew header checks match the CPU path.
-          try {
-            synthesized = await synthesizeChecked(
-              { ...synthArgs, kokoroGpuOnly: true },
+          if (kokoroGpuHedge && !gpuRequired && !gpuConfirmedThisTick) {
+            // Hedge the unconfirmed L4 against the warm CPU fleet. Both
+            // attempts start together, each with its own AbortController;
+            // the first `ok: true` wins, the loser is aborted and dropped,
+            // and only the winner's take is stored below (single store).
+            // A hung GPU therefore cannot stall playback: the CPU take
+            // publishes as soon as it lands. If the GPU wins and the take
+            // is not a cache hit, the ok-branch below confirms the L4 for
+            // this tick and later sections route straight to it.
+            const gpuAbort = new AbortController();
+            const cpuAbort = new AbortController();
+            const abortHedge = () => {
+              gpuAbort.abort();
+              cpuAbort.abort();
+            };
+            if (opts?.signal) {
+              if (opts.signal.aborted) abortHedge();
+              else opts.signal.addEventListener("abort", abortHedge, { once: true });
+            }
+            let gpuResult: SynthesisSuccess | SynthesisFailure | null = null;
+            let cpuResult: SynthesisSuccess | SynthesisFailure | null = null;
+            let gpuFailure: string | undefined;
+            const hedgeFailure = (err: unknown): SynthesisFailure => ({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            const noteGpuResult = (
+              r: SynthesisSuccess | SynthesisFailure
+            ): SynthesisSuccess | SynthesisFailure => {
+              gpuResult = r;
+              if (
+                !r.ok &&
+                !gpuAbort.signal.aborted &&
+                !/Kokoro L4 is busy/i.test(r.error)
+              ) {
+                gpuFailure = r.error;
+              }
+              return r;
+            };
+            const gpuPromise = synthesizeChecked(
+              { ...synthArgs, kokoroGpuOnly: true, abortSignal: gpuAbort.signal },
               speechRate
-            );
-          } finally {
-            // Free the fleet slot as soon as the L4 attempt ends, including
-            // a throw, so a CPU fallback does not park an L4 lane.
-            releaseKokoroGpu?.();
+            )
+              .then(noteGpuResult)
+              .catch((err) => noteGpuResult(hedgeFailure(err)))
+              .finally(() => releaseKokoroGpu?.());
+            const cpuPromise = (async (): Promise<
+              SynthesisSuccess | SynthesisFailure
+            > => {
+              let modalSlot: Awaited<
+                ReturnType<typeof holdNamedProviderSlot>
+              > | null = null;
+              try {
+                modalSlot =
+                  index === 0
+                    ? null
+                    : await holdNamedProviderSlot(
+                        "kokoro",
+                        kokoroFleetCap,
+                        KOKORO_SLOT_WAIT_MS
+                      );
+              } catch (err) {
+                const failure = hedgeFailure(err);
+                cpuResult = failure;
+                return failure;
+              }
+              hedgeTriedCpu = true;
+              try {
+                const r = await synthesizeChecked(
+                  { ...synthArgs, abortSignal: cpuAbort.signal },
+                  speechRate
+                );
+                cpuResult = r;
+                return r;
+              } catch (err) {
+                const failure = hedgeFailure(err);
+                cpuResult = failure;
+                return failure;
+              } finally {
+                await modalSlot?.release();
+              }
+            })();
+            const winner = await new Promise<{
+              side: "gpu" | "cpu" | "none";
+              result: SynthesisSuccess | SynthesisFailure | null;
+            }>((resolve) => {
+              let settled = 0;
+              let decided = false;
+              const onSettle = (
+                side: "gpu" | "cpu",
+                r: SynthesisSuccess | SynthesisFailure
+              ) => {
+                settled += 1;
+                if (!decided && r.ok) {
+                  decided = true;
+                  resolve({ side, result: r });
+                } else if (!decided && settled >= 2) {
+                  decided = true;
+                  resolve({ side: "none", result: null });
+                }
+              };
+              gpuPromise.then((r) => onSettle("gpu", r));
+              cpuPromise.then((r) => onSettle("cpu", r));
+            });
+            if (opts?.signal) opts.signal.removeEventListener("abort", abortHedge);
+            const gpuTake = gpuResult as SynthesisSuccess | SynthesisFailure | null;
+            const cpuTake = cpuResult as SynthesisSuccess | SynthesisFailure | null;
+            if (winner.side === "gpu" && gpuTake?.ok) {
+              cpuAbort.abort();
+              synthesized = gpuTake;
+            } else if (winner.side === "cpu" && cpuTake?.ok) {
+              gpuAbort.abort();
+              releaseKokoroGpu?.();
+              synthesized = cpuTake;
+              if (gpuFailure) {
+                gpuHardMiss = true;
+                gpuMiss = gpuFailure;
+              } else {
+                gpuHedgeCpuWon = true;
+                gpuMiss =
+                  gpuTake && !gpuTake.ok
+                    ? gpuTake.error
+                    : "Kokoro L4 hedge lost to CPU";
+              }
+              console.warn(
+                `[Job ${jobId}] section ${index} CPU won the Kokoro L4 hedge${
+                  gpuFailure ? ` (L4: ${gpuFailure})` : ""
+                }; publishing the CPU take now`
+              );
+            } else {
+              if (gpuTake && !gpuTake.ok && cpuTake && !cpuTake.ok) {
+                synthesized = /Kokoro L4 is busy/i.test(gpuTake.error)
+                  ? gpuTake
+                  : cpuTake;
+              } else {
+                synthesized =
+                  gpuTake ??
+                  cpuTake ?? { ok: false as const, error: "Kokoro hedge produced no take" };
+              }
+              if (gpuTake && !gpuTake.ok) gpuMiss = gpuTake.error;
+              if (gpuFailure) gpuHardMiss = true;
+            }
+          } else {
+            // Route L4 takes through `synthesizeChecked` so section cache,
+            // duration settle, and Drew header checks match the CPU path.
+            try {
+              synthesized = await synthesizeChecked(
+                { ...synthArgs, kokoroGpuOnly: true },
+                speechRate
+              );
+            } finally {
+              // Free the fleet slot as soon as the L4 attempt ends, including
+              // a throw, so a CPU fallback does not park an L4 lane.
+              releaseKokoroGpu?.();
+            }
           }
           if (synthesized.ok) {
-            usedGpu = true;
-            // A cache hit did not restore the GPU. Hold one lane until a
-            // real L4 reply lands on this tick.
-            if (!synthesized.fromCache) gpuConfirmedThisTick = true;
+            // A hedge take that came from CPU does not confirm the L4 and
+            // is not a GPU take: the GPU attempt never landed. Only a
+            // direct L4 reply (or the GPU side of a hedge) confirms it.
+            if (!gpuHedgeCpuWon && !gpuHardMiss) {
+              usedGpu = true;
+              // A cache hit did not restore the GPU. Hold one lane until a
+              // real L4 reply lands on this tick.
+              if (!synthesized.fromCache) gpuConfirmedThisTick = true;
+            }
             // A take that arrived after cancel must not be stored, and must
             // not be spoken again on CPU.
             if (await takehomeLeaseStopped(jobId, lease)) {
@@ -3877,7 +4067,10 @@ async function runClaimedTick(
                 localOpenerHeld = false;
               }
             }
-            if (!spokeOpener) {
+            // A hedge already spoke this section on CPU and it failed, so
+            // do not spend a second CPU attempt here; the failure path
+            // below records the retry row.
+            if (!spokeOpener && !hedgeTriedCpu) {
               let modalSlot: Awaited<ReturnType<typeof holdNamedProviderSlot>> | null = null;
               try {
                 modalSlot =
@@ -4672,6 +4865,10 @@ async function runClaimedTick(
         gpuLeaseWatch = null;
       };
       const claimedSet = new Set<number>();
+      // At most one hedged GPU probe in flight per book. Other lanes keep
+      // rendering on CPU ahead of the playhead while that probe runs; a
+      // GPU win confirms the L4 and every lane flips to it.
+      let kokoroGpuHedgeInFlight = false;
       const sleepMs = (ms: number) =>
         new Promise<void>((resolve) => setTimeout(resolve, ms));
       startGpuLeaseWatch();
@@ -4747,9 +4944,6 @@ async function runClaimedTick(
           lanes: maxClaim,
           laneBudget: async () => {
             const onGpu = gpuEligible && !gpuGaveUp && gpuWarmGateOpen();
-            const full = onGpu
-              ? kokoroGpuLaneBudget(maxClaim)
-              : await kokoroLaneBudget();
             const first = segments.find((segment) => segment.index === 0);
             const second = segments.find((segment) => segment.index === 1);
             const settled = (segment: JobSegment | undefined) =>
@@ -4759,7 +4953,25 @@ async function runClaimedTick(
                     segment.status === "mastering" ||
                     Boolean(segment.path))
               );
-            if (onGpu) {
+            // Hedge mode: the L4 is warm-ready but unconfirmed and CPU can
+            // serve the voice. Once section 0 is settled (the opening GPU
+            // probe already landed on CPU, or a stored section 0), lanes
+            // use the CPU opening budget so multiple sections render ahead
+            // of the playhead on CPU while one lane hedges the GPU. While
+            // section 0 itself is still in flight on the L4, the one-lane
+            // GPU opening budget still applies, so later sections cannot
+            // 429-starve the opener.
+            const hedgeMode =
+              onGpu &&
+              !gpuRequired &&
+              !gpuConfirmedThisTick &&
+              kokoroGpuWarmReady() &&
+              settled(first);
+            const full =
+              onGpu && !hedgeMode
+                ? kokoroGpuLaneBudget(maxClaim)
+                : await kokoroLaneBudget();
+            if (onGpu && !hedgeMode) {
               return kokoroGpuOpeningLaneBudget({
                 full,
                 l4ConfirmedThisTick: gpuConfirmedThisTick,
@@ -4848,6 +5060,36 @@ async function runClaimedTick(
               beginKokoroGpuWarm();
               onGpu = false;
             }
+            // Hedge decision: warm-ready but unconfirmed, CPU can serve,
+            // section 0 already settled, and no other lane is probing the
+            // GPU. This lane races GPU against CPU for its section; other
+            // lanes render on CPU ahead of the playhead.
+            const firstSegment = segments.find((segment) => segment.index === 0);
+            const section0Settled = Boolean(
+              firstSegment &&
+                (firstSegment.status === "ready" ||
+                  firstSegment.status === "mastering" ||
+                  Boolean(firstSegment.path))
+            );
+            let hedgeGpu = false;
+            if (
+              onGpu &&
+              !gpuRequired &&
+              !gpuConfirmedThisTick &&
+              index > 0 &&
+              section0Settled &&
+              kokoroGpuWarmReady()
+            ) {
+              if (!kokoroGpuHedgeInFlight) {
+                hedgeGpu = true;
+                kokoroGpuHedgeInFlight = true;
+              } else {
+                // Another lane is already probing the unconfirmed L4.
+                // This lane must not wait on it exclusively: render on
+                // CPU ahead of the playhead instead.
+                onGpu = false;
+              }
+            }
             // A lane can claim while the L4 is still serving, then start
             // render after another lane's miss set gpuGaveUp. G on ONNX CPU
             // must not take that claimed section.
@@ -4926,7 +5168,9 @@ async function runClaimedTick(
                 () => lowestUnclaimedAfter(segments, total, [...claimedSet]),
                 undefined,
                 useGpu,
-                useGpu ? releaseGpuSlot : undefined
+                useGpu ? releaseGpuSlot : undefined,
+                undefined,
+                useGpu && hedgeGpu
               );
             try {
               let rendered = await renderOnce(onGpu);
@@ -4946,7 +5190,12 @@ async function runClaimedTick(
                 }
                 rendered = await renderOnce(true);
               }
-              if (onGpu && !rendered.usedGpu && rendered.gpuBusy !== true) {
+              if (
+                onGpu &&
+                !rendered.usedGpu &&
+                rendered.gpuBusy !== true &&
+                (!rendered.gpuHedgeCpuWon || rendered.gpuHardMiss)
+              ) {
                 gpuGaveUp = true;
                 console.log(
                   gpuRequired
@@ -4977,6 +5226,7 @@ async function runClaimedTick(
                 store: async () => {},
               };
             } finally {
+              if (hedgeGpu) kokoroGpuHedgeInFlight = false;
               releaseGpuSlot();
             }
           },
@@ -6403,6 +6653,16 @@ async function synthesizeSection(args: {
     }
   }
 
+  // L4 attempts that are not on the long cold-restore path (that path is
+  // only for `gpuRequired` books, where CPU cannot serve) use the tight
+  // hedge clock, so a stalled GPU attempt fails over instead of holding
+  // its section — and the playhead — for 95 s or more.
+  const attemptBudgetMs = () =>
+    args.kokoroGpuOnly
+      ? args.kokoroGpuColdRestore
+        ? kokoroGpuSectionAttemptBudgetMs(synthText, false, args.deadlineMs)
+        : kokoroGpuHedgeTimeoutMs(synthText)
+      : sectionAttemptBudgetMs(args.provider.id, synthText);
   const maxAttempts =
     args.localOpenerOnly || args.kokoroGpuOnly
       ? 1
@@ -6414,10 +6674,7 @@ async function synthesizeSection(args: {
     if (attempt > 0) {
       // A rejected request will be rejected again; only retry transient faults.
       if (/40[0134]|invalid|bad request/i.test(lastError)) break;
-      const nextBudget =
-        args.kokoroGpuOnly && args.kokoroGpuColdRestore
-          ? kokoroGpuSectionAttemptBudgetMs(synthText, false, args.deadlineMs)
-          : sectionAttemptBudgetMs(args.provider.id, synthText);
+      const nextBudget = attemptBudgetMs();
       const gap = coverLeaseUntil(
         args.jobId,
         Date.now() + RETRY_BACKOFF_MS * attempt + nextBudget
@@ -6522,10 +6779,7 @@ async function synthesizeSection(args: {
       // section (real jobs run near 37 chars/s). Edge uses its stream cap.
       // The signal is created inside the closure, after withFishSlot
       // acquires the account slot, so queue time is not on the clock.
-      const budgetMs =
-        args.kokoroGpuOnly && args.kokoroGpuColdRestore
-          ? kokoroGpuSectionAttemptBudgetMs(synthText, false, args.deadlineMs)
-          : sectionAttemptBudgetMs(args.provider.id, synthText);
+      const budgetMs = attemptBudgetMs();
       const queuedMs =
         args.provider.id === "fish"
           ? Math.max(budgetMs, fishAttemptBudgetMs(FISH_HARD_MAX_CHARS))
@@ -6535,10 +6789,13 @@ async function synthesizeSection(args: {
         const synthesize = () => {
           const remainingMs = args.deadlineMs == null ? budgetMs : Math.min(budgetMs, args.deadlineMs - Date.now());
           if (remainingMs <= 0) throw new Error("qa regeneration budget");
-          // An unconfirmed L4 call is not aborted by this clock. Modal keeps
-          // a queued input after the client disconnects, and a later POST
-          // renders the same section again. The wave deadline still ends the
-          // wait; the open request stays joinable for the next tick.
+          // Only the required cold-restore path (CPU cannot serve the
+          // voice) is not aborted by this clock: Modal keeps a queued
+          // input after the client disconnects, and a later POST renders
+          // the same section again, so there the open request stays
+          // joinable for the next tick. Every other L4 attempt — hedged
+          // or confirmed — runs on the tight hedge clock and fails over
+          // to CPU instead of stalling playback.
           const timeoutSignal =
             args.kokoroGpuOnly && args.kokoroGpuColdRestore
               ? undefined
@@ -6630,7 +6887,11 @@ async function synthesizeSection(args: {
         }
 
         const extension = extensionForContentType(result.contentType);
-        if (cacheEnabled) {
+        // A hedge loser aborted by the winner must not store its take:
+        // the winner already published this section. Skipping the cache
+        // write also keeps a late loser from overwriting the winner's
+        // cached audio under the same key.
+        if (cacheEnabled && !args.abortSignal?.aborted) {
           if (args.clonePin === "omnivoice") {
             if (result.cacheable === true) {
               await rewriteSectionCacheTake({

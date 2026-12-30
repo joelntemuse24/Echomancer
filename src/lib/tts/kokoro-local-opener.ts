@@ -22,7 +22,11 @@ import {
   parseKokoroBody,
 } from "@/lib/tts/kokoro-master";
 import { kokoroPronunciationMismatch } from "@/lib/tts/kokoro-pronunciation";
-import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
+import {
+  kokoroLocalDrewProsodyGAllowed,
+  KOKORO_LOCAL_DREW_PROSODY_G_SKIP_REASON,
+  kokoroLocalEnabled,
+} from "@/lib/tts/kokoro-local";
 import {
   DREW_MAX_CHARS,
   DREW_PROVIDER_VOICE_ID,
@@ -134,7 +138,15 @@ export function kokoroLocalOpenerEnvSkipReason(
 ): string | null {
   if (!isKokoroCpuProvider(providerId)) return "not-kokoro";
   if (drewRuntimeLabel(env) !== "onnx") return "runtime";
-  if (providerId === "drew") return "prosody";
+  // Drew Prosody G needs the two-stage ONNX graphs. The Contabo local
+  // daemon lacks them and refuses G (HTTP 400), so Drew skips the opener
+  // and routes to the Modal CPU ONNX fleet unless an operator who
+  // installed those graphs opts in with `KOKORO_LOCAL_DREW_PROSODY_G=1`.
+  if (providerId === "drew") {
+    return kokoroLocalDrewProsodyGAllowed(env)
+      ? null
+      : KOKORO_LOCAL_DREW_PROSODY_G_SKIP_REASON;
+  }
   if (kokoroFujisakiEnabled(env)) return "prosody";
   if (providerId === "arthur" && arthurProsodyRulesEnabled(env)) return "prosody";
   return null;
