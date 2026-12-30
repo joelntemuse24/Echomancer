@@ -9,7 +9,7 @@ export default function NotFound() {
       <div className="mx-auto max-w-xl space-y-12">
         <h1
           className="font-serif text-5xl tracking-tight"
-          style={{ fontWeight: 400 }}
+          style={{ fontWeight: 300 }}
         >
           This page is not here.
         </h1>

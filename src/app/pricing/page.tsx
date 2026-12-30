@@ -62,7 +62,7 @@ export default async function PricingPage() {
       <SonalitHomeCorner />
 
       <header className="mt-24 max-w-xl">
-        <h1 className="font-serif text-5xl tracking-tight" style={{ fontWeight: 400 }}>
+        <h1 className="font-serif text-5xl tracking-tight" style={{ fontWeight: 300 }}>
           Plans
         </h1>
       </header>

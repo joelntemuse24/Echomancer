@@ -36,4 +36,17 @@ describe("sonalit corner home placement", () => {
     expect(landing).not.toContain("SonalitHomeCorner");
     expect(landing).not.toContain("Sonalit home");
   });
+
+  it("renders the stacked wordmark as live Cormorant Garamond Light text", () => {
+    // Symbol centred above the wordmark, wordmark at the pre-#535 hero size.
+    expect(logo).toContain("flex-col items-center");
+    expect(logo.indexOf("<SonalitSymbol")).toBeLessThan(logo.indexOf("Sonalit\n"));
+    expect(landing).toContain('<SonalitStackedLockup className="text-5xl sm:text-6xl" />');
+    // Pre-#535 Wordmark: font-light / weight 300, letter-spacing -0.03em.
+    expect(logo).toContain("font-light");
+    expect(logo).toContain("fontWeight: 300");
+    expect(logo).toContain('letterSpacing: "-0.03em"');
+    expect(logo).not.toContain("EB Garamond");
+    expect(logo).not.toContain("font-normal");
+  });
 });

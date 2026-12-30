@@ -48,7 +48,12 @@ describe("google font build", () => {
     );
     const layout = readFileSync(path.join(root, "src/app/layout.tsx"), "utf8");
     expect(layout).toContain('from "next/font/google"');
-    expect(layout).toContain("EB_Garamond");
+    expect(layout).toContain("Cormorant_Garamond");
+    expect(layout).not.toContain("EB_Garamond");
+    // Light (300) for the wordmark/headings and medium (500) where the
+    // old code used it must both be loaded, or `font-light` renders at 400.
+    expect(layout).toContain('"300"');
+    expect(layout).toContain('"500"');
     expect(layout).toContain("Inter");
     expect(layout).not.toContain("next/font/local");
   });

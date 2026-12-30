@@ -35,21 +35,23 @@ export function SonalitSymbol({ className }: { className?: string }) {
 }
 
 /**
- * Stacked lockup: symbol centred above the wordmark, matching
- * `sonalit-stacked-lockup.svg` proportions (symbol content ≈0.60em wide at
- * a 64-unit wordmark size, ≈0.18em gap, letter-spacing −0.065em).
- * The wordmark is live text in EB Garamond Regular (400).
+ * Stacked lockup: symbol centred above the wordmark.
+ * The wordmark is live text in Cormorant Garamond Light (300), as the
+ * pre-#535 `Wordmark` rendered it: letter-spacing −0.03em at weight 300.
  */
 export function SonalitStackedLockup({ className }: { className?: string }) {
   return (
     <span
       className={cn(
-        "inline-flex flex-col items-center font-serif font-normal leading-none",
+        "inline-flex flex-col items-center font-serif font-light leading-none",
         className
       )}
     >
       <SonalitSymbol className="h-[0.64em] w-[0.64em]" />
-      <span style={{ letterSpacing: "-0.065em" }} className="mt-[0.12em]">
+      <span
+        style={{ letterSpacing: "-0.03em", fontWeight: 300 }}
+        className="mt-[0.12em] tracking-tight"
+      >
         Sonalit
       </span>
     </span>

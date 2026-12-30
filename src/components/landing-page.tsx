@@ -251,7 +251,7 @@ export function LandingPage() {
         <div className="mx-auto max-w-lg space-y-10 sm:space-y-14 text-center">
           <div>
             <h1>
-              <SonalitStackedLockup className="text-6xl sm:text-7xl" />
+              <SonalitStackedLockup className="text-5xl sm:text-6xl" />
             </h1>
           </div>
 

@@ -382,7 +382,7 @@ export function PlayerChapterSheet({
         <h2
           id="player-chapters-heading"
           className="font-serif text-2xl tracking-tight text-foreground"
-          style={{ fontWeight: 400 }}
+          style={{ fontWeight: 300 }}
         >
           Chapters
         </h2>

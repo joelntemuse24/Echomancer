@@ -32,7 +32,7 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   --font-sans: var(--font-inter), 'Inter', system-ui, sans-serif;
-  --font-serif: var(--font-eb-garamond), 'EB Garamond', Georgia, serif;
+  --font-serif: var(--font-cormorant-garamond), 'Cormorant Garamond', serif;
   --font-mono: ui-monospace, 'Cascadia Code', 'Source Code Pro', monospace;
   /* Editorial color tokens */
   --color-copper: #D97757;
@@ -51,7 +51,7 @@
   --radius: 0.625rem;
   /* Figma Make Theme Colors */
   --font-size: 16px;
-  --font-serif: var(--font-eb-garamond), 'EB Garamond', Georgia, serif;
+  --font-serif: var(--font-cormorant-garamond), 'Cormorant Garamond', serif;
   --font-sans: var(--font-inter), 'Inter', system-ui, sans-serif;
   --background: #0a0a0a;
   --foreground: #f5f5f5;
