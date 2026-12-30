@@ -26,7 +26,9 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "EchomancerMain";
-    private static final String APP_HOST = "echomancer.xyz";
+    private static final String APP_HOST = "sonalit.io";
+    /** Pre-rename host. Links to it stay in the app and are rewritten onto {@link #APP_HOST}. */
+    private static final String LEGACY_APP_HOST = "echomancer.xyz";
     private static final long IDLE_STOP_DELAY_MS = 20_000L;
     private static WeakReference<MainActivity> current = new WeakReference<>(null);
 
@@ -98,6 +100,13 @@ public class MainActivity extends BridgeActivity {
                     openExternal(url);
                     return true;
                 }
+                // Old-host links stay in the app (see isAppHost) but load on
+                // sonalit.io: the old host serves browsers the minimal page,
+                // and cookies are scoped per host.
+                if (request.isForMainFrame() && url != null && isLegacyAppHost(url.getHost())) {
+                    view.loadUrl(toAppHostUrl(url));
+                    return true;
+                }
                 return super.shouldOverrideUrlLoading(view, request);
             }
         });
@@ -117,7 +126,27 @@ public class MainActivity extends BridgeActivity {
     }
 
     private static boolean isAppHost(String host) {
-        return host != null && (host.equals(APP_HOST) || host.endsWith("." + APP_HOST));
+        return host != null && (host.equals(APP_HOST) || host.endsWith("." + APP_HOST) || isLegacyAppHost(host));
+    }
+
+    private static boolean isLegacyAppHost(String host) {
+        return host != null && (host.equals(LEGACY_APP_HOST) || host.endsWith("." + LEGACY_APP_HOST));
+    }
+
+    /** Hosts that may carry an auth callback: apex and www on both domains. */
+    private static boolean isAuthCallbackHost(String host) {
+        return APP_HOST.equals(host) || ("www." + APP_HOST).equals(host)
+            || LEGACY_APP_HOST.equals(host) || ("www." + LEGACY_APP_HOST).equals(host);
+    }
+
+    /**
+     * Rewrite an old-host URL onto https://sonalit.io, keeping the same path,
+     * query, and fragment. URLs on any other host are returned unchanged.
+     */
+    private static String toAppHostUrl(Uri url) {
+        if (url == null) return null;
+        if (!isLegacyAppHost(url.getHost())) return url.toString();
+        return url.buildUpon().scheme("https").authority(APP_HOST).build().toString();
     }
 
     private static boolean isExternalWebUrl(Uri url) {
@@ -166,14 +195,20 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         if ("https".equals(data.getScheme()) && isAppHost(data.getHost())) {
-            if (webView != null) webView.loadUrl(data.toString());
+            // Old-host app links load on sonalit.io (same path and query).
+            if (webView != null) webView.loadUrl(toAppHostUrl(data));
         }
     }
 
     /**
      * Map a handoff intent to the https URL that should load inside the WebView.
-     * Custom scheme: echomancer://auth/callback?code=...
-     * App links: https://echomancer.xyz/auth/app-callback... or /sign-in/confirm...
+     * Custom scheme: echomancer://auth/callback?code=... loads
+     * https://sonalit.io/auth/app-callback?code=... (scheme name unchanged).
+     * App links: https://sonalit.io/auth/app-callback... or /sign-in/confirm...,
+     * and the same paths on echomancer.xyz / www.echomancer.xyz (and
+     * www.sonalit.io), rewritten onto https://sonalit.io with the same path
+     * and query. The old host serves browsers the minimal page, and cookies
+     * are scoped per host, so an old-host callback must not load as-is.
      */
     private static String authCallbackUrl(Uri data) {
         if (data == null) return null;
@@ -185,9 +220,9 @@ public class MainActivity extends BridgeActivity {
             if (code == null || !AUTH_CODE.matcher(code).matches()) return null;
             return "https://" + APP_HOST + "/auth/app-callback?code=" + Uri.encode(code);
         }
-        if ("https".equals(scheme) && APP_HOST.equals(host) && path != null
+        if ("https".equals(scheme) && isAuthCallbackHost(host) && path != null
                 && (path.startsWith("/auth/app-callback") || path.startsWith("/sign-in/confirm"))) {
-            return data.toString();
+            return data.buildUpon().scheme("https").authority(APP_HOST).build().toString();
         }
         return null;
     }
@@ -278,7 +313,8 @@ public class MainActivity extends BridgeActivity {
         if (path == null || path.isEmpty()) path = "/";
         boolean root = "/".equals(path) || "/index.html".equals(path);
         if (!root) return false;
-        return APP_HOST.equals(host) || "localhost".equals(host);
+        // sonalit.io (APP_HOST), the old echomancer.xyz host, and localhost.
+        return isAppHost(host) || "localhost".equals(host);
     }
 
     private static Uri safeAppStartUri(String url) {
@@ -290,12 +326,16 @@ public class MainActivity extends BridgeActivity {
             return null;
         }
         if (!"https".equals(uri.getScheme())) return null;
-        if (!APP_HOST.equals(uri.getHost())) return null;
+        // The page sends its own origin: sonalit.io (or www) after the rename,
+        // the old host while a page is still served from there. Both are safe;
+        // the handoff always opens on https://sonalit.io.
+        if (!isAuthCallbackHost(uri.getHost())) return null;
         if (uri.getUserInfo() != null) return null;
         int port = uri.getPort();
         if (port != -1 && port != 443) return null;
         if (!"/auth/app-start".equals(uri.getPath())) return null;
-        return uri;
+        if (APP_HOST.equals(uri.getHost())) return uri;
+        return uri.buildUpon().scheme("https").authority(APP_HOST).build();
     }
 
     @Override
@@ -538,12 +578,13 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Injected after every page load on echomancer.xyz. Reports <audio>/<video> playback to
-     * native code and hands any pending Android share to the page.
+     * Injected after every page load on sonalit.io (and the old echomancer.xyz).
+     * Reports <audio>/<video> playback to native code and hands any pending
+     * Android share to the page.
      */
     private static final String BRIDGE_JS =
         "(function(){" +
-        "if(!/(^|\\.)echomancer\\.xyz$/.test(location.hostname))return;" +
+        "if(!/(^|\\.)(echomancer\\.xyz|sonalit\\.io)$/.test(location.hostname))return;" +
         "var N=window.EchomancerNative;if(!N)return;" +
         "function isPlaying(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){var e=m[i];if(!e.paused&&!e.ended&&e.readyState>0)return true;}return false;}" +
         "var last=null;function report(){if(window.__echomancerNativeMediaActive)return;var p=isPlaying();if(p!==last){last=p;try{N.setPlaying(p);}catch(e){}}}" +

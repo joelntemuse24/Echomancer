@@ -6,10 +6,26 @@
  * page — API routes (the Stripe webhook, auth, worker callbacks, storage,
  * cron), Next assets, static files, and the Android app-link paths —
  * passes through to the normal proxy logic so those keep working on the
- * old host. Every other host gets the full app unchanged.
+ * old host. Requests from the installed Android app also pass through:
+ * a standard Android WebView sends `X-Requested-With: <package name>` on
+ * its requests, so the v1.0.3 shell (which has no custom user agent) is
+ * recognised by that header and still gets the full app on the old host.
+ * Every other host gets the full app unchanged.
  */
 
 const LEGACY_HOSTS = new Set(["echomancer.xyz", "www.echomancer.xyz"]);
+
+/**
+ * Package names Android WebView sends in `X-Requested-With`: the Capacitor
+ * app (`xyz.echomancer.app`, v1.0.3 and earlier). The older TWA package
+ * (`xyz.echomancer.twa`, listed in `/.well-known/assetlinks.json`) is
+ * included too: it is a known package of this app, and serving it the full
+ * app on the old host grants nothing a browser on sonalit.io cannot do.
+ */
+const ANDROID_APP_PACKAGES = new Set([
+  "xyz.echomancer.app",
+  "xyz.echomancer.twa",
+]);
 
 /**
  * Android app-link paths that must keep working on the old host. `/auth/*`
@@ -33,6 +49,14 @@ export function isLegacyHost(raw: string | null | undefined): boolean {
   return LEGACY_HOSTS.has(normalizeHost(raw));
 }
 
+/** True for the installed Android WebView shell, by its package-name header. */
+export function isAndroidAppRequest(
+  xRequestedWith: string | null | undefined
+): boolean {
+  if (!xRequestedWith) return false;
+  return ANDROID_APP_PACKAGES.has(xRequestedWith.trim().toLowerCase());
+}
+
 /** Paths that are never replaced by the minimal page, on any host. */
 export function isLegacyExemptPath(pathname: string): boolean {
   if (pathname === "/api" || pathname.startsWith("/api/")) return true;
@@ -47,11 +71,17 @@ export function isLegacyExemptPath(pathname: string): boolean {
   return false;
 }
 
-/** True when this request should get the minimal page instead of the app. */
+/**
+ * True when this request should get the minimal page instead of the app.
+ * The installed Android app is exempt on every path: v1.0.3 still loads
+ * the old host, and `X-Requested-With` is the only marker it sends.
+ */
 export function shouldServeLegacyMinimalPage(
   rawHost: string | null | undefined,
-  pathname: string
+  pathname: string,
+  xRequestedWith?: string | null
 ): boolean {
+  if (isAndroidAppRequest(xRequestedWith)) return false;
   return isLegacyHost(rawHost) && !isLegacyExemptPath(pathname);
 }
 

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
 import {
+  isAndroidAppRequest,
   isLegacyHost,
   normalizeHost,
   shouldServeLegacyMinimalPage,
@@ -94,6 +95,36 @@ describe("legacy host helper", () => {
     expect(shouldServeLegacyMinimalPage("sonalit.io", "/")).toBe(false);
     expect(shouldServeLegacyMinimalPage("localhost:3000", "/")).toBe(false);
   });
+
+  it("exempts the installed Android app, by its X-Requested-With package", () => {
+    expect(isAndroidAppRequest("xyz.echomancer.app")).toBe(true);
+    expect(isAndroidAppRequest("  XYZ.ECHOMANCER.APP  ")).toBe(true);
+    expect(isAndroidAppRequest("xyz.echomancer.twa")).toBe(true);
+    expect(isAndroidAppRequest("XMLHttpRequest")).toBe(false);
+    expect(isAndroidAppRequest("com.other.app")).toBe(false);
+    expect(isAndroidAppRequest(null)).toBe(false);
+    expect(isAndroidAppRequest("")).toBe(false);
+    expect(
+      shouldServeLegacyMinimalPage("echomancer.xyz", "/", "xyz.echomancer.app")
+    ).toBe(false);
+    expect(
+      shouldServeLegacyMinimalPage(
+        "www.echomancer.xyz",
+        "/dashboard",
+        "XYZ.ECHOMANCER.APP"
+      )
+    ).toBe(false);
+    expect(
+      shouldServeLegacyMinimalPage("echomancer.xyz", "/", "xyz.echomancer.twa")
+    ).toBe(false);
+    expect(shouldServeLegacyMinimalPage("echomancer.xyz", "/")).toBe(true);
+    expect(
+      shouldServeLegacyMinimalPage("echomancer.xyz", "/", "XMLHttpRequest")
+    ).toBe(true);
+    expect(
+      shouldServeLegacyMinimalPage("echomancer.xyz", "/", "com.other.app")
+    ).toBe(true);
+  });
 });
 
 describe("legacy echomancer.xyz host", () => {
@@ -142,6 +173,55 @@ describe("legacy echomancer.xyz host", () => {
     const res = await proxy(new NextRequest(url));
     expect(res.status).toBe(200);
     expect(await res.text()).not.toContain("we make");
+  });
+});
+
+describe("legacy host with the installed Android app header", () => {
+  it.each(["https://echomancer.xyz/", "https://www.echomancer.xyz/"])(
+    "serves the full app and still runs the session logic for %s with the app package header",
+    async (url) => {
+      const res = await proxy(
+        new NextRequest(url, {
+          headers: { "x-requested-with": "xyz.echomancer.app" },
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(await res.text()).not.toContain("we make");
+      expect(res.headers.get("x-middleware-override-headers") ?? "").toContain(
+        "x-ec-session"
+      );
+    }
+  );
+
+  it("serves the full app for the older TWA package header, trimmed and case-insensitive", async () => {
+    const res = await proxy(
+      new NextRequest("https://echomancer.xyz/dashboard", {
+        headers: { "x-requested-with": "  XYZ.ECHOMANCER.TWA  " },
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain("we make");
+  });
+
+  it.each([undefined, "XMLHttpRequest", "com.other.app"])(
+    "serves the minimal page on echomancer.xyz with x-requested-with %s",
+    async (value) => {
+      const res = await proxy(
+        new NextRequest("https://echomancer.xyz/", {
+          headers: value ? { "x-requested-with": value } : undefined,
+        })
+      );
+      expect(res.status).toBe(200);
+      const body = await res.text();
+      expect(body).toContain("we make");
+      expect(res.headers.get("set-cookie")).toBeNull();
+    }
+  );
+
+  it("serves the minimal page on www.echomancer.xyz without the app header", async () => {
+    const res = await proxy(new NextRequest("https://www.echomancer.xyz/"));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("we make");
   });
 });
 

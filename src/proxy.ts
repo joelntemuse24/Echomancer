@@ -23,14 +23,21 @@ import {
  */
 export async function proxy(request: NextRequest) {
   // The old domain serves only the minimal page (see `@/lib/legacy-host`):
-  // API routes, assets, static files, and the Android app-link paths are
-  // exempt and fall through to the session logic below. No session cookie
-  // is minted for the minimal page itself.
+  // API routes, assets, static files, the Android app-link paths, and the
+  // installed Android app (recognised by `X-Requested-With: <package>`)
+  // are exempt and fall through to the session logic below. No session
+  // cookie is minted for the minimal page itself.
   const host =
     request.headers.get("x-forwarded-host") ??
     request.headers.get("host") ??
     request.nextUrl.host;
-  if (shouldServeLegacyMinimalPage(host, request.nextUrl.pathname)) {
+  if (
+    shouldServeLegacyMinimalPage(
+      host,
+      request.nextUrl.pathname,
+      request.headers.get("x-requested-with")
+    )
+  ) {
     return new NextResponse(LEGACY_MINIMAL_PAGE_HTML, {
       status: 200,
       headers: { "content-type": "text/html; charset=utf-8" },

@@ -127,7 +127,7 @@ public final class ShareStore {
 
     /** Serve the copied shared file for the in-page fetch; null if the request is not ours. */
     public static synchronized WebResourceResponse intercept(Uri uri) {
-        if (uri == null || !"echomancer.xyz".equals(uri.getHost()) || !FILE_PATH.equals(uri.getPath())) return null;
+        if (uri == null || !("sonalit.io".equals(uri.getHost()) || "echomancer.xyz".equals(uri.getHost())) || !FILE_PATH.equals(uri.getPath())) return null;
         Map<String, String> headers = new HashMap<>();
         headers.put("Cache-Control", "no-store");
         if (file == null || !file.exists() || !"file".equals(kind)) {
