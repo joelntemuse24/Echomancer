@@ -505,6 +505,14 @@ function PlayerPageInner({ id }: { id: string }) {
     []
   );
 
+  // A failure notice is terminal for the start that produced it: drop the
+  // load-time play-intent override so the transport falls back to the
+  // element (paused) instead of showing Pause over stopped audio.
+  const onStartNotice = useCallback((message: string | null) => {
+    if (message) setLiveSeekPlaying(null);
+    setNotice(message);
+  }, []);
+
   const {
     start: startAudio,
     stop: stopAudio,
@@ -515,7 +523,7 @@ function PlayerPageInner({ id }: { id: string }) {
       audioRef,
       playAfterLoadRef,
       pendingSeekRef: pendingChapterSeekRef,
-      onNotice: setNotice,
+      onNotice: onStartNotice,
       resume,
       liveAttached: liveAttachedCheck,
       recoverLive,
@@ -2046,7 +2054,7 @@ function PlayerPageInner({ id }: { id: string }) {
     pending: PendingChapterSeek;
     at: number;
     sectionIndex?: number;
-  }, play: boolean) => {
+  }, play: boolean, gesturePlay = false) => {
     releaseLiveSession(audio, destination.pending.bookSeconds ?? undefined);
     listenerPausedRef.current = !play;
     if (destination.sectionIndex != null) {
@@ -2060,6 +2068,13 @@ function PlayerPageInner({ id }: { id: string }) {
     waitingForNextRef.current = false;
     playAfterLoadRef.current = play;
     setCurrentTime(destination.at);
+    // Point the element at the destination now. When this runs inside the
+    // listener's tap (the direct section-only case), the synchronous play
+    // unlocks the destination file in the gesture. The async fallback
+    // passes no gesture flag: its play is a deferred attempt, and if it
+    // is blocked the notice surfaces instead of a silent stall.
+    audio.src = destination.url;
+    if (play) startAudio(audio, gesturePlay ? { gesture: true } : undefined);
     setAudioUrl(destination.url);
   };
 
@@ -2115,7 +2130,7 @@ function PlayerPageInner({ id }: { id: string }) {
     if (direct) {
       liveSeekInFlightRef.current = false;
       setLiveSeekPlaying(null);
-      openLiveSeekFile(audio, direct, play);
+      openLiveSeekFile(audio, direct, play, start);
       return;
     }
 
@@ -2208,7 +2223,15 @@ function PlayerPageInner({ id }: { id: string }) {
       setLiveSeekPlaying(wasPlaying);
       setSegmentIndex(place.sectionIndex);
       setCurrentTime(place.localSeconds);
-      if (!same) setAudioUrl(nextUrl);
+      if (!same) {
+        // Point the element at the new file now, inside this handler, so
+        // the synchronous play below unlocks the element that will
+        // actually play — never the old file at the old position. The
+        // shell's setSource for the same URL later is a no-op.
+        if (audio) audio.src = nextUrl;
+        setAudioUrl(nextUrl);
+      }
+      if (wasPlaying && audio) startAudio(audio, { gesture: true });
       return;
     }
     clearPendingSeekRef.current();
@@ -2253,7 +2276,10 @@ function PlayerPageInner({ id }: { id: string }) {
         sectionIndex: onSectionFile ? segmentIndex : null,
       });
       playAfterLoadRef.current = wasPlaying;
-      if (wasPlaying) markGesturePlay();
+      if (wasPlaying) {
+        markGesturePlay();
+        startAudio(audio, { gesture: true });
+      }
       setCurrentTime(seconds);
       return;
     }
@@ -2329,6 +2355,12 @@ function PlayerPageInner({ id }: { id: string }) {
       setCurrentTime(0);
       waitingForNextRef.current = false;
       releaseLiveSession(audio, bookSeconds ?? undefined);
+      // Switch the element itself now so the in-gesture play unlocks the
+      // destination file, not the section being left.
+      if (audio) {
+        audio.src = nextUrl;
+        startAudio(audio, { gesture: true });
+      }
       setAudioUrl(nextUrl);
     };
     if (outsideLiveParts || (live && !onLiveParts && targetSection) ||
@@ -2442,7 +2474,12 @@ function PlayerPageInner({ id }: { id: string }) {
       armPendingSeekRef.current(pending);
       playAfterLoadRef.current = true;
       markGesturePlay();
-      setAudioUrl(versionedAudioUrl(full, job?.updated_at));
+      const fullUrl = versionedAudioUrl(full, job?.updated_at);
+      if (audio && fullUrl) {
+        audio.src = fullUrl;
+        startAudio(audio, { gesture: true });
+      }
+      setAudioUrl(fullUrl);
       if (targetSeconds != null) setCurrentTime(targetSeconds);
       return;
     }
@@ -2940,6 +2977,10 @@ function PlayerPageInner({ id }: { id: string }) {
       markGesturePlay();
       setSegmentIndex(bookmark.sectionIndex);
       setCurrentTime(seconds);
+      if (audio) {
+        audio.src = `/api/storage/${seg.path}`;
+        startAudio(audio, { gesture: true });
+      }
       setAudioUrl(`/api/storage/${seg.path}`);
       return;
     }
@@ -2953,6 +2994,10 @@ function PlayerPageInner({ id }: { id: string }) {
       playAfterLoadRef.current = true;
       markGesturePlay();
       setCurrentTime(seconds);
+      if (audio) {
+        if (!onFull) audio.src = full;
+        startAudio(audio, { gesture: true });
+      }
       if (!onFull) setAudioUrl(full);
       return;
     }
@@ -3325,6 +3370,10 @@ function PlayerPageInner({ id }: { id: string }) {
                           audio.currentTime = 0;
                           startAudio(audio, { gesture: true });
                         } else {
+                          if (audio) {
+                            audio.src = nextUrl;
+                            startAudio(audio, { gesture: true });
+                          }
                           setAudioUrl(nextUrl);
                         }
                       }}

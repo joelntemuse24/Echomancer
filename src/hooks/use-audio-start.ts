@@ -93,6 +93,15 @@ export function useAudioStart({
    * Automatic starts (reload restore, section advance) never set it.
    */
   const gestureRef = useRef(false);
+  /**
+   * A `play()` issued synchronously inside a gesture-flagged `start()` is
+   * still in flight. Only while this is true (or while a deferred retry is
+   * armed via `playAfterLoadRef`) may a blocked rejection stay quiet: the
+   * tap's own play is still coming, so playback has not failed yet. The
+   * first rejection clears it, so a later deferred attempt that is also
+   * blocked surfaces the notice instead of leaving a silent dead state.
+   */
+  const syncGesturePlayPendingRef = useRef(false);
   /** When the current start request began. */
   const startedAtRef = useRef(0);
   /** The element as it looked when the request began (playhead, readyState). */
@@ -116,6 +125,7 @@ export function useAudioStart({
     clearWatchdog();
     recoveryRef.current = 0;
     gestureRef.current = false;
+    syncGesturePlayPendingRef.current = false;
   }, [clearWatchdog]);
 
   /** Remember that the listener tapped Play for the pending deferred start. */
@@ -150,14 +160,18 @@ export function useAudioStart({
     (audio: HTMLAudioElement) => {
       function attempt(element: HTMLAudioElement) {
         const gesture = gestureRef.current;
+        const syncGesturePendingAtStart = syncGesturePlayPendingRef.current;
         const startedSrc = element.currentSrc || element.getAttribute("src") || element.src || "";
         let pending: Promise<void>;
         try {
           pending = element.play();
         } catch (error) {
-          clearWatchdog();
-          const notice = startFailureNotice(error, listenerWantsPlayback(element), gesture);
+          syncGesturePlayPendingRef.current = false;
+          const suppress =
+            gesture && (syncGesturePendingAtStart || playAfterLoadRef.current);
+          const notice = startFailureNotice(error, listenerWantsPlayback(element), suppress);
           if (notice) {
+            clearWatchdog();
             gestureRef.current = false;
             onNotice(notice);
           }
@@ -172,6 +186,7 @@ export function useAudioStart({
             const wants = listenerWantsPlayback(element);
             // A pause or a section change. The listener stopped; stay quiet.
             if (isPlayInterruption(error, wants)) {
+              syncGesturePlayPendingRef.current = false;
               clearWatchdog();
               return;
             }
@@ -181,13 +196,28 @@ export function useAudioStart({
             // of that start still surfaces the usual notice.
             const replaced = isPlayInterruption(error, false) && wants;
             if (replaced && nowSrc !== startedSrc && element.paused && !element.ended) {
+              syncGesturePlayPendingRef.current = false;
               attempt(element);
               return;
             }
-            if (replaced) return;
-            clearWatchdog();
-            const notice = startFailureNotice(error, false, gesture);
+            if (replaced) {
+              syncGesturePlayPendingRef.current = false;
+              return;
+            }
+            // Stay quiet only while the tap's synchronous play() is still
+            // in flight or a deferred retry is still armed (its `canplay`
+            // start may yet succeed). Otherwise this blocked result is
+            // terminal for the request: surface the notice, clear the
+            // gesture scope, and let the button fall back to the paused
+            // element instead of leaving a silent dead state. A suppressed
+            // rejection keeps the watchdog, so a stuck load still recovers
+            // through the reload path and reaches a terminal result there.
+            const suppress =
+              gesture && (syncGesturePendingAtStart || playAfterLoadRef.current);
+            syncGesturePlayPendingRef.current = false;
+            const notice = startFailureNotice(error, false, suppress);
             if (notice) {
+              clearWatchdog();
               recoveryRef.current = 0;
               gestureRef.current = false;
               onNotice(notice);
@@ -197,7 +227,7 @@ export function useAudioStart({
       }
       attempt(audio);
     },
-    [clearWatchdog, onNotice, settle]
+    [clearWatchdog, onNotice, playAfterLoadRef, settle]
   );
 
   const scheduleWatchdog = useCallback(
@@ -214,6 +244,7 @@ export function useAudioStart({
         if (planStart(now, recoveryRef.current, true) === "unavailable") {
           recoveryRef.current = 0;
           gestureRef.current = false;
+          syncGesturePlayPendingRef.current = false;
           onNotice(START_FAILED_NOTICE);
           return;
         }
@@ -242,6 +273,7 @@ export function useAudioStart({
         clearWatchdog();
         recoveryRef.current = 0;
         gestureRef.current = false;
+        syncGesturePlayPendingRef.current = false;
         onNotice(START_FAILED_NOTICE);
         return;
       }
@@ -249,6 +281,10 @@ export function useAudioStart({
         reloadForPlayback(audio);
         return;
       }
+      // A gesture-flagged start that actually calls play() now: remember
+      // that the call is in flight so its outcome can be told apart from
+      // a later deferred attempt that fails on its own.
+      if (options?.gesture) syncGesturePlayPendingRef.current = true;
       playElement(audio);
     },
     [clearWatchdog, onNotice, playElement, reloadForPlayback, resume, scheduleWatchdog]
@@ -257,6 +293,7 @@ export function useAudioStart({
   const stop = useCallback(() => {
     clearWatchdog();
     gestureRef.current = false;
+    syncGesturePlayPendingRef.current = false;
     audioRef.current?.pause();
   }, [audioRef, clearWatchdog]);
 

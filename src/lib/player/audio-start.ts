@@ -176,11 +176,13 @@ export function startFailureNotice(
     error && typeof error === "object"
       ? (error as { name?: unknown }).name
       : undefined;
-  // A start the listener asked for with a real Play tap (including one
-  // deferred while a seek's file loaded, where the tap's `play()` was
-  // already issued synchronously) is not reported as autoplay-blocked:
-  // the tap happened, so "tap play again" would only blame the listener
-  // for a start that was theirs. Starts nobody asked for keep the notice.
+  // `gestureInitiated` is the caller's terminal-state judgment, not just
+  // "a tap happened sometime": the tap's synchronous `play()` is still in
+  // flight, or a deferred retry is still armed and may yet start. Then a
+  // blocked rejection is not reported as autoplay-blocked. Once neither
+  // holds, the caller passes false and the notice surfaces — a listener
+  // whose start was ultimately blocked is told, never left silently
+  // stopped. Starts nobody asked for keep the notice.
   if (name === "NotAllowedError") return gestureInitiated ? null : RETRY_NOTICE;
   return START_FAILED_NOTICE;
 }
