@@ -406,6 +406,47 @@ class Contour(unittest.TestCase):
         self.assertLess(median, 80, f"edit took {median:.2f} ms")
 
 
+class NumpyContour(unittest.TestCase):
+    """The ONNX two-stage path: bare arrays in, bare arrays out, no torch."""
+
+    def test_edit_f0_accepts_numpy_without_importing_torch(self) -> None:
+        import subprocess
+
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy is not installed")
+        here = str(Path(__file__).resolve().parent)
+        script = (
+            "import sys\n"
+            f"sys.path.insert(0, {here!r})\n"
+            "sys.modules['torch'] = None\n"
+            "import numpy as np\n"
+            "from prosody_rules import PROSODY_G, edit_f0, plan_chunks\n"
+            "text = 'Is the harbor quiet after the long rain this evening?'\n"
+            "sentences = plan_chunks([(text, text)])[0]\n"
+            "vocab = {c: 1 for c in dict.fromkeys(text)}\n"
+            "tokens = len(text) + 2\n"
+            "pred = np.full((tokens,), 4, dtype=np.int64)\n"
+            "frames = int(pred.sum()) * 2\n"
+            "for shape in ((1, frames), (frames,)):\n"
+            "    f0 = np.full(shape, 110.0, dtype=np.float32)\n"
+            "    edited = edit_f0(f0, pred, vocab, text, PROSODY_G, sentences)\n"
+            "    assert isinstance(edited, np.ndarray), type(edited)\n"
+            "    assert edited.dtype == np.float32, edited.dtype\n"
+            "    assert edited.shape == f0.shape, (edited.shape, f0.shape)\n"
+            "    assert bool(np.isfinite(edited).all())\n"
+            "    assert not np.allclose(edited, f0)\n"
+            "assert sys.modules.get('torch') is None\n"
+            "print('ok')\n"
+        )
+        run = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True
+        )
+        self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+        self.assertIn("ok", run.stdout)
+
+
 class OneForward(unittest.TestCase):
     def setUp(self) -> None:
         torch = _torch()

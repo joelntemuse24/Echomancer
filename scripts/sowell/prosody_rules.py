@@ -437,7 +437,13 @@ def edit_f0(f0, pred_dur, vocab, phonemes: str, recipe: ProsodyRecipe, sentences
 def _as_contour(f0):
     import numpy as np
 
-    array = f0.detach().cpu().float().numpy()
+    # The ONNX engine hands bare arrays here and must never import torch.
+    if isinstance(f0, np.ndarray):
+        array = f0
+    elif hasattr(f0, "detach"):
+        array = f0.detach().cpu().float().numpy()
+    else:
+        array = np.asarray(f0)
     shape = tuple(array.shape)
     if array.ndim == 2 and array.shape[0] == 1:
         return np.array(array[0], dtype=np.float64, copy=True), shape
@@ -449,15 +455,23 @@ def _as_contour(f0):
 def _as_durations(pred_dur):
     import numpy as np
 
-    array = pred_dur.detach().cpu().reshape(-1).numpy()
-    return np.maximum(np.asarray(array, dtype=np.int64), 1)
+    if isinstance(pred_dur, np.ndarray):
+        array = pred_dur
+    elif hasattr(pred_dur, "detach"):
+        array = pred_dur.detach().cpu().reshape(-1).numpy()
+    else:
+        array = np.asarray(pred_dur)
+    return np.maximum(np.asarray(array, dtype=np.int64).reshape(-1), 1)
 
 
 def _from_contour(edited, f0, shape):
     import numpy as np
-    import torch
 
     array = np.ascontiguousarray(edited, dtype=np.float32).reshape(shape)
+    if isinstance(f0, np.ndarray):
+        return array
+    import torch
+
     return torch.from_numpy(array).to(device=f0.device, dtype=f0.dtype)
 
 

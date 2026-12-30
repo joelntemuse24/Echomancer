@@ -12,10 +12,13 @@ The graph is Kokoro 0.9.4's ``KModelForONNX`` (``forward_with_tokens``): one
 graph from token ids, a 256-d style row and a speed scalar to the waveform.
 ``disable_complex=True`` swaps the complex STFT for Kokoro's real-valued
 ``CustomSTFT`` so the export has no complex tensors. This is the export the
-A/B samples were made with (Nov 2026); it does not carry prosody G.
-Arthur's export uses ``ArthurTrack8ForONNX`` on the stock Kokoro graph,
-which calls ``arthur_track8_forward`` so the ONNX rollback matches the L4
-PyTorch Track 8 path. Production Fujisaki stays on the L4 torch path.
+A/B samples were made with (Nov 2026). Drew additionally exports a two-stage
+split of the same forward (``drew_pre.onnx`` / ``drew_dec.onnx``) so the
+ONNX runtime can apply Prosody G to F0 between the predictor and the decoder
+in pure numpy, with no torch import. Arthur's export uses
+``ArthurTrack8ForONNX`` on the stock Kokoro graph, which calls
+``arthur_track8_forward`` so the ONNX rollback matches the L4 PyTorch Track 8
+path. Production Fujisaki stays on the L4 torch path.
 
 Packs are written as ``.npy`` in their *pinned* form (``style.pin_style``), so
 the ONNX process indexes them exactly as ``KPipeline.infer`` indexes the torch
@@ -40,6 +43,8 @@ OPSET = 17
 EXPORT_FORMAT = 1
 STOCK_MODEL_FILE = "kokoro-v1_0.onnx"
 DREW_MODEL_FILE = "drew.onnx"
+DREW_PRE_MODEL_FILE = "drew_pre.onnx"
+DREW_DEC_MODEL_FILE = "drew_dec.onnx"
 ARTHUR_MODEL_FILE = "arthur.onnx"
 
 
@@ -306,22 +311,175 @@ def export_arthur(out_dir: Path) -> Path:
     )
 
 
+def _drew_pre_for_onnx():
+    """First half of ``KModel.forward_with_tokens``, split at the F0 edit.
+
+    Outputs ``(asr, f0, n, s_dec, pred_dur)`` right after
+    ``predictor.F0Ntrain(en, s)`` and ``t_en @ pred_aln_trg``, with
+    ``s_dec = style[:, :128]``. The body is ``forward_with_tokens``
+    verbatim with ``self`` replaced by the held kmodel, so the ONNX two-stage
+    path and the torch single forward stay the same model.
+    """
+    import torch
+
+    class DrewPreForONNX(torch.nn.Module):
+        def __init__(self, kmodel):
+            super().__init__()
+            self.kmodel = kmodel
+
+        def forward(self, input_ids, style, speed):
+            kmodel = self.kmodel
+            input_lengths = torch.full(
+                (input_ids.shape[0],),
+                input_ids.shape[-1],
+                device=input_ids.device,
+                dtype=torch.long,
+            )
+            text_mask = torch.arange(input_lengths.max()).unsqueeze(0).expand(input_lengths.shape[0], -1).type_as(input_lengths)
+            text_mask = torch.gt(text_mask + 1, input_lengths.unsqueeze(1)).to(kmodel.device)
+            bert_dur = kmodel.bert(input_ids, attention_mask=(~text_mask).int())
+            d_en = kmodel.bert_encoder(bert_dur).transpose(-1, -2)
+            s = style[:, 128:]
+            d = kmodel.predictor.text_encoder(d_en, s, input_lengths, text_mask)
+            x, _ = kmodel.predictor.lstm(d)
+            duration = kmodel.predictor.duration_proj(x)
+            duration = torch.sigmoid(duration).sum(axis=-1) / speed
+            pred_dur = torch.round(duration).clamp(min=1).long().squeeze()
+            indices = torch.repeat_interleave(torch.arange(input_ids.shape[1], device=kmodel.device), pred_dur)
+            pred_aln_trg = torch.zeros((input_ids.shape[1], indices.shape[0]), device=kmodel.device)
+            pred_aln_trg[indices, torch.arange(indices.shape[0])] = 1
+            pred_aln_trg = pred_aln_trg.unsqueeze(0).to(kmodel.device)
+            en = d.transpose(-1, -2) @ pred_aln_trg
+            f0, n = kmodel.predictor.F0Ntrain(en, s)
+            t_en = kmodel.text_encoder(input_ids, input_lengths, text_mask)
+            asr = t_en @ pred_aln_trg
+            s_dec = style[:, :128]
+            return asr, f0, n, s_dec, pred_dur
+
+    return DrewPreForONNX
+
+
+def _drew_dec_for_onnx():
+    """Second half of ``forward_with_tokens``: the decoder alone."""
+    import torch
+
+    class DrewDecForONNX(torch.nn.Module):
+        def __init__(self, kmodel):
+            super().__init__()
+            self.kmodel = kmodel
+
+        def forward(self, asr, f0, n, s_dec):
+            waveform = self.kmodel.decoder(asr, f0, n, s_dec).squeeze()
+            return (waveform,)
+
+    return DrewDecForONNX
+
+
+def _export_wrapper(wrapper, args, out: Path, input_names, output_names, dynamic_axes) -> None:
+    import torch
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    kw = dict(
+        input_names=input_names,
+        output_names=output_names,
+        dynamic_axes=dynamic_axes,
+        opset_version=OPSET,
+    )
+    wrapper = wrapper.eval()
+    with torch.no_grad():
+        try:
+            torch.onnx.export(wrapper, args, str(tmp), dynamo=False, **kw)
+        except TypeError:  # torch without the `dynamo` argument
+            torch.onnx.export(wrapper, args, str(tmp), **kw)
+    os.replace(tmp, out)
+
+
+def _load_drew_kmodel(model_path: str):
+    """Drew's checkpoint as an eval kmodel with the real STFT (no torch export shim)."""
+    from huggingface_hub import hf_hub_download
+    from kokoro import KModel
+
+    from pack import PINNED_REPO, PINNED_REVISION
+
+    config = hf_hub_download(repo_id=PINNED_REPO, filename="config.json", revision=PINNED_REVISION)
+    kmodel = KModel(
+        repo_id=PINNED_REPO, config=config, model=model_path, disable_complex=True
+    )
+    return kmodel.eval()
+
+
 def export_drew(out_dir: Path) -> Path:
-    """Drew's checkpoint and pack from the mounted volume."""
+    """Drew's checkpoint and pack from the mounted volume.
+
+    Writes the single-stage graph plus the two-stage split the ONNX runtime
+    uses for Prosody G. All three graphs come from the one loaded kmodel, so
+    they cannot drift onto different weights.
+    """
+    import torch
+    from kokoro.model import KModelForONNX
+
     from drew import DREW_FIXED_STYLE_INDEX, check_drew_assets, load_voice_pack
 
     assets = check_drew_assets()
     pack = load_voice_pack(assets.voice)
     write_pack(pack, DREW_FIXED_STYLE_INDEX, out_dir / "drew.npy")
-    export_kmodel(str(assets.kmodel), out_dir / DREW_MODEL_FILE, pack[DREW_FIXED_STYLE_INDEX])
+    kmodel = _load_drew_kmodel(str(assets.kmodel))
+    torch.manual_seed(0)
+    ids = torch.randint(1, 100, (1, 60), dtype=torch.long)
+    ids[0, 0] = 0
+    ids[0, -1] = 0
+    style = torch.as_tensor(
+        pack[DREW_FIXED_STYLE_INDEX], dtype=torch.float32
+    ).reshape(1, -1)
+    speed = torch.tensor([1.0])
+    _export_wrapper(
+        KModelForONNX(kmodel),
+        (ids, style, speed),
+        out_dir / DREW_MODEL_FILE,
+        ["input_ids", "style", "speed"],
+        ["waveform", "duration"],
+        {"input_ids": {1: "n"}, "waveform": {0: "t"}, "duration": {0: "n"}},
+    )
+    pre = _drew_pre_for_onnx()(kmodel)
+    _export_wrapper(
+        pre,
+        (ids, style, speed),
+        out_dir / DREW_PRE_MODEL_FILE,
+        ["input_ids", "style", "speed"],
+        ["asr", "f0", "n", "s_dec", "pred_dur"],
+        {
+            "input_ids": {1: "n"},
+            "asr": {2: "t"},
+            "f0": {1: "t2"},
+            "n": {1: "t2"},
+            "pred_dur": {0: "n"},
+        },
+    )
+    with torch.no_grad():
+        asr, f0, n, s_dec, _pred_dur = pre(ids, style, speed)
+    _export_wrapper(
+        _drew_dec_for_onnx()(kmodel),
+        (
+            asr.detach().clone(),
+            f0.detach().clone(),
+            n.detach().clone(),
+            s_dec.detach().clone(),
+        ),
+        out_dir / DREW_DEC_MODEL_FILE,
+        ["asr", "f0", "n", "s_dec"],
+        ["waveform"],
+        {"asr": {2: "t"}, "f0": {1: "t2"}, "n": {1: "t2"}, "waveform": {0: "t"}},
+    )
     return write_manifest(
         out_dir,
-        [DREW_MODEL_FILE, "drew.npy"],
+        [DREW_MODEL_FILE, DREW_PRE_MODEL_FILE, DREW_DEC_MODEL_FILE, "drew.npy"],
         {
             "kind": "drew",
             "kmodelSha256": sha256(assets.kmodel),
             "voiceSha256": sha256(assets.voice),
             "styleIndex": DREW_FIXED_STYLE_INDEX,
+            "prosody": "G",
         },
     )
 

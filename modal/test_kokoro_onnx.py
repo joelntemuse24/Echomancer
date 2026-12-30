@@ -175,6 +175,174 @@ def test_arthur_manifest_prosody_is_the_track8_proof(tmp_path: Path, monkeypatch
     assert measured is not None and math.isfinite(measured)
 
 
+def test_drew_export_names_the_two_stage_graphs() -> None:
+    from onnx_export import (
+        DREW_DEC_MODEL_FILE,
+        DREW_MODEL_FILE,
+        DREW_PRE_MODEL_FILE,
+    )
+
+    assert DREW_MODEL_FILE == "drew.onnx"
+    assert DREW_PRE_MODEL_FILE == "drew_pre.onnx"
+    assert DREW_DEC_MODEL_FILE == "drew_dec.onnx"
+    source = (ROOT / "scripts" / "sowell" / "onnx_export.py").read_text()
+    assert "class DrewPreForONNX" in source
+    assert "class DrewDecForONNX" in source
+    assert '"prosody": "G"' in source
+
+
+def test_ensure_drew_loads_two_stage_graphs_when_manifest_lists_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import hashlib
+
+    import numpy as np
+
+    import onnx_engine as mod
+
+    engine = mod.OnnxEngine()
+    monkeypatch.setattr(mod, "drew_onnx_dir", lambda: tmp_path)
+    opened: list[str] = []
+
+    def fake_session(path: Path):
+        opened.append(path.name)
+        return {"name": path.name}
+
+    monkeypatch.setattr(mod, "_session", fake_session)
+    npy = tmp_path / "drew.npy"
+    np.save(npy, np.zeros((2, 1, 4), dtype=np.float32))
+    graphs = []
+    for name in ("drew.onnx", "drew_pre.onnx", "drew_dec.onnx"):
+        graph = tmp_path / name
+        graph.write_bytes(f"not-a-graph-{name}".encode())
+        graphs.append(graph)
+    files = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in (npy, *graphs)
+    }
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"files": files, "prosody": "G"})
+    )
+    assert engine.ensure_drew() is True
+    assert opened == ["drew.onnx", "drew_pre.onnx", "drew_dec.onnx"]
+    assert engine._drew_pre is not None and engine._drew_pre["name"] == "drew_pre.onnx"
+    assert engine._drew_dec is not None and engine._drew_dec["name"] == "drew_dec.onnx"
+    assert engine._drew_manifest is not None
+    assert engine._drew_manifest["prosody"] == "G"
+
+
+class _FakeInput:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class _FakeSession:
+    def __init__(self, inputs: list[str], run) -> None:
+        self._inputs = inputs
+        self._run = run
+        self.calls: list[dict] = []
+
+    def get_inputs(self):
+        return [_FakeInput(name) for name in self._inputs]
+
+    def run(self, outputs, feeds):
+        self.calls.append(dict(feeds))
+        return self._run(feeds)
+
+
+def _drew_g_engine(mod, np, *, pre, dec):
+    """An OnnxEngine wired to fake Drew sessions, no G2P and no graphs."""
+    phonemes = "ɪz ðə hˈɑɹbəɹ kwˈaɪət?"
+    graphemes = "Is the harbor quiet?"
+    engine = mod.OnnxEngine()
+    engine._stock = object()
+    engine._vocab = {char: index + 1 for index, char in enumerate(dict.fromkeys(phonemes))}
+    engine._packs["drew"] = np.zeros((510, 1, 4), dtype=np.float32)
+    engine.phoneme_runs = lambda _text, _lang: [(graphemes, phonemes)]  # type: ignore[method-assign]
+    engine.ensure_drew = lambda *args, **kwargs: True  # type: ignore[method-assign]
+    single = _FakeSession(
+        ["input_ids", "style", "speed"],
+        lambda feeds: [np.zeros(24000, dtype=np.float32)],
+    )
+    engine._drew = single
+    engine._drew_pre = pre
+    engine._drew_dec = dec
+    return engine, single
+
+
+def test_drew_prosody_g_speak_edits_f0_in_numpy_without_torch(monkeypatch) -> None:
+    import numpy as np
+
+    import onnx_engine as mod
+    from prosody_rules import edit_f0 as real_edit_f0
+
+    phonemes = "ɪz ðə hˈɑɹbəɹ kwˈaɪət?"
+    tokens = len(phonemes) + 2
+    frames = tokens * 2 * 2
+    original_f0 = np.full((1, frames), 110.0, dtype=np.float32)
+    pred_dur = np.full((tokens,), 2, dtype=np.int64)
+    edited_seen: dict = {}
+
+    def pre_run(feeds):
+        assert list(feeds) == ["input_ids", "style", "speed"]
+        return [
+            np.zeros((1, 2, tokens * 2), dtype=np.float32),
+            original_f0.copy(),
+            np.zeros((1, frames), dtype=np.float32),
+            np.zeros((1, 128), dtype=np.float32),
+            pred_dur.copy(),
+        ]
+
+    def dec_run(feeds):
+        edited_seen.update(feeds)
+        return [np.full((24000,), 0.1, dtype=np.float32)]
+
+    pre = _FakeSession(["input_ids", "style", "speed"], pre_run)
+    dec = _FakeSession(["asr", "f0", "n", "s_dec"], dec_run)
+    engine, single = _drew_g_engine(mod, np, pre=pre, dec=dec)
+
+    seen_types: list[tuple[type, type]] = []
+
+    def recording_edit(f0, durations, vocab, phon, recipe, sentences):
+        seen_types.append((type(f0), type(durations)))
+        return real_edit_f0(f0, durations, vocab, phon, recipe, sentences)
+
+    monkeypatch.setattr(mod, "edit_f0", recording_edit)
+    blocked = block_torch_import()
+    wav, report = engine.speak("Is the harbor quiet?", voice="drew", speed=1.0, prosody="G")
+
+    assert len(wav) > 1000
+    assert report["prosody"] == "G"
+    assert report["voice"] == "drew"
+    assert seen_types == [(np.ndarray, np.ndarray)]
+    edited_f0 = edited_seen["f0"]
+    assert isinstance(edited_f0, np.ndarray)
+    assert edited_f0.dtype == np.float32
+    assert edited_f0.shape == original_f0.shape
+    assert bool(np.isfinite(edited_f0).all())
+    assert not np.allclose(edited_f0, original_f0)
+    assert single.calls == []
+    if blocked:
+        assert sys.modules.get("torch") is None
+
+
+def test_drew_prosody_g_refuses_missing_graphs(monkeypatch) -> None:
+    import numpy as np
+
+    import onnx_engine as mod
+
+    def forbidden(feeds):  # pragma: no cover - must never run
+        raise AssertionError("a session ran for a refused G request")
+
+    present_pre = _FakeSession(["input_ids", "style", "speed"], forbidden)
+    present_dec = _FakeSession(["asr", "f0", "n", "s_dec"], forbidden)
+    for pre, dec in ((None, present_dec), (present_pre, None), (None, None)):
+        engine, single = _drew_g_engine(mod, np, pre=pre, dec=dec)
+        with pytest.raises(OnnxEngineError, match="lacks prosody G graphs"):
+            engine.speak("Is the harbor quiet?", voice="drew", speed=1.0, prosody="G")
+        assert single.calls == []
+
+
 def test_block_torch_import_is_reversible(monkeypatch) -> None:
     monkeypatch.delenv("KOKORO_ONNX_ALLOW_TORCH", raising=False)
     prior = sys.modules.get("torch", "missing")

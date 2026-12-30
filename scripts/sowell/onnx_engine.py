@@ -13,7 +13,10 @@ runs under a lock; it is ~0.2% of a section's time.
 
 Chunks are the torch engine's chunks: the same misaki G2P, the same
 ``phoneme_runs.iter_phoneme_runs``, the same vocab, the same pinned style
-row, the same Drew speed mapping. Prosody G is not applied here.
+row, the same Drew speed mapping. Drew Prosody G runs on the two-stage
+export (``drew_pre.onnx`` / ``drew_dec.onnx``): F0 is edited in pure numpy
+between the predictor and the decoder graphs, with no torch import.
+Fujisaki still needs the L4 torch graph.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from arthur import (
 from phoneme_runs import PHONEME_CAP, Tokenizer, iter_phoneme_runs, spoken_words_match, words
 from pronounce import install_pronunciations, prepare_kokoro_text
 from oov_phonemes import cover_empty_word_phonemes, ensure_espeak_fallback
+from prosody_rules import PROSODY_G, edit_f0, plan_chunks
 
 MAX_CHARS = 2000
 SAMPLE_RATE = 24_000
@@ -46,6 +50,10 @@ HEART_VOICE_ID = "af_heart"
 DREW_VOICE_ID = "drew"
 ARTHUR_VOICE_ID = "arthur"
 STOCK_VOICES = (SOWELL_VOICE_ID, HEART_VOICE_ID)
+
+DREW_MODEL_FILE = "drew.onnx"
+DREW_PRE_MODEL_FILE = "drew_pre.onnx"
+DREW_DEC_MODEL_FILE = "drew_dec.onnx"
 
 STOCK_DIR = Path(os.environ.get("KOKORO_ONNX_DIR", "/opt/sowell/onnx"))
 
@@ -200,6 +208,9 @@ class OnnxEngine:
         self._stock = None
         self._stock_onnx: Path | None = None
         self._drew = None
+        self._drew_pre = None
+        self._drew_dec = None
+        self._drew_manifest: dict | None = None
         self._arthur = None
         self._arthur_manifest: dict | None = None
         self._packs: dict[str, np.ndarray] = {}
@@ -292,13 +303,32 @@ class OnnxEngine:
                 return True
             try:
                 folder = folder or drew_onnx_dir()
-                read_manifest(folder, verify=verify)
+                manifest = read_manifest(folder, verify=verify)
                 self._packs[DREW_VOICE_ID] = np.load(folder / "drew.npy")
-                self._drew = _session(folder / "drew.onnx")
+                self._drew = _session(folder / DREW_MODEL_FILE)
+                self._drew_manifest = manifest
+                # Two-stage graphs are present only on a fresh export. An
+                # older manifest loads the single graph alone; a Prosody G
+                # request then refuses in `speak` instead of dropping the
+                # contour.
+                files = manifest.get("files", {}) if isinstance(manifest, dict) else {}
+                self._drew_pre = (
+                    _session(folder / DREW_PRE_MODEL_FILE)
+                    if DREW_PRE_MODEL_FILE in files
+                    else None
+                )
+                self._drew_dec = (
+                    _session(folder / DREW_DEC_MODEL_FILE)
+                    if DREW_DEC_MODEL_FILE in files
+                    else None
+                )
                 self._drew_error = None
                 return True
             except Exception as err:  # missing export → caller decides
                 self._drew = None
+                self._drew_pre = None
+                self._drew_dec = None
+                self._drew_manifest = None
                 self._drew_error = str(err)
                 return False
 
@@ -423,6 +453,14 @@ class OnnxEngine:
             lang = "a"
         else:
             raise OnnxEngineError(f"voice {voice!r} is not allowed")
+        use_drew_g = voice == DREW_VOICE_ID and prosody == "G"
+        if use_drew_g and (self._drew_pre is None or self._drew_dec is None):
+            # Never fall back to the stock single-stage take: it has no G
+            # contour, and storing it under the G cache key would replay it
+            # as if the rules had run.
+            raise OnnxEngineError(
+                "Drew ONNX export lacks prosody G graphs; re-run export_drew_onnx"
+            )
         pack = self._packs.get(voice)
         if pack is None:
             # The self-hosted server may run without Walter's private pack.
@@ -431,24 +469,61 @@ class OnnxEngine:
                 f"{voice} is not loaded on this host (no {voice}.npy in the model directory)"
             )
         runs = self.phoneme_runs(cleaned, lang)
+        # Same sentence plan as the torch engine: kinds come from the joined
+        # graphemes, so a sentence split across runs keeps one declination
+        # and the yes/no rise lands only on the run holding the terminator.
+        plans = plan_chunks(runs) if use_drew_g else None
         pieces: list[np.ndarray] = []
         spoken: list[str] = []
         chunk_seconds: list[float] = []
         first_audio = 0.0
         render_started = time.perf_counter()
         names = [i.name for i in session.get_inputs()]
-        for graphemes, phonemes in runs:
+        pre_names = [i.name for i in self._drew_pre.get_inputs()] if use_drew_g else []
+        dec_names = [i.name for i in self._drew_dec.get_inputs()] if use_drew_g else []
+        for run_index, (graphemes, phonemes) in enumerate(runs):
             ids = [self._vocab[p] for p in phonemes if p in self._vocab]
             ids = [0, *ids, 0]
             style = np.asarray(pack[len(phonemes) - 1], dtype=np.float32).reshape(1, -1)
-            out = session.run(
-                None,
-                {
-                    names[0]: np.asarray([ids], dtype=np.int64),
-                    names[1]: style,
-                    names[2]: np.asarray([kokoro_speed], dtype=np.float32),
-                },
-            )[0]
+            ids_arr = np.asarray([ids], dtype=np.int64)
+            speed_arr = np.asarray([kokoro_speed], dtype=np.float32)
+            if use_drew_g:
+                pre_out = self._drew_pre.run(
+                    None,
+                    {pre_names[0]: ids_arr, pre_names[1]: style, pre_names[2]: speed_arr},
+                )
+                asr, f0, n, s_dec, pred_dur = (
+                    pre_out[0],
+                    pre_out[1],
+                    pre_out[2],
+                    pre_out[3],
+                    pre_out[4],
+                )
+                edited = edit_f0(
+                    f0,
+                    pred_dur,
+                    self._vocab,
+                    phonemes,
+                    PROSODY_G,
+                    plans[run_index] if plans is not None else (),
+                )
+                edited_f0 = np.ascontiguousarray(edited, dtype=np.float32).reshape(
+                    np.asarray(f0).shape
+                )
+                out = self._drew_dec.run(
+                    None,
+                    {
+                        dec_names[0]: np.asarray(asr, dtype=np.float32),
+                        dec_names[1]: edited_f0,
+                        dec_names[2]: np.asarray(n, dtype=np.float32),
+                        dec_names[3]: np.asarray(s_dec, dtype=np.float32),
+                    },
+                )[0]
+            else:
+                out = session.run(
+                    None,
+                    {names[0]: ids_arr, names[1]: style, names[2]: speed_arr},
+                )[0]
             audio = np.asarray(out, dtype=np.float32).reshape(-1)
             pieces.append(audio)
             spoken.append(graphemes)
@@ -476,8 +551,10 @@ class OnnxEngine:
             "voice": voice,
             "speed": kokoro_speed,
             "styleIndex": None,
-            # G is a torch hook; this runtime speaks the stock forward.
-            "prosody": None,
+            # Drew G on the two-stage export; stock otherwise. The worker
+            # stamps this as `x-kokoro-prosody`, and a take without it is
+            # not stored under the G cache key.
+            "prosody": "G" if use_drew_g else None,
             # Track 8 proof comes from the loaded Arthur manifest, not from
             # this process's env. An older export omits it.
             "arthurProsody": self.voice_prosody(voice),

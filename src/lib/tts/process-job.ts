@@ -90,7 +90,10 @@ import {
   synthesizeOmniVoiceBatch,
 } from "@/lib/tts/providers/omnivoice";
 import { warmCpuForBookJoin } from "@/lib/capacity/warm";
-import { beginKokoroGpuWarm } from "@/lib/tts/kokoro-gpu-warm";
+import {
+  beginKokoroGpuWarm,
+  kokoroGpuWarmReady,
+} from "@/lib/tts/kokoro-gpu-warm";
 import {
   effectiveClonePin,
   LOCAL_CLONE_OMNIVOICE_REQUIRED,
@@ -2402,22 +2405,31 @@ async function runClaimedTick(
   /**
    * Kokoro L4 handoff for this tick.
    *
-   * Every Kokoro book sends section 0 straight to the L4. That POST restores
-   * the GPU snapshot and returns section 0 audio in one request. Later
-   * sections follow once this tick's first L4 reply has landed. A hard miss
-   * falls back to the local opener and the CPU fleet, except when the CPU
-   * fleet cannot speak the same prosody. Fujisaki on an ONNX CPU fleet
-   * stays on the L4, and so does Drew Prosody G. Arthur Prosody G on
-   * rollback stays on the L4 too.
+   * A warm L4 takes section 0 straight away: that POST restores the GPU
+   * snapshot and returns section 0 audio in one request. Later sections
+   * follow once this tick's first L4 reply has landed. While the L4 is
+   * still cold, sections render on the warm CPU fleet and the GPU takes
+   * over as soon as its warm answers. A hard L4 miss falls back to the
+   * local opener and the CPU fleet, except when the CPU fleet cannot speak
+   * the same prosody. Fujisaki on an ONNX CPU fleet stays on the L4, as do
+   * Arthur Prosody G on rollback and Drew G when its ONNX two-stage graphs
+   * are marked absent (`DREW_ONNX_PROSODY_G=0`).
    */
   const gpuEligible = kokoroBook && kokoroGpuEnabled();
-  // ONNX CPU cannot apply Fujisaki, or Drew Prosody G. When the
-  // L4 is configured, a miss stays on the L4 instead of POSTing a contour
-  // the CPU fleet refuses.
+  // ONNX CPU cannot apply Fujisaki (or Drew G when disabled above). When
+  // the L4 is configured, a miss stays on the L4 instead of POSTing a
+  // contour the CPU fleet refuses.
 
   const gpuRequired = kokoroGpuRequiredForDrewProsody(providerId);
   let gpuGaveUp = false;
   let gpuConfirmedThisTick = false;
+  // While the L4 is still cold (no warm answer yet and no confirmed take
+  // this tick), sections render on the warm CPU fleet instead of waiting
+  // behind a Modal GPU allocation. The background warm keeps running; the
+  // first claim after it answers routes to the GPU. A book that must stay
+  // on the L4 (`gpuRequired`) never takes this CPU path.
+  const gpuWarmGateOpen = (): boolean =>
+    gpuRequired || gpuConfirmedThisTick || kokoroGpuWarmReady();
   let kokoroGpuBookLeft = false;
   const leaveKokoroGpuWarm = () => {
     if (!gpuEligible || kokoroGpuBookLeft) return;
@@ -4501,8 +4513,11 @@ async function runClaimedTick(
           !(stopAt && Date.now() >= stopAt) &&
           claimsLeft > 0 &&
           nextClaimableIndex(segments, total, claimedSet) === 0 &&
-          (!gpuEligible || (gpuGaveUp && !gpuRequired))
+          (!gpuEligible ||
+            (gpuGaveUp && !gpuRequired) ||
+            (!gpuRequired && !gpuConfirmedThisTick && !kokoroGpuWarmReady()))
         ) {
+          if (gpuEligible && !gpuWarmGateOpen()) beginKokoroGpuWarm();
           claimedSet.add(0);
           inFlightClaims.add(0);
           if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
@@ -4530,7 +4545,7 @@ async function runClaimedTick(
         await runRollingRenderPool({
           lanes: maxClaim,
           laneBudget: async () => {
-            const onGpu = gpuEligible && !gpuGaveUp;
+            const onGpu = gpuEligible && !gpuGaveUp && gpuWarmGateOpen();
             const full = onGpu
               ? kokoroGpuLaneBudget(maxClaim)
               : await kokoroLaneBudget();
@@ -4624,6 +4639,14 @@ async function runClaimedTick(
             if (index === 0) section0Started = true;
             if (index === 1) section1Started = true;
             let onGpu = gpuEligible && !gpuGaveUp;
+            // Cold L4: keep the warm POST running in the background and
+            // speak this section on the CPU fleet now. The gate re-reads
+            // on every claim, so the first section after the warm answers
+            // (or after a tick confirmed the L4) routes to the GPU again.
+            if (onGpu && !gpuWarmGateOpen()) {
+              beginKokoroGpuWarm();
+              onGpu = false;
+            }
             // A lane can claim while the L4 is still serving, then start
             // render after another lane's miss set gpuGaveUp. G on ONNX CPU
             // must not take that claimed section.

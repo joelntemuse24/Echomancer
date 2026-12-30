@@ -120,9 +120,19 @@ export const KOKORO_GPU_RUNTIME = "torch" as const;
 export const KOKORO_GPU_ENGINE = "gpu" as const;
 
 /**
- * Drew with prosody G on an ONNX CPU fleet can only be spoken on the L4.
- * A CPU fallback must not POST G to a fleet that answers
- * `prosody G needs KOKORO_RUNTIME=torch`.
+ * Whether a book must stay on the L4 because the ONNX CPU fleet cannot
+ * speak its prosody.
+ *
+ * Drew with prosody G must stay on the L4 only when this deployment marks
+ * its ONNX export as lacking the two-stage G graphs
+ * (`DREW_ONNX_PROSODY_G=0`, see `drewProsodyCpuBlocked`). Otherwise the
+ * ONNX CPU fleet applies G itself and a CPU fallback is the same voice.
+ *
+ * Fujisaki was *not* added to ONNX CPU, so the Fujisaki voices (Heart,
+ * Walter/`sowell`, and Arthur) still require the L4 on an ONNX fleet:
+ * `arthurProsodyCpuBlocked` and `kokoroFujisakiCpuBlocked` stay true
+ * there while Fujisaki is on, and the tick's `gpuRequired` never lets
+ * them fall back to ONNX CPU.
  */
 export function kokoroGpuRequiredForDrewProsody(
   providerId: string,

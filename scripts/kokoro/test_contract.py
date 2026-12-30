@@ -59,6 +59,7 @@ class FakeEngine:
         self.drew_error = None if drew else "no export"
         self.arthur_error = None if arthur else "no export"
         self.calls: list[tuple[str, str, float]] = []
+        self.prosodies: list[str | None] = []
 
     def ensure_drew(self) -> bool:
         return self.drew
@@ -70,14 +71,15 @@ class FakeEngine:
     def drew_loaded(self) -> bool:
         return self.drew
 
-    def speak(self, text: str, voice: str, speed: float):
+    def speak(self, text: str, voice: str, speed: float, prosody: str | None = None):
         self.calls.append((text, voice, speed))
+        self.prosodies.append(prosody)
         return self.wav, {
             "voice": voice,
             "speed": 0.88 if voice == "drew" else 1.0,
             "seconds": 1.5,
             "chars": len(text),
-            "prosody": None,
+            "prosody": "G" if prosody == "G" and voice == "drew" else None,
             "arthurProsody": "track8p" if voice == "arthur" else None,
             "arthurWeights": "kokoro-v1_0-denoised" if voice == "arthur" else None,
         }
@@ -116,23 +118,28 @@ def test_text_cap_and_voice_allowlist_match_the_container() -> None:
     assert engine.calls == []
 
 
-def test_prosody_g_is_refused_on_the_onnx_runtime() -> None:
+def test_prosody_g_for_drew_runs_on_the_onnx_runtime() -> None:
     engine = FakeEngine()
     result = handle_speak(engine, {"text": "hello", "voice": "drew", "prosody": "G"})
-    assert result.status == 400
-    assert result.json()["error"] == "prosody G needs KOKORO_RUNTIME=torch"
-    unknown = handle_speak(engine, {"text": "hello", "prosody": "Z"})
-    assert unknown.status == 400 and unknown.json()["error"] == "prosody is not supported"
-    fujisaki = handle_speak(engine, {"text": "hello", "voice": "drew", "prosody": "fujisaki-v1"})
-    assert fujisaki.status == 400
-    assert fujisaki.json()["error"] == "prosody G needs KOKORO_RUNTIME=torch"
+    assert result.status == 200
+    assert result.headers["x-kokoro-prosody"] == "G"
+    assert engine.prosodies == ["G"]
+    # A missing field and a leftover fujisaki-v1 request both mean G for Drew.
     missing = handle_speak(engine, {"text": "hello", "voice": "drew"})
-    assert missing.status == 400
-    assert missing.json()["error"] == "prosody G needs KOKORO_RUNTIME=torch"
+    assert missing.status == 200 and missing.headers["x-kokoro-prosody"] == "G"
+    fujisaki = handle_speak(engine, {"text": "hello", "voice": "drew", "prosody": "fujisaki-v1"})
+    assert fujisaki.status == 200 and fujisaki.headers["x-kokoro-prosody"] == "G"
+    assert engine.prosodies == ["G", "G", "G"]
+    # G on another voice, and Fujisaki anywhere, still need the torch graph.
+    arthur = handle_speak(engine, {"text": "hello", "voice": "arthur", "prosody": "G"})
+    assert arthur.status == 400
+    assert arthur.json()["error"] == "prosody G needs KOKORO_RUNTIME=torch"
     heart = handle_speak(engine, {"text": "hello", "voice": "af_heart", "prosody": "fujisaki-v1"})
     assert heart.status == 400
     assert heart.json()["error"] == "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
-    assert engine.calls == []
+    unknown = handle_speak(engine, {"text": "hello", "prosody": "Z"})
+    assert unknown.status == 400 and unknown.json()["error"] == "prosody is not supported"
+    assert engine.prosodies == ["G", "G", "G"]
 
 
 def test_drew_without_weights_is_a_503_the_worker_reads_as_unavailable() -> None:
@@ -195,8 +202,8 @@ def test_an_arthur_take_proves_track8_from_the_loaded_manifest() -> None:
     assert result.headers["x-kokoro-arthur-weights"] == "kokoro-v1_0-denoised"
     stale = FakeEngine()
 
-    def speak(text: str, voice: str, speed: float):
-        wav, report = FakeEngine.speak(stale, text, voice, speed)
+    def speak(text: str, voice: str, speed: float, prosody: str | None = None):
+        wav, report = FakeEngine.speak(stale, text, voice, speed, prosody)
         report["arthurProsody"] = None
         return wav, report
 
@@ -249,7 +256,7 @@ def test_the_bundle_is_claimed_only_for_a_dict_recipe() -> None:
 
 def test_a_broken_engine_answer_is_a_500_with_the_message() -> None:
     class Broken(FakeEngine):
-        def speak(self, text: str, voice: str, speed: float):
+        def speak(self, text: str, voice: str, speed: float, prosody: str | None = None):
             raise RuntimeError("Kokoro returned no audio")
 
     result = handle_speak(Broken(), {"text": "hello"})
