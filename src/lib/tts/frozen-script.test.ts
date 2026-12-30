@@ -7,6 +7,8 @@ import {
   buildFrozenScript,
   loadOrBuildFrozenScript,
   persistFrozenScript,
+  setFrozenPrepWorkerDisabledForTests,
+  shutdownFrozenPrepWorker,
   dropPlaybackChapterWalkForTests,
   playbackChapterAnchor,
   playbackChaptersPath,
@@ -126,6 +128,73 @@ describe("frozen script", () => {
       (await downloadFile(`audiobooks/${jobId}/sections.json`)).toString("utf8")
     ) as { text: string }[];
     expect(stored).toHaveLength(full.sections.length);
+  });
+
+  it("produces the same opening and full pack on the yielding fallback as on the worker", async () => {
+    const rawText = Array.from(
+      { length: 60 },
+      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
+    ).join("\n\n");
+    const input = {
+      rawText,
+      maxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    } as const;
+    const workerBuilt = await buildAndPersistFrozenScript("fallback-compare-worker", { ...input });
+    expect(workerBuilt.openingCount).toBe(8);
+    expect(workerBuilt.finishPack).toBeDefined();
+    const workerFull = await workerBuilt.finishPack!;
+    await workerBuilt.persist;
+
+    setFrozenPrepWorkerDisabledForTests(true);
+    try {
+      const fallbackBuilt = await buildAndPersistFrozenScript("fallback-compare-yielding", {
+        ...input,
+      });
+      expect(fallbackBuilt.openingCount).toBe(8);
+      expect(fallbackBuilt.finishPack).toBeDefined();
+      expect(fallbackBuilt.speakable).toBe(workerBuilt.speakable);
+      expect(fallbackBuilt.sections.map((section) => section.text)).toEqual(
+        workerBuilt.sections.map((section) => section.text)
+      );
+      const fallbackFull = await fallbackBuilt.finishPack!;
+      await fallbackBuilt.persist;
+      expect(fallbackFull.speakable).toBe(workerFull.speakable);
+      expect(fallbackFull.sections).toEqual(workerFull.sections);
+    } finally {
+      setFrozenPrepWorkerDisabledForTests(false);
+    }
+  });
+
+  it("respawns the prep worker after shutdown for later books", async () => {
+    await shutdownFrozenPrepWorker();
+    const rawText = Array.from(
+      { length: 20 },
+      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
+    ).join("\n\n");
+    const first = await buildAndPersistFrozenScript("prep-worker-respawn-a", {
+      rawText,
+      maxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+    });
+    expect(first.sections.length).toBeGreaterThan(0);
+    await first.persist;
+    // The respawned worker is reused, not respawned again per book.
+    const second = await buildAndPersistFrozenScript("prep-worker-respawn-b", {
+      rawText,
+      maxChars: 400,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    });
+    expect(second.sections.map((section) => section.text)).toEqual(
+      first.sections.slice(0, second.sections.length).map((section) => section.text)
+    );
+    if (second.finishPack) await second.finishPack;
+    await second.persist;
   });
 
   it("returns packed sections before sections.json is stored when persist is deferred", async () => {

@@ -30,8 +30,9 @@ import {
   resolvePackChars,
   splitOpts,
   type BuildFrozenScriptInput,
-  type FrozenPrepWorkerInput,
+  type FrozenPrepWorkerJob,
   type FrozenPrepWorkerMessage,
+  type FrozenPrepPackInput,
 } from "@/lib/tts/frozen-pack";
 import {
   packSpeakableSections,
@@ -181,11 +182,16 @@ function yieldToLoop(): Promise<void> {
 }
 
 /**
- * Set once a prep worker fails to start or dies before the built pack is
- * ready. Later books in this process use the yielding main-thread prep
- * instead of paying a doomed spawn per book.
+ * Test-only switch for the yielding fallback. Production failures are
+ * per-job (see `prepWithWorker`): the shared worker is terminated and the
+ * slot cleared, so the next book respawns it instead of losing off-thread
+ * prep for the rest of the process.
  */
-let prepWorkerDisabled = false;
+let prepWorkerDisabledForTests = false;
+
+export function setFrozenPrepWorkerDisabledForTests(disabled: boolean): void {
+  prepWorkerDisabledForTests = disabled;
+}
 
 function prepWorkerExecArgv(): string[] {
   const argv = [...process.execArgv];
@@ -196,7 +202,7 @@ function prepWorkerExecArgv(): string[] {
   return argv;
 }
 
-function serialPackInput(input: BuildFrozenScriptInput): FrozenPrepWorkerInput["packInput"] {
+function serialPackInput(input: BuildFrozenScriptInput): FrozenPrepPackInput {
   return {
     maxChars: input.maxChars,
     hardMaxChars: input.hardMaxChars,
@@ -215,12 +221,244 @@ function serialPackInput(input: BuildFrozenScriptInput): FrozenPrepWorkerInput["
 type WorkerOpeningMessage = Extract<FrozenPrepWorkerMessage, { type: "opening" }>;
 type WorkerFullPayload = { script: FrozenScript; chaptersDoc: ChaptersDocument };
 
+type PendingPrepJob = {
+  id: number;
+  jobId: string;
+  worker: Worker;
+  cleanedLogged: boolean;
+  openingCtx: WorkerOpeningMessage | null;
+  settledOpening: boolean;
+  settledFull: boolean;
+  resolveOpening: (message: WorkerOpeningMessage) => void;
+  rejectOpening: (err: unknown) => void;
+  resolveFull: (payload: WorkerFullPayload) => void;
+  rejectFull: (err: unknown) => void;
+};
+
+type SharedPrepWorker = {
+  worker: Worker;
+  ready: Promise<void>;
+  resolveReady: () => void;
+  rejectReady: (err: unknown) => void;
+  readySettled: boolean;
+  terminated: boolean;
+};
+
 /**
- * Run chapter resolution, clean, speakable, and the pack on a worker thread.
- * Resolves with the opening pack as soon as that message arrives; the full
- * pack follows on the returned `fullPack`. Throws only before the built pack
- * is ready — a worker that dies after the opening has its full pack recomputed
- * here with the yielding packer, so results never change.
+ * One long-lived prep worker for the whole process, spawned on first use
+ * (or by `warmFrozenPrepWorker` at take-home worker startup) and reused by
+ * every later book. Spawning per book reloads tsx and the module graph
+ * before any text is touched, which made small books slower to first
+ * audio. Jobs run one at a time in the worker (message order) and replies
+ * carry the job id, so concurrent books route correctly; a book whose
+ * opening has landed keeps its full-pack promise while the next job waits
+ * behind it in the worker's port queue, exactly as one CPU thread must.
+ *
+ * The worker is `ref`ed while a job is in flight and `unref`ed when idle,
+ * so it never holds a test runner or a shutting-down process open.
+ */
+let sharedPrepWorker: SharedPrepWorker | null = null;
+const pendingPrepJobs = new Map<number, PendingPrepJob>();
+let nextPrepJobId = 1;
+
+function failPendingPrepJob(pending: PendingPrepJob, err: unknown): void {
+  pendingPrepJobs.delete(pending.id);
+  if (!pending.settledOpening) {
+    pending.settledOpening = true;
+    pending.rejectOpening(err);
+  }
+  if (!pending.settledFull) {
+    pending.settledFull = true;
+    pending.rejectFull(err instanceof Error ? err : new Error(String(err)));
+  }
+}
+
+function failPendingPrepJobsForWorker(shared: SharedPrepWorker, err: unknown): void {
+  for (const pending of [...pendingPrepJobs.values()]) {
+    if (pending.worker === shared.worker) failPendingPrepJob(pending, err);
+  }
+}
+
+function maybeUnrefPrepWorker(shared: SharedPrepWorker): void {
+  if (sharedPrepWorker !== shared || shared.terminated) return;
+  const busy = [...pendingPrepJobs.values()].some((pending) => pending.worker === shared.worker);
+  if (!busy) {
+    try {
+      shared.worker.unref();
+    } catch {
+      // Already unrefed or terminating; nothing to release.
+    }
+  }
+}
+
+/**
+ * Terminate a shared worker and clear the slot, so the next book respawns
+ * a fresh one. Every job still pending on it fails: jobs whose opening
+ * already landed recompute the full pack on the yielding path, and jobs
+ * with no opening yet fall back to yielding prep for that book.
+ */
+function terminateSharedPrepWorker(shared: SharedPrepWorker, err: unknown): void {
+  if (shared.terminated) return;
+  shared.terminated = true;
+  if (sharedPrepWorker === shared) sharedPrepWorker = null;
+  if (!shared.readySettled) {
+    shared.readySettled = true;
+    shared.rejectReady(err instanceof Error ? err : new Error(String(err)));
+  }
+  failPendingPrepJobsForWorker(shared, err);
+  try {
+    shared.worker.unref();
+  } catch {
+    // Terminating below releases the handle either way.
+  }
+  void shared.worker.terminate().catch(() => undefined);
+}
+
+function handlePrepWorkerMessage(
+  shared: SharedPrepWorker,
+  message: FrozenPrepWorkerMessage
+): void {
+  if (message.type === "ready") {
+    if (!shared.readySettled) {
+      shared.readySettled = true;
+      shared.resolveReady();
+      maybeUnrefPrepWorker(shared);
+    }
+    return;
+  }
+  const pending = pendingPrepJobs.get(message.id);
+  if (!pending || pending.worker !== shared.worker) return;
+  if (message.type === "cleaned") {
+    if (!pending.cleanedLogged) {
+      pending.cleanedLogged = true;
+      console.log(`[Job ${pending.jobId}] clean deterministic`);
+    }
+    return;
+  }
+  if (message.type === "error") {
+    // The job's own prep threw. Terminate the worker rather than trusting
+    // its state for the next book; pending jobs fail to their fallbacks
+    // and the next book respawns.
+    terminateSharedPrepWorker(
+      shared,
+      new Error(`frozen prep worker: ${message.message}`)
+    );
+    return;
+  }
+  if (message.type === "opening") {
+    pending.openingCtx = message;
+    if (!pending.settledOpening) {
+      pending.settledOpening = true;
+      pending.resolveOpening(message);
+    }
+    return;
+  }
+  // full
+  pendingPrepJobs.delete(pending.id);
+  if (!pending.settledFull) {
+    pending.settledFull = true;
+    pending.resolveFull({
+      script: { speakable: message.speakable, sections: message.sections, rebuilt: true },
+      chaptersDoc: message.chaptersDoc,
+    });
+  }
+  maybeUnrefPrepWorker(shared);
+}
+
+function ensureSharedPrepWorker(): SharedPrepWorker {
+  if (sharedPrepWorker && !sharedPrepWorker.terminated) return sharedPrepWorker;
+  const worker = new Worker(new URL("./frozen-prep-worker.ts", import.meta.url), {
+    execArgv: prepWorkerExecArgv(),
+  });
+  let resolveReady!: () => void;
+  let rejectReady!: (err: unknown) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  // A warm call may be the only awaiter; keep a rejection before any job
+  // posts from surfacing as unhandled. Awaiters of `ready` still see it.
+  void ready.catch(() => undefined);
+  const shared: SharedPrepWorker = {
+    worker,
+    ready,
+    resolveReady,
+    rejectReady,
+    readySettled: false,
+    terminated: false,
+  };
+  sharedPrepWorker = shared;
+  worker.on("message", (message: FrozenPrepWorkerMessage) =>
+    handlePrepWorkerMessage(shared, message)
+  );
+  worker.on("error", (err) => {
+    terminateSharedPrepWorker(shared, err);
+  });
+  worker.on("exit", (code) => {
+    if (sharedPrepWorker === shared) sharedPrepWorker = null;
+    shared.terminated = true;
+    const err = new Error(`frozen prep worker exited ${code}`);
+    if (!shared.readySettled) {
+      shared.readySettled = true;
+      shared.rejectReady(err);
+    }
+    failPendingPrepJobsForWorker(shared, err);
+  });
+  return shared;
+}
+
+/**
+ * Start (or join) the shared prep worker and wait until its module graph
+ * has loaded. The take-home worker calls this at startup so no book pays
+ * the spawn. Resolves even if the worker fails: the next job then tries a
+ * fresh worker and falls back to yielding prep if that also fails.
+ */
+export async function warmFrozenPrepWorker(): Promise<void> {
+  if (prepWorkerDisabledForTests) return;
+  let shared: SharedPrepWorker;
+  try {
+    shared = ensureSharedPrepWorker();
+  } catch {
+    return;
+  }
+  try {
+    shared.worker.ref();
+  } catch {
+    // A terminating worker needs no ref.
+  }
+  try {
+    await shared.ready;
+  } catch {
+    return;
+  } finally {
+    maybeUnrefPrepWorker(shared);
+  }
+}
+
+/** Terminate the shared prep worker, if any. Later books respawn it. */
+export async function shutdownFrozenPrepWorker(): Promise<void> {
+  const shared = sharedPrepWorker;
+  if (!shared) return;
+  sharedPrepWorker = null;
+  shared.terminated = true;
+  const err = new Error("frozen prep worker shutdown");
+  if (!shared.readySettled) {
+    shared.readySettled = true;
+    shared.rejectReady(err);
+  }
+  failPendingPrepJobsForWorker(shared, err);
+  await shared.worker.terminate().catch(() => undefined);
+}
+
+/**
+ * Run chapter resolution, clean, speakable, and the pack on the shared
+ * prep worker thread. Resolves with the opening pack as soon as that
+ * message arrives; the full pack follows on the returned `fullPack`.
+ * Throws only before the built pack is ready — a worker that dies after
+ * the opening has its full pack recomputed here with the yielding packer,
+ * so results never change. A failure terminates the shared worker and
+ * clears its slot; the caller falls back to yielding prep for this book
+ * and the next book respawns the worker.
  */
 async function prepWithWorker(
   jobId: string,
@@ -228,22 +466,12 @@ async function prepWithWorker(
   loadedChapters: ChaptersDocument | null
 ): Promise<PrepOutcome> {
   const openingFirst = input.openingFirst === true;
-  const workerData: FrozenPrepWorkerInput = {
-    rawText: input.rawText ?? "",
-    loadedChapters,
-    packInput: serialPackInput(input),
-    openingFirst,
-    openingSections: OPENING_PACK_SECTIONS,
-  };
-  const worker = new Worker(new URL("./frozen-prep-worker.ts", import.meta.url), {
-    workerData,
-    execArgv: prepWorkerExecArgv(),
-  });
-  let cleanedLogged = false;
-  let openingCtx: WorkerOpeningMessage | null = null;
-  let settledOpening = false;
-  let settledFull = false;
-  let fullReceived = false;
+  const shared = ensureSharedPrepWorker();
+  await shared.ready;
+  if (shared.terminated || sharedPrepWorker !== shared) {
+    throw new Error("frozen prep worker unavailable");
+  }
+  const id = nextPrepJobId++;
   let resolveOpening!: (message: WorkerOpeningMessage) => void;
   let rejectOpening!: (err: unknown) => void;
   let resolveFull!: (payload: WorkerFullPayload) => void;
@@ -256,66 +484,48 @@ async function prepWithWorker(
     resolveFull = resolve;
     rejectFull = reject;
   });
-  const fail = (err: unknown) => {
-    if (!settledOpening) {
-      settledOpening = true;
-      rejectOpening(err);
-    }
-    if (!settledFull) {
-      settledFull = true;
-      rejectFull(err instanceof Error ? err : new Error(String(err)));
-    }
+  const pending: PendingPrepJob = {
+    id,
+    jobId,
+    worker: shared.worker,
+    cleanedLogged: false,
+    openingCtx: null,
+    settledOpening: false,
+    settledFull: false,
+    resolveOpening,
+    rejectOpening,
+    resolveFull,
+    rejectFull,
   };
-  worker.on("message", (message: FrozenPrepWorkerMessage) => {
-    if (message.type === "cleaned") {
-      if (!cleanedLogged) {
-        cleanedLogged = true;
-        console.log(`[Job ${jobId}] clean deterministic`);
-      }
-      return;
-    }
-    if (message.type === "error") {
-      fail(new Error(`frozen prep worker: ${message.message}`));
-      return;
-    }
-    if (message.type === "opening") {
-      openingCtx = message;
-      if (!settledOpening) {
-        settledOpening = true;
-        resolveOpening(message);
-      }
-      return;
-    }
-    fullReceived = true;
-    if (!settledFull) {
-      settledFull = true;
-      resolveFull({
-        script: { speakable: message.speakable, sections: message.sections, rebuilt: true },
-        chaptersDoc: message.chaptersDoc,
-      });
-    }
-    void worker.terminate();
-  });
-  worker.on("error", (err) => {
-    fail(err);
-  });
-  worker.on("exit", (code) => {
-    if (fullReceived) return;
-    if (code !== 0) {
-      fail(new Error(`frozen prep worker exited ${code}`));
-    } else if (!settledOpening) {
-      fail(new Error("frozen prep worker exited before the opening pack"));
-    } else if (!settledFull) {
-      fail(new Error("frozen prep worker exited before the full pack"));
-    }
-  });
+  pendingPrepJobs.set(id, pending);
+  try {
+    shared.worker.ref();
+  } catch {
+    // Terminating; the ready check above already passed.
+  }
+  const job: FrozenPrepWorkerJob = {
+    type: "job",
+    id,
+    rawText: input.rawText ?? "",
+    loadedChapters,
+    packInput: serialPackInput(input),
+    openingFirst,
+    openingSections: OPENING_PACK_SECTIONS,
+  };
+  try {
+    shared.worker.postMessage(job);
+  } catch (err) {
+    failPendingPrepJob(pending, err);
+    terminateSharedPrepWorker(shared, err);
+    throw err;
+  }
   void openingPromise.catch(() => undefined);
   const fullPromise: Promise<FrozenScript> = fullPayloadPromise.then(
     (payload) => payload.script,
     async (err) => {
-      if (!openingCtx) throw err;
-      const pairs = chapterPairsFor(openingCtx.chaptersDoc);
-      return packFromSpeakableYielding(openingCtx.speakable, input, pairs);
+      if (!pending.openingCtx) throw err;
+      const pairs = chapterPairsFor(pending.openingCtx.chaptersDoc);
+      return packFromSpeakableYielding(pending.openingCtx.speakable, input, pairs);
     }
   );
   void fullPromise.catch(() => undefined);
@@ -336,7 +546,15 @@ async function prepWithWorker(
       fullPack: () => fullPromise,
     };
   } catch (err) {
-    void worker.terminate();
+    // Worker-originated failures already terminated the shared worker in
+    // the handlers above. Belt and braces: drop this job's entry and
+    // terminate its worker if it is somehow still the shared one.
+    pendingPrepJobs.delete(id);
+    if (sharedPrepWorker === shared && !shared.terminated) {
+      terminateSharedPrepWorker(shared, err);
+    } else {
+      maybeUnrefPrepWorker(shared);
+    }
     throw err;
   }
 }
@@ -718,10 +936,12 @@ export async function buildAndPersistFrozenScript(
   })();
   let outcome: PrepOutcome;
   try {
-    if (!prepWorkerDisabled && !hasWorkerBlockingFit(input)) {
+    if (!prepWorkerDisabledForTests && !hasWorkerBlockingFit(input)) {
       outcome = await prepWithWorker(jobId, input, loadedChapters).catch(
         async (err: unknown) => {
-          prepWorkerDisabled = true;
+          // Per-job fallback only: the failed worker was terminated and
+          // its slot cleared, so a later book respawns it rather than
+          // losing off-thread prep for the rest of the process.
           console.warn(
             `[Job ${jobId}] prep worker unavailable, yielding on main thread:`,
             err instanceof Error ? err.message : err

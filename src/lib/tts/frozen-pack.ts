@@ -331,7 +331,15 @@ export type FrozenPrepPackInput = Omit<
   | "openingFirst"
 >;
 
-export type FrozenPrepWorkerInput = {
+/**
+ * One prep job posted to the long-lived prep worker. The worker runs jobs
+ * one at a time in message order and echoes `id` on every reply, so the
+ * main thread can route replies to the job that asked for them even while
+ * an earlier job's full pack is still being computed.
+ */
+export type FrozenPrepWorkerJob = {
+  type: "job";
+  id: number;
   rawText: string;
   loadedChapters: ChaptersDocument | null;
   packInput: FrozenPrepPackInput;
@@ -339,10 +347,15 @@ export type FrozenPrepWorkerInput = {
   openingSections: number;
 };
 
+/** Back-compatible alias for the job payload without its routing fields. */
+export type FrozenPrepWorkerInput = Omit<FrozenPrepWorkerJob, "type" | "id">;
+
 export type FrozenPrepWorkerMessage =
-  | { type: "cleaned" }
+  | { type: "ready" }
+  | { type: "cleaned"; id: number }
   | {
       type: "opening";
+      id: number;
       speakable: string;
       sections: FrozenSection[];
       openingComplete: boolean;
@@ -350,8 +363,9 @@ export type FrozenPrepWorkerMessage =
     }
   | {
       type: "full";
+      id: number;
       speakable: string;
       sections: FrozenSection[];
       chaptersDoc: ChaptersDocument;
     }
-  | { type: "error"; message: string };
+  | { type: "error"; id: number; message: string };

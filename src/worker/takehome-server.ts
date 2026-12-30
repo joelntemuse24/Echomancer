@@ -22,6 +22,7 @@ import {
   commitAcceptedTakehomeJob,
   dropAcceptedTakehomeJob,
 } from "@/lib/tts/process-job";
+import { warmFrozenPrepWorker } from "@/lib/tts/frozen-script";
 import { setTursoRetrySignal } from "@/lib/turso";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
@@ -142,6 +143,14 @@ async function main(): Promise<void> {
     remoteTimer.unref();
   }
   prewarmNodeExtract();
+  // Load the shared frozen-script prep worker now, while no book is
+  // waiting on it, so the first book does not pay the thread spawn.
+  void warmFrozenPrepWorker().catch((err) => {
+    console.warn(
+      "[takehome-worker] frozen prep worker warm failed",
+      err instanceof Error ? err.message : err
+    );
+  });
 
   const startedAt = Date.now();
   const requested = workerConcurrencyFromEnv(process.env);
