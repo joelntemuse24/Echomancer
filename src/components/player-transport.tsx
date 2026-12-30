@@ -45,6 +45,7 @@ const buttonClass =
 export function PlayerTransport({
   audioReady,
   playing,
+  emphasizePlay = false,
   skipDisabled,
   showChapters,
   previousDisabled,
@@ -56,6 +57,8 @@ export function PlayerTransport({
 }: {
   audioReady: boolean;
   playing: boolean;
+  /** The first audio arrived but autoplay was blocked: make Play the obvious tap. */
+  emphasizePlay?: boolean;
   skipDisabled: boolean;
   showChapters: boolean;
   previousDisabled: boolean;
@@ -98,7 +101,12 @@ export function PlayerTransport({
         onClick={onToggle}
         disabled={!audioReady}
         aria-label={playing ? "Pause" : "Play"}
-        className={`${buttonClass} ${target}`}
+        data-emphasized={emphasizePlay && !playing ? "true" : undefined}
+        className={
+          emphasizePlay && !playing
+            ? `inline-flex items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30 ${target}`
+            : `${buttonClass} ${target}`
+        }
       >
         {playing ? (
           <ThinPause className="h-8 w-8 md:h-10 md:w-10" />

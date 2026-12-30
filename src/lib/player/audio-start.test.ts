@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  AUTOPLAY_BLOCKED_NOTICE,
+  START_BLOCKED_NOTICE,
   START_FAILED_NOTICE,
   START_RECOVERY_LIMIT,
   START_WATCHDOG_MS,
@@ -143,6 +145,15 @@ describe("startFailureNotice", () => {
     expect(
       startFailureNotice(new DOMException("blocked", "NotAllowedError"))
     ).toBe("Tap play again.");
+    expect(START_BLOCKED_NOTICE).toBe("Tap play again.");
+  });
+
+  it("keeps the just-created book's blocked wording distinct", () => {
+    // Only the player swaps this in, and only for its own automatic start;
+    // the generic notices above stay what every tap-produced start shows.
+    expect(AUTOPLAY_BLOCKED_NOTICE).toBe("Your audiobook is ready. Tap play to listen.");
+    expect(AUTOPLAY_BLOCKED_NOTICE).not.toBe(START_BLOCKED_NOTICE);
+    expect(AUTOPLAY_BLOCKED_NOTICE).not.toBe(START_FAILED_NOTICE);
   });
 
   it("stays quiet when a real Play tap's deferred start is blocked", () => {

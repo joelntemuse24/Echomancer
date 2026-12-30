@@ -46,7 +46,16 @@ export const START_WATCHDOG_MS = 6_000;
 export const START_FAILED_NOTICE = "Couldn't start this part. Try again.";
 
 /** A blocked autoplay is the one rejection a second tap fixes outright. */
-const RETRY_NOTICE = "Tap play again.";
+export const START_BLOCKED_NOTICE = "Tap play again.";
+
+/**
+ * The blocked line for the one automatic start nobody tapped: a book the
+ * listener just created, whose first audio has arrived. The generic retry
+ * line assumes a tap just happened; this one names the ready book and the
+ * tap that will start it. Exported so the player can swap it in for its
+ * own blocked start without the start hook knowing about fresh books.
+ */
+export const AUTOPLAY_BLOCKED_NOTICE = "Your audiobook is ready. Tap play to listen.";
 
 /** The facts this module needs from `<audio>`, so it runs under vitest. */
 export interface MediaSnapshot {
@@ -183,6 +192,6 @@ export function startFailureNotice(
   // holds, the caller passes false and the notice surfaces — a listener
   // whose start was ultimately blocked is told, never left silently
   // stopped. Starts nobody asked for keep the notice.
-  if (name === "NotAllowedError") return gestureInitiated ? null : RETRY_NOTICE;
+  if (name === "NotAllowedError") return gestureInitiated ? null : START_BLOCKED_NOTICE;
   return START_FAILED_NOTICE;
 }
