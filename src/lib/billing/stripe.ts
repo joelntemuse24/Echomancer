@@ -43,8 +43,46 @@ export function stripeClient(): Stripe {
   return client;
 }
 
+export function billingReturnOrigin(): string {
+  const configured = process.env.AUTH_URL?.trim() || process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) {
+    try {
+      const url = new URL(configured);
+      if (url.protocol === "https:" || url.protocol === "http:") return url.origin;
+    } catch {
+      // Fail closed when a deployment supplies an invalid origin.
+    }
+  } else if (process.env.NODE_ENV !== "production") {
+    return "http://localhost:3000";
+  }
+  throw new AppError("BILLING_ORIGIN_NOT_CONFIGURED", "Billing isn't available right now.", 503);
+}
+
+export function stripeLivemode(): boolean {
+  return /^(sk|rk)_live_/.test(required("STRIPE_SECRET_KEY"));
+}
+
 export function priceIdForPlan(plan: PaidPlanId): string {
   return required(PRICE_ENV[plan]);
+}
+
+export async function liveBillingSubscription(customer: string, stripe = stripeClient()): Promise<Stripe.Subscription | null> {
+  for await (const subscription of stripe.subscriptions.list({ customer, status: "all" })) {
+    if (!["canceled", "incomplete_expired"].includes(subscription.status)) return subscription;
+  }
+  return null;
+}
+
+export function missingStripeCustomer(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { code, param } = error as { code?: string; param?: string };
+  return code === "resource_missing" && (param == null || param === "customer" || param === "id");
+}
+
+export function billingApiError(error: unknown): AppError {
+  if (error instanceof AppError) return error;
+  console.error("[billing] Billing request failed");
+  return new AppError("BILLING_UNAVAILABLE", "Billing isn't available right now. Try again.", 502);
 }
 
 /**

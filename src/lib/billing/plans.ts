@@ -15,8 +15,6 @@ export interface Plan {
   monthlyHours: number | null;
   /** Multi-reader Studio access. */
   studio: boolean;
-  priceEur: number | null;
-  priceUsd: number | null;
 }
 
 export const PLANS: Record<PlanId, Plan> = {
@@ -25,24 +23,18 @@ export const PLANS: Record<PlanId, Plan> = {
     name: "Standard",
     monthlyHours: 25,
     studio: false,
-    priceEur: null,
-    priceUsd: null,
   },
   go: {
     id: "go",
     name: "Go",
     monthlyHours: 100,
     studio: false,
-    priceEur: 8,
-    priceUsd: 8,
   },
   premium: {
     id: "premium",
     name: "Premium",
     monthlyHours: null,
     studio: true,
-    priceEur: 20,
-    priceUsd: 20,
   },
 };
 

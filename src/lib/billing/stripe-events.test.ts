@@ -64,7 +64,7 @@ function subscriptionEvent(
 
 describe("subscription events", () => {
   it("sets Go on an active subscription", () => {
-    expect(subscriptionStateFromEvent(subscriptionEvent("customer.subscription.created"))).toEqual({
+    expect(subscriptionStateFromEvent(subscriptionEvent("customer.subscription.created"))).toMatchObject({
       kind: "set",
       userId: USER,
       customerId: CUSTOMER,
@@ -87,18 +87,22 @@ describe("subscription events", () => {
     ).toMatchObject({ kind: "set", planId: "go" });
   });
 
-  it("clears an unpaid or past-due subscription", () => {
-    for (const status of ["past_due", "unpaid", "incomplete", "canceled", "incomplete_expired"]) {
+  it("holds paid-through access on a payment problem", () => {
+    for (const status of ["past_due", "incomplete"]) {
       expect(
         subscriptionStateFromEvent(subscriptionEvent("customer.subscription.updated", { status }))
-      ).toMatchObject({ kind: "clear", userId: USER, customerId: CUSTOMER });
+      ).toMatchObject({ kind: "hold", userId: USER, customerId: CUSTOMER });
     }
   });
 
-  it("clears on deletion whatever the price says", () => {
-    expect(subscriptionStateFromEvent(subscriptionEvent("customer.subscription.deleted"))).toMatchObject({
-      kind: "clear",
-    });
+  it("clears terminal unpaid subscriptions and records the payment problem", () => {
+    expect(subscriptionStateFromEvent(subscriptionEvent("customer.subscription.updated", { status: "unpaid" })))
+      .toMatchObject({ kind: "clear", status: "unpaid", paymentFailed: true });
+  });
+
+  it("clears on deletion even when Stripe no longer includes a recognized price", () => {
+    expect(subscriptionStateFromEvent(subscriptionEvent("customer.subscription.deleted", { price: "price_other" })))
+      .toMatchObject({ kind: "clear", status: "canceled", subscriptionId: "sub_1" });
   });
 
   it("ignores a price this app does not sell", () => {
@@ -178,7 +182,7 @@ describe("checkout.session.completed", () => {
         },
       },
     };
-    expect(subscriptionStateFromEvent(event)).toEqual({
+    expect(subscriptionStateFromEvent(event)).toMatchObject({
       kind: "bind",
       userId: USER,
       customerId: CUSTOMER,
@@ -221,7 +225,7 @@ describe("invoice.paid", () => {
   }
 
   it("renews from the invoice line period", () => {
-    expect(subscriptionStateFromEvent(invoiceEvent())).toEqual({
+    expect(subscriptionStateFromEvent(invoiceEvent())).toMatchObject({
       kind: "set",
       userId: USER,
       customerId: CUSTOMER,
@@ -247,6 +251,17 @@ describe("invoice.paid", () => {
       period: { start: 1_700_000_000, end: 1_700_050_000 },
     });
     expect(subscriptionStateFromEvent(event)).toMatchObject({ renewsAt: 1_700_100_000 });
+  });
+
+  it("chooses the billed plan and its period over credits and unrelated lines", () => {
+    const event = invoiceEvent();
+    const lines = (event.data.object as { lines: { data: unknown[] } }).lines.data;
+    lines.push(
+      { amount: -100, price: PREMIUM_PRICE, period: { end: 1_700_086_400 } },
+      { amount: 200, price: "price_other", period: { end: 1_800_000_000 } },
+      { amount: 300, price: PREMIUM_PRICE, subscription: "sub_other", period: { end: 1_900_000_000 } },
+    );
+    expect(subscriptionStateFromEvent(event)).toMatchObject({ planId: "go", renewsAt: 1_700_086_400 });
   });
 
   it("ignores an invoice for a price this app does not sell", () => {
@@ -323,6 +338,23 @@ describe("invoice.paid", () => {
 });
 
 describe("multi-item subscriptions", () => {
+  it.each([false, true])("uses the newest recognized item regardless of order (reversed: %s)", (reverse) => {
+    for (const [oldPrice, newPrice, expected] of [
+      [GO_PRICE, PREMIUM_PRICE, "premium"], [PREMIUM_PRICE, GO_PRICE, "go"],
+    ] as const) {
+      const event = subscriptionEvent("customer.subscription.updated");
+      const items = (event.data.object as { items: { data: Record<string, unknown>[] } }).items;
+      items.data = [
+        { created: 100, price: { id: oldPrice }, current_period_end: 300 },
+        { created: 200, price: { id: newPrice }, current_period_end: 400 },
+      ];
+      if (reverse) items.data.reverse();
+      expect(subscriptionStateFromEvent(event)).toMatchObject({ kind: "set", planId: expected, renewsAt: 400 });
+      items.data.forEach((item) => { item.created = 100; });
+      expect(subscriptionStateFromEvent(event)).toMatchObject({ kind: "hold", planId: null });
+    }
+  });
+
   it("reads the sold price when a second item is present", () => {
     // During a switch an event can briefly hold the old price and its
     // replacement. The sold item decides the plan, not item order.

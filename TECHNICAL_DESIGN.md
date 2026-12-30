@@ -2780,7 +2780,7 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe (#416):
 |---------|---------------|--------|-------|
 | `standard` (default) | 25 | No | Free |
 | `go` | 100 | No | €8 / $8 |
-| `premium` | Unlimited (`null`) | Yes (when `NEXT_PUBLIC_STUDIO_ENABLED=true`) | €20 / $20 |
+| `premium` | Unlimited (`null`) | Yes (when `NEXT_PUBLIC_STUDIO_ENABLED=true`) | €16 / $16 |
 
 - `resolvePlan()` returns the active plan from `users.plan_id` /
   `users.plan_renews_at`, falling back to `standard` when missing or expired.
