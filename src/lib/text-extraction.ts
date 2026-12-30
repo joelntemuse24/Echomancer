@@ -17,6 +17,10 @@ import { chooseOutline, type BlockOutlineEntry } from "@/lib/block-chapters";
 import { headingBlocks, stripGutenbergFurniture, type BookBlock } from "@/lib/blocks";
 import { assembleEpub } from "@/lib/epub-blocks";
 import {
+  stripEpubFurniture as stripEpubFurnitureShared,
+  type StripPrintedTocOptions,
+} from "@/lib/epub-html";
+import {
   blocksToSourceText,
   locateBlockStarts,
   placeOutlineTitles,
@@ -259,6 +263,13 @@ async function extractPDF(bytes: Uint8Array): Promise<ExtractedDocument> {
     );
   }
   if (tocLines && tocLines.length > 0) hint.tocLines = tocLines;
+  // A PDF has no links, so the HTML printed-TOC strip in `epub-html` (used by
+  // EPUB spine docs and Kindle sections) cannot apply here. Its printed
+  // contents pages are the text-based path above: `contentsLinesFromPages`
+  // feeds printed-toc detection via `hint.tocLines`, and contents rows are
+  // refused as headings by `pdf-blocks`/`front-matter`. The words stay in
+  // the narration (see `front-matter.ts`); stripping them here would also
+  // invalidate the exact page starts relocated above.
 
   // A PDF's embedded outline is its own chapter list. Resolve each destination
   // to the block it starts at, so the outline does not have to be re-found in
@@ -393,43 +404,8 @@ export function epubDropHrefs(xml: string, baseDir = ""): Set<string> {
 }
 
 /** Remove PG boilerplate and typed copyright/toc/index sections, including nested tails. */
-export function stripEpubFurniture(html: string): string {
-  const withoutPg = html.replace(
-    /<(section|div|header|footer)\b[^>]*\bid=["']pg-(?:header|footer)["'][^>]*>[\s\S]*?<\/\1>/gi,
-    ""
-  );
-  const re = /<(\/?)(section|div|nav|aside)\b([^>]*)>/gi;
-  let out = "";
-  let last = 0;
-  let depth = 0;
-  let dropping = false;
-  let dropDepth = 0;
-  let dropStart = 0;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(withoutPg))) {
-    const closing = match[1] === "/";
-    const attrs = match[3] || "";
-    const selfClosing = /\/\s*$/.test(attrs);
-    if (selfClosing) continue;
-    if (!closing) {
-      if (!dropping && dropsEpubType(epubTypes(attrs))) {
-        out += withoutPg.slice(last, match.index);
-        dropping = true;
-        dropDepth = depth;
-        dropStart = match.index;
-      }
-      depth += 1;
-    } else {
-      depth = Math.max(0, depth - 1);
-      if (dropping && depth === dropDepth) {
-        last = re.lastIndex;
-        dropping = false;
-      }
-    }
-  }
-  if (dropping) out += withoutPg.slice(dropStart);
-  else out += withoutPg.slice(last);
-  return out;
+export function stripEpubFurniture(html: string, opts?: StripPrintedTocOptions): string {
+  return stripEpubFurnitureShared(html, opts);
 }
 
 function isBoilerplateSpineHref(href: string): boolean {
