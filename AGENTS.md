@@ -1176,14 +1176,14 @@ is `/api/tts/clone-preview/<payload>~<hmac>`. The HMAC key is
 `getSessionSecret()` (`SESSION_SECRET`, else `INTERNAL_JOB_SECRET`); no new
 env var. The prefix keeps it distinct from a session cookie. Comparison is
 `timingSafeEqual`. The path must match
-`previews/clones/<id>/<hash>.mp3`. The signature has no expiry. A full read
-(`bytes=0-` or no Range) is `public, max-age=31536000, immutable` with
-`Vary: Range` and no `Vary: Cookie`. Any other range is `206` with
-`Cache-Control: private, max-age=3600`, CDN `no-store`, and `Vary: Range`,
-so a Safari `bytes=0-1` probe cannot become the cached object. Rotating the
-secret fails a new fetch; a full 200 already in a browser or the CDN can
-remain for that year. Bump the media prefix to cut new signatures the same
-way. The proxy does not set a session cookie on that path. The authenticated
+`previews/clones/<id>/<hash>.mp3`. The signature has no expiry, but it is
+not the grant: the bytes route also requires the caller's session and
+checks that the session owns the clone and the clone is not deleted, on
+every fetch. Responses are `private, no-store` with CDN `no-store` and
+`Vary: Range, Cookie`, for full reads and ranges alike, so nothing is
+kept by a shared cache. Bump the media prefix to cut outstanding
+signatures. The proxy does not set a session cookie on that path, and
+same-origin picker requests send the existing one. The authenticated
 route stays `private, max-age=31536000, immutable` for a full read, with
 `Vary: Range, Cookie` and CDN `no-store`. `202` and `409` stay
 `private, no-store`. `GET /api/tts/voices`

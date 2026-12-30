@@ -181,11 +181,12 @@ export function clonePreviewVersionToken(storagePath: string): string {
 }
 
 /**
- * Cookie-free URL for a clip the caller has already authorized.
+ * Signed URL for a clip the caller has already authorized.
  *
- * The catalog id is not in the path: possession of the signature is the
- * grant, and the edge can cache it without `Vary: Cookie`. An empty string
- * means the key is not a preview object.
+ * The catalog id is not in the path, but the signature is not the grant on
+ * its own: the bytes route re-checks the caller's session, ownership and
+ * not-deleted state on every fetch, and answers `private, no-store`. An
+ * empty string means the key is not a preview object.
  */
 export function clonePreviewPublicUrl(
   catalogVoiceId: string,

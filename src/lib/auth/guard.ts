@@ -163,11 +163,15 @@ export async function ownsStoragePath(
   }
 
   if (prefix === "clones") {
-    const row = await queryOne<{ user_id: string }>(
-      `SELECT user_id FROM cloned_voices WHERE id = ? LIMIT 1`,
+    const row = await queryOne<{ user_id: string; deleted_at: number | null }>(
+      `SELECT user_id, deleted_at FROM cloned_voices WHERE id = ? LIMIT 1`,
       [resourceId]
     );
-    if (row) return row.user_id === userId;
+    // A deleted voice's objects are refused even for its owner. The row is
+    // kept (soft delete) so finished books still resolve, but its sample
+    // is no longer reachable here. The pending-upload fallback applies
+    // only while no cloned_voices row exists yet.
+    if (row) return row.deleted_at == null && row.user_id === userId;
     const pending = await queryOne<{ user_id: string }>(
       `SELECT user_id FROM clone_uploads WHERE id = ? LIMIT 1`,
       [resourceId]
