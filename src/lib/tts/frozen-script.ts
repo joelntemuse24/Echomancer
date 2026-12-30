@@ -1107,6 +1107,7 @@ export async function buildAndPersistFrozenScript(
         openingComplete: modal.openingComplete,
         chaptersDoc: modal.chaptersDoc,
         ...(modal.finishPack ? { fullPack: modal.finishPack } : {}),
+        ...(modal.fullChaptersDoc ? { fullChaptersDoc: modal.fullChaptersDoc } : {}),
       };
     })().catch(async (err: unknown) => {
       console.warn(

@@ -12,12 +12,28 @@
 import { createServer, type Server } from "node:http";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  MODAL_CPU_UNCLAIMED_PREP_WAIT_MS,
+  awaitPrepTask,
   dispatchPrepTask,
+  executePrepTask,
   prepBackgroundTaskId,
+  prepChaptersPath,
+  prepOpeningChaptersPath,
+  prepOpeningSectionsPath,
+  prepOpeningSpeakablePath,
+  prepOpeningStatePath,
   prepOpeningTaskId,
+  type PrepOpeningState,
   type PrepTaskPayload,
 } from "@/lib/cpu/prep-dispatch";
-import { getCpuTask } from "@/lib/cpu/tasks";
+import { enqueueCpuTask, getCpuTask } from "@/lib/cpu/tasks";
+import { execute } from "@/lib/turso";
+import {
+  assembleWindowedResults,
+  prepWindow,
+  splitRawTextIntoWindows,
+  type PrepWindowResult,
+} from "@/lib/tts/frozen-pack";
 import { runCpuTask } from "@/lib/cpu/runner";
 import {
   buildAndPersistFrozenScript,
@@ -74,6 +90,77 @@ function longBookText(): string {
     { length: 60 },
     (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
   ).join("\n\n");
+}
+
+/**
+ * A multi-window book under a small test window: a copyright notice the
+ * window-0 front-matter skip must drop, then three chapters of
+ * uniquely-worded paragraphs so a dropped or duplicated word at a window
+ * seam changes the result.
+ */
+function windowedPrepBook(): string {
+  const paras: string[] = ["Copyright zebratrust harbour trust. All rights reserved."];
+  let token = 0;
+  for (let chapter = 1; chapter <= 3; chapter++) {
+    paras.push(`Chapter ${chapter}`);
+    for (let para = 0; para < 6; para++) {
+      const toks = Array.from({ length: 12 }, () => `story${token++}`);
+      paras.push(`${toks.join(" ")} drifts past the harbour wall.`);
+    }
+  }
+  return paras.join("\n\n");
+}
+
+/** The local windowed pipeline, chained exactly as the yielding path chains it. */
+function expectedWindowedPrep(text: string, packInput: { maxChars: number }) {
+  const windows = splitRawTextIntoWindows(text, 40);
+  const results: PrepWindowResult[] = [];
+  const first = prepWindow(windows[0]!, {
+    loadedChapters: null,
+    packInput,
+    isFirstWindow: true,
+    chapterNumberOffset: 0,
+    priorHadContent: false,
+  });
+  results.push(first);
+  let chapterNumberOffset = first.finalChapterIndex;
+  let priorHadContent = first.sections.length > 0;
+  for (let i = 1; i < windows.length; i++) {
+    const result = prepWindow(windows[i]!, {
+      loadedChapters: null,
+      packInput,
+      isFirstWindow: false,
+      chapterNumberOffset,
+      priorHadContent,
+    });
+    chapterNumberOffset = result.finalChapterIndex;
+    priorHadContent = priorHadContent || result.sections.length > 0;
+    results.push(result);
+  }
+  return {
+    windows,
+    first,
+    assembled: assembleWindowedResults(results, { rawLength: text.length }),
+  };
+}
+
+function chapterIndexByTitle(
+  sections: readonly {
+    chapterTitle?: string | null;
+    chapterIndex: number;
+    chapterMarks?: readonly { title: string; chapterIndex: number }[];
+  }[]
+): Map<string, number> {
+  const byTitle = new Map<string, number>();
+  for (const section of sections) {
+    if (section.chapterTitle && !byTitle.has(section.chapterTitle)) {
+      byTitle.set(section.chapterTitle, section.chapterIndex);
+    }
+    for (const mark of section.chapterMarks ?? []) {
+      if (!byTitle.has(mark.title)) byTitle.set(mark.title, mark.chapterIndex);
+    }
+  }
+  return byTitle;
 }
 
 let server: Server | null = null;
@@ -253,7 +340,256 @@ describe("modal prep dispatch", () => {
   }, 60_000);
 });
 
+describe("unclaimed prep rows", () => {
+  it("stops waiting once a row no container claimed passes the measured cold-start ceiling", async () => {
+    await enqueueCpuTask({
+      id: "prep:unclaimed-unit",
+      kind: "prep",
+      jobId: "unclaimed-job",
+      inputPath: "pdfs/unclaimed/content.txt",
+      payload: {},
+    });
+    // Queued an hour ago and never claimed by a container: the 180s work
+    // budget must not be spent waiting on it.
+    await execute(`UPDATE cpu_tasks SET created_at = unixepoch() - 3600 WHERE id = ?`, [
+      "prep:unclaimed-unit",
+    ]);
+    const started = Date.now();
+    const settled = await awaitPrepTask("prep:unclaimed-unit", 180_000);
+    expect(settled).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(MODAL_CPU_UNCLAIMED_PREP_WAIT_MS).toBe(2_800);
+  }, 10_000);
+
+  it("keeps the caller's work budget once a container has claimed the row", async () => {
+    await enqueueCpuTask({
+      id: "prep:claimed-unit",
+      kind: "prep",
+      jobId: "claimed-job",
+      inputPath: "pdfs/claimed/content.txt",
+      payload: {},
+    });
+    // Old enqueue time, but a container heartbeat already started the row,
+    // so only the caller's timeout bounds the wait.
+    await execute(
+      `UPDATE cpu_tasks
+       SET status = 'claimed', started_at = unixepoch(), created_at = unixepoch() - 3600,
+           deadline_at = unixepoch() + 900
+       WHERE id = ?`,
+      ["prep:claimed-unit"]
+    );
+    const started = Date.now();
+    const settled = await awaitPrepTask("prep:claimed-unit", 700);
+    const elapsed = Date.now() - started;
+    expect(settled).toBe(false);
+    // Not the unclaimed ceiling: the wait ran to the caller's 700ms budget.
+    expect(elapsed).toBeGreaterThanOrEqual(600);
+    expect(elapsed).toBeLessThan(5_000);
+  }, 10_000);
+});
+
+describe("windowed prep on Modal", () => {
+  it("runs the windowed pipeline in the container: window 0 opening, chained background, merged chapters", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "5000";
+    // Accept-only endpoint: placements land, and this test executes the
+    // container side itself through `executePrepTask`.
+    const live = await listen(async () => ({ status: 202, json: { ok: true, accepted: true } }));
+    server = live.server;
+    process.env.MODAL_CPU_URL = live.url;
+    const jobId = "prep-windowed-job";
+    const text = windowedPrepBook();
+    const expected = expectedWindowedPrep(text, { maxChars: 250 });
+    expect(expected.windows.length).toBeGreaterThan(1);
+    expect(expected.first.speakable).not.toContain("zebratrust");
+    try {
+      const pdfStoragePath = await seedUpload({
+        id: "prep-windowed-upload",
+        userId: USER_A,
+        text,
+      });
+      await seedJob({ id: jobId, userId: USER_A, pdfStoragePath });
+      const input = {
+        maxChars: 250,
+        prepWindowWords: 40,
+        pdfStoragePath,
+        openingFirst: true,
+      };
+
+      // Opening dispatch: window 0 only, to the staging pair.
+      await dispatchPrepTask({ jobId, input, priority: "opening" });
+      const openingPayload = JSON.parse(
+        (await getCpuTask(prepOpeningTaskId(jobId)))!.payload_json!
+      ) as PrepTaskPayload;
+      expect(openingPayload.packInput.prepWindowWords).toBe(40);
+      await executePrepTask((await getCpuTask(prepOpeningTaskId(jobId)))!);
+
+      const openingSections = JSON.parse(
+        (await downloadFile(prepOpeningSectionsPath(jobId))).toString("utf8")
+      ) as unknown;
+      expect(openingSections).toEqual(expected.first.sections);
+      const openingSpeakable = (await downloadFile(prepOpeningSpeakablePath(jobId))).toString(
+        "utf8"
+      );
+      expect(openingSpeakable).toBe(expected.first.speakable);
+      // TOC / copyright skip on window 0.
+      expect(openingSpeakable).not.toContain("zebratrust");
+      // The final pair is not written yet: the staging pair is a prefix.
+      expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(false);
+      const state = JSON.parse(
+        (await downloadFile(prepOpeningStatePath(jobId))).toString("utf8")
+      ) as PrepOpeningState;
+      expect(state).toEqual({
+        windowCount: expected.windows.length,
+        finalChapterIndex: expected.first.finalChapterIndex,
+        priorHadContent: expected.first.sections.length > 0,
+      });
+      const openingChapters = JSON.parse(
+        (await downloadFile(prepOpeningChaptersPath(jobId))).toString("utf8")
+      ) as unknown;
+      expect(openingChapters).toEqual(expected.first.chaptersDoc);
+
+      // Background dispatch: windows 1..K-1 chained, then assembled.
+      await dispatchPrepTask({ jobId, input, priority: "background" });
+      await executePrepTask((await getCpuTask(prepBackgroundTaskId(jobId)))!);
+
+      const finalSections = JSON.parse(
+        (await downloadFile(`audiobooks/${jobId}/sections.json`)).toString("utf8")
+      ) as unknown;
+      expect(finalSections).toEqual(expected.assembled.sections);
+      const finalSpeakable = (await downloadFile(`audiobooks/${jobId}/speakable.txt`)).toString(
+        "utf8"
+      );
+      expect(finalSpeakable).toBe(expected.assembled.speakable);
+      expect(finalSpeakable).not.toContain("zebratrust");
+      const mergedChapters = JSON.parse(
+        (await downloadFile(prepChaptersPath(jobId))).toString("utf8")
+      ) as unknown;
+      expect(mergedChapters).toEqual(expected.assembled.chaptersDoc);
+
+      // Chapter numbering continuity across the seams.
+      const byTitle = chapterIndexByTitle(
+        expected.assembled.sections as Parameters<typeof chapterIndexByTitle>[0]
+      );
+      const ordered = [...byTitle.entries()].sort((a, b) => a[1] - b[1]);
+      expect(ordered.map(([title]) => title)).toEqual(["Chapter 1", "Chapter 2", "Chapter 3"]);
+      expect(ordered.map(([, index]) => index)).toEqual([0, 1, 2]);
+      const containerByTitle = chapterIndexByTitle(
+        finalSections as Parameters<typeof chapterIndexByTitle>[0]
+      );
+      expect(containerByTitle).toEqual(byTitle);
+    } finally {
+      await close(live.server);
+      server = null;
+    }
+  }, 30_000);
+
+  it("returns the local windowed opening and full pack end to end on Modal", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "5000";
+    const live = await listen(async (body) => {
+      if (body.taskId && body.ownerToken) {
+        void runCpuTask(body.taskId, { adoptOwner: body.ownerToken }).catch(() => undefined);
+      }
+      return { status: 202, json: { ok: true, accepted: true } };
+    });
+    server = live.server;
+    process.env.MODAL_CPU_URL = live.url;
+    const text = windowedPrepBook();
+    const pdfStoragePath = await seedUpload({
+      id: "prep-windowed-e2e-upload",
+      userId: USER_A,
+      text,
+    });
+    const input = {
+      pdfStoragePath,
+      maxChars: 250,
+      prepWindowWords: 40,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    };
+    try {
+      await seedJob({ id: "prep-windowed-modal", userId: USER_A, pdfStoragePath });
+      const modalBuilt = await buildAndPersistFrozenScript("prep-windowed-modal", input);
+      expect(modalBuilt.finishPack).toBeDefined();
+      expect(modalBuilt.speakable).not.toContain("zebratrust");
+      const modalFull = await modalBuilt.finishPack!;
+      await modalBuilt.persist;
+      expect(live.posts().map((body) => body.taskId)).toEqual([
+        prepOpeningTaskId("prep-windowed-modal"),
+        prepBackgroundTaskId("prep-windowed-modal"),
+      ]);
+
+      delete process.env.CPU_RUNNER;
+      const localBuilt = await buildAndPersistFrozenScript("prep-windowed-local", input);
+      expect(localBuilt.finishPack).toBeDefined();
+      const localFull = await localBuilt.finishPack!;
+      await localBuilt.persist;
+
+      // Opening (window 0) and full pack are identical to local prep.
+      expect(modalBuilt.speakable).toBe(localBuilt.speakable);
+      expect(modalBuilt.sections).toEqual(localBuilt.sections);
+      expect(modalFull.speakable).toBe(localFull.speakable);
+      expect(modalFull.sections).toEqual(localFull.sections);
+      expect(modalFull.sections.slice(0, modalBuilt.sections.length)).toEqual(modalBuilt.sections);
+
+      const byTitle = chapterIndexByTitle(modalFull.sections);
+      const ordered = [...byTitle.entries()].sort((a, b) => a[1] - b[1]);
+      expect(ordered.map(([title]) => title)).toEqual(["Chapter 1", "Chapter 2", "Chapter 3"]);
+      expect(ordered.map(([, index]) => index)).toEqual([0, 1, 2]);
+    } finally {
+      await close(live.server);
+      server = null;
+    }
+  }, 60_000);
+});
+
 describe("local prep fallback", () => {
+  it("falls back to local prep quickly when Modal accepts but never claims the prep row", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
+    // Accept-only endpoint: the placement is taken, but no container ever
+    // adopts the row, so `started_at` never lands. The wait must stop at
+    // the measured cold-start ceiling, not the 180s prep budget.
+    const live = await listen(async () => ({ status: 202, json: { ok: true, accepted: true } }));
+    server = live.server;
+    process.env.MODAL_CPU_URL = live.url;
+    const jobId = "prep-never-claimed";
+    const pdfStoragePath = await seedUpload({
+      id: "prep-never-claimed-upload",
+      userId: USER_A,
+      text: longBookText(),
+    });
+    await seedJob({ id: jobId, userId: USER_A, pdfStoragePath });
+    const info = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const started = Date.now();
+    try {
+      const built = await buildAndPersistFrozenScript(jobId, {
+        pdfStoragePath,
+        maxChars: 400,
+        deferPersist: true,
+        deferPlaybackChapters: true,
+        openingFirst: true,
+      });
+      // The ceiling (2.8s, plus whole-second row times and the local pack)
+      // is far inside a normal test budget; the old behaviour polled 180s.
+      expect(Date.now() - started).toBeLessThan(20_000);
+      expect(built.sections.length).toBeGreaterThan(0);
+      expect(built.speakable).toContain("continues the book with another spoken sentence");
+      if (built.finishPack) await built.finishPack;
+      await built.persist;
+      expect(live.posts().map((body) => body.taskId)).toEqual([prepOpeningTaskId(jobId)]);
+      expect(
+        info.mock.calls.some((call) => String(call[0]).includes("modal prep unavailable"))
+      ).toBe(true);
+    } finally {
+      info.mockRestore();
+      await close(live.server);
+      server = null;
+    }
+  }, 30_000);
+
   it("preps locally and posts nothing when CPU_RUNNER is local", async () => {
     const live = await listen(async () => ({ status: 202, json: { ok: true } }));
     server = live.server;
