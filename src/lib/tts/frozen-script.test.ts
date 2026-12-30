@@ -938,4 +938,33 @@ describe("frozen script", () => {
       built.sections.map((s) => s.text)
     );
   });
+
+  it("packs Kokoro sections from the caller's plan, not the executor env", () => {
+    const para = "A clause of academic prose continues without a facetious heading. ";
+    const rawText = Array.from({ length: 120 }, () => para.repeat(3)).join("\n\n");
+    const plan = {
+      maxChars: 700, firstSectionMaxChars: 400, secondSectionMaxChars: 550,
+      thirdSectionMaxChars: 700, minSectionChars: 700,
+    };
+    const previousRuntime = process.env.KOKORO_RUNTIME;
+    const previousSectionChars = process.env.KOKORO_CPU_SECTION_CHARS;
+    delete process.env.KOKORO_CPU_SECTION_CHARS;
+    try {
+      const input = {
+        rawText, maxChars: 2000, packProvider: "arthur", kokoroSectionPlan: plan,
+      } as const;
+      process.env.KOKORO_RUNTIME = "onnx";
+      const onnxBuilt = buildFrozenScript({ ...input });
+      delete process.env.KOKORO_RUNTIME;
+      const torchBuilt = buildFrozenScript({ ...input });
+      expect(torchBuilt.sections.map((s) => s.text)).toEqual(onnxBuilt.sections.map((s) => s.text));
+      // The 700 plan really packed (past the 350 ONNX env target).
+      expect(Math.max(...onnxBuilt.sections.map((s) => s.text.length))).toBeGreaterThan(400);
+    } finally {
+      if (previousRuntime === undefined) delete process.env.KOKORO_RUNTIME;
+      else process.env.KOKORO_RUNTIME = previousRuntime;
+      if (previousSectionChars === undefined) delete process.env.KOKORO_CPU_SECTION_CHARS;
+      else process.env.KOKORO_CPU_SECTION_CHARS = previousSectionChars;
+    }
+  });
 });

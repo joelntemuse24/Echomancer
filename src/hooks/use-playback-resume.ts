@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { browserPrefStore } from "@/lib/player/player-prefs";
 import {
   RESUME_SAVE_INTERVAL_MS,
@@ -371,15 +371,21 @@ export function usePlaybackResume(jobId: string, enabled: boolean) {
     hostRef.current = host;
   }, []);
 
-  return {
-    savedRef,
-    movedRef,
-    remember,
-    noteServer,
-    noteServerFailed,
-    markMoved,
-    releaseUnrestored,
-    refreshFromServer,
-    bindHost,
-  };
+  // One object per job/enabled: the player page lists this api in effect
+  // deps, and a fresh object per render re-ran its live-attach effect on
+  // every playhead tick, flooding the serialized sync queue.
+  return useMemo(
+    () => ({
+      savedRef,
+      movedRef,
+      remember,
+      noteServer,
+      noteServerFailed,
+      markMoved,
+      releaseUnrestored,
+      refreshFromServer,
+      bindHost,
+    }),
+    [remember, noteServer, noteServerFailed, markMoved, releaseUnrestored, refreshFromServer, bindHost]
+  );
 }

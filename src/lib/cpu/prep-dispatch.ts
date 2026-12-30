@@ -172,6 +172,7 @@ export function prepPackInput(input: BuildFrozenScriptInput): FrozenPrepPackInpu
     evenFanout: input.evenFanout,
     normalizeTitles: input.normalizeTitles,
     packProvider: input.packProvider,
+    kokoroSectionPlan: input.kokoroSectionPlan,
     pdfStoragePath: input.pdfStoragePath,
     prepWindowWords: input.prepWindowWords,
   };
@@ -397,21 +398,6 @@ export async function loadPrepOpening(jobId: string): Promise<LoadedPrepOpening 
   }
 }
 
-function packFullFromSpeakable(
-  speakable: string,
-  input: BuildFrozenScriptInput,
-  loadedChapters: ChaptersDocument | null
-): FrozenScript {
-  const spoken = stripNarrationFrontMatter(speakable);
-  const pairs = chapterPairsFor(loadedChapters ?? EMPTY_CHAPTERS);
-  const units = buildBookUnits(spoken, pairs);
-  return {
-    speakable: spoken,
-    sections: packSectionsFromUnits(spoken, units, input, pairs),
-    rebuilt: true,
-  };
-}
-
 export interface ModalPrepOutcome {
   speakable: string;
   sections: FrozenScript["sections"];
@@ -550,14 +536,30 @@ export async function runModalPrep(
       if (full) return { ...full, rebuilt: true };
     }
     // The background row failed, was never claimed, or never posted. The
-    // pack is deterministic: from the opening speakable for a single-pass
-    // opening (which holds the whole book), or by re-running the local
+    // pack is deterministic, given identical inputs: re-run the local
     // windowed pipeline from the raw text for a windowed opening (whose
-    // staging speakable is window 0 alone).
+    // staging speakable is window 0 alone), or the identical single-pass
+    // pipeline the container ran for a single-pass opening.
+    //
+    // The single-pass fallback must repack from the raw text, not from
+    // the staging speakable: `runSinglePassPrep` resolves chapters
+    // (`resolveFrozenChapters` may rebuild an invalid stored outline)
+    // before building units, while repacking from speakable used the
+    // stored outline's pairs directly. When those differ the fallback
+    // partitions differently from the opening pack already dispatched,
+    // and the by-index swap to the full pack repeats/skips text at the
+    // seam. Same raw text + same chapters + same pack input (plan
+    // included) ⇒ the container's sections byte for byte.
     if (loaded.windowed) {
       return (await getLocalWindowed()).script;
     }
-    return packFullFromSpeakable(loaded.script.speakable, input, loadedChapters);
+    const rawText =
+      input.rawText ??
+      (input.pdfStoragePath
+        ? (await downloadFile(input.pdfStoragePath)).toString("utf8")
+        : "");
+    const single = runSinglePassPrep(rawText, loadedChapters, input, false);
+    return { speakable: single.speakable, sections: single.sections, rebuilt: true };
   };
   const fullChaptersDoc = loaded.windowed
     ? async (): Promise<ChaptersDocument> => {

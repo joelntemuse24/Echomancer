@@ -2628,6 +2628,22 @@ async function runClaimedTick(
           providerId === "fish" && !omnivoiceBook ? fanout : undefined,
         normalizeTitles: delivery.normalizeTitles,
         packProvider: providerId,
+        // Resolve Kokoro sizing here, once, and carry it into every prep
+        // executor. The Modal container and an orchestrator-local fallback
+        // run under different env (`KOKORO_RUNTIME`), so re-resolving the
+        // plan there partitions the opening and the full pack differently
+        // and the by-index swap in `applyFullPack` repeats/skips text.
+        ...(kokoroPlan
+          ? {
+              kokoroSectionPlan: {
+                maxChars: kokoroPlan.maxChars,
+                firstSectionMaxChars: kokoroPlan.firstSectionMaxChars,
+                secondSectionMaxChars: kokoroPlan.secondSectionMaxChars,
+                thirdSectionMaxChars: kokoroPlan.thirdSectionMaxChars,
+                minSectionChars: kokoroPlan.maxChars,
+              },
+            }
+          : {}),
       });
       frozenPersist = frozen.persist ?? null;
       frozenPersistError = frozen.persistError ?? null;

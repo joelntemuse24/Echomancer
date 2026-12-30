@@ -43,6 +43,25 @@ import {
 } from "@/lib/tts/split-text";
 import type { FrozenSection } from "@/lib/tts/types";
 
+/**
+ * Kokoro section sizing resolved once by the orchestrator that owns the
+ * book (`kokoroCpuSectionPlan` in `process-job.ts`). Every prep executor —
+ * prep worker thread, yielding fallback, Modal CPU container — must pack
+ * with these numbers verbatim. Re-resolving the plan from the executing
+ * process's env breaks the opening-prefix invariant the take-home loop
+ * relies on when it swaps the full pack in by index: a container without
+ * `KOKORO_RUNTIME=onnx` packs 700-character sections while an ONNX
+ * orchestrator's local fallback packs 350, and the seam between the two
+ * partitions repeats/skips text and desyncs the transcript clock.
+ */
+export type KokoroSectionPlanInput = {
+  maxChars: number;
+  firstSectionMaxChars: number;
+  secondSectionMaxChars: number;
+  thirdSectionMaxChars: number;
+  minSectionChars: number;
+};
+
 export type BuildFrozenScriptInput = {
   rawText?: string;
   maxChars: number;
@@ -76,6 +95,12 @@ export type BuildFrozenScriptInput = {
   normalizeTitles?: boolean;
   /** Whole-book packing identity (edge / kokoro / fish / omnivoice). */
   packProvider?: string;
+  /**
+   * Kokoro sizing resolved by the caller. When set, every executor packs
+   * with it instead of re-reading its own env (see
+   * {@link KokoroSectionPlanInput}). Absent: the env plan, as before.
+   */
+  kokoroSectionPlan?: KokoroSectionPlanInput;
   /** `pdfs/<uploadId>/content.txt`, so a cleaned copy can be reused. */
   pdfStoragePath?: string | null;
   /** Already-downloaded `chapters.json`, so freeze does not fetch it again. */
@@ -133,8 +158,13 @@ export function resolvePackChars(
   if (isKokoroCpuProvider(input.packProvider)) {
     // One section is one container call, so the Kokoro CPU voices pack at
     // `KOKORO_CPU_SECTION_CHARS` (700 by default) with a short opening. The
-    // request cap stays 2,000; the target is a packing decision.
-    const plan = kokoroCpuSectionPlan();
+    // request cap stays 2,000; the target is a packing decision. A caller
+    // resolved plan wins over this process's env so the opening pack (Modal
+    // container) and the full pack (orchestrator fallback) partition
+    // identically (see `KokoroSectionPlanInput`).
+    const envPlan = kokoroCpuSectionPlan();
+    const plan: KokoroSectionPlanInput =
+      input.kokoroSectionPlan ?? { ...envPlan, minSectionChars: envPlan.maxChars };
     return {
       maxChars: plan.maxChars,
       firstSectionMaxChars: plan.firstSectionMaxChars,
@@ -146,7 +176,7 @@ export function resolvePackChars(
       evenFanout: undefined,
       // A heading ends a section once the open one reaches the target, so a
       // short chapter is not swallowed by a 1,500-character floor.
-      minSectionChars: plan.maxChars,
+      minSectionChars: plan.minSectionChars,
     };
   }
   const evenFanout =
