@@ -84,6 +84,23 @@ export function setFinishPackGateForTests(gate: Promise<void> | null): void {
   finishPackGateForTests = gate;
 }
 
+const inflightFrozenPersists = new Set<Promise<void>>();
+
+/**
+ * Wait for detached frozen-script persists to land. A tick can return
+ * before its pack persist finishes (the opening sections dispatch while
+ * `sections.json` uploads in the background), and tests reuse job ids
+ * across cases while wiping storage between them: a persist that lands
+ * after the wipe would resurrect the previous test's pack for the next
+ * test's first tick. Draining before the wipe keeps each test's frozen
+ * script its own. Production job ids are unique, so this is test-only.
+ */
+export async function awaitFrozenPersistsForTests(): Promise<void> {
+  while (inflightFrozenPersists.size > 0) {
+    await Promise.allSettled([...inflightFrozenPersists]);
+  }
+}
+
 export function frozenScriptPrefix(jobId: string): string {
   return `audiobooks/${jobId}`;
 }
@@ -1016,6 +1033,11 @@ export async function buildAndPersistFrozenScript(
         persistFailure = err;
       })
     : persistWork;
+  inflightFrozenPersists.add(persist);
+  const forgetPersist = () => {
+    inflightFrozenPersists.delete(persist);
+  };
+  void persist.then(forgetPersist, forgetPersist);
   const anchoredText = built.speakable;
   const sourceChapters = chaptersDoc?.chapters ?? [];
   const schedule = (sections: FrozenScript["sections"]) =>
