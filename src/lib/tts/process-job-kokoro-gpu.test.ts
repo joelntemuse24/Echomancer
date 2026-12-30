@@ -774,6 +774,70 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(nonWarm.length).toBeGreaterThan(0);
   });
 
+  it("does not re-probe the GPU after a CPU hedge win over a busy (429) L4", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    // Section 0 lands on the L4 in its own tick, so the next tick starts
+    // unconfirmed with section 0 already settled and hedges later sections.
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
+      "ready"
+    );
+
+    // The hedged GPU side answers 429 (busy) first; the slower CPU side
+    // then wins the hedge, so the rendered result is a successful CPU take
+    // that still carries `gpuBusy`. That success must not re-enter the
+    // busy-GPU retry loop: retrying would POST a second hedged GPU probe
+    // for the same section (and discard/re-render the CPU take) instead of
+    // publishing the win. One lane keeps the claim order deterministic.
+    process.env.SOWELL_BOOK_LANES = "1";
+    const cpu = await installCpuAdapter("drew", 50);
+    const { gpuCalls } = gpuFetch({
+      render: () =>
+        new Response(JSON.stringify({ ok: false, error: "busy" }), { status: 429 }),
+    });
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    await vi.waitFor(
+      () => {
+        expect(cpu.calls.map((call) => call.sectionIndex)).toContain(1);
+      },
+      { timeout: 10_000 }
+    );
+    // Longer than the retry loop's 40 ms slot wait, so a second probe for
+    // section 1 would have POSTed by now if the loop re-entered on the
+    // successful CPU take.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(
+      gpuCalls.filter((call) => !call.warm && call.sectionIndex === 1)
+    ).toHaveLength(1);
+    expect(
+      cpu.calls.map((call) => call.sectionIndex).filter((index) => index === 1)
+    ).toHaveLength(1);
+    await tick;
+
+    const row = await jobRow(JOB_ID);
+    const total = Number(row?.total_sections ?? 0);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    // No later section was re-rendered either: at most one GPU probe per
+    // section (a claim that finds the warm gate closed legitimately stays
+    // on CPU with none), and exactly one CPU take publishes each section.
+    for (let index = 1; index < total; index += 1) {
+      expect(
+        gpuCalls.filter((call) => !call.warm && call.sectionIndex === index).length
+      ).toBeLessThanOrEqual(1);
+      expect(
+        cpu.calls.map((call) => call.sectionIndex).filter((i) => i === index)
+      ).toHaveLength(1);
+    }
+  });
+
   it("confirms the L4 when the GPU wins the hedge and routes later sections straight to it", { timeout: 20_000 }, async () => {
     pinOnnx();
     await seedKokoroJob();

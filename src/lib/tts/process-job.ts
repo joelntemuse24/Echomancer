@@ -5224,6 +5224,7 @@ async function runClaimedTick(
               while (
                 onGpu &&
                 rendered.gpuBusy === true &&
+                !rendered.result.ok &&
                 !gpuGaveUp &&
                 !opts?.signal?.aborted
               ) {
