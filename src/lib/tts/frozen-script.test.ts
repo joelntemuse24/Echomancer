@@ -28,6 +28,38 @@ function midSizeProseBook(): string {
   return Array.from({ length: 80 }, () => para.repeat(8)).join("\n\n");
 }
 
+function alphaToken(n: number): string {
+  let suffix = "";
+  let x = n;
+  do {
+    suffix = String.fromCharCode(97 + (x % 26)) + suffix;
+    x = Math.floor(x / 26) - 1;
+  } while (x >= 0);
+  return `tok${suffix}`;
+}
+
+/**
+ * Three chapters of uniquely-worded paragraphs: every content word is
+ * distinct, so a dropped or duplicated word at a window seam changes
+ * the word sequence and fails the comparison against a single pass.
+ */
+function windowedTestBook(): string {
+  const paras: string[] = [];
+  let token = 0;
+  for (let chapter = 1; chapter <= 3; chapter++) {
+    paras.push(`Chapter ${chapter}`);
+    for (let para = 0; para < 6; para++) {
+      const toks = Array.from({ length: 30 }, () => alphaToken(token++));
+      paras.push(`${toks.join(" ")}.`);
+    }
+  }
+  return paras.join("\n\n");
+}
+
+function wordsOf(text: string): string[] {
+  return text.split(/\s+/).filter(Boolean);
+}
+
 describe("frozen script", () => {
   it.each(["edge", "openai", "gemini", "minimax", "zonos", "elevenlabs"])(
     "freezes normalized fallback text within the %s runtime ceiling", async (provider) => {
@@ -757,14 +789,14 @@ describe("frozen script", () => {
       const openingMs = performance.now() - t0;
       const stallAtOpening = maxStall;
       expect(built.finishPack).toBeDefined();
-      expect(built.sections).toHaveLength(8);
+      // Structural windowed prep: the opening is all of window 0
+      // (~20,000 words), not the old fixed 8-section prefix.
+      expect(built.sections.length).toBeGreaterThan(8);
       const full = await built.finishPack!;
       await built.persist;
       const totalMs = performance.now() - t0;
-      expect(full.sections.length).toBeGreaterThan(8);
-      expect(full.sections.slice(0, 8).map((section) => section.text)).toEqual(
-        built.sections.map((section) => section.text)
-      );
+      expect(full.sections.length).toBeGreaterThan(built.sections.length);
+      expect(full.sections.slice(0, built.sections.length)).toEqual(built.sections);
       // The loop kept turning for the whole prep: the longest stall is well
       // under the measured prep time, on any machine speed.
       expect(beats).toBeGreaterThan(10);
@@ -774,4 +806,136 @@ describe("frozen script", () => {
       clearInterval(heartbeat);
     }
   }, 180_000);
+
+  it("opens with window 0 on a multi-window book and keeps it identical in the full pack", async () => {
+    const rawText = windowedTestBook();
+    const input = {
+      rawText,
+      maxChars: 250,
+      // A small window stands in for the 20,000-word production window.
+      prepWindowWords: 300,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    } as const;
+    const built = await buildAndPersistFrozenScript("windowed-opening", { ...input });
+    expect(built.finishPack).toBeDefined();
+    // All of window 0, not the legacy fixed 8-section opening prefix.
+    expect(built.sections.length).toBeGreaterThan(8);
+    expect(built.openingCount).toBe(built.sections.length);
+    expect(built.sections.map((s) => s.index)).toEqual(
+      built.sections.map((_, i) => i)
+    );
+
+    const full = await built.finishPack!;
+    await built.persist;
+    // Window 0's sections are byte-identical in the full result.
+    expect(full.sections.slice(0, built.sections.length)).toEqual(built.sections);
+    expect(full.sections.map((s) => s.index)).toEqual(
+      full.sections.map((_, i) => i)
+    );
+    const stored = JSON.parse(
+      (await downloadFile(`audiobooks/windowed-opening/sections.json`)).toString("utf8")
+    ) as unknown[];
+    expect(stored).toHaveLength(full.sections.length);
+
+    // Seams drop and duplicate nothing: the windowed word sequence is
+    // the single-pass word sequence, in speakable and in sections.
+    const single = await buildAndPersistFrozenScript("windowed-single-pass", {
+      rawText,
+      maxChars: 250,
+    });
+    expect(wordsOf(full.speakable)).toEqual(wordsOf(single.speakable));
+    expect(wordsOf(full.sections.map((s) => s.text).join("\n\n"))).toEqual(
+      wordsOf(single.sections.map((s) => s.text).join("\n\n"))
+    );
+
+    // Chapter numbering continues across windows: one index per chapter
+    // title, in book order, whether the heading opened a section or
+    // landed inside one as a mark.
+    const chapterByTitle = new Map<string, number>();
+    for (const section of full.sections) {
+      if (section.chapterTitle && !chapterByTitle.has(section.chapterTitle)) {
+        chapterByTitle.set(section.chapterTitle, section.chapterIndex);
+      }
+      for (const mark of section.chapterMarks ?? []) {
+        if (!chapterByTitle.has(mark.title)) {
+          chapterByTitle.set(mark.title, mark.chapterIndex);
+        }
+      }
+    }
+    expect([...chapterByTitle.entries()].sort((a, b) => a[1] - b[1]).map(([t]) => t)).toEqual([
+      "Chapter 1",
+      "Chapter 2",
+      "Chapter 3",
+    ]);
+    const indexes = full.sections.map((s) => s.chapterIndex);
+    expect(indexes).toEqual([...indexes].sort((a, b) => a - b));
+  });
+
+  it("produces the same windowed pack and timing logs on the yielding fallback as on the worker", async () => {
+    const rawText = windowedTestBook();
+    const input = {
+      rawText,
+      maxChars: 250,
+      prepWindowWords: 300,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    } as const;
+    const workerBuilt = await buildAndPersistFrozenScript("windowed-parity-worker", {
+      ...input,
+    });
+    const workerFull = await workerBuilt.finishPack!;
+    await workerBuilt.persist;
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    setFrozenPrepWorkerDisabledForTests(true);
+    try {
+      const fallbackBuilt = await buildAndPersistFrozenScript(
+        "windowed-parity-yielding",
+        { ...input }
+      );
+      expect(fallbackBuilt.finishPack).toBeDefined();
+      expect(fallbackBuilt.sections.length).toBeGreaterThan(8);
+      const fallbackFull = await fallbackBuilt.finishPack!;
+      await fallbackBuilt.persist;
+      expect(fallbackFull.speakable).toBe(workerFull.speakable);
+      expect(fallbackFull.sections).toEqual(workerFull.sections);
+      expect(fallbackBuilt.sections).toEqual(
+        workerBuilt.sections
+      );
+      const lines = log.mock.calls.map((c) => String(c[0]));
+      const windowLine = lines.find((line) =>
+        line.includes("[Job windowed-parity-yielding] prep window=0/")
+      );
+      expect(windowLine).toBeTruthy();
+      expect(windowLine).toMatch(/words=\d+ total_ms=\d+ chap_ms=\d+ clean_ms=\d+/);
+    } finally {
+      setFrozenPrepWorkerDisabledForTests(false);
+      log.mockRestore();
+    }
+  });
+
+  it("keeps the legacy 8-section opening for a book inside one window", async () => {
+    const rawText = Array.from(
+      { length: 60 },
+      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
+    ).join("\n\n");
+    const built = await buildAndPersistFrozenScript("windowed-short-book", {
+      rawText,
+      maxChars: 400,
+      prepWindowWords: 20_000,
+      deferPersist: true,
+      deferPlaybackChapters: true,
+      openingFirst: true,
+    });
+    expect(built.openingCount).toBe(8);
+    expect(built.sections).toHaveLength(8);
+    const full = await built.finishPack!;
+    await built.persist;
+    expect(full.sections.slice(0, 8).map((s) => s.text)).toEqual(
+      built.sections.map((s) => s.text)
+    );
+  });
 });
