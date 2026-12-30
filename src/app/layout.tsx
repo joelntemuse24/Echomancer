@@ -28,12 +28,10 @@ export const metadata: Metadata = {
   title: "Sonalit — document to audiobook",
   description:
     "Upload a PDF, EPUB, Word, text, or DRM-free Kindle document and turn it into a natural-sounding audiobook. Start listening while the rest is made.",
-  alternates: { canonical: "/" },
   openGraph: {
     title: "Sonalit — document to audiobook",
     description:
       "Upload a PDF, EPUB, Word, text, or DRM-free Kindle document and turn it into a natural-sounding audiobook. Start listening while the rest is made.",
-    url: SITE_URL,
     siteName: "Sonalit",
     type: "website",
     images: [OG_IMAGE],
