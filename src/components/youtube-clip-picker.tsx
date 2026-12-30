@@ -561,7 +561,7 @@ export function YoutubeClipPicker({
   };
 
   const continueRisky = async () => {
-    if (!risk || busy) return;
+    if (!risk || busy || !consent) return;
     setBusy(true);
     setMode("clone");
     setError(null);
@@ -819,6 +819,7 @@ export function YoutubeClipPicker({
         <CloneQualityRiskNotice
           risk={risk.risk}
           busy={busy}
+          continueDisabled={!consent}
           onChooseAnother={() => {
             setRisk(null);
           }}

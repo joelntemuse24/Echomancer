@@ -3,6 +3,11 @@
  * Shared by the picker so a failure is never a raw stack.
  */
 
+import {
+  CLONE_CONSENT_REQUIRED_MESSAGE,
+  CLONE_CONSENT_TEXT,
+} from "@/lib/clone-consent";
+
 export const YOUTUBE_COPY = {
   searchPlaceholder: "YouTube link or search",
   search: "Search",
@@ -12,7 +17,7 @@ export const YOUTUBE_COPY = {
   searchUnavailable: "Search is off. Paste a link.",
   rangeLabel: "Voice sample",
   sampleWindow: "Voice sample",
-  consent: "I can use this voice.",
+  consent: CLONE_CONSENT_TEXT,
   useClip: "Use this clip",
   starting: "Starting",
   fetching: "Fetching",
@@ -40,7 +45,7 @@ export const YOUTUBE_COPY = {
   overlap: "More than one voice. Move the clip to a single voice.",
   shortSpeech: "Not enough speech. Lengthen the clip or move it.",
   rangeInvalid: "The clip needs to be between 10 and 40 seconds.",
-  consentRequired: "Confirm you can use this voice.",
+  consentRequired: CLONE_CONSENT_REQUIRED_MESSAGE,
   pastEnd: "That range goes past the end of the video.",
   badOrder: "The clip end has to be after the start.",
   tooShortVideo: "Shorter than 10 seconds. Pick another.",

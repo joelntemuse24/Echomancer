@@ -70,9 +70,31 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
-const base = { userId: "user_1", upload, title: "Me", accent: "irish" as const };
+const base = {
+  userId: "user_1",
+  upload,
+  title: "Me",
+  accent: "irish" as const,
+  consentedAt: 1_700_000_000,
+};
 
 describe("completeStoredClone with the reference gate", () => {
+  it("refuses a clone with no consent time for the source", async () => {
+    const err = await completeStoredClone({
+      userId: "user_1",
+      upload,
+      title: "Me",
+      accent: "irish",
+      checkReference: async () => null,
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(AppError);
+    expect(err.code).toBe("CONSENT_REQUIRED");
+    expect(err.statusCode).toBe(400);
+    expect(err.message).toContain("speaker has agreed");
+    expect(clones.insertClonedVoice).not.toHaveBeenCalled();
+    expect(uploads.markCloneUploadFailed).not.toHaveBeenCalled();
+  });
+
   it("stops a failing clip with 409 SAMPLE_RISKY and keeps the upload usable", async () => {
     const checkReference = vi.fn(async () => ({ report: failReport, remasteredPath: null, ms: 1100 }));
     const beforeCreate = vi.fn(async () => {});
@@ -108,6 +130,7 @@ describe("completeStoredClone with the reference gate", () => {
         sampleStoragePath: upload.sample_storage_path,
         state: "trained",
         model: "omnivoice",
+        sourceConsentedAt: 1_700_000_000,
       })
     );
   });

@@ -9,6 +9,7 @@ const ready = {
   busy: false,
   hasSelectedVoice: true,
   hasBook: true,
+  consentGiven: true,
 };
 
 describe("resolveVoiceContinue", () => {
@@ -20,6 +21,23 @@ describe("resolveVoiceContinue", () => {
         qualityVerdict: "pass",
       })
     ).toEqual({ type: "clone-and-start" });
+  });
+
+  it("blocks a pending sample until consent is given", () => {
+    expect(
+      resolveVoiceContinue({
+        ...ready,
+        hasPendingSample: true,
+        qualityVerdict: "pass",
+        consentGiven: false,
+      })
+    ).toEqual({ type: "blocked", reason: "consent-required" });
+  });
+
+  it("does not require consent to start a selected voice with no pending sample", () => {
+    expect(
+      resolveVoiceContinue({ ...ready, consentGiven: false })
+    ).toEqual({ type: "start-selected" });
   });
 
   it("allows a warned sample to clone and start the book", () => {

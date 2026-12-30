@@ -12,11 +12,14 @@ import { REFERENCE_QUALITY_COPY } from "@/lib/tts/reference-quality/config";
 export function CloneQualityRiskNotice({
   risk,
   busy,
+  continueDisabled,
   onChooseAnother,
   onContinue,
 }: {
   risk: CloneQualityRisk;
   busy?: boolean;
+  /** Consent not yet given, so "Continue anyway" cannot create the clone. */
+  continueDisabled?: boolean;
   onChooseAnother: () => void;
   onContinue: () => void;
 }) {
@@ -40,7 +43,7 @@ export function CloneQualityRiskNotice({
         <button
           type="button"
           onClick={onContinue}
-          disabled={busy}
+          disabled={busy || continueDisabled}
           className="inline-flex min-h-11 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
         >
           {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}

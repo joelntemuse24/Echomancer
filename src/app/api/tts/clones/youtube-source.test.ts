@@ -46,6 +46,7 @@ describe("POST /api/tts/clones youtube source", () => {
         body: {
           uploadId: "tab-1",
           title: "Lecture",
+          consent: true,
           youtube: {
             videoId: "abcdefghijk",
             startSec: 45,

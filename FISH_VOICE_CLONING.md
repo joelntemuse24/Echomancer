@@ -22,7 +22,7 @@ Get a Fish key at [fish.audio](https://fish.audio/) (developer dashboard).
    “Muffled or noisy” warning.
 3. Browser requests a storage URL (`POST /api/tts/clones/upload` JSON),
    **PUTs the sample to R2** (or the local object route in dev), then
-   `POST /api/tts/clones` with `{ uploadId, title?, accent? }`.
+   `POST /api/tts/clones` with `{ uploadId, consent: true, title?, accent? }`.
    `accent` is `american` (default), `british`, `australian`, or `irish`.
    It is a catalog label (`Shauna · British`), not a Fish training setting.
 4. Server reads the object from storage, re-checks 16-bit WAV with the
@@ -49,7 +49,7 @@ secrets. A clip larger than ~5 MB works as long as it stays under the
 | `GET` | `/api/tts/clones` | List session clones |
 | `POST` | `/api/tts/clones/upload` | JSON presign: `{ fileName, contentType, byteSize }` → PUT URL under `clones/<id>/` |
 | `PUT` | `/api/tts/clones/upload/[id]/object` | Local-only byte sink (404 when R2 is configured) |
-| `POST` | `/api/tts/clones` | JSON `{ uploadId, title?, transcript?, accent?, acceptQualityRisk? }` — create from the stored object. `accent` defaults to `american`. Multipart is rejected (`USE_PRESIGN`). Fail quality → 422 `{ code: SAMPLE_QUALITY, verdict, headline, primary_message, fails, metrics }`. Risky reference → 409 `{ code: SAMPLE_RISKY, quality }`; the upload stays pending. |
+| `POST` | `/api/tts/clones` | JSON `{ uploadId, consent: true, title?, transcript?, accent?, acceptQualityRisk? }` — create from the stored object. `accent` defaults to `american`. Multipart is rejected (`USE_PRESIGN`). Fail quality → 422 `{ code: SAMPLE_QUALITY, verdict, headline, primary_message, fails, metrics }`. Risky reference → 409 `{ code: SAMPLE_RISKY, quality }`; the upload stays pending. |
 | `PATCH` | `/api/tts/clones/[id]` | JSON `{ accent }` — relabel a clone the caller owns (`american` / `british` / `australian` / `irish`). Id may be the row id or `clone:<id>`. Does not retrain Fish. Another session's clone is 404. |
 | `DELETE` | `/api/tts/clones/[id]` | Soft-delete |
 | `GET` | `/api/tts/clones/[id]/preview` | The clone's saved sample: `200` audio, `202 PREVIEW_PREPARING` while one Fish bake is queued, or `409 PREVIEW_BAKE_FAILED` after that bake failed. Never synthesizes on this request. |

@@ -386,6 +386,7 @@ describe("uploadCloneVoice", () => {
         expect(body.uploadId).toBe("clone-upload-1");
         expect(body.title).toBe("Alex");
         expect(body.accent).toBe("british");
+        expect(body.consent).toBe(true);
         expect(String(init?.body)).not.toContain("audio");
         return new Response(
           JSON.stringify({
@@ -404,6 +405,7 @@ describe("uploadCloneVoice", () => {
     const result = await uploadCloneVoice(file, {
       title: "Alex",
       accent: "british",
+      consent: true,
     });
     expect(result.catalogVoiceId).toBe("clone:clone-upload-1");
     expect(result.displayName).toBe("Alex");
@@ -447,7 +449,7 @@ describe("uploadCloneVoice", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await uploadCloneVoice(file, { title: "Me" });
+    const result = await uploadCloneVoice(file, { title: "Me", consent: true });
     expect(result.catalogVoiceId).toBe("clone:clone-upload-2");
   });
 
@@ -486,7 +488,7 @@ describe("clone reference gate (client)", () => {
         )
       )
     );
-    const err = await completeCloneUpload("up1", { title: "Me" }).catch((e) => e);
+    const err = await completeCloneUpload("up1", { title: "Me", consent: true }).catch((e) => e);
     expect(err).toBeInstanceOf(CloneQualityRiskError);
     expect(err.uploadId).toBe("up1");
     expect(err.risk.issues[0].code).toBe("two_speakers");
@@ -501,10 +503,23 @@ describe("clone reference gate (client)", () => {
       })
     );
     vi.stubGlobal("fetch", fetchMock);
-    const clone = await completeCloneUpload("up1", { title: "Me", accent: "irish" }, { acceptQualityRisk: true });
+    const clone = await completeCloneUpload("up1", { title: "Me", accent: "irish", consent: true }, { acceptQualityRisk: true });
     expect(clone.catalogVoiceId).toBe("clone:up1");
     const body = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
-    expect(body).toMatchObject({ uploadId: "up1", acceptQualityRisk: true, accent: "irish" });
+    expect(body).toMatchObject({ uploadId: "up1", acceptQualityRisk: true, accent: "irish", consent: true });
+  });
+
+  it("omits consent when the person has not given it", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ clone: { catalogVoiceId: "clone:up1", displayName: "Me" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await completeCloneUpload("up1", { title: "Me" });
+    const body = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(body.consent).toBeUndefined();
   });
 
   it("keeps other 409s as plain errors", async () => {

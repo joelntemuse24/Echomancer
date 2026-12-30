@@ -5,6 +5,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { maxCloneSampleBytes } from "@/lib/clone-sample-formats";
+import { queryOne } from "@/lib/turso";
 import { pcmToWav } from "@/lib/tts/pcm-wav";
 import {
   USER_A,
@@ -73,7 +74,7 @@ async function completeClone(
   return POST(
     await buildRequest("/api/tts/clones", {
       userId,
-      body: { uploadId, title: "Alex", ...extra },
+      body: { uploadId, title: "Alex", consent: true, ...extra },
     })
   );
 }
@@ -185,9 +186,71 @@ describe("PUT + POST /api/tts/clones (create from stored object)", () => {
     expect(fish).not.toHaveBeenCalled();
     expect(complete.clone.providerVoiceId).toBe(`omni:${presign.uploadId}`);
 
+    const storedRow = await queryOne<{
+      source_kind: string | null;
+      source_consented_at: number | null;
+    }>(
+      `SELECT source_kind, source_consented_at FROM cloned_voices WHERE id = ?`,
+      [presign.uploadId]
+    );
+    expect(storedRow?.source_kind).toBeNull();
+    expect(storedRow?.source_consented_at).toBeGreaterThan(0);
+
     const { downloadFile } = await import("@/lib/storage");
     const stored = await downloadFile(presign.sampleStoragePath);
     expect(stored.equals(SAMPLE)).toBe(true);
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["false", false],
+  ] as const)("rejects an upload create with %s consent", async (_label, consent) => {
+    const fish = await spyFishClone();
+    const presignRes = await presignSample();
+    const presign = await presignRes.json();
+    await putSample(
+      presign.uploadId,
+      presign.putUrl,
+      presign.putHeaders,
+      SAMPLE,
+      USER_A
+    );
+
+    const completeRes = await completeClone(presign.uploadId, USER_A, {
+      consent,
+    });
+    const body = await completeRes.json();
+    expect(completeRes.status).toBe(400);
+    expect(body.code).toBe("CONSENT_REQUIRED");
+    expect(body.error).toContain("speaker has agreed");
+    expect(fish).not.toHaveBeenCalled();
+
+    const storedRow = await queryOne<{ id: string }>(
+      `SELECT id FROM cloned_voices WHERE id = ?`,
+      [presign.uploadId]
+    );
+    expect(storedRow).toBeNull();
+  });
+
+  it("returns an already created clone on a re-read without consent", async () => {
+    const presignRes = await presignSample();
+    const presign = await presignRes.json();
+    await putSample(
+      presign.uploadId,
+      presign.putUrl,
+      presign.putHeaders,
+      SAMPLE,
+      USER_A
+    );
+    const first = await completeClone(presign.uploadId, USER_A);
+    expect(first.status).toBe(200);
+
+    const second = await completeClone(presign.uploadId, USER_A, {
+      consent: undefined,
+    });
+    const body = await second.json();
+    expect(second.status).toBe(200);
+    expect(body.clone.catalogVoiceId).toBe(`clone:${presign.uploadId}`);
   });
 
   it("stores a chosen British accent on the clone card", async () => {
