@@ -12,6 +12,7 @@ import {
   dropPlaybackChapterWalkForTests,
   playbackChapterAnchor,
   playbackChaptersPath,
+  warmFrozenPrepWorker,
 } from "@/lib/tts/frozen-script";
 import {
   FIRST_SECTION_CHARS,
@@ -167,6 +168,66 @@ describe("frozen script", () => {
       setFrozenPrepWorkerDisabledForTests(false);
     }
   });
+
+  it("reads env set after the shared prep worker was warmed", async () => {
+    // The shared prep worker is long-lived, so a copy of `process.env`
+    // taken at spawn would freeze the values it sees for packing
+    // (`kokoroCpuSectionPlan` reads `KOKORO_CPU_SECTION_CHARS` in the
+    // worker). Warm it first, then change the variable: the worker path
+    // must pack exactly like the yielding main-thread path.
+    const previousSectionChars = process.env.KOKORO_CPU_SECTION_CHARS;
+    const previousRuntime = process.env.KOKORO_RUNTIME;
+    const para = "A clause of academic prose continues without a heading. ";
+    const rawText = Array.from({ length: 160 }, () => para.repeat(2)).join("\n\n");
+    const input = {
+      rawText,
+      maxChars: 2000,
+      packProvider: "arthur",
+      deferPersist: true,
+      deferPlaybackChapters: true,
+    } as const;
+    setFrozenPrepWorkerDisabledForTests(false);
+    delete process.env.KOKORO_CPU_SECTION_CHARS;
+    delete process.env.KOKORO_RUNTIME;
+    try {
+      await shutdownFrozenPrepWorker();
+      await warmFrozenPrepWorker();
+      process.env.KOKORO_CPU_SECTION_CHARS = "1200";
+
+      const workerBuilt = await buildAndPersistFrozenScript(
+        "prep-worker-env-after-warm",
+        { ...input }
+      );
+      await workerBuilt.persist;
+      const steady = workerBuilt.sections
+        .slice(2)
+        .map((section) => section.text.length);
+      const steadyAvg =
+        steady.reduce((sum, length) => sum + length, 0) / steady.length;
+      expect(steadyAvg).toBeGreaterThan(900);
+
+      setFrozenPrepWorkerDisabledForTests(true);
+      const fallbackBuilt = await buildAndPersistFrozenScript(
+        "prep-worker-env-after-warm-yielding",
+        { ...input }
+      );
+      await fallbackBuilt.persist;
+      expect(fallbackBuilt.speakable).toBe(workerBuilt.speakable);
+      expect(workerBuilt.sections).toEqual(fallbackBuilt.sections);
+    } finally {
+      setFrozenPrepWorkerDisabledForTests(false);
+      if (previousSectionChars === undefined) {
+        delete process.env.KOKORO_CPU_SECTION_CHARS;
+      } else {
+        process.env.KOKORO_CPU_SECTION_CHARS = previousSectionChars;
+      }
+      if (previousRuntime === undefined) {
+        delete process.env.KOKORO_RUNTIME;
+      } else {
+        process.env.KOKORO_RUNTIME = previousRuntime;
+      }
+    }
+  }, 30_000);
 
   it("respawns the prep worker after shutdown for later books", async () => {
     await shutdownFrozenPrepWorker();

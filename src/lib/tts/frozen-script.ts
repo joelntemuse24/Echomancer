@@ -11,7 +11,7 @@
  */
 
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { Worker } from "node:worker_threads";
+import { SHARE_ENV, Worker } from "node:worker_threads";
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { queryOne } from "@/lib/turso";
 import {
@@ -369,6 +369,12 @@ function ensureSharedPrepWorker(): SharedPrepWorker {
   if (sharedPrepWorker && !sharedPrepWorker.terminated) return sharedPrepWorker;
   const worker = new Worker(new URL("./frozen-prep-worker.ts", import.meta.url), {
     execArgv: prepWorkerExecArgv(),
+    // The worker is long-lived, but prep code reads env at call time
+    // (`kokoroCpuSectionPlan`, `stripNarrationFrontMatter`). The default
+    // env copy would freeze the spawn-time values for the process's life;
+    // share the parent's env so prep reads exactly what the main thread
+    // sees, as the old per-book spawn and the yielding fallback do.
+    env: SHARE_ENV,
   });
   let resolveReady!: () => void;
   let rejectReady!: (err: unknown) => void;
