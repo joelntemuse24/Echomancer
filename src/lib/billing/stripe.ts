@@ -43,6 +43,21 @@ export function stripeClient(): Stripe {
   return client;
 }
 
+export function billingReturnOrigin(): string {
+  const configured = process.env.AUTH_URL?.trim() || process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) {
+    try {
+      const url = new URL(configured);
+      if (url.protocol === "https:" || url.protocol === "http:") return url.origin;
+    } catch {
+      // Fail closed when a deployment supplies an invalid origin.
+    }
+  } else if (process.env.NODE_ENV !== "production") {
+    return "http://localhost:3000";
+  }
+  throw new AppError("BILLING_ORIGIN_NOT_CONFIGURED", "Billing isn't available right now.", 503);
+}
+
 export function stripeLivemode(): boolean {
   return /^(sk|rk)_live_/.test(required("STRIPE_SECRET_KEY"));
 }

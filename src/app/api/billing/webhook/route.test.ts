@@ -313,13 +313,17 @@ describe("POST /api/billing/webhook", () => {
     expect((await planRow())?.plan_id).toBe("go");
   });
 
-  it("reports a missing owner once and does not report stale or duplicate events", async () => {
+  it("keeps missing owners replayable and does not warn for stale or duplicate events", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       const missing = subscriptionEvent("customer.subscription.created", { customer: "cus_unknown", created: 1 });
       (missing.data.object as Record<string, unknown>).metadata = {};
-      await deliver(missing);
-      await deliver(missing);
+      expect((await deliver(missing)).status).toBe(200);
+      expect(await queryOne("SELECT event_id FROM stripe_events WHERE event_id = ?", [missing.id])).toBeNull();
+      await execute("UPDATE users SET billing_customer_id = ? WHERE id = ?", ["cus_unknown", USER]);
+      expect((await deliver(missing)).status).toBe(200);
+      expect((await planRow())?.plan_id).toBe("go");
+      await execute("UPDATE users SET billing_customer_id = ? WHERE id = ?", [CUSTOMER, USER]);
       const present = subscriptionEvent("customer.subscription.created", { created: 3 });
       await deliver(present);
       await deliver(present);
@@ -344,7 +348,7 @@ describe("POST /api/billing/webhook", () => {
     await execute("DROP TRIGGER fail_billing");
     expect((await deliver(event)).status).toBe(200);
     expect((await planRow())?.plan_id).toBe("go");
-    await deliver({ ...event, created: event.created + 1, data: { object: { ...event.data.object, status: "paused" } } });
+    await deliver(event);
     expect((await planRow())?.plan_id).toBe("go");
   });
 

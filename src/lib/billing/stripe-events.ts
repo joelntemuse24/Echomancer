@@ -68,19 +68,32 @@ function identity(event: Json, object: Json, metadata: Json | null): EventIdenti
   };
 }
 
+export function selectSubscriptionPlanItem(value: unknown) {
+  const recognized = objects(value).flatMap((item) => {
+    const planId = planForPriceId(asId(item.price));
+    return planId ? [{ planId, created: asInteger(item.created), renewsAt: asInteger(item.current_period_end) }] : [];
+  });
+  if (recognized.length === 1) return { item: recognized[0], ambiguous: false };
+  if (recognized.length === 0) return { item: undefined, ambiguous: false };
+
+  const newest = recognized.reduce((latest, item) => Math.max(latest, item.created ?? -1), -1);
+  const candidates = recognized.filter((item) => item.created === newest);
+  const item = recognized.every((item) => item.created !== null) && candidates.length === 1 ? candidates[0] : undefined;
+  return { item, ambiguous: !item };
+}
+
 function fromSubscription(event: Json, object: Json, type: string): SubscriptionState | null {
   const base = identity(event, object, asObject(object.metadata));
   const subscriptionId = asId(object.id);
   if (!base || !subscriptionId) return null;
 
-  const items = objects(asObject(object.items)?.data);
-  const item = items.find((item) => planForPriceId(asId(item.price)));
-  const planId = planForPriceId(asId(item?.price));
-  const renewsAt = asInteger(item?.current_period_end) ?? asInteger(object.current_period_end);
+  const { item, ambiguous } = selectSubscriptionPlanItem(asObject(object.items)?.data);
+  const planId = item?.planId ?? null;
+  const renewsAt = item?.renewsAt ?? asInteger(object.current_period_end);
   const deleted = type === "customer.subscription.deleted";
   const paused = type === "customer.subscription.paused";
   const resumed = type === "customer.subscription.resumed";
-  if (!planId && !deleted && !paused) return null;
+  if (!planId && !ambiguous && !deleted && !paused) return null;
   const status = deleted ? "canceled" : paused ? "paused" : asString(object.status) ?? (resumed ? "active" : null);
   if (!status) return null;
   const cancelAtPeriodEnd = object.cancel_at_period_end === true;
@@ -98,7 +111,8 @@ function fromSubscription(event: Json, object: Json, type: string): Subscription
     return { kind: "clear", ...details, paymentFailed: status === "unpaid" };
   }
   if (status === "active" || status === "trialing") {
-    if (!object.pause_collection) return { kind: "set", ...details, resumed };
+    // A tied or incomplete snapshot cannot overrule the last confirmed plan.
+    if (planId && !object.pause_collection) return { kind: "set", ...details, resumed };
     return { kind: "hold", ...details };
   }
   if (["past_due", "incomplete"].includes(status)) {

@@ -255,6 +255,7 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
       if (state.userId && await tx.queryOne(`SELECT 1 FROM users WHERE billing_customer_id = ?`, [state.customerId])) {
         return "ignored";
       }
+      await tx.execute(`DELETE FROM stripe_events WHERE event_id = ?`, [state.eventId]);
       return "no_match";
     }
     const owner = owners[0];

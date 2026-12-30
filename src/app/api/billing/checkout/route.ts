@@ -14,6 +14,7 @@ import {
 } from "@/lib/billing/store";
 import {
   billingApiError,
+  billingReturnOrigin,
   liveBillingSubscription,
   missingStripeCustomer,
   PAID_PLAN_IDS,
@@ -106,7 +107,8 @@ async function checkoutFor(userId: string, plan: PaidPlanId, origin: string) {
       for await (const open of stripe.checkout.sessions.list({ customer, status: "open" })) {
         if (open.mode !== "subscription") continue;
         const lines = await stripe.checkout.sessions.listLineItems(open.id);
-        if (lines.data.length !== 1 || lines.data[0]?.price?.id !== priceForAttempt(attemptPlan)) {
+        if (lines.data.length !== 1 || lines.data[0]?.price?.id !== priceForAttempt(attemptPlan) ||
+            open.success_url !== `${attemptOrigin}/dashboard?upgraded=1` || open.cancel_url !== `${attemptOrigin}/pricing`) {
           await expireCheckout(stripe, open.id);
           continue;
         }
@@ -114,6 +116,10 @@ async function checkoutFor(userId: string, plan: PaidPlanId, origin: string) {
         else await expireCheckout(stripe, open.id);
       }
       if (!checkout) {
+        if (attemptOrigin !== origin) {
+          await reserveCheckout(account, plan, origin);
+          continue;
+        }
         // An old session may have completed since the first subscription check.
         if (await liveBillingSubscription(customer, stripe)) continue;
         const metadata = {
@@ -179,7 +185,7 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       throw new AppError("INVALID_BODY", 'Send JSON { plan: "go" | "premium" }.', 400);
     }
-    return NextResponse.json(await checkoutFor(session.userId, parsed.data.plan, request.nextUrl.origin));
+    return NextResponse.json(await checkoutFor(session.userId, parsed.data.plan, billingReturnOrigin()));
   } catch (error) {
     return handleApiError(billingApiError(error));
   }

@@ -2,8 +2,8 @@ import { cookies } from "next/headers";
 import { SESSION_COOKIE, isDurableUserId, verifySessionToken } from "@/lib/auth/session";
 import { PLANS, resolvePlan } from "@/lib/billing/plans";
 import { getBillingAccount, getPlan, type BillingAccount } from "@/lib/billing/store";
-import { liveBillingSubscription, missingStripeCustomer, planForPriceId } from "@/lib/billing/stripe";
-import { isLiveSubscriptionStatus } from "@/lib/billing/stripe-events";
+import { liveBillingSubscription, missingStripeCustomer } from "@/lib/billing/stripe";
+import { isLiveSubscriptionStatus, selectSubscriptionPlanItem } from "@/lib/billing/stripe-events";
 
 type Subscription = {
   state: "live" | "none" | "legacy" | "unknown";
@@ -30,9 +30,8 @@ async function subscriptionFor(account: BillingAccount | null): Promise<Subscrip
   try {
     const live = await liveBillingSubscription(account.customerId);
     if (!live) return NO_SUBSCRIPTION;
-    const items = live.items.data;
-    const item = items.find(({ price }) => planForPriceId(price.id)) ?? items[0];
-    const periodEnd = item?.current_period_end ?? renewsAt;
+    const { item } = selectSubscriptionPlanItem(live.items.data);
+    const periodEnd = item?.renewsAt ?? renewsAt;
     return {
       state: "live",
       status: live.status,

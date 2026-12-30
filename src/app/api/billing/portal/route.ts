@@ -5,7 +5,7 @@ import { AppError, handleApiError } from "@/lib/errors";
 import { requireSession } from "@/lib/auth/guard";
 import { isDurableUserId } from "@/lib/auth/session";
 import { clearBillingCustomer, getBillingAccount } from "@/lib/billing/store";
-import { billingApiError, liveBillingSubscription, missingStripeCustomer, stripeClient } from "@/lib/billing/stripe";
+import { billingApiError, billingReturnOrigin, liveBillingSubscription, missingStripeCustomer, stripeClient } from "@/lib/billing/stripe";
 
 export const runtime = "nodejs";
 
@@ -15,6 +15,13 @@ const portalBody = z.object({
 
 function noBillingAccount() {
   return new AppError("NO_BILLING_ACCOUNT", "Choose a plan to set up billing.", 400);
+}
+
+function isFlowRejection(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { type, param } = error as { type?: string; param?: string };
+  return type === "StripeInvalidRequestError" &&
+    (param == null || param === "flow_data" || param.startsWith("flow_data[") || param.startsWith("flow_data."));
 }
 
 export async function POST(request: NextRequest) {
@@ -31,7 +38,7 @@ export async function POST(request: NextRequest) {
     if (!account?.customerId) throw noBillingAccount();
     const customer = account.customerId;
     const stripe = stripeClient();
-    const returnUrl = `${request.nextUrl.origin}/pricing`;
+    const returnUrl = `${billingReturnOrigin()}/pricing`;
     const flow = parsed.data.flow;
     let flowData: Stripe.BillingPortal.SessionCreateParams.FlowData | undefined;
 
@@ -67,7 +74,7 @@ export async function POST(request: NextRequest) {
         throw noBillingAccount();
       }
       // The portal decides whether the subscription is eligible for a deep link.
-      if (!flowData || !(error instanceof Error) || error.name !== "StripeInvalidRequestError") throw error;
+      if (!flowData || !isFlowRejection(error)) throw error;
       const portal = await stripe.billingPortal.sessions.create(params);
       return NextResponse.json({ url: portal.url });
     }

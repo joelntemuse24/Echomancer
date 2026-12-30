@@ -338,6 +338,23 @@ describe("invoice.paid", () => {
 });
 
 describe("multi-item subscriptions", () => {
+  it.each([false, true])("uses the newest recognized item regardless of order (reversed: %s)", (reverse) => {
+    for (const [oldPrice, newPrice, expected] of [
+      [GO_PRICE, PREMIUM_PRICE, "premium"], [PREMIUM_PRICE, GO_PRICE, "go"],
+    ] as const) {
+      const event = subscriptionEvent("customer.subscription.updated");
+      const items = (event.data.object as { items: { data: Record<string, unknown>[] } }).items;
+      items.data = [
+        { created: 100, price: { id: oldPrice }, current_period_end: 300 },
+        { created: 200, price: { id: newPrice }, current_period_end: 400 },
+      ];
+      if (reverse) items.data.reverse();
+      expect(subscriptionStateFromEvent(event)).toMatchObject({ kind: "set", planId: expected, renewsAt: 400 });
+      items.data.forEach((item) => { item.created = 100; });
+      expect(subscriptionStateFromEvent(event)).toMatchObject({ kind: "hold", planId: null });
+    }
+  });
+
   it("reads the sold price when a second item is present", () => {
     // During a switch an event can briefly hold the old price and its
     // replacement. The sold item decides the plan, not item order.

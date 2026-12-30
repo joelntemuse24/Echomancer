@@ -22,7 +22,10 @@ const goInput = { plan: "go" };
 const price = "price_go_test";
 const checkoutUrl = "https://checkout.stripe.test/session";
 const portalUrl = "https://billing.stripe.test/portal";
-const openSession = { id: "cs_open", status: "open", mode: "subscription", url: checkoutUrl };
+const openSession = {
+  id: "cs_open", status: "open", mode: "subscription", url: checkoutUrl,
+  success_url: "http://localhost:3000/dashboard?upgraded=1", cancel_url: "http://localhost:3000/pricing",
+};
 const missing = Object.assign(new Error("No such customer"), { code: "resource_missing", param: "customer" });
 
 beforeEach(async () => {
@@ -53,11 +56,11 @@ async function seedUser(customerId: string | null, planId: string | null = null)
 }
 
 async function startCheckout(body: unknown = goInput, userId = USER) {
-  return checkout(await buildRequest("/api/billing/checkout", { userId, body }));
+  return checkout(await buildRequest("https://untrusted.example/api/billing/checkout", { userId, body }));
 }
 
 async function startPortal(body: unknown = {}, userId = USER) {
-  return portal(await buildRequest("/api/billing/portal", { userId, body }));
+  return portal(await buildRequest("https://untrusted.example/api/billing/portal", { userId, body }));
 }
 
 describe("POST /api/billing/checkout", () => {
@@ -86,7 +89,7 @@ describe("POST /api/billing/checkout", () => {
       customer: "cus_created_test",
       client_reference_id: USER,
       subscription_data: { metadata: { user_id: USER } },
-      success_url: "http://localhost/dashboard?upgraded=1",
+      success_url: "http://localhost:3000/dashboard?upgraded=1",
     });
     expect(stripe.checkout.sessions.create.mock.calls[0][0]).not.toHaveProperty("payment_method_types");
     expect(stripe.checkout.sessions.create.mock.calls[0][0]).not.toHaveProperty("automatic_tax");
@@ -166,8 +169,19 @@ describe("POST /api/billing/portal", () => {
     expect(await (await startPortal({ flow: "subscription_cancel", subscription: "sub_other" })).json()).toEqual({ url: portalUrl });
     expect(stripe.billingPortal.sessions.create).toHaveBeenCalledWith({
       customer: "cus_portal",
-      return_url: "http://localhost/pricing",
+      return_url: "http://localhost:3000/pricing",
       flow_data: { type: "subscription_cancel", subscription_cancel: { subscription: "sub_owned" } },
+    });
+  });
+
+  it("falls back to the plain portal when Stripe rejects flow_data", async () => {
+    await seedUser("cus_portal");
+    stripe.billingPortal.sessions.create.mockRejectedValueOnce(Object.assign(new Error("Flow unavailable"), {
+      type: "StripeInvalidRequestError", param: "flow_data[type]",
+    }));
+    expect(await (await startPortal({ flow: "payment_method_update" })).json()).toEqual({ url: portalUrl });
+    expect(stripe.billingPortal.sessions.create).toHaveBeenNthCalledWith(2, {
+      customer: "cus_portal", return_url: "http://localhost:3000/pricing",
     });
   });
 

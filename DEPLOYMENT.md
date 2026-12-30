@@ -137,7 +137,9 @@ STRIPE_PRICE_PREMIUM=price_... # Premium, EUR monthly
 Use a consistent set of keys and price IDs per environment. The webhook maps
 prices to plans using the configured IDs. Keep secrets in Vercel and keep
 Preview on test mode with separate billing data: Stripe customer IDs stored by
-Echomancer are mode-specific.
+Echomancer are mode-specific. Set `AUTH_URL` (or `NEXT_PUBLIC_APP_URL`)
+to the deployment’s canonical app origin for all Stripe return URLs. Local
+development defaults to `http://localhost:3000` when neither is set.
 
 Create a Stripe webhook destination at
 `https://echomancer.xyz/api/billing/webhook` for Production, and use the target
@@ -153,7 +155,14 @@ an endpoint reachable by Stripe, pin its API version, and subscribe to:
 
 Use each destination's own signing secret. Monitor delivery failures and alert
 on `[billing] NO_MATCH`: Stripe can receive a 2xx even when an event could not
-be applied to an account.
+be applied to an account. Correct the customer-to-user mapping and resend an
+unmatched event from Stripe; the app does not mark it as processed.
+
+Before cutover, check the records of any known manual grants on accounts with
+Stripe customer, subscription, or event history. If a grant is independently
+confirmed, record its plan and expiry in `billing_grant_plan_id` and
+`billing_grant_renews_at` after the billing schema is initialized. Do not infer
+manual grants from Stripe-owned plan fields alone.
 
 #### Post-merge QA (test mode)
 
