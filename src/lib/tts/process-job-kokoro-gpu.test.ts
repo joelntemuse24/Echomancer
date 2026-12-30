@@ -957,14 +957,14 @@ describe("Kokoro L4 handoff through the real tick", () => {
   });
 
   it("keeps confirmed sections of a gpuRequired book off the hedge clock through the tick", async () => {
-    // Heart (Esther) + ONNX + Fujisaki on is gpuRequired: the CPU fleet
-    // refuses Fujisaki there, so once section 0 confirms the L4 a later
-    // section must run on the normal section clock. A 15s abort would
-    // fail the section with no CPU fallback to catch it.
+    // Arthur + ONNX + Fujisaki on is gpuRequired (#558 keeps Fujisaki on
+    // Arthur only): the CPU fleet refuses Fujisaki there, so once section 0
+    // confirms the L4 a later section must run on the normal section clock.
+    // A 15s abort would fail the section with no CPU fallback to catch it.
     pinOnnx();
     process.env.KOKORO_FUJISAKI = "1";
-    await seedKokoroJob({ provider: "heart" });
-    const cpu = await installCpuAdapter("heart");
+    await seedKokoroJob({ provider: "arthur" });
+    const cpu = await installCpuAdapter("arthur");
     await stubConcat();
     const { gpuCalls } = gpuFetch();
 
