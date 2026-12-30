@@ -5085,7 +5085,7 @@ async function runClaimedTick(
             // 429-starve the opener.
             // A warm-ready L4 is past the cold window. Do not widen CPU
             // lanes to render ahead of the playhead while it is warm.
-                        const full =
+            const full =
               onGpu
                 ? kokoroGpuLaneBudget(maxClaim)
                 : await kokoroLaneBudget();

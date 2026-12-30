@@ -106,6 +106,8 @@ describe("modal extract wake", () => {
       jobKind: "takehome",
     });
     const drains: string[] = [];
+    const finished: string[] = [];
+    const sent: string[] = [];
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const started = Date.now();
     const wake = (id: string) => {
@@ -114,21 +116,63 @@ describe("modal extract wake", () => {
         return { started: [jobId], released: 0 };
       });
     };
-    setExtractFinishedHandler((id) => wake(id));
-    installExtractChildSpawner(() => childThatFinishes([]));
+    setExtractFinishedHandler((id) => {
+      finished.push(id);
+      wake(id);
+    });
+    // A child that stays on the read until the test sends its `done`
+    // message, so the release below can only come through the local
+    // extract-finish handler above — never a manual wake after the fact.
+    let finishExtract = () => {};
+    installExtractChildSpawner(() => {
+      const listeners: ((message: unknown) => void)[] = [];
+      finishExtract = () => {
+        for (const listener of listeners) {
+          listener({ type: "done", requestId: 1, status: "ready", heapMb: 1 });
+        }
+      };
+      return {
+        send(message: unknown) {
+          const body = message as { uploadId?: string };
+          if (body.uploadId) sent.push(body.uploadId);
+          return true;
+        },
+        on(event: string, listener: (message: unknown) => void) {
+          if (event === "message") {
+            listeners.push(listener);
+            queueMicrotask(() => listener({ type: "ready" }));
+          }
+          return this;
+        },
+        once() {
+          return this;
+        },
+        removeAllListeners() {
+          return this;
+        },
+        kill() {
+          return true;
+        },
+      };
+    });
     try {
       await acceptDocumentExtract(uploadId, () => wake(uploadId));
       await vi.waitFor(async () => {
         const row = await getCpuTask(`extract:${uploadId}`);
         expect(row?.status).toBe("claimed");
+        expect(sent).toContain(uploadId);
       });
       expect((await jobRow(jobId))?.status).toBe("waiting");
+      expect(drains).toEqual([]);
       await execute(`UPDATE uploads SET status = 'ready' WHERE id = ?`, [uploadId]);
-      wake(uploadId);
+      // The child's `done` message is the only wake: it runs the
+      // extract-finish handler registered above, which queues the book.
+      finishExtract();
       await vi.waitFor(async () => {
         expect((await jobRow(jobId))?.status).toBe("queued");
         expect(drains).toContain(jobId);
       });
+      expect(finished).toEqual([uploadId]);
       expect(Date.now() - started).toBeLessThan(15_000);
       expect((await jobRow(jobId))?.status).toBe("queued");
       const task = await getCpuTask(`extract:${uploadId}`);

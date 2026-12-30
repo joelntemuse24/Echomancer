@@ -1,44 +1,39 @@
 /**
  * Frozen-script text prep as a CPU task.
  *
- * When `CPU_RUNNER=modal`, the take-home worker does not run chapter
- * resolution, the deterministic clean, or the section pack on its single
- * shared prep thread. It enqueues one `prep` row per dispatch and POSTs it
- * to `echomancer-cpu`; Modal scales one CPU container per dispatch with no
+ * When `CPU_RUNNER=modal`, opening window 0 is packed locally on this
+ * worker (see `buildAndPersistFrozenScript` in `frozen-script.ts`); Modal
+ * runs only the background full pack. `startModalBackgroundPrep` enqueues
+ * one `prep` row at priority `"background"` and POSTs it to
+ * `echomancer-cpu`; Modal scales one CPU container per dispatch with no
  * concurrency ceiling, so N simultaneous book starts dispatch N parallel
- * containers instead of queueing behind one thread.
+ * background containers instead of queueing their full packs on one
+ * worker. When the local opening already holds the whole book, no
+ * background dispatch is made. (The container side still handles an
+ * `"opening"`-priority row in `executePrepTask`, but production dispatch
+ * no longer sends one.)
  *
  * The Turso payload carries only object keys and pack numbers — never the
  * book text. The container downloads `content.txt` and `chapters.json`
- * itself, runs the same prep the local worker thread runs, and writes the
- * result back to object storage:
+ * itself, runs the same prep the local worker runs, and writes the final
+ * `speakable.txt` / `sections.json` pair with the full pack back to object
+ * storage.
  *
- * - the opening dispatch (priority `"opening"`, window 0) writes the
- *   opening sections to a staging pair under the job prefix, or to the
- *   final `speakable.txt` / `sections.json` when the whole book fits the
- *   opening pack;
- * - the background dispatch (priority `"background"`, posted only after
- *   the opening lands) writes the final pair with the full pack.
- *
- * Contabo awaits only the opening dispatch, loads its sections, and starts
- * TTS. The full pack follows through `finishPack`, which polls the
- * background row. Any Modal failure (unavailable, failed row, missing
- * result) throws here and the caller falls back to local off-thread prep,
- * so results never change — the pack is deterministic from the same text.
+ * Contabo does not await the background dispatch to start TTS: the local
+ * opening sections are already in hand. The full pack follows through
+ * `finishPack`, which polls the background row. Any Modal failure
+ * (unavailable, failed row, missing result) falls back to the local
+ * continuation already running for the opening, so results never change —
+ * the pack is deterministic from the same text.
  *
  * The container runs the same structural windowed prep as local prep
- * (`prep-windows.ts`, #553): the opening dispatch runs window 0 through
- * `prepWindow` (front-matter / printed-contents skip included) and writes
- * its speakable/sections to the staging pair plus the seam state the
- * background needs (`finalChapterIndex`, `priorHadContent`, window count)
- * and window 0's chapters doc; the background dispatch recomputes window 0,
+ * (`prep-windows.ts`, #553): the background dispatch recomputes window 0,
  * runs windows 1..K-1 with the chapter offsets carried exactly as the local
  * yielding path does, stitches them with `assembleWindowedResults`, and
  * writes the final pair plus the merged chapters doc. A book that fits one
- * window keeps the single pass: the opening pack is capped at
- * `OPENING_PACK_SECTIONS` sections and only becomes the final pair when it
- * holds the whole book. Opening and final sections are therefore identical
- * to the local worker/yielding prep, windowed or not.
+ * window keeps the single pass. The locally packed opening is the prefix of
+ * that full pack, so opening and final sections are identical to the local
+ * worker/yielding prep, windowed or not.
  */
 
 import { restoreProtectedHeadingBreaks, type ChaptersDocument } from "@/lib/book-chapters";
@@ -234,8 +229,8 @@ export async function dispatchPrepTask(args: {
  * row no container has picked up within that ceiling is not coming: the
  * placement that accepted it is wedged or the container side never ran
  * (for example a test endpoint that answers 202 and executes nothing).
- * Waiting out the full work budget in that state only delayed first audio
- * behind a pack the local path produces identically.
+ * Waiting out the full work budget in that state only delayed the full
+ * pack behind a pack the local path produces identically.
  */
 export const MODAL_CPU_UNCLAIMED_PREP_WAIT_MS = 2_800;
 
@@ -250,8 +245,8 @@ export const MODAL_CPU_UNCLAIMED_PREP_WAIT_MS = 2_800;
  * still queued (never claimed by a container — queued, or placement-
  * claimed but never started), the wait stops once the row has been queued
  * longer than {@link MODAL_CPU_UNCLAIMED_PREP_WAIT_MS} and this returns
- * false, so {@link runModalPrep} throws (opening) or falls back to the
- * local pack (background) instead of polling to the work budget.
+ * false, so `finishPack` in {@link startModalBackgroundPrep} falls back to
+ * the local continuation instead of polling to the work budget.
  */
 export async function awaitPrepTask(
   taskId: string,
