@@ -1,0 +1,10 @@
+✓ Created objects.
+├── ✓ Uploaded /workspace/ech216/ech216-src/modal/cpu_worker.py
+├── ✓ Uploaded /workspace/ech216/ech216-src
+├── ✓ Created Function work.
+└── ✓ Created Function run
+    └── https://ntemusejoel--echomancer-cpu-run.us-east.modal.run 
+        (unauthenticated)
+✓ App deployed in 211.592s! 🎉
+
+View Deployment: https://modal.com/apps/ntemusejoel/main/deployed/echomancer-cpu

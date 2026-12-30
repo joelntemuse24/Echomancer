@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { targets } from './changed-targets.mjs';
-import { modalEndpoint, publish, smokeModal } from './publish.mjs';
+import { modalDeploymentSkipped, modalEndpoint, publish, smokeModal } from './publish.mjs';
 
 const target = (id) => targets.find((row) => row.id === id);
 const sha = 'a'.repeat(40);
@@ -57,6 +57,108 @@ test('rejects unrelated, ambiguous, and unsafe Modal endpoints', () => {
   ]) assert.throws(() => modalEndpoint(`Created web endpoint for Speaker.speak => ${url}`, target('sowell')), /unique Modal HTTPS/);
   assert.throws(() => modalEndpoint(`Created web endpoint for Impostor.speak => ${sowellURL}`, target('sowell')), /unique Modal HTTPS/);
   assert.throws(() => modalEndpoint(`Created web endpoint for Speaker.speak => ${sowellURL}\nCreated web endpoint for Speaker.speak => ${sowellURL.replace('demo', 'another')}`, target('sowell')), /unique Modal HTTPS/);
+});
+
+const cpuTreeLog = readFileSync(new URL('./fixtures/modal-deploy-cpu-1.6.1.log', import.meta.url), 'utf8');
+const omniTreeLog = readFileSync(new URL('./fixtures/modal-deploy-omnivoice-1.6.1.log', import.meta.url), 'utf8');
+
+test('extracts endpoints from real Modal 1.6.1 tree output using regional hosts', () => {
+  assert.equal(
+    modalEndpoint(cpuTreeLog, target('cpu')),
+    'https://ntemusejoel--echomancer-cpu-run.us-east.modal.run',
+  );
+  assert.equal(
+    modalEndpoint(omniTreeLog, target('omnivoice')),
+    'https://ntemusejoel--echomancer-omnivoice-omnivoiceworker-synthe-6a9e54.us-east.modal.run',
+  );
+  // ANSI colour codes inside the tree, the method, and the URL are stripped
+  // before parsing, including a code interrupting the URL mid-token.
+  const ansiCpu = cpuTreeLog
+    .replace('Created Function run', '\x1b[35mCreated Function run\x1b[0m')
+    .replace('echomancer-cpu-run.us-east', 'echomancer-cpu-\x1b[0mrun.us-east');
+  assert.equal(modalEndpoint(ansiCpu, target('cpu')), 'https://ntemusejoel--echomancer-cpu-run.us-east.modal.run');
+  const ansiOmni = omniTreeLog
+    .replace('OmniVoiceWorker.synthesize_batch -> ', '\x1b[35mOmniVoiceWorker.synthesize_batch\x1b[0m -> ')
+    .replace('omnivoiceworker-synthe-6a9e54.', 'omnivoiceworker-synthe-\x1b[0m6a9e54.');
+  assert.equal(
+    modalEndpoint(ansiOmni, target('omnivoice')),
+    'https://ntemusejoel--echomancer-omnivoice-omnivoiceworker-synthe-6a9e54.us-east.modal.run',
+  );
+});
+
+test('extracts Modal 1.6.1 tree endpoints for class methods and wrapped regional URLs', () => {
+  const sowellRegional = 'https://demo--echomancer-sowell-speaker-speak.eu-west.modal.run';
+  assert.equal(modalEndpoint([
+    '└── ✓ Created Function Speaker.*.',
+    '    └── Speaker.speak ->',
+    `        ${sowellRegional} (unauthenticated)`,
+  ].join('\n'), target('sowell')), sowellRegional);
+  // Unwrapped: method, arrow, and URL on one line.
+  assert.equal(modalEndpoint(
+    `└── ✓ Created Function Speaker.speak -> ${sowellRegional} (unauthenticated)`,
+    target('sowell'),
+  ), sowellRegional);
+  const gpuRegional = 'https://demo--echomancer-kokoro-gpu-gpuspeaker-speak.us-west.modal.run';
+  assert.equal(modalEndpoint([
+    '└── ✓ Created Function GpuSpeaker.*.',
+    '    └── GpuSpeaker.speak -> ',
+    '        https://demo--echomancer-kokoro-gpu-gpuspeaker-speak.',
+    '        us-west.modal.run (unauthenticated)',
+  ].join('\n'), target('kokoro_gpu')), gpuRegional);
+  // A plain function whose URL wraps at the region dot on its child line.
+  assert.equal(modalEndpoint([
+    '└── ✓ Created Function run',
+    '    └── https://demo--echomancer-cpu-run.',
+    '        us-east.modal.run (unauthenticated)',
+  ].join('\n'), target('cpu')), 'https://demo--echomancer-cpu-run.us-east.modal.run');
+  // The older web format still accepts a regional host.
+  assert.equal(modalEndpoint(
+    `Created web endpoint for Speaker.speak => ${sowellRegional}`,
+    target('sowell'),
+  ), sowellRegional);
+});
+
+test('rejects unsafe or ambiguous regional Modal endpoints in tree output', () => {
+  const regional = (url) => [
+    '└── ✓ Created Function Speaker.*.',
+    '    └── Speaker.speak -> ',
+    `        ${url} (unauthenticated)`,
+  ].join('\n');
+  for (const url of [
+    'http://demo--echomancer-sowell-speaker-speak.us-east.modal.run',
+    `${sowellURL.replace('.modal.run', '.us-east.modal.run')}.evil.example`,
+    'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run@evil.example',
+    'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run/audio',
+    'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run?query=1',
+    'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run#frag',
+    'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run:443',
+    'https://demo--wrong-speaker-speak.us-east.modal.run',
+    'https://demo--echomancer-sowell-speaker-speak.us-east.extra.modal.run',
+    'https://demo--echomancer-sowell-speaker-speak.us_east.modal.run',
+  ]) assert.throws(() => modalEndpoint(regional(url), target('sowell')), /unique Modal HTTPS/, url);
+  // A regional URL under the wrong displayed method does not count.
+  assert.throws(() => modalEndpoint(regional(sowellURL.replace('.modal.run', '.us-east.modal.run')).replace('Speaker.speak', 'Other.speak'), target('sowell')), /unique Modal HTTPS/);
+  // A first label over the 63-character DNS limit is refused even regionally.
+  const oversized = `https://longerworkspace--echomancer-omnivoice-omnivoiceworker-synthesize-batch.us-east.modal.run`;
+  assert.throws(() => modalEndpoint([
+    '└── ✓ Created Function OmniVoiceWorker.*.',
+    '    └── OmniVoiceWorker.synthesize_batch ->',
+    `        ${oversized} (unauthenticated)`,
+  ].join('\n'), target('omnivoice')), /unique Modal HTTPS/);
+  // Two different valid regional URLs for the same method are ambiguous.
+  const other = 'https://another--echomancer-sowell-speaker-speak.us-east.modal.run';
+  const first = 'https://demo--echomancer-sowell-speaker-speak.us-east.modal.run';
+  assert.throws(() => modalEndpoint(`${regional(first)}\n${regional(other)}`, target('sowell')), /unique Modal HTTPS/);
+  // The same URL repeated is not ambiguous.
+  assert.equal(modalEndpoint(`${regional(first)}\n${regional(first)}`, target('sowell')), first);
+});
+
+test('detects a skipped no-changes Modal deploy from cleaned output only', () => {
+  assert.equal(modalDeploymentSkipped(omniTreeLog), true);
+  assert.equal(modalDeploymentSkipped(cpuTreeLog), false);
+  assert.equal(modalDeploymentSkipped('✓ Deployment skipped: \x1b[33mno changes detected!\x1b[0m ⏭️'), true);
+  assert.equal(modalDeploymentSkipped('✓ App deployed in 10s!'), false);
+  assert.equal(modalDeploymentSkipped(undefined), false);
 });
 
 test('Modal smoke stays on one validated URL, retries startup and busy, and sends warm-only requests', async () => {
@@ -249,4 +351,73 @@ test('Modal includes the full tag and refuses to smoke a mismatched live tag', a
     },
     live: () => ({ version: 'v12', tag: sha.slice(0, 7) }),
   }), /tag did not match/);
+});
+
+test('a non-skipped Modal 1.6.1 deploy still requires the live tag to match', async () => {
+  const opts = helpers({ DEPLOY_DRY_RUN: 'false', MODAL_TOKEN_ID: 'test', MODAL_TOKEN_SECRET: 'test', MODAL_CPU_TOKEN: 'test' });
+  let smoked = false;
+  await assert.rejects(publish(target('cpu'), {
+    ...opts,
+    command: (exe, args) => exe === 'git' ? opts.command(exe, args) : cpuTreeLog,
+    live: () => ({ version: 'v12', tag: 'b'.repeat(40) }),
+    fetcher: () => { smoked = true; return assert.fail('must not smoke a mismatched tag'); },
+  }), /Provider deployment verification timed out after 60s: live Modal tag did not match DEPLOY_SHA/);
+  assert.equal(smoked, false);
+});
+
+test('Modal deploy skipped for no changes keeps the live version and still smokes the parsed endpoint', async () => {
+  const opts = helpers({ DEPLOY_DRY_RUN: 'false', MODAL_TOKEN_ID: 'test', MODAL_TOKEN_SECRET: 'test', OMNIVOICE_TOKEN: 'test-token' });
+  const summaries = [];
+  const warmed = [];
+  await publish(target('omnivoice'), {
+    ...opts,
+    command: (exe, args, options) => {
+      if (exe === 'git') return opts.command(exe, args);
+      assert.equal(exe, 'modal');
+      assert.deepEqual(args, ['deploy', '--name', 'echomancer-omnivoice', '--tag', sha, 'modal/omnivoice_worker.py']);
+      assert.equal(options.env.OMNIVOICE_TOKEN, undefined);
+      return omniTreeLog;
+    },
+    // The live tag is an older commit Modal did not replace with this deploy.
+    live: () => ({ version: 'v42', tag: '0097ae6'.padEnd(40, '0') }),
+    fetcher: async (url, options) => {
+      warmed.push([url, options.headers.authorization, JSON.parse(options.body)]);
+      return Response.json({ ok: true, warm: true });
+    },
+    summarize: (text) => summaries.push(text),
+  });
+  assert.deepEqual(warmed, [[
+    'https://ntemusejoel--echomancer-omnivoice-omnivoiceworker-synthe-6a9e54.us-east.modal.run',
+    'Bearer test-token',
+    { warm: true },
+  ]]);
+  assert.match(summaries.join('\n'), /Modal reported no changes, so the live version was kept\./);
+});
+
+test('Modal deploy failures report the safe command category without raw CLI output', async () => {
+  const base = helpers({ DEPLOY_DRY_RUN: 'false', MODAL_TOKEN_ID: 'test', MODAL_TOKEN_SECRET: 'test', MODAL_CPU_TOKEN: 'test' });
+  const secret = 'ak-secretfixturetoken';
+  for (const [thrown, expected] of [
+    [Object.assign(new Error(`modal exploded with ${secret}`), { category: 'CLI error', exitCode: 1, stderr: secret }), /Modal deploy failed: CLI error \(exit 1\)\./],
+    [Object.assign(new Error(`modal exploded with ${secret}`), { status: 1, stderr: `${secret} token expired` }), /Modal deploy failed: authentication error \(exit 1\)\./],
+    [Object.assign(new Error(`modal exploded with ${secret}`), { code: 'ENOENT', stderr: secret }), /Modal deploy failed: CLI setup error\./],
+  ]) {
+    const summaries = [];
+    const reports = [];
+    let time = 0;
+    await assert.rejects(publish(target('cpu'), {
+      ...base,
+      now: () => time,
+      pause: async (ms) => { time += ms; },
+      command: (exe, args) => {
+        if (exe === 'git') return base.command(exe, args);
+        throw thrown;
+      },
+      live: () => ({ version: 'v1', tag: sha }),
+      report: (line) => reports.push(line),
+      summarize: (text) => summaries.push(text),
+    }), expected);
+    assert.equal(summaries.join('\n').includes(secret), false);
+    assert.equal(reports.join('\n').includes(secret), false);
+  }
 });

@@ -71,7 +71,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - run: npm ci --prefix workers/extract
-      - run: python -m pip install modal==1.6.1
+      - run: python -m pip install -r modal/requirements-deploy.txt
       - name: Calculate the service deployment plan
         id: plan
         env:
@@ -113,7 +113,7 @@ jobs:
           python-version: '3.12'
       - if: env.DEPLOY_TARGET == 'cpu'
         run: npm ci
-      - run: python -m pip install modal==1.6.1
+      - run: python -m pip install -r modal/requirements-deploy.txt
       - name: Recheck live baseline under the deploy lock
         id: recheck
         env:

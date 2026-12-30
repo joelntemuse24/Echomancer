@@ -311,6 +311,13 @@ review the dry-run job summary before dispatching a live run.
   just that app and overrides change detection. For a live dispatch, also
   set `dry_run: false` explicitly after reviewing the dry run. The final
   baseline check can still skip a run if a newer commit is already deployed.
+- Modal jobs install `modal/requirements-deploy.txt` (`modal==1.6.1`,
+  `fastapi[standard]==0.115.6`, `numpy==1.26.4`) before planning or deploying.
+  `modal deploy` imports the worker module on the runner, so the CPU, Sowell,
+  and Kokoro GPU workers need `fastapi` and OmniVoice needs `numpy` there, not
+  just inside the Modal image. A deploy that Modal reports as skipped because
+  nothing changed keeps the live version (its tag is not rewritten) and still
+  parses the regional `<label>.<region>.modal.run` endpoint for the smoke test.
 - Sowell production uses `KOKORO_RUNTIME=onnx` and `KOKORO_STREAMS=4`.
   Leave `DREW_ONNX_DIR` and `ARTHUR_ONNX_DIR` unset in production so the
   app reads its default export locations. The client runtime and stream
@@ -419,6 +426,9 @@ sha=$(git rev-parse HEAD)
 
 # Cloudflare Extract (with the Cloudflare deploy credentials above)
 npm ci && npm ci --prefix workers/extract && npm run extract:deploy -- --tag "$sha" --message "$sha"
+
+# Modal (every target below imports fastapi and/or numpy on this machine)
+python -m pip install -r modal/requirements-deploy.txt
 
 # Modal CPU
 modal deploy modal/cpu_worker.py --tag "$sha"
