@@ -1,6 +1,6 @@
-"""CPU workers on Modal: extract, section master, local Whisper, final concat,
-and the OmniVoice clone reference cut (Cohere Transcribe 2 Nano, baked into
-the image).
+"""CPU workers on Modal: extract, text prep, section master, local Whisper,
+final concat, and the OmniVoice clone reference cut (Cohere Transcribe 2
+Nano, baked into the image).
 
 This is a separate app from OmniVoice and Kokoro. Deploying it does not
 reset the GPU autoscaler. There is no GPU on this app.
@@ -45,10 +45,12 @@ spawned function, so cancelling the HTTP input does not cancel the work.
 
 Extract does not start a new Node process per task. The container keeps
 one `cpu-once.ts --serve` process and sends it the task id. Master,
-concat, whisper, and the reference cut still spawn `cpu-once.ts <taskId>`
-and wait for that process to exit. A `{"warm": true}` body starts the
-extract process so the next extract on this container does not pay the
-tsx load. `min_containers` stays 0.
+prep, concat, whisper, and the reference cut still spawn
+`cpu-once.ts <taskId>` and wait for that process to exit. A
+`{"warm": true}` body starts the extract process so the next extract on
+this container does not pay the tsx load. `min_containers` stays 0.
+There is no concurrency ceiling here: Modal scales one container per
+placed task (prep dispatches included) to the workspace account limit.
 
 Secret `echomancer-cpu` (create it in Modal; do not commit the values):
     TURSO_DATABASE_URL, TURSO_AUTH_TOKEN
