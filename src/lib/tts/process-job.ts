@@ -452,14 +452,15 @@ export function sectionAttemptBudgetMs(providerId: string, text: string): number
  * cap. A confirmed L4 keeps the ordinary section clock.
  *
  * This long budget is kept ONLY when `gpuRequired` is true — the CPU fleet
- * cannot speak the voice, so there is no fallback to fail over to. When
- * CPU can serve the book, an unconfirmed (hedged) or confirmed L4 attempt
- * uses the tight {@link kokoroGpuHedgeTimeoutMs} clock instead: a warm L4
- * renders in well under a second and a healthy cold restore in a few
- * seconds, so waiting 95–150 s only stalls live playback behind a hung
- * GPU POST. The hedged section races CPU concurrently (see the Kokoro
- * pool), so the CPU take lands in milliseconds-to-seconds while the GPU
- * verdict is still out.
+ * cannot speak the voice, so there is no fallback to fail over to. A
+ * confirmed `gpuRequired` attempt keeps the ordinary section clock (this
+ * helper with `l4ConfirmedThisTick` set). When CPU can serve the book, an
+ * unconfirmed (hedged) or confirmed L4 attempt uses the tight
+ * {@link kokoroGpuHedgeTimeoutMs} clock instead: a warm L4 renders in well
+ * under a second and a healthy cold restore in a few seconds, so waiting
+ * 95–150 s only stalls live playback behind a hung GPU POST. The hedged
+ * section races CPU concurrently (see the Kokoro pool), so the CPU take
+ * lands in milliseconds-to-seconds while the GPU verdict is still out.
  */
 export const KOKORO_GPU_COLD_RESTORE_BUDGET_MS = 150_000;
 
@@ -476,6 +477,43 @@ export function kokoroGpuSectionAttemptBudgetMs(
   const floor = Math.max(budgetMs, KOKORO_GPU_COLD_RESTORE_BUDGET_MS);
   if (deadlineMs == null) return floor;
   return Math.max(floor, deadlineMs - now);
+}
+
+/**
+ * Wall clock for one synthesis attempt, L4 or not.
+ *
+ * The tight {@link kokoroGpuHedgeTimeoutMs} clock applies only when the
+ * CPU fleet can serve the same voice (`kokoroGpuRequired` is false): a
+ * stalled or aborted L4 attempt there fails over to CPU. A `gpuRequired`
+ * attempt has no fallback, so it keeps its existing budget — the
+ * cold-restore budget while unconfirmed (`kokoroGpuColdRestore`), the
+ * ordinary section clock once confirmed. This mirrors the pool-side
+ * lifecycle budget in `renderSection`, which gates the hedge clock on
+ * `!gpuRequired` the same way.
+ */
+export function kokoroGpuAttemptBudgetMs(args: {
+  text: string;
+  providerId: string;
+  kokoroGpuOnly?: boolean;
+  /** True when CPU cannot serve this voice and the book must stay on the L4. */
+  kokoroGpuRequired?: boolean;
+  /** True until this tick has stored an L4 take (`gpuRequired` books only). */
+  kokoroGpuColdRestore?: boolean;
+  deadlineMs?: number;
+  now?: number;
+}): number {
+  if (!args.kokoroGpuOnly) {
+    return sectionAttemptBudgetMs(args.providerId, args.text);
+  }
+  if (args.kokoroGpuRequired) {
+    return kokoroGpuSectionAttemptBudgetMs(
+      args.text,
+      !args.kokoroGpuColdRestore,
+      args.deadlineMs,
+      args.now
+    );
+  }
+  return kokoroGpuHedgeTimeoutMs(args.text);
 }
 
 function fishAttemptBudgetMs(chars: number): number {
@@ -3654,7 +3692,9 @@ async function runClaimedTick(
       /**
        * Released as soon as the L4 attempt ends, before any CPU fallback.
        * Holding the slot through that fallback would park an L4 lane this
-       * section is no longer using.
+       * section is no longer using. `renderSection` releases it at most
+       * once per attempt, so callers do not need their own guard for the
+       * hedge's early CPU-win release plus the GPU promise's `finally`.
        */
       releaseKokoroGpu?: () => void,
       openingPremastered?: boolean,
@@ -3755,6 +3795,19 @@ async function runClaimedTick(
         slotReleased = true;
         await capacitySlot?.release();
       };
+      // Release the L4 fleet slot at most once for this attempt. The hedge
+      // CPU-win path releases early while the GPU promise is still
+      // settling; that promise's `finally` releases again (and the pool's
+      // own finally does too). The pool's release is already guarded, but
+      // this wrapper makes the `releaseKokoroGpu` contract idempotent for
+      // any release function a caller hands in, so a second call can never
+      // free another lane's slot.
+      let kokoroGpuReleased = false;
+      const releaseKokoroGpuOnce = () => {
+        if (kokoroGpuReleased) return;
+        kokoroGpuReleased = true;
+        releaseKokoroGpu?.();
+      };
       // True when the mastering half now owns the lease cover and the
       // segment write. The caller must run `store` or the cover leaks.
       let handedOff = false;
@@ -3837,6 +3890,10 @@ async function runClaimedTick(
             // The long cold-restore wait (no abort clock) is kept only
             // when the CPU fleet cannot speak this voice. Otherwise the
             // L4 attempt uses the tight hedge timeout and fails over.
+            // `kokoroGpuRequired` carries the same gate into
+            // `synthesizeSection`, so a confirmed `gpuRequired` attempt
+            // keeps the normal section clock instead of the hedge clock.
+            kokoroGpuRequired: gpuRequired,
             kokoroGpuColdRestore:
               kokoroGpu && !gpuConfirmedThisTick && gpuRequired,
           };
@@ -3890,7 +3947,7 @@ async function runClaimedTick(
               .then(noteGpuResult)
               .catch((err) => noteGpuResult(hedgeFailure(err)))
               .finally(() => {
-                releaseKokoroGpu?.();
+                releaseKokoroGpuOnce();
                 onKokoroGpuHedgeSettled?.();
               });
             const cpuPromise = (async (): Promise<
@@ -3959,7 +4016,7 @@ async function runClaimedTick(
               synthesized = gpuTake;
             } else if (winner.side === "cpu" && cpuTake?.ok) {
               gpuAbort.abort();
-              releaseKokoroGpu?.();
+              releaseKokoroGpuOnce();
               synthesized = cpuTake;
               if (gpuFailure) {
                 gpuHardMiss = true;
@@ -4000,7 +4057,7 @@ async function runClaimedTick(
             } finally {
               // Free the fleet slot as soon as the L4 attempt ends, including
               // a throw, so a CPU fallback does not park an L4 lane.
-              releaseKokoroGpu?.();
+              releaseKokoroGpuOnce();
             }
           }
           if (synthesized.ok) {
@@ -6311,6 +6368,8 @@ async function synthesizeChecked(
     omnivoiceReferencePace?: number | null;
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
+    /** True when CPU cannot serve this voice (`gpuRequired` in the tick). */
+    kokoroGpuRequired?: boolean;
     kokoroGpuColdRestore?: boolean;
     abortSignal?: AbortSignal;
     studioSpeed?: number | null;
@@ -6391,6 +6450,8 @@ async function synthesizeSettled(
     clonePin?: CloneProviderChoice | null;
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
+    /** True when CPU cannot serve this voice (`gpuRequired` in the tick). */
+    kokoroGpuRequired?: boolean;
     kokoroGpuColdRestore?: boolean;
     abortSignal?: AbortSignal;
     studioSpeed?: number | null;
@@ -6583,6 +6644,14 @@ async function synthesizeSection(args: {
   /** Speak this section on the Kokoro L4 only. A miss falls back to CPU. */
   kokoroGpuOnly?: boolean;
   /**
+   * True when CPU cannot serve this voice and the book must stay on the
+   * L4 (`gpuRequired` in the tick). Such an attempt keeps the
+   * cold-restore budget while unconfirmed and the normal section clock
+   * once confirmed, instead of the tight hedge clock that only applies
+   * when CPU can serve the voice.
+   */
+  kokoroGpuRequired?: boolean;
+  /**
    * True until this tick has stored an L4 take. The first attempt then
    * keeps the cold-restore budget instead of the short section clock.
    */
@@ -6735,16 +6804,21 @@ async function synthesizeSection(args: {
     }
   }
 
-  // L4 attempts that are not on the long cold-restore path (that path is
-  // only for `gpuRequired` books, where CPU cannot serve) use the tight
-  // hedge clock, so a stalled GPU attempt fails over instead of holding
-  // its section — and the playhead — for 95 s or more.
+  // The tight hedge clock applies only when CPU can serve the voice
+  // (`kokoroGpuRequired` false), so a stalled GPU attempt fails over
+  // instead of holding its section — and the playhead — for 95 s or
+  // more. A `gpuRequired` attempt keeps the cold-restore budget while
+  // unconfirmed and the normal section clock once confirmed, matching
+  // the pool-side lifecycle budget's `!gpuRequired` gate.
   const attemptBudgetMs = () =>
-    args.kokoroGpuOnly
-      ? args.kokoroGpuColdRestore
-        ? kokoroGpuSectionAttemptBudgetMs(synthText, false, args.deadlineMs)
-        : kokoroGpuHedgeTimeoutMs(synthText)
-      : sectionAttemptBudgetMs(args.provider.id, synthText);
+    kokoroGpuAttemptBudgetMs({
+      text: synthText,
+      providerId: args.provider.id,
+      kokoroGpuOnly: args.kokoroGpuOnly,
+      kokoroGpuRequired: args.kokoroGpuRequired,
+      kokoroGpuColdRestore: args.kokoroGpuColdRestore,
+      deadlineMs: args.deadlineMs,
+    });
   const maxAttempts =
     args.localOpenerOnly || args.kokoroGpuOnly
       ? 1
@@ -6872,14 +6946,18 @@ async function synthesizeSection(args: {
           const remainingMs = args.deadlineMs == null ? budgetMs : Math.min(budgetMs, args.deadlineMs - Date.now());
           if (remainingMs <= 0) throw new Error("qa regeneration budget");
           // Only the required cold-restore path (CPU cannot serve the
-          // voice) is not aborted by this clock: Modal keeps a queued
-          // input after the client disconnects, and a later POST renders
-          // the same section again, so there the open request stays
-          // joinable for the next tick. Every other L4 attempt — hedged
-          // or confirmed — runs on the tight hedge clock and fails over
-          // to CPU instead of stalling playback.
+          // voice, still unconfirmed) is not aborted by this clock:
+          // Modal keeps a queued input after the client disconnects, and
+          // a later POST renders the same section again, so there the
+          // open request stays joinable for the next tick. Every other
+          // L4 attempt is aborted at its attempt budget: the tight hedge
+          // clock when CPU can serve the voice (fail over instead of
+          // stalling playback), the normal section clock for a confirmed
+          // `gpuRequired` attempt, which has no fallback to fail over to.
           const timeoutSignal =
-            args.kokoroGpuOnly && args.kokoroGpuColdRestore
+            args.kokoroGpuOnly &&
+            args.kokoroGpuRequired &&
+            args.kokoroGpuColdRestore
               ? undefined
               : AbortSignal.timeout(remainingMs);
           const signal = args.abortSignal

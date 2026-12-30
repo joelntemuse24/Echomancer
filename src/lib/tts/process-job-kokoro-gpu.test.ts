@@ -890,6 +890,111 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(kokoroGpuHedgeTimeoutMs("a".repeat(700))).toBe(15_000);
   });
 
+  it("does not give a gpuRequired confirmed L4 attempt the 15s hedge clock", async () => {
+    const {
+      KOKORO_GPU_HEDGE_TIMEOUT_MS,
+      kokoroGpuAttemptBudgetMs,
+      kokoroGpuSectionAttemptBudgetMs,
+      sectionAttemptBudgetMs,
+    } = await import("@/lib/tts/process-job");
+    const text = "a".repeat(350);
+    const now = 1_000_000;
+    // Confirmed + gpuRequired (CPU cannot serve): the ordinary section
+    // clock, not the hedge clock — a 15s abort there has no fallback.
+    expect(
+      kokoroGpuAttemptBudgetMs({
+        text,
+        providerId: "heart",
+        kokoroGpuOnly: true,
+        kokoroGpuRequired: true,
+        kokoroGpuColdRestore: false,
+        deadlineMs: now + 480_000,
+        now,
+      })
+    ).toBe(sectionAttemptBudgetMs("drew", text));
+    expect(sectionAttemptBudgetMs("drew", text)).toBe(95_000);
+    expect(
+      kokoroGpuAttemptBudgetMs({
+        text,
+        providerId: "heart",
+        kokoroGpuOnly: true,
+        kokoroGpuRequired: true,
+        kokoroGpuColdRestore: false,
+        deadlineMs: now + 480_000,
+        now,
+      })
+    ).not.toBe(KOKORO_GPU_HEDGE_TIMEOUT_MS);
+    // Unconfirmed + gpuRequired: the cold-restore budget.
+    expect(
+      kokoroGpuAttemptBudgetMs({
+        text,
+        providerId: "heart",
+        kokoroGpuOnly: true,
+        kokoroGpuRequired: true,
+        kokoroGpuColdRestore: true,
+        deadlineMs: now + 480_000,
+        now,
+      })
+    ).toBe(kokoroGpuSectionAttemptBudgetMs(text, false, now + 480_000, now));
+    // CPU can serve: the tight hedge clock, confirmed or not.
+    expect(
+      kokoroGpuAttemptBudgetMs({
+        text,
+        providerId: "drew",
+        kokoroGpuOnly: true,
+        kokoroGpuRequired: false,
+        kokoroGpuColdRestore: false,
+      })
+    ).toBe(KOKORO_GPU_HEDGE_TIMEOUT_MS);
+    // Not an L4 attempt at all: the provider's section clock.
+    expect(
+      kokoroGpuAttemptBudgetMs({ text, providerId: "drew" })
+    ).toBe(sectionAttemptBudgetMs("drew", text));
+  });
+
+  it("keeps confirmed sections of a gpuRequired book off the hedge clock through the tick", async () => {
+    // Heart (Esther) + ONNX + Fujisaki on is gpuRequired: the CPU fleet
+    // refuses Fujisaki there, so once section 0 confirms the L4 a later
+    // section must run on the normal section clock. A 15s abort would
+    // fail the section with no CPU fallback to catch it.
+    pinOnnx();
+    process.env.KOKORO_FUJISAKI = "1";
+    await seedKokoroJob({ provider: "heart" });
+    const cpu = await installCpuAdapter("heart");
+    await stubConcat();
+    const { gpuCalls } = gpuFetch();
+
+    const seen: number[] = [];
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms: number) => {
+        seen.push(Number(ms));
+        return realTimeout(ms);
+      });
+    const { processTakehomeTick, KOKORO_GPU_HEDGE_TIMEOUT_MS } =
+      await import("@/lib/tts/process-job");
+    try {
+      await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(cpu.calls).toHaveLength(0);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(gpuSections).toContain(0);
+    expect(gpuSections.some((index) => index > 0)).toBe(true);
+    // No attempt was put on the 15s hedge clock, and the confirmed
+    // sections ran on a longer (normal section) clock.
+    expect(seen).not.toContain(KOKORO_GPU_HEDGE_TIMEOUT_MS);
+    expect(seen.some((ms) => ms > KOKORO_GPU_HEDGE_TIMEOUT_MS)).toBe(true);
+  });
+
   it("skips Drew on the local opener by default (no two-stage ONNX), unless opted in", async () => {
     const { kokoroLocalOpenerEnvSkipReason } =
       await import("@/lib/tts/kokoro-local-opener");
