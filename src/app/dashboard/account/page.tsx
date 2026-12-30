@@ -11,7 +11,7 @@ export default function AccountPage() {
       <div className="mx-auto max-w-lg pt-6" aria-busy="true">
         <h1
           className="font-serif text-5xl tracking-tight text-foreground"
-          style={{ fontWeight: 300 }}
+          style={{ fontWeight: 400 }}
         >
           {NAV.account}
         </h1>

@@ -67,7 +67,7 @@ function page(title, body, style, js) {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${title}</title>
   <style>
-    html, body { margin: 0; background: #0a0a0a; color: #f5f5f5; font-family: "Cormorant Garamond", Georgia, serif; }
+    html, body { margin: 0; background: #0a0a0a; color: #f5f5f5; font-family: "EB Garamond", Georgia, serif; }
     button { font: inherit; font-size: 12px; letter-spacing: 0.01em; color: #f5f5f5; background: none; border: 1px solid #444; border-radius: 6px; padding: 8px 12px; margin: 0 4px 8px 0; }
     p { text-align: center; font-size: 12px; letter-spacing: 0.01em; }
     ${style}
