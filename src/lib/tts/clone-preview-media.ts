@@ -1,9 +1,13 @@
 /**
- * Cookie-free URL for one clone's stored preview MP3.
+ * Signed URL for one clone's stored preview MP3.
  *
  * The voices list checks ownership, then hands out this URL. The bytes
- * route checks the signature and nothing else: no session, no cookie, so
- * the edge can cache the response. The path is confined to
+ * route checks the signature, then requires the caller's session and
+ * confirms that session still owns the clone and the clone is not deleted
+ * before streaming. Same-origin `<audio>` requests send the session
+ * cookie, so the owner's picker keeps working; a shared or forwarded URL
+ * gets nothing without that session. Responses are `private, no-store`,
+ * never a shared or CDN cache entry. The path is confined to
  * `previews/clones/<id>/<hash>.mp3`. A signature over any other key is
  * rejected.
  *
@@ -11,10 +15,10 @@
  * `INTERNAL_JOB_SECRET` when that is unset. Production already has one of
  * those, so this URL does not need a new env var. The prefix below keeps
  * the MAC distinct from a session cookie. The signature does not carry an
- * expiry. A full-file response may be cached for a year, so rotating the
- * secret makes a new fetch fail while a copy already in a browser or the
- * CDN can remain until that max-age. Bump `MEDIA_PREFIX` to invalidate new
- * fetches the same way. Only this caller's own preview keys are signed.
+ * expiry; the session and ownership checks are re-run on every fetch, so
+ * deleting the voice (which also removes its preview objects) cuts the
+ * URL off regardless. Bump `MEDIA_PREFIX` to invalidate outstanding
+ * signatures. Only this caller's own preview keys are signed.
  */
 
 import { createHmac, timingSafeEqual } from "crypto";
@@ -26,8 +30,6 @@ const MEDIA_PREFIX = "echomancer-clone-preview-v1";
 
 /** `~` is not part of base64url, so the path segment has no file extension. */
 const TOKEN_SEPARATOR = "~";
-
-export const CLONE_PREVIEW_MEDIA_CACHE = "public, max-age=31536000, immutable";
 
 const PREVIEW_OBJECT_PATH =
   /^previews\/clones\/[A-Za-z0-9_-]{1,80}\/[a-f0-9]{32}\.mp3$/;

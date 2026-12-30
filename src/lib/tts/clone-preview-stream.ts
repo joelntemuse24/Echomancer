@@ -2,11 +2,14 @@
  * Stream a stored clone preview. The body is not buffered first: headers
  * go out once the opening bytes show the object is audio.
  *
- * A full read (`bytes=0-` or no Range) is a 200 the CDN may keep. Any other
- * range is a 206 the CDN must not store: a Safari `bytes=0-1` probe cached
- * as this URL's body would be the clip for a year. Chrome's media element
- * still needs `Cache-Control` to allow a private slice; `no-store` on that
- * header is what makes the element fail. The CDN headers are the no-store.
+ * Every response is private: a full read (`bytes=0-` or no Range) is a 200
+ * the caller's browser may keep under its own cache headers, and any other
+ * range is a 206 slice. Shared and CDN caches never store either form — a
+ * Safari `bytes=0-1` probe cached as this URL's body would otherwise serve
+ * two bytes as the clip. Chrome's media element still needs a permissive
+ * private `Cache-Control` to allow a slice; the CDN headers carry the
+ * `no-store`. The signed-token route tightens `Cache-Control` itself to
+ * `private, no-store` on top of these headers.
  */
 
 import { createHash } from "crypto";
@@ -14,7 +17,6 @@ import { createHash } from "crypto";
 import { RangeNotSatisfiableError, singleByteRangeHeader } from "@/lib/storage/byte-range";
 import { openStoredBody, readObjectStat } from "@/lib/storage";
 import { previewObjectUnusable } from "@/lib/tts/audio-guard";
-import { CLONE_PREVIEW_MEDIA_CACHE } from "@/lib/tts/clone-preview-media";
 
 /** Matches `CLONE_PREVIEW_AUDIO_CACHE` / `CLONE_PREVIEW_CDN_CACHE`. Kept here so this module does not import the planner. */
 const PRIVATE_AUDIO_CACHE = "private, max-age=31536000, immutable";
@@ -46,28 +48,6 @@ export function clonePreviewServerTiming(
     .join(", ");
 }
 
-function cdnNoStore(headers: Record<string, string>): Record<string, string> {
-  return {
-    ...headers,
-    "CDN-Cache-Control": CDN_NO_STORE,
-    "Vercel-CDN-Cache-Control": CDN_NO_STORE,
-  };
-}
-
-function mediaCacheHeaders(etag: string, partial: boolean): Record<string, string> {
-  const headers: Record<string, string> = {
-    "Cache-Control": partial ? PRIVATE_SLICE_CACHE : CLONE_PREVIEW_MEDIA_CACHE,
-    "CDN-Cache-Control": partial ? CDN_NO_STORE : CLONE_PREVIEW_MEDIA_CACHE,
-    "Vercel-CDN-Cache-Control": partial ? CDN_NO_STORE : CLONE_PREVIEW_MEDIA_CACHE,
-    Vary: "Range",
-    ETag: etag,
-    "Accept-Ranges": "bytes",
-    "X-Content-Type-Options": "nosniff",
-    "X-Accel-Buffering": "no",
-  };
-  return partial ? cdnNoStore(headers) : headers;
-}
-
 function privateCacheHeaders(etag: string, partial: boolean): Record<string, string> {
   return {
     "Cache-Control": partial ? PRIVATE_SLICE_CACHE : PRIVATE_AUDIO_CACHE,
@@ -80,14 +60,8 @@ function privateCacheHeaders(etag: string, partial: boolean): Record<string, str
   };
 }
 
-function cacheHeaders(
-  cache: "private" | "public",
-  etag: string,
-  partial: boolean
-): Record<string, string> {
-  return cache === "public"
-    ? mediaCacheHeaders(etag, partial)
-    : privateCacheHeaders(etag, partial);
+function cacheHeaders(etag: string, partial: boolean): Record<string, string> {
+  return privateCacheHeaders(etag, partial);
 }
 
 /** `bytes=0-` is the whole object. Any other single range is a slice. */
@@ -187,7 +161,6 @@ export async function clonePreviewStreamResponse(
   request: HeaderRequest,
   storagePath: string,
   options: {
-    cache: "private" | "public";
     resolve: ClonePreviewResolve;
     startedAt: number;
   }
@@ -209,7 +182,7 @@ export async function clonePreviewStreamResponse(
     ifNoneMatch &&
     ifNoneMatch.split(",").some((part) => part.trim() === etag)
   ) {
-    const headers = cdnNoStore(cacheHeaders(options.cache, etag, false));
+    const headers = cacheHeaders(etag, false);
     headers["Server-Timing"] = timing(0);
     headers["X-Echomancer-Preview"] = "stored";
     headers["X-Echomancer-Preview-Resolve"] = options.resolve;
@@ -277,7 +250,7 @@ export async function clonePreviewStreamResponse(
     return null;
   }
 
-  const headers = cacheHeaders(options.cache, etag, partial);
+  const headers = cacheHeaders(etag, partial);
   headers["X-Echomancer-Preview"] = "stored";
   headers["X-Echomancer-Preview-Resolve"] = options.resolve;
   headers["Content-Type"] = "audio/mpeg";
@@ -285,7 +258,7 @@ export async function clonePreviewStreamResponse(
   headers["Server-Timing"] = timing(performance.now() - openAt);
   if (opened.contentRange) headers["Content-Range"] = opened.contentRange;
   console.info(
-    `[clone-preview] ${options.cache} ${options.resolve} ${opened.contentLength}B ${partial ? "partial" : "full"} ${headers["Server-Timing"]}`
+    `[clone-preview] private ${options.resolve} ${opened.contentLength}B ${partial ? "partial" : "full"} ${headers["Server-Timing"]}`
   );
   return new Response(body, { status: opened.statusCode, headers });
 }

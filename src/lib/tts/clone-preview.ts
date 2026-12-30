@@ -439,7 +439,6 @@ export async function respondStoredClonePreview(input: {
   if (saved && saved !== hot?.path) attempts.push({ path: saved, resolve: "stored" });
   for (const attempt of attempts) {
     const streamed = await clonePreviewStreamResponse(input.request, attempt.path, {
-      cache: "private",
       resolve: attempt.resolve,
       startedAt,
     });
