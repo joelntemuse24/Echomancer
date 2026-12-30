@@ -1162,6 +1162,13 @@ export async function buildAndPersistFrozenScript(
       });
     });
   const fullPackFn = outcome.fullPack;
+  // The pack resolves as soon as the sections exist in memory. Persisting
+  // them to storage is chained onto `persist` below, not awaited here:
+  // lanes that exhaust the opening pack claim from memory, and making them
+  // wait for the sections.json/speakable uploads idled the GPU for seconds
+  // at the tick boundary (the job `461c590c` tick gap). A tick still
+  // awaits `persist` before it returns (see `awaitFrozenPersist` in
+  // process-job), so the next tick's storage load never races the upload.
   const finishPack = openingComplete || !fullPackFn
     ? undefined
     : (async () => {
@@ -1171,11 +1178,10 @@ export async function buildAndPersistFrozenScript(
         console.log(
           `[Job ${jobId}] pack evenFanout=${fullPack.evenFanout ?? "off"} sections=${full.sections.length} target=${fullPack.maxChars} first=${full.sections[0]?.text.length ?? 0} max=${full.sections.reduce((n, s) => Math.max(n, s.text.length), 0)}`
         );
-        await persistBuilt(full);
         return full;
       })();
   const persistWork = finishPack
-    ? finishPack.then(() => undefined)
+    ? finishPack.then((full) => persistBuilt(full))
     : persistBuilt(built);
   // Attach immediately. Section 0 starts before anyone awaits this, and a
   // rejection with no handler crashes the worker on Node 22.

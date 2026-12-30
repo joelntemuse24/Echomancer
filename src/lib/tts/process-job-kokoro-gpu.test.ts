@@ -185,6 +185,10 @@ beforeEach(async () => {
   resetKokoroGpuFleetSlotsForTests();
   resetKokoroGpuSpeakFlightsForTests();
   resetKokoroGpuWarmForTests();
+  const { resetKokoroGpuConfirmationForTests } = await import(
+    "@/lib/tts/process-job"
+  );
+  resetKokoroGpuConfirmationForTests();
 });
 
 afterEach(() => {
@@ -530,7 +534,8 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
@@ -538,6 +543,11 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
+    // An earlier tick's GPU reply normally confirms the L4 for the whole
+    // job (see the cross-tick regression test below). This case exercises
+    // the hedge itself, so forget that confirmation the way a worker
+    // restart would.
+    resetKokoroGpuConfirmationForTests();
 
     let releaseLater!: () => void;
     const laterHeld = new Promise<void>((resolve) => {
@@ -590,11 +600,15 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    // As above: forget the earlier tick's confirmation so this case
+    // exercises the unconfirmed hedge after the section-0 cache hit.
+    resetKokoroGpuConfirmationForTests();
     const stored = JSON.parse(
       String((await jobRow(JOB_ID))?.segments_json || "[]")
     ) as Array<Record<string, unknown>>;
@@ -656,13 +670,16 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    // Section 0 lands on the L4 in its own tick, so the next tick starts
-    // unconfirmed with section 0 already settled.
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
+    // Section 0 lands on the L4 in its own tick. Forget that tick's
+    // confirmation (a worker restart would), so the next tick starts
+    // unconfirmed with section 0 already settled and hedges.
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    resetKokoroGpuConfirmationForTests();
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
@@ -719,11 +736,13 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    resetKokoroGpuConfirmationForTests();
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
@@ -779,13 +798,16 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    // Section 0 lands on the L4 in its own tick, so the next tick starts
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
+    // Section 0 lands on the L4 in its own tick. Forget that tick's
+    // confirmation (a worker restart would), so the next tick starts
     // unconfirmed with section 0 already settled and hedges later sections.
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    resetKokoroGpuConfirmationForTests();
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
@@ -842,17 +864,19 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await seedKokoroJob();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    resetKokoroGpuConfirmationForTests();
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
 
     // CPU is slow (150 ms a section); the GPU answers instantly, so the
-    // GPU wins the section-1 hedge, confirms the L4 for this tick, and
+    // GPU wins the section-1 hedge, confirms the L4 for this job, and
     // every later section goes straight to the GPU with no CPU attempt.
     // One lane keeps the claim order deterministic: with many lanes, the
     // sections already rendering on CPU during the probe legitimately
@@ -879,6 +903,142 @@ describe("Kokoro L4 handoff through the real tick", () => {
     // At most the hedged section-1 attempt touched CPU; after confirmation
     // nothing else does.
     expect(cpuIndexes.every((index) => index === 1)).toBe(true);
+  });
+
+  it("keeps later sections on the GPU on the next tick after an L4 reply (job 461c590c)", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "1";
+    await seedKokoroJob();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    // Tick 1 landed section 0 on the L4: the playable prefix is [0].
+    const afterTick1 = segmentsOf(await jobRow(JOB_ID));
+    expect(
+      afterTick1.filter((s) => s.status === "ready").map((s) => s.index)
+    ).toEqual([0]);
+
+    // Tick 2 must remember that reply. CPU is slow enough that it would
+    // win a hedge, so any CPU call here means the confirmation was lost
+    // and sections spilled back to the ~24 s fleet.
+    const cpu = await installCpuAdapter("drew", 150);
+    const { gpuCalls } = gpuFetch();
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    const total = Number(row?.total_sections ?? 0);
+    expect(total).toBeGreaterThan(1);
+    // The playable prefix grew in order to the whole book.
+    expect(
+      segmentsOf(row)
+        .filter((s) => s.status === "ready")
+        .map((s) => s.index)
+        .sort((a, b) => a - b)
+    ).toEqual(Array.from({ length: total }, (_, i) => i));
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    // Earliest missing section first, on the GPU, exactly once each.
+    expect(gpuSections[0]).toBe(1);
+    expect([...gpuSections].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: total - 1 }, (_, i) => i + 1)
+    );
+    expect(cpu.calls).toHaveLength(0);
+  });
+
+  it("forgets the L4 confirmation after a hard miss on a later tick", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    // One lane keeps the miss deterministic: with the full fleet, many
+    // sections would post to the L4 before the first miss lands.
+    process.env.SOWELL_BOOK_LANES = "1";
+    await seedKokoroJob();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
+      "ready"
+    );
+
+    // The L4 is down on the next tick: one hard miss must clear the
+    // remembered confirmation so CPU takes over instead of every later
+    // section re-probing a dead GPU.
+    const cpu = await installCpuAdapter("drew");
+    const { gpuCalls } = gpuFetch({
+      render: () =>
+        new Response(JSON.stringify({ ok: false, error: "boom" }), { status: 500 }),
+    });
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(
+      gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)
+    ).toEqual([1]);
+    expect(cpu.calls.map((call) => call.sectionIndex)).toContain(1);
+  });
+
+  it("reassigns CPU-blocked opening sections to the GPU when the warm answers", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "2";
+    await seedKokoroJob();
+    await stubConcat();
+    // CPU renders hang until their signal fires, like a slow Modal CPU
+    // container call aborted by the pool watch.
+    const providers = await import("@/lib/tts/providers");
+    const cpu = createFakeProvider(async (input) => {
+      await new Promise<void>((_resolve, reject) => {
+        const signal = input.signal;
+        if (signal?.aborted) {
+          reject(abortError());
+          return;
+        }
+        signal?.addEventListener("abort", () => reject(abortError()), {
+          once: true,
+        });
+      });
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    cpu.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+    let releaseWarm!: () => void;
+    const warmHeld = new Promise<void>((resolve) => {
+      releaseWarm = resolve;
+    });
+    const { gpuCalls } = gpuFetch({ holdWarm: warmHeld });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    // Sections 0 (and then 1) are claimed on CPU during the cold start,
+    // and no section has been posted to the L4 yet.
+    await vi.waitFor(() => {
+      expect(cpu.calls.length).toBeGreaterThan(0);
+    });
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+
+    // The warm answers: the in-flight CPU renders are aborted and the
+    // earliest sections are reclaimed by the GPU, so the prefix is not
+    // left waiting on the slow CPU takes.
+    releaseWarm();
+    await tick;
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(gpuSections).toContain(0);
+    expect(gpuSections).toContain(1);
+    expect(cpu.calls.map((call) => call.sectionIndex)).toContain(0);
   });
 
   it("bounds an unconfirmed L4 attempt with the tight hedge timeout", async () => {
