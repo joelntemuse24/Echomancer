@@ -241,7 +241,11 @@ type Slot = {
   joined: boolean;
   /** The book finished with this warm. The hold loop must not ping again. */
   released: boolean;
-  /** Pings stop at readyAt + holdMs. A longer explicit hold raises this. */
+  /**
+   * Pings stop at {@link Slot.holdUntil}. Anchored at readyAt + holdMs when
+   * the container answers; a refresh by an action/prep ping slides it (see
+   * `applyHold`). A longer explicit hold raises this.
+   */
   holdMs: number;
   holdUntil: number;
   /** When the container answered. 0 while the restore POST is still open. */
@@ -331,8 +335,36 @@ export function omnivoicePrewarmTracked(userId: string): boolean {
 
 function applyHold(slot: Slot, holdMs: number): void {
   if (holdMs > slot.holdMs) slot.holdMs = holdMs;
-  if (slot.readyAt) slot.holdUntil = slot.readyAt + slot.holdMs;
+  if (slot.readyAt) {
+    // A refresh slides the expiry instead of staying pinned to
+    // readyAt + holdMs. Prep pings every 7s with the prep ceiling, so a
+    // pinned expiry would let a 150s action hold expire mid-prep and the
+    // next prep ping would spawn a second cold slot (and orphan the old
+    // hold loop). Sliding keeps one slot alive through the prep ceiling;
+    // the prep release (or its ceiling release) still stops the slot.
+    slot.holdUntil = Math.max(slot.holdUntil, slot.readyAt + slot.holdMs, Date.now() + holdMs);
+    // The hold loop pings on delays derived from holdMs, so widen it to
+    // cover the slid expiry or it would stop at the old anchored last ping
+    // while the slot is still nominally live.
+    const anchoredHoldMs = slot.holdUntil - slot.readyAt;
+    if (anchoredHoldMs > slot.holdMs) slot.holdMs = anchoredHoldMs;
+  } else {
+    slot.holdUntil = Math.max(slot.holdUntil, Date.now() + slot.holdMs);
+  }
   slot.wake?.();
+}
+
+/**
+ * Retire a slot being replaced in `slots`. Marks it stopped/released and
+ * wakes any sleeper so its hold loop exits instead of being orphaned
+ * pinging for a slot nobody tracks any more.
+ */
+function retireSlot(slot: Slot): void {
+  slot.stopped = true;
+  slot.released = true;
+  slot.holdUntil = 0;
+  slot.wake?.();
+  slot.wake = null;
 }
 
 function ensureHoldLoop(slot: Slot, userId: string): void {
@@ -340,7 +372,7 @@ function ensureHoldLoop(slot: Slot, userId: string): void {
   slot.holding = true;
   void (async () => {
     try {
-      while (!slot.stopped && !slot.joined && !slot.released) {
+      while (!slot.stopped && !slot.joined && !slot.released && slots.get(userId) === slot) {
         const delays = omnivoicePrewarmDelays(slot.holdMs);
         const next = delays[slot.sent];
         if (next == null || slot.readyAt + next >= slot.holdUntil) break;
@@ -439,7 +471,12 @@ export function beginOmniVoicePrewarm(
     env,
     fetchImpl,
   };
+  const previous = slots.get(userId);
   slots.set(userId, slot);
+  // A replaced slot must never keep pinging untracked. Retiring it stops
+  // and wakes its hold loop (and blocks a late cold reply from starting
+  // a hold on it) before the new slot's POST settles.
+  if (previous && previous !== slot) retireSlot(previous);
   const postedAt = Date.now();
   const outcome = postOmniVoiceWarm(env, fetchImpl, COLD_TIMEOUT_MS);
   const cold = outcome.then((row) => row.result);
@@ -580,14 +617,18 @@ function unrefPrepTimer(timer: ReturnType<typeof setInterval>): void {
  * Keep the OmniVoice GPU warm through book prep (extract, normalize,
  * split), independent of any browser tab or page-visit hold window.
  *
- * Starts (or extends) the warm with the action hold immediately, then
- * re-pings every {@link OMNIVOICE_PREP_WARM_INTERVAL_MS} until the
+ * Starts (or extends) the warm with the prep ceiling hold immediately,
+ * then re-pings every {@link OMNIVOICE_PREP_WARM_INTERVAL_MS} until the
  * returned release runs or the {@link OMNIVOICE_PREP_WARM_MAX_MS} safety
  * ceiling passes. Each ping goes through {@link beginOmniVoicePrewarm}
- * under this hold's own synthetic `prep:` tab id, whose action hold clears
- * a hidden tab's stop, so a prep hold keeps pinging after a browser tab
- * hides. The timer is unref'd so a hold never keeps a process alive on its
- * own. Release is idempotent and drops only this hold's prep tab: pings
+ * with {@link OMNIVOICE_PREP_WARM_MAX_MS} under this hold's own synthetic
+ * `prep:` tab id (whose action hold clears a hidden tab's stop, so a prep
+ * hold keeps pinging after a browser tab hides). Passing the ceiling —
+ * and sliding the slot expiry on each refresh in `applyHold` — keeps a
+ * single slot alive through the whole prep instead of expiring at the
+ * 150s action hold and spawning a new slot. The timer is unref'd so a
+ * hold never keeps a process alive on its own. Release is idempotent and
+ * drops only this hold's prep tab: pings
  * stop only when no visible tab (browser or another prep hold) remains;
  * section rendering then joins (or restores) the GPU on its first POST as
  * before. When OmniVoice is unconfigured there is nothing to warm, so this
@@ -605,7 +646,7 @@ export function holdOmniVoiceWarmDuringPrep(
       userId,
       env,
       fetchImpl,
-      OMNIVOICE_PREWARM_HOLD_MS,
+      OMNIVOICE_PREP_WARM_MAX_MS,
       prepTabId
     ).catch(() => undefined);
   };

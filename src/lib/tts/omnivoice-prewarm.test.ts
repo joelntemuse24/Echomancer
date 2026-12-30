@@ -682,6 +682,84 @@ describe("omnivoice prewarm", () => {
     }
   });
 
+  it("keeps one slot past the 150s action hold through prep, with no second cold POST or orphan loop, and stops on release", async () => {
+    vi.useFakeTimers();
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      const fetchImpl = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      // A "post" log is a cold POST from beginOmniVoicePrewarm; hold-loop
+      // follow-ups log as "ping". A prep refresh on a live slot is "busy"
+      // and logs neither, so posts stay at 1 only while one slot lives.
+      const rows = () =>
+        info.mock.calls
+          .map((call) => String(call[0]))
+          .filter((text) => text.startsWith("[omnivoice-warm]"))
+          .map((text) => JSON.parse(text.slice("[omnivoice-warm] ".length)) as { phase?: string });
+      const posts = () => rows().filter((row) => row.phase === "post").length;
+      const pings = () => rows().filter((row) => row.phase === "ping").length;
+
+      const release = holdOmniVoiceWarmDuringPrep(
+        "user_prep_past_action",
+        ENV,
+        fetchImpl as typeof fetch
+      );
+      // Past the 150s action hold. The old pinned expiry would have dropped
+      // the slot here and the next prep ping would cold-post a second slot.
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(posts()).toBe(1);
+      expect(omnivoicePrewarmLive("user_prep_past_action")).toBe(true);
+      expect(fetchImpl.mock.calls.length).toBeGreaterThan(30);
+
+      // One hold loop pings about every 5s: ~4 in 20s. An orphaned second
+      // loop left by a replaced slot would roughly double that.
+      const pingsAt200s = pings();
+      await vi.advanceTimersByTimeAsync(20_000);
+      const pingIncrease = pings() - pingsAt200s;
+      expect(pingIncrease).toBeGreaterThanOrEqual(3);
+      expect(pingIncrease).toBeLessThanOrEqual(5);
+      expect(posts()).toBe(1);
+
+      release();
+      const atRelease = fetchImpl.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetchImpl.mock.calls.length).toBe(atRelease);
+      expect(posts()).toBe(1);
+      expect(omnivoicePrewarmLive("user_prep_past_action")).toBe(false);
+      // Idempotent, like the Kokoro prep hold.
+      expect(() => release()).not.toThrow();
+    } finally {
+      info.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one slot to the five-minute prep ceiling and stops there without a release or a second cold POST", async () => {
+    vi.useFakeTimers();
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      const fetchImpl = vi.fn(async () =>
+        new Response(JSON.stringify({ ok: true, warm: true }), { status: 200 })
+      );
+      holdOmniVoiceWarmDuringPrep("user_prep_ceiling_one_slot", ENV, fetchImpl as typeof fetch);
+      await vi.advanceTimersByTimeAsync(OMNIVOICE_PREP_WARM_MAX_MS + 60_000);
+      const rows = info.mock.calls
+        .map((call) => String(call[0]))
+        .filter((text) => text.startsWith("[omnivoice-warm]"))
+        .map((text) => JSON.parse(text.slice("[omnivoice-warm] ".length)) as { phase?: string });
+      expect(rows.filter((row) => row.phase === "post")).toHaveLength(1);
+      expect(rows.filter((row) => row.phase === "ping").length).toBeGreaterThan(40);
+      expect(omnivoicePrewarmLive("user_prep_ceiling_one_slot")).toBe(false);
+      const atCeiling = fetchImpl.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetchImpl.mock.calls.length).toBe(atCeiling);
+    } finally {
+      info.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not start a timer when OmniVoice is unconfigured", async () => {
     vi.useFakeTimers();
     try {
