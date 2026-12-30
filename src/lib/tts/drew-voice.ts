@@ -92,12 +92,14 @@ export const DREW_CACHE_VARIANT = drewCacheIdentity({});
 export const DREW_PROSODY_G_SUFFIX = "-prosodyG";
 
 /**
- * True when this worker's CPU fleet cannot apply Drew prosody G.
- * Modal ONNX and the local opener refuse G; the L4 is torch and can apply it.
- * A CPU fallback in this state would 400 with `prosody G needs KOKORO_RUNTIME=torch`.
+ * True only when this deployment marks its ONNX Drew export as lacking the
+ * two-stage Prosody G graphs (`DREW_ONNX_PROSODY_G=0`). The ONNX CPU fleet
+ * now applies G between the pre and dec graphs in pure numpy, so by
+ * default it can speak Drew; set the flag only for a host/export that
+ * predates `export_drew_onnx` with the split graphs.
  */
 export function drewProsodyCpuBlocked(env: KokoroEnv = process.env): boolean {
-  return drewRuntimeLabel(env) === "onnx";
+  return (env as NodeJS.ProcessEnv).DREW_ONNX_PROSODY_G === "0";
 }
 
 /** Error the CPU Drew adapter raises instead of POSTing G to an ONNX fleet. */

@@ -319,9 +319,10 @@ def handle_speak(
         return _json(400, {"ok": False, "error": "prosody is not supported"})
     remapped = drew_request_prosody(voice, None if raw_prosody is None else prosody)
     prosody = "" if remapped is None else remapped
-    if prosody:
-        # ONNX exposes neither F0 nor a writable pred_dur. G and Fujisaki
-        # both edit those tensors on the torch forward.
+    if prosody and not (prosody == "G" and voice == DREW_VOICE_ID):
+        # Drew G runs on ONNX via the two-stage export (F0 edited between
+        # the pre and dec graphs). Fujisaki, and G on any other voice,
+        # still need the torch forward.
         needed = (
             "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
             if prosody == "fujisaki-v1"
@@ -335,7 +336,7 @@ def handle_speak(
         return _json(429, {"ok": False, "deferred": True})
 
     try:
-        wav, report = engine.speak(text, voice, item.get("speed", 1.0))
+        wav, report = engine.speak(text, voice, item.get("speed", 1.0), prosody=prosody)
         if len(wav) < 1000:
             return _json(500, {"ok": False, "error": "empty audio"})
         from timing import timing_headers

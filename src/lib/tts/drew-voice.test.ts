@@ -48,6 +48,8 @@ function clearDrewEnv() {
   delete process.env.DREW_TOKEN;
   delete process.env.WORKER;
   delete process.env.DREW_PROSODY_RULES;
+  delete process.env.DREW_ONNX_PROSODY_G;
+  delete process.env.KOKORO_RUNTIME;
 }
 
 function wavBody(): Buffer {
@@ -178,23 +180,43 @@ describe("Drew identity", () => {
     expect(takehomeCacheVariant("drew", "drew")).toBe(`${DREW_CACHE_VARIANT}-prosodyG`);
   });
 
-  it("blocks Drew prosody G on an ONNX CPU fleet", () => {
+  it("does not block Drew prosody G on an ONNX CPU fleet by default", () => {
+    // The ONNX fleet applies G between its pre and dec graphs, so only an
+    // export explicitly marked as lacking those graphs blocks CPU Drew.
     expect(
       drewProsodyCpuBlocked({
         KOKORO_RUNTIME: "onnx",
       } as NodeJS.ProcessEnv)
-    ).toBe(true);
+    ).toBe(false);
     expect(
       drewProsodyCpuBlocked({
         KOKORO_RUNTIME: "torch",
       } as NodeJS.ProcessEnv)
     ).toBe(false);
+    expect(drewProsodyCpuBlocked({} as NodeJS.ProcessEnv)).toBe(false);
     expect(
       drewProsodyCpuBlocked({
         KOKORO_FUJISAKI: "0",
         KOKORO_RUNTIME: "onnx",
       } as NodeJS.ProcessEnv)
+    ).toBe(false);
+    expect(
+      drewProsodyCpuBlocked({
+        KOKORO_RUNTIME: "onnx",
+        DREW_ONNX_PROSODY_G: "0",
+      } as NodeJS.ProcessEnv)
     ).toBe(true);
+    expect(
+      drewProsodyCpuBlocked({
+        DREW_ONNX_PROSODY_G: "0",
+      } as NodeJS.ProcessEnv)
+    ).toBe(true);
+    expect(
+      drewProsodyCpuBlocked({
+        KOKORO_RUNTIME: "onnx",
+        DREW_ONNX_PROSODY_G: "1",
+      } as NodeJS.ProcessEnv)
+    ).toBe(false);
     expect(DREW_PROSODY_CPU_BLOCKED).toBe(
       "Drew prosody G needs the L4 or KOKORO_RUNTIME=torch"
     );
@@ -299,7 +321,7 @@ describe("Drew provider", () => {
     expect(seen[0]!.prosody).toBe("G");
   });
 
-  it("refuses to POST G to an ONNX CPU fleet", async () => {
+  it("refuses to POST G when the ONNX Prosody G graphs are marked absent", async () => {
     const seen: Record<string, unknown>[] = [];
     const url = await listen((body, res) => {
       seen.push(JSON.parse(body) as Record<string, unknown>);
@@ -308,6 +330,7 @@ describe("Drew provider", () => {
     });
     process.env.DREW_URL = url;
     process.env.KOKORO_RUNTIME = "onnx";
+    process.env.DREW_ONNX_PROSODY_G = "0";
     delete process.env.WORKER;
     await expect(
       resolveStockAdapter({ provider: "drew", catalogVoiceId: "drew" }).synthesize({
@@ -316,6 +339,41 @@ describe("Drew provider", () => {
       })
     ).rejects.toThrow(/prosody G/);
     expect(seen).toHaveLength(0);
+    delete process.env.KOKORO_RUNTIME;
+    delete process.env.DREW_ONNX_PROSODY_G;
+  });
+
+  it("posts G to an ONNX CPU fleet and stores its take", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const url = await listen((body, res) => {
+      seen.push(JSON.parse(body) as Record<string, unknown>);
+      res.writeHead(200, {
+        "content-type": "audio/wav",
+        "x-kokoro-voice": DREW_PROVIDER_VOICE_ID,
+        "x-kokoro-speed": "0.88",
+        "x-kokoro-runtime": "onnx",
+        "x-kokoro-pronunciation": "lex1",
+        "x-kokoro-prosody": "G",
+        "x-sowell-infer-ms": "900",
+      });
+      res.end(wavBody());
+    });
+    process.env.DREW_URL = url;
+    process.env.KOKORO_RUNTIME = "onnx";
+    delete process.env.WORKER;
+    delete process.env.DREW_ONNX_PROSODY_G;
+    const audio = await resolveStockAdapter({
+      provider: "drew",
+      catalogVoiceId: "drew",
+      model: "kokoro/drew",
+    }).synthesize({
+      text: "Is the harbor quiet?",
+      voice: DREW_PROVIDER_VOICE_ID,
+      speed: 1,
+    });
+    expect(audio.audio.length).toBe(244);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.prosody).toBe("G");
     delete process.env.KOKORO_RUNTIME;
   });
 

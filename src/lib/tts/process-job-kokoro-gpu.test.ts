@@ -27,7 +27,11 @@ import {
   resetKokoroGpuFleetSlotsForTests,
   resetKokoroGpuSpeakFlightsForTests,
 } from "@/lib/tts/providers/kokoro-gpu";
-import { resetKokoroGpuWarmForTests } from "@/lib/tts/kokoro-gpu-warm";
+import {
+  joinKokoroGpuWarm,
+  kokoroGpuWarmReady,
+  resetKokoroGpuWarmForTests,
+} from "@/lib/tts/kokoro-gpu-warm";
 import { downloadFile, fileExists } from "@/lib/storage";
 import { resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { execute } from "@/lib/turso";
@@ -164,6 +168,7 @@ beforeEach(async () => {
   delete process.env.KOKORO_GPU;
   delete process.env.KOKORO_LOCAL_OPENER_URL;
   delete process.env.DREW_PROSODY_RULES;
+  delete process.env.DREW_ONNX_PROSODY_G;
   delete process.env.KOKORO_FUJISAKI;
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
@@ -189,6 +194,7 @@ afterEach(() => {
   delete process.env.KOKORO_GPU_MAX_CONTAINERS;
   delete process.env.KOKORO_LOCAL_OPENER_URL;
   delete process.env.DREW_PROSODY_RULES;
+  delete process.env.DREW_ONNX_PROSODY_G;
   delete process.env.KOKORO_FUJISAKI;
   delete process.env.TTS_SECTION_CACHE;
   resetKokoroLocalOpenerForTests();
@@ -222,6 +228,7 @@ async function honorAbort<T>(
 
 /** A faked L4 endpoint. Section 0 is the first POST; there is no warm probe. */
 function gpuFetch(opts: {
+  holdWarm?: Promise<void>;
   render?: (body: {
     text?: string;
     sectionIndex?: number;
@@ -248,6 +255,7 @@ function gpuFetch(opts: {
     };
     if (body.warm === true) {
       gpuCalls.push({ warm: true });
+      if (opts.holdWarm) await opts.holdWarm;
       return Response.json({ ok: true, state: "warm", device: "cuda" });
     }
     gpuCalls.push({
@@ -317,6 +325,57 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(gpuSections.length).toBe(total);
     expect(new Set(gpuSections).size).toBe(gpuSections.length);
     expect(cpu.calls).toHaveLength(0);
+  });
+
+  it("renders section 0 on CPU while the GPU warms, then hands later sections to the L4", async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "1";
+    await seedKokoroJob();
+    await stubConcat();
+    let releaseCpu0!: () => void;
+    const cpu0Held = new Promise<void>((resolve) => {
+      releaseCpu0 = resolve;
+    });
+    const providers = await import("@/lib/tts/providers");
+    const cpu = createFakeProvider(async (_input, index) => {
+      if (index === 0) await cpu0Held;
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    cpu.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+    let releaseWarm!: () => void;
+    const warmHeld = new Promise<void>((resolve) => {
+      releaseWarm = resolve;
+    });
+    const { gpuCalls } = gpuFetch({ holdWarm: warmHeld });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    // Section 0 reaches the warm CPU fleet without waiting for the cold
+    // GPU allocation, while the {warm:true} POST stays open in the
+    // background and no section is posted to the L4 yet.
+    await vi.waitFor(() => {
+      expect(cpu.calls).toHaveLength(1);
+    });
+    expect(gpuCalls.filter((call) => call.warm)).toHaveLength(1);
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+
+    // The warm answers; the next claim routes to the GPU.
+    releaseWarm();
+    await joinKokoroGpuWarm();
+    expect(kokoroGpuWarmReady()).toBe(true);
+    releaseCpu0();
+    await tick;
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(gpuSections).not.toContain(0);
+    expect(gpuSections.length).toBeGreaterThan(0);
+    expect(cpu.calls).toHaveLength(1);
   });
 
   it("sends section 0 straight to the L4 without a warm probe", async () => {
@@ -590,11 +649,16 @@ describe("Kokoro L4 handoff through the real tick", () => {
   });
 
   it("does not fall back to ONNX CPU when Fujisaki cannot run there", async () => {
+    // Heart (Esther) is a Fujisaki voice. Drew is not: only Drew Prosody G
+    // was added to the ONNX CPU fleet, so a Drew book may fall back there
+    // after an L4 miss, but a Fujisaki book must stay off ONNX CPU
+    // (`kokoroGpuRequiredForDrewProsody("heart")` -> `gpuRequired`).
     pinOnnx();
-    await seedKokoroJob();
-    const cpu = await installCpuAdapter();
+    process.env.KOKORO_FUJISAKI = "1";
+    await seedKokoroJob({ provider: "heart" });
+    const cpu = await installCpuAdapter("heart");
     await stubConcat();
-    gpuFetch({
+    const { gpuCalls } = gpuFetch({
       render: () =>
         new Response(JSON.stringify({ ok: false, error: "boom" }), { status: 500 }),
     });
@@ -602,6 +666,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
+    expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
     expect(cpu.calls).toHaveLength(0);
     const row = await jobRow(JOB_ID);
     expect(segmentsOf(row).some((s) => s.status === "ready")).toBe(false);
@@ -1253,7 +1318,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(row?.status).toBe("cancelled");
   });
 
-  it("sends a short Drew book to the L4, including when prosody G cannot run on ONNX CPU", async () => {
+  it("sends a short Drew book to a warm L4 on an ONNX worker", async () => {
     pinOnnx();
     process.env.DREW_PROSODY_RULES = "1";
     await seedKokoroJob({ text: SHORT_BOOK_TEXT });
@@ -1288,9 +1353,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpu.calls).toHaveLength(0);
   });
 
-  it("does not POST ONNX CPU when Drew prosody G is on and the first L4 call misses", async () => {
+  it("does not POST ONNX CPU when Drew ONNX graphs are marked absent and the first L4 call misses", async () => {
     pinOnnx();
-    process.env.DREW_PROSODY_RULES = "1";
+    process.env.DREW_ONNX_PROSODY_G = "0";
     await seedKokoroJob();
     const cpu = await installCpuAdapter();
     await stubConcat();
@@ -1309,13 +1374,16 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(segmentsOf(row).some((s) => s.status === "ready")).toBe(false);
   });
 
-  it("does not fall back to ONNX CPU after an L4 miss when Drew prosody G is on", async () => {
+  it("does not fall back to ONNX CPU after an L4 miss when Drew prosody G is on (ONNX graphs marked absent)", async () => {
+    // Same opt-out as above, through the rolling pool's gave-up path: once
+    // the first L4 call misses, later claims must not spill onto ONNX CPU
+    // when `DREW_ONNX_PROSODY_G=0` says the two-stage G graphs are absent.
     pinOnnx();
-    process.env.DREW_PROSODY_RULES = "1";
+    process.env.DREW_ONNX_PROSODY_G = "0";
     await seedKokoroJob();
     const cpu = await installCpuAdapter();
     await stubConcat();
-    gpuFetch({
+    const { gpuCalls } = gpuFetch({
       render: () =>
         new Response(JSON.stringify({ ok: false, error: "boom" }), { status: 500 }),
     });
@@ -1323,7 +1391,33 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
+    expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
     expect(cpu.calls).toHaveLength(0);
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).some((s) => s.status === "ready")).toBe(false);
+  });
+
+  it("falls back to ONNX CPU after an L4 miss for Drew, whose fleet applies prosody G", async () => {
+    // Default (no `DREW_ONNX_PROSODY_G=0`): the ONNX CPU fleet applies Drew
+    // Prosody G itself, so an L4 miss falls back there and the book
+    // finishes. The provider-level `prosody: "G"` POST is asserted in
+    // `drew-voice.test.ts` ("posts G to an ONNX CPU fleet").
+    pinOnnx();
+    await seedKokoroJob();
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    const { gpuCalls } = gpuFetch({
+      render: () =>
+        new Response(JSON.stringify({ ok: false, error: "boom" }), { status: 500 }),
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    expect(gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)).toEqual([0]);
+    expect(cpu.calls.map((call) => call.sectionIndex)).toContain(0);
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
   });
 
   it("accepts a torch L4 Drew take with prosody G while the CPU fleet is ONNX", async () => {

@@ -9,9 +9,10 @@ Runtime (Nov 2026). ``KOKORO_RUNTIME`` is read at deploy time:
   (4) calls at once, one ORT thread each, on ``cpu=2`` (4 vCPU) and one
   shared copy of the weights. Memory defaults to 8192 MB. The measured
   peak with 4 concurrent Drew sections is 5.0–5.9 GB; Modal ``memory=`` is
-  a request, not an OOM guard (``ONNX_MEMORY_MB``). Drew's graph is exported once into
+  a request, not an OOM guard (``ONNX_MEMORY_MB``). Drew's graphs are exported once into
   his volume: ``modal run modal/sowell_worker.py::export_drew_onnx``.
-  Prosody G is a torch hook and is refused here. Drew always asks for G.
+  Drew Prosody G runs on the two-stage export (F0 edited in numpy between
+  the pre and dec graphs). Fujisaki still needs the torch runtime.
 
 Mastering. A request may carry ``master`` (the recipe the worker builds in
 ``src/lib/tts/kokoro-master.ts``). The container then returns the podcast-
@@ -410,15 +411,19 @@ class Speaker:
         remapped = drew_request_prosody(voice, None if raw_prosody is None else prosody)
         prosody = "" if remapped is None else remapped
         if prosody and self.runtime == "onnx":
-            needed = (
-                "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
-                if prosody == "fujisaki-v1"
-                else "prosody G needs KOKORO_RUNTIME=torch"
-            )
-            return JSONResponse(
-                {"ok": False, "error": needed},
-                status_code=400,
-            )
+            # Drew G runs on ONNX via the two-stage export. Fujisaki (every
+            # voice) and Arthur G still edit tensors this graph does not
+            # expose, so they stay torch-only.
+            if not (prosody == "G" and voice == DREW_VOICE_ID):
+                needed = (
+                    "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
+                    if prosody == "fujisaki-v1"
+                    else "prosody G needs KOKORO_RUNTIME=torch"
+                )
+                return JSONResponse(
+                    {"ok": False, "error": needed},
+                    status_code=400,
+                )
         recipe = item.get("master")
         if recipe is not None and not isinstance(recipe, dict):
             return JSONResponse({"ok": False, "error": "master is not an object"}, status_code=400)
@@ -427,7 +432,9 @@ class Speaker:
         holding = True
         try:
             if self.runtime == "onnx":
-                wav, report = self.engine.speak(text, voice, item.get("speed", 1.0))
+                wav, report = self.engine.speak(
+                    text, voice, item.get("speed", 1.0), prosody=prosody
+                )
             else:
                 wav, report = self.engine.speak(
                     text,
