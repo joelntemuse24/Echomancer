@@ -1,0 +1,12 @@
+{
+  "id": "f6056e0e-4ccc-40e3-bb77-c40e84f27d54",
+  "number": 24,
+  "metadata": {
+    "created_on": "2026-12-29T21:45:07.09694Z",
+    "source": "wrangler",
+    "has_preview": true
+  },
+  "annotations": {
+    "workers/triggered_by": "version_upload"
+  }
+}

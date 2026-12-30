@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -46,23 +46,42 @@ function cloudflareFixture(rows, version, calls = []) {
   };
 }
 
-test("reads the newest Modal history row and accepts absent or null labels", () => {
+// Trimmed captures of real CLI output: Modal 1.6.1 (`modal app history --json`)
+// and Wrangler 4.131.2 (`deployments list` / `versions view`). Email fields are omitted.
+const fixtureText = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+
+test("reads the newest Modal history row from real Modal 1.6.1 output and accepts absent or null labels", () => {
+  const cases = [
+    [byId.cpu, "modal-history-cpu.json", { version: "v18", tag: "c04484b2", commit: "c04484b" }],
+    [byId.kokoro_gpu, "modal-history-kokoro-gpu.json", { version: "v18", tag: undefined, commit: "6a86f6d" }],
+    [byId.sowell, "modal-history-sowell.json", { version: "v14", tag: undefined, commit: "ce061ef" }],
+    [byId.omnivoice, "modal-history-omnivoice.json", { version: "v18", tag: undefined, commit: "0097ae6" }],
+  ];
+  for (const [target, fixture, expected] of cases) {
+    const calls = [];
+    const command = (...args) => {
+      calls.push(args);
+      return fixtureText(fixture);
+    };
+    assert.deepEqual(readLive(target, fixtureRoot, { command, timeout: 15_000 }), expected);
+    assert.deepEqual(calls, [["modal", ["app", "history", target.app, "--json"], { cwd: fixtureRoot, timeout: 15_000 }]]);
+  }
+
   const target = byId.cpu;
-  const calls = [];
-  const history = [
+  // The capitalised spellings are still accepted when they agree with the row.
+  const capitalised = [
     { Version: "v18", "Time deployed": "2026-12-29 20:15:00+00:00", Client: "1.4.0", "Deployed by": "ci", Commit: "c04484b", Tag: shaLabel },
     { Version: "v17", "Time deployed": "2026-12-28 20:15:00+00:00", Client: "1.4.0", "Deployed by": "ci", Commit: null, Tag: null },
   ];
-  const command = (...args) => {
-    calls.push(args);
-    return JSON.stringify(history);
-  };
-  assert.deepEqual(readLive(target, fixtureRoot, { command, timeout: 15_000 }), { version: "v18", tag: shaLabel, commit: "c04484b" });
-  assert.deepEqual(calls, [["modal", ["app", "history", target.app, "--json"], { cwd: fixtureRoot, timeout: 15_000 }]]);
-
+  assert.deepEqual(readLive(target, fixtureRoot, { command: () => JSON.stringify(capitalised) }),
+    { version: "v18", tag: shaLabel, commit: "c04484b" });
+  assert.deepEqual(readLive(target, fixtureRoot, { command: () => JSON.stringify([{ version: "v8", commit: "77c82b6*" }]) }),
+    { version: "v8", tag: undefined, commit: "77c82b6*" });
   assert.deepEqual(readLive(target, fixtureRoot, { command: () => JSON.stringify([{ Version: "v8", Commit: "77c82b6*" }]) }),
     { version: "v8", tag: undefined, commit: "77c82b6*" });
-  assert.deepEqual(readLive(target, fixtureRoot, { command: () => JSON.stringify([history[1]]) }),
+  assert.deepEqual(readLive(target, fixtureRoot, { command: () => JSON.stringify([{ version: "v17", commit: null, tag: null }]) }),
+    { version: "v17", tag: undefined, commit: undefined });
+  assert.deepEqual(readLive(target, fixtureRoot, { command: () => JSON.stringify([capitalised[1]]) }),
     { version: "v17", tag: undefined, commit: undefined });
   assert.deepEqual(readLive(target, fixtureRoot, { command: () => "[]" }), {});
 });
@@ -98,9 +117,30 @@ test("Cloudflare empty and split deployments never request version details", () 
   }
 });
 
+test("reads real Wrangler 4.131.2 deployments list and version view output", () => {
+  const list = fixtureText("wrangler-deployments-list.json");
+  const view = fixtureText("wrangler-version-view.json");
+  const version = "f6056e0e-4ccc-40e3-bb77-c40e84f27d54";
+  const calls = [];
+  const wrangle = (args, options) => {
+    calls.push({ args, options });
+    if (args[0] === "deployments") return list;
+    if (args[0] === "versions") return view;
+    assert.fail(`Unexpected Wrangler command ${args[0]}`);
+  };
+  assert.deepEqual(readLive(byId.extract, fixtureRoot, { wrangle, timeout: 15_000 }),
+    { version, tag: undefined, message: undefined });
+  assert.deepEqual(calls, [
+    { args: ["deployments", "list", "--json"], options: { cwd: join(fixtureRoot, byId.extract.path), timeout: 15_000 } },
+    { args: ["versions", "view", version, "--json"], options: { cwd: join(fixtureRoot, byId.extract.path), timeout: 15_000 } },
+  ]);
+});
+
 test("rejects malformed Modal and Cloudflare metadata without echoing its contents", () => {
   const schema = (label) => (error) => error.message === `${label} returned an invalid metadata schema.` && !error.cause;
-  for (const text of ["provider text with sensitive value", "{}", "[null]", '[{"version":"v18"}]', '[{"Version":18}]', '[{"Version":"v18","Tag":42}]']) {
+  for (const text of ["provider text with sensitive value", "{}", "[null]", '[{"version":18}]', '[{"Version":18}]',
+    '[{"version":"18"}]', '[{"version":"v18","tag":42}]', '[{"Version":"v18","Tag":42}]',
+    '[{"version":"v18","commit":42}]', '[{"version":"v18","Version":"v17"}]', '[{"version":"v18","tag":"abc","Tag":"def"}]']) {
     assert.throws(() => readLive(byId.cpu, fixtureRoot, { command: () => text }), schema("Modal app history"));
   }
   const date = "2026-12-29T14:15:00.123Z";
