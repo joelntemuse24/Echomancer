@@ -40,7 +40,11 @@ export async function proxy(request: NextRequest) {
   ) {
     return new NextResponse(LEGACY_MINIMAL_PAGE_HTML, {
       status: 200,
-      headers: { "content-type": "text/html; charset=utf-8" },
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        Vary: "X-Requested-With",
+      },
     });
   }
 

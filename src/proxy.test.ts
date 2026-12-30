@@ -134,6 +134,8 @@ describe("legacy echomancer.xyz host", () => {
       const res = await proxy(new NextRequest(url));
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toContain("text/html");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(res.headers.get("vary") ?? "").toContain("X-Requested-With");
       const body = await res.text();
       expect(body).toContain("we make");
       expect(body).toContain('href="https://sonalit.io"');
