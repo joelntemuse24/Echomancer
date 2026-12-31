@@ -12,7 +12,14 @@
 
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { SHARE_ENV, Worker } from "node:worker_threads";
-import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import {
+  createFileExclusive,
+  deleteFile,
+  downloadFile,
+  fileExists,
+  uploadFile,
+} from "@/lib/storage";
+import { cpuPrepWaitMs, cpuWorkBudgetSeconds } from "@/lib/cpu/deadlines";
 import { queryOne } from "@/lib/turso";
 import {
   type BookChapter,
@@ -61,6 +68,13 @@ export const FROZEN_SPEAKABLE_NAME = "speakable.txt";
 export const FROZEN_SECTIONS_NAME = "sections.json";
 export const PLAYBACK_CHAPTERS_NAME = "playback-chapters.json";
 export const SECTION_STARTS_NAME = "section-starts.json";
+/**
+ * First-writer-wins marker for the final `speakable.txt`/`sections.json`
+ * pair. Created with a conditional put, so exactly one writer — the local
+ * lease holder or the Modal background prep for this job — ever publishes
+ * the pair. The other writer discards its pack and loads the stored one.
+ */
+export const FROZEN_CLAIM_NAME = "prep-claim.json";
 
 export type FrozenScript = {
   speakable: string;
@@ -119,6 +133,55 @@ export function frozenSpeakablePath(jobId: string): string {
 
 export function frozenSectionsPath(jobId: string): string {
   return `${frozenScriptPrefix(jobId)}/${FROZEN_SECTIONS_NAME}`;
+}
+
+export function frozenClaimPath(jobId: string): string {
+  return `${frozenScriptPrefix(jobId)}/${FROZEN_CLAIM_NAME}`;
+}
+
+type FrozenClaim = { owner: string; at: number };
+
+async function readFrozenClaim(jobId: string): Promise<FrozenClaim | null> {
+  const path = frozenClaimPath(jobId);
+  try {
+    if (!(await fileExists(path))) return null;
+    const parsed = JSON.parse((await downloadFile(path)).toString("utf8")) as Partial<FrozenClaim>;
+    if (parsed && typeof parsed.owner === "string" && parsed.owner) {
+      return { owner: parsed.owner, at: typeof parsed.at === "number" ? parsed.at : 0 };
+    }
+    // Present but unreadable: no owner can be proven, and `at: 0` reads as
+    // stale below, so a corrupt marker cannot block a book forever.
+    return { owner: "", at: 0 };
+  } catch {
+    return { owner: "", at: 0 };
+  }
+}
+
+/** True when a complete final pair is already stored for this job. */
+async function frozenPairComplete(jobId: string): Promise<boolean> {
+  try {
+    const sectionsPath = frozenSectionsPath(jobId);
+    if (!(await fileExists(sectionsPath))) return false;
+    if (!parseFrozenSectionsJson((await downloadFile(sectionsPath)).toString("utf8"))) {
+      return false;
+    }
+    const speakablePath = frozenSpeakablePath(jobId);
+    if (!(await fileExists(speakablePath))) return false;
+    return (await downloadFile(speakablePath)).toString("utf8").trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove the claim marker, but only when it is still this writer's. Used
+ * when a claimed publication is rolled back (a cancelled book): another
+ * writer's marker is never theirs to delete.
+ */
+export async function releaseFrozenClaim(jobId: string, owner: string): Promise<void> {
+  const claim = await readFrozenClaim(jobId).catch(() => null);
+  if (!claim || claim.owner !== owner) return;
+  await deleteFile(frozenClaimPath(jobId)).catch(() => undefined);
 }
 
 function isFrozenSection(value: unknown): value is FrozenSection {
@@ -753,13 +816,52 @@ export function buildFrozenScript(input: BuildFrozenScriptInput): FrozenScript {
   return packFromSpeakable(speakable, input);
 }
 
+/**
+ * Publish the final `speakable.txt`/`sections.json` pair, first writer
+ * wins. The local lease holder (`owner: "local"`) and the Modal background
+ * prep (`owner: "modal:<taskId>"`) race here: whichever claims the marker
+ * first writes the pair, and the loser writes nothing and returns false
+ * so its caller loads the stored pack instead. The claim is what keeps
+ * the pair single-writer; the two uploads then run together, as before.
+ * A claim whose pair never landed (the writer died mid-publish) is taken
+ * over only once it is older than the CPU prep work budget — far longer
+ * than any live pair write.
+ *
+ * Returns true when this call wrote the pair.
+ */
 export async function persistFrozenScript(
   jobId: string,
-  script: Pick<FrozenScript, "speakable" | "sections">
-): Promise<void> {
+  script: Pick<FrozenScript, "speakable" | "sections">,
+  opts?: { owner?: string }
+): Promise<boolean> {
+  const owner = opts?.owner || "local";
   const prefix = frozenScriptPrefix(jobId);
-  // Independent objects. Section 0 synthesis already overlaps this persist;
-  // uploading both at once cuts the wait before later sections may start.
+  let claimed = false;
+  for (let attempt = 0; attempt < 3 && !claimed; attempt++) {
+    const claim = await readFrozenClaim(jobId);
+    if (claim) {
+      if (claim.owner === owner) {
+        claimed = true;
+        break;
+      }
+      if (await frozenPairComplete(jobId)) return false;
+      const staleMs = cpuWorkBudgetSeconds("prep") * 1000;
+      const ageMs = claim.at > 0 ? Date.now() - claim.at : Number.POSITIVE_INFINITY;
+      if (ageMs <= staleMs) return false;
+      await deleteFile(frozenClaimPath(jobId)).catch(() => undefined);
+    }
+    // No claim yet. A complete pair with no marker is a book published
+    // before claims existed (or by a writer that died after writing):
+    // never re-pack over a stored pack.
+    if (await frozenPairComplete(jobId)) return false;
+    claimed = await createFileExclusive(
+      prefix,
+      FROZEN_CLAIM_NAME,
+      Buffer.from(JSON.stringify({ owner, at: Date.now() }), "utf8"),
+      "application/json"
+    );
+  }
+  if (!claimed) return false;
   await Promise.all([
     uploadFile(
       prefix,
@@ -774,6 +876,7 @@ export async function persistFrozenScript(
       "application/json"
     ),
   ]);
+  return true;
 }
 
 /** Section outline only. Does not download `speakable.txt`. */
@@ -1105,6 +1208,17 @@ export async function buildAndPersistFrozenScript(
       try {
         const prep = await import("@/lib/cpu/prep-dispatch");
         if (prep.modalPrepEligible(input)) {
+          // Persist the locally packed opening before the background
+          // dispatch: the Modal writer must prove its full pack starts
+          // with these sections before it may publish (see
+          // `executePrepTask`). A staging failure only drops that proof;
+          // the first-writer-wins claim still guards the final pair.
+          await prep.persistPrepOpening(jobId, local.built).catch((err: unknown) => {
+            console.warn(
+              `[Job ${jobId}] opening staging write failed, background prep proceeds:`,
+              err instanceof Error ? err.message : err
+            );
+          });
           const bg = prep.startModalBackgroundPrep(
             jobId,
             input,
@@ -1149,18 +1263,45 @@ export async function buildAndPersistFrozenScript(
     );
   }
   let persistFailure: unknown;
-  const persistBuilt = (script: FrozenScript) =>
-    persistFrozenScript(jobId, script).then(() => {
-      const sectionsAt = Date.now();
-      console.log(`[Job ${jobId}] sections.json written sections=${script.sections.length}`);
-      // Synthesis continues on this turn. The lag line is how long the loop
-      // waited before it could turn again after the section file was stored.
-      setImmediate(() => {
-        console.log(
-          `[Job ${jobId}] event-loop lag after sections.json ms=${Date.now() - sectionsAt}`
-        );
-      });
+  // Set when the stored pack wins the claim race (the Modal background
+  // published first): the tick must synthesize the stored pack, never the
+  // discarded in-memory one.
+  let returnedBuilt = built;
+  const persistBuilt = async (script: FrozenScript): Promise<boolean> => {
+    const won = await persistFrozenScript(jobId, script);
+    if (!won) {
+      console.warn(
+        `[Job ${jobId}] frozen pack already claimed by another writer; keeping the stored pack`
+      );
+      return false;
+    }
+    const sectionsAt = Date.now();
+    console.log(`[Job ${jobId}] sections.json written sections=${script.sections.length}`);
+    // Synthesis continues on this turn. The lag line is how long the loop
+    // waited before it could turn again after the section file was stored.
+    setImmediate(() => {
+      console.log(
+        `[Job ${jobId}] event-loop lag after sections.json ms=${Date.now() - sectionsAt}`
+      );
     });
+    return true;
+  };
+  // The stored winner after a lost claim. The winner claims before its
+  // uploads land, so a first read can miss mid-publish: while another
+  // writer's claim stands, poll the pair (250 ms cadence, the CPU row
+  // poll) up to the existing prep wait budget, then give up and let the
+  // caller fall back to its in-memory pack.
+  const loadStoredWinner = async (): Promise<FrozenScript | null> => {
+    const deadline = Date.now() + cpuPrepWaitMs();
+    for (;;) {
+      const stored = await loadFrozenScript(jobId).catch(() => null);
+      if (stored) return stored;
+      const claim = await readFrozenClaim(jobId).catch(() => null);
+      if (!claim || claim.owner === "local") return null;
+      if (Date.now() >= deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  };
   const fullPackFn = outcome.fullPack;
   // The pack resolves as soon as the sections exist in memory. Persisting
   // them to storage is chained onto `persist` below, not awaited here:
@@ -1169,6 +1310,9 @@ export async function buildAndPersistFrozenScript(
   // at the tick boundary (the job `461c590c` tick gap). A tick still
   // awaits `persist` before it returns (see `awaitFrozenPersist` in
   // process-job), so the next tick's storage load never races the upload.
+  // The persist rides INSIDE `finishPack` now: when the claim is lost the
+  // stored winner replaces the in-memory full pack, so a tick can never
+  // render a pack that storage does not hold.
   const finishPack = openingComplete || !fullPackFn
     ? undefined
     : (async () => {
@@ -1178,18 +1322,38 @@ export async function buildAndPersistFrozenScript(
         console.log(
           `[Job ${jobId}] pack evenFanout=${fullPack.evenFanout ?? "off"} sections=${full.sections.length} target=${fullPack.maxChars} first=${full.sections[0]?.text.length ?? 0} max=${full.sections.reduce((n, s) => Math.max(n, s.text.length), 0)}`
         );
+        let won = true;
+        try {
+          won = await persistBuilt(full);
+        } catch (err) {
+          persistFailure = err;
+        }
+        if (!won) {
+          const stored = await loadStoredWinner();
+          if (stored) return stored;
+        }
         return full;
       })();
   const persistWork = finishPack
-    ? finishPack.then((full) => persistBuilt(full))
-    : persistBuilt(built);
+    ? finishPack.then(() => true)
+    : persistBuilt(built).then(async (won) => {
+        if (!won) {
+          const stored = await loadStoredWinner();
+          if (stored) returnedBuilt = stored;
+        }
+        return won;
+      });
   // Attach immediately. Section 0 starts before anyone awaits this, and a
   // rejection with no handler crashes the worker on Node 22.
-  const persist = input.deferPersist || finishPack
-    ? persistWork.catch((err: unknown) => {
-        persistFailure = err;
-      })
-    : persistWork;
+  const persist: Promise<void> =
+    input.deferPersist || finishPack
+      ? persistWork.then(
+          () => undefined,
+          (err: unknown) => {
+            persistFailure = err;
+          }
+        )
+      : persistWork.then(() => undefined);
   inflightFrozenPersists.add(persist);
   const forgetPersist = () => {
     inflightFrozenPersists.delete(persist);
@@ -1235,7 +1399,7 @@ export async function buildAndPersistFrozenScript(
           schedule(script.sections);
         })
         .catch(() => undefined);
-    } else schedule(built.sections);
+    } else schedule(returnedBuilt.sections, returnedBuilt.speakable);
   }
   const deferred = input.deferPersist || Boolean(finishPack);
   return deferred
@@ -1247,5 +1411,5 @@ export async function buildAndPersistFrozenScript(
           ? { finishPack, openingCount: built.sections.length }
           : {}),
       }
-    : built;
+    : returnedBuilt;
 }

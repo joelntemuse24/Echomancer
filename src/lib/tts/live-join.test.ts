@@ -657,6 +657,63 @@ describe("per-section live parts", () => {
     expect(completed.complete).toBe(true);
   });
 
+  it("publishes the contiguous prefix as sections land, even when syncs pile up behind a pass", async () => {
+    const jobId = "live-section-parts-growing";
+    const audio = Buffer.from("section-bytes");
+    const segments: JobSegment[] = [];
+    for (let index = 0; index < 4; index++) {
+      await uploadFile(
+        `audiobooks/${jobId}`,
+        `sections/${String(index).padStart(4, "0")}.mp3`,
+        audio,
+        "audio/mpeg"
+      );
+      segments.push({
+        index,
+        path: `audiobooks/${jobId}/sections/${String(index).padStart(4, "0")}.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      });
+    }
+    // Sections land out of order (2, then 0, then 1, then 3) and every
+    // sync is issued without waiting for the previous pass: the writer
+    // coalesces them into draining passes and the playlist must end up
+    // listing the whole contiguous prefix, in order, exactly once each.
+    const pending: Array<Promise<void>> = [];
+    const readyUpTo = (count: number) =>
+      segments.map((segment) =>
+        segment.index < count
+          ? segment
+          : { ...segment, path: "", status: "pending" as const, mastered: false }
+      );
+    pending.push(syncLiveSectionPlaylist(jobId, readyUpTo(0)));
+    // Section 2 ready alone is not a prefix: nothing lists yet.
+    pending.push(
+      syncLiveSectionPlaylist(jobId, [
+        { ...segments[0]!, path: "", status: "pending", mastered: false },
+        { ...segments[1]!, path: "", status: "pending", mastered: false },
+        segments[2]!,
+        { ...segments[3]!, path: "", status: "pending", mastered: false },
+      ])
+    );
+    pending.push(syncLiveSectionPlaylist(jobId, readyUpTo(1)));
+    pending.push(syncLiveSectionPlaylist(jobId, readyUpTo(3)));
+    pending.push(syncLiveSectionPlaylist(jobId, readyUpTo(4)));
+    await Promise.all(pending);
+
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual([
+      "live/0000.mp3",
+      "live/0001.mp3",
+      "live/0002.mp3",
+      "live/0003.mp3",
+    ]);
+    expect(playlist.segments.map((segment) => segment.seconds)).toEqual([2, 2, 2, 2]);
+  });
+
   it("lists an unmastered opening section that is already playable", async () => {
     const jobId = "live-opening-unmastered";
     const audio = Buffer.from("section-bytes");

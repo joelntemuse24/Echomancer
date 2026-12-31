@@ -126,6 +126,47 @@ export async function uploadFile(
   return result;
 }
 
+function isConditionalPutConflict(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const named = err as {
+    name?: string;
+    Code?: string;
+    code?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  if (named.$metadata?.httpStatusCode === 412) return true;
+  const code = named.name || named.Code || named.code || "";
+  return code === "PreconditionFailed" || code === "ConditionalRequestConflict";
+}
+
+/**
+ * Conditional put: create `key` only when it does not already exist
+ * (`If-None-Match: *`). True when this call created the object, false when
+ * a competing writer already created it. Any other failure throws.
+ */
+export async function createFileExclusive(
+  key: string,
+  data: Buffer | Uint8Array | string,
+  contentType: string
+): Promise<boolean> {
+  const client = getR2Client();
+  try {
+    await client.send(
+      new PutObjectCommand({
+        Bucket: R2_BUCKET_NAME,
+        Key: key,
+        Body: data,
+        ContentType: contentType,
+        IfNoneMatch: "*",
+      })
+    );
+    return true;
+  } catch (err) {
+    if (isConditionalPutConflict(err)) return false;
+    throw err;
+  }
+}
+
 const MIN_PART_BYTES = 8 * 1024 * 1024;
 const DEFAULT_PART_MB = 16;
 const DEFAULT_UPLOAD_CONCURRENCY = 6;

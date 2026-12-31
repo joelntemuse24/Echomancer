@@ -636,7 +636,7 @@ const sectionPlaylistLatest = new Map<
 >();
 
 /**
- * Playlists are written on their own queue, not the live-join queue.
+ * Playlists are written on their own drain, not the live-join queue.
  *
  * A Kokoro book's rolling join holds the join queue through whole ffmpeg
  * passes, and section 0's playlist sat behind one of them: the first audio
@@ -644,20 +644,61 @@ const sectionPlaylistLatest = new Map<
  * different objects (`live/NNNN.mp3` + the playlist vs. the folded slice),
  * and the folded join refuses to publish once the playlist is section parts,
  * so they do not need to be serialized against each other.
+ *
+ * One drain per book, coalescing every snapshot that lands while a pass
+ * is copying: the drain publishes the newest snapshot, then immediately
+ * loops if a newer one arrived meanwhile. The previous shape queued one
+ * full pass per stored section behind the first slow copy, so under a
+ * fast GPU the writer fell ever further behind the rendered prefix
+ * (job `9c3bfc77` at ~145 s: hundreds of sections stored, `live.m3u8`
+ * still listing 30). Waiters resolve once a pass covering their snapshot
+ * has run.
  */
-const playlistQueues = new Map<string, Promise<unknown>>();
+type SectionPlaylistDrain = {
+  running: boolean;
+  waiters: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
+};
+const playlistDrains = new Map<string, SectionPlaylistDrain>();
 
-function enqueuePlaylist<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
-  const prev = playlistQueues.get(jobId) ?? Promise.resolve();
-  const run = prev.then(fn, fn);
-  playlistQueues.set(
-    jobId,
-    run.then(
-      () => undefined,
-      () => undefined
-    )
-  );
-  return run;
+function sectionPlaylistDrain(jobId: string): SectionPlaylistDrain {
+  let drain = playlistDrains.get(jobId);
+  if (!drain) {
+    drain = { running: false, waiters: [] };
+    playlistDrains.set(jobId, drain);
+  }
+  return drain;
+}
+
+async function runSectionPlaylistDrain(
+  jobId: string,
+  drain: SectionPlaylistDrain
+): Promise<void> {
+  drain.running = true;
+  try {
+    for (;;) {
+      const snapshot = sectionPlaylistLatest.get(jobId);
+      if (!snapshot) break;
+      const waiters = drain.waiters;
+      drain.waiters = [];
+      try {
+        await writeSectionPlaylist(
+          jobId,
+          snapshot.segments,
+          snapshot.complete,
+          snapshot.openingUnmastered,
+          snapshot.holdsLease
+        );
+        for (const waiter of waiters) waiter.resolve();
+      } catch (err) {
+        for (const waiter of waiters) waiter.reject(err);
+      }
+      if (drain.waiters.length === 0 && sectionPlaylistLatest.get(jobId) === snapshot) {
+        break;
+      }
+    }
+  } finally {
+    drain.running = false;
+  }
 }
 
 /**
@@ -684,7 +725,11 @@ export function resetLiveJoinCachesForTests(): void {
   uploads.clear();
   playlistBodies.clear();
   sectionPlaylistLatest.clear();
-  playlistQueues.clear();
+  for (const drain of playlistDrains.values()) {
+    for (const waiter of drain.waiters) waiter.resolve();
+    drain.waiters = [];
+  }
+  playlistDrains.clear();
   sectionPartSizes.clear();
 }
 
@@ -757,17 +802,14 @@ export function syncLiveSectionPlaylist(
     holdsLease:
       opts?.holdsLease ?? (opts?.complete === true ? undefined : prev?.holdsLease),
   });
-  return enqueuePlaylist(jobId, () => {
-    const latest = sectionPlaylistLatest.get(jobId);
-    if (!latest) return Promise.resolve();
-    return writeSectionPlaylist(
-      jobId,
-      latest.segments,
-      latest.complete,
-      latest.openingUnmastered,
-      latest.holdsLease
-    );
+  const drain = sectionPlaylistDrain(jobId);
+  const published = new Promise<void>((resolve, reject) => {
+    drain.waiters.push({ resolve, reject });
   });
+  if (!drain.running) {
+    void runSectionPlaylistDrain(jobId, drain).catch(() => undefined);
+  }
+  return published;
 }
 
 /** Seconds for one published section, without re-reading its audio when possible. */
@@ -922,11 +964,17 @@ async function writeSectionPlaylist(
       sizes.push(published[offset]!.size);
     }
     rememberSectionPartSizes(jobId, sizes);
+    // Sections without a measured duration cost a download + packet
+    // index each. Serially, that loop held a whole pass hostage while the
+    // renderer raced ahead; it runs at the same bounded concurrency as
+    // the copies now.
+    const restSeconds = await mapPool(rest, LIVE_SECTION_IO_CONCURRENCY, (segment, offset) =>
+      sectionPartSeconds(segment, jobId, published[offset]!.name)
+    );
     for (let offset = 0; offset < rest.length; offset++) {
-      const at = index + offset;
-      listed[at] = {
+      listed[index + offset] = {
         uri: published[offset]!.name,
-        seconds: await sectionPartSeconds(rest[offset]!, jobId, published[offset]!.name),
+        seconds: restSeconds[offset]!,
       };
     }
     index = prefix.length;

@@ -20,20 +20,27 @@
  * storage.
  *
  * Contabo does not await the background dispatch to start TTS: the local
- * opening sections are already in hand. The full pack follows through
- * `finishPack`, which polls the background row. Any Modal failure
- * (unavailable, failed row, missing result) falls back to the local
- * continuation already running for the opening, so results never change —
- * the pack is deterministic from the same text.
+ * opening sections are already in hand (and persisted to the staging
+ * pair before dispatch). The full pack follows through `finishPack`,
+ * which polls the background row. Any Modal failure (unavailable, failed
+ * row, missing result) falls back to the local continuation already
+ * running for the opening.
+ *
+ * The final pair is first-writer-wins (`persistFrozenScript`): the local
+ * fallback and the Modal writer race an atomic claim marker, and the
+ * loser discards its pack and loads the winner's. The two packs are NOT
+ * assumed identical — on the Moby-Dick/Sherlock incidents they diverged
+ * (different splits for the same book) and a late Modal result overwrote
+ * the local pack audio was rendered from. Two guards hold: the claim,
+ * and the opening-prefix proof (the Modal writer publishes only a pack
+ * that starts with the staged local opening sections).
  *
  * The container runs the same structural windowed prep as local prep
  * (`prep-windows.ts`, #553): the background dispatch recomputes window 0,
  * runs windows 1..K-1 with the chapter offsets carried exactly as the local
  * yielding path does, stitches them with `assembleWindowedResults`, and
  * writes the final pair plus the merged chapters doc. A book that fits one
- * window keeps the single pass. The locally packed opening is the prefix of
- * that full pack, so opening and final sections are identical to the local
- * worker/yielding prep, windowed or not.
+ * window keeps the single pass.
  */
 
 import { restoreProtectedHeadingBreaks, type ChaptersDocument } from "@/lib/book-chapters";
@@ -63,6 +70,9 @@ import {
   frozenScriptPrefix,
   frozenSectionsPath,
   loadFrozenScript,
+  parseFrozenSectionsJson,
+  persistFrozenScript,
+  releaseFrozenClaim,
   uploadIdFromContentPath,
   type FrozenScript,
 } from "@/lib/tts/frozen-script";
@@ -311,6 +321,58 @@ export async function loadPrepChapters(jobId: string): Promise<ChaptersDocument 
   } catch {
     return null;
   }
+}
+
+/**
+ * Persist the locally packed opening sections to the staging pair BEFORE
+ * the background dispatch is posted. The Modal writer proves its full
+ * pack starts with exactly these sections before it may claim and publish
+ * the final pair; a pack that diverges (different split) is discarded and
+ * the local pack wins. Sections only: the proof needs no speakable text.
+ */
+export async function persistPrepOpening(
+  jobId: string,
+  opening: Pick<FrozenScript, "sections">
+): Promise<void> {
+  await uploadFile(
+    frozenScriptPrefix(jobId),
+    PREP_OPENING_SECTIONS_NAME,
+    Buffer.from(JSON.stringify(opening.sections), "utf8"),
+    "application/json"
+  );
+}
+
+/** The staged opening sections, or null when no opening was persisted. */
+export async function loadPrepOpeningSections(
+  jobId: string
+): Promise<FrozenScript["sections"] | null> {
+  try {
+    const path = prepOpeningSectionsPath(jobId);
+    if (!(await fileExists(path))) return null;
+    return parseFrozenSectionsJson((await downloadFile(path)).toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when `full` starts with exactly `opening`: same text and same
+ * character ranges, section for section. Partition identity, so chapter
+ * metadata differences alone do not refuse a pack.
+ */
+export function frozenSectionsStartWithOpening(
+  full: readonly FrozenScript["sections"][number][],
+  opening: readonly FrozenScript["sections"][number][]
+): boolean {
+  if (opening.length > full.length) return false;
+  for (let i = 0; i < opening.length; i++) {
+    const want = opening[i]!;
+    const got = full[i]!;
+    if (got.text !== want.text || got.charStart !== want.charStart || got.charEnd !== want.charEnd) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -611,8 +673,55 @@ export async function executePrepTask(row: CpuTaskRow): Promise<void> {
   if (await prepJobStopped(payload.jobId)) throw new Error("job cancelled before publish");
 
   const prefix = frozenScriptPrefix(payload.jobId);
-  const sectionsName = staging ? PREP_OPENING_SECTIONS_NAME : "sections.json";
-  const speakableName = staging ? PREP_OPENING_SPEAKABLE_NAME : "speakable.txt";
+
+  if (!staging) {
+    // Final pair, first writer wins (see `persistFrozenScript`). Before
+    // claiming, this pack must start with the locally packed opening the
+    // listener already hears: a divergent split (the packs are NOT
+    // assumed identical) must never overwrite the pack those opening
+    // sections were rendered from. A refused or out-claimed pack is
+    // discarded whole — pair and merged chapters alike — and the row
+    // still settles done, so the orchestrator loads the winner's pack.
+    const openingSections = await loadPrepOpeningSections(payload.jobId);
+    if (openingSections && !frozenSectionsStartWithOpening(sections, openingSections)) {
+      console.warn(
+        `[Job ${payload.jobId}] modal prep pack does not start with the local opening; discarding it`
+      );
+      return;
+    }
+    const owner = `modal:${row.id}`;
+    const won = await persistFrozenScript(
+      payload.jobId,
+      { speakable, sections },
+      { owner }
+    );
+    if (!won) {
+      console.warn(
+        `[Job ${payload.jobId}] frozen pack already claimed by another writer; modal prep discarding its pack`
+      );
+      return;
+    }
+    await Promise.all(
+      extras.map((file) => uploadFile(prefix, file.name, file.body, file.contentType))
+    );
+    if (await prepJobStopped(payload.jobId)) {
+      // Roll back only what this writer published: the pair it claimed
+      // and its extras. A pair another writer owns is never touched.
+      await Promise.all([
+        deleteFile(`${prefix}/speakable.txt`).catch(() => undefined),
+        deleteFile(`${prefix}/sections.json`).catch(() => undefined),
+        ...extras.map((file) =>
+          deleteFile(`${prefix}/${file.name}`).catch(() => undefined)
+        ),
+        releaseFrozenClaim(payload.jobId, owner),
+      ]);
+      throw new Error("job cancelled before publish");
+    }
+    return;
+  }
+
+  const sectionsName = PREP_OPENING_SECTIONS_NAME;
+  const speakableName = PREP_OPENING_SPEAKABLE_NAME;
   const files: PrepOutputFile[] = [
     {
       name: speakableName,

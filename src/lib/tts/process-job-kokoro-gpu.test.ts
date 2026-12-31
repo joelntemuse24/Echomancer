@@ -357,6 +357,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const providers = await import("@/lib/tts/providers");
     const cpu = createFakeProvider(async (_input, index) => {
       if (index === 0) await cpu0Held;
+      // Later CPU attempts take realistic fleet time, so the warm L4
+      // wins the section-1 hedge below instead of the outcome riding on
+      // which side of the fake settles first.
+      else await new Promise((resolve) => setTimeout(resolve, 200));
       return { audio: fakeMp3(), contentType: "audio/mpeg" };
     });
     cpu.id = "drew";
@@ -393,7 +397,11 @@ describe("Kokoro L4 handoff through the real tick", () => {
       .filter((index): index is number => index != null);
     expect(gpuSections).not.toContain(0);
     expect(gpuSections.length).toBeGreaterThan(0);
-    expect(cpu.calls).toHaveLength(1);
+    expect(gpuSections).toContain(1);
+    // Section 0 stayed on CPU; section 1's losing hedge probe is the only
+    // other CPU attempt, and every later section went straight to the L4
+    // once that hedge win confirmed it.
+    expect(cpu.calls.map((call) => call.sectionIndex)).toEqual([0, 1]);
   });
 
   it("sends section 0 straight to the L4 without a warm probe", async () => {
@@ -1239,6 +1247,89 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(gpuSections).toContain(0);
     expect(gpuSections).toContain(1);
     expect(cpu.calls.map((call) => call.sectionIndex)).toContain(0);
+  });
+
+  it("keeps the front sections on the GPU after the warm window lapses (cache-hit opening)", { timeout: 30_000 }, async () => {
+    pinOnnx();
+    process.env.TTS_SECTION_CACHE = "1";
+    await seedKokoroJob();
+    await stubConcat();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+
+    // Tick 1: the warm answers at once, but sections 0-2 are all cache
+    // hits, so no real L4 reply ever confirms the GPU for this job. In
+    // the buggy gate the job was then at the mercy of the 5 s warm
+    // window: once it lapsed, the next tick claimed the front section
+    // on CPU, the next warm answer aborted it, and the section bounced
+    // (job 9c3bfc77 section 3: reassigned four times, stored ~70 s
+    // after its neighbours, playlist frozen behind it).
+    await installCpuAdapter("drew", 0);
+    gpuFetch();
+    const sectionCache = await import("@/lib/tts/section-cache");
+    const cacheSpy = vi
+      .spyOn(sectionCache, "readSectionCache")
+      .mockImplementation(async () => fakeMp3());
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 3,
+      deadlineMs: Date.now() + 60_000,
+    });
+    cacheSpy.mockRestore();
+    expect(
+      segmentsOf(await jobRow(JOB_ID))
+        .filter((s) => s.status === "ready")
+        .map((s) => s.index)
+        .sort((a, b) => a - b)
+    ).toEqual([0, 1, 2]);
+
+    // The warm window lapses (no warm answer is recent any more) and the
+    // next warm is held: nothing reopens a 5 s gate during this tick.
+    resetKokoroGpuWarmForTests();
+    expect(kokoroGpuWarmReady()).toBe(false);
+
+    const providers = await import("@/lib/tts/providers");
+    // CPU hangs until aborted, like a slow fleet call the watch can fire.
+    const cpu = createFakeProvider(async (input) => {
+      const signal = input.signal;
+      await new Promise<void>((_resolve, reject) => {
+        if (signal?.aborted) {
+          reject(abortError());
+          return;
+        }
+        signal?.addEventListener("abort", () => reject(abortError()), { once: true });
+      });
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    cpu.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+    let releaseWarm!: () => void;
+    const warmHeld = new Promise<void>((resolve) => {
+      releaseWarm = resolve;
+    });
+    const { gpuCalls } = gpuFetch({ holdWarm: warmHeld });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    // The latched warm keeps the gate open: section 3 (the front hole)
+    // reaches the GPU without waiting for a warm answer. (While still
+    // unconfirmed it may hedge against CPU; what must not happen is the
+    // CPU-claim → warm-answer → abort → reclaim bounce.)
+    await vi.waitFor(
+      () => {
+        expect(gpuCalls.some((call) => !call.warm && call.sectionIndex === 3)).toBe(
+          true
+        );
+      },
+      { timeout: 10_000 }
+    );
+    releaseWarm();
+    await tick;
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const reassigned = logSpy.mock.calls.filter((args) =>
+      String(args[0]).includes("reassigning section")
+    );
+    expect(reassigned).toHaveLength(0);
   });
 
   it("bounds an unconfirmed L4 attempt with the tight hedge timeout", async () => {

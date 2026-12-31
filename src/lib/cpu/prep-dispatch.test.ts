@@ -16,6 +16,7 @@ import {
   awaitPrepTask,
   dispatchPrepTask,
   executePrepTask,
+  persistPrepOpening,
   prepBackgroundTaskId,
   prepChaptersPath,
   prepOpeningChaptersPath,
@@ -37,9 +38,12 @@ import {
 import { runCpuTask } from "@/lib/cpu/runner";
 import {
   buildAndPersistFrozenScript,
+  buildFrozenScript,
+  frozenClaimPath,
+  persistFrozenScript,
   shutdownFrozenPrepWorker,
 } from "@/lib/tts/frozen-script";
-import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
+import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { USER_A, resetDatabase, seedJob, seedUpload } from "@/test/harness";
 
 interface PostedBody {
@@ -792,5 +796,212 @@ describe("local prep fallback", () => {
     expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(true);
     // No background assembly was needed for a complete opening.
     expect(live.posts()).toHaveLength(0);
+  }, 30_000);
+});
+
+describe("frozen pack first-writer-wins", () => {
+  async function storedPair(jobId: string) {
+    return {
+      sections: JSON.parse(
+        (await downloadFile(`audiobooks/${jobId}/sections.json`)).toString("utf8")
+      ) as Array<{ text: string }>,
+      speakable: (await downloadFile(`audiobooks/${jobId}/speakable.txt`)).toString("utf8"),
+    };
+  }
+
+  async function claimOwner(jobId: string): Promise<string> {
+    const raw = (await downloadFile(frozenClaimPath(jobId))).toString("utf8");
+    return (JSON.parse(raw) as { owner: string }).owner;
+  }
+
+  /** Rewrite the background row's pack width, as a diverged container plan would. */
+  async function divergeBackgroundPack(jobId: string, maxChars: number) {
+    const row = (await getCpuTask(prepBackgroundTaskId(jobId)))!;
+    const payload = JSON.parse(row.payload_json!) as PrepTaskPayload;
+    await execute(`UPDATE cpu_tasks SET payload_json = ? WHERE id = ?`, [
+      JSON.stringify({ ...payload, packInput: { ...payload.packInput, maxChars } }),
+      row.id,
+    ]);
+    return (await getCpuTask(prepBackgroundTaskId(jobId)))!;
+  }
+
+  /** The exact local opening the production path packs and stages. */
+  async function localPack(jobId: string, pdfStoragePath: string, maxChars: number) {
+    const saved = process.env.CPU_RUNNER;
+    delete process.env.CPU_RUNNER;
+    try {
+      const built = await buildAndPersistFrozenScript(jobId, {
+        pdfStoragePath,
+        maxChars,
+        deferPersist: true,
+        deferPlaybackChapters: true,
+        openingFirst: true,
+      });
+      const full = built.finishPack ? await built.finishPack : built;
+      await built.persist;
+      return { opening: built.sections, full };
+    } finally {
+      if (saved === undefined) delete process.env.CPU_RUNNER;
+      else process.env.CPU_RUNNER = saved;
+    }
+  }
+
+  it("keeps the local fallback pack when Modal finishes afterwards", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
+    // Accept-only: the placement lands but no container adopts the row, so
+    // `finishPack` falls back locally — then this test plays the late
+    // container by executing the row itself, as production did on jobs
+    // `9c3bfc77` (3490 local sections overwritten by 2854) and `0c643900`.
+    const live = await listen(async () => ({ status: 202, json: { ok: true, accepted: true } }));
+    server = live.server;
+    process.env.MODAL_CPU_URL = live.url;
+    const jobId = "prep-late-modal";
+    const pdfStoragePath = await seedUpload({
+      id: "prep-late-modal-upload",
+      userId: USER_A,
+      text: longBookText(),
+    });
+    await seedJob({ id: jobId, userId: USER_A, pdfStoragePath });
+    try {
+      const built = await buildAndPersistFrozenScript(jobId, {
+        pdfStoragePath,
+        maxChars: 400,
+        deferPersist: true,
+        deferPlaybackChapters: true,
+        openingFirst: true,
+      });
+      const full = await built.finishPack!;
+      await built.persist;
+      const localPair = await storedPair(jobId);
+      expect(localPair.sections).toHaveLength(full.sections.length);
+      // The local full pack is an extension of the local opening.
+      expect(full.sections.slice(0, built.sections.length).map((s) => s.text)).toEqual(
+        built.sections.map((s) => s.text)
+      );
+      expect(await claimOwner(jobId)).toBe("local");
+
+      // The late Modal pack diverges (a different split, maxChars 250):
+      // it must not overwrite the pair audio is being rendered from.
+      const divergent = buildFrozenScript({ rawText: longBookText(), maxChars: 250 });
+      expect(divergent.sections.map((s) => s.text)).not.toEqual(
+        localPair.sections.map((s) => s.text)
+      );
+      // Drop the staging proof so this case isolates the claim, not the
+      // prefix guard (covered separately below).
+      await deleteFile(prepOpeningSectionsPath(jobId));
+      await executePrepTask(await divergeBackgroundPack(jobId, 250));
+      expect(await storedPair(jobId)).toEqual(localPair);
+      expect(await claimOwner(jobId)).toBe("local");
+    } finally {
+      await close(live.server);
+      server = null;
+    }
+  }, 30_000);
+
+  it("keeps the Modal pack when the local fallback persist runs afterwards", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "5000";
+    const live = await listen(async () => ({ status: 202, json: { ok: true, accepted: true } }));
+    server = live.server;
+    process.env.MODAL_CPU_URL = live.url;
+    const jobId = "prep-modal-wins";
+    const pdfStoragePath = await seedUpload({
+      id: "prep-modal-wins-upload",
+      userId: USER_A,
+      text: longBookText(),
+    });
+    await seedJob({ id: jobId, userId: USER_A, pdfStoragePath });
+    try {
+      const local = await localPack("prep-modal-wins-local", pdfStoragePath, 400);
+      await dispatchPrepTask({
+        jobId,
+        input: { maxChars: 400, pdfStoragePath },
+        priority: "background",
+      });
+      await persistPrepOpening(jobId, { sections: local.opening });
+      await executePrepTask((await getCpuTask(prepBackgroundTaskId(jobId)))!);
+      const modalPair = await storedPair(jobId);
+      expect(modalPair.sections).toHaveLength(local.full.sections.length);
+      expect(modalPair.sections.map((s) => s.text)).toEqual(
+        local.full.sections.map((s) => s.text)
+      );
+      expect(await claimOwner(jobId)).toContain("modal:");
+
+      // A later local fallback persist of a different pack is refused.
+      const divergent = buildFrozenScript({ rawText: longBookText(), maxChars: 250 });
+      expect(await persistFrozenScript(jobId, divergent)).toBe(false);
+      expect(await storedPair(jobId)).toEqual(modalPair);
+    } finally {
+      await close(live.server);
+      server = null;
+    }
+  }, 30_000);
+
+  it("refuses a Modal pack whose prefix differs from the local opening", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "5000";
+    const live = await listen(async () => ({ status: 202, json: { ok: true, accepted: true } }));
+    server = live.server;
+    process.env.MODAL_CPU_URL = live.url;
+    const jobId = "prep-prefix-refused";
+    const pdfStoragePath = await seedUpload({
+      id: "prep-prefix-refused-upload",
+      userId: USER_A,
+      text: longBookText(),
+    });
+    await seedJob({ id: jobId, userId: USER_A, pdfStoragePath });
+    try {
+      const local = await localPack("prep-prefix-local", pdfStoragePath, 400);
+      await dispatchPrepTask({
+        jobId,
+        input: { maxChars: 400, pdfStoragePath },
+        priority: "background",
+      });
+      await persistPrepOpening(jobId, { sections: local.opening });
+      await executePrepTask(await divergeBackgroundPack(jobId, 250));
+      // Nothing published, nothing claimed: the local pack still wins.
+      expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(false);
+      expect(await fileExists(`audiobooks/${jobId}/speakable.txt`)).toBe(false);
+      expect(await fileExists(frozenClaimPath(jobId))).toBe(false);
+    } finally {
+      await close(live.server);
+      server = null;
+    }
+  }, 30_000);
+
+  it("never deletes the winner's pair for a cancelled job's late Modal result", async () => {
+    process.env.CPU_RUNNER = "modal";
+    process.env.CPU_DISPATCH_ACCEPT_MS = "1000";
+    const live = await listen(async () => ({ status: 202, json: { ok: true, accepted: true } }));
+    server = live.server;
+    process.env.MODAL_CPU_URL = live.url;
+    const jobId = "prep-cancelled-late";
+    const pdfStoragePath = await seedUpload({
+      id: "prep-cancelled-late-upload",
+      userId: USER_A,
+      text: longBookText(),
+    });
+    await seedJob({ id: jobId, userId: USER_A, pdfStoragePath });
+    try {
+      const built = await buildAndPersistFrozenScript(jobId, {
+        pdfStoragePath,
+        maxChars: 400,
+        deferPersist: true,
+        deferPlaybackChapters: true,
+        openingFirst: true,
+      });
+      await built.finishPack!;
+      await built.persist;
+      const localPair = await storedPair(jobId);
+      await execute(`UPDATE jobs SET status = 'cancelled' WHERE id = ?`, [jobId]);
+      await expect(
+        executePrepTask(await divergeBackgroundPack(jobId, 250))
+      ).rejects.toThrow(/cancelled/);
+      expect(await storedPair(jobId)).toEqual(localPair);
+    } finally {
+      await close(live.server);
+      server = null;
+    }
   }, 30_000);
 });

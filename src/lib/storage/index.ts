@@ -5,7 +5,7 @@ import { createReadStream } from "fs";
 import { Readable } from "stream";
 import { createWriteStream } from "fs";
 import { pipeline } from "stream/promises";
-import { isR2Configured, openObject, uploadFile as r2UploadFile, uploadFileFromPath as r2UploadFileFromPath, uploadFileWithPrefix as r2UploadFileWithPrefix, downloadFileToPath as r2DownloadFileToPath, getFile as r2GetFile, copyObject as r2CopyObject, deleteFile as r2DeleteFile, deleteFiles as r2DeleteFiles, listFiles as r2ListFiles, getDownloadUrl as r2GetDownloadUrl, getPlaybackUrl as r2GetPlaybackUrl } from "@/lib/r2-storage";
+import { createFileExclusive as r2CreateFileExclusive, isR2Configured, openObject, uploadFile as r2UploadFile, uploadFileFromPath as r2UploadFileFromPath, uploadFileWithPrefix as r2UploadFileWithPrefix, downloadFileToPath as r2DownloadFileToPath, getFile as r2GetFile, copyObject as r2CopyObject, deleteFile as r2DeleteFile, deleteFiles as r2DeleteFiles, listFiles as r2ListFiles, getDownloadUrl as r2GetDownloadUrl, getPlaybackUrl as r2GetPlaybackUrl } from "@/lib/r2-storage";
 import {
   parseByteRange,
   RangeNotSatisfiableError,
@@ -91,6 +91,45 @@ export async function uploadFile(
     path: storagePath,
     size: buffer.length,
   };
+}
+
+/**
+ * Create an object only when it does not already exist (R2 conditional put
+ * `If-None-Match: *`; local exclusive link). True when this call created
+ * it, false when it was already there.
+ */
+export async function createFileExclusive(
+  directory: string,
+  filename: string,
+  data: Buffer | ArrayBuffer | Uint8Array,
+  contentType?: string
+): Promise<boolean> {
+  const buffer = Buffer.isBuffer(data)
+    ? data
+    : data instanceof ArrayBuffer
+      ? Buffer.from(data)
+      : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const storagePath = `${directory}/${filename}`;
+  if (isR2Configured()) {
+    return r2CreateFileExclusive(storagePath, buffer, contentType || "application/octet-stream");
+  }
+  const filePath = path.join(STORAGE_ROOT, storagePath);
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(tmpPath, buffer);
+    try {
+      // link(2) is the exclusive create: the destination appears complete
+      // or not at all, and fails EEXIST when another writer won.
+      await fs.link(tmpPath, filePath);
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "EEXIST") return false;
+      throw err;
+    }
+  } finally {
+    await fs.unlink(tmpPath).catch(() => undefined);
+  }
 }
 
 /** Upload a file already on disk. Does not read it into one buffer. */
