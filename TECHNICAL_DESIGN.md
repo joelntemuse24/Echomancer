@@ -615,7 +615,8 @@ guards a new Fish bake (`src/app/api/tts/clones/[id]/preview/route.ts`).
 
 | Export | Role |
 |--------|------|
-| `getTursoClient()` | Singleton libSQL; needs `TURSO_DATABASE_URL` (+ optional `TURSO_AUTH_TOKEN`) |
+| `getTursoClient()` | Singleton libSQL; needs `TURSO_DATABASE_URL` (+ optional `TURSO_AUTH_TOKEN`); installs `createTursoTimeoutFetch(tursoRequestTimeoutMs())` |
+| `createTursoTimeoutFetch` / `describeTursoError` | Per-request abort timeout (default `TURSO_REQUEST_TIMEOUT_MS=30000`, Node/Vercel/VM client only) with caller signal; error context op / SQL (200 chars) / host / cause without bound params |
 | `query` / `queryOne` / `execute` | Thin wrappers |
 | `transaction(fn)` | Write transaction with commit/rollback |
 | `closeTursoClient()` | Test seam |

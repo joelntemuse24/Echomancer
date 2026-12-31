@@ -31,7 +31,7 @@
 
 import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { deferWrite, flushDeferredWrites } from "@/lib/async-write";
-import { execute, query, queryOne } from "@/lib/turso";
+import { execute, query, queryOne, describeTursoError } from "@/lib/turso";
 import { isWorkerLoopFatal, withTransientDbRetry } from "@/lib/transient-error";
 import { recordTakehomeUsage } from "@/lib/billing/usage";
 import { getPlan, monthlyUsage } from "@/lib/billing/store";
@@ -1139,15 +1139,30 @@ export async function kokoroFairnessRank(
   }
 }
 
+const SLOW_LEASE_CHECK_LOG_MS = 1_000;
+
 async function takehomeLeaseStopped(jobId: string, lease: string): Promise<boolean> {
-  const row = await queryOne<{
+  const started = Date.now();
+  let row: {
     status: string;
     deleted_at: number | null;
     processing_lease_token: string | null;
-  }>(
-    `SELECT status, deleted_at, processing_lease_token FROM jobs WHERE id = ?`,
-    [jobId]
-  );
+  } | null;
+  try {
+    row = await queryOne<{
+      status: string;
+      deleted_at: number | null;
+      processing_lease_token: string | null;
+    }>(
+      `SELECT status, deleted_at, processing_lease_token FROM jobs WHERE id = ?`,
+      [jobId]
+    );
+  } finally {
+    const elapsed = Date.now() - started;
+    if (elapsed > SLOW_LEASE_CHECK_LOG_MS) {
+      console.warn(`[Job ${jobId}] lease check slow ms=${elapsed}`);
+    }
+  }
   if (!row || row.deleted_at != null || row.status === "cancelled") {
     const { haltBook } = await import("@/lib/remote/layer");
     const reason = row?.deleted_at != null ? "deleted" : "cancelled";
@@ -2296,7 +2311,10 @@ export async function processTakehomeTick(
       };
     }
     // Hand the job back as `queued` so a later wave retries it.
-    console.error(`[Job ${jobId}] tick failed, returning to queue:`, err);
+    console.error(
+      `[Job ${jobId}] tick failed, returning to queue: ${describeTursoError(err)}`,
+      err
+    );
     await releaseLease(jobId, lease, { status: "queued" }).catch(() => {});
     throw err;
   } finally {
@@ -4983,10 +5001,22 @@ async function runClaimedTick(
       const startGpuLeaseWatch = () => {
         if (!gpuEligible || gpuLeaseWatch) return;
         gpuLeaseWatch = (async () => {
+          let warned = false;
           while (!gpuLeaseWatchStop && !opts?.signal?.aborted) {
-            if (await takehomeLeaseStopped(jobId, lease)) {
-              rollingMasterAdoptLeaseLost = new LeaseLostError(jobId);
-              return;
+            try {
+              if (await takehomeLeaseStopped(jobId, lease)) {
+                rollingMasterAdoptLeaseLost = new LeaseLostError(jobId);
+                return;
+              }
+              warned = false;
+            } catch (err) {
+              if (!warned) {
+                console.warn(
+                  `[Job ${jobId}] gpu lease watch:`,
+                  err instanceof Error ? err.message : err
+                );
+                warned = true;
+              }
             }
             await sleepMs(100);
           }
@@ -5008,12 +5038,23 @@ async function runClaimedTick(
         }
       };
       const waitForDispatchTurn = async (index: number) => {
-        while ([...dispatchOrder].some((pending) => pending < index)) {
-          await new Promise<void>((resolve) => {
-            const list = dispatchWaiters.get(index);
-            if (list) list.push(resolve);
-            else dispatchWaiters.set(index, [resolve]);
-          });
+        const started = Date.now();
+        let waited = false;
+        try {
+          while ([...dispatchOrder].some((pending) => pending < index)) {
+            waited = true;
+            await new Promise<void>((resolve) => {
+              const list = dispatchWaiters.get(index);
+              if (list) list.push(resolve);
+              else dispatchWaiters.set(index, [resolve]);
+            });
+          }
+        } finally {
+          if (waited) {
+            console.log(
+              `[Job ${jobId}] dispatch wait section=${index} ms=${Date.now() - started}`
+            );
+          }
         }
       };
       const markDispatchStarted = (index: number) => {
@@ -5178,19 +5219,26 @@ async function runClaimedTick(
               inFlightClaims.add(index);
               if (index >= openingCount) await awaitFrozenPersist();
               if (index === 0) schedulePlaybackAfterSection0();
-              await writeWithLease(
-                jobId,
-                lease,
-                `UPDATE jobs SET next_section_index = ?, total_sections = ?,
-                   status = 'processing', updated_at = unixepoch()
-                 WHERE id = ? AND processing_lease_token = ?`,
-                [
-                  noteNextSectionIndex(
-                    lowestUnclaimedAfter(segments, total, [...claimedSet])
-                  ),
-                  packComplete ? total : job.total_sections,
-                ]
-              );
+              const claimStarted = Date.now();
+              try {
+                await writeWithLease(
+                  jobId,
+                  lease,
+                  `UPDATE jobs SET next_section_index = ?, total_sections = ?,
+                     status = 'processing', updated_at = unixepoch()
+                   WHERE id = ? AND processing_lease_token = ?`,
+                  [
+                    noteNextSectionIndex(
+                      lowestUnclaimedAfter(segments, total, [...claimedSet])
+                    ),
+                    packComplete ? total : job.total_sections,
+                  ]
+                );
+              } finally {
+                console.log(
+                  `[Job ${jobId}] claim write section=${index} ms=${Date.now() - claimStarted}`
+                );
+              }
               return index;
             }
           },

@@ -1704,6 +1704,7 @@ TTS_MIN_PRICE_EUR=1.99
 # ── Turso (database) ───────────────────────────────────
 TURSO_DATABASE_URL=... # Required
 TURSO_AUTH_TOKEN=... # Required
+# TURSO_REQUEST_TIMEOUT_MS=30000 # Per-request timeout for the shared libSQL fetch (default 30s). Node/Vercel and the VM worker only; the Cloudflare extract worker and standalone calibration CLI build their own clients. First-pass schema DDL also uses it.
 
 # ── Cloudflare R2 (storage) ────────────────────────────
 R2_ACCOUNT_ID=... # Required in production
