@@ -78,8 +78,6 @@ export function cpuRunner(): "local" | "modal" {
 function slotKind(kind: CpuTaskKind): LocalCpuKind {
   // The clone reference cut is Cohere speech-to-text, like section QA.
   if (kind === "whisper" || kind === "reference") return "whisper";
-  // Text prep shares the extract slot locally. On Modal each prep dispatch
-  // is its own container, so the slot is uncontended there.
   if (kind === "extract" || kind === "prep") return "extract";
   return "ffmpeg";
 }
@@ -120,8 +118,8 @@ async function executeTask(row: CpuTaskRow): Promise<void> {
     await executeReferenceTask(row);
   }
   else if (row.kind === "prep") {
-    const { executePrepTask } = await import("@/lib/cpu/prep-dispatch");
-    await executePrepTask(row);
+    // Drain pre-upgrade tasks without granting a second publisher access to the pack.
+    return;
   }
   else throw new Error(`unknown cpu task ${row.kind}`);
 }
