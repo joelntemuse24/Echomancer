@@ -7,9 +7,6 @@ import {
   buildFrozenScript,
   loadOrBuildFrozenScript,
   persistFrozenScript,
-  frozenPlanPath,
-  frozenSectionsPath,
-  setFinishPackGateForTests,
   setFrozenPrepWorkerDisabledForTests,
   shutdownFrozenPrepWorker,
   dropPlaybackChapterWalkForTests,
@@ -96,10 +93,27 @@ describe("frozen script", () => {
     expect(built.speakable).toContain("Part Two");
   });
 
-  it("publishes speakable.txt only after claiming sections.json", async () => {
+  it("uploads speakable.txt and sections.json together", async () => {
     const jobId = "persist-parallel";
     const storage = await import("@/lib/storage");
-    const upload = vi.spyOn(storage, "uploadFile");
+    const original = storage.uploadFile;
+    let speakableOpen = false;
+    let sectionsOpen = false;
+    let overlapped = false;
+    const upload = vi.spyOn(storage, "uploadFile").mockImplementation(async (prefix, name, data, contentType) => {
+      const tracked =
+        prefix === `audiobooks/${jobId}` && (name === "speakable.txt" || name === "sections.json");
+      if (tracked && name === "speakable.txt") speakableOpen = true;
+      if (tracked && name === "sections.json") sectionsOpen = true;
+      if (speakableOpen && sectionsOpen) overlapped = true;
+      if (tracked) await new Promise((resolve) => setTimeout(resolve, 30));
+      try {
+        return await original(prefix, name, data, contentType);
+      } finally {
+        if (tracked && name === "speakable.txt") speakableOpen = false;
+        if (tracked && name === "sections.json") sectionsOpen = false;
+      }
+    });
     try {
       await persistFrozenScript(jobId, {
         speakable: "Opening words introduce the first part.",
@@ -112,127 +126,13 @@ describe("frozen script", () => {
           chapterTitle: null,
         }],
       });
-      const calls = upload.mock.calls.filter(([prefix]) => prefix === `audiobooks/${jobId}`);
-      expect(calls.map((call) => call[1])).toEqual(["sections.json", "speakable.txt"]);
-      expect(calls[0]?.[4]).toEqual({ createOnly: true });
+      expect(overlapped).toBe(true);
       expect(await fileExists(`audiobooks/${jobId}/speakable.txt`)).toBe(true);
       expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(true);
     } finally {
       upload.mockRestore();
     }
   });
-
-  it("repairs a missing speakable.txt when an identical sections publish retries", async () => {
-    const jobId = "persist-repair-speakable";
-    const script = {
-      speakable: "Opening words introduce the first part.",
-      sections: [{
-        index: 0,
-        text: "Opening words introduce the first part.",
-        charStart: 0,
-        charEnd: 40,
-        chapterIndex: 0,
-        chapterTitle: null,
-      }],
-    };
-    await uploadFile(
-      `audiobooks/${jobId}`,
-      "sections.json",
-      Buffer.from(JSON.stringify(script.sections)),
-      "application/json"
-    );
-    expect(await fileExists(`audiobooks/${jobId}/speakable.txt`)).toBe(false);
-    await persistFrozenScript(jobId, script);
-    expect(await fileExists(`audiobooks/${jobId}/speakable.txt`)).toBe(true);
-    expect((await downloadFile(`audiobooks/${jobId}/speakable.txt`)).toString("utf8"))
-      .toBe(script.speakable);
-  });
-
-  it("persists the opening plan before returning and lets a handoff finish the winner pack", async () => {
-    const jobId = "plan-handoff-before-full";
-    const rawText = Array.from(
-      { length: 80 },
-      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
-    ).join("\n\n");
-    let releaseA!: () => void;
-    const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
-    setFinishPackGateForTests(gateA);
-    try {
-      const winner = await buildAndPersistFrozenScript(jobId, {
-        rawText,
-        maxChars: 250,
-        deferPersist: true,
-        deferPlaybackChapters: true,
-        openingFirst: true,
-      });
-      expect(await fileExists(frozenPlanPath(jobId))).toBe(true);
-      expect(await fileExists(frozenSectionsPath(jobId))).toBe(false);
-      expect(winner.sections.length).toBeGreaterThan(0);
-
-      // The first worker has the plan but has not written the full pack.
-      // A second tick with different sizing adopts the stored plan instead
-      // of publishing its own opening.
-      setFinishPackGateForTests(null);
-      const handoff = await buildAndPersistFrozenScript(jobId, {
-        rawText,
-        maxChars: 900,
-        deferPersist: true,
-        deferPlaybackChapters: true,
-        openingFirst: true,
-      });
-      expect(handoff.sections).toEqual(winner.sections);
-      expect(handoff.speakable).toBe(winner.speakable);
-      const full = await handoff.finishPack!;
-      await handoff.persist;
-      const stored = JSON.parse(
-        (await downloadFile(frozenSectionsPath(jobId))).toString("utf8")
-      ) as { text: string }[];
-      expect(stored.map((section) => section.text)).toEqual(
-        full.sections.map((section) => section.text)
-      );
-
-      releaseA();
-      const late = await winner.finishPack!;
-      await winner.persist;
-      expect(late.sections).toEqual(full.sections);
-      expect((await downloadFile(frozenSectionsPath(jobId))).toString("utf8"))
-        .toBe(JSON.stringify(full.sections));
-    } finally {
-      releaseA();
-      setFinishPackGateForTests(null);
-    }
-  }, 30_000);
-
-  it("reloads the stored winner when a later plan differs", async () => {
-    const jobId = "plan-conflict-different-plans";
-    const rawText = Array.from(
-      { length: 60 },
-      (_, index) => `Paragraph ${index} continues the book with another spoken sentence.`
-    ).join("\n\n");
-    const first = await buildAndPersistFrozenScript(jobId, {
-      rawText,
-      maxChars: 240,
-      deferPersist: true,
-      deferPlaybackChapters: true,
-      openingFirst: true,
-    });
-    const firstFull = await first.finishPack!;
-    await first.persist;
-    const second = await buildAndPersistFrozenScript(jobId, {
-      rawText,
-      maxChars: 700,
-      deferPersist: true,
-      deferPlaybackChapters: true,
-      openingFirst: true,
-    });
-    expect(second.sections).toEqual(firstFull.sections);
-    expect(second.speakable).toBe(firstFull.speakable);
-    expect(second.finishPack).toBeUndefined();
-    const stored = JSON.parse(
-      (await downloadFile(frozenSectionsPath(jobId))).toString("utf8")
-    ) as { text: string }[];
-    expect(stored).toEqual(firstFull.sections);
-  }, 30_000);
 
   it("returns the opening pack before the rest of a long book is stored", async () => {
     const jobId = "opening-first-pack";
