@@ -1,15 +1,12 @@
 /**
  * Document extract as a CPU task. Local mode uses the warm child for
- * everything. Modal mode prefers that same child while it is idle: an
- * idle warm child reads the upload locally whatever its format or size.
- * Only while that child is busy do structured extracts (PDF, EPUB, DOCX,
- * RTF, MOBI/Kindle) and large plain-text uploads go straight to
- * `echomancer-cpu` — one container per upload, no
- * `EXTRACT_NODE_CONCURRENCY=1` queue on this host. Tiny plain text stays
- * on the warm child even then, where parsing is cheaper than a container
- * cold start. The POST returns when the container accepts, so this
- * process keeps reading that row until the read finishes and then uses
- * the same wake the local child uses.
+ * everything. Modal mode POSTs structured extracts (PDF, EPUB, DOCX, RTF,
+ * MOBI/Kindle) and large plain-text uploads straight to `echomancer-cpu` —
+ * one container per upload, no `EXTRACT_NODE_CONCURRENCY=1` queue on this
+ * host — and keeps only tiny plain text on the warm child, where parsing
+ * is cheaper than a container cold start. The POST returns when the
+ * container accepts, so this process keeps reading that row until the
+ * read finishes and then uses the same wake the local child uses.
  */
 
 import { detectFormat, type DocumentFormat } from "@/lib/document-formats";
@@ -27,7 +24,7 @@ import {
 } from "@/lib/cpu/tasks";
 import { execute } from "@/lib/turso";
 import { getUploadById, type UploadRow } from "@/lib/turso/uploads";
-import { extractInflightCount, startNodeExtract } from "@/worker/node-extract";
+import { startNodeExtract } from "@/worker/node-extract";
 
 const STRUCTURED: ReadonlySet<DocumentFormat> = new Set([
   "pdf",
@@ -39,12 +36,10 @@ const STRUCTURED: ReadonlySet<DocumentFormat> = new Set([
 
 /**
  * Plain-text uploads at or under {@link LOCAL_PLAIN_TEXT_MAX_BYTES} stay
- * on the warm worker even in Modal mode while the child is busy: the
- * warm child wakes the drain when it finishes and parsing a tiny file
- * costs less than a container start. Larger plain text goes to Modal
- * only while the child is busy, so a burst of big uploads never
- * serialises through the one warm child; when the child is idle it reads
- * larger plain text locally too (see {@link placementForUpload}). The
+ * on the warm worker even in Modal mode: the warm child wakes the drain
+ * when it finishes and parsing a tiny file costs less than a container
+ * start. Larger text goes to Modal with everything structured, so a
+ * burst of big uploads never serialises through the one warm child. The
  * bytes are read by the same extractor either way, so the cleaned text
  * does not change. A row with no recorded size (older rows) reads as
  * tiny, preserving the previous local behaviour for it.
@@ -64,11 +59,9 @@ export function plainTextExtract(row: Pick<UploadRow, "file_name" | "content_typ
 }
 
 /**
- * EPUB is zipped XHTML. The warm child reads it via
- * `extractUploadedDocument` under a local runner and, in Modal mode,
- * whenever the child is idle; only while the child is busy does it go to
- * Modal like every other structured format (see
- * {@link placementForUpload}).
+ * EPUB is zipped XHTML. Under a local runner the warm child reads it via
+ * `extractUploadedDocument`; under Modal it dispatches like every other
+ * structured format (see {@link placementForUpload}).
  */
 export function epubExtract(
   row: Pick<UploadRow, "file_name" | "content_type" | "format">
@@ -79,11 +72,9 @@ export function epubExtract(
 
 /**
  * Where one upload is read. Local runner: the warm child reads everything.
- * Modal runner: an idle warm child reads the upload locally whatever its
- * format or size; structured formats and large plain text go to Modal,
- * one container per upload, only while that child is busy; tiny plain
- * text stays on the warm child even then. The container runs the same
- * extractor, so placement never changes the text.
+ * Modal runner: structured formats and large plain text go to Modal, one
+ * container per upload; tiny plain text stays on the warm child. The
+ * container runs the same extractor, so placement never changes the text.
  *
  * A thrown or missing lookup is tried once more by the caller. Those are
  * the races where Create asks for the extract before the upload row is
@@ -112,34 +103,20 @@ async function placementForUpload(uploadId: string): Promise<{
   if (cpuRunner() !== "modal") {
     return { onWorker: true, modalReason: null, retry: false };
   }
-  // Measured on Contabo, 30 Dec 2026: parsing 2701.epub took 4.3-5.6 s and
-  // 1661.epub 2.0-2.1 s; the same books' earlier local extracts finished in
-  // 7-13 s end to end. Modal structured extracts that evening spent 9-18 s
-  // queued and 6-9 s running, 16-27 s end to end. An idle warm child is
-  // therefore the faster first-audio path. A child already reading another
-  // upload would serialise this one, so that case stays on Modal, where
-  // each upload gets its own container.
-  if (extractInflightCount() === 0) {
-    return { onWorker: true, modalReason: null, retry: false };
-  }
   if (plainTextExtract(row)) {
     const bytes = Number(row.byte_size || 0);
-    if (bytes <= LOCAL_PLAIN_TEXT_MAX_BYTES) {
-      return { onWorker: true, modalReason: null, retry: false };
+    if (bytes > LOCAL_PLAIN_TEXT_MAX_BYTES) {
+      return {
+        onWorker: false,
+        modalReason: `large plain text (${bytes} bytes)`,
+        retry: false,
+      };
     }
-    return {
-      onWorker: false,
-      modalReason: `large plain text (${bytes} bytes) while the local extract child is busy`,
-      retry: false,
-    };
+    return { onWorker: true, modalReason: null, retry: false };
   }
   const format =
     row.format || detectFormat(row.file_name || "", row.content_type || undefined);
-  return {
-    onWorker: false,
-    modalReason: `structured ${format} extract while the local extract child is busy`,
-    retry: false,
-  };
+  return { onWorker: false, modalReason: `structured ${format} extract`, retry: false };
 }
 
 const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);

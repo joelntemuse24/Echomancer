@@ -627,12 +627,7 @@ export async function playlistUsesSectionParts(jobId: string): Promise<boolean> 
 
 const sectionPlaylistLatest = new Map<
   string,
-  {
-    segments: JobSegment[];
-    complete: boolean;
-    openingUnmastered: boolean;
-    holdsLease?: () => Promise<boolean>;
-  }
+  { segments: JobSegment[]; complete: boolean; openingUnmastered: boolean }
 >();
 
 /**
@@ -726,36 +721,13 @@ export const LIVE_SECTION_IO_CONCURRENCY = 16;
 export function syncLiveSectionPlaylist(
   jobId: string,
   segments: JobSegment[],
-  opts?: {
-    complete?: boolean;
-    openingUnmastered?: boolean;
-    /**
-     * Lease guard for a tick's playlist writes. A pass queued behind a
-     * slow copy runs after its tick may have handed the lease back; with
-     * this set it publishes nothing then (an already-listed playlist is
-     * left untouched), so it cannot write `live.m3u8` into the next run.
-     * The next tick's own write carries its guard and publishes the newer
-     * snapshot. An ordinary snapshot that omits it keeps the previous
-     * snapshot's guard, so a caller inside a tick cannot clear that guard
-     * by omission. A complete snapshot that omits it clears the guard:
-     * terminal completion and callers outside a tick (the CPU runner's
-     * final write) must still publish after the tick that queued ahead
-     * of them has finished.
-     */
-    holdsLease?: () => Promise<boolean>;
-  }
+  opts?: { complete?: boolean; openingUnmastered?: boolean }
 ): Promise<void> {
   const prev = sectionPlaylistLatest.get(jobId);
   sectionPlaylistLatest.set(jobId, {
     segments,
     complete: opts?.complete === true || prev?.complete === true,
     openingUnmastered: opts?.openingUnmastered === true || prev?.openingUnmastered === true,
-    // An explicit guard governs the queued pass: a newer snapshot
-    // replaces an unstarted one wholesale (see above). Omission keeps
-    // the previous guard for ordinary snapshots and clears it only for
-    // a complete (terminal/outside-a-tick) snapshot.
-    holdsLease:
-      opts?.holdsLease ?? (opts?.complete === true ? undefined : prev?.holdsLease),
   });
   return enqueuePlaylist(jobId, () => {
     const latest = sectionPlaylistLatest.get(jobId);
@@ -764,8 +736,7 @@ export function syncLiveSectionPlaylist(
       jobId,
       latest.segments,
       latest.complete,
-      latest.openingUnmastered,
-      latest.holdsLease
+      latest.openingUnmastered
     );
   });
 }
@@ -838,14 +809,8 @@ async function writeSectionPlaylist(
   jobId: string,
   segments: JobSegment[],
   completeRequested: boolean,
-  openingUnmastered = false,
-  holdsLease?: () => Promise<boolean>
+  openingUnmastered = false
 ): Promise<void> {
-  // A tick's repair whose lease is already gone publishes nothing: the
-  // copies below are immutable and kept, but `live.m3u8` belongs to the
-  // run that holds the lease now. Re-checked in `publish` too, for a
-  // lease handed back while this pass was copying.
-  if (holdsLease && !(await holdsLease())) return;
   const prefix = masteredPrefix(segments, openingUnmastered);
   if (prefix.length === 0) return;
   const existingText = await playlistText(jobId);
@@ -878,7 +843,6 @@ async function writeSectionPlaylist(
 
   let written = existingText;
   const publish = async (complete: boolean) => {
-    if (holdsLease && !(await holdsLease())) return;
     const bytes = sizes.reduce((sum, size) => sum + (size > 0 ? size : 0), 0);
     const body = sectionPartsPlaylist(listed, bytes, complete);
     // This process already stored this body. Trust that write instead of

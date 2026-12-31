@@ -21,9 +21,8 @@
  * Until section 0 is playable the pool does not open every lane at once.
  * On the CPU fleet, section 0 goes first, section 1 follows once section 0's
  * render has started, and the remaining lanes open after section 1 has
- * started. On the L4, one lane is held until the L4 has answered for this
- * job, because that first POST is also the cold restore. A job the L4
- * already answered on an earlier tick opens its full share at once.
+ * started. On the L4, one lane is held until this tick's first L4 reply
+ * lands, because that first POST is also the cold restore.
  */
 
 export type KokoroPoolEvent =
@@ -305,23 +304,21 @@ export function kokoroOpeningLaneBudget(input: {
 }
 
 /**
- * Lane width while the L4 has not yet answered for this job.
+ * Lane width while this tick has not yet had an L4 reply.
  *
- * The first POST may restore a scaled-down GPU, so the pool holds one lane
- * until that reply lands: one request restores the snapshot, then the book
- * takes its full L4 share. Confirmation is remembered per job across
- * ticks, so a later tick of an already-answered book opens the full share
- * immediately instead of re-probing with one lane. A cache hit does not
- * confirm. Fanning out before any reply would start extra cold containers
- * after the 5 s scale-down.
+ * The first POST of a tick may restore a scaled-down GPU, so the pool holds
+ * one lane until that reply lands. A later tick, a retry, or a cache-hit
+ * section 0 does the same: one request restores the snapshot, then the book
+ * takes its full L4 share. Fanning out from a stored section 0 would start
+ * extra cold containers after the 5 s scale-down.
  */
 export function kokoroGpuOpeningLaneBudget(input: {
   full: number;
-  l4Confirmed: boolean;
+  l4ConfirmedThisTick: boolean;
 }): number {
   const full = Number.isFinite(input.full)
     ? Math.max(1, Math.floor(input.full) || 1)
     : 1;
-  if (input.l4Confirmed) return full;
+  if (input.l4ConfirmedThisTick) return full;
   return 1;
 }
