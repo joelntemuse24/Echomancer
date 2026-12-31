@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NAME_HINT_COOKIE } from "@/lib/auth/auth-hint";
 import * as schema from "@/lib/tts/schema-migrate";
+import { ensureBillingSchema } from "@/lib/billing/store";
 import { execute } from "@/lib/turso";
 import { USER_A, buildRequest, resetDatabase, sessionCookieFor } from "@/test/harness";
 
@@ -76,6 +77,40 @@ describe("GET /api/viewer", () => {
       markup: false,
     });
     expect(body.key).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("reports a stored Polar customer for the account billing link", async () => {
+    await ensureBillingSchema();
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, image, email_verified, billing_customer_id)
+       VALUES (?, ?, ?, ?, NULL, 1, ?)`,
+      [USER, "sub-polar", "ada@example.com", "Ada", "11111111-2222-4333-8444-555555555555"]
+    );
+    const { GET } = await import("./route");
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { userId: USER })
+    );
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).hasBillingCustomer).toBe(true);
+  });
+
+  it("does not report an old Stripe customer id as a Polar customer", async () => {
+    await ensureBillingSchema();
+    await execute(
+      `INSERT INTO users (id, google_sub, email, name, image, email_verified, billing_customer_id)
+       VALUES (?, ?, ?, ?, NULL, 1, ?)`,
+      [USER, "sub-stripe", "ada@example.com", "Ada", "cus_old_stripe"]
+    );
+    const { GET } = await import("./route");
+
+    const response = await GET(
+      await buildRequest("http://localhost/api/viewer", { userId: USER })
+    );
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).hasBillingCustomer).toBe(false);
   });
 
   it("stays signed in when the user row is missing", async () => {

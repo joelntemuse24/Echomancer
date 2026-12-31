@@ -2,7 +2,8 @@ import { createHash } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { nameHintValue, parseNameHintCookie } from "@/lib/auth/auth-hint";
 import { isEmailLoginConfigured } from "@/lib/auth/email-login";
-import { getPlanIdNoMigrate } from "@/lib/billing/store";
+import { isStaleCustomerId } from "@/lib/billing/polar";
+import { getBillingCustomerIdNoMigrate, getPlanIdNoMigrate } from "@/lib/billing/store";
 import { isGoogleOAuthConfigured, lookupUserById } from "@/lib/auth/google";
 import { attachNameHint, isDurableUserId, resolveSessionUserId } from "@/lib/auth/session";
 import { isMarkupOperator, markupAllowed } from "@/lib/operator/tools";
@@ -50,7 +51,10 @@ export async function GET(request: NextRequest) {
     // The resolved plan, so a post-checkout landing (`?upgraded=1`) can show
     // the moment the webhook grants it. Read without migrating — this route
     // must never run schema work — and degrades to null, never to a 503.
-    const planId = await getPlanIdNoMigrate(userId).catch(() => null);
+    const [planId, customerId] = await Promise.all([
+      getPlanIdNoMigrate(userId).catch(() => null),
+      getBillingCustomerIdNoMigrate(userId).catch(() => null),
+    ]);
     const response = json({
       signedIn: true,
       googleEnabled,
@@ -59,6 +63,7 @@ export async function GET(request: NextRequest) {
       email: user?.email ?? null,
       image: user?.image ?? null,
       planId,
+      hasBillingCustomer: Boolean(customerId && !isStaleCustomerId(customerId)),
       markup: markupAllowed(userId, user),
       key,
     });

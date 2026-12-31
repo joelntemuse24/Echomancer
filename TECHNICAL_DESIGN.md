@@ -2810,6 +2810,10 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
   signed-in user id is the Polar external customer id), customer portal
   sessions, and subscription lifecycle webhooks (API version 2026-10;
   delivery ids are the `webhook-id` headers, deduped in `billing_events`).
+  `/pricing` shows plan cards only — a live subscriber changes plan from a
+  card, and a single Manage billing link on the account page (shown only
+  when a stored Polar customer id stands behind the account) opens the
+  portal for payment methods, invoices, and cancellation.
   Snapshot ordering (`applySubscriptionState`) uses the subscription's own
   `modified_at` as the clock in `billing_event_at` when carried, else the
   payload timestamp: lifecycle events and their accompanying
