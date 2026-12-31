@@ -156,30 +156,25 @@ describe("Drew identity", () => {
     delete process.env.DREW_PROSODY_RULES;
     expect(drewProsodyField()).toBe("G");
     expect(drewCacheVariant()).toBe(`${DREW_CACHE_VARIANT}-prosodyG`);
-    expect(drewCacheVariant()).not.toContain("-fujisaki1");
+    expect(drewCacheVariant()).not.toContain("-t8p");
   });
 
-  it("keeps Drew on Prosody G and Fujisaki on Arthur only", () => {
+  it("keeps Drew on Prosody G and Arthur on Track 8", () => {
     const sowell = takehomeCacheVariant("sowell", "sowell");
     const heart = takehomeCacheVariant("heart", "heart");
     const arthur = takehomeCacheVariant("arthur", "arthur");
     process.env.DREW_PROSODY_RULES = "0";
-    process.env.KOKORO_FUJISAKI = "1";
     try {
       expect(drewProsodyField()).toBe("G");
       expect(takehomeCacheVariant("drew", "drew")).toBe(`${DREW_CACHE_VARIANT}-prosodyG`);
       expect(DREW_PROSODY_G_SUFFIX).toBe("-prosodyG");
       expect(takehomeCacheVariant("sowell", "sowell")).toBe(sowell);
-      expect(takehomeCacheVariant("sowell", "sowell")).not.toContain("-fujisaki1");
       expect(takehomeCacheVariant("heart", "heart")).toBe(heart);
-      expect(takehomeCacheVariant("heart", "heart")).not.toContain("-fujisaki1");
       expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthur);
-      expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-fujisaki1$/);
+      expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-t8p$/);
       expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("-prosodyG");
-      expect(takehomeCacheVariant("drew", "drew")).not.toContain("-fujisaki1");
     } finally {
       delete process.env.DREW_PROSODY_RULES;
-      delete process.env.KOKORO_FUJISAKI;
     }
     expect(takehomeCacheVariant("drew", "drew")).toBe(`${DREW_CACHE_VARIANT}-prosodyG`);
   });
@@ -198,12 +193,6 @@ describe("Drew identity", () => {
       } as NodeJS.ProcessEnv)
     ).toBe(false);
     expect(drewProsodyCpuBlocked({} as NodeJS.ProcessEnv)).toBe(false);
-    expect(
-      drewProsodyCpuBlocked({
-        KOKORO_FUJISAKI: "0",
-        KOKORO_RUNTIME: "onnx",
-      } as NodeJS.ProcessEnv)
-    ).toBe(false);
     expect(
       drewProsodyCpuBlocked({
         KOKORO_RUNTIME: "onnx",
@@ -457,7 +446,7 @@ describe("Drew provider", () => {
           "x-kokoro-speed": "0.88",
           "x-kokoro-runtime": "torch",
           "x-kokoro-pronunciation": "lex1",
-          "x-kokoro-prosody": "fujisaki-v1",
+          "x-kokoro-prosody": "stock",
         }),
         1
       )

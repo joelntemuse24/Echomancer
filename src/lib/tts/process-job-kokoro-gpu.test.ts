@@ -180,7 +180,7 @@ beforeEach(async () => {
   delete process.env.KOKORO_LOCAL_OPENER_URL;
   delete process.env.DREW_PROSODY_RULES;
   delete process.env.DREW_ONNX_PROSODY_G;
-  delete process.env.KOKORO_FUJISAKI;
+  delete process.env.ARTHUR_PROSODY_RULES;
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
   resetKokoroGpuFleetSlotsForTests();
@@ -206,7 +206,7 @@ afterEach(() => {
   delete process.env.KOKORO_LOCAL_OPENER_URL;
   delete process.env.DREW_PROSODY_RULES;
   delete process.env.DREW_ONNX_PROSODY_G;
-  delete process.env.KOKORO_FUJISAKI;
+  delete process.env.ARTHUR_PROSODY_RULES;
   delete process.env.TTS_SECTION_CACHE;
   resetKokoroLocalOpenerForTests();
   resetRemoteLayerForTests();
@@ -296,12 +296,14 @@ function gpuFetch(opts: {
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
           ...(voice === "drew"
             ? { "x-kokoro-prosody": "G" }
-            : voice === "arthur"
-              ? { "x-kokoro-prosody": "fujisaki-v1" }
+            : voice === "arthur" && process.env.ARTHUR_PROSODY_RULES === "1"
+              ? { "x-kokoro-prosody": "G" }
               : {}),
           ...(voice === "arthur"
             ? {
-                "x-kokoro-arthur-prosody": "track8p",
+                ...(process.env.ARTHUR_PROSODY_RULES === "1"
+                  ? {}
+                  : { "x-kokoro-arthur-prosody": "track8p" }),
                 "x-kokoro-arthur-weights": "kokoro-v1_0-denoised",
               }
             : {}),
@@ -1000,12 +1002,12 @@ describe("Kokoro L4 handoff through the real tick", () => {
   });
 
   it("keeps confirmed sections of a gpuRequired book off the hedge clock through the tick", async () => {
-    // Arthur + ONNX + Fujisaki on is gpuRequired (#558 keeps Fujisaki on
-    // Arthur only): the CPU fleet refuses Fujisaki there, so once section 0
-    // confirms the L4 a later section must run on the normal section clock.
-    // A 15s abort would fail the section with no CPU fallback to catch it.
+    // Arthur + ONNX + Prosody G is gpuRequired: the CPU fleet refuses G
+    // there, so once section 0 confirms the L4 a later section must run on
+    // the normal section clock. A 15s abort would fail the section with no
+    // CPU fallback to catch it.
     pinOnnx();
-    process.env.KOKORO_FUJISAKI = "1";
+    process.env.ARTHUR_PROSODY_RULES = "1";
     await seedKokoroJob({ provider: "arthur" });
     const cpu = await installCpuAdapter("arthur");
     await stubConcat();
@@ -1072,7 +1074,7 @@ describe("Kokoro L4 handoff through the real tick", () => {
   });
 
   it("falls back to CPU, including section 0, when the first L4 call misses", async () => {
-    // Heart renders stock, so it falls back to ONNX CPU with Fujisaki on.
+    // Heart renders stock, so it falls back to ONNX CPU.
     pinOnnx();
     process.env.SOWELL_MAX_CONTAINERS = "16";
     await seedKokoroJob({ provider: "heart" });
@@ -1095,13 +1097,9 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)).toEqual([0]);
   });
 
-  it("does not fall back to ONNX CPU when Arthur's Fujisaki cannot run there", async () => {
-    // Arthur is the Fujisaki voice. Drew is not: only Drew Prosody G was
-    // added to the ONNX CPU fleet, so a Drew book may fall back there
-    // after an L4 miss, but Arthur must stay off ONNX CPU while Fujisaki
-    // is on (`kokoroGpuRequiredForDrewProsody("arthur")` -> `gpuRequired`).
+  it("falls back to ONNX CPU for Arthur at Track 8 after an L4 miss", async () => {
     pinOnnx();
-    process.env.KOKORO_FUJISAKI = "1";
+    process.env.SOWELL_MAX_CONTAINERS = "16";
     await seedKokoroJob({ provider: "arthur" });
     const cpu = await installCpuAdapter("arthur");
     await stubConcat();
@@ -1113,10 +1111,13 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
 
-    expect(gpuCalls.filter((call) => !call.warm).length).toBeGreaterThan(0);
-    expect(cpu.calls).toHaveLength(0);
     const row = await jobRow(JOB_ID);
-    expect(segmentsOf(row).some((s) => s.status === "ready")).toBe(false);
+    const total = Number(row?.total_sections ?? 0);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(cpu.calls.map((call) => call.sectionIndex)).toContain(0);
+    expect(cpu.calls).toHaveLength(total);
+    expect(gpuCalls.filter((call) => call.warm).length).toBeLessThanOrEqual(1);
+    expect(gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)).toEqual([0]);
   });
 
   it("finishes a one-section book on the L4 without a warm probe", async () => {

@@ -48,7 +48,6 @@ import {
   arthurProsodyRulesEnabled,
   arthurTakeMismatch,
 } from "@/lib/tts/arthur-voice";
-import { kokoroFujisakiEnabled } from "@/lib/tts/kokoro-fujisaki";
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
@@ -164,11 +163,10 @@ export function kokoroGpuHedgeTimeoutMs(text: string): number {
  * (`DREW_ONNX_PROSODY_G=0`, see `drewProsodyCpuBlocked`). Otherwise the
  * ONNX CPU fleet applies G itself and a CPU fallback is the same voice.
  *
- * Fujisaki was *not* added to ONNX CPU, and it is Arthur-only, so only
- * Arthur still requires the L4 on an ONNX fleet while Fujisaki is on
- * (`arthurProsodyCpuBlocked` stays true there). Heart and Walter render
- * the stock forward, so an ONNX CPU fallback speaks the same voice and
- * `gpuRequired` never holds them on the L4.
+ * Arthur's Track 8 export runs on ONNX CPU, so he only requires the L4
+ * when his optional Prosody G is on (`arthurProsodyCpuBlocked`). Heart and
+ * Walter render the stock forward, so an ONNX CPU fallback speaks the same
+ * voice and `gpuRequired` never holds them on the L4.
  */
 export function kokoroGpuRequiredForDrewProsody(
   providerId: string,
@@ -367,7 +365,7 @@ async function oneGpuPiece(opts: {
   providerId: string;
   voice: string;
   speed: number;
-  prosody?: "G" | "fujisaki-v1";
+  prosody?: "G";
   master: boolean;
   env: NodeJS.ProcessEnv;
   jobId?: string;
@@ -441,7 +439,7 @@ async function oneGpuPiece(opts: {
     if (prosody !== "G") {
       throw new KokoroGpuUnavailableError("Kokoro L4 did not apply prosody G");
     }
-  } else if (!kokoroFujisakiEnabled(opts.env) && opts.providerId === "arthur") {
+  } else if (opts.providerId === "arthur") {
     const ruled = arthurProsodyRulesEnabled(opts.env);
     const prosody = response.headers.get("x-kokoro-prosody");
     if (ruled && prosody !== "G") {

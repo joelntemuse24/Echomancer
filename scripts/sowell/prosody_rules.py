@@ -13,9 +13,9 @@ hooks, so the forward is the stock ``KPipeline.infer`` call.
 
 Drew always speaks G. Arthur opts in. The HTTP server applies Drew's
 recipe unless the body forces the stock forward with ``prosody: ""``.
-A leftover ``fujisaki-v1`` request for Drew is remapped to G. Fujisaki is
-Arthur-only: a leftover ``fujisaki-v1`` for Heart or Walter becomes the
-stock forward. A container environment variable cannot turn G on for Arthur.
+Arthur's default is Track 8; his optional G comes from a G request and the
+``ARTHUR_PROSODY_RULES`` flag. A container environment variable cannot turn
+G on for Arthur through the HTTP contract.
 """
 
 from __future__ import annotations
@@ -133,8 +133,8 @@ def arthur_prosody_enabled(env: Mapping[str, str] | None = None) -> bool:
 def drew_request_prosody(voice: str, requested: str | None) -> str | None:
     """Drew speaks G unless the caller forces the stock forward with ``""``.
 
-    A missing field, ``G``, or a leftover ``fujisaki-v1`` request all become
-    G. Arthur, Heart, and Walter keep the field they were sent.
+    A missing field or ``G`` becomes G. Arthur, Heart, and Walter keep the
+    field they were sent.
     """
     from drew import DREW_VOICE_ID
 
@@ -143,21 +143,6 @@ def drew_request_prosody(voice: str, requested: str | None) -> str | None:
     if requested == "":
         return ""
     return "G"
-
-
-def fujisaki_request_prosody(voice: str, requested: str | None) -> str | None:
-    """Compose Drew's G remap with the Arthur-only Fujisaki gate.
-
-    A leftover ``fujisaki-v1`` for Heart or Walter becomes ``""`` (the
-    stock forward, so no take reports ``fujisaki-v1``). Arthur keeps it,
-    Drew keeps its G remap, and every other field is unchanged.
-    """
-    from arthur import ARTHUR_VOICE_ID
-
-    remapped = drew_request_prosody(voice, requested)
-    if remapped == "fujisaki-v1" and voice != ARTHUR_VOICE_ID:
-        return ""
-    return remapped
 
 
 def resolve_prosody(voice: str, requested: str | None, env: Mapping[str, str] | None = None) -> ProsodyRecipe | None:

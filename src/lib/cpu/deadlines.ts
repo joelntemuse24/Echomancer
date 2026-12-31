@@ -124,19 +124,6 @@ export function cpuPlacementLeaseSeconds(
   return clamp(env.CPU_PLACEMENT_LEASE_S, 180, 30, 600);
 }
 
-/**
- * How long the orchestrator waits on one Modal prep dispatch (opening or
- * background) before falling back to local prep. Prep is seconds of CPU
- * plus a cold start, so 180s is generous; past it the local pack — the
- * deterministic same result — is cheaper than a wedged container holding
- * first audio. The container's own work budget is unchanged.
- */
-export function cpuPrepWaitMs(
-  env: Record<string, string | undefined> = process.env
-): number {
-  return clamp(env.CPU_PREP_WAIT_MS, 180_000, 5_000, 900_000);
-}
-
 /** How long a book that is only waiting on CPU stays off the drain. */
 export function cpuYieldSeconds(
   env: Record<string, string | undefined> = process.env

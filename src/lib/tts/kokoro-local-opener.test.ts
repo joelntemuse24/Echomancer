@@ -20,7 +20,6 @@ import {
 
 const ENV = {
   WORKER: "1",
-  KOKORO_FUJISAKI: "0",
   KOKORO_RUNTIME: "onnx",
   KOKORO_LOCAL_OPENER_URL: "http://127.0.0.1:8794",
   DREW_TOKEN: "local-token",
@@ -51,7 +50,6 @@ function wavBody(): Buffer {
 let server: Server | null = null;
 
 afterEach(async () => {
-  delete process.env.KOKORO_FUJISAKI;
   resetKokoroLocalOpenerForTests();
   if (server) {
     await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -97,24 +95,16 @@ describe("Kokoro local opener", () => {
     };
     const drewSkip = "local opener lacks Drew Prosody G two-stage ONNX";
     expect(kokoroLocalOpenerSkipReason("drew", health, ENV)).toBe(drewSkip);
-    expect(
-      kokoroLocalOpenerSkipReason("drew", health, { ...ENV, KOKORO_FUJISAKI: undefined })
-    ).toBe(drewSkip);
     expect(kokoroLocalOpenerSkipReason("heart", health, ENV)).toBeNull();
-    // Fujisaki is Arthur-only: Heart and Walter may use the opener while
-    // it is on; Arthur may not, because ONNX cannot edit F0.
     expect(
-      kokoroLocalOpenerSkipReason("heart", health, { ...ENV, KOKORO_FUJISAKI: undefined })
+      kokoroLocalOpenerSkipReason(
+        "sowell",
+        { ...health, voices: ["af_heart", "am_sowell"] },
+        ENV
+      )
     ).toBeNull();
-    expect(
-      kokoroLocalOpenerSkipReason("sowell", { ...health, voices: ["af_heart", "am_sowell"] }, {
-        ...ENV,
-        KOKORO_FUJISAKI: undefined,
-      })
-    ).toBeNull();
-    expect(
-      kokoroLocalOpenerSkipReason("arthur", health, { ...ENV, KOKORO_FUJISAKI: undefined })
-    ).toBe("prosody");
+    // Arthur's Track 8 runs on the ONNX opener; his optional Prosody G
+    // does not.
     expect(kokoroLocalOpenerSkipReason("arthur", health, ENV)).toBeNull();
     expect(kokoroLocalOpenerSkipReason("sowell", health, ENV)).toBe("voice-missing");
     expect(
@@ -152,13 +142,11 @@ describe("Kokoro local opener", () => {
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthurCacheVariant());
     expect(takehomeCacheVariant("sowell", "sowell")).toBe(SOWELL_CACHE_VARIANT);
     delete process.env.KOKORO_RUNTIME;
-    delete process.env.KOKORO_FUJISAKI;
     delete process.env.KOKORO_LOCAL_OPENER_URL;
   });
 
   it("speaks Drew on the local daemon with the same speed and runtime headers", async () => {
     process.env.KOKORO_RUNTIME = "onnx";
-    process.env.KOKORO_FUJISAKI = "0";
     const seen: Record<string, unknown>[] = [];
     const url = await listen((req, body, res) => {
       if (req.url === "/health") {
