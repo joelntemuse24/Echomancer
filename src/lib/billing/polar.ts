@@ -111,10 +111,45 @@ export async function livePolarSubscription(
   return null;
 }
 
-/** A 404 from Polar: there is no customer for that id. */
+/**
+ * Whether a Polar error detail names a missing customer. Polar answers a
+ * customer-session create for an unknown customer with a 422 whose detail
+ * entry is `{ loc: ["body", "customer_id" | "external_customer_id"],
+ * msg: "Customer does not exist.", type: "value_error" }`. Other 422s (an
+ * invalid return URL, a member problem, a malformed UUID) are not a missing
+ * customer, so both the field and the message must match.
+ */
+function detailNamesMissingCustomer(value: unknown, depth = 0): boolean {
+  if (!value || typeof value !== "object" || depth > 4) return false;
+  if (Array.isArray(value)) return value.some((entry) => detailNamesMissingCustomer(entry, depth + 1));
+  const detail = value as { loc?: unknown; msg?: unknown; detail?: unknown; error?: unknown };
+  if (
+    detail.msg === "Customer does not exist." &&
+    Array.isArray(detail.loc) &&
+    detail.loc.some((part) => part === "customer_id" || part === "external_customer_id")
+  ) {
+    return true;
+  }
+  // The SDK's HTTPValidationError carries the parsed body as `.error`, holding
+  // the `detail` list above; a plain body carries `detail` itself.
+  return (
+    detailNamesMissingCustomer(detail.detail, depth + 1) ||
+    detailNamesMissingCustomer(detail.error, depth + 1)
+  );
+}
+
+/**
+ * There is no customer for that id: a 404 from Polar, or the specific 422
+ * above. An SDK HTTPValidationError exposes `statusCode` and the parsed
+ * `{ detail }` body as `error`.
+ */
 export function missingPolarCustomer(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  return (error as { statusCode?: unknown }).statusCode === 404;
+  const status = (error as { statusCode?: unknown; status?: unknown }).statusCode ??
+    (error as { status?: unknown }).status;
+  if (status === 404) return true;
+  if (status !== 422) return false;
+  return detailNamesMissingCustomer(error);
 }
 
 export function billingApiError(error: unknown): AppError {
@@ -162,9 +197,10 @@ export async function createBillingCheckoutUrl(input: {
 /**
  * A stored customer id from before the Polar switch (`cus_…`) names no
  * Polar customer, so the portal session is created by the external
- * customer id (the app user id) instead of that stale id.
+ * customer id (the app user id) instead of that stale id. The pricing page
+ * uses the same test for whether a stored id is a Polar customer at all.
  */
-function isStaleCustomerId(customerId: string | null): boolean {
+export function isStaleCustomerId(customerId: string | null): boolean {
   return customerId != null && customerId.startsWith("cus_");
 }
 
