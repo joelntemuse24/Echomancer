@@ -67,6 +67,16 @@ export function epubExtract(
 }
 
 /**
+ * Reserve a local placement in the same synchronous turn as the idle check.
+ * The worker slot list and this counter sit behind several awaits; checking
+ * capacity in one promise and reserving in its caller lets two placements
+ * both see the same idle child.
+ */
+function reserveLocalPlacement(): void {
+  pendingLocalClaims++;
+}
+
+/**
  * Where one upload is read. Local runner: the warm child reads everything.
  * Modal runner: other structured formats and large plain text go to Modal, one
  * container per upload; tiny plain text stays on the warm child. The
@@ -81,6 +91,7 @@ async function placementForUpload(uploadId: string): Promise<{
   onWorker: boolean;
   modalReason: string | null;
   retry: boolean;
+  reserved?: boolean;
 }> {
   let row: UploadRow | null;
   try {
@@ -97,12 +108,14 @@ async function placementForUpload(uploadId: string): Promise<{
     return { onWorker: false, modalReason: "upload row missing", retry: true };
   }
   if (cpuRunner() !== "modal") {
-    return { onWorker: true, modalReason: null, retry: false };
+    reserveLocalPlacement();
+    return { onWorker: true, modalReason: null, retry: false, reserved: true };
   }
   // Contabo 2701/1661 EPUB, Dec 30: 7–13 s end to end locally vs 16–27 s
   // including Modal queue time. Those local measurements exclude a child backlog.
   if (epubExtract(row) && idleExtractChildren() > pendingLocalClaims) {
-    return { onWorker: true, modalReason: null, retry: false };
+    reserveLocalPlacement();
+    return { onWorker: true, modalReason: null, retry: false, reserved: true };
   }
   if (plainTextExtract(row)) {
     const bytes = Number(row.byte_size || 0);
@@ -113,7 +126,8 @@ async function placementForUpload(uploadId: string): Promise<{
         retry: false,
       };
     }
-    return { onWorker: true, modalReason: null, retry: false };
+    reserveLocalPlacement();
+    return { onWorker: true, modalReason: null, retry: false, reserved: true };
   }
   const format =
     row.format || detectFormat(row.file_name || "", row.content_type || undefined);
@@ -223,9 +237,12 @@ export async function acceptDocumentExtract(
   }
 
   const owner = token();
-  pendingLocalClaims++;
-  const claimed = await claimCpuTask(id, owner).catch(() => false);
-  pendingLocalClaims--;
+  let claimed = false;
+  try {
+    claimed = await claimCpuTask(id, owner).catch(() => false);
+  } finally {
+    if (place.reserved) pendingLocalClaims = Math.max(0, pendingLocalClaims - 1);
+  }
   if (!claimed) {
     return { started: false, queued: true };
   }

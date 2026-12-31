@@ -1305,6 +1305,8 @@ async function releaseLease(
   patch: {
     status: "queued" | "waiting" | "failed";
     errorMessage?: string | null;
+    /** Only park while the upload can still change; settled rows are left for a requeue. */
+    onlyWhileUploadPending?: boolean;
     /** Seconds before the drain may claim this book again. 0 clears the delay. */
     notBeforeSec?: number;
     /**
@@ -1336,6 +1338,13 @@ async function releaseLease(
     );
     return sealed.rowsAffected > 0;
   }
+  const pendingUploadGuard = patch.onlyWhileUploadPending
+    ? ` AND EXISTS (
+          SELECT 1 FROM uploads u
+          WHERE u.storage_path = jobs.pdf_storage_path
+            AND COALESCE(u.status, 'pending') NOT IN ('ready', 'failed')
+        )`
+    : "";
   const released = await execute(
     `UPDATE jobs SET status = ?, error_message = COALESCE(?, error_message),
        processing_lease_token = NULL, lease_expires_at = NULL,
@@ -1344,7 +1353,7 @@ async function releaseLease(
        updated_at = unixepoch()
      WHERE id = ? AND processing_lease_token = ?
        AND deleted_at IS NULL
-       AND status IN ('queued', 'processing', 'waiting')`,
+       AND status IN ('queued', 'processing', 'waiting')${pendingUploadGuard}`,
     [patch.status, patch.errorMessage ?? null, delay, delay, jobId, token]
   );
   return released.rowsAffected > 0;
@@ -2367,12 +2376,17 @@ async function runClaimedTick(
       console.log(
         `[Job ${jobId}] waiting for extract (${uploadState}) — parking waiting`
       );
-      const parked = await releaseLease(jobId, lease, { status: "waiting" });
-      // The extract wake can observe a processing lease just before this park.
-      // A claim accepts waiting rows, so retry in this wave if the wake raced us.
-      if (parked) {
-        const current = await getUploadByStoragePath(job.pdf_storage_path).catch(() => null);
-        if (current && ["ready", "failed"].includes(uploadStatus(current))) {
+      const parked = await releaseLease(jobId, lease, {
+        status: "waiting",
+        onlyWhileUploadPending: true,
+      });
+      // The wake updates uploads and waiting jobs in separate statements. If
+      // the upload settled before this conditional park, the wake saw a
+      // processing row and could not queue it. Hand the lease back as queued
+      // in one statement instead of rereading a row that may be unavailable.
+      if (!parked) {
+        const requeued = await releaseLease(jobId, lease, { status: "queued" });
+        if (requeued) {
           console.info(`[Job ${jobId}] extract settled during park; retrying immediately`);
           return { done: false, requeued: true, nextIndex: job.next_section_index ?? 0,
             total: job.total_sections ?? 0 };
