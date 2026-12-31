@@ -54,10 +54,6 @@ let stopped = false;
 let finishedHandler: ((uploadId: string) => void) | null = null;
 let spawner: () => ExtractChildHandle = defaultSpawn;
 
-export function idleExtractChildren(): number {
-  return queue.length ? 0 : slots.filter((slot) => slot.ready && !slot.uploadId).length;
-}
-
 export function extractInflightCount(): number {
   return slots.filter((slot) => slot.uploadId).length;
 }

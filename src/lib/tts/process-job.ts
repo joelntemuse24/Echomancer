@@ -1300,8 +1300,6 @@ async function releaseLease(
   patch: {
     status: "queued" | "waiting" | "failed";
     errorMessage?: string | null;
-    /** Only park while the upload can still change; settled rows are left for a requeue. */
-    onlyWhileUploadPending?: boolean;
     /** Seconds before the drain may claim this book again. 0 clears the delay. */
     notBeforeSec?: number;
     /**
@@ -1333,13 +1331,6 @@ async function releaseLease(
     );
     return sealed.rowsAffected > 0;
   }
-  const pendingUploadGuard = patch.onlyWhileUploadPending
-    ? ` AND EXISTS (
-          SELECT 1 FROM uploads u
-          WHERE u.storage_path = jobs.pdf_storage_path
-            AND COALESCE(u.status, 'pending') NOT IN ('ready', 'failed')
-        )`
-    : "";
   const released = await execute(
     `UPDATE jobs SET status = ?, error_message = COALESCE(?, error_message),
        processing_lease_token = NULL, lease_expires_at = NULL,
@@ -1348,7 +1339,7 @@ async function releaseLease(
        updated_at = unixepoch()
      WHERE id = ? AND processing_lease_token = ?
        AND deleted_at IS NULL
-       AND status IN ('queued', 'processing', 'waiting')${pendingUploadGuard}`,
+       AND status IN ('queued', 'processing', 'waiting')`,
     [patch.status, patch.errorMessage ?? null, delay, delay, jobId, token]
   );
   return released.rowsAffected > 0;
@@ -2331,7 +2322,6 @@ async function runClaimedTick(
   total: number;
   busy?: boolean;
   deferred?: boolean;
-  requeued?: boolean;
   /** Let another take-home use the GPU before this wave continues. */
   yieldSlot?: boolean;
   /** The drain aborted this run. The lease is already gone, so it is not released again. */
@@ -2379,22 +2369,7 @@ async function runClaimedTick(
       console.log(
         `[Job ${jobId}] waiting for extract (${uploadState}) — parking waiting`
       );
-      const parked = await releaseLease(jobId, lease, {
-        status: "waiting",
-        onlyWhileUploadPending: true,
-      });
-      // The wake updates uploads and waiting jobs in separate statements. If
-      // the upload settled before this conditional park, the wake saw a
-      // processing row and could not queue it. Hand the lease back as queued
-      // in one statement instead of rereading a row that may be unavailable.
-      if (!parked) {
-        const requeued = await releaseLease(jobId, lease, { status: "queued" });
-        if (requeued) {
-          console.info(`[Job ${jobId}] extract settled during park; retrying immediately`);
-          return { done: false, requeued: true, nextIndex: job.next_section_index ?? 0,
-            total: job.total_sections ?? 0 };
-        }
-      }
+      await releaseLease(jobId, lease, { status: "waiting" }).catch(() => {});
       return {
         done: false,
         busy: true,
@@ -2685,7 +2660,6 @@ async function runClaimedTick(
     );
     ttsOptions = applyResolvedDelivery(ttsOptions, delivery);
   }
-  const openingAt = Date.now();
   const text = frozen.speakable;
   /**
    * Kokoro L4 handoff for this tick.
@@ -2836,7 +2810,6 @@ async function runClaimedTick(
     fanout = await kokoroLaneBudget();
   }
 
-  const inputsAt = Date.now();
   if (total === 0) {
     leaveKokoroGpuWarm();
     await awaitFrozenPersist();
@@ -2876,7 +2849,6 @@ async function runClaimedTick(
     };
   }
 
-  const billingAt = Date.now();
   const pinOnThisWrite =
     cloneVoice && !storedPin && Boolean(pinForPack) ? pinForPack : null;
   if (
@@ -2916,7 +2888,6 @@ async function runClaimedTick(
     }
   }
 
-  const metadataAt = Date.now();
   let segments = parseSegments(job.segments_json);
   const readyAtTickStart = readyIndexSet(segments);
   const liveJoinOn =
@@ -4999,9 +4970,6 @@ async function runClaimedTick(
         opts?.sectionsPerTick ??
         (opts?.deadlineMs ? Number.POSITIVE_INFINITY : maxClaim);
       let claimsLeft = claimsPerTick;
-      if (!existingFrozen) {
-        console.info(`[Job ${jobId}] pre-pool inputs_ms=${inputsAt - openingAt} billing_ms=${billingAt - inputsAt} metadata_ms=${metadataAt - billingAt} recovery_ms=${Date.now() - metadataAt}`);
-      }
       console.log(
         `[Job ${jobId}] kokoro rolling pool lanes=${maxClaim} fleet=${kokoroFleetCap} ` +
           `book_cap=${sowellCap} fair_share=${fanout} rank=${kokoroRank} ` +
