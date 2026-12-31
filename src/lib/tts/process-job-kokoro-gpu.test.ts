@@ -1185,6 +1185,73 @@ describe("Kokoro L4 handoff through the real tick", () => {
     );
   });
 
+  it("stores an L4 take that returns 200 after the waiter was cancelled", async () => {
+    await seedKokoroJob({ text: "The harbor was quiet after the rain." });
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    let releaseGpu!: () => void;
+    const gpuHeld = new Promise<void>((resolve) => {
+      releaseGpu = resolve;
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let posts = 0;
+    const { gpuCalls } = gpuFetch({
+      render: async () => {
+        posts += 1;
+        markStarted();
+        await gpuHeld;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "G",
+          },
+        });
+      },
+    });
+    const waiters: AbortController[] = [];
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation(() => {
+        const controller = new AbortController();
+        waiters.push(controller);
+        return controller.signal;
+      });
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    try {
+      await started;
+      // Cancel the attempt clock, not the tick or the job.
+      for (const waiter of waiters) waiter.abort();
+      releaseGpu();
+      await tick;
+
+      expect(posts).toBe(1);
+      expect(cpu.calls).toHaveLength(0);
+      const segments = segmentsOf(await jobRow(JOB_ID));
+      expect(segments.find((section) => section.index === 0)?.status).toBe("ready");
+      expect(
+        segments.some(
+          (section) => section.status === "retry" || section.status === "failed"
+        )
+      ).toBe(false);
+      expect(gpuCalls.filter((call) => !call.warm).length).toBe(1);
+    } finally {
+      releaseGpu();
+      timeoutSpy.mockRestore();
+      await tick.catch(() => undefined);
+    }
+  });
+
   it("falls back to CPU after a hard L4 miss and finishes the book there", async () => {
     await seedKokoroJob();
     const cpu = await installCpuAdapter();

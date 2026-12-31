@@ -5262,8 +5262,7 @@ async function runClaimedTick(
             } finally {
               const stored = segments.find((segment) => segment.index === index);
               const parked =
-                rendered.result.ok === false &&
-                (rendered.result.held === true || rendered.result.cold === true);
+                rendered.result.ok === false && rendered.result.held === true;
               // A finished attempt that left a hole, or a retry row, is
               // claimable again in this tick. A 429 or an in-flight refusal
               // stays claimed so the same section is not posted in a loop.

@@ -529,7 +529,11 @@ async function speakGpuOnce(
   const flight =
     existing ??
     startGpuSpeakFlight(opts, init, key);
-  return waitForGpuResponse(flight.promise, opts.signal);
+  return waitForGpuResponse(flight.promise, opts.signal, () => {
+    if (key && gpuSpeakFlights.get(key) === flight) {
+      gpuSpeakFlights.delete(key);
+    }
+  });
 }
 
 function startGpuSpeakFlight(
@@ -567,23 +571,27 @@ function startGpuSpeakFlight(
   const flight: GpuFlight = { promise };
   if (key) {
     gpuSpeakFlights.set(key, flight);
-    void promise.then(
-      () => {
-        if (gpuSpeakFlights.get(key) === flight) gpuSpeakFlights.delete(key);
-      },
-      () => {
-        if (gpuSpeakFlights.get(key) === flight) gpuSpeakFlights.delete(key);
-      }
-    );
+    // A failed flight is removed so the next call posts again. A successful
+    // flight is removed when a waiter delivers it; if every waiter was
+    // cancelled first, the completed take stays here for the retry to join.
+    void promise.then(undefined, () => {
+      if (gpuSpeakFlights.get(key) === flight) gpuSpeakFlights.delete(key);
+    });
   }
   return flight;
 }
 
 function waitForGpuResponse(
   promise: Promise<Response>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onDelivered?: () => void
 ): Promise<Response> {
-  if (!signal) return promise.then((response) => response.clone());
+  if (!signal) {
+    return promise.then((response) => {
+      onDelivered?.();
+      return response.clone();
+    });
+  }
   if (signal.aborted) {
     return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
   }
@@ -595,6 +603,8 @@ function waitForGpuResponse(
     promise.then(
       (response) => {
         signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) return;
+        onDelivered?.();
         resolve(response.clone());
       },
       (err) => {
