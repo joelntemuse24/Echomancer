@@ -23,8 +23,8 @@ import {
 export const KOKORO_BUNDLE_CONTENT_TYPE = "application/x-echomancer-kokoro-bundle";
 /** Container header value for a loudness-matched MP3, not a loudnorm pass. */
 export const KOKORO_FAST_ENCODE_PLAN = "fast-encode";
-/** Arthur light-curve proof. An older loudness-only or fast-encode MP3 is not stored. */
-export const KOKORO_ARTHUR_LIGHT_PLAN = "arthur-light-v2";
+/** Arthur light-curve proof. An older loudness-only, fast-encode, or earlier light-curve MP3 is not stored. */
+export const KOKORO_ARTHUR_LIGHT_PLAN = "arthur-light-v3";
 /** Recipe indicator. Drew, Heart, and Walter recipes omit this field. */
 export const KOKORO_ARTHUR_MASTER_CHAIN = "arthur";
 /** Bumped so a loudnormed Kokoro take is not replayed as a fast encode. */
@@ -98,8 +98,8 @@ export type KokoroTake = { wav: Buffer; mastered?: Buffer };
  * ran loudnorm is ignored: the WAV is kept and this worker encodes it, so
  * section 0 and later sections stay on the same loudness.
  * Arthur accepts only {@link KOKORO_ARTHUR_LIGHT_PLAN}. A stale container
- * that still returns `fast-encode`, `arthur-light-v1`, or
- * `arthur-loudness-v1` keeps the WAV, and this worker encodes it.
+ * that still returns `fast-encode`, `arthur-light-v1`, `arthur-light-v2`,
+ * or `arthur-loudness-v1` keeps the WAV, and this worker encodes it.
  */
 export function parseKokoroBody(
   body: Buffer,

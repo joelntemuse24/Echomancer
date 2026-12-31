@@ -40,9 +40,10 @@ REQUIRED = (
 )
 FAST_ENCODE_PLAN = "fast-encode"
 # Arthur-only proof. An older container still returns ``fast-encode``,
-# ``arthur-light-v1``, or ``arthur-loudness-v1``, and the worker drops that
-# MP3 so the new cache key is not filled with the old encode.
-ARTHUR_LIGHT_PLAN = "arthur-light-v2"
+# ``arthur-light-v1``, ``arthur-light-v2``, or ``arthur-loudness-v1``, and
+# the worker drops that MP3 so the new cache key is not filled with the old
+# encode.
+ARTHUR_LIGHT_PLAN = "arthur-light-v3"
 ARTHUR_LIGHT_CHAIN = "arthur"
 # Approved light curve. It runs before the loudness gain: the compressor
 # attenuates speech peaks (makeup 1), so gain is measured on this output.
@@ -53,6 +54,9 @@ ARTHUR_LIGHT_CURVE = (
     "highshelf=f=7500:g=-2.0,"
     "acompressor=threshold=-20dB:ratio=2.2:attack=15:release=140:knee=6:makeup=1"
 )
+# Approved low-end boost appended after the light-curve mastering. The
+# final limiter ceiling is 0.82 linear, as approved by ear.
+ARTHUR_LIGHT_LOW_END = "lowshelf=f=180:g=3,alimiter=limit=0.82"
 DEFAULT_SAMPLE_RATE = 44100
 DEFAULT_BITRATE = "128k"
 DEFAULT_TARGET_TP = -1.5
@@ -329,8 +333,11 @@ def arthur_light_requested(recipe: dict) -> bool:
 
 
 def arthur_light_af(gain_db: float, true_peak_db: float) -> str:
-    """Approved Arthur curve, then the same gain and limiter as the fast encode."""
-    return f"{ARTHUR_LIGHT_CURVE},{fast_encode_af(gain_db, true_peak_db)}"
+    """Approved Arthur curve, gain and limiter, then the low-end boost."""
+    return (
+        f"{ARTHUR_LIGHT_CURVE},{fast_encode_af(gain_db, true_peak_db)},"
+        f"{ARTHUR_LIGHT_LOW_END}"
+    )
 
 
 def render_af_wav(wav: bytes, af: str, timeout: float) -> bytes:
