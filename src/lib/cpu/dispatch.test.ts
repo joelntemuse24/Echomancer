@@ -880,8 +880,8 @@ describe("a remote cpu wait does not block another book", () => {
         status: string;
       }>;
       expect(still[0]?.status).toBe("mastering");
-      // The opening is packed locally. The only Modal CPU post is the wedged master placement.
-      expect(live.posts()).toBe(1);
+      // One prep opening (executed) plus the one wedged master placement.
+      expect(live.posts()).toBe(2);
     } finally {
       await close(live.server);
     }

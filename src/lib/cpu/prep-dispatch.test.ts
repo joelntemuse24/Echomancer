@@ -304,8 +304,10 @@ describe("modal prep dispatch", () => {
       expect(built.finishPack).toBeDefined();
       // The opening returns without waiting for the background dispatch to
       // be posted; the background row is posted and awaited by finishPack.
+      expect(live.posts().map((body) => body.taskId)).toContain(prepOpeningTaskId(jobId));
       const full = await built.finishPack!;
       expect(live.posts().map((body) => body.taskId)).toEqual([
+        prepOpeningTaskId(jobId),
         prepBackgroundTaskId(jobId),
       ]);
       await built.persist;
@@ -518,6 +520,7 @@ describe("windowed prep on Modal", () => {
       const modalFull = await modalBuilt.finishPack!;
       await modalBuilt.persist;
       expect(live.posts().map((body) => body.taskId)).toEqual([
+        prepOpeningTaskId("prep-windowed-modal"),
         prepBackgroundTaskId("prep-windowed-modal"),
       ]);
 
@@ -602,6 +605,7 @@ describe("windowed prep on Modal", () => {
       const full = await built.finishPack!;
       await built.persist;
       expect(live.posts().map((body) => body.taskId)).toEqual([
+        prepOpeningTaskId(jobId),
         prepBackgroundTaskId(jobId),
       ]);
       // The full pack begins with the exact opening texts, and the two
@@ -670,8 +674,10 @@ describe("local prep fallback", () => {
       expect(built.speakable).toContain("continues the book with another spoken sentence");
       if (built.finishPack) await built.finishPack;
       await built.persist;
-      expect(live.posts().map((body) => body.taskId)).toEqual([prepBackgroundTaskId(jobId)]);
-      expect(built.sections.length).toBeGreaterThan(0);
+      expect(live.posts().map((body) => body.taskId)).toEqual([prepOpeningTaskId(jobId)]);
+      expect(
+        info.mock.calls.some((call) => String(call[0]).includes("modal prep unavailable"))
+      ).toBe(true);
     } finally {
       info.mockRestore();
       await close(live.server);
@@ -723,7 +729,9 @@ describe("local prep fallback", () => {
       expect(built.speakable).toContain("continues the book with another spoken sentence");
       if (built.finishPack) await built.finishPack;
       await built.persist;
-      expect(built.finishPack).toBeDefined();
+      expect(
+        info.mock.calls.some((call) => String(call[0]).includes("modal prep unavailable"))
+      ).toBe(true);
     } finally {
       info.mockRestore();
     }
@@ -791,6 +799,6 @@ describe("local prep fallback", () => {
     await built.persist;
     expect(await fileExists(`audiobooks/${jobId}/sections.json`)).toBe(true);
     // No background assembly was needed for a complete opening.
-    expect(live.posts()).toHaveLength(0);
+    expect(live.posts().map((body) => body.taskId)).toEqual([prepOpeningTaskId(jobId)]);
   }, 30_000);
 });
