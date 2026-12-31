@@ -907,6 +907,94 @@ describe("per-section live parts", () => {
     expect((await downloadFile(`audiobooks/${jobId}/live/0000.mp3`)).equals(audio)).toBe(true);
   });
 
+  it("keeps a section-parts playlist written while a folded write is in flight", async () => {
+    const jobId = "live-fold-race-parts";
+    const root = await mkdtemp(path.join(tmpdir(), "live-fold-parts-"));
+    try {
+      const file = path.join(root, "book.mp3");
+      await sine(file, 220);
+      const mp3 = await readFile(file);
+      await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", mp3, "audio/mpeg");
+      let inserted = false;
+      const originalUpload = storage.uploadFile;
+      vi.spyOn(storage, "uploadFile").mockImplementation(async (dir, name, body, type, opts) => {
+        const buf = Buffer.isBuffer(body)
+          ? body
+          : body instanceof ArrayBuffer
+            ? Buffer.from(body)
+            : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+        if (!inserted && name === "live.m3u8" && !buf.toString("utf8").includes("#ECH-PARTS:section")) {
+          inserted = true;
+          const parts = hlsEventPlaylist(
+            [{ uri: "live/0000.mp3", seconds: 2 }],
+            mp3.length,
+            false
+          ).replace("#EXTM3U\n", "#EXTM3U\n#ECH-PARTS:section\n");
+          await originalUpload(dir, name, Buffer.from(parts), type, {
+            ...opts,
+            createOnly: true,
+          });
+        }
+        return originalUpload(dir, name, body, type, opts);
+      });
+      await repairPublishedPlaylist(jobId, mp3, new AbortController().signal);
+      expect(inserted).toBe(true);
+      const text = (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8");
+      expect(text).toContain("#ECH-PARTS:section");
+      expect(text).toContain("live/0000.mp3");
+    } finally {
+      vi.restoreAllMocks();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not let a late folded write shorten a longer folded playlist", async () => {
+    const jobId = "live-fold-race-longer";
+    const root = await mkdtemp(path.join(tmpdir(), "live-fold-longer-"));
+    try {
+      const file = path.join(root, "book.mp3");
+      await sine(file, 330);
+      const mp3 = await readFile(file);
+      let inserted = false;
+      const originalUpload = storage.uploadFile;
+      vi.spyOn(storage, "uploadFile").mockImplementation(async (dir, name, body, type, opts) => {
+        const buf = Buffer.isBuffer(body)
+          ? body
+          : body instanceof ArrayBuffer
+            ? Buffer.from(body)
+            : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+        if (!inserted && name === "live.m3u8" && !buf.toString("utf8").includes("#ECH-PARTS:section")) {
+          inserted = true;
+          const longer = hlsEventPlaylist(
+            [
+              { uri: "live/0000.mp3", seconds: 2 },
+              { uri: "live/0001.mp3", seconds: 2 },
+            ],
+            mp3.length * 2,
+            false
+          );
+          await originalUpload(dir, name, Buffer.from(longer), type, {
+            ...opts,
+            createOnly: true,
+          });
+        }
+        return originalUpload(dir, name, body, type, opts);
+      });
+      await repairPublishedPlaylist(jobId, mp3, new AbortController().signal);
+      expect(inserted).toBe(true);
+      const playlist = readHlsPlaylist(
+        (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+      );
+      expect(playlist.segments.map((segment) => segment.uri)).toEqual([
+        "live/0000.mp3",
+        "live/0001.mp3",
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("publishes section 0 alone, then grows the playlist a chunk at a time", async () => {
     const jobId = "live-section-incremental";
     const audio = Buffer.from("section-bytes");

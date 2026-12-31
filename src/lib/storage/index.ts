@@ -5,7 +5,7 @@ import { createReadStream } from "fs";
 import { Readable } from "stream";
 import { createWriteStream } from "fs";
 import { pipeline } from "stream/promises";
-import { isR2Configured, openObject, uploadFile as r2UploadFile, uploadFileFromPath as r2UploadFileFromPath, uploadFileWithPrefix as r2UploadFileWithPrefix, downloadFileToPath as r2DownloadFileToPath, getFile as r2GetFile, copyObject as r2CopyObject, deleteFile as r2DeleteFile, deleteFiles as r2DeleteFiles, listFiles as r2ListFiles, getDownloadUrl as r2GetDownloadUrl, getPlaybackUrl as r2GetPlaybackUrl } from "@/lib/r2-storage";
+import { isR2Configured, openObject, uploadFile as r2UploadFile, uploadFileFromPath as r2UploadFileFromPath, uploadFileWithPrefix as r2UploadFileWithPrefix, downloadFileToPath as r2DownloadFileToPath, getFile as r2GetFile, copyObject as r2CopyObject, deleteFile as r2DeleteFile, deleteFiles as r2DeleteFiles, listFiles as r2ListFiles, getDownloadUrl as r2GetDownloadUrl, getPlaybackUrl as r2GetPlaybackUrl, getFileWithEtag as r2GetFileWithEtag } from "@/lib/r2-storage";
 import {
   parseByteRange,
   RangeNotSatisfiableError,
@@ -19,17 +19,19 @@ async function writeLocalObject(
   filePath: string,
   buffer: Buffer,
   createOnly = false
-): Promise<void> {
+): Promise<string> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(tmpPath, buffer);
+    const etag = localObjectEtag(await fs.stat(tmpPath));
     if (createOnly) {
       await fs.link(tmpPath, filePath);
       await fs.unlink(tmpPath);
     } else {
       await fs.rename(tmpPath, filePath);
     }
+    return etag;
   } catch (err) {
     await fs.unlink(tmpPath).catch(() => undefined);
     throw err;
@@ -167,8 +169,9 @@ export async function uploadFile(
     // sibling temp file and rename it over the object, which replaces the
     // previous bytes in one step.
     const filePath = path.join(STORAGE_ROOT, storagePath);
+    let etag: string;
     if (options?.ifMatch) {
-      await withLocalConditionalLock(filePath, async () => {
+      etag = await withLocalConditionalLock(filePath, async () => {
         let current: string | null = null;
         try {
           current = localObjectEtag(await fs.stat(filePath));
@@ -178,11 +181,16 @@ export async function uploadFile(
         if (current === null || current !== options.ifMatch) {
           throw preconditionFailedError();
         }
-        await writeLocalObject(filePath, buffer);
+        return writeLocalObject(filePath, buffer);
       });
     } else {
-      await writeLocalObject(filePath, buffer, options?.createOnly);
+      etag = await writeLocalObject(filePath, buffer, options?.createOnly);
     }
+    return {
+      path: storagePath,
+      size: buffer.length,
+      etag,
+    };
   }
 
   return {
@@ -269,6 +277,38 @@ export async function downloadFile(storagePath: string): Promise<Buffer> {
   // Dev-only local fallback
   const filePath = path.join(STORAGE_ROOT, storagePath);
   return fs.readFile(filePath);
+}
+
+/**
+ * One object read paired with the ETag of those exact bytes. R2 returns both
+ * from the same GET; local reads one inode through one descriptor, so a
+ * concurrent rename cannot pair an old body with a new ETag.
+ */
+export async function downloadFileWithEtag(
+  storagePath: string
+): Promise<{ data: Buffer; etag?: string } | null> {
+  if (isR2Configured()) {
+    try {
+      const opened = await r2GetFileWithEtag(storagePath);
+      return { data: opened.body, ...(opened.etag ? { etag: opened.etag } : {}) };
+    } catch (err) {
+      if (missingObject(err)) return null;
+      throw err;
+    }
+  }
+  try {
+    const handle = await fs.open(path.join(STORAGE_ROOT, storagePath), "r");
+    try {
+      const stats = await handle.stat();
+      const data = await handle.readFile();
+      return { data, etag: localObjectEtag(stats) };
+    } finally {
+      await handle.close();
+    }
+  } catch (err) {
+    if (missingObject(err)) return null;
+    throw err;
+  }
 }
 
 /**

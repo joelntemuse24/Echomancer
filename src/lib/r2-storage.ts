@@ -656,6 +656,13 @@ function isAwsRangeError(err: unknown): boolean {
  * Playback must use {@link openObject} — this reads the entire object.
  */
 export async function getFile(key: string): Promise<Buffer> {
+  return (await getFileWithEtag(key)).body;
+}
+
+/** One GET response: the body and the ETag of that same object version. */
+export async function getFileWithEtag(
+  key: string
+): Promise<{ body: Buffer; etag?: string }> {
   const client = getR2Client();
 
   const response = await client.send(
@@ -672,11 +679,12 @@ export async function getFile(key: string): Promise<Buffer> {
   const chunks: Buffer[] = [];
   const stream = response.Body as NodeJS.ReadableStream;
 
-  return new Promise((resolve, reject) => {
+  const body = await new Promise<Buffer>((resolve, reject) => {
     stream.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     stream.on("error", reject);
     stream.on("end", () => resolve(Buffer.concat(chunks)));
   });
+  return { body, ...(response.ETag ? { etag: response.ETag } : {}) };
 }
 
 /**

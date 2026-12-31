@@ -4,6 +4,7 @@ import {
   copyFile,
   downloadFile,
   downloadFileToPath,
+  downloadFileWithEtag,
   fileExists,
   isStoragePreconditionFailed,
   listFiles,
@@ -623,34 +624,22 @@ async function playlistSnapshot(
   refresh = false
 ): Promise<{ text: string | null; etag: string | null; exists: boolean }> {
   const key = `audiobooks/${jobId}/${PLAYLIST_FILE}`;
-  if (!refresh && playlistBodies.has(jobId)) {
+  if (!refresh && playlistBodies.has(jobId) && playlistEtags.has(jobId)) {
     const text = playlistBodies.get(jobId) ?? null;
-    if (playlistEtags.has(jobId)) {
-      const etag = playlistEtags.get(jobId) ?? null;
-      return { text, etag, exists: text !== null };
-    }
-    if (text === null) return { text: null, etag: null, exists: false };
-    try {
-      const stat = await readObjectStat(key);
-      if (!stat) {
-        rememberPlaylistBody(jobId, null, null);
-        return { text: null, etag: null, exists: false };
-      }
-      const etag = stat.etag ?? null;
-      playlistEtags.set(jobId, etag);
-      return { text, etag, exists: true };
-    } catch {
-      return { text, etag: null, exists: true };
-    }
+    const etag = playlistEtags.get(jobId) ?? null;
+    return { text, etag, exists: text !== null };
   }
+  // A cached body without its ETag (an older writer forgot to pair them) is
+  // never paired with a fresh HEAD: the body may already be stale. Read the
+  // object again so those exact bytes and their ETag come from one read.
   try {
-    const stat = await readObjectStat(key);
-    if (!stat) {
+    const current = await downloadFileWithEtag(key);
+    if (!current) {
       rememberPlaylistBody(jobId, null, null);
       return { text: null, etag: null, exists: false };
     }
-    const text = (await downloadFile(key)).toString("utf8");
-    const etag = stat.etag ?? null;
+    const text = current.data.toString("utf8");
+    const etag = current.etag ?? null;
     rememberPlaylistBody(jobId, text, etag);
     return { text, etag, exists: true };
   } catch (err) {
@@ -658,6 +647,17 @@ async function playlistSnapshot(
     rememberPlaylistBody(jobId, null, null);
     return { text: null, etag: null, exists: false };
   }
+}
+
+function foldedPlaylistAhead(
+  existing: ReturnType<typeof readHlsPlaylist>,
+  segments: readonly LiveSegment[],
+  bytes: number,
+  complete: boolean
+): boolean {
+  if (existing.complete && !complete) return true;
+  if (existing.segments.length > segments.length) return true;
+  return existing.bytes != null && existing.bytes > bytes;
 }
 
 async function playlistText(jobId: string): Promise<string | null> {
@@ -862,7 +862,6 @@ async function writeSectionPlaylist(
 ): Promise<void> {
   const prefix = masteredPrefix(segments, openingUnmastered);
   if (prefix.length === 0) return;
-  const playlistKey = `audiobooks/${jobId}/${PLAYLIST_FILE}`;
   const snapshot = await playlistSnapshot(jobId);
   let playlistExists = snapshot.exists;
   let playlistEtag = snapshot.etag;
@@ -946,6 +945,17 @@ async function writeSectionPlaylist(
       // This process already stored this body. Trust that write instead of
       // reading the object again; a later pass still publishes a changed body.
       if (written === body && livePlaylistWritten(jobId) && playlistExists) return;
+      if (playlistExists && !playlistEtag) {
+        await refreshFromRemote();
+        if (playlistExists && !playlistEtag) {
+          if (existingText === body) {
+            written = body;
+            return;
+          }
+          throw new Error("Live playlist ETag unavailable");
+        }
+        continue;
+      }
       try {
         const uploaded = await uploadFile(
           `audiobooks/${jobId}`,
@@ -954,22 +964,23 @@ async function writeSectionPlaylist(
           HLS_PLAYLIST_CONTENT_TYPE,
           {
             cacheControl: LIVE_PLAYLIST_CACHE_CONTROL,
-            ...(playlistExists
-              ? playlistEtag
-                ? { ifMatch: playlistEtag }
-                : {}
-              : { createOnly: true }),
+            ...(playlistExists ? { ifMatch: playlistEtag! } : { createOnly: true }),
           }
         );
-        let etag = uploaded.etag ?? null;
-        if (!etag) {
-          const stat = await readObjectStat(playlistKey);
-          etag = stat?.etag ?? null;
+        if (!uploaded.etag) {
+          // No ETag from the write: re-read the object so a body is only
+          // remembered beside the ETag of the same object version.
+          await refreshFromRemote();
+          if (existingText === body) {
+            written = body;
+            return;
+          }
+          continue;
         }
         written = body;
         playlistExists = true;
-        playlistEtag = etag;
-        rememberPlaylistBody(jobId, body, etag);
+        playlistEtag = uploaded.etag;
+        rememberPlaylistBody(jobId, body, uploaded.etag);
         return;
       } catch (err) {
         if (!isStoragePreconditionFailed(err)) throw err;
@@ -1068,11 +1079,55 @@ async function writePlaylist(
   signal: AbortSignal
 ): Promise<void> {
   const body = hlsEventPlaylist(segments, bytes, complete);
-  await uploadFile(`audiobooks/${jobId}`, PLAYLIST_FILE, Buffer.from(body), HLS_PLAYLIST_CONTENT_TYPE, {
-    abortSignal: signal,
-    cacheControl: LIVE_PLAYLIST_CACHE_CONTROL,
-  });
-  rememberPlaylistBody(jobId, body);
+  for (;;) {
+    let snapshot = await playlistSnapshot(jobId);
+    if (snapshot.exists && !snapshot.etag) {
+      snapshot = await playlistSnapshot(jobId, true);
+    }
+    if (snapshot.text != null) {
+      // The section-parts playlist is the playback contract; a folded slice
+      // from full.mp3 must never replace it.
+      if (snapshot.text.includes(SECTION_PARTS_MARK)) return;
+      const existing = readHlsPlaylist(snapshot.text);
+      // Another writer may already have published a longer prefix. Never
+      // shorten it with an older folded slice.
+      if (foldedPlaylistAhead(existing, segments, bytes, complete)) return;
+      if (snapshot.text === body) {
+        if (snapshot.etag) rememberPlaylistBody(jobId, body, snapshot.etag);
+        return;
+      }
+    }
+    if (snapshot.exists && !snapshot.etag) {
+      throw new Error("Live playlist ETag unavailable");
+    }
+    try {
+      const uploaded = await uploadFile(
+        `audiobooks/${jobId}`,
+        PLAYLIST_FILE,
+        Buffer.from(body),
+        HLS_PLAYLIST_CONTENT_TYPE,
+        {
+          abortSignal: signal,
+          cacheControl: LIVE_PLAYLIST_CACHE_CONTROL,
+          ...(snapshot.exists
+            ? { ifMatch: snapshot.etag! }
+            : { createOnly: true }),
+        }
+      );
+      if (uploaded.etag) {
+        rememberPlaylistBody(jobId, body, uploaded.etag);
+        return;
+      }
+      // No ETag on the write: re-read and reconcile rather than keep an
+      // unpaired body that a later HEAD could pair with a newer ETag.
+      await playlistSnapshot(jobId, true);
+    } catch (err) {
+      if (!isStoragePreconditionFailed(err)) throw err;
+      // Lost a conditional write. Re-read the winner's body and append
+      // only if it is still behind ours; otherwise the loop returns.
+      await playlistSnapshot(jobId, true);
+    }
+  }
 }
 
 /**

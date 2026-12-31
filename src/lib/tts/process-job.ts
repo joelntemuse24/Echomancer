@@ -2050,6 +2050,14 @@ export interface SynthesisFailure {
   localOpenerMiss?: boolean;
   /** Kokoro L4 missed. The caller speaks this section on Modal CPU. */
   kokoroGpuMiss?: boolean;
+  /** Kokoro L4 answered 429: temporary, retry on the L4. */
+  busy?: boolean;
+  /** Kokoro L4 wait was cut short by its own clock: cold/cancel, not hard. */
+  cancelled?: boolean;
+  /** The book was stopped under this call. */
+  stopped?: boolean;
+  /** A hard Kokoro L4 miss (failed or unusable audio). */
+  hard?: boolean;
 }
 
 /**
@@ -3904,21 +3912,21 @@ async function runClaimedTick(
               };
             }
             if (
-              /This book was stopped/i.test(synthesized.error) ||
+              synthesized.stopped ||
               (await takehomeLeaseStopped(jobId, lease))
             ) {
               throw new LeaseLostError(jobId);
             }
             // Busy is temporary. The pool waits for an L4 slot and tries
             // this section again rather than spilling it back to CPU.
-            if (/Kokoro L4 is busy/i.test(synthesized.error)) {
+            if (synthesized.busy) {
               return {
                 result: synthesized,
                 store: async () => {},
                 gpuBusy: true,
               };
             }
-            if (synthesized.cold) {
+            if (synthesized.cold || synthesized.cancelled) {
               // A cold L4 is not a miss and not permission to leave the L4.
               // Park this section; a confirmed book comes back to the GPU on
               // the next tick with its confirmation intact.
@@ -4096,6 +4104,16 @@ async function runClaimedTick(
               gpuSettled = true;
               rejectGpu(err);
             };
+            const raceFailure = (err: unknown): SynthesisFailure => ({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+              ...(err instanceof ProviderSlotBusyError
+                ? { held: true, queued: true }
+                : {}),
+            });
+            const terminalRaceError = (err: unknown): boolean =>
+              err instanceof LeaseLostError ||
+              err instanceof ModalWorkspaceDisabledError;
             const startRescue = () => {
               void (async () => {
                 try {
@@ -4125,13 +4143,16 @@ async function runClaimedTick(
                     !take.ok &&
                     !take.held &&
                     !take.cold &&
-                    !/Kokoro L4 is busy|This book was stopped/i.test(take.error)
+                    !take.cancelled &&
+                    !take.busy &&
+                    !take.stopped
                   ) {
                     hardMiss(take.error);
                   }
                   settleGpu(take);
                 } catch (err) {
-                  failGpu(err);
+                  if (terminalRaceError(err)) failGpu(err);
+                  else settleGpu(raceFailure(err));
                 } finally {
                   releaseL4();
                 }
@@ -4190,10 +4211,15 @@ async function runClaimedTick(
                     },
                     (err) => {
                       if (finished) return;
-                      finished = true;
-                      cpu.abort();
-                      gpu.abort();
-                      reject(err);
+                      if (terminalRaceError(err)) {
+                        finished = true;
+                        cpu.abort();
+                        gpu.abort();
+                        reject(err);
+                        return;
+                      }
+                      cpuOutcome = raceFailure(err);
+                      settleRace();
                     }
                   );
                   gpuTake.then(
@@ -4203,10 +4229,15 @@ async function runClaimedTick(
                     },
                     (err) => {
                       if (finished) return;
-                      finished = true;
-                      cpu.abort();
-                      gpu.abort();
-                      reject(err);
+                      if (terminalRaceError(err)) {
+                        finished = true;
+                        cpu.abort();
+                        gpu.abort();
+                        reject(err);
+                        return;
+                      }
+                      gpuOutcome = raceFailure(err);
+                      settleRace();
                     }
                   );
                 }
@@ -4249,6 +4280,7 @@ async function runClaimedTick(
           }
         }
         if (!synthesized.ok) {
+          if (synthesized.stopped) throw new LeaseLostError(jobId);
           if (synthesized.held) {
             if (synthesized.deployFault) kokoroDeployHold = true;
             if (kokoroBook) kokoroHoldError = synthesized.error;
@@ -6226,7 +6258,12 @@ async function synthesizeChecked(
   } catch (err) {
     const { RemoteCallRefused } = await import("@/lib/remote/layer");
     if (err instanceof RemoteCallRefused) {
-      return { ok: false, error: err.message, held: true };
+      return {
+        ok: false,
+        error: err.message,
+        held: true,
+        ...(err.code === "cancelled" ? { stopped: true } : {}),
+      };
     }
     throw err;
   }
@@ -6365,6 +6402,7 @@ async function synthesizeSettled(
       },
     });
     if (
+      !args.skipCacheWrite &&
       !args.abortSignal?.aborted &&
       settled.audio !== first.audio &&
       first.cacheKey &&
@@ -6376,6 +6414,7 @@ async function synthesizeSettled(
         audio: settled.audio,
         contentType: settled.contentType,
         premastered: settled.premastered === true,
+        abortSignal: args.abortSignal,
       });
     }
     const kept =
@@ -6436,13 +6475,19 @@ async function synthesizeSettled(
     }
     throw err;
   }
-  if (settled.audio !== first.audio && first.cacheKey) {
+  if (
+    !args.skipCacheWrite &&
+    !args.abortSignal?.aborted &&
+    settled.audio !== first.audio &&
+    first.cacheKey
+  ) {
     await rewriteSectionCacheTake({
       key: first.cacheKey,
       extension: extensionForContentType(settled.contentType),
       audio: settled.audio,
       contentType: settled.contentType,
       premastered: settled.premastered === true,
+      abortSignal: args.abortSignal,
     });
   }
   const kept =
@@ -7093,20 +7138,41 @@ async function synthesizeSection(args: {
     return { ok: false, error: lastError, localOpenerMiss: true };
   }
   if (args.kokoroGpuOnly) {
-    return { ok: false, error: lastError, kokoroGpuMiss: true };
+    return { ok: false, error: lastError, kokoroGpuMiss: true, hard: true };
   }
   return { ok: false, error: lastError };
 }
 
 function kokoroGpuFailure(err: unknown, lastError: string): SynthesisFailure {
-  return {
+  const failure: SynthesisFailure = {
     ok: false,
     error: lastError,
     kokoroGpuMiss: true,
-    ...(err instanceof KokoroGpuUnavailableError && err.cold
-      ? { cold: true }
-      : {}),
   };
+  if (err instanceof RemoteCallRefused) {
+    if (err.code === "cancelled") {
+      failure.stopped = true;
+      failure.held = true;
+    } else {
+      failure.held = true;
+    }
+    return failure;
+  }
+  if (err instanceof KokoroGpuUnavailableError) {
+    if (err.busy) {
+      failure.busy = true;
+    } else if (err.cold) {
+      failure.cold = true;
+    } else if (err.cancelled) {
+      failure.cold = true;
+      failure.cancelled = true;
+    } else {
+      failure.hard = true;
+    }
+    return failure;
+  }
+  failure.hard = true;
+  return failure;
 }
 
 /** First Kokoro hold starts the fault clock. A later hold keeps that time. */

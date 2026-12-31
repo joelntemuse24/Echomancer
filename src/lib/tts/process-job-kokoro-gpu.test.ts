@@ -33,6 +33,7 @@ import {
   resetKokoroGpuWarmForTests,
 } from "@/lib/tts/kokoro-gpu-warm";
 import { downloadFile, fileExists } from "@/lib/storage";
+import * as storage from "@/lib/storage";
 import { resetRemoteLayerForTests } from "@/lib/remote/layer";
 import { execute } from "@/lib/turso";
 
@@ -445,6 +446,130 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 1)?.status).toBe(
       "ready"
     );
+  });
+
+  it("keeps the L4 rescue alive when the losing CPU take hits a busy slot", async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "1";
+    await seedKokoroJob({ text: SHORT_BOOK_TEXT });
+    await stubConcat();
+    const providers = await import("@/lib/tts/providers");
+    const { ProviderSlotBusyError } = await import("@/lib/tts/provider-slots");
+    const cpu = createFakeProvider(async () => {
+      throw new ProviderSlotBusyError("drew");
+    });
+    cpu.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+    let releaseWarm!: () => void;
+    const warmHeld = new Promise<void>((resolve) => {
+      releaseWarm = resolve;
+    });
+    const { gpuCalls } = gpuFetch({ holdWarm: warmHeld });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    await vi.waitFor(() => expect(cpu.calls).toHaveLength(1));
+    releaseWarm();
+    await tick;
+
+    expect(gpuCalls.some((call) => call.sectionIndex === 0)).toBe(true);
+    const segments = segmentsOf(await jobRow(JOB_ID));
+    expect(segments.find((section) => section.index === 0)?.status).toBe("ready");
+    expect(
+      segments.some(
+        (section) => section.status === "retry" || section.status === "failed"
+      )
+    ).toBe(false);
+  });
+
+  it("never stores a losing CPU retake in the cache after the L4 wins", async () => {
+    process.env.TTS_SECTION_CACHE = "1";
+    process.env.SOWELL_BOOK_LANES = "1";
+    try {
+      pinOnnx();
+      await seedKokoroJob({ text: SHORT_BOOK_TEXT });
+      await stubConcat();
+      const cpuBytes = fakeMp3(4096, 7);
+      const providers = await import("@/lib/tts/providers");
+      const cpu = createFakeProvider(async (_input, callIndex) => {
+        if (callIndex === 0) {
+          return {
+            audio: fakeMp3(1024, 3),
+            contentType: "audio/mpeg",
+            durationHintSeconds: 0.1,
+          };
+        }
+        return {
+          audio: cpuBytes,
+          contentType: "audio/mpeg",
+          durationHintSeconds: 38,
+        };
+      });
+      cpu.id = "drew";
+      vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+      let releaseWarm!: () => void;
+      const warmHeld = new Promise<void>((resolve) => {
+        releaseWarm = resolve;
+      });
+      gpuFetch({ holdWarm: warmHeld });
+
+      let releaseLoserUpload!: () => void;
+      let heldLoser = false;
+      const loserHeld = new Promise<void>((resolve) => {
+        releaseLoserUpload = resolve;
+      });
+      const cacheUploads: Array<{ name: string; body: Buffer; signal?: AbortSignal }> = [];
+      const originalUpload = storage.uploadFile;
+      vi.spyOn(storage, "uploadFile").mockImplementation(async (dir, name, body, type, opts) => {
+        const buf = Buffer.isBuffer(body)
+          ? body
+          : body instanceof ArrayBuffer
+            ? Buffer.from(body)
+            : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+        if (dir === "tts-cache") {
+          cacheUploads.push({ name, body: buf, signal: opts?.abortSignal });
+        }
+        // The old rewrite passed no signal. A winning deferred cache write
+        // always carries the tick signal, so this gate only holds the loser.
+        if (dir === "tts-cache" && buf.equals(cpuBytes) && !opts?.abortSignal && !heldLoser) {
+          heldLoser = true;
+          await loserHeld;
+        }
+        return originalUpload(dir, name, body, type, opts);
+      });
+      const abort = new AbortController();
+      const { processTakehomeTick } = await import("@/lib/tts/process-job");
+      const tick = processTakehomeTick(JOB_ID, {
+        sectionsPerTick: 1,
+        deadlineMs: Date.now() + 60_000,
+        signal: abort.signal,
+      });
+      await vi.waitFor(() => expect(cpu.calls).toHaveLength(2));
+      // Let the losing CPU take reach its cache rewrite before warm returns.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      releaseWarm();
+      await tick;
+
+      await vi.waitFor(() =>
+        expect(cacheUploads.some((upload) => upload.signal != null)).toBe(true)
+      );
+      const winner = cacheUploads.find((upload) => upload.signal != null)!;
+      const winnerBody = Buffer.from(winner.body);
+      if (heldLoser) releaseLoserUpload();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const cached = await downloadFile(`tts-cache/${winner.name}`);
+      expect(cached.equals(winnerBody)).toBe(true);
+      expect(
+        cacheUploads.filter((upload) => upload.signal == null && upload.body.equals(cpuBytes))
+      ).toHaveLength(0);
+    } finally {
+      delete process.env.TTS_SECTION_CACHE;
+      delete process.env.SOWELL_BOOK_LANES;
+      vi.restoreAllMocks();
+    }
   });
 
   it("waits for the L4 rescue after the cold CPU take fails", async () => {
