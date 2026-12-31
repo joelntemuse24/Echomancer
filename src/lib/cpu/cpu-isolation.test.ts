@@ -37,6 +37,8 @@ import { runCpuTask } from "@/lib/cpu/runner";
 import { ffmpegCpuCap, tryCpuSlot } from "@/lib/cpu/task-slot";
 import { shouldSectionMaster } from "@/lib/tts/section-master";
 import { flushPendingChapterOverlayRefreshes } from "@/lib/tts/chapter-overlay";
+import { flushDeferredWrites } from "@/lib/async-write";
+import { flushPendingDialogueDetections } from "@/lib/tts/studio-detect";
 
 const USER_C = "anon_" + "c".repeat(32);
 const USER_D = "anon_" + "d".repeat(32);
@@ -98,9 +100,12 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // A tick that finishes a book detaches its chapter overlay refresh. Drain
-  // it here so its logs land inside this test instead of at worker teardown.
+  // A tick that finishes a book detaches its chapter overlay refresh,
+  // dialogue detection, and deferred writes. Drain them here so their logs
+  // land inside this test instead of at worker teardown.
   await flushPendingChapterOverlayRefreshes();
+  await flushPendingDialogueDetections();
+  await flushDeferredWrites();
   vi.restoreAllMocks();
   delete process.env.CPU_RUNNER;
   delete process.env.MODAL_CPU_URL;

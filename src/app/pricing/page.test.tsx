@@ -2,26 +2,21 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { cookies } from "next/headers";
 import { NextRequest } from "next/server";
-import type Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as logout } from "@/app/api/auth/logout/route";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/session";
 import { ensureBillingSchema } from "@/lib/billing/store";
-import { liveBillingSubscription, stripeClient } from "@/lib/billing/stripe";
-import { AppError } from "@/lib/errors";
 import { execute } from "@/lib/turso";
 import { resetDatabase } from "@/test/harness";
 import PricingPage from "./page";
 
 vi.mock("next/headers", () => ({ cookies: vi.fn() }));
-vi.mock("@/lib/billing/stripe", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/billing/stripe")>();
-  return { ...actual, stripeClient: vi.fn(actual.stripeClient), liveBillingSubscription: vi.fn() };
-});
 
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
 
 const USER = "user_" + "a".repeat(32);
+const POLAR_CUSTOMER = "11111111-2222-4333-8444-555555555555";
+const POLAR_SUBSCRIPTION = "22222222-3333-4444-8555-666666666666";
 const FUTURE = Math.floor(Date.now() / 1000) + 86_400;
 const PAST = FUTURE - 2 * 86_400;
 const futureDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" }).format(FUTURE * 1000);
@@ -40,7 +35,7 @@ async function seed({
        billing_payment_failed, billing_grant_plan_id, billing_grant_renews_at)
      VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [USER, `sub-${USER}`, "ada@example.com", "Ada", plan, renewsAt, customer,
-      status ? "sub_pricing" : null, status, cancelAt, Number(paymentFailed), grant, grant ? FUTURE : null],
+      status ? POLAR_SUBSCRIPTION : null, status, cancelAt, Number(paymentFailed), grant, grant ? FUTURE : null],
   );
 }
 
@@ -76,8 +71,6 @@ function standardCheckout() {
 
 beforeEach(async () => {
   await resetDatabase();
-  vi.mocked(liveBillingSubscription).mockReset().mockResolvedValue(null);
-  vi.mocked(stripeClient).mockClear();
 });
 
 afterEach(() => {
@@ -99,7 +92,7 @@ describe("pricing", () => {
   });
 
   it("shows plan, status, renewal and sends the expected portal flows", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_active", status: "active" });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active" });
     await show();
     const summary = within(screen.getByRole("region", { name: "Your billing" }));
     expect(summary.getByText("Go")).toBeTruthy();
@@ -111,11 +104,10 @@ describe("pricing", () => {
     await clickBilling("Invoices", "/api/billing/portal", {});
     await clickBilling("Change plan", "/api/billing/portal", { flow: "subscription_update" });
     await clickBilling("Cancel subscription", "/api/billing/portal", { flow: "subscription_cancel" });
-    expect(liveBillingSubscription).not.toHaveBeenCalled();
   });
 
   it("shows the scheduled end instead of a renewal or another cancellation action", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_canceling", status: "active", cancelAt: FUTURE });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active", cancelAt: FUTURE });
     await show();
     expect(screen.getByText(`Cancels on ${futureDate}`)).toBeTruthy();
     expect(screen.queryByText(/Renews /)).toBeNull();
@@ -123,7 +115,7 @@ describe("pricing", () => {
   });
 
   it("keeps billing actions for a lapsed, live subscription and offers direct payment recovery", async () => {
-    await seed({ plan: "go", renewsAt: PAST, customer: "cus_past_due", status: "past_due", paymentFailed: true });
+    await seed({ plan: "go", renewsAt: PAST, customer: POLAR_CUSTOMER, status: "past_due", paymentFailed: true });
     await show();
     expect(screen.getByText("Past due")).toBeTruthy();
     expect(screen.getByText("Current plan").closest("article")?.textContent).toContain("Standard");
@@ -133,44 +125,41 @@ describe("pricing", () => {
     await clickBilling("Update payment method", "/api/billing/portal", { flow: "payment_method_update" });
   });
 
-  it("offers checkout and the generic portal when stored status confirms termination", async () => {
-    await seed({ customer: "cus_canceled", status: "canceled" });
+  it("offers checkout and the generic portal to a past Polar customer when stored status confirms termination", async () => {
+    await seed({ customer: POLAR_CUSTOMER, status: "canceled" });
     await show();
     expect(screen.getByText("Ended")).toBeTruthy();
     standardCheckout();
     expect(screen.getByRole("button", { name: "Invoices" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Manage payment methods" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Cancel subscription" })).toBeNull();
-    expect(liveBillingSubscription).not.toHaveBeenCalled();
     await clickBilling("Choose Go", "/api/billing/checkout", { plan: "go" });
   });
 
-  it("resolves a live legacy subscription whose entitlement has lapsed", async () => {
+  it("treats a legacy paid row with only an old Stripe customer as having no Polar subscription", async () => {
     await seed({ plan: "go", renewsAt: PAST, customer: "cus_legacy_live" });
-    vi.mocked(liveBillingSubscription).mockResolvedValue({ status: "active", items: { data: [] } } as unknown as Stripe.Subscription);
     await show();
-    expect(liveBillingSubscription).toHaveBeenCalledWith("cus_legacy_live");
-    expect(screen.getAllByRole("button", { name: "Change plan" })).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Choose Go" })).toBeNull();
-  });
-
-  it.each([null, "go"])("allows checkout when Stripe confirms no live subscription (stored plan %s)", async (plan) => {
-    await seed({ plan, renewsAt: PAST, customer: "cus_no_live" });
-    await show();
-    expect(liveBillingSubscription).toHaveBeenCalledWith("cus_no_live");
+    expect(screen.getByText("No subscription")).toBeTruthy();
     standardCheckout();
-    expect(screen.getByRole("button", { name: "Invoices" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage payment methods" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel subscription" })).toBeNull();
   });
 
-  it.each([null, "go"])("keeps the generic portal when Stripe cannot confirm the state (stored plan %s)", async (plan) => {
-    await seed({ plan, renewsAt: PAST, customer: "cus_unreachable" });
-    vi.mocked(liveBillingSubscription).mockRejectedValue(new Error("Stripe unavailable"));
+  it("offers checkout to a signed-in user with no billing customer", async () => {
+    await seed({ customer: null });
+    await show();
+    expect(screen.getByText("No subscription")).toBeTruthy();
+    standardCheckout();
+  });
+
+  it("does not offer checkout for a customer with no stored status", async () => {
+    await seed({ customer: "polar-customer-1" });
     await show();
     expect(screen.getByText("Status unavailable")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Invoices" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Choose Go" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel subscription" })).toBeNull();
-    if (plan) expect(screen.getAllByRole("button", { name: "Manage subscription" })).toHaveLength(2);
   });
 
   it("uses effective manual-grant entitlements and keeps checkout separate from the portal", async () => {
@@ -178,47 +167,38 @@ describe("pricing", () => {
     await show();
     expect(paidCard("Premium").getByText("Current plan")).toBeTruthy();
     expect(paidCard("Go").getByRole("button", { name: "Choose Go" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage payment methods" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
-    expect(liveBillingSubscription).not.toHaveBeenCalled();
   });
 
-  it("uses Stripe currency and interval, with a fallback only for the unconfigured tier", async () => {
-    vi.stubEnv("STRIPE_PRICE_GO", "price_test_go");
-    const retrieve = vi.fn().mockResolvedValue({
-      active: true, billing_scheme: "per_unit", type: "recurring", unit_amount: 1234, currency: "usd",
-      recurring: { interval: "month", interval_count: 3, usage_type: "licensed" },
-    });
-    vi.mocked(stripeClient).mockReturnValueOnce({ prices: { retrieve } } as unknown as Stripe);
-    await show(null);
-    expect(retrieve).toHaveBeenCalledWith("price_test_go");
-    expect(paidCard("Go").getByText("$12.34")).toBeTruthy();
-    expect(paidCard("Go").getByText("every 3 months")).toBeTruthy();
-    expect(paidCard("Premium").getByText("€16")).toBeTruthy();
+  it("keeps an existing Go plan with only an old Stripe customer and offers Premium through checkout", async () => {
+    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_old_stripe" });
+    await show();
+    const summary = within(screen.getByRole("region", { name: "Your billing" }));
+    expect(summary.getByText("Go")).toBeTruthy();
+    expect(summary.getByText("No subscription")).toBeTruthy();
+    expect(paidCard("Go").getByText("Current plan")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage payment methods" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel subscription" })).toBeNull();
+    await clickBilling("Choose Premium", "/api/billing/checkout", { plan: "premium" });
   });
 
-  it("uses the local price when a price ID is configured but the Stripe key is missing", async () => {
-    vi.stubEnv("STRIPE_PRICE_GO", "price_test_go");
-    vi.mocked(stripeClient).mockImplementationOnce(() => {
-      throw new AppError("STRIPE_NOT_CONFIGURED", "Missing key", 503);
-    });
-    await show(null);
-    expect(paidCard("Go").getByText("€8")).toBeTruthy();
-    expect(paidCard("Go").getByText("per month")).toBeTruthy();
-  });
-
-  it("shows unavailable for a configured Stripe price that cannot be retrieved", async () => {
-    vi.stubEnv("STRIPE_PRICE_GO", "price_test_go");
-    vi.mocked(stripeClient).mockReturnValueOnce({
-      prices: { retrieve: vi.fn().mockRejectedValue(new Error("missing price")) },
-    } as unknown as Stripe);
-    await show(null);
-    expect(paidCard("Go").getByText("Price unavailable")).toBeTruthy();
-    expect(paidCard("Go").queryByText("€8")).toBeNull();
-    expect(paidCard("Premium").getByText("€16")).toBeTruthy();
+  it("keeps a manual grant with only an old Stripe customer and offers the other plan through checkout", async () => {
+    await seed({ grant: "premium", customer: "cus_old_stripe" });
+    await show();
+    expect(paidCard("Premium").getByText("Current plan")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage payment methods" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel subscription" })).toBeNull();
+    await clickBilling("Choose Go", "/api/billing/checkout", { plan: "go" });
   });
 
   it("clears the signed-in pricing actions when the same session cookie is replaced at logout", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_logout", status: "active" });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active" });
     const token = await signSessionToken(USER);
     setCookie(token);
     const view = render(await PricingPage());

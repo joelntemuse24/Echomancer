@@ -19,13 +19,13 @@ export function PublicFooter() {
     <footer className="mt-auto border-t border-border font-sans">
       <nav
         aria-label="Site"
-        className="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-x-6 gap-y-2 px-6 py-6 md:px-10"
+        className="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-x-3 px-6 py-3 md:px-10"
       >
         {LINKS.map((link) => (
           <Link
             key={link.href}
             href={link.href}
-            className="tap text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center px-1.5 text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
           >
             {link.label}
           </Link>

@@ -1,9 +1,8 @@
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, isDurableUserId, verifySessionToken } from "@/lib/auth/session";
-import { PLANS, resolvePlan } from "@/lib/billing/plans";
+import { PLANS, isLiveSubscriptionStatus, resolvePlan } from "@/lib/billing/plans";
+import { isStaleCustomerId } from "@/lib/billing/polar";
 import { getBillingAccount, getPlan, type BillingAccount } from "@/lib/billing/store";
-import { liveBillingSubscription, missingStripeCustomer } from "@/lib/billing/stripe";
-import { isLiveSubscriptionStatus, selectSubscriptionPlanItem } from "@/lib/billing/stripe-events";
 
 type Subscription = {
   state: "live" | "none" | "legacy" | "unknown";
@@ -17,8 +16,21 @@ const NO_SUBSCRIPTION: Subscription = {
   state: "none", status: null, renewsAt: null, cancelAt: null, paymentFailed: false,
 };
 
-async function subscriptionFor(account: BillingAccount | null): Promise<Subscription> {
-  if (!account?.customerId) return NO_SUBSCRIPTION;
+/**
+ * The subscription state comes from the stored billing columns alone; the
+ * pricing page makes no provider call. A stored status decides live vs
+ * none. Without one, a paid row (a subscription id, or a go/premium plan)
+ * is a subscription this page cannot confirm — `legacy`, which keeps the
+ * generic portal action — and a bare customer id is `unknown`.
+ *
+ * A stored id from before the Polar switch (`cus_…`) names no Polar
+ * customer or subscription, so it is treated like no customer at all: the
+ * page offers Polar checkout for another plan instead of a portal session
+ * Polar would refuse, while `getPlan` still reports any granted or legacy
+ * entitlement those columns carry.
+ */
+function subscriptionFor(account: BillingAccount | null): Subscription {
+  if (!account?.customerId || isStaleCustomerId(account.customerId)) return NO_SUBSCRIPTION;
   const { status, renewsAt, cancelAt, paymentFailed } = account;
   if (status) {
     return {
@@ -26,25 +38,11 @@ async function subscriptionFor(account: BillingAccount | null): Promise<Subscrip
       status, renewsAt, cancelAt, paymentFailed,
     };
   }
-
-  try {
-    const live = await liveBillingSubscription(account.customerId);
-    if (!live) return NO_SUBSCRIPTION;
-    const { item } = selectSubscriptionPlanItem(live.items.data);
-    const periodEnd = item?.renewsAt ?? renewsAt;
-    return {
-      state: "live",
-      status: live.status,
-      renewsAt: periodEnd,
-      cancelAt: live.cancel_at ?? (live.cancel_at_period_end ? periodEnd : null),
-      paymentFailed,
-    };
-  } catch (error) {
-    if (missingStripeCustomer(error)) return NO_SUBSCRIPTION;
-    // A legacy paid row suggests a subscription, but only Stripe can confirm its state.
-    const hadSubscription = account.subscriptionId || account.planId === "go" || account.planId === "premium";
-    return { ...NO_SUBSCRIPTION, state: hadSubscription ? "legacy" : "unknown" };
-  }
+  const hadSubscription = account.subscriptionId || account.planId === "go" || account.planId === "premium";
+  return {
+    state: hadSubscription ? "legacy" : "unknown",
+    status, renewsAt, cancelAt, paymentFailed,
+  };
 }
 
 export async function pricingViewer() {
@@ -60,9 +58,13 @@ export async function pricingViewer() {
   ]);
   const subscription = account === undefined
     ? { ...NO_SUBSCRIPTION, state: "unknown" as const }
-    : await subscriptionFor(account);
+    : subscriptionFor(account);
+  // `hasCustomer` gates the portal links, so it counts only a stored Polar
+  // customer id — a stale `cus_…` id has no Polar customer behind it.
   return {
-    plan, signedIn: true, hasCustomer: Boolean(account?.customerId), subscription,
+    plan, signedIn: true,
+    hasCustomer: Boolean(account?.customerId && !isStaleCustomerId(account.customerId)),
+    subscription,
     renewsInFuture: (subscription.renewsAt ?? 0) * 1000 > now,
     cancelsInFuture: (subscription.cancelAt ?? 0) * 1000 > now,
   };

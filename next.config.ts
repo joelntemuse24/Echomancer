@@ -99,6 +99,18 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        source: "/(api|dashboard|auth|sign-in)/:path*",
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+      },
+      {
+        source: "/api",
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+      },
+      {
+        source: "/dashboard",
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+      },
+      {
         source: "/auth/app-start",
         headers: [
           { key: "Cache-Control", value: "no-store" },

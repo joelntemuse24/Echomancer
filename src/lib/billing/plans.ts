@@ -98,3 +98,12 @@ export function hoursRefusal(
 export function studioAllowed(plan: Plan): boolean {
   return plan.studio;
 }
+
+/**
+ * Whether a stored subscription status still entitles (or still owes a
+ * renewal attempt). Terminal statuses — canceled, incomplete_expired,
+ * trial_ended, ended — are the only ones that do not.
+ */
+export function isLiveSubscriptionStatus(status: string | null | undefined): boolean {
+  return Boolean(status && !["canceled", "incomplete_expired", "trial_ended", "ended"].includes(status));
+}

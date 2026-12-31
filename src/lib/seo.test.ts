@@ -15,10 +15,19 @@ describe("public SEO constants", () => {
     }
   });
 
-  it("lists the three format landing pages", () => {
-    expect(PUBLIC_PATHS).toContain("/pdf-to-audiobook");
-    expect(PUBLIC_PATHS).toContain("/epub-to-audiobook");
-    expect(PUBLIC_PATHS).toContain("/kindle-to-audiobook");
+  it("lists the format and intent landing pages", () => {
+    for (const path of [
+      "/pdf-to-audiobook",
+      "/epub-to-audiobook",
+      "/kindle-to-audiobook",
+      "/docx-to-audiobook",
+      "/text-to-audiobook",
+      "/listen-to-pdfs",
+      "/read-along-audiobook",
+      "/clone-your-voice-audiobook",
+    ]) {
+      expect(PUBLIC_PATHS).toContain(path);
+    }
     expect(PUBLIC_PATHS).toContain("/");
     expect(PUBLIC_PATHS).toContain("/about");
     expect(PUBLIC_PATHS).toContain("/privacy");

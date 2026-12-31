@@ -25,6 +25,7 @@ const STATUS_LABELS: Record<string, string> = {
   incomplete: "Incomplete",
   incomplete_expired: "Expired",
   canceled: "Ended",
+  trial_ended: "Ended",
   ended: "Ended",
 };
 
