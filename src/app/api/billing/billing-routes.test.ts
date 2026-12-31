@@ -1,50 +1,79 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execute } from "@/lib/turso";
-import { ensureBillingSchema, getBillingAccount, getPlan } from "@/lib/billing/store";
+import { ensureBillingSchema, getBillingAccount } from "@/lib/billing/store";
 import { buildRequest, resetDatabase, SIGNED_IN_A } from "@/test/harness";
 import { POST as checkout } from "./checkout/route";
 import { POST as portal } from "./portal/route";
 
-const stripe = vi.hoisted(() => ({
-  customers: { create: vi.fn(), retrieve: vi.fn() },
-  subscriptions: { list: vi.fn() },
-  checkout: { sessions: { list: vi.fn(), listLineItems: vi.fn(), create: vi.fn(), retrieve: vi.fn(), expire: vi.fn() } },
-  billingPortal: { sessions: { create: vi.fn() } },
-}));
-vi.mock("@/lib/billing/stripe", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/billing/stripe")>();
-  return { ...actual, stripeClient: () => process.env.STRIPE_SECRET_KEY ? stripe : actual.stripeClient() };
-});
-
 const USER = SIGNED_IN_A;
 const ANON = `anon_${"b".repeat(32)}`;
 const goInput = { plan: "go" };
-const price = "price_go_test";
-const checkoutUrl = "https://checkout.stripe.test/session";
-const portalUrl = "https://billing.stripe.test/portal";
-const openSession = {
-  id: "cs_open", status: "open", mode: "subscription", url: checkoutUrl,
-  success_url: "http://localhost:3000/dashboard?upgraded=1", cancel_url: "http://localhost:3000/pricing",
+const GO_PRODUCT = "product-go-test";
+const PREMIUM_PRODUCT = "product-premium-test";
+const checkoutUrl = "https://checkout.polar.test/session";
+const portalUrl = "https://billing.polar.test/portal";
+
+// Polar HTTP is mocked at fetch: the real SDK builds each request and the
+// handlers run against these responses, but no test reaches the network.
+const scenario = {
+  subscriptions: [] as { id: string; status: string }[],
+  portalMissing: false,
+  portalMissingForCustomerId: false,
 };
-const missing = Object.assign(new Error("No such customer"), { code: "resource_missing", param: "customer" });
+
+const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: string }) => {
+  const url = String(input);
+  const method = init?.method ?? "GET";
+  if (url.includes("/v1/subscriptions/")) {
+    return Response.json({
+      items: scenario.subscriptions,
+      pagination: { total_count: scenario.subscriptions.length, max_page: 1 },
+    });
+  }
+  if (url.includes("/v1/checkouts/") && method === "POST") {
+    return Response.json({ id: "checkout-test", url: checkoutUrl });
+  }
+  if (url.includes("/v1/customer-sessions/") && method === "POST") {
+    const body = (() => {
+      try {
+        return JSON.parse(init?.body ?? "{}") as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    })();
+    if (scenario.portalMissing || (scenario.portalMissingForCustomerId && body.customer_id)) {
+      return Response.json({ detail: "Customer not found" }, { status: 404 });
+    }
+    return Response.json({ customer_portal_url: portalUrl });
+  }
+  throw new Error(`Unexpected Polar request in test: ${method} ${url}`);
+});
+
+function callsTo(path: string) {
+  return fetchMock.mock.calls.filter(([url]) => String(url).includes(path));
+}
+
+function postedBody(path: string) {
+  const call = callsTo(path).at(-1);
+  return call ? JSON.parse(String(call[1]?.body ?? "{}")) : null;
+}
 
 beforeEach(async () => {
   vi.resetAllMocks();
-  vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_fixture");
-  vi.stubEnv("STRIPE_PRICE_GO", price);
-  vi.stubEnv("STRIPE_PRICE_PREMIUM", "price_premium_test");
-  vi.stubEnv("STRIPE_AUTOMATIC_TAX", "");
-  stripe.customers.create.mockResolvedValue({ id: "cus_created_test" });
-  stripe.customers.retrieve.mockImplementation(async (id) => ({ id }));
-  stripe.subscriptions.list.mockReturnValue([]);
-  stripe.checkout.sessions.list.mockReturnValue([]);
-  stripe.checkout.sessions.create.mockResolvedValue(openSession);
-  stripe.checkout.sessions.retrieve.mockResolvedValue(openSession);
-  stripe.billingPortal.sessions.create.mockResolvedValue({ url: portalUrl });
+  scenario.subscriptions = [];
+  scenario.portalMissing = false;
+  scenario.portalMissingForCustomerId = false;
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+  vi.stubEnv("POLAR_PRODUCT_GO", GO_PRODUCT);
+  vi.stubEnv("POLAR_PRODUCT_PREMIUM", PREMIUM_PRODUCT);
   await resetDatabase();
 });
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 async function seedUser(customerId: string | null, planId: string | null = null) {
   await ensureBillingSchema();
@@ -64,131 +93,115 @@ async function startPortal(body: unknown = {}, userId = USER) {
 }
 
 describe("POST /api/billing/checkout", () => {
-  it("refuses anonymous requests and unknown plans", async () => {
+  it("refuses anonymous requests and unknown plans without calling Polar", async () => {
     expect((await startCheckout(goInput, ANON)).status).toBe(401);
     expect((await startCheckout({ plan: "platinum" })).status).toBe(400);
-    expect(stripe.customers.create).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("returns 503 when Stripe is unconfigured", async () => {
+  it("returns 503 when Polar is unconfigured", async () => {
     await seedUser(null);
-    vi.stubEnv("STRIPE_SECRET_KEY", "");
+    vi.stubEnv("POLAR_ACCESS_TOKEN", "");
     expect((await startCheckout()).status).toBe(503);
   });
 
-  it("saves the customer before creating Checkout and preserves a manual grant", async () => {
+  it("creates a checkout for the env product attached to the session user", async () => {
     await seedUser(null, "premium");
-    stripe.checkout.sessions.create.mockImplementation(async () => {
-      expect((await getBillingAccount(USER))?.customerId).toBe("cus_created_test");
-      return openSession;
-    });
     expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
-    expect(stripe.customers.create).toHaveBeenCalledWith({ metadata: { user_id: USER } }, expect.anything());
-    expect(stripe.checkout.sessions.create.mock.calls[0][0]).toMatchObject({
-      mode: "subscription",
-      customer: "cus_created_test",
-      client_reference_id: USER,
-      subscription_data: { metadata: { user_id: USER } },
+    const url = String(callsTo("/v1/checkouts/")[0]?.[0]);
+    expect(url.startsWith("https://api.polar.sh/v1/checkouts/")).toBe(true);
+    expect(postedBody("/v1/checkouts/")).toMatchObject({
+      products: [GO_PRODUCT],
+      external_customer_id: USER,
+      customer_email: "ada@example.com",
+      customer_name: "Ada",
+      customer_metadata: { user_id: USER },
+      metadata: { user_id: USER },
       success_url: "http://localhost:3000/dashboard?upgraded=1",
+      return_url: "http://localhost:3000/pricing",
     });
-    expect(stripe.checkout.sessions.create.mock.calls[0][0]).not.toHaveProperty("payment_method_types");
-    expect(stripe.checkout.sessions.create.mock.calls[0][0]).not.toHaveProperty("automatic_tax");
-    expect((await getPlan(USER)).id).toBe("premium");
-    expect(await (await startPortal()).json()).toEqual({ url: portalUrl });
+    // A checkout by itself writes no billing columns and keeps any manual grant.
+    expect(await getBillingAccount(USER)).toMatchObject({ customerId: null, planId: "premium" });
   });
 
-  it("reuses an open same-price session, including one created before the reservation", async () => {
-    await seedUser("cus_existing");
-    stripe.checkout.sessions.list.mockReturnValue([openSession]);
-    stripe.checkout.sessions.listLineItems.mockResolvedValue({ data: [{ price: { id: price } }] });
-    expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
-    expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
-    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
-  });
-
-  it("uses one Stripe attempt key for concurrent clicks and rotates it after expiration", async () => {
-    await seedUser("cus_existing");
-    const requests = await Promise.all([startCheckout(), startCheckout()]);
-    expect(await Promise.all(requests.map((result) => result.json()))).toEqual([{ url: checkoutUrl }, { url: checkoutUrl }]);
-    const keys = () => stripe.checkout.sessions.create.mock.calls.map(([, options]) => options.idempotencyKey);
-    expect(new Set(keys()).size).toBe(1);
-    stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ ...openSession, status: "expired" });
-    stripe.checkout.sessions.create.mockResolvedValueOnce({ ...openSession, id: "cs_next", url: `${checkoutUrl}/next` });
-    expect(await (await startCheckout()).json()).toEqual({ url: `${checkoutUrl}/next` });
-    expect(new Set(keys()).size).toBe(2);
-  });
-
-  it("expires the open session before offering another tier", async () => {
-    await seedUser("cus_existing");
-    expect((await startCheckout()).status).toBe(200);
-    stripe.checkout.sessions.create.mockResolvedValueOnce({ ...openSession, id: "cs_new" });
-    stripe.checkout.sessions.retrieve.mockResolvedValueOnce(openSession)
-      .mockResolvedValueOnce({ ...openSession, status: "expired" });
+  it("uses the premium product for the premium plan", async () => {
+    await seedUser(null);
     expect((await startCheckout({ plan: "premium" })).status).toBe(200);
-    expect(stripe.checkout.sessions.expire).toHaveBeenCalledWith(openSession.id);
-    expect(stripe.checkout.sessions.expire.mock.invocationCallOrder[0]).toBeLessThan(stripe.checkout.sessions.create.mock.invocationCallOrder[1]);
+    expect(postedBody("/v1/checkouts/").products).toEqual([PREMIUM_PRODUCT]);
   });
 
-  it("opens the portal for a live subscription, even past due", async () => {
-    await seedUser("cus_existing");
-    stripe.subscriptions.list.mockReturnValue((async function* () {
-      yield { status: "canceled" };
-      yield { status: "past_due" };
-    })());
+  it("opens the portal instead of a second checkout when a subscription is live, even past due", async () => {
+    await seedUser("polar-customer-1");
+    scenario.subscriptions = [
+      { id: "sub-canceled", status: "canceled" },
+      { id: "sub-past-due", status: "past_due" },
+    ];
     expect(await (await startCheckout()).json()).toEqual({ url: portalUrl });
-    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+    expect(callsTo("/v1/checkouts/")).toHaveLength(0);
+    expect(callsTo("/v1/customer-sessions/")).toHaveLength(1);
   });
 
-  it("replaces a stale-mode customer and enables tax only when opted in", async () => {
-    await seedUser("cus_stale", "go");
-    stripe.customers.retrieve.mockRejectedValueOnce(missing);
-    vi.stubEnv("STRIPE_AUTOMATIC_TAX", "1");
-    expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
-    expect((await getBillingAccount(USER))?.customerId).toBe("cus_created_test");
-    expect((await getPlan(USER)).id).toBe("standard");
-    expect(stripe.checkout.sessions.create.mock.calls[0][0]).toMatchObject({
-      automatic_tax: { enabled: true },
-      billing_address_collection: "required",
-      customer_update: { address: "auto", name: "auto" },
-      tax_id_collection: { enabled: true },
+  it("retries the portal by external customer id when Polar 404s the stored customer id", async () => {
+    await seedUser("polar-customer-stale");
+    scenario.subscriptions = [{ id: "sub-live", status: "active" }];
+    scenario.portalMissingForCustomerId = true;
+    expect(await (await startCheckout()).json()).toEqual({ url: portalUrl });
+    expect(callsTo("/v1/customer-sessions/")).toHaveLength(2);
+    expect(postedBody("/v1/customer-sessions/")).toMatchObject({
+      external_customer_id: USER,
+      return_url: "http://localhost:3000/pricing",
     });
+    expect(postedBody("/v1/customer-sessions/")).not.toHaveProperty("customer_id");
+  });
+
+  it("returns NO_BILLING_ACCOUNT when Polar has no customer for the live subscription's portal session", async () => {
+    await seedUser("polar-customer-1");
+    scenario.subscriptions = [{ id: "sub-live", status: "active" }];
+    scenario.portalMissing = true;
+    const response = await startCheckout();
+    expect(response.status).toBe(400);
+    expect(await response.clone().json()).toMatchObject({ code: "NO_BILLING_ACCOUNT" });
+    expect(callsTo("/v1/checkouts/")).toHaveLength(0);
   });
 });
 
 describe("POST /api/billing/portal", () => {
-  it("requires a signed-in customer", async () => {
+  it("requires a signed-in user", async () => {
     await seedUser(null);
     expect((await startPortal({}, ANON)).status).toBe(401);
-    expect((await startPortal()).status).toBe(400);
-    expect(stripe.customers.create).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("uses the account-owned subscription and fixed return path", async () => {
-    await seedUser("cus_portal");
-    stripe.subscriptions.list.mockReturnValue([{ id: "sub_owned", status: "active" }]);
-    expect(await (await startPortal({ flow: "subscription_cancel", subscription: "sub_other" })).json()).toEqual({ url: portalUrl });
-    expect(stripe.billingPortal.sessions.create).toHaveBeenCalledWith({
-      customer: "cus_portal",
+  it("rejects an unknown flow without calling Polar", async () => {
+    await seedUser("polar-customer-1");
+    expect((await startPortal({ flow: "refund_everything" })).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("creates the session by the stored Polar customer id and accepts a flow", async () => {
+    await seedUser("polar-customer-9");
+    expect(await (await startPortal({ flow: "subscription_cancel" })).json()).toEqual({ url: portalUrl });
+    expect(postedBody("/v1/customer-sessions/")).toMatchObject({
+      customer_id: "polar-customer-9",
       return_url: "http://localhost:3000/pricing",
-      flow_data: { type: "subscription_cancel", subscription_cancel: { subscription: "sub_owned" } },
+    });
+    expect(postedBody("/v1/customer-sessions/")).not.toHaveProperty("external_customer_id");
+  });
+
+  it("creates the session by external customer id when the stored id is from the previous provider", async () => {
+    await seedUser("cus_stale_old");
+    expect(await (await startPortal()).json()).toEqual({ url: portalUrl });
+    expect(postedBody("/v1/customer-sessions/")).toMatchObject({
+      external_customer_id: USER,
+      return_url: "http://localhost:3000/pricing",
     });
   });
 
-  it("falls back to the plain portal when Stripe rejects flow_data", async () => {
-    await seedUser("cus_portal");
-    stripe.billingPortal.sessions.create.mockRejectedValueOnce(Object.assign(new Error("Flow unavailable"), {
-      type: "StripeInvalidRequestError", param: "flow_data[type]",
-    }));
-    expect(await (await startPortal({ flow: "payment_method_update" })).json()).toEqual({ url: portalUrl });
-    expect(stripe.billingPortal.sessions.create).toHaveBeenNthCalledWith(2, {
-      customer: "cus_portal", return_url: "http://localhost:3000/pricing",
-    });
-  });
-
-  it("clears a missing customer and prompts the user to choose a plan", async () => {
-    await seedUser("cus_stale");
-    stripe.customers.retrieve.mockRejectedValueOnce(missing);
-    expect((await startPortal()).status).toBe(400);
-    expect((await getBillingAccount(USER))?.customerId).toBeNull();
+  it("returns NO_BILLING_ACCOUNT when Polar has no customer for the user", async () => {
+    await seedUser(null);
+    scenario.portalMissing = true;
+    const response = await startPortal();
+    expect(response.status).toBe(400);
+    expect(await response.clone().json()).toMatchObject({ code: "NO_BILLING_ACCOUNT" });
   });
 });

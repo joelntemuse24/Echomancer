@@ -89,10 +89,10 @@ library survives devices. A job belonging to another session responds 404.
 Subscriptions are Standard (free, 25 narration hours/month), Go (€8/month, 100
 hours), and Premium (€16/month, unlimited hours, Studio). Studio is also
 flag-gated behind `NEXT_PUBLIC_STUDIO_ENABLED=true` (default off). Signed-in
-users subscribe through Stripe-hosted Checkout and use the hosted Customer
-Portal to change plans, update their card, view invoices, or cancel. Stripe
-webhooks sync the plan back to Echomancer. See
-[Stripe setup and go-live](DEPLOYMENT.md#subscriptions-stripe).
+users subscribe through Polar-hosted Checkout and use the Polar customer
+portal to change plans, update their card, view invoices, or cancel. Signed
+Polar webhooks sync the plan back to Echomancer. See
+[Polar setup and go-live](DEPLOYMENT.md#subscriptions-polar).
 
 ---
 
@@ -111,7 +111,7 @@ webhooks sync the plan back to Echomancer. See
   optional hosted transcript-QA provider)
 - Optional: `FISH_API_KEY` only for leftover Fish-id clone books, Clara, and
   `fish-narrator`
-- Optional: Stripe keys for subscriptions
+- Optional: Polar keys for subscriptions
 - Optional: `WORKER_URL` + `WORKER_SECRET` for the always-on whole-book worker
   and VM document extract
 
@@ -168,12 +168,12 @@ CRON_SECRET=another-long-secret
 # EXTRACT_WORKER_URL=...    # Cloudflare extract fallback
 # EXTRACT_WORKER_SECRET=...
 
-# Subscriptions (Stripe)
-# STRIPE_SECRET_KEY=sk_test_...
-# STRIPE_WEBHOOK_SECRET=whsec_...
-# STRIPE_PRICE_GO=price_...
-# STRIPE_PRICE_PREMIUM=price_...
-# STRIPE_AUTOMATIC_TAX=1  # optional; default off
+# Subscriptions (Polar)
+# POLAR_ACCESS_TOKEN=...
+# POLAR_WEBHOOK_SECRET=...
+# POLAR_PRODUCT_GO=...       # Go product UUID, EUR 8/month
+# POLAR_PRODUCT_PREMIUM=...  # Premium product UUID, EUR 16/month
+# POLAR_SERVER=production    # or "sandbox"; unset defaults to production
 
 # Uploads (keep both in sync)
 MAX_UPLOAD_MB=512
@@ -245,7 +245,7 @@ Android builds are covered in
 | `GET/POST /api/jobs/{id}/bookmarks` · `DELETE /api/jobs/{id}/bookmarks/{bookmarkId}` | Bookmarks |
 | `GET/PUT /api/jobs/{id}/position` | Playback position |
 | `POST /api/capacity/{warm,kokoro-warm,omnivoice-warm}` | Warm TTS capacity ahead of generation |
-| `POST /api/billing/{checkout,portal,webhook}` | Stripe subscriptions |
+| `POST /api/billing/{checkout,portal,webhook}` | Polar subscriptions |
 | `GET /api/storage/{key}` | Owner-gated blob proxy |
 | `GET /api/health` | Turso + R2 health |
 | `GET /api/cron/process-jobs` | Worker drain (`CRON_SECRET`) |
@@ -263,7 +263,7 @@ the job and are flag-gated by `NEXT_PUBLIC_STUDIO_ENABLED`.
 | [TECHNICAL_DESIGN.md](TECHNICAL_DESIGN.md) | Full technical design — **update on relevant architecture/product changes** |
 | [AGENTS.md](AGENTS.md) | Agent / architecture guide |
 | [TURSO_R2_SETUP.md](TURSO_R2_SETUP.md) | Database + storage |
-| [DEPLOYMENT.md](DEPLOYMENT.md) | Vercel deploy, sessions, Stripe, workers |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Vercel deploy, sessions, Polar, workers |
 | [WORKER.md](WORKER.md) | Always-on whole-book VM worker |
 | [FISH_VOICE_CLONING.md](FISH_VOICE_CLONING.md) | Fish Audio clone upload flow (legacy Fish-id clones) |
 | [mobile/capacitor-android/README.md](mobile/capacitor-android/README.md) | Capacitor Android app build and APK release |

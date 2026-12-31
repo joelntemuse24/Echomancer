@@ -42,7 +42,7 @@ function headings(container: HTMLElement, tag: string): string[] {
 }
 
 const VENDOR_NAMES =
-  /\b(R2|Modal|Turso|Cloudflare|Vercel|Stripe|Resend|Fish|Kokoro|OmniVoice|Whisper|Deepgram)\b/;
+  /\b(R2|Modal|Turso|Cloudflare|Vercel|Polar|Resend|Fish|Kokoro|OmniVoice|Whisper|Deepgram)\b/;
 
 describe("privacy page", () => {
   it("has the standard sections, the updated date, and the contact email", () => {

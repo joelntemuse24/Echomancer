@@ -1,178 +1,25 @@
-import { randomUUID } from "node:crypto";
-import type Stripe from "stripe";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AppError, handleApiError } from "@/lib/errors";
 import { requireSession } from "@/lib/auth/guard";
 import { isDurableUserId } from "@/lib/auth/session";
-import { execute } from "@/lib/turso";
-import {
-  bindBillingCustomer,
-  clearBillingCustomer,
-  getBillingAccount,
-  type BillingAccount,
-} from "@/lib/billing/store";
+import { getBillingAccount } from "@/lib/billing/store";
 import {
   billingApiError,
   billingReturnOrigin,
-  liveBillingSubscription,
-  missingStripeCustomer,
+  createBillingCheckoutUrl,
+  createCustomerPortalUrl,
+  livePolarSubscription,
+  missingPolarCustomer,
   PAID_PLAN_IDS,
-  priceIdForPlan,
-  stripeClient,
-  stripeLivemode,
-  type PaidPlanId,
-} from "@/lib/billing/stripe";
+} from "@/lib/billing/polar";
 
 export const runtime = "nodejs";
 
 const bodySchema = z.object({ plan: z.enum(PAID_PLAN_IDS) });
 
-async function readAccount(userId: string): Promise<BillingAccount> {
-  const account = await getBillingAccount(userId);
-  if (!account) throw new AppError("SIGN_IN_REQUIRED", "Sign in to choose a plan.", 401);
-  return account;
-}
-
-async function reserveCheckout(account: BillingAccount, plan: PaidPlanId, origin: string) {
-  await execute(
-    `UPDATE users SET billing_checkout_attempt = ?, billing_checkout_plan = ?,
-       billing_checkout_origin = ?, billing_checkout_session_id = NULL
-     WHERE id = ? AND billing_customer_id = ? AND billing_checkout_attempt IS ?`,
-    [randomUUID(), plan, origin, account.userId, account.customerId, account.checkoutAttempt]
-  );
-}
-
-async function expireCheckout(stripe: Stripe, id: string) {
-  try {
-    await stripe.checkout.sessions.expire(id);
-  } catch (error) {
-    // Another request may have expired it, or the customer may have paid.
-    if ((await stripe.checkout.sessions.retrieve(id)).status === "open") throw error;
-  }
-}
-
-async function checkoutFor(userId: string, plan: PaidPlanId, origin: string) {
-  const stripe = stripeClient();
-  const price = priceIdForPlan(plan);
-  const priceForAttempt = (attemptPlan: PaidPlanId) => attemptPlan === plan ? price : priceIdForPlan(attemptPlan);
-  for (;;) {
-    const account = await readAccount(userId);
-    const customer = account.customerId;
-    if (!customer) {
-      const created = await stripe.customers.create({ metadata: { user_id: userId } }, {
-        idempotencyKey: `billing-customer-${stripeLivemode()}-${userId}-${account.customerGeneration}`,
-      });
-      await bindBillingCustomer(userId, account.customerGeneration, created.id);
-      continue;
-    }
-
-    let subscription;
-    try {
-      const stripeCustomer = await stripe.customers.retrieve(customer);
-      if (stripeCustomer.deleted) {
-        await clearBillingCustomer(userId, customer);
-        continue;
-      }
-      subscription = await liveBillingSubscription(customer, stripe);
-    } catch (error) {
-      if (!missingStripeCustomer(error)) throw error;
-      await clearBillingCustomer(userId, customer);
-      continue;
-    }
-    if (subscription) {
-      const portal = await stripe.billingPortal.sessions.create({
-        customer,
-        return_url: `${origin}/pricing`,
-      });
-      return { url: portal.url };
-    }
-
-    const attempt = account.checkoutAttempt;
-    const attemptPlan = account.checkoutPlan;
-    const attemptOrigin = account.checkoutOrigin;
-    if (!attempt || !attemptPlan || !attemptOrigin) {
-      await reserveCheckout(account, plan, origin);
-      continue;
-    }
-
-    // The single database reservation makes concurrent requests use the same
-    // Stripe idempotency key. Only replace it once the previous URL is closed.
-    let checkout: Stripe.Checkout.Session | null = account.checkoutSessionId
-      ? await stripe.checkout.sessions.retrieve(account.checkoutSessionId)
-      : null;
-    if (!checkout) {
-      // Also recover an open session from before the reservation was persisted,
-      // including sessions created by the previous version of the app.
-      for await (const open of stripe.checkout.sessions.list({ customer, status: "open" })) {
-        if (open.mode !== "subscription") continue;
-        const lines = await stripe.checkout.sessions.listLineItems(open.id);
-        if (lines.data.length !== 1 || lines.data[0]?.price?.id !== priceForAttempt(attemptPlan) ||
-            open.success_url !== `${attemptOrigin}/dashboard?upgraded=1` || open.cancel_url !== `${attemptOrigin}/pricing`) {
-          await expireCheckout(stripe, open.id);
-          continue;
-        }
-        if (!checkout) checkout = open;
-        else await expireCheckout(stripe, open.id);
-      }
-      if (!checkout) {
-        if (attemptOrigin !== origin) {
-          await reserveCheckout(account, plan, origin);
-          continue;
-        }
-        // An old session may have completed since the first subscription check.
-        if (await liveBillingSubscription(customer, stripe)) continue;
-        const metadata = {
-          user_id: userId,
-          billing_customer_generation: String(account.customerGeneration),
-          billing_checkout_attempt: attempt,
-        };
-        checkout = await stripe.checkout.sessions.create({
-          mode: "subscription",
-          line_items: [{ price: priceForAttempt(attemptPlan), quantity: 1 }],
-          customer,
-          client_reference_id: userId,
-          metadata,
-          subscription_data: { metadata },
-          success_url: `${attemptOrigin}/dashboard?upgraded=1`,
-          cancel_url: `${attemptOrigin}/pricing`,
-          ...(process.env.STRIPE_AUTOMATIC_TAX === "1" ? {
-            automatic_tax: { enabled: true },
-            billing_address_collection: "required",
-            customer_update: { address: "auto", name: "auto" },
-            tax_id_collection: { enabled: true },
-          } : {}),
-        }, { idempotencyKey: `billing-checkout-${attempt}` });
-      }
-      const saved = await execute(
-        `UPDATE users SET billing_checkout_session_id = ? WHERE id = ?
-         AND billing_customer_id = ? AND billing_checkout_attempt = ?`,
-        [checkout.id, userId, customer, attempt]
-      );
-      if (!saved.rowsAffected) continue;
-    }
-
-    if (checkout.status === "open" && attemptPlan === plan && attemptOrigin === origin) {
-      if (!checkout.url) throw new AppError("CHECKOUT_FAILED", "Checkout could not be opened.", 502);
-      return { url: checkout.url };
-    }
-    if (checkout.status === "complete" && checkout.subscription) {
-      const completedSubscription = await stripe.subscriptions.retrieve(
-        typeof checkout.subscription === "string" ? checkout.subscription : checkout.subscription.id
-      );
-      if (!["canceled", "incomplete_expired"].includes(completedSubscription.status)) {
-        const portal = await stripe.billingPortal.sessions.create({ customer, return_url: `${origin}/pricing` });
-        return { url: portal.url };
-      }
-    }
-    if (checkout.status === "open") {
-      await expireCheckout(stripe, checkout.id);
-      // Re-read the session before releasing the reservation: completion can
-      // win the race with Stripe's expire request.
-      continue;
-    }
-    await reserveCheckout(account, plan, origin);
-  }
+function noBillingAccount() {
+  return new AppError("NO_BILLING_ACCOUNT", "Choose a plan to set up billing.", 400);
 }
 
 export async function POST(request: NextRequest) {
@@ -185,7 +32,55 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       throw new AppError("INVALID_BODY", 'Send JSON { plan: "go" | "premium" }.', 400);
     }
-    return NextResponse.json(await checkoutFor(session.userId, parsed.data.plan, billingReturnOrigin()));
+
+    const account = await getBillingAccount(session.userId);
+    if (!account) throw new AppError("SIGN_IN_REQUIRED", "Sign in to choose a plan.", 401);
+    const origin = billingReturnOrigin();
+
+    // A user who already has a live subscription manages it in the customer
+    // portal instead of opening a second checkout.
+    let live = null;
+    try {
+      live = await livePolarSubscription(session.userId);
+    } catch (error) {
+      if (!missingPolarCustomer(error)) throw error;
+    }
+    if (live) {
+      // A live subscription was just found by external customer id, so a
+      // 404 for the stored customer id means that id is stale rather than
+      // that no customer exists: retry once by external customer id. Still
+      // missing there is the portal route's NO_BILLING_ACCOUNT, not a 502.
+      let url: string;
+      try {
+        url = await createCustomerPortalUrl({
+          userId: session.userId,
+          customerId: account.customerId,
+          returnUrl: `${origin}/pricing`,
+        });
+      } catch (error) {
+        if (!missingPolarCustomer(error)) throw error;
+        try {
+          url = await createCustomerPortalUrl({
+            userId: session.userId,
+            customerId: null,
+            returnUrl: `${origin}/pricing`,
+          });
+        } catch (retryError) {
+          if (missingPolarCustomer(retryError)) throw noBillingAccount();
+          throw retryError;
+        }
+      }
+      return NextResponse.json({ url });
+    }
+
+    const url = await createBillingCheckoutUrl({
+      plan: parsed.data.plan,
+      userId: session.userId,
+      email: account.email,
+      name: account.name,
+      origin,
+    });
+    return NextResponse.json({ url });
   } catch (error) {
     return handleApiError(billingApiError(error));
   }
