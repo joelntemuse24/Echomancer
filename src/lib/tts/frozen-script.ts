@@ -10,10 +10,12 @@
  * `packSpeakableSections`.
  */
 
+import { createHash } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { SHARE_ENV, Worker } from "node:worker_threads";
 import { downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { queryOne } from "@/lib/turso";
+import { fenceLegacyPrepTasksForJob } from "@/lib/cpu/tasks";
 import {
   type BookChapter,
   type ChaptersDocument,
@@ -59,6 +61,7 @@ export { PREP_WINDOW_WORDS, splitRawTextIntoWindows } from "@/lib/tts/prep-windo
 
 export const FROZEN_SPEAKABLE_NAME = "speakable.txt";
 export const FROZEN_SECTIONS_NAME = "sections.json";
+export const FROZEN_PLAN_NAME = "pack-plan.json";
 export const PLAYBACK_CHAPTERS_NAME = "playback-chapters.json";
 export const SECTION_STARTS_NAME = "section-starts.json";
 
@@ -119,6 +122,149 @@ export function frozenSpeakablePath(jobId: string): string {
 
 export function frozenSectionsPath(jobId: string): string {
   return `${frozenScriptPrefix(jobId)}/${FROZEN_SECTIONS_NAME}`;
+}
+
+export function frozenPlanPath(jobId: string): string {
+  return `${frozenScriptPrefix(jobId)}/${FROZEN_PLAN_NAME}`;
+}
+
+type FrozenPlanIdentity = {
+  version: 1;
+  planId: string;
+  packInput: FrozenPrepPackInput;
+  openingSections: FrozenSection[];
+  openingCount: number;
+  openingComplete: boolean;
+  blockingFit: boolean;
+  rawHash: string;
+  chaptersHash: string;
+};
+
+function hashText(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function parsePlanIdentity(raw: Buffer): FrozenPlanIdentity | null {
+  try {
+    const parsed = JSON.parse(raw.toString("utf8")) as Partial<FrozenPlanIdentity> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (parsed.version !== 1 || typeof parsed.planId !== "string") return null;
+    if (!parsed.packInput || typeof parsed.packInput.maxChars !== "number") return null;
+    if (typeof parsed.openingCount !== "number" || typeof parsed.openingComplete !== "boolean") return null;
+    if (typeof parsed.blockingFit !== "boolean") return null;
+    if (typeof parsed.rawHash !== "string" || typeof parsed.chaptersHash !== "string") return null;
+    if (!Array.isArray(parsed.openingSections)) return null;
+    const openingSections = parsed.openingSections.filter(isFrozenSection);
+    if (openingSections.length !== parsed.openingSections.length) return null;
+    if (openingSections.some((section, index) => section.index !== index)) return null;
+    if (openingSections.length !== parsed.openingCount) return null;
+    return {
+      version: 1,
+      planId: parsed.planId,
+      packInput: parsed.packInput as FrozenPrepPackInput,
+      openingSections,
+      openingCount: parsed.openingCount,
+      openingComplete: parsed.openingComplete,
+      blockingFit: parsed.blockingFit,
+      rawHash: parsed.rawHash,
+      chaptersHash: parsed.chaptersHash,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readPlanIdentity(jobId: string): Promise<FrozenPlanIdentity | null> {
+  try {
+    if (!(await fileExists(frozenPlanPath(jobId)))) return null;
+    return parsePlanIdentity(await downloadFile(frozenPlanPath(jobId)));
+  } catch {
+    return null;
+  }
+}
+
+function isCreateConflict(err: unknown): boolean {
+  const conflict = err as { code?: string; $metadata?: { httpStatusCode?: number } };
+  return conflict.code === "EEXIST" || conflict.$metadata?.httpStatusCode === 412;
+}
+
+function planIdentityFor(
+  input: BuildFrozenScriptInput,
+  built: FrozenScript,
+  openingComplete: boolean,
+  loadedChapters: ChaptersDocument | null
+): FrozenPlanIdentity {
+  const packInput = serialPackInput(input);
+  const rawHash = hashText(input.rawText ?? "");
+  const chaptersHash = hashText(JSON.stringify(loadedChapters ?? null));
+  const planId = hashText(
+    JSON.stringify({
+      version: 1,
+      packInput,
+      rawHash,
+      chaptersHash,
+      openingSections: built.sections,
+      openingComplete,
+    })
+  );
+  return {
+    version: 1,
+    planId,
+    packInput,
+    openingSections: built.sections,
+    openingCount: built.sections.length,
+    openingComplete,
+    blockingFit: hasWorkerBlockingFit(input),
+    rawHash,
+    chaptersHash,
+  };
+}
+
+async function claimPlanIdentity(
+  jobId: string,
+  identity: FrozenPlanIdentity
+): Promise<{ won: boolean; identity: FrozenPlanIdentity }> {
+  const prefix = frozenScriptPrefix(jobId);
+  try {
+    await uploadFile(
+      prefix,
+      FROZEN_PLAN_NAME,
+      Buffer.from(JSON.stringify(identity), "utf8"),
+      "application/json",
+      { createOnly: true }
+    );
+    return { won: true, identity };
+  } catch (err) {
+    if (!isCreateConflict(err)) throw err;
+    const winner = parsePlanIdentity(await downloadFile(frozenPlanPath(jobId)));
+    if (!winner) {
+      throw new Error(`[Job ${jobId}] stored frozen plan is unreadable`);
+    }
+    return { won: winner.planId === identity.planId, identity: winner };
+  }
+}
+
+function inputFromPlanIdentity(
+  plan: FrozenPlanIdentity,
+  baseInput: BuildFrozenScriptInput,
+  rawText: string,
+  loadedChapters: ChaptersDocument | null
+): BuildFrozenScriptInput {
+  return {
+    ...plan.packInput,
+    rawText,
+    chaptersDoc: loadedChapters,
+    deferPersist: baseInput.deferPersist,
+    deferPlaybackChapters: baseInput.deferPlaybackChapters,
+    openingFirst: !plan.openingComplete,
+    ...(plan.blockingFit
+      ? {
+          fitSecondSection: baseInput.fitSecondSection,
+          fitThirdSection: baseInput.fitThirdSection,
+          fitNextSection: baseInput.fitNextSection,
+        }
+      : {}),
+  };
 }
 
 function isFrozenSection(value: unknown): value is FrozenSection {
@@ -755,23 +901,44 @@ export function buildFrozenScript(input: BuildFrozenScriptInput): FrozenScript {
 
 export async function persistFrozenScript(
   jobId: string,
-  script: Pick<FrozenScript, "speakable" | "sections">
+  script: Pick<FrozenScript, "speakable" | "sections">,
+  options?: { planId?: string }
 ): Promise<void> {
+  if (options?.planId) {
+    const identity = await readPlanIdentity(jobId);
+    if (!identity || identity.planId !== options.planId) {
+      throw new Error(`[Job ${jobId}] frozen plan identity changed`);
+    }
+  }
   const prefix = frozenScriptPrefix(jobId);
   const sections = Buffer.from(JSON.stringify(script.sections));
+  const speakable = Buffer.from(script.speakable, "utf8");
+  const writeSpeakable = async (): Promise<void> => {
+    try {
+      await uploadFile(prefix, FROZEN_SPEAKABLE_NAME, speakable,
+        "text/plain; charset=utf-8", { createOnly: true });
+    } catch (err) {
+      if (!isCreateConflict(err)) throw err;
+      const existing = await downloadFile(frozenSpeakablePath(jobId));
+      if (!existing.equals(speakable)) {
+        throw new Error(`[Job ${jobId}] conflicting frozen speakable discarded`);
+      }
+    }
+  };
   try {
     await uploadFile(prefix, FROZEN_SECTIONS_NAME, sections, "application/json", { createOnly: true });
   } catch (err) {
-    const conflict = err as { code?: string; $metadata?: { httpStatusCode?: number } };
-    if (conflict.code !== "EEXIST" && conflict.$metadata?.httpStatusCode !== 412) throw err;
+    if (!isCreateConflict(err)) throw err;
     const winner = await downloadFile(frozenSectionsPath(jobId));
     if (!winner.equals(sections)) {
       throw new Error(`[Job ${jobId}] conflicting frozen pack discarded`);
     }
+    // A crash between the create-only sections PUT and speakable upload
+    // left an incomplete pair. An identical retry repairs the missing file.
+    await writeSpeakable();
     return;
   }
-  await uploadFile(prefix, FROZEN_SPEAKABLE_NAME, Buffer.from(script.speakable),
-    "text/plain; charset=utf-8");
+  await writeSpeakable();
 }
 
 export async function loadFrozenSectionOutline(
@@ -1045,77 +1212,112 @@ function frozenCleanText(
  */
 export async function buildAndPersistFrozenScript(
   jobId: string,
-  input: BuildFrozenScriptInput
+  initialInput: BuildFrozenScriptInput
 ): Promise<FrozenScript> {
-  const uploadId = uploadIdFromContentPath(input.pdfStoragePath);
+  const uploadId = uploadIdFromContentPath(initialInput.pdfStoragePath);
   const chaptersPromise =
-    input.chaptersDoc !== undefined
-      ? Promise.resolve(input.chaptersDoc)
+    initialInput.chaptersDoc !== undefined
+      ? Promise.resolve(initialInput.chaptersDoc)
       : uploadId
         ? readUploadChapters(uploadId)
         : Promise.resolve(null);
   const rawPromise =
-    input.rawText !== undefined
-      ? Promise.resolve(input.rawText)
-      : input.pdfStoragePath
-        ? downloadFile(input.pdfStoragePath).then((buf) => buf.toString("utf8"))
+    initialInput.rawText !== undefined
+      ? Promise.resolve(initialInput.rawText)
+      : initialInput.pdfStoragePath
+        ? downloadFile(initialInput.pdfStoragePath).then((buf) => buf.toString("utf8"))
         : Promise.resolve("");
   const [rawText, loadedChapters] = await Promise.all([rawPromise, chaptersPromise]);
-  input = { ...input, rawText };
-  // Chapter resolution, clean, speakable, and packing run off this thread so
-  // warm pings and GPU replies keep flowing while a big book is prepared.
-  // Storage stays here; only text crosses to the worker.
-  const prepStartedAt = Date.now();
-  const lagMonitor = (() => {
-    try {
-      const monitor = monitorEventLoopDelay({ resolution: 10 });
-      monitor.enable();
-      return monitor;
-    } catch {
-      return null;
-    }
-  })();
-  const localPrep = (): Promise<PrepOutcome> =>
-    !prepWorkerDisabledForTests && !hasWorkerBlockingFit(input)
-      ? prepWithWorker(jobId, input, loadedChapters).catch(async (err: unknown) => {
-          // Per-job fallback only: the failed worker was terminated and
-          // its slot cleared, so a later book respawns it rather than
-          // losing off-thread prep for the rest of the process.
-          console.warn(
-            `[Job ${jobId}] prep worker unavailable, yielding on main thread:`,
-            err instanceof Error ? err.message : err
-          );
-          return prepYielding(jobId, input, loadedChapters);
-        })
-      : prepYielding(jobId, input, loadedChapters);
+  const baseInput: BuildFrozenScriptInput = { ...initialInput, rawText };
+
+  // Rows from the removed Modal prep path may still be running in an old
+  // container. Its final PUT is unconditional and checks only its lease,
+  // so clear those claims before any local plan or final is published.
+  await fenceLegacyPrepTasksForJob(jobId);
+  const existingFinal = await loadFrozenScript(jobId).catch(() => null);
+  if (existingFinal) return existingFinal;
+
+  let input = baseInput;
+  const existingPlan = await readPlanIdentity(jobId);
+  if (existingPlan) {
+    input = inputFromPlanIdentity(existingPlan, baseInput, rawText, loadedChapters);
+  }
+
   let outcome: PrepOutcome;
-  try {
-    outcome = await localPrep();
-  } catch (err) {
-    lagMonitor?.disable();
-    throw err;
-  }
-  const built = outcome.built;
-  const openingComplete = outcome.openingComplete;
-  const chaptersDoc = outcome.chaptersDoc;
-  const pack = resolvePackChars(built.speakable, input);
-  const first = built.sections[0]?.text.length ?? 0;
-  const max = built.sections.reduce(
-    (n, s) => Math.max(n, s.text.length),
-    0
-  );
-  console.log(
-    `[Job ${jobId}] pack evenFanout=${pack.evenFanout ?? "off"} sections=${built.sections.length} target=${pack.maxChars} first=${first} max=${max}${openingComplete ? "" : " opening"}`
-  );
-  if (lagMonitor) {
-    lagMonitor.disable();
-    console.log(
-      `[Job ${jobId}] prep event-loop lag max_ms=${Math.round(lagMonitor.max / 1_000_000)} opening_ms=${Date.now() - prepStartedAt}`
+  let built: FrozenScript;
+  let openingComplete = false;
+  let chaptersDoc: ChaptersDocument;
+  let identity: FrozenPlanIdentity;
+  for (let attempt = 0; ; attempt += 1) {
+    // Chapter resolution, clean, speakable, and packing run off this thread so
+    // warm pings and GPU replies keep flowing while a big book is prepared.
+    // Storage stays here; only text crosses to the worker.
+    const prepStartedAt = Date.now();
+    const lagMonitor = (() => {
+      try {
+        const monitor = monitorEventLoopDelay({ resolution: 10 });
+        monitor.enable();
+        return monitor;
+      } catch {
+        return null;
+      }
+    })();
+    const localPrep = (): Promise<PrepOutcome> =>
+      !prepWorkerDisabledForTests && !hasWorkerBlockingFit(input)
+        ? prepWithWorker(jobId, input, loadedChapters).catch(async (err: unknown) => {
+            // Per-job fallback only: the failed worker was terminated and
+            // its slot cleared, so a later book respawns it rather than
+            // losing off-thread prep for the rest of the process.
+            console.warn(
+              `[Job ${jobId}] prep worker unavailable, yielding on main thread:`,
+              err instanceof Error ? err.message : err
+            );
+            return prepYielding(jobId, input, loadedChapters);
+          })
+        : prepYielding(jobId, input, loadedChapters);
+    try {
+      outcome = await localPrep();
+    } catch (err) {
+      lagMonitor?.disable();
+      throw err;
+    }
+    built = outcome.built;
+    openingComplete = outcome.openingComplete;
+    chaptersDoc = outcome.chaptersDoc;
+    const pack = resolvePackChars(built.speakable, input);
+    const first = built.sections[0]?.text.length ?? 0;
+    const max = built.sections.reduce(
+      (n, s) => Math.max(n, s.text.length),
+      0
     );
+    console.log(
+      `[Job ${jobId}] pack evenFanout=${pack.evenFanout ?? "off"} sections=${built.sections.length} target=${pack.maxChars} first=${first} max=${max}${openingComplete ? "" : " opening"}`
+    );
+    if (lagMonitor) {
+      lagMonitor.disable();
+      console.log(
+        `[Job ${jobId}] prep event-loop lag max_ms=${Math.round(lagMonitor.max / 1_000_000)} opening_ms=${Date.now() - prepStartedAt}`
+      );
+    }
+
+    const ownIdentity = planIdentityFor(input, built, openingComplete, loadedChapters);
+    const claimed = await claimPlanIdentity(jobId, ownIdentity);
+    if (!claimed.won) {
+      const winnerFinal = await loadFrozenScript(jobId).catch(() => null);
+      if (winnerFinal) return winnerFinal;
+      if (attempt >= 2) {
+        throw new Error(`[Job ${jobId}] frozen plan did not converge`);
+      }
+      input = inputFromPlanIdentity(claimed.identity, baseInput, rawText, loadedChapters);
+      continue;
+    }
+    identity = claimed.identity;
+    break;
   }
+
   let persistFailure: unknown;
   const persistBuilt = (script: FrozenScript) =>
-    persistFrozenScript(jobId, script).then(() => {
+    persistFrozenScript(jobId, script, { planId: identity.planId }).then(() => {
       const sectionsAt = Date.now();
       console.log(`[Job ${jobId}] sections.json written sections=${script.sections.length}`);
       // Synthesis continues on this turn. The lag line is how long the loop

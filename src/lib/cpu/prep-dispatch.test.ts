@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Server } from "node:http";
-import { enqueueCpuTask, claimCpuTask } from "@/lib/cpu/tasks";
+import { enqueueCpuTask, claimCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { frozenSectionsPath, persistFrozenScript } from "@/lib/tts/frozen-script";
 import { runCpuTask } from "@/lib/cpu/runner";
 import {
@@ -213,6 +213,7 @@ describe("modal prep dispatch", () => {
     expect(await claimCpuTask(id, "modal")).toBeTruthy();
     const built = await buildAndPersistFrozenScript(jobId, { pdfStoragePath, maxChars: 400 });
     const before = await downloadFile(path);
+    expect((await getCpuTask(id))?.status).toBe("cancelled");
     await runCpuTask(id, { adoptOwner: "modal" });
     await expect(persistFrozenScript(jobId, { ...built, sections: built.sections.slice(1) }))
       .rejects.toThrow("conflicting frozen pack");
