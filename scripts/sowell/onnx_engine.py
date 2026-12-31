@@ -16,7 +16,8 @@ Chunks are the torch engine's chunks: the same misaki G2P, the same
 row, the same Drew speed mapping. Drew Prosody G runs on the two-stage
 export (``drew_pre.onnx`` / ``drew_dec.onnx``): F0 is edited in pure numpy
 between the predictor and the decoder graphs, with no torch import.
-Arthur's Fujisaki still needs the L4 torch graph.
+Arthur's default Track 8 graph runs here; his optional Prosody G still
+needs the L4 torch graph.
 """
 
 from __future__ import annotations
@@ -428,18 +429,6 @@ class OnnxEngine:
 
     def speak(self, text: str, voice: str = SOWELL_VOICE_ID, speed: float = 1.0, prosody: str | None = None):
         started = time.perf_counter()
-        if prosody == "fujisaki-v1":
-            if voice in STOCK_VOICES:
-                # Fujisaki is Arthur-only. Heart and Walter render the
-                # stock forward here and report no Fujisaki prosody.
-                prosody = ""
-            else:
-                # The exported graph returns waveform and duration only. F0
-                # is inside the graph, so this runtime cannot apply
-                # Arthur's Fujisaki edit. Refusing keeps a stock take out
-                # of the Fujisaki cache key. (Drew fujisaki-v1 is remapped
-                # to G by the HTTP layer before it reaches this engine.)
-                raise OnnxEngineError("prosody fujisaki-v1 needs KOKORO_RUNTIME=torch")
         cleaned = " ".join(prepare_kokoro_text(text).split())
         if not cleaned:
             raise OnnxEngineError("empty text")

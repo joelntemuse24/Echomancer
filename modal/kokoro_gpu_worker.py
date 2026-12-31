@@ -347,11 +347,12 @@ def _authorized(request: Request) -> bool:
     # Prefer an L4. A cold start on 2026-12-29 waited 482 s in Modal's queue
     # before any container log appeared, which is capacity, not snapshot
     # restore. A10 runs the same fp32 graph. Staging takes of Drew Prosody G,
-    # Arthur denoised with Fujisaki, Heart, and Walter on A10 sit inside the
-    # same GPU's own run-to-run waveform spread versus L4. L40S matches that
-    # spread too, and it costs 2.68x an L4, so it stays off the list. Each
-    # GPU type keeps its own memory snapshot; the first A10 boot may load
-    # rather than restore, and that is still shorter than an empty L4 queue.
+    # Arthur denoised at Track 8 and optional Prosody G, Heart, and Walter on
+    # A10 sit inside the same GPU's own run-to-run waveform spread versus L4.
+    # L40S matches that spread too, and it costs 2.68x an L4, so it stays off
+    # the list. Each GPU type keeps its own memory snapshot; the first A10
+    # boot may load rather than restore, and that is still shorter than an
+    # empty L4 queue.
     # T4 is fp32-capable and cheaper than L4/A10, expanding the fallback pool
     # when L4/A10 queues are congested.
     gpu=["L4", "A10", "T4"],
@@ -431,7 +432,7 @@ class GpuSpeaker:
 
         Heart, Walter, and Arthur share the stock graph. Drew has his own
         checkpoint, so each loaded graph runs once. `prosody=""` keeps Arthur
-        on Track 8 when Fujisaki is off.
+        on Track 8 by default.
         """
         import gc
 
@@ -551,17 +552,15 @@ class GpuSpeaker:
             prosody = ""
         elif raw_prosody == "G":
             prosody = "G"
-        elif raw_prosody == "fujisaki-v1":
-            prosody = "fujisaki-v1"
         else:
             return JSONResponse(
                 {"ok": False, "error": "prosody is not supported"},
                 status_code=400,
             )
-        from prosody_rules import fujisaki_request_prosody
+        from prosody_rules import drew_request_prosody
 
-        remapped = fujisaki_request_prosody(voice, None if raw_prosody is None else prosody)
-        prosody = "" if remapped is None else remapped
+        prosody = drew_request_prosody(voice, None if raw_prosody is None else prosody)
+        prosody = "" if prosody is None else prosody
         recipe = item.get("master")
         if recipe is not None and not isinstance(recipe, dict):
             return JSONResponse({"ok": False, "error": "master is not an object"}, status_code=400)

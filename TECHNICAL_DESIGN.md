@@ -26,9 +26,10 @@ against `2525b204`; this pass corrects claims that refresh left stale.
 
 **Since #463 (`d790899a`, #520, 2026-12-28):** George is retired and **Arthur**
 is the British male Kokoro narrator (stock Kokoro-82M with a denoised
-voice pack; #473, #475, #477, #479, #489, #493, #495, #502). Fujisaki prosody
-is Arthur's default (#494; Drew stays on G, Heart and Walter render stock), and every Kokoro book sends
-section 0 straight to the L4 (#483, #484). Artificial Modal fleet ceilings were
+voice pack; #473, #475, #477, #479, #489, #493, #495, #502). Arthur's default
+forward is Track 8 with optional `ARTHUR_PROSODY_RULES=1` Prosody G (Drew stays
+on G, Heart and Walter render stock), and every Kokoro book sends section 0
+straight to the L4 (#483, #484). Artificial Modal fleet ceilings were
 removed (#469, #472) and the Modal S2 clone engine was deleted (#471).
 Kokoro first-audio work added rolling master publication, `playNow` sections
 0–1, fast container/worker MP3 encode, the faster opener daemon, and coalesced
@@ -185,7 +186,7 @@ Rough money: take-home price is dynamic from character count × voice rate
 | Whole-book orchestration | Always-on VM. Node + pm2 process `echomancer-takehome` (`src/worker/takehome-server.ts`), bound to **`127.0.0.1:8788`**. Caddy on the VM terminates HTTPS for `WORKER_URL`. Pushes to `main` auto-deploy via `.github/workflows/deploy-contabo.yml` (waits for `inflight=0` and `extractInflight=0`, fast-forwards `main`, runs `npm ci --omit=dev` on lockfile change, restarts pm2, and verifies `/health`). Host vendor is **Operator-reported** (Contabo); the code does not check it. Runbook: `WORKER.md`. |
 | Document extract | Warm child process of the worker (`POST /extract`, `src/worker/extract-child.ts`); Cloudflare `workers/extract` when that POST fails; Vercel as the last resort (§9). When a read finishes and releases `waiting` take-homes, Cloudflare and the CPU extract path send a best-effort `POST $WORKER_URL/drain` so the book does not wait out the 15s poll. |
 | Clone GPU | Default when `OMNIVOICE_TTS_URL` and `OMNIVOICE_TOKEN` are set: `echomancer-omnivoice` (`modal/omnivoice_worker.py`, `modal/omnivoice_contract.py`), L4 by default or A10G, `min_containers=0`, scaledown default and maximum 10s. A new `omni:` clone never falls back to Fish. A leftover Fish-id clone uses the direct Fish API while OmniVoice is unset. A stored `modal` pin remasters a section that still has its stored take, fails an unfinished book only when a section has no stored audio left, and does not change narrator. |
-| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Arthur (stock Kokoro-82M and denoised pack `/kokoro/arthur/arthur_voice_denoised.pt` on that volume), Esther (`af_heart`), and Walter (`sowell`). `cpu=2`, `memory=8192` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Every Kokoro book can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off). The tick sends section 0 straight to the L4. That POST restores the GPU snapshot and returns section 0 audio. Later sections follow once this tick's first L4 reply has landed, for Drew, Esther, Walter, and Arthur, at any book length. Fujisaki prosody is Arthur's default forward (`KOKORO_FUJISAKI=0` restores Arthur Track 8); Drew stays on Prosody G and Heart and Walter render stock. A hard miss falls back to the local opener and the CPU fleet, except when Drew or Arthur prosody G cannot run on the ONNX CPU fleet (and with Arthur's Fujisaki on + `KOKORO_RUNTIME=onnx`, an Arthur hard L4 miss does not fall back to ONNX CPU). |
+| Kokoro voices | Modal app `echomancer-sowell` (`modal/sowell_worker.py`, image `workers/sowell/Dockerfile`): CPU Kokoro-82M serving Drew (fine-tuned weights on the `andrew-distill` volume), Arthur (stock Kokoro-82M and denoised pack `/kokoro/arthur/arthur_voice_denoised.pt` on that volume), Esther (`af_heart`), and Walter (`sowell`). `cpu=2`, `memory=8192` (torch and the measured ONNX default), `min_containers=0`, no `max_containers` ceiling (Modal scales to the workspace account limit), `scaledown_window` default 5 s. ONNX serves 4 calls per container. Torch stays one call per container. With `KOKORO_LOCAL=1`, all four voices use a local server on the take-home host; with `KOKORO_LOCAL_OPENER_URL` (ONNX only), section 0 alone can use that local daemon while sections 1+ run on Modal. Every Kokoro book can hand off to Modal app `echomancer-kokoro-gpu` (`modal/kokoro_gpu_worker.py`, L4 GPU, fp32, `min_containers=0`, no `max_containers` ceiling, scaledown default 5 s) when `kokoroGpuEnabled()` is true (`KOKORO_GPU_URL` plus a token from `KOKORO_GPU_TOKEN`, `SOWELL_TOKEN`, or `DREW_TOKEN`; `KOKORO_GPU=0` and `KOKORO_LOCAL=1` keep it off). The tick sends section 0 straight to the L4. That POST restores the GPU snapshot and returns section 0 audio. Later sections follow once this tick's first L4 reply has landed, for Drew, Esther, Walter, and Arthur, at any book length. Arthur's default forward is Track 8 on every fleet; `ARTHUR_PROSODY_RULES=1` opts him into Prosody G on torch. Drew stays on Prosody G and Heart and Walter render stock. A hard miss falls back to the local opener and the CPU fleet, except when Drew or Arthur's optional Prosody G cannot run on the ONNX CPU fleet (with `ARTHUR_PROSODY_RULES=1` + `KOKORO_RUNTIME=onnx`, an Arthur hard L4 miss does not fall back to ONNX CPU). Arthur's default Track 8, Heart, and Walter fall back. |
 | Mobile app | Capacitor Android shell under `mobile/capacitor-android/` (`xyz.echomancer.app`, v1.0.3; TWA `xyz.echomancer.twa` is separate). `PlaybackKeepAliveService` owns a `MediaSessionCompat` + MediaStyle notification with 10-second skip (audio focus stays with the WebView). `PlaybackProvider` mirrors metadata/state/position onto `window.EchomancerNative` (`src/lib/player/native-media-session.ts`). Google sign-in for the WebView runs through a Chrome Custom Tab and a one-time PKCE code (`/auth/app-start` → `/auth/app-handoff` → `echomancer://auth/callback` → `/auth/app-callback` → `POST /api/auth/app/exchange`). APK builds are in `.github/workflows/android-apk.yml`; `/.well-known/assetlinks.json` lists both package names and the manifest has a maskable icon. |
 | CPU tasks | Modal app `echomancer-cpu` (`modal/cpu_worker.py`, image `workers/cpu/Dockerfile`): `master`, `whisper`, `concat`, `extract`, and OmniVoice clone `reference` (cut + Cohere Transcribe 2 Nano) tasks when `CPU_RUNNER=modal`. `min_containers=0`, no `max_containers` ceiling, `CPU_FUNCTION_CPU` 2, `CPU_FUNCTION_MEMORY_MB` 4096, `CPU_SCALEDOWN_SECONDS` 10. The five-minute New Book warm is a worker keepalive when that variable is set on the worker below 300s; it is not a 300s idle window on every task. With `CPU_RUNNER` unset (the code default) the same tasks run on the VM (§19). Whether production has `CPU_RUNNER=modal` is not verified here; `env.worker.example` shows it commented out. |
 | Fish API | Direct Fish (`FISH_API_KEY`, `src/lib/tts/providers/fish.ts`): leftover books pinned to `fish`, stored Clara books, leftover `fish-narrator`, Fish Live Listen, and a leftover Fish-id clone preview bake. Clone creation does not call Fish. A new clone with a local `omni:` id plays its stored sample and does not bake. Native model id `s2.1-pro-free` (`FISH_NATIVE_FREE_MODEL`). |
@@ -1454,34 +1455,31 @@ Deploy steps are in `docs/kokoro-onnx-runbook.md`. Walter stays
 on the length index: Walter's pack was not in the repo or on a volume, so
 `SOWELL_FIXED_STYLE_INDEX` stays unset and that cache key does not move.
 Arthur stays on the length-bucketed pack lookup. His default forward is
-Fujisaki (`scripts/sowell/fujisaki.py`) on the L4 PyTorch engine. The
-take-home cache identity ends in `-fastMp3-alight3-fujisaki1`. A take is
-stored only when the container returns
-`x-kokoro-arthur-weights: kokoro-v1_0-denoised`. The ONNX loader refuses
-an export that is not stock `kokoro-v1_0.pth` plus the denoised pack. Full stops
-keep the 2.00 duration boost. Commas are not lengthened. A paragraph-final
-stop is at least that full-stop pause plus 100 ms. The container returns
-`x-kokoro-prosody: fujisaki-v1`. Track 8 (`arthur_track8_forward`, proof
-`track8p`, suffix `-t8p`) is the rollback forward when `KOKORO_FUJISAKI=0`.
-The ONNX graph still bakes Track 8, and that runtime refuses
-`prosody: "fujisaki-v1"` because the export returns waveform and duration
-only. Heart and Walter render the stock forward on every fleet. Their
-cache keys carry no `-fujisaki1` and keep `-fastMp3`. A leftover
-`fujisaki-v1` request for either is stripped to stock in the Python
-engines and reports no Fujisaki header. Drew stays
+Track 8 (`arthur_track8_forward`, proof `track8p`) on both the L4 PyTorch
+and ONNX CPU paths. The take-home cache identity ends in
+`-fastMp3-alight3-t8p`. The light curve is followed by the approved low-end
+boost (`lowshelf=f=180:g=3,alimiter=limit=0.82`). A take is stored only
+when the container returns
+`x-kokoro-arthur-prosody: track8p` and
+`x-kokoro-arthur-weights: kokoro-v1_0-denoised`. The ONNX loader refuses an
+export that is not stock `kokoro-v1_0.pth` plus the denoised pack. Track 8
+keeps the 1.06 speed scale and the 2.00 full-stop boost, and it does not
+lengthen commas. A missing Track 8 proof, or the previous `track8` proof,
+is a stale container; earlier Arthur prosody takes are not replayed. The
+HTTP contract rejects `prosody: "fujisaki-v1"` and any other value except
+missing/empty or `"G"`. Heart and Walter render the stock forward on every
+fleet. Their cache keys keep `-fastMp3` with no prosody suffix. Drew stays
 on Prosody G: the request sends `prosody: "G"`, the cache key ends in
 `-prosodyG`, and the take is stored only when `x-kokoro-prosody` is `G`.
-A leftover Fujisaki Drew take is not replayed. `prepare_kokoro_text` keeps
-`\n\n` for Fujisaki, and the duration planner treats a paragraph-final
-stop as its own pause tier. Yes/no questions rise on the last frames above
-a 50 Hz voiced floor, after a collapsed stop release is dropped. A male
-ending under 110 Hz stays in that tail. wh-questions fall. An exclamation
-holds those frames within the 0.12 final drop. `KOKORO_FUJISAKI=0`
-restores Arthur Track 8. Drew stays on Prosody
-G. With Arthur's Fujisaki on and `KOKORO_RUNTIME=onnx`, Arthur
-stays on the L4. Heart and Walter render stock, so they may fall back to
-ONNX CPU. Drew also stays on the L4, because Prosody G cannot run
-on ONNX. A hard L4 miss does not POST the contour to the ONNX CPU fleet.
+Arthur's optional Prosody G (`ARTHUR_PROSODY_RULES=1`) sends `prosody: "G"`,
+uses `-prosodyG` without `-t8p`, and is stored only when
+`x-kokoro-prosody` is `G`; unset, empty, and `0` leave him on Track 8.
+With Arthur's optional Prosody G on and `KOKORO_RUNTIME=onnx`, Arthur stays
+on the L4. Heart and Walter render stock, so they may fall back to ONNX
+CPU. Arthur's default Track 8 also falls back. Drew stays on the L4 because
+Prosody G cannot run on ONNX. A hard L4 miss does not POST the contour to
+the ONNX CPU fleet. Paragraph breaks stay `\n\n` through
+`prepare_kokoro_text` and `splitSowellText`.
 
 ### Fish voice cloning + live HTTP stream
 
@@ -1510,7 +1508,7 @@ on ONNX. A hard L4 miss does not POST the contour to the ONNX CPU fleet.
 | `tts/omnivoice-reference.ts` | One stored reference per clone: the cut, the Cohere transcript and the measured pace. `prepareCloneReferenceForUse` starts it when the clone is saved and when a take-home book is created — inline on the worker, and from Vercel only after `POST /clone-reference-prep` is accepted (202). The caller does not need `OMNIVOICE_TTS_URL`. `isCurrent` rebuilds after an `OMNIVOICE_REFERENCE_VERSION` bump with no book-side work. |
 | `cpu/section-publish.ts` | `commitSectionAudio` publishes one section. For `playNow` opening sections (OmniVoice, and Kokoro sections 0 and 1), it publishes a container-encoded MP3 as-is. An OmniVoice take marked `premastered` is also published as-is on later sections. Otherwise OmniVoice runs local `masterSectionBuffer()` (same podcast chain and target LUFS as Modal CPU mastering, without the Modal round-trip) and Kokoro runs `encodeKokoroWavFast()`, and the section publishes `mastered: true`. If local mastering is unavailable, an MP3 take may still be stored for playback; a WAV take falls through to the CPU master queue and is never written to `sections/NNNN.wav` (#454). `adoptPageMastersAsTheyLand` reports each of a page's masters through a callback as its own object lands, so a tick writes a playable path per section instead of holding the page until every row has been placed. A container-encoded Kokoro MP3 is published `ready` with `durationSeconds` and no CPU master task, even when local `shouldSectionMaster` is off. A WAV take with no container MP3 is fast-encoded on the worker and is never written to `sections/NNNN.wav`. The L4 book set is entered inside the tick `try` and released in `finally`. While the live join is on, `first_section_at` stays null until section 0 is ready and `repairLivePlaylist` has written `live.m3u8`. A `retry` or `failed` row bumps the same snapshot epoch, so an older `segments_json` flush cannot commit over it. `storeSection` updates in-memory `segments` immediately and coalesces `segments_json` Turso writes plus `repairLivePlaylist`. A Kokoro or Edge rolling pool snapshots `segments` without waiting on those Turso writes, polls `adoptLandedMasters` about every 1.5 s, then merges only rows that are still `mastering`, so `live.m3u8` grows before the pool exits. That poll loads the job's master `cpu_tasks` in one query, adopts only `done` rows (no R2 HEAD of claimed or queued tasks), walks lowest index first, and caps each pass at 32 so the playlist head publishes without waiting on hundreds of later sections; leftover `done` rows trigger another pass immediately. The tick-end recovery pass still adopts a claimed file written after `started_at`. In `src/lib/tts/transcript-qa.ts`, `seedSpeechRateFromReference()` seeds an empty `SpeechRate` tracker from the clone reference's measured chars/sec before section 0 (and `settleTakeWithoutTranscript()` calibrates from agreeing takes) so fast speakers do not fail `durationDrift` against the 14 chars/sec fallback (#454). |
 | `tts/providers/kokoro-gpu.ts` | The L4 endpoint. Same request/response contract as `providers/sowell.ts`, so the audio and the mastering path are identical. Not a `TtsProviderAdapter`: it renders some sections, never narrates a book. Enabled by `kokoroGpuEnabled()`: `KOKORO_GPU_URL` and a token (`KOKORO_GPU_TOKEN`, else `SOWELL_TOKEN`, else `DREW_TOKEN`), unless `KOKORO_GPU=0` or `KOKORO_LOCAL=1`. Every Kokoro book sends section 0 straight to the L4. That POST restores the GPU snapshot and returns section 0 audio. The CPU fleet may still be `KOKORO_RUNTIME=onnx`. The take is accepted only when `x-kokoro-engine` is `gpu` and `x-kokoro-runtime` is `torch`. Until this tick's first L4 reply has landed the pool holds one lane, so later sections cannot start a second cold container or 429-starve the opener. A later tick, a retry, or a cache-hit section 0 does the same. An unconfirmed L4 attempt waits until the wave deadline and is not aborted at 150 s. GPU warm and section POSTs use `kokoroGpuFetch`, an undici agent with a 20 minute header wait, because Node 22 `fetch` otherwise drops a queued Modal input at 300 s and the next tick posts the same section again. A refused connection still fails in 10 s. Page open, voice pick, and take-home create warm `echomancer-kokoro-gpu`, and section 0 joins that in-flight warm. Cancel stops that join without aborting the warm POST. One POST per job section stays open across a later tick. Once that reply lands, the book takes its L4 share. A claim is not a start: the lease write sits between the claim and the POST. A 429 waits for a slot; a hard miss keeps the rest of the tick on CPU and tries the local opener for section 0 when that daemon is configured. Concurrent L4 POSTs are capped at the L4 fleet size across the worker. |
-| `modal/kokoro_gpu_worker.py` | The L4 class, on the CPU fleet's image. The deploy renders `workers/sowell/Dockerfile` with CUDA torch `ARG` defaults (`2.14.1` / `cu126` / `1`) so Modal 1.6.1's image cache key, which hashes Dockerfile commands and ignores `build_args`, cannot hand this app the CPU image. That Dockerfile read runs only when `modal.is_local()` is true; a container import uses a placeholder image so a missing `/workers/sowell/Dockerfile` cannot crash-loop the L4. fp32 only (fp16 produced non-finite audio), one render at a time, `max_inputs=2` so a second speak can share the container, `min_containers=0`, 5 s idle, `gpu=["L4", "A10"]` so an empty L4 queue can place on A10. Staging A10 takes of Drew Prosody G, Arthur denoised with Fujisaki, Heart, and Walter sit inside L4's own run-to-run waveform spread. L40S matches that spread and costs 2.68x an L4, so it is not on the list. `@modal.enter(snap=True)` loads the models and then speaks one word on each loaded kmodel so CUDA kernels are in the GPU memory snapshot. A second speak waits on the gate instead of returning 429 immediately, so Modal autoscales another L4 on burst load. Its own app because `echomancer-sowell` is CPU-only by construction. |
+| `modal/kokoro_gpu_worker.py` | The L4 class, on the CPU fleet's image. The deploy renders `workers/sowell/Dockerfile` with CUDA torch `ARG` defaults (`2.14.1` / `cu126` / `1`) so Modal 1.6.1's image cache key, which hashes Dockerfile commands and ignores `build_args`, cannot hand this app the CPU image. That Dockerfile read runs only when `modal.is_local()` is true; a container import uses a placeholder image so a missing `/workers/sowell/Dockerfile` cannot crash-loop the L4. fp32 only (fp16 produced non-finite audio), one render at a time, `max_inputs=2` so a second speak can share the container, `min_containers=0`, 5 s idle, `gpu=["L4", "A10"]` so an empty L4 queue can place on A10. Staging A10 takes of Drew Prosody G, Arthur denoised at Track 8 and optional Prosody G, Heart, and Walter sit inside L4's own run-to-run waveform spread. L40S matches that spread and costs 2.68x an L4, so it is not on the list. `@modal.enter(snap=True)` loads the models and then speaks one word on each loaded kmodel so CUDA kernels are in the GPU memory snapshot. A second speak waits on the gate instead of returning 429 immediately, so Modal autoscales another L4 on burst load. Its own app because `echomancer-sowell` is CPU-only by construction. |
 | `tts/process-job.ts` | `resolveCloneProviderPin` makes the engine decision. An unfinished `modal` pin fails the book. `takehomeSectionCacheKey` is the content-addressed key for a take. OmniVoice and Fish cache variants stay separate. |
 | Clone book completeness | Assembly requires every index. A book with holes is published `failed` with the section files left in place. The harness disables the section cache unless `TTS_SECTION_CACHE=1`. |
 | Missing section in the player | `nextPlayableIndex(segments, from, { skipUnavailable })`. Advancing used to require every earlier index ready, so on a finished book with a hole the rest of the book was unreachable behind a section that would never render. The flag is true only when `job.status === "ready"`; while generating, order is preserved and nothing is skipped. |
@@ -2371,8 +2369,10 @@ books or doubling provider calls:
   `KOKORO_LOCAL=1`, so the four voice URLs stay on Modal. The path is off
   when `KOKORO_LOCAL=1`, because every section is already local. The worker
   must be on `KOKORO_RUNTIME=onnx`: the local server is ONNX only. Arthur's
-  Fujisaki stays on the L4, because the local ONNX server cannot edit F0;
-  Heart and Walter render stock and may use the opener. Drew
+  default Track 8 may use the opener; his optional Prosody G
+  (`ARTHUR_PROSODY_RULES=1`) stays on the L4, because the local ONNX server
+  cannot apply the contour. Heart and Walter render stock and may use the
+  opener. Drew
   stays on Modal, because Prosody G is a torch hook the local server
   refuses. `/health` must report the voice (`drew`, or
   `af_heart` / `arthur` / `am_sowell`). The opener bearer is
@@ -3599,7 +3599,7 @@ Real route handlers + real DB + real FS + **fake** TTS provider.
 | `tts/process-job-ttfa.test.ts` | TTFA markers (`upload_ready_at`, `first_claim_at`, `first_synth_done_at`, `first_section_published_at`), `[ttfa]` log once, section-0 playlist overlap |
 | `player/read-along-sync.test.ts` + `tts/stt/transcript-timing.test.ts` + `worker/transcript-timing.test.ts` + `api/jobs/[id]/transcript/timing/route.test.ts` + `components/read-along-transcript.dom.test.tsx` | Anchored sentence alignment, cached timing sidecar, pending/ready/unavailable states, `useTranscriptTiming` validation, focus/inline transcript UI |
 | `player/native-media-session.test.ts` / `playback-provider.dom.test.tsx` | Native bridge metadata/state/position throttling, 10-second skip, mini-player clock |
-| `tts/arthur-voice.test.ts` + `scripts/sowell/test_arthur.py` + `scripts/kokoro/test_contract.py` | Arthur catalog/thresholds, Arthur Fujisaki default, prosody rollback, cache identity, stock weights and denoised pack |
+| `tts/arthur-voice.test.ts` + `scripts/sowell/test_arthur.py` + `scripts/kokoro/test_contract.py` | Arthur catalog/thresholds, Track 8 default, optional Prosody G, cache identity, stock weights and denoised pack |
 | `pipeline.test.ts` | Upload → job → worker → download; resume; silence fail; HD gate |
 | `pdf/upload.test.ts` | Presign JSON, reject over ceiling / multipart, extract off the Vercel body |
 | `process-job.test.ts` | Lease races, heartbeat, reclaim, skip ready sections, index-stable fan-out; normalized fallback text and engine ceiling in actual synthesis calls; Edge rolling pool claims over a stalled section and the no-deadline claim budget |
@@ -3717,11 +3717,10 @@ TTS_PRICE_* / STREAM_MAX_AUDIO_SECONDS
 NEXT_PUBLIC_STUDIO_ENABLED   # "true" enables Studio UI and APIs; unset/false keeps it hidden
 KOKORO_GPU_URL / KOKORO_GPU_TOKEN / KOKORO_GPU_SCALEDOWN_SECONDS
 KOKORO_GPU=0                 # Rollback: keep every Kokoro section on the CPU path
-KOKORO_FUJISAKI=0            # Rollback: off Arthur's Fujisaki (Drew stays on G; Heart and Walter render stock)
 KOKORO_LOCAL_OPENER_URL      # Optional local ONNX daemon URL for Kokoro section 0 opener
 KOKORO_TOKEN                 # Opener bearer when set; otherwise that voice's Modal token
 ARTHUR_ENABLED=1 / ARTHUR_URL / ARTHUR_TOKEN     # British male Kokoro voice (stock weights, denoised pack)
-ARTHUR_PROSODY_RULES=1       # Only with Fujisaki off: Arthur Prosody G instead of Track 8
+ARTHUR_PROSODY_RULES=1       # Opt Arthur into Prosody G on torch; unset/0 leaves him on Track 8 (Drew stays on G)
 OMNIVOICE_TTS_URL / OMNIVOICE_TOKEN              # Default clone GPU when both set
 OMNIVOICE_SECTION_QA=0       # Turns off OmniVoice post-store transcript QA
 POLAR_ACCESS_TOKEN / POLAR_WEBHOOK_SECRET / POLAR_PRODUCT_GO / POLAR_PRODUCT_PREMIUM / POLAR_SERVER

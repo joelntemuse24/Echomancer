@@ -130,8 +130,8 @@ describe("arthur voice", () => {
     );
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toMatch(/-t8p$/);
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthurCacheVariant());
-    expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-fujisaki1$/);
-    expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("-t8p");
+    expect(takehomeCacheVariant("arthur", "arthur")).toMatch(/-t8p$/);
+    expect(takehomeCacheVariant("arthur", "arthur")).not.toContain("-fujisaki1");
     expect(sectionMasterChain(null, "arthur")).toBe("arthur");
     expect(sectionMasterChain(null, "drew")).toBe("podcast");
     expect(sectionMasterChain(null, "heart")).toBe("podcast");
@@ -164,7 +164,7 @@ describe("arthur voice", () => {
         return null;
       },
     };
-    expect(arthurTakeMismatch(headers, 1)).toMatch(/fujisaki-v1/);
+    expect(arthurTakeMismatch(headers, 1)).toMatch(/track8p/);
     const previous = {
       get(name: string) {
         if (name === "x-kokoro-speed") return "1.0";
@@ -174,7 +174,7 @@ describe("arthur voice", () => {
         return null;
       },
     };
-    expect(arthurTakeMismatch(previous, 1)).toMatch(/fujisaki-v1/);
+    expect(arthurTakeMismatch(previous, 1)).toMatch(/track8p/);
     const stale = {
       get(name: string) {
         if (name === "x-kokoro-speed") return "1.0";
@@ -184,15 +184,15 @@ describe("arthur voice", () => {
         return null;
       },
     };
-    expect(arthurTakeMismatch(stale, 1)).toMatch(/fujisaki-v1/);
+    expect(arthurTakeMismatch(stale, 1)).toMatch(/track8p/);
   });
 
   it("omits -t8p from the cache key while prosody G is on", () => {
-    expect(arthurCacheVariant({ KOKORO_FUJISAKI: "0" })).toMatch(/-t8p$/);
-    const g = arthurCacheVariant({ KOKORO_FUJISAKI: "0", ARTHUR_PROSODY_RULES: "1" });
+    expect(arthurCacheVariant({})).toMatch(/-t8p$/);
+    const g = arthurCacheVariant({ ARTHUR_PROSODY_RULES: "1" });
     expect(g).toMatch(/-prosodyG$/);
     expect(g).not.toContain("-t8");
-    expect(arthurCacheVariant({})).toMatch(/-fujisaki1$/);
+    expect(arthurCacheVariant({})).not.toContain("-fujisaki1");
     const gHeaders = {
       get(name: string) {
         if (name === "x-kokoro-speed") return "1.0";
@@ -204,7 +204,6 @@ describe("arthur voice", () => {
     };
     expect(
       arthurTakeMismatch(gHeaders, 1, {
-        KOKORO_FUJISAKI: "0",
         ARTHUR_PROSODY_RULES: "1",
       })
     ).toBeNull();
@@ -216,7 +215,7 @@ describe("arthur voice", () => {
         if (name === "x-kokoro-speed") return "1.0";
         if (name === "x-kokoro-runtime") return "torch";
         if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
-        if (name === "x-kokoro-prosody") return "fujisaki-v1";
+        if (name === ARTHUR_TRACK8_HEADER) return ARTHUR_TRACK8_PROSODY;
         return null;
       },
     };
@@ -226,7 +225,7 @@ describe("arthur voice", () => {
         if (name === "x-kokoro-speed") return "1.0";
         if (name === "x-kokoro-runtime") return "torch";
         if (name === "x-kokoro-pronunciation") return KOKORO_PRONUNCIATION_ID;
-        if (name === "x-kokoro-prosody") return "fujisaki-v1";
+        if (name === ARTHUR_TRACK8_HEADER) return ARTHUR_TRACK8_PROSODY;
         if (name === ARTHUR_WEIGHTS_HEADER) return "blend-70-30";
         return null;
       },
@@ -243,7 +242,6 @@ describe("arthur voice", () => {
       })
     ).toBe(false);
     const variant = arthurCacheVariant({
-      KOKORO_FUJISAKI: "0",
       DREW_PROSODY_RULES: "1",
     });
     expect(variant).toMatch(/-t8p$/);
@@ -279,7 +277,6 @@ describe("arthur voice", () => {
           "x-kokoro-speed": "1.0",
           "x-kokoro-runtime": "torch",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": "fujisaki-v1",
           [ARTHUR_TRACK8_HEADER]: ARTHUR_TRACK8_PROSODY,
           [ARTHUR_WEIGHTS_HEADER]: ARTHUR_WEIGHTS_ID,
         });
@@ -304,15 +301,20 @@ describe("arthur voice", () => {
         speed: 1,
       });
       expect(audio.contentType).toBe("audio/wav");
-      const body = JSON.parse(posted) as { voice?: string; speed?: number };
+      const body = JSON.parse(posted) as {
+        voice?: string;
+        speed?: number;
+        prosody?: string;
+      };
       expect(body.voice).toBe("arthur");
       expect(body.speed).toBe(1);
+      expect(body.prosody).toBeUndefined();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
-  it("refuses to store an ONNX Arthur take without Track 8 proof", async () => {
+  it("refuses to store an Arthur take without Track 8 proof", async () => {
     Object.assign(process.env, readyEnv);
     const server: Server = createServer((_req, res) => {
       res.writeHead(200, {
@@ -341,7 +343,7 @@ describe("arthur voice", () => {
           voice: "arthur",
           speed: 1,
         })
-      ).rejects.toThrow(/Fujisaki/);
+      ).rejects.toThrow(/track8p/);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -372,7 +374,7 @@ describe("arthur voice", () => {
         env,
         fetchImpl: missing as typeof fetch,
       })
-    ).rejects.toThrow(/fujisaki-v1/);
+    ).rejects.toThrow(/track8p/);
 
     const stale = async () =>
       new Response(new Uint8Array(arthurWav()), {
@@ -384,7 +386,6 @@ describe("arthur voice", () => {
           "x-kokoro-runtime": "torch",
           "x-kokoro-engine": "gpu",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": "fujisaki-v1",
           [ARTHUR_TRACK8_HEADER]: "stock",
           [ARTHUR_WEIGHTS_HEADER]: ARTHUR_WEIGHTS_ID,
         },
@@ -397,7 +398,7 @@ describe("arthur voice", () => {
         env,
         fetchImpl: stale as typeof fetch,
       })
-    ).resolves.toMatchObject({ contentType: "audio/wav" });
+    ).rejects.toThrow(/track8p/);
 
     const blend = async () =>
       new Response(new Uint8Array(arthurWav()), {
@@ -409,7 +410,7 @@ describe("arthur voice", () => {
           "x-kokoro-runtime": "torch",
           "x-kokoro-engine": "gpu",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": "fujisaki-v1",
+          [ARTHUR_TRACK8_HEADER]: ARTHUR_TRACK8_PROSODY,
         },
       });
     await expect(
@@ -432,7 +433,6 @@ describe("arthur voice", () => {
           "x-kokoro-runtime": "torch",
           "x-kokoro-engine": "gpu",
           "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
-          "x-kokoro-prosody": "fujisaki-v1",
           [ARTHUR_TRACK8_HEADER]: ARTHUR_TRACK8_PROSODY,
           [ARTHUR_WEIGHTS_HEADER]: ARTHUR_WEIGHTS_ID,
         },

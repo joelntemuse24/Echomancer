@@ -6,11 +6,11 @@
  * This path is the other shape: Modal stays the fleet, and only the opener
  * uses the always-warm local daemon. The local server is ONNX Runtime only,
  * so the worker must already be on `KOKORO_RUNTIME=onnx`. Drew stays on
- * Modal, because Prosody G is a torch hook the local server refuses, and
- * Arthur stays while Fujisaki is on, because it cannot edit F0 either.
- * Heart and Walter render stock, so they can use the opener. A missing
- * pack, a down daemon, a 429, or a take whose headers do not match the
- * cache key falls back to Modal with no user error.
+ * Modal, because Prosody G is a torch hook the local server refuses.
+ * Arthur uses Track 8, which the ONNX daemon runs, unless his optional
+ * Prosody G flag is on. Heart and Walter render stock, so they can use the
+ * opener. A missing pack, a down daemon, a 429, or a take whose headers do
+ * not match the cache key falls back to Modal with no user error.
  *
  * Loopback is allowed for this URL on the take-home worker without
  * `KOKORO_LOCAL=1`, so the four Modal URLs stay on the fleet.
@@ -46,7 +46,6 @@ import { HEART_MAX_CHARS, HEART_PROVIDER_VOICE_ID } from "@/lib/tts/heart-voice"
 import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { KOKORO_SLOT_WAIT_MS } from "@/lib/tts/provider-slots";
-import { kokoroFujisakiEnabled } from "@/lib/tts/kokoro-fujisaki";
 import { isKokoroCpuProvider } from "@/lib/tts/section-size";
 import type { SynthesizeInput, SynthesizeResult } from "@/lib/tts/types";
 
@@ -149,7 +148,6 @@ export function kokoroLocalOpenerEnvSkipReason(
       ? null
       : KOKORO_LOCAL_DREW_PROSODY_G_SKIP_REASON;
   }
-  if (providerId === "arthur" && kokoroFujisakiEnabled(env)) return "prosody";
   if (providerId === "arthur" && arthurProsodyRulesEnabled(env)) return "prosody";
   return null;
 }

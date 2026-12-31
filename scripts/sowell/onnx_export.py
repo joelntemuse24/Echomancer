@@ -17,8 +17,8 @@ split of the same forward (``drew_pre.onnx`` / ``drew_dec.onnx``) so the
 ONNX runtime can apply Prosody G to F0 between the predictor and the decoder
 in pure numpy, with no torch import. Arthur's export uses
 ``ArthurTrack8ForONNX`` on the stock Kokoro graph, which calls
-``arthur_track8_forward`` so the ONNX rollback matches the L4 PyTorch Track 8
-path. Production Arthur Fujisaki stays on the L4 torch path.
+``arthur_track8_forward`` so the ONNX Track 8 default matches the L4 PyTorch
+path. Arthur's optional Prosody G stays on the L4 torch path.
 
 Packs are written as ``.npy`` in their *pinned* form (``style.pin_style``), so
 the ONNX process indexes them exactly as ``KPipeline.infer`` indexes the torch
@@ -277,8 +277,8 @@ def export_arthur(out_dir: Path) -> Path:
     The pack is written length-bucketed (`pin_style` with index None), so
     ONNX indexes `pack[phoneme_count - 1]` the same way the torch engine does.
     Track 8 is not blend-specific: the graph is `arthur_track8_forward` on
-    stock `kokoro-v1_0`, so the Fujisaki-off ONNX rollback keeps the same
-    duration reshape. Production Fujisaki does not use this graph.
+    stock `kokoro-v1_0`, so the ONNX default keeps the same duration
+    reshape. Arthur's optional Prosody G does not use this graph.
     """
     from arthur import (
         ARTHUR_TRACK8_PROSODY,

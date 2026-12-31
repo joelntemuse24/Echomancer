@@ -12,7 +12,8 @@ Runtime (Nov 2026). ``KOKORO_RUNTIME`` is read at deploy time:
   a request, not an OOM guard (``ONNX_MEMORY_MB``). Drew's graphs are exported once into
   his volume: ``modal run modal/sowell_worker.py::export_drew_onnx``.
   Drew Prosody G runs on the two-stage export (F0 edited in numpy between
-  the pre and dec graphs). Arthur's Fujisaki still needs the torch runtime.
+  the pre and dec graphs). Arthur's Track 8 is the ONNX default; his
+  optional Prosody G still needs the torch runtime.
 
 Mastering. A request may carry ``master`` (the recipe the worker builds in
 ``src/lib/tts/kokoro-master.ts``). The container then returns the podcast-
@@ -399,30 +400,25 @@ class Speaker:
             prosody = ""
         elif raw_prosody == "G":
             prosody = "G"
-        elif raw_prosody == "fujisaki-v1":
-            prosody = "fujisaki-v1"
         else:
             return JSONResponse(
                 {"ok": False, "error": "prosody is not supported"},
                 status_code=400,
             )
-        from prosody_rules import fujisaki_request_prosody
+        from prosody_rules import drew_request_prosody
 
-        remapped = fujisaki_request_prosody(voice, None if raw_prosody is None else prosody)
-        prosody = "" if remapped is None else remapped
+        prosody = drew_request_prosody(voice, None if raw_prosody is None else prosody)
+        prosody = "" if prosody is None else prosody
         if prosody and self.runtime == "onnx":
             # Drew G runs on ONNX via the two-stage export. Arthur's
-            # Fujisaki and Arthur G still edit tensors this graph does not
-            # expose, so they stay torch-only. A leftover Fujisaki request
-            # for Heart or Walter was remapped to stock above.
+            # optional G still edits tensors this graph does not expose, so
+            # it stays torch-only.
             if not (prosody == "G" and voice == DREW_VOICE_ID):
-                needed = (
-                    "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
-                    if prosody == "fujisaki-v1"
-                    else "prosody G needs KOKORO_RUNTIME=torch"
-                )
                 return JSONResponse(
-                    {"ok": False, "error": needed},
+                    {
+                        "ok": False,
+                        "error": "prosody G needs KOKORO_RUNTIME=torch",
+                    },
                     status_code=400,
                 )
         recipe = item.get("master")

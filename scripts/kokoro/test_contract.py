@@ -124,32 +124,30 @@ def test_prosody_g_for_drew_runs_on_the_onnx_runtime() -> None:
     assert result.status == 200
     assert result.headers["x-kokoro-prosody"] == "G"
     assert engine.prosodies == ["G"]
-    # A missing field and a leftover fujisaki-v1 request both mean G for Drew.
+    # A missing field means G for Drew.
     missing = handle_speak(engine, {"text": "hello", "voice": "drew"})
     assert missing.status == 200 and missing.headers["x-kokoro-prosody"] == "G"
-    fujisaki = handle_speak(engine, {"text": "hello", "voice": "drew", "prosody": "fujisaki-v1"})
-    assert fujisaki.status == 200 and fujisaki.headers["x-kokoro-prosody"] == "G"
-    assert engine.prosodies == ["G", "G", "G"]
-    # G on another voice, and Arthur's Fujisaki, still need the torch graph.
+    # The retired fujisaki-v1 value is no longer accepted.
+    retired = handle_speak(
+        engine, {"text": "hello", "voice": "drew", "prosody": "fujisaki-v1"}
+    )
+    assert retired.status == 400
+    assert retired.json()["error"] == "prosody is not supported"
+    assert engine.prosodies == ["G", "G"]
+    # G on another voice still needs the torch graph.
     arthur = handle_speak(engine, {"text": "hello", "voice": "arthur", "prosody": "G"})
     assert arthur.status == 400
     assert arthur.json()["error"] == "prosody G needs KOKORO_RUNTIME=torch"
-    arthur_fujisaki = handle_speak(
-        engine, {"text": "hello", "voice": "arthur", "prosody": "fujisaki-v1"}
-    )
-    assert arthur_fujisaki.status == 400
-    assert arthur_fujisaki.json()["error"] == "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
-    # Fujisaki is Arthur-only: a leftover request for Heart or Walter
-    # renders stock on ONNX and reports no Fujisaki prosody.
-    heart = handle_speak(engine, {"text": "hello", "voice": "af_heart", "prosody": "fujisaki-v1"})
+    # Heart and Walter render stock and report no prosody header.
+    heart = handle_speak(engine, {"text": "hello", "voice": "af_heart"})
     assert heart.status == 200
     assert "x-kokoro-prosody" not in heart.headers
-    sowell = handle_speak(engine, {"text": "hello", "voice": "am_sowell", "prosody": "fujisaki-v1"})
+    sowell = handle_speak(engine, {"text": "hello", "voice": "am_sowell"})
     assert sowell.status == 200
     assert "x-kokoro-prosody" not in sowell.headers
     unknown = handle_speak(engine, {"text": "hello", "prosody": "Z"})
     assert unknown.status == 400 and unknown.json()["error"] == "prosody is not supported"
-    assert engine.prosodies == ["G", "G", "G", "", ""]
+    assert engine.prosodies == ["G", "G", "", ""]
 
 
 def test_drew_without_weights_is_a_503_the_worker_reads_as_unavailable() -> None:

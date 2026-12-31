@@ -31,10 +31,6 @@ import {
   arthurProsodyField,
   arthurTakeMismatch,
 } from "@/lib/tts/arthur-voice";
-import {
-  KOKORO_FUJISAKI_CPU_BLOCKED,
-  kokoroFujisakiCpuBlocked,
-} from "@/lib/tts/kokoro-fujisaki";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
 import { fetchKokoroUntilReady } from "@/lib/tts/kokoro-busy";
@@ -48,9 +44,7 @@ async function onePiece(
 ): Promise<KokoroTake> {
   const token = process.env.ARTHUR_TOKEN?.trim() || "";
   if (arthurProsodyCpuBlocked()) {
-    throw new Error(
-      kokoroFujisakiCpuBlocked() ? KOKORO_FUJISAKI_CPU_BLOCKED : ARTHUR_PROSODY_CPU_BLOCKED
-    );
+    throw new Error(ARTHUR_PROSODY_CPU_BLOCKED);
   }
   const speed =
     typeof input.speed === "number" && Number.isFinite(input.speed) && input.speed > 0
@@ -96,11 +90,6 @@ async function onePiece(
   if (spoken !== ARTHUR_PROVIDER_VOICE_ID) {
     throw new Error(
       "Arthur endpoint did not confirm the Arthur voice. The audio was not stored."
-    );
-  }
-  if (arthurProsodyField() === "fujisaki-v1" && res.headers.get("x-kokoro-prosody") !== "fujisaki-v1") {
-    throw new Error(
-      "Arthur endpoint did not apply Fujisaki prosody. The audio was not stored."
     );
   }
   if (arthurProsodyField() === "G" && res.headers.get("x-kokoro-prosody") !== "G") {
