@@ -11,8 +11,9 @@ import "./globals.css";
 const cormorantGaramond = Cormorant_Garamond({
   variable: "--font-cormorant-garamond",
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
-  style: ["normal", "italic"],
+  weight: ["300", "400", "500"],
+  style: ["normal"],
+  display: "swap",
 });
 
 // Next 16.4.3+ encodes Google's extensionless /l/font?kit= URLs. On 16.1.6
@@ -20,7 +21,8 @@ const cormorantGaramond = Cormorant_Garamond({
 const inter = Inter({
   variable: "--font-inter",
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
+  weight: ["300", "400", "500"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
