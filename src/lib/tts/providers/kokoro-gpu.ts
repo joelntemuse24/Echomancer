@@ -61,14 +61,33 @@ import type { SynthesizeResult } from "@/lib/tts/types";
  *
  * `cold` means the pool is not serving yet, which is the ordinary case for a
  * book that starts before the GPU is up. It is not an error the book sees.
+ * `busy` is a temporary 429, and `cancelled` is a wait cut short by its own
+ * clock rather than a provider fault. Neither is a hard L4 miss.
  */
 export class KokoroGpuUnavailableError extends Error {
   readonly cold: boolean;
-  constructor(message: string, options?: { cold?: boolean }) {
+  readonly busy: boolean;
+  readonly cancelled: boolean;
+  constructor(
+    message: string,
+    options?: { cold?: boolean; busy?: boolean; cancelled?: boolean }
+  ) {
     super(message);
     this.name = "KokoroGpuUnavailableError";
     this.cold = options?.cold === true;
+    this.busy = options?.busy === true;
+    this.cancelled = options?.cancelled === true;
   }
+}
+
+function abortLike(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const named = err as { name?: string; code?: string };
+  return (
+    named.name === "AbortError" ||
+    named.name === "TimeoutError" ||
+    named.code === "ABORT_ERR"
+  );
 }
 
 /** L4 endpoint. Unset means the feature is off, which is the default. */
@@ -288,7 +307,16 @@ export async function synthesizeKokoroGpu(input: {
   // joins that request instead of posting a second input that Modal would
   // still render after this caller stopped waiting.
   if (input.sectionIndex === 0 || input.sectionIndex == null) {
-    await joinKokoroGpuWarm(input.signal);
+    try {
+      await joinKokoroGpuWarm(input.signal);
+    } catch (err) {
+      if (abortLike(err)) {
+        throw new KokoroGpuUnavailableError("Kokoro L4 warm wait aborted", {
+          cancelled: true,
+        });
+      }
+      throw err;
+    }
   }
   const speed = kokoroSpeedForRequest(input.providerId, input.speed);
   const prosody =
@@ -367,6 +395,11 @@ async function oneGpuPiece(opts: {
   try {
     response = await speakGpuOnce(opts, init);
   } catch (err) {
+    if (abortLike(err)) {
+      throw new KokoroGpuUnavailableError("Kokoro L4 request aborted", {
+        cancelled: true,
+      });
+    }
     throw new KokoroGpuUnavailableError(
       `Kokoro L4 request failed: ${err instanceof Error ? err.message : String(err)}`
     );
@@ -374,7 +407,7 @@ async function oneGpuPiece(opts: {
   if (response.status === 429) {
     // Busy is not a hard failure: the caller waits for a fleet slot and
     // tries the L4 again rather than spilling this section back to CPU.
-    throw new KokoroGpuUnavailableError("Kokoro L4 is busy");
+    throw new KokoroGpuUnavailableError("Kokoro L4 is busy", { busy: true });
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
@@ -454,11 +487,38 @@ async function oneGpuPiece(opts: {
 
 type GpuFlight = {
   promise: Promise<Response>;
+  retainTimer?: ReturnType<typeof setTimeout>;
 };
 
 const gpuSpeakFlights = new Map<string, GpuFlight>();
 
+/** How long a completed flight waits for a cancelled waiter's retry to join. */
+export const KOKORO_GPU_FLIGHT_RETAIN_MS = 5 * 60_000;
+
+function unrefRetainTimer(timer: ReturnType<typeof setTimeout>): void {
+  try {
+    const candidate = timer as { unref?: unknown };
+    if (typeof candidate.unref === "function") {
+      (candidate.unref as () => void).call(timer);
+    }
+  } catch {
+    // A fake or exotic timer without unref still expires the entry.
+  }
+}
+
+function dropGpuFlight(key: string, flight: GpuFlight): void {
+  if (gpuSpeakFlights.get(key) !== flight) return;
+  gpuSpeakFlights.delete(key);
+  if (flight.retainTimer) {
+    clearTimeout(flight.retainTimer);
+    flight.retainTimer = undefined;
+  }
+}
+
 export function resetKokoroGpuSpeakFlightsForTests(): void {
+  for (const flight of gpuSpeakFlights.values()) {
+    if (flight.retainTimer) clearTimeout(flight.retainTimer);
+  }
   gpuSpeakFlights.clear();
 }
 
@@ -496,7 +556,9 @@ async function speakGpuOnce(
   const flight =
     existing ??
     startGpuSpeakFlight(opts, init, key);
-  return waitForGpuResponse(flight.promise, opts.signal);
+  return waitForGpuResponse(flight.promise, opts.signal, () => {
+    if (key) dropGpuFlight(key, flight);
+  });
 }
 
 function startGpuSpeakFlight(
@@ -534,12 +596,22 @@ function startGpuSpeakFlight(
   const flight: GpuFlight = { promise };
   if (key) {
     gpuSpeakFlights.set(key, flight);
+    // A failed flight is removed so the next call posts again. A successful
+    // flight is removed when a waiter delivers it; if every waiter was
+    // cancelled first, the completed take stays here for a bounded window so
+    // the retry can join it, then expires so the buffered audio is not pinned
+    // for the life of the worker.
     void promise.then(
       () => {
-        if (gpuSpeakFlights.get(key) === flight) gpuSpeakFlights.delete(key);
+        if (gpuSpeakFlights.get(key) !== flight) return;
+        const timer = setTimeout(() => {
+          dropGpuFlight(key, flight);
+        }, KOKORO_GPU_FLIGHT_RETAIN_MS);
+        unrefRetainTimer(timer);
+        flight.retainTimer = timer;
       },
       () => {
-        if (gpuSpeakFlights.get(key) === flight) gpuSpeakFlights.delete(key);
+        dropGpuFlight(key, flight);
       }
     );
   }
@@ -548,9 +620,15 @@ function startGpuSpeakFlight(
 
 function waitForGpuResponse(
   promise: Promise<Response>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onDelivered?: () => void
 ): Promise<Response> {
-  if (!signal) return promise.then((response) => response.clone());
+  if (!signal) {
+    return promise.then((response) => {
+      onDelivered?.();
+      return response.clone();
+    });
+  }
   if (signal.aborted) {
     return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
   }
@@ -562,6 +640,8 @@ function waitForGpuResponse(
     promise.then(
       (response) => {
         signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) return;
+        onDelivered?.();
         resolve(response.clone());
       },
       (err) => {

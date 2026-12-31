@@ -202,6 +202,140 @@ describe("processTakehomeTick", () => {
     expect(fake.calls.length).toBeGreaterThan(0);
   });
 
+  it("reclaims in the same wave when extract completes between the upload read and park", async () => {
+    await seedTakehomeJob();
+    const uploads = await import("@/lib/turso/uploads");
+    const read = uploads.getUploadByStoragePath;
+    vi.spyOn(uploads, "getUploadByStoragePath").mockImplementationOnce(async (path) => {
+      const row = await read(path);
+      return row && { ...row, status: "extracting" };
+    });
+    const fake = await useProvider();
+    const { processTakehomeTick, takehomeWaveAfterTick } = await import("@/lib/tts/process-job");
+    expect(takehomeWaveAfterTick(await processTakehomeTick(JOB_ID))).toBe("again");
+    await processTakehomeTick(JOB_ID);
+    expect(fake.calls.length).toBeGreaterThan(0);
+  });
+
+  it("requeues a stale extracting read when the upload is ready and the wake already ran", async () => {
+    await seedTakehomeJob();
+    const uploads = await import("@/lib/turso/uploads");
+    const read = uploads.getUploadByStoragePath;
+    let identity: unknown = null;
+    const spy = vi.spyOn(uploads, "getUploadByStoragePath").mockImplementation(async (path) => {
+      if (identity === null) {
+        identity = path;
+        const row = await read(path);
+        return row && { ...row, status: "extracting" };
+      }
+      if (path === identity) throw new Error("transient upload read failure");
+      return read(path);
+    });
+    const { releaseWaitingTakehomesForUpload } = await import(
+      "@/lib/jobs/release-waiting-takehomes"
+    );
+    try {
+      // The extract wake has already seen a processing row and could not
+      // queue it. The tick must not park it behind that lost wake.
+      await releaseWaitingTakehomesForUpload(UPLOAD_ID_A);
+      const fake = await useProvider();
+      const { processTakehomeTick, takehomeWaveAfterTick } = await import(
+        "@/lib/tts/process-job"
+      );
+      expect(takehomeWaveAfterTick(await processTakehomeTick(JOB_ID))).toBe("again");
+      spy.mockRestore();
+      await processTakehomeTick(JOB_ID);
+      expect(fake.calls.length).toBeGreaterThan(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("requeues a stale extracting read when the upload failed", async () => {
+    await seedTakehomeJob();
+    await execute(
+      `UPDATE uploads SET status = 'failed', error_message = 'damaged archive' WHERE id = ?`,
+      [UPLOAD_ID_A]
+    );
+    const uploads = await import("@/lib/turso/uploads");
+    const read = uploads.getUploadByStoragePath;
+    let pathToFail: string | null = null;
+    const spy = vi.spyOn(uploads, "getUploadByStoragePath").mockImplementation(async (path) => {
+      if (pathToFail === null) {
+        pathToFail = path;
+        const row = await read(path);
+        return row && { ...row, status: "extracting" };
+      }
+      if (path === pathToFail) throw new Error("transient upload read failure");
+      return read(path);
+    });
+    try {
+      const { processTakehomeTick, takehomeWaveAfterTick } = await import(
+        "@/lib/tts/process-job"
+      );
+      expect(takehomeWaveAfterTick(await processTakehomeTick(JOB_ID))).toBe("again");
+      spy.mockRestore();
+      const next = await processTakehomeTick(JOB_ID);
+      expect(next.done).toBe(true);
+      const row = await jobRow(JOB_ID);
+      expect(row?.status).toBe("failed");
+      expect(row?.error_message).toContain("damaged archive");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("requeues when extract settles while the tick is paused before parking", async () => {
+    await seedTakehomeJob();
+    const uploads = await import("@/lib/turso/uploads");
+    const read = uploads.getUploadByStoragePath;
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let first = true;
+    const spy = vi.spyOn(uploads, "getUploadByStoragePath").mockImplementation(async (path) => {
+      if (first) {
+        first = false;
+        const row = await read(path);
+        entered();
+        await gate;
+        return row && { ...row, status: "extracting" };
+      }
+      return read(path);
+    });
+    try {
+      const fake = await useProvider();
+      const { processTakehomeTick, takehomeWaveAfterTick } = await import(
+        "@/lib/tts/process-job"
+      );
+      const tick = processTakehomeTick(JOB_ID);
+      await enteredPromise;
+      await execute(
+        `UPDATE uploads SET status = 'ready', char_count = 4800 WHERE id = ?`,
+        [UPLOAD_ID_A]
+      );
+      const { releaseWaitingTakehomesForUpload } = await import(
+        "@/lib/jobs/release-waiting-takehomes"
+      );
+      expect(await releaseWaitingTakehomesForUpload(UPLOAD_ID_A)).toEqual({
+        queued: 0,
+        failed: 0,
+      });
+      release();
+      expect(takehomeWaveAfterTick(await tick)).toBe("again");
+      await processTakehomeTick(JOB_ID);
+      expect(fake.calls.length).toBeGreaterThan(0);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  });
+
   it("returns a deferred wave on the first tick instead of spinning", async () => {
     await seedTakehomeJob();
     await execute(

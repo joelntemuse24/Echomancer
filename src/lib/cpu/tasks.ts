@@ -501,6 +501,28 @@ export async function cancelUnclaimedCpuTask(id: string, kind: CpuTaskKind): Pro
   );
 }
 
+/**
+ * Retire text-prep rows created by the removed Modal prep path before a
+ * local build publishes. The old container checks its row lease right
+ * before its unconditional final PUT, so clearing the claim fences a late
+ * writer. A row already done wrote its result before this call; the caller
+ * loads that stored result instead of overwriting it.
+ */
+export async function fenceLegacyPrepTasksForJob(jobId: string): Promise<void> {
+  await ensureCpuTaskTable();
+  await execute(
+    `UPDATE cpu_tasks SET
+       status = 'cancelled',
+       owner_token = NULL,
+       lease_expires_at = NULL,
+       error_message = COALESCE(error_message, 'legacy prep fenced'),
+       finished_at = COALESCE(finished_at, unixepoch()),
+       updated_at = unixepoch()
+     WHERE job_id = ? AND kind = 'prep' AND status IN ('queued', 'claimed')`,
+    [jobId]
+  );
+}
+
 export async function cancelCpuTasksForJob(jobId: string): Promise<void> {
   await ensureCpuTaskTable();
   await execute(
