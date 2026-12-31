@@ -2788,7 +2788,7 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
 | Plan id | Monthly hours | Studio | Price |
 |---------|---------------|--------|-------|
 | `standard` (default) | 25 | No | Free |
-| `go` | 100 | No | €8 / $8 |
+| `go` | 120 | No | €8 / $8 |
 | `premium` | Unlimited (`null`) | Yes (when `NEXT_PUBLIC_STUDIO_ENABLED=true`) | €16 / $16 |
 
 - `resolvePlan()` returns the active plan from `users.plan_id` /

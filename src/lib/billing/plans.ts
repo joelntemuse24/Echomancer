@@ -27,7 +27,7 @@ export const PLANS: Record<PlanId, Plan> = {
   go: {
     id: "go",
     name: "Go",
-    monthlyHours: 100,
+    monthlyHours: 120,
     studio: false,
   },
   premium: {
