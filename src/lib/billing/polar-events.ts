@@ -3,16 +3,24 @@ import { planForProductId, type PaidPlanId } from "@/lib/billing/polar";
 /**
  * One snapshot of a user's plan state, already mapped from a Polar delivery.
  * The store applies these without knowing which provider sent them: `set`
- * grants or refreshes the plan, `hold` keeps the stored plan and only
- * updates the flags, and `clear` removes the paid plan. `cancelAt` being
- * `undefined` means "not carried by this event, keep the stored value";
- * `null` clears a scheduled cancellation.
+ * grants or refreshes the plan, `hold` keeps the stored plan and renewal
+ * (granting nothing when none is stored yet) and only updates the status,
+ * cancellation and payment-failure flags, and `clear` removes the paid
+ * plan. `cancelAt` being `undefined` means "not carried by this event, keep
+ * the stored value"; `null` clears a scheduled cancellation.
  */
 export interface SubscriptionState {
   /** The webhook-id header: the unique id of this delivery. */
   eventId: string;
   /** Event time in unix milliseconds, from the payload timestamp. */
   eventAt: number;
+  /**
+   * The subscription's own `modified_at` in unix milliseconds, when the
+   * payload carries it. Polar sends a `subscription.updated` beside each
+   * lifecycle event and events generated together can share one payload
+   * timestamp, so the store orders by this clock when present.
+   */
+  modifiedAt?: number | null;
   /** The app user id (`customer.external_id` at checkout), when carried. */
   userId: string | null;
   /** The Polar customer id. */
@@ -85,7 +93,16 @@ function fromSubscription(
   // end of access is `ends_at`, falling back to the period end.
   const scheduledCancelAt = cancelAtPeriodEnd ? endsAt ?? renewsAt : null;
 
-  const base = { eventId, eventAt, userId, customerId, subscriptionId, planId, renewsAt };
+  const base = {
+    eventId,
+    eventAt,
+    modifiedAt: asTimestampMs(data.modified_at),
+    userId,
+    customerId,
+    subscriptionId,
+    planId,
+    renewsAt,
+  };
 
   if (type === "subscription.revoked") {
     return {

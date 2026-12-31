@@ -62,6 +62,7 @@ function subscriptionPayload(
     customerId?: string;
     externalId?: string | null;
     subscriptionId?: string;
+    modifiedAtMs?: number | null;
   } = {}
 ) {
   const atMs = opts.atMs ?? BASE_MS;
@@ -72,6 +73,8 @@ function subscriptionPayload(
     api_version: "2026-10",
     data: {
       id: opts.subscriptionId ?? SUBSCRIPTION,
+      modified_at:
+        opts.modifiedAtMs == null ? null : new Date(opts.modifiedAtMs).toISOString(),
       status: opts.status ?? "active",
       current_period_start: new Date(atMs).toISOString(),
       current_period_end: new Date(opts.periodEndMs ?? atMs + 86_400_000).toISOString(),
@@ -273,6 +276,110 @@ describe("POST /api/billing/webhook", () => {
     );
     expect(await getBillingAccount(USER)).toMatchObject({
       planId: "go", renewsAt: (BASE_MS + 2 * 86_400_000) / 1000, paymentFailed: false,
+    });
+  });
+
+  it("applies an active recovery delivered at the same timestamp as past_due", async () => {
+    const atMs = BASE_MS + 1000;
+    await deliver(subscriptionPayload("subscription.active"));
+    await deliver(subscriptionPayload("subscription.past_due", { status: "past_due", atMs }));
+    expect(await getBillingAccount(USER)).toMatchObject({
+      status: "past_due", paymentFailed: true,
+    });
+    await deliver(
+      subscriptionPayload("subscription.active", {
+        atMs,
+        periodEndMs: BASE_MS + 2 * 86_400_000,
+      })
+    );
+    expect(await getBillingAccount(USER)).toMatchObject({
+      planId: "go",
+      renewsAt: (BASE_MS + 2 * 86_400_000) / 1000,
+      status: "active",
+      paymentFailed: false,
+      cancelAt: null,
+    });
+  });
+
+  it("does not let a stale past_due at the same or an older timestamp regress a recovery", async () => {
+    const atMs = BASE_MS + 1000;
+    await deliver(subscriptionPayload("subscription.active"));
+    await deliver(subscriptionPayload("subscription.past_due", { status: "past_due", atMs }));
+    await deliver(subscriptionPayload("subscription.active", { atMs }));
+    expect(await getBillingAccount(USER)).toMatchObject({ status: "active", paymentFailed: false });
+    // Same timestamp, delivered after the recovery: still the stale snapshot.
+    await deliver(subscriptionPayload("subscription.past_due", { status: "past_due", atMs }));
+    expect(await getBillingAccount(USER)).toMatchObject({ status: "active", paymentFailed: false });
+    // An older timestamp cannot regress it either.
+    await deliver(
+      subscriptionPayload("subscription.past_due", { status: "past_due", atMs: BASE_MS + 500 })
+    );
+    expect(await getBillingAccount(USER)).toMatchObject({ status: "active", paymentFailed: false });
+  });
+
+  it("applies an uncancel delivered at the same timestamp as a period-end cancellation", async () => {
+    const atMs = BASE_MS + 1000;
+    const endMs = BASE_MS + 86_400_000;
+    await deliver(subscriptionPayload("subscription.active"));
+    await deliver(
+      subscriptionPayload("subscription.canceled", { atMs, cancelAtPeriodEnd: true, endsAtMs: endMs })
+    );
+    expect(await getBillingAccount(USER)).toMatchObject({ cancelAt: endMs / 1000 });
+    await deliver(subscriptionPayload("subscription.uncanceled", { atMs }));
+    expect(await getBillingAccount(USER)).toMatchObject({
+      planId: "go", status: "active", cancelAt: null, paymentFailed: false,
+    });
+  });
+
+  it("does not let a stale period-end cancellation at the same or an older timestamp regress an uncancel", async () => {
+    const atMs = BASE_MS + 1000;
+    const endMs = BASE_MS + 86_400_000;
+    await deliver(subscriptionPayload("subscription.active"));
+    await deliver(
+      subscriptionPayload("subscription.canceled", { atMs, cancelAtPeriodEnd: true, endsAtMs: endMs })
+    );
+    await deliver(subscriptionPayload("subscription.uncanceled", { atMs }));
+    expect(await getBillingAccount(USER)).toMatchObject({ cancelAt: null });
+    // Same timestamp, delivered after the uncancel: still the stale snapshot.
+    await deliver(
+      subscriptionPayload("subscription.canceled", { atMs, cancelAtPeriodEnd: true, endsAtMs: endMs })
+    );
+    expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", cancelAt: null });
+    // An older timestamp cannot regress it either.
+    await deliver(
+      subscriptionPayload("subscription.canceled", {
+        atMs: BASE_MS + 500,
+        cancelAtPeriodEnd: true,
+        endsAtMs: endMs,
+      })
+    );
+    expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", cancelAt: null });
+  });
+
+  it("orders same-timestamp snapshots by modified_at when the payloads carry it", async () => {
+    const endSec = (BASE_MS + 86_400_000) / 1000;
+    await deliver(subscriptionPayload("subscription.active", { modifiedAtMs: BASE_MS }));
+    // Same payload timestamp, but the past-due snapshot was modified later:
+    // the clock decides, so the genuine failure lands despite its lower rank.
+    await deliver(
+      subscriptionPayload("subscription.past_due", {
+        status: "past_due",
+        modifiedAtMs: BASE_MS + 500,
+      })
+    );
+    expect(await getBillingAccount(USER)).toMatchObject({
+      status: "past_due", paymentFailed: true, renewsAt: endSec,
+    });
+    // An active snapshot modified before the past-due one is stale, even
+    // though it arrives afterwards and would win a same-clock tie-break.
+    await deliver(
+      subscriptionPayload("subscription.active", {
+        modifiedAtMs: BASE_MS + 250,
+        periodEndMs: BASE_MS + 2 * 86_400_000,
+      })
+    );
+    expect(await getBillingAccount(USER)).toMatchObject({
+      status: "past_due", paymentFailed: true, renewsAt: endSec,
     });
   });
 

@@ -38,6 +38,7 @@ function payload(
     endsAtMs?: number | null;
     externalId?: string | null;
     metadataUserId?: string;
+    modifiedAtMs?: number | null;
   } = {}
 ) {
   return {
@@ -46,6 +47,12 @@ function payload(
     api_version: "2026-10",
     data: {
       id: SUBSCRIPTION,
+      modified_at:
+        opts.modifiedAtMs === undefined
+          ? null
+          : opts.modifiedAtMs === null
+            ? null
+            : new Date(opts.modifiedAtMs).toISOString(),
       status: opts.status ?? "active",
       current_period_start: new Date(opts.atMs ?? AT_MS).toISOString(),
       current_period_end: new Date(opts.periodEndMs ?? PERIOD_END_MS).toISOString(),
@@ -165,6 +172,12 @@ describe("subscription events", () => {
   it("uses the payload event id when no delivery id is passed", () => {
     const event = { ...payload("subscription.active"), event_id: "evt_from_body" };
     expect(subscriptionStateFromPolarEvent(event)).toMatchObject({ eventId: "evt_from_body" });
+  });
+
+  it("carries the subscription modified_at as the ordering clock", () => {
+    expect(state(payload("subscription.active", { modifiedAtMs: AT_MS + 500 })))
+      .toMatchObject({ eventAt: AT_MS, modifiedAt: AT_MS + 500 });
+    expect(state(payload("subscription.active"))).toMatchObject({ modifiedAt: null });
   });
 
   it("renews on cycled with the new period end", () => {

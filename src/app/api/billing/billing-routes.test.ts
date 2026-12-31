@@ -18,6 +18,7 @@ const portalUrl = "https://billing.polar.test/portal";
 const scenario = {
   subscriptions: [] as { id: string; status: string }[],
   portalMissing: false,
+  portalMissingForCustomerId: false,
 };
 
 const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: string }) => {
@@ -33,7 +34,14 @@ const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: 
     return Response.json({ id: "checkout-test", url: checkoutUrl });
   }
   if (url.includes("/v1/customer-sessions/") && method === "POST") {
-    if (scenario.portalMissing) {
+    const body = (() => {
+      try {
+        return JSON.parse(init?.body ?? "{}") as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    })();
+    if (scenario.portalMissing || (scenario.portalMissingForCustomerId && body.customer_id)) {
       return Response.json({ detail: "Customer not found" }, { status: 404 });
     }
     return Response.json({ customer_portal_url: portalUrl });
@@ -54,6 +62,7 @@ beforeEach(async () => {
   vi.resetAllMocks();
   scenario.subscriptions = [];
   scenario.portalMissing = false;
+  scenario.portalMissingForCustomerId = false;
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
   vi.stubEnv("POLAR_PRODUCT_GO", GO_PRODUCT);
@@ -130,6 +139,29 @@ describe("POST /api/billing/checkout", () => {
     expect(await (await startCheckout()).json()).toEqual({ url: portalUrl });
     expect(callsTo("/v1/checkouts/")).toHaveLength(0);
     expect(callsTo("/v1/customer-sessions/")).toHaveLength(1);
+  });
+
+  it("retries the portal by external customer id when Polar 404s the stored customer id", async () => {
+    await seedUser("polar-customer-stale");
+    scenario.subscriptions = [{ id: "sub-live", status: "active" }];
+    scenario.portalMissingForCustomerId = true;
+    expect(await (await startCheckout()).json()).toEqual({ url: portalUrl });
+    expect(callsTo("/v1/customer-sessions/")).toHaveLength(2);
+    expect(postedBody("/v1/customer-sessions/")).toMatchObject({
+      external_customer_id: USER,
+      return_url: "http://localhost:3000/pricing",
+    });
+    expect(postedBody("/v1/customer-sessions/")).not.toHaveProperty("customer_id");
+  });
+
+  it("returns NO_BILLING_ACCOUNT when Polar has no customer for the live subscription's portal session", async () => {
+    await seedUser("polar-customer-1");
+    scenario.subscriptions = [{ id: "sub-live", status: "active" }];
+    scenario.portalMissing = true;
+    const response = await startCheckout();
+    expect(response.status).toBe(400);
+    expect(await response.clone().json()).toMatchObject({ code: "NO_BILLING_ACCOUNT" });
+    expect(callsTo("/v1/checkouts/")).toHaveLength(0);
   });
 });
 

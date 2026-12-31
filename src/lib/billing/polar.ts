@@ -119,7 +119,17 @@ export function missingPolarCustomer(error: unknown): boolean {
 
 export function billingApiError(error: unknown): AppError {
   if (error instanceof AppError) return error;
-  console.error("[billing] Billing request failed");
+  // Log only the error name and provider status: never the message, body or
+  // any credential-bearing detail a provider error might carry.
+  const name = error instanceof Error ? error.name : "UnknownError";
+  const status =
+    error && typeof error === "object"
+      ? (error as { statusCode?: unknown; status?: unknown }).statusCode ??
+        (error as { status?: unknown }).status
+      : undefined;
+  console.error(
+    `[billing] Billing request failed (${name}${typeof status === "number" ? ` status=${status}` : ""})`
+  );
   return new AppError("BILLING_UNAVAILABLE", "Billing isn't available right now. Try again.", 502);
 }
 

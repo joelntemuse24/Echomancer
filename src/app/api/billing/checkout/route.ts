@@ -18,6 +18,10 @@ export const runtime = "nodejs";
 
 const bodySchema = z.object({ plan: z.enum(PAID_PLAN_IDS) });
 
+function noBillingAccount() {
+  return new AppError("NO_BILLING_ACCOUNT", "Choose a plan to set up billing.", 400);
+}
+
 export async function POST(request: NextRequest) {
   try {
     const session = await requireSession(request);
@@ -42,11 +46,30 @@ export async function POST(request: NextRequest) {
       if (!missingPolarCustomer(error)) throw error;
     }
     if (live) {
-      const url = await createCustomerPortalUrl({
-        userId: session.userId,
-        customerId: account.customerId,
-        returnUrl: `${origin}/pricing`,
-      });
+      // A live subscription was just found by external customer id, so a
+      // 404 for the stored customer id means that id is stale rather than
+      // that no customer exists: retry once by external customer id. Still
+      // missing there is the portal route's NO_BILLING_ACCOUNT, not a 502.
+      let url: string;
+      try {
+        url = await createCustomerPortalUrl({
+          userId: session.userId,
+          customerId: account.customerId,
+          returnUrl: `${origin}/pricing`,
+        });
+      } catch (error) {
+        if (!missingPolarCustomer(error)) throw error;
+        try {
+          url = await createCustomerPortalUrl({
+            userId: session.userId,
+            customerId: null,
+            returnUrl: `${origin}/pricing`,
+          });
+        } catch (retryError) {
+          if (missingPolarCustomer(retryError)) throw noBillingAccount();
+          throw retryError;
+        }
+      }
       return NextResponse.json({ url });
     }
 

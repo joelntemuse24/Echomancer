@@ -180,13 +180,32 @@ const CAPTURE_GRANT = `billing_grant_plan_id = CASE WHEN ${LEGACY_GRANT} THEN pl
 
 export type ApplySubscriptionResult = "applied" | "duplicate" | "ignored" | "no_match";
 
-// Terminal and payment events take precedence over a plain snapshot that
-// carries the same timestamp.
+/**
+ * Lifecycle rank, used only to break a tie at the same ordering clock.
+ *
+ * Events generated together can share one clock value (Polar sends a
+ * `subscription.updated` beside each lifecycle event): a past-due and its
+ * active recovery, or a period-end cancellation and its uncancel, may
+ * carry identical timestamps, and deliveries can arrive out of order. The
+ * rank favours the later-lifecycle, recovered form — a clean active
+ * snapshot (recovery, uncancel, resume) outranks the degraded forms it
+ * replaces (past-due hold, scheduled cancellation, paused) — so whichever
+ * of the pair lands second, the recovered state is the one kept and a
+ * stale degraded snapshot cannot regress it. A terminal clear outranks
+ * even a clean snapshot, so a stale active cannot re-grant a revoked
+ * subscription at the same clock. When `modified_at` differs the clock
+ * decides first and this rank never applies, so a genuinely later
+ * past-due or cancellation still lands.
+ */
 function eventPriority(state: SubscriptionState): number {
-  if (state.kind === "clear") return 4;
-  if (state.paymentFailed) return 3;
-  if (state.kind === "set" && state.cancelAt != null) return 3;
-  if (state.kind === "set") return 2;
+  // Terminal/revoked clear: every `clear` except the resumable pause.
+  if (state.kind === "clear" && state.status !== "paused") return 5;
+  // Clean active/trialing snapshot: recovery, uncancel and resume all land
+  // here (no payment failure, no scheduled cancellation).
+  if (state.kind === "set" && !state.paymentFailed && state.cancelAt == null) return 4;
+  if (state.kind === "hold" && state.paymentFailed) return 3;
+  // Scheduled cancellation, and the paused clear a resume replaces.
+  if (state.kind === "set" || state.kind === "clear") return 2;
   return 1;
 }
 
@@ -202,7 +221,10 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
       [state.userId ?? state.customerId]
     );
     if (!owners.length) {
-      // Keep the delivery replayable: the account may be linked later.
+      // Do not keep the delivery in the ledger: it matched no account, and
+      // keeping it would make a later manual replay a "duplicate" even once
+      // the account is linked. The webhook route still acknowledges the
+      // delivery with 200, so Polar will not retry it on its own.
       await tx.execute(`DELETE FROM billing_events WHERE event_id = ?`, [state.eventId]);
       return "no_match";
     }
@@ -230,9 +252,16 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
       return "ignored";
     }
 
+    // Order by the subscription's own `modified_at` when the payload carries
+    // it, falling back to the payload timestamp. Two events generated
+    // together (a lifecycle event and its accompanying `subscription.updated`,
+    // or a failure and a same-moment recovery) can share a payload
+    // timestamp while their `modified_at` values still show which snapshot
+    // is newer; `billing_event_at` stores this ordering clock only.
+    const eventClock = state.modifiedAt ?? state.eventAt;
     const priority = eventPriority(state);
-    if (owner.eventAt !== null && state.eventAt < owner.eventAt) return "ignored";
-    if (owner.eventAt === state.eventAt && priority <= owner.eventPriority) return "ignored";
+    if (owner.eventAt !== null && eventClock < owner.eventAt) return "ignored";
+    if (owner.eventAt === eventClock && priority <= owner.eventPriority) return "ignored";
 
     const inherited = !switching && (owner.subscriptionId !== null || owner.eventAt !== null);
     const existingPlan = inherited ? owner.planId : null;
@@ -252,7 +281,7 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
          billing_subscription_id = ?, billing_status = ?, billing_cancel_at = ?, billing_payment_failed = ?,
          billing_event_at = ?, billing_event_priority = ? WHERE id = ?`,
       [planId, renewsAt, state.customerId, state.subscriptionId, state.status ?? (switching ? null : owner.status),
-        cancelAt, Number(paymentFailed), state.eventAt, priority, owner.userId]
+         cancelAt, Number(paymentFailed), eventClock, priority, owner.userId]
     );
     if (state.kind === "clear" && !isLiveSubscriptionStatus(state.status)) {
       await tx.execute(`INSERT OR IGNORE INTO billing_retired_subscriptions VALUES (?)`, [state.subscriptionId]);

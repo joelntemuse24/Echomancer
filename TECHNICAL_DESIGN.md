@@ -2810,6 +2810,14 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
   signed-in user id is the Polar external customer id), customer portal
   sessions, and subscription lifecycle webhooks (API version 2026-10;
   delivery ids are the `webhook-id` headers, deduped in `billing_events`).
+  Snapshot ordering (`applySubscriptionState`) uses the subscription's own
+  `modified_at` as the clock in `billing_event_at` when carried, else the
+  payload timestamp: lifecycle events and their accompanying
+  `subscription.updated` can share a payload timestamp. At an equal clock a
+  lifecycle rank breaks the tie — terminal clear, then a clean active
+  snapshot (recovery/uncancel/resume), then past-due, then scheduled
+  cancellation/paused — so a same-timestamp recovery or uncancel lands and
+  a stale degraded snapshot delivered after it cannot regress it.
 
 ### `src/lib/tts/premium.ts`
 
