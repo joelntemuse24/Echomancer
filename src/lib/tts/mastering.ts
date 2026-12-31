@@ -350,10 +350,7 @@ export function float32PeakLinear(samples: Float32Array): number {
   return peak;
 }
 
-/**
- * Reduce gain so a take with no limiter cannot clip. Same rule as the
- * Arthur fast encode.
- */
+/** Reduce gain so a take with no limiter cannot clip. */
 export function peakSafeGainDb(
   peak: number,
   gainDb: number,

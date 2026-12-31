@@ -6,8 +6,8 @@
  * A committed preview should sound like the books the picker leads to, so it
  * goes through `masterSectionBuffer`: the podcast chain for most voices
  * (spectral filters, the voice curve, loudness to the book target). Arthur
- * uses the same loudness-only encode as his book sections: gain toward the
- * catalog loudness, with no EQ, compressor, or limiter. The output is the
+ * uses the same light-curve encode as his book sections
+ * (`encodeKokoroWavFast` with chain `arthur`). The output is the
  * same 44.1 kHz mono MP3 a section is stored as; do not re-encode it.
  *
  * Run it where production masters (the `echomancer-cpu` image, BtbN

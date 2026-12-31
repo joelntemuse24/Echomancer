@@ -5,10 +5,11 @@
  * Modal CPU master). That pass sat on the opening-audio path. Live raw WAVs
  * sit around −24 to −26 LUFS, so a peak-only gain left the book about 8 LU
  * quieter than the rest of the catalog. This encode measures gated
- * integrated loudness from the PCM and applies the gain that lands the take
- * near −16.7 LUFS. Drew, Heart, and Walter also limit true peak to −1.5 dBTP
- * in that same ffmpeg pass. Arthur applies the gain only, and reduces it
- * when the lift would clip.
+ * integrated loudness from the PCM, applies the gain that lands the take
+ * near −16.7 LUFS, and limits true peak to −1.5 dBTP in the same single
+ * ffmpeg pass. Every Kokoro section uses this path so section 0 and
+ * section 1 match. Arthur runs its approved light curve first and measures
+ * loudness on that output.
  */
 
 import { spawn } from "node:child_process";
@@ -24,10 +25,9 @@ import {
 } from "@/lib/tts/mastering";
 
 /**
- * Gain target before the delivery encode. Drew, Heart, and Walter lose about
+ * Gain target before the limiter. Live Arthur and Drew takes lose about
  * 0.7 LU in the −1.5 dBTP limiter and the MP3 encode, so −16.0 lands the
- * delivery file around −16.7 LUFS. Arthur uses the same target and then
- * peak-limits the gain, with no limiter.
+ * delivery file around −16.7 LUFS.
  */
 export const KOKORO_FAST_TARGET_LUFS = -16.0;
 /** Near-silence is not lifted past this. Live takes need about +7 to +10 dB. */
@@ -103,23 +103,35 @@ export function kokoroFastEncodeAf(gainDb: number, targetTp: number): string {
 }
 
 /**
- * Reduce gain so the take cannot clip. Arthur's encode has no limiter.
+ * Approved Arthur light curve. It runs before the loudness gain. The
+ * compressor uses makeup 1, so the gain is measured on this output.
  */
-export function peakSafeGainDb(wav: Buffer, gainDb: number, targetTp: number): number {
-  const peak = wavPeakLinear(wav);
-  if (peak <= 0) return gainDb;
-  const ceiling = 10 ** (targetTp / 20);
-  const maxGain = 20 * Math.log10(ceiling / peak);
-  return Math.min(gainDb, maxGain);
-}
+export const ARTHUR_LIGHT_CURVE =
+  "equalizer=f=120:t=q:w=0.8:g=2.0,equalizer=f=260:t=q:w=1.2:g=-2.5,equalizer=f=3000:t=q:w=0.8:g=1.5,highshelf=f=7500:g=-2.0,acompressor=threshold=-20dB:ratio=2.2:attack=15:release=140:knee=6:makeup=1";
 
-/** Loudness gain only. No curve, compressor, or limiter. */
-export function arthurLoudnessEncodeAf(gainDb: number): string {
-  return `volume=${gainDb.toFixed(3)}dB`;
+/** Arthur curve, then the same gain and limiter as {@link kokoroFastEncodeAf}. */
+export function arthurLightEncodeAf(gainDb: number, targetTp: number): string {
+  return `${ARTHUR_LIGHT_CURVE},${kokoroFastEncodeAf(gainDb, targetTp)}`;
 }
 
 function ffmpegBin(env: NodeJS.ProcessEnv = process.env): string {
   return env.FFMPEG_PATH?.trim() || env.FFMPEG_BIN?.trim() || "ffmpeg";
+}
+
+/** Filtered 16-bit mono WAV. Null when ffmpeg fails. */
+async function renderAfWav(
+  src: string,
+  af: string,
+  dest: string,
+  env: NodeJS.ProcessEnv
+): Promise<Buffer | null> {
+  try {
+    await runFfmpeg(["-i", src, "-af", af, "-ac", "1", "-c:a", "pcm_s16le", dest], 30_000, env);
+    const curved = await readFile(dest);
+    return curved.length >= 44 ? curved : null;
+  } catch {
+    return null;
+  }
 }
 
 function runFfmpeg(args: string[], timeoutMs: number, env: NodeJS.ProcessEnv): Promise<void> {
@@ -166,7 +178,10 @@ export async function encodeKokoroWavFast(
     const arthur = chain === "arthur";
     let gainDb = loudnessGainDb(wav);
     if (arthur) {
-      gainDb = peakSafeGainDb(wav, gainDb, kokoroFastEncodeTargetTp());
+      const curved = await renderAfWav(src, ARTHUR_LIGHT_CURVE, path.join(dir, "curve.wav"), env);
+      if (!curved) return null;
+      // Measure after the curve. A gain from the raw WAV ships Arthur quiet.
+      gainDb = loudnessGainDb(curved);
     }
     const args = [
       "-i",
@@ -175,7 +190,7 @@ export async function encodeKokoroWavFast(
       "1",
       "-af",
       arthur
-        ? arthurLoudnessEncodeAf(gainDb)
+        ? arthurLightEncodeAf(gainDb, kokoroFastEncodeTargetTp())
         : kokoroFastEncodeAf(gainDb, kokoroFastEncodeTargetTp()),
       "-ar",
       String(MASTER_OUTPUT_SAMPLE_RATE),

@@ -121,12 +121,12 @@ describe("arthur voice", () => {
     expect(ARTHUR_PROSODY_CACHE_SUFFIX).toBe("-t8p");
     expect(ARTHUR_TRACK8_PROSODY).toBe("track8p");
     expect(ARTHUR_CACHE_VARIANT).toBe(
-      `arthur-kokoro82m-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-fastMp3-aloud1-t8p`
+      `arthur-kokoro82m-${ARTHUR_WEIGHTS_ID}-torch-speed1.000-g2plex1-fastMp3-alight2-t8p`
     );
     expect(ARTHUR_CACHE_VARIANT).not.toContain("style");
     expect(ARTHUR_CACHE_VARIANT).not.toContain("0.880");
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toContain(
-      "-onnx-speed1.000-g2plex1-fastMp3-aloud1-t8p"
+      "-onnx-speed1.000-g2plex1-fastMp3-alight2-t8p"
     );
     expect(arthurCacheIdentity({ KOKORO_RUNTIME: "onnx" })).toMatch(/-t8p$/);
     expect(takehomeCacheVariant("arthur", "arthur")).toBe(arthurCacheVariant());
