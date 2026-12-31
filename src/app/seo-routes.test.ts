@@ -24,6 +24,17 @@ describe("llms.txt", () => {
     expect(text).toContain("https://sonalit.io");
     expect(text).toContain("https://sonalit.io/pricing");
     expect(text).toContain("https://sonalit.io/pdf-to-audiobook");
+    for (const path of [
+      "/epub-to-audiobook",
+      "/kindle-to-audiobook",
+      "/docx-to-audiobook",
+      "/text-to-audiobook",
+      "/listen-to-pdfs",
+      "/read-along-audiobook",
+      "/clone-your-voice-audiobook",
+    ]) {
+      expect(text).toContain(`https://sonalit.io${path}`);
+    }
     expect(text).not.toMatch(/https:\/\/(www\.)?echomancer\.xyz\/(pdf|epub|kindle|pricing)/);
   });
 });
