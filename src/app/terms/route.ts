@@ -11,7 +11,7 @@ body{min-height:100vh;display:flex;align-items:center;justify-content:center;fon
 main{max-width:32rem;padding:2rem;text-align:center}
 h1{font-size:2.25rem;font-weight:300;letter-spacing:-0.02em;margin:0 0 1rem}
 p{margin:0;color:#a0a0a0;font-family:system-ui,sans-serif;font-size:0.95rem;line-height:1.6}
-a{color:#f5f5f5;text-decoration:underline;text-underline-offset:4px}
+a{color:#f5f5f5;text-decoration:underline;text-underline-offset:4px;display:inline-block;padding:.8rem 0;margin:-.8rem 0}
 </style>
 </head>
 <body><main><h1>This page is gone.</h1><p>The terms page has been retired. <a href="https://sonalit.io/">Return to Sonalit</a> or read our <a href="https://sonalit.io/privacy">privacy policy</a>.</p></main></body>

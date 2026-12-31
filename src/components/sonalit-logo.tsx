@@ -77,7 +77,9 @@ export function SonalitHomeLink({ className }: { className?: string }) {
       href="/"
       aria-label="Sonalit home"
       className={cn(
-        "inline-flex text-foreground transition-opacity hover:opacity-70",
+        // The 32px symbol sits in a 44px hit area: the negative margin keeps
+        // the glyph at the same place the 16px corner inset puts it.
+        "-m-1.5 inline-flex p-1.5 text-foreground transition-opacity hover:opacity-70",
         className
       )}
     >

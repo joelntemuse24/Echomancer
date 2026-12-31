@@ -98,12 +98,12 @@ export function RelatedLinks({
       >
         More ways to listen
       </h2>
-      <ul className="mt-4 space-y-2 text-[15px] leading-relaxed">
+      <ul className="mt-2 space-y-0 text-[15px] leading-relaxed">
         {links.map((link) => (
           <li key={link.href}>
             <Link
               href={link.href}
-              className="text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
+              className="inline-flex min-h-11 items-center text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
             >
               {link.label}
             </Link>

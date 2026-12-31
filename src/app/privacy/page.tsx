@@ -16,7 +16,7 @@ const sectionClass = "mt-12";
 const headingClass = "font-serif text-3xl tracking-tight";
 const bodyClass = "mt-4 space-y-4 text-[15px] leading-relaxed text-muted-foreground";
 const linkClass =
-  "text-foreground underline underline-offset-4 transition-colors hover:text-copper";
+  "tap-44 text-foreground underline underline-offset-4 transition-colors hover:text-copper";
 
 export default function PrivacyPage() {
   return (
