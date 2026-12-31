@@ -83,7 +83,7 @@ describe("pricing", () => {
     await show(null);
     expect(screen.getByRole("heading", { name: "Plans" })).toBeTruthy();
     expect(screen.getByText("25 hours of narration per month")).toBeTruthy();
-    expect(screen.getByText("100 hours of narration")).toBeTruthy();
+    expect(screen.getByText("120 hours of narration")).toBeTruthy();
     expect(screen.getByText("Unlimited")).toBeTruthy();
     expect(paidCard("Go").getByText("€8")).toBeTruthy();
     expect(paidCard("Premium").getByText("€16")).toBeTruthy();

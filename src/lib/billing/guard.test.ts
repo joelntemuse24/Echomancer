@@ -38,10 +38,10 @@ describe("refusalForBook", () => {
   it("names Go's own limit, not Standard's", () => {
     const refused = refusalForBook({
       plan: PLANS.go,
-      usage: usage(99.5),
+      usage: usage(119.5),
       charCount: ONE_HOUR,
     });
-    expect(refused?.limitHours).toBe(100);
+    expect(refused?.limitHours).toBe(120);
     expect(refused?.message).toContain("Go");
   });
 

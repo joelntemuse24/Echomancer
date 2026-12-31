@@ -85,7 +85,7 @@ library survives devices. A job belonging to another session responds 404.
 
 ### Plans
 
-Subscriptions are Standard (free, 25 narration hours/month), Go (€8/month, 100
+Subscriptions are Standard (free, 25 narration hours/month), Go (€8/month, 120
 hours), and Premium (€16/month, unlimited hours, Studio). Studio is also
 flag-gated behind `NEXT_PUBLIC_STUDIO_ENABLED=true` (default off). Signed-in
 users subscribe through Polar-hosted Checkout and use the Polar customer

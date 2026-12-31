@@ -31,7 +31,7 @@ Canonical site: https://sonalit.io
 ## Pricing
 
 - Standard: free, 25 hours of narration per month
-- Go: €8 per month, 100 hours of narration
+- Go: €8 per month, 120 hours of narration
 - Premium: €16 per month, unlimited narration and Studio
 
 ## Notes

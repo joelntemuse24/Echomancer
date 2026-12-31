@@ -95,7 +95,7 @@ export function organizationJsonLd() {
 
 /** Paid tiers advertised on the pricing page, in EUR per month. */
 export const PLAN_OFFERS = [
-  { name: "Go", price: "8", description: "100 hours of narration each month." },
+  { name: "Go", price: "8", description: "120 hours of narration each month." },
   { name: "Premium", price: "16", description: "Unlimited narration and Studio." },
 ] as const;
 

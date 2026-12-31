@@ -302,7 +302,7 @@ analytics, but do not let a `price_estimate` column become a usage counter.
 | Plan | Hours/month | Studio | Price |
 |---|---|---|---|
 | Standard | 25 | no | free |
-| Go | 100 | no | 8 EUR / 8 USD |
+| Go | 120 | no | 8 EUR / 8 USD |
 | Premium | unlimited presets | yes | 20 EUR / 20 USD |
 **Verification.**
 
