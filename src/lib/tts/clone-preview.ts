@@ -39,6 +39,7 @@ import {
   fishSpeedForRequest,
   initialNarrationSpeed,
 } from "@/lib/tts/narration-pace";
+import { fishModelSupportsProsodySpeed } from "@/lib/tts/providers/fish";
 import { narrationScriptForSynthesis } from "@/lib/tts/narration-script";
 import { toSpeakableText } from "@/lib/tts/speakable-text";
 import { PREVIEW_TEXT } from "@/lib/tts/preview-text";
@@ -101,10 +102,19 @@ export function clonePreviewEngine(_catalogVoiceId: string): ClonePreviewEngine 
   return "fish";
 }
 
+/** Fish's free tier rejects `prosody.speed`, so the request and key omit it. */
+export function clonePreviewSpeedForModel(
+  model: string | null | undefined,
+  speed: number | undefined
+): number | undefined {
+  return fishModelSupportsProsodySpeed(model) ? speed : undefined;
+}
+
 /** The script and speed a preview request resolves to. */
 export function planClonePreview(input: {
   catalogVoiceId: string;
   text: string;
+  model?: string | null;
   ttsOptions?: DeliveryUserInput | null;
 }): ClonePreviewPlan {
   // A clone's one-liner ignores delivery preferences; see
@@ -122,11 +132,14 @@ export function planClonePreview(input: {
   });
   return {
     script,
-    speed: fishSpeedForRequest(
-      initialNarrationSpeed({
-        catalogVoiceId: input.catalogVoiceId,
-        text: input.text,
-      })
+    speed: clonePreviewSpeedForModel(
+      input.model,
+      fishSpeedForRequest(
+        initialNarrationSpeed({
+          catalogVoiceId: input.catalogVoiceId,
+          text: input.text,
+        })
+      )
     ),
   };
 }
@@ -164,7 +177,7 @@ function keyInputFor(
     providerVoiceId: voice.providerVoiceId,
     model: voice.model,
     script: plan.script,
-    speed: plan.speed,
+    speed: clonePreviewSpeedForModel(voice.model, plan.speed),
   };
 }
 
@@ -486,7 +499,11 @@ function rememberedPreviewUrl(
   row: ClonedVoiceRow,
   nowSec: number
 ): { url: string } | "skip" | "probe" {
-  const plan = planClonePreview({ catalogVoiceId: voice.id, text: PREVIEW_TEXT });
+  const plan = planClonePreview({
+    catalogVoiceId: voice.id,
+    text: PREVIEW_TEXT,
+    model: voice.model,
+  });
   const candidates = clonePreviewLookupPaths(keyInputFor(voice, plan));
   const saved = row.preview_storage_path;
   if (saved && candidates.includes(saved)) {
@@ -533,7 +550,11 @@ export async function attachClonePreviewUrls<T extends ClonePreviewVoice>(
   });
 
   await mapPool(pending, Math.max(1, pending.length), async ({ voice, index, row }) => {
-    const plan = planClonePreview({ catalogVoiceId: voice.id, text: PREVIEW_TEXT });
+    const plan = planClonePreview({
+      catalogVoiceId: voice.id,
+      text: PREVIEW_TEXT,
+      model: voice.model,
+    });
     const located = await locateClonePreview(keyInputFor(voice, plan));
     if (located === "error") return;
     if (located === "miss") {

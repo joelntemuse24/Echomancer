@@ -117,6 +117,7 @@ describe("clone preview keys", () => {
     const plan = planClonePreview({
       catalogVoiceId: base.catalogVoiceId,
       text: PREVIEW_TEXT,
+      model: base.model,
     });
     const voice = {
       id: base.catalogVoiceId,
@@ -189,6 +190,7 @@ describe("GET /api/tts/live never stores a clone preview", () => {
     const plan = planClonePreview({
       catalogVoiceId: catalogIdForClone(clone.id),
       text: PREVIEW_TEXT,
+      model: clone.model,
     });
     const voice = {
       id: catalogIdForClone(clone.id),
@@ -205,6 +207,7 @@ describe("GET /api/tts/live never stores a clone preview", () => {
     const plan = planClonePreview({
       catalogVoiceId: catalogIdForClone(clone.id),
       text: PREVIEW_TEXT,
+      model: clone.model,
     });
     const legacy = legacyClonePreviewStoragePath({
       catalogVoiceId: catalogIdForClone(clone.id),
@@ -242,6 +245,7 @@ describe("GET /api/tts/clones/[id]/preview", () => {
     const plan = planClonePreview({
       catalogVoiceId: catalogIdForClone(clone.id),
       text: PREVIEW_TEXT,
+      model: clone.model,
     });
     const voice = {
       id: catalogIdForClone(clone.id),
@@ -270,6 +274,7 @@ describe("GET /api/tts/clones/[id]/preview", () => {
     const plan = planClonePreview({
       catalogVoiceId: catalogIdForClone(clone.id),
       text: PREVIEW_TEXT,
+      model: clone.model,
     });
     const legacy = legacyClonePreviewStoragePath({
       catalogVoiceId: catalogIdForClone(clone.id),
@@ -312,6 +317,7 @@ describe("GET /api/tts/clones/[id]/preview", () => {
     const plan = planClonePreview({
       catalogVoiceId: catalogIdForClone(clone.id),
       text: PREVIEW_TEXT,
+      model: clone.model,
     });
     const voice = {
       id: catalogIdForClone(clone.id),
@@ -334,6 +340,7 @@ describe("GET /api/tts/clones/[id]/preview", () => {
     const before = planClonePreview({
       catalogVoiceId: catalogIdForClone(clone.id),
       text: PREVIEW_TEXT,
+      model: clone.model,
     });
     const oldVoice = {
       id: catalogIdForClone(clone.id),

@@ -50,14 +50,18 @@ function fakeMp3(fill: number): Buffer {
   return bytes;
 }
 
-async function makeClone(userId = USER_A, fishVoiceId = "fish-ref-vdh") {
+async function makeClone(
+  userId = USER_A,
+  fishVoiceId = "fish-ref-vdh",
+  model = "s2.1-pro-free"
+) {
   const clone = await insertClonedVoice({
     id: CLONE_ID,
     userId,
     fishVoiceId,
     title: "Victor Davis Hanson",
     state: "trained",
-    model: "s2.1-pro-free",
+    model,
     sampleStoragePath: `clones/${CLONE_ID}/sample.wav`,
   });
   // The adapter loads the reference before it posts, so the sample has to exist
@@ -74,8 +78,12 @@ function voiceOf(clone: { id: string; fish_voice_id: string; model: string }) {
   };
 }
 
-function planFor(clone: { id: string }) {
-  return planClonePreview({ catalogVoiceId: catalogIdForClone(clone.id), text: PREVIEW_TEXT });
+function planFor(clone: { id: string; model: string }) {
+  return planClonePreview({
+    catalogVoiceId: catalogIdForClone(clone.id),
+    text: PREVIEW_TEXT,
+    model: clone.model,
+  });
 }
 
 async function putObject(storagePath: string, bytes: Buffer) {
@@ -235,6 +243,7 @@ describe("a cold clone GPU does not block the Fish preview", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("https://api.fish.audio/v1/tts");
     expect((calls[0]!.body as { reference_id?: string }).reference_id).toBe("fish-ref-vdh");
+    expect((calls[0]!.body as { prosody?: unknown }).prosody).toBeUndefined();
     expect(JSON.stringify(calls[0]!.body)).not.toMatch(/drama/i);
 
     const fishPath = fishKey(clone);
@@ -365,6 +374,71 @@ describe("a cold clone GPU does not block the Fish preview", () => {
     );
     expect(later.status).toBe(202);
     expect(calls.filter((call) => String(call.url).includes("fish.audio"))).toHaveLength(0);
+  });
+
+  it("sends Fish's preview speed only for a model that accepts it", async () => {
+    const free = await makeClone();
+    expect(planFor(free).speed).toBeUndefined();
+    const freeCalls = recordFetch(() => fishMp3(13)).calls;
+    const { bakeClonePreview } = await import("@/lib/tts/clone-preview-job");
+    expect((await bakeClonePreview(free.id)).status).toBe(200);
+    expect((freeCalls[0]!.body as { prosody?: unknown }).prosody).toBeUndefined();
+
+    await resetDatabase();
+    process.env.FISH_API_KEY = "test-key";
+    const paid = await makeClone(USER_A, "fish-ref-vdh", "s2-pro");
+    expect(planFor(paid).speed).toBe(0.85);
+    const paidCalls = recordFetch(() => fishMp3(14)).calls;
+    expect((await bakeClonePreview(paid.id)).status).toBe(200);
+    expect((paidCalls[0]!.body as { prosody?: unknown }).prosody).toEqual({
+      speed: 0.85,
+    });
+  });
+
+  it("resets an old terminal failure and ignores its stale preview path", async () => {
+    const clone = await makeClone();
+    process.env.WORKER_URL = "https://worker.test";
+    process.env.WORKER_SECRET = "worker-secret";
+    const stalePath = `previews/clones/${clone.id}/${"a".repeat(32)}.mp3`;
+    await putObject(stalePath, fakeMp3(2));
+    const future = Date.now() + 60 * 60 * 1000;
+    const { execute } = await import("@/lib/turso");
+    await execute(
+      `UPDATE cloned_voices
+       SET preview_bake_attempts = 3,
+           preview_bake_not_before = ?,
+           preview_bake_terminal = 1,
+           preview_bake_running_until = NULL,
+           preview_bake_target = NULL,
+           preview_storage_path = ?
+       WHERE id = ?`,
+      [future, stalePath, clone.id]
+    );
+    const { calls } = recordFetch(() => new Response("{}", { status: 202 }));
+
+    const { GET } = await route();
+    const res = await GET(await previewRequest("GET"), routeParams({ id: clone.id }));
+    expect(res.status).toBe(202);
+    expect((await res.json()).code).toBe("PREVIEW_PREPARING");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://worker.test/clone-preview");
+
+    const { queryOne } = await import("@/lib/turso");
+    const row = await queryOne<{
+      preview_bake_attempts: number;
+      preview_bake_terminal: number;
+      preview_bake_not_before: number | null;
+      preview_bake_target: string | null;
+    }>(
+      `SELECT preview_bake_attempts, preview_bake_terminal,
+              preview_bake_not_before, preview_bake_target
+       FROM cloned_voices WHERE id = ?`,
+      [clone.id]
+    );
+    expect(Number(row?.preview_bake_attempts)).toBe(0);
+    expect(Number(row?.preview_bake_terminal)).toBe(0);
+    expect(row?.preview_bake_not_before ?? null).toBeNull();
+    expect(row?.preview_bake_target).toBe(fishKey(clone));
   });
 
   it("asks the worker once when a clone is created", async () => {

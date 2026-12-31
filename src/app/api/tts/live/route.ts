@@ -209,6 +209,7 @@ async function handleLive(request: NextRequest): Promise<NextResponse | Response
     const plan = planClonePreview({
       catalogVoiceId: catalog.id,
       text: input.text,
+      model: catalog.model,
       ttsOptions: input.ttsOptions,
     });
 

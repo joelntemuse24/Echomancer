@@ -55,14 +55,14 @@ describe("GET /api/tts/live", () => {
     expect(String(body.error)).not.toMatch(/<!DOCTYPE html>/i);
   });
 
-  it("sends Fish prosody.speed for a clone Live Listen", async () => {
+  it("sends Fish prosody.speed for a clone Live Listen on a model that accepts it", async () => {
     const clone = await insertClonedVoice({
       id: "96a74157-aaaa-4bbb-8ccc-ddddeeeeffff",
       userId: USER_A,
       fishVoiceId: "fish-ref-wolfe",
       title: "Wolfe",
       state: "trained",
-      model: "s2.1-pro-free",
+      model: "s2-pro",
     });
     const fetchMock = vi.fn(
       async () =>
@@ -89,6 +89,39 @@ describe("GET /api/tts/live", () => {
     };
     expect(body.latency).toBe("balanced");
     expect(body.prosody?.speed).toBe(INITIAL_SLOW_SPEED);
+  });
+
+  it("omits Fish prosody.speed for a free-model clone Live Listen", async () => {
+    const clone = await insertClonedVoice({
+      id: "96a74157-aaaa-4bbb-8ccc-ddddeeeefffe",
+      userId: USER_A,
+      fishVoiceId: "fish-ref-wolfe",
+      title: "Wolfe",
+      state: "trained",
+      model: "s2.1-pro-free",
+    });
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { "content-type": "audio/mpeg" },
+        })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { GET } = await import("@/app/api/tts/live/route");
+    const response = await GET(
+      await buildRequest(
+        `/api/tts/live?catalogVoiceId=${catalogIdForClone(clone.id)}&text=${encodeURIComponent("The harbor was quiet at dawn, and the bell rang twice.")}`,
+        { userId: USER_A, method: "GET" }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)) as {
+      prosody?: unknown;
+    };
+    expect(body.prosody).toBeUndefined();
   });
 
   it("does not answer Kokoro or Edge stock previews as a clone bake", async () => {
