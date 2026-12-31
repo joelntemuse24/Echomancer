@@ -253,6 +253,7 @@ export function LandingPage() {
           <div>
             <h1>
               <SonalitStackedLockup className="text-5xl sm:text-6xl" />
+              <span className="sr-only"> — document to audiobook</span>
             </h1>
           </div>
 

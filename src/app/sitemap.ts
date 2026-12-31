@@ -3,7 +3,7 @@ import { PUBLIC_PATHS, SITE_URL } from "@/lib/seo";
 
 /** The public pages of sonalit.io. App and API routes are never listed. */
 export default function sitemap(): MetadataRoute.Sitemap {
-  const lastModified = new Date("2026-12-30");
+  const lastModified = new Date("2026-12-31");
   return PUBLIC_PATHS.map((path) => ({
     url: path === "/" ? SITE_URL : `${SITE_URL}${path}`,
     lastModified,
