@@ -75,6 +75,7 @@ describe("kokoro container mastering", () => {
     expect(arthur.encode).toBe("fast");
     expect(arthur.targetTp).toBe(-1.5);
     expect(arthur.chain).toBe("arthur");
+    expect(KOKORO_ARTHUR_LIGHT_PLAN).toBe("arthur-light-v3");
     expect(kokoroMasterPlanForProvider("arthur")).toBe(KOKORO_ARTHUR_LIGHT_PLAN);
     const drew = kokoroMasterRecipe();
     expect(drew.targetTp).toBe(-1.5);
@@ -118,6 +119,8 @@ describe("kokoro container mastering", () => {
     const stale = parseKokoroBody(body, headers, KOKORO_ARTHUR_LIGHT_PLAN);
     expect(stale.mastered).toBeUndefined();
     expect(stale.wav.equals(audio)).toBe(true);
+    headers.set("x-kokoro-master", "arthur-light-v2");
+    expect(parseKokoroBody(body, headers, KOKORO_ARTHUR_LIGHT_PLAN).mastered).toBeUndefined();
     headers.set("x-kokoro-master", KOKORO_ARTHUR_LIGHT_PLAN);
     const fresh = parseKokoroBody(body, headers, KOKORO_ARTHUR_LIGHT_PLAN);
     expect(fresh.mastered?.equals(mp3)).toBe(true);
