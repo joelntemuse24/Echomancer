@@ -567,6 +567,96 @@ describe("per-section live parts", () => {
     );
   });
 
+  it("writes no playlist while the tick's lease guard fails, then writes when it holds", async () => {
+    const jobId = "live-section-parts-lease";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    const segments: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+    ];
+    let held = false;
+    const holdsLease = async () => held;
+    // A repair pass from a tick that already handed its lease back must
+    // not publish into the next run.
+    await syncLiveSectionPlaylist(jobId, segments, { holdsLease });
+    await expect(downloadFile(`audiobooks/${jobId}/live.m3u8`)).rejects.toThrow();
+
+    held = true;
+    await syncLiveSectionPlaylist(jobId, segments, { holdsLease });
+    const playlist = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual(["live/0000.mp3"]);
+  });
+
+  it("keeps a tick guard omitting it cannot clear, leaves a listed playlist untouched, and lets a complete write clear it", async () => {
+    const jobId = "live-section-parts-guard-preserved";
+    const audio = Buffer.from("section-bytes");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0000.mp3", audio, "audio/mpeg");
+    await uploadFile(`audiobooks/${jobId}`, "sections/0001.mp3", audio, "audio/mpeg");
+    const both: JobSegment[] = [
+      {
+        index: 0,
+        path: `audiobooks/${jobId}/sections/0000.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      },
+      {
+        index: 1,
+        path: `audiobooks/${jobId}/sections/0001.mp3`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 3,
+      },
+    ];
+    let held = false;
+    const holdsLease = async () => held;
+    await syncLiveSectionPlaylist(jobId, both, { holdsLease });
+    await expect(downloadFile(`audiobooks/${jobId}/live.m3u8`)).rejects.toThrow();
+
+    // An ordinary snapshot that omits the guard (the old storeSection
+    // call) must not clear the queued tick guard.
+    await syncLiveSectionPlaylist(jobId, both);
+    await expect(downloadFile(`audiobooks/${jobId}/live.m3u8`)).rejects.toThrow();
+
+    // The preserved guard is the tick's own closure: it reads live again
+    // with no new guard supplied.
+    held = true;
+    await syncLiveSectionPlaylist(jobId, both);
+    const listed = (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8");
+    const playlist = readHlsPlaylist(listed);
+    expect(playlist.segments.map((segment) => segment.uri)).toEqual([
+      "live/0000.mp3",
+      "live/0001.mp3",
+    ]);
+    expect(playlist.complete).toBe(false);
+
+    // A finished tick's guarded pass rewrites nothing: the already
+    // listed entries stay exactly as they were.
+    held = false;
+    await syncLiveSectionPlaylist(jobId, both.slice(0, 1), { holdsLease });
+    expect((await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")).toBe(listed);
+
+    // A terminal completion carries no guard and must not inherit the
+    // stale tick guard: it publishes the complete playlist.
+    await syncLiveSectionPlaylist(jobId, both, { complete: true });
+    const completed = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(completed.segments.map((segment) => segment.uri)).toEqual([
+      "live/0000.mp3",
+      "live/0001.mp3",
+    ]);
+    expect(completed.complete).toBe(true);
+  });
+
   it("lists an unmastered opening section that is already playable", async () => {
     const jobId = "live-opening-unmastered";
     const audio = Buffer.from("section-bytes");

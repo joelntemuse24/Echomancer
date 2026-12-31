@@ -185,6 +185,10 @@ beforeEach(async () => {
   resetKokoroGpuFleetSlotsForTests();
   resetKokoroGpuSpeakFlightsForTests();
   resetKokoroGpuWarmForTests();
+  const { resetKokoroGpuConfirmationForTests } = await import(
+    "@/lib/tts/process-job"
+  );
+  resetKokoroGpuConfirmationForTests();
 });
 
 afterEach(() => {
@@ -530,7 +534,8 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
@@ -538,6 +543,11 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
+    // An earlier tick's GPU reply normally confirms the L4 for the whole
+    // job (see the cross-tick regression test below). This case exercises
+    // the hedge itself, so forget that confirmation the way a worker
+    // restart would.
+    resetKokoroGpuConfirmationForTests();
 
     let releaseLater!: () => void;
     const laterHeld = new Promise<void>((resolve) => {
@@ -590,11 +600,15 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    // As above: forget the earlier tick's confirmation so this case
+    // exercises the unconfirmed hedge after the section-0 cache hit.
+    resetKokoroGpuConfirmationForTests();
     const stored = JSON.parse(
       String((await jobRow(JOB_ID))?.segments_json || "[]")
     ) as Array<Record<string, unknown>>;
@@ -656,13 +670,16 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    // Section 0 lands on the L4 in its own tick, so the next tick starts
-    // unconfirmed with section 0 already settled.
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
+    // Section 0 lands on the L4 in its own tick. Forget that tick's
+    // confirmation (a worker restart would), so the next tick starts
+    // unconfirmed with section 0 already settled and hedges.
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    resetKokoroGpuConfirmationForTests();
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
@@ -719,11 +736,13 @@ describe("Kokoro L4 handoff through the real tick", () => {
     const cpu = await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    resetKokoroGpuConfirmationForTests();
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
@@ -732,9 +751,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
     // section-1 hedge is started first, so it is the first section-cache
     // read of this tick; holding that read keeps the GPU promise pending
     // (its abort signal is not consulted until synthesis starts) while the
-    // CPU side wins the hedge and renders later sections. With the pool
-    // clearing the hedge flag as soon as the CPU winner returns, section 2
-    // would start a second, overlapping GPU probe here.
+    // CPU side wins the hedge. Later sections render straight on the warm
+    // L4. With the pool clearing the hedge flag as soon as the CPU winner
+    // returns, section 2 would start a second, overlapping hedged probe
+    // (GPU raced against CPU) here instead.
     const sectionCache = await import("@/lib/tts/section-cache");
     const realReadSectionCache = sectionCache.readSectionCache;
     let releaseGpuCacheRead!: () => void;
@@ -749,22 +769,40 @@ describe("Kokoro L4 handoff through the real tick", () => {
       }
     );
 
-    process.env.SOWELL_BOOK_LANES = "1";
+    process.env.SOWELL_MAX_CONTAINERS = "16";
     const { gpuCalls } = gpuFetch();
     const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
     try {
+      // Positive evidence that a later section has rendered while the
+      // first probe is still settling: section 1's hedge CPU side ran
+      // and published, and section 2 POSTed to the L4. (Asserting only
+      // that CPU never touched section 2 would pass vacuously, before
+      // section 2 ever started.)
       await vi.waitFor(
         () => {
-          expect(cpu.calls.map((call) => call.sectionIndex)).toContain(2);
+          expect(cpu.calls.map((call) => call.sectionIndex)).toContain(1);
+          expect(
+            gpuCalls
+              .filter((call) => !call.warm)
+              .map((call) => call.sectionIndex)
+          ).toContain(2);
         },
         { timeout: 10_000 }
       );
-      expect(cpu.calls.map((call) => call.sectionIndex)).toContain(1);
       expect(cacheReadsHeld).toBeGreaterThan(0);
-      // CPU has already won section 1 and rendered section 2 ahead of the
-      // playhead, yet no hedged GPU probe has POSTed: the first attempt
-      // is still settling, so a second probe must not start.
-      expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+      // Probe count and order while the first attempt settles:
+      // exactly one CPU call — section 1's hedge side. A second hedged
+      // probe (for section 2 or any later section) would have started
+      // its CPU side as well, and none did.
+      expect(cpu.calls.map((call) => call.sectionIndex)).toEqual([1]);
+      // The first GPU fetch is section 2, rendered straight on the warm
+      // L4 (kept off CPU, not hedged), and section 1's held probe has
+      // not POSTed yet: zero fetches for it while it settles.
+      const duringGpu = gpuCalls
+        .filter((call) => !call.warm)
+        .map((call) => call.sectionIndex);
+      expect(duringGpu[0]).toBe(2);
+      expect(duringGpu).not.toContain(1);
     } finally {
       releaseGpuCacheRead();
     }
@@ -772,10 +810,25 @@ describe("Kokoro L4 handoff through the real tick", () => {
 
     const row = await jobRow(JOB_ID);
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
-    const nonWarm = gpuCalls.filter((call) => !call.warm);
-    // Once the held GPU attempt settles, its `finally` clears the flag
-    // and later sections may probe the L4 again: the flag is not stuck.
-    expect(nonWarm.length).toBeGreaterThan(0);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    // Order: section 2's straight L4 fetch is first. Count: section 1's
+    // held probe POSTs at most once when it settles (its cache read,
+    // released after the CPU win cached the take, may answer from that
+    // cache without POSTing at all), and no later section POSTs twice.
+    // (Identical section texts legitimately skip later fetches through
+    // the section cache, so uniqueness — not a full range — is the
+    // no-re-probe assertion here.)
+    expect(gpuSections[0]).toBe(2);
+    expect(gpuSections.filter((index) => index === 1).length).toBeLessThanOrEqual(1);
+    const later = gpuSections.filter((index) => index >= 2);
+    expect(new Set(later).size).toBe(later.length);
+    expect(later.length).toBeGreaterThan(0);
+    // The warm L4 kept every later section off CPU: the sole CPU call
+    // in the tick is section 1's hedged side.
+    expect(cpu.calls.map((call) => call.sectionIndex)).toEqual([1]);
   });
 
   it("does not re-probe the GPU after a CPU hedge win over a busy (429) L4", { timeout: 20_000 }, async () => {
@@ -784,13 +837,16 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await installCpuAdapter();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    // Section 0 lands on the L4 in its own tick, so the next tick starts
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
+    // Section 0 lands on the L4 in its own tick. Forget that tick's
+    // confirmation (a worker restart would), so the next tick starts
     // unconfirmed with section 0 already settled and hedges later sections.
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    resetKokoroGpuConfirmationForTests();
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
@@ -831,14 +887,22 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
     // No later section was re-rendered either: at most one GPU probe per
     // section (a claim that finds the warm gate closed legitimately stays
-    // on CPU with none), and exactly one CPU take publishes each section.
+    // on CPU with none). CPU calls per section are one publishing take,
+    // plus at most one discarded first attempt: a section claimed on CPU
+    // in the warm-ready expiry gap is reassigned to the GPU when the
+    // re-warm answers, and that aborted attempt's late take is dropped
+    // rather than stored, so the publishing hedge renders it again. A
+    // busy-loop re-render would instead POST a second GPU fetch for the
+    // section, which the probe count above still forbids.
     for (let index = 1; index < total; index += 1) {
       expect(
         gpuCalls.filter((call) => !call.warm && call.sectionIndex === index).length
       ).toBeLessThanOrEqual(1);
-      expect(
-        cpu.calls.map((call) => call.sectionIndex).filter((i) => i === index)
-      ).toHaveLength(1);
+      const cpuCount = cpu.calls
+        .map((call) => call.sectionIndex)
+        .filter((i) => i === index).length;
+      expect(cpuCount).toBeGreaterThanOrEqual(1);
+      expect(cpuCount).toBeLessThanOrEqual(2);
     }
   });
 
@@ -847,17 +911,19 @@ describe("Kokoro L4 handoff through the real tick", () => {
     await seedKokoroJob();
     await stubConcat();
     gpuFetch();
-    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const { processTakehomeTick, resetKokoroGpuConfirmationForTests } =
+      await import("@/lib/tts/process-job");
     await processTakehomeTick(JOB_ID, {
       sectionsPerTick: 1,
       deadlineMs: Date.now() + 60_000,
     });
+    resetKokoroGpuConfirmationForTests();
     expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
       "ready"
     );
 
     // CPU is slow (150 ms a section); the GPU answers instantly, so the
-    // GPU wins the section-1 hedge, confirms the L4 for this tick, and
+    // GPU wins the section-1 hedge, confirms the L4 for this job, and
     // every later section goes straight to the GPU with no CPU attempt.
     // One lane keeps the claim order deterministic: with many lanes, the
     // sections already rendering on CPU during the probe legitimately
@@ -884,6 +950,295 @@ describe("Kokoro L4 handoff through the real tick", () => {
     // At most the hedged section-1 attempt touched CPU; after confirmation
     // nothing else does.
     expect(cpuIndexes.every((index) => index === 1)).toBe(true);
+  });
+
+  it("keeps later sections on the GPU on the next tick after an L4 reply (job 461c590c)", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "1";
+    await seedKokoroJob();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    // Tick 1 landed section 0 on the L4: the playable prefix is [0].
+    const afterTick1 = segmentsOf(await jobRow(JOB_ID));
+    expect(
+      afterTick1.filter((s) => s.status === "ready").map((s) => s.index)
+    ).toEqual([0]);
+
+    // Tick 2 must remember that reply. CPU is slow enough that it would
+    // win a hedge, so any CPU call here means the confirmation was lost
+    // and sections spilled back to the ~24 s fleet.
+    const cpu = await installCpuAdapter("drew", 150);
+    const { gpuCalls } = gpuFetch();
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    const total = Number(row?.total_sections ?? 0);
+    expect(total).toBeGreaterThan(1);
+    // The playable prefix grew in order to the whole book.
+    expect(
+      segmentsOf(row)
+        .filter((s) => s.status === "ready")
+        .map((s) => s.index)
+        .sort((a, b) => a - b)
+    ).toEqual(Array.from({ length: total }, (_, i) => i));
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    // Earliest missing section first, on the GPU, exactly once each.
+    expect(gpuSections[0]).toBe(1);
+    expect([...gpuSections].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: total - 1 }, (_, i) => i + 1)
+    );
+    expect(cpu.calls).toHaveLength(0);
+  });
+
+  it("forgets the L4 confirmation after a hard miss on a later tick", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    // One lane keeps the miss deterministic: with the full fleet, many
+    // sections would post to the L4 before the first miss lands.
+    process.env.SOWELL_BOOK_LANES = "1";
+    await seedKokoroJob();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
+      "ready"
+    );
+
+    // The L4 is down on the next tick: one hard miss must clear the
+    // remembered confirmation so CPU takes over instead of every later
+    // section re-probing a dead GPU.
+    const cpu = await installCpuAdapter("drew");
+    const { gpuCalls } = gpuFetch({
+      render: () =>
+        new Response(JSON.stringify({ ok: false, error: "boom" }), { status: 500 }),
+    });
+    await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    expect(
+      gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)
+    ).toEqual([1]);
+    expect(cpu.calls.map((call) => call.sectionIndex)).toContain(1);
+  });
+
+  it("reassigns CPU-blocked opening sections to the GPU when the warm answers", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "2";
+    await seedKokoroJob();
+    await stubConcat();
+    // Section 0 already spent one genuine attempt. A reassignment abort
+    // recorded as a normal failure would write `failed` over this retry
+    // row and poison the section; it must leave the row untouched.
+    await execute(`UPDATE jobs SET segments_json = ? WHERE id = ?`, [
+      JSON.stringify([
+        { index: 0, path: "", status: "retry", error: "earlier CPU failure" },
+      ]),
+      JOB_ID,
+    ]);
+    // CPU renders hang until their signal fires, like a slow Modal CPU
+    // container call aborted by the pool watch.
+    const providers = await import("@/lib/tts/providers");
+    const cpu = createFakeProvider(async (input) => {
+      await new Promise<void>((_resolve, reject) => {
+        const signal = input.signal;
+        if (signal?.aborted) {
+          reject(abortError());
+          return;
+        }
+        signal?.addEventListener("abort", () => reject(abortError()), {
+          once: true,
+        });
+      });
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    cpu.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+    let releaseWarm!: () => void;
+    const warmHeld = new Promise<void>((resolve) => {
+      releaseWarm = resolve;
+    });
+    // Hold the GPU reclaim of section 0 in flight so the segment row can
+    // be read after the CPU abort but before any GPU take is stored.
+    let releaseGpu0!: () => void;
+    const gpu0Held = new Promise<void>((resolve) => {
+      releaseGpu0 = resolve;
+    });
+    const { gpuCalls } = gpuFetch({
+      holdWarm: warmHeld,
+      render: async (body) => {
+        if ((body.sectionIndex ?? 0) === 0) await gpu0Held;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "G",
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    // Sections 0 (and then 1) are claimed on CPU during the cold start,
+    // and no section has been posted to the L4 yet.
+    await vi.waitFor(() => {
+      expect(cpu.calls.length).toBeGreaterThan(0);
+    });
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+
+    // The warm answers: the in-flight CPU renders are aborted and the
+    // earliest sections are reclaimed by the GPU, so the prefix is not
+    // left waiting on the slow CPU takes.
+    releaseWarm();
+    await vi.waitFor(
+      () => {
+        expect(
+          gpuCalls.some((call) => !call.warm && call.sectionIndex === 0)
+        ).toBe(true);
+      },
+      { timeout: 10_000 }
+    );
+    // The reassignment released the claim without recording a retry or
+    // a failure: section 0's row is still the seeded retry, untouched.
+    const during = JSON.parse(
+      String((await jobRow(JOB_ID))?.segments_json || "[]")
+    ) as Array<{ index: number; status: string; error?: string }>;
+    expect(during.find((s) => s.index === 0)).toMatchObject({
+      status: "retry",
+      error: "earlier CPU failure",
+    });
+    releaseGpu0();
+    await tick;
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(gpuSections).toContain(0);
+    expect(gpuSections).toContain(1);
+    expect(cpu.calls.map((call) => call.sectionIndex)).toContain(0);
+  });
+
+  it("does not store a late CPU take that ignored the reassignment abort", { timeout: 20_000 }, async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "2";
+    await seedKokoroJob();
+    await stubConcat();
+    await execute(`UPDATE jobs SET segments_json = ? WHERE id = ?`, [
+      JSON.stringify([
+        { index: 0, path: "", status: "retry", error: "earlier CPU failure" },
+      ]),
+      JOB_ID,
+    ]);
+    // CPU ignores its signal entirely and answers success only when the
+    // test releases it — after the pool watch has fired the abort.
+    const signals: Array<AbortSignal | undefined> = [];
+    let releaseCpu!: () => void;
+    const cpuHeld = new Promise<void>((resolve) => {
+      releaseCpu = resolve;
+    });
+    const providers = await import("@/lib/tts/providers");
+    const cpu = createFakeProvider(async (input) => {
+      signals.push(input.signal);
+      await cpuHeld;
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    cpu.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+    let releaseWarm!: () => void;
+    const warmHeld = new Promise<void>((resolve) => {
+      releaseWarm = resolve;
+    });
+    let releaseGpu0!: () => void;
+    const gpu0Held = new Promise<void>((resolve) => {
+      releaseGpu0 = resolve;
+    });
+    const { gpuCalls } = gpuFetch({
+      holdWarm: warmHeld,
+      render: async (body) => {
+        if ((body.sectionIndex ?? 0) === 0) await gpu0Held;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "G",
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+    await vi.waitFor(() => {
+      expect(cpu.calls.length).toBeGreaterThan(0);
+    });
+    expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+
+    releaseWarm();
+    await vi.waitFor(
+      () => {
+        expect(signals.some((signal) => signal?.aborted)).toBe(true);
+      },
+      { timeout: 10_000 }
+    );
+    // The late CPU answers land now, after the abort. Its takes must be
+    // dropped: no retry/failed row and no stored section file while the
+    // GPU reclaim of section 0 is still in flight.
+    releaseCpu();
+    await vi.waitFor(
+      () => {
+        expect(
+          gpuCalls.some((call) => !call.warm && call.sectionIndex === 0)
+        ).toBe(true);
+      },
+      { timeout: 10_000 }
+    );
+    const during = JSON.parse(
+      String((await jobRow(JOB_ID))?.segments_json || "[]")
+    ) as Array<{ index: number; status: string; error?: string }>;
+    expect(during.find((s) => s.index === 0)).toMatchObject({
+      status: "retry",
+      error: "earlier CPU failure",
+    });
+    expect(await fileExists(`audiobooks/${JOB_ID}/sections/0000.mp3`)).toBe(false);
+    releaseGpu0();
+    await tick;
+
+    const row = await jobRow(JOB_ID);
+    expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+    const gpuSections = gpuCalls
+      .filter((call) => !call.warm)
+      .map((call) => call.sectionIndex)
+      .filter((index): index is number => index != null);
+    expect(gpuSections).toContain(0);
+    expect(gpuSections).toContain(1);
+    expect(cpu.calls.map((call) => call.sectionIndex)).toContain(0);
   });
 
   it("bounds an unconfirmed L4 attempt with the tight hedge timeout", async () => {
@@ -2101,6 +2456,102 @@ describe("Kokoro L4 handoff through the real tick", () => {
       releaseLater();
       await tick.catch(() => undefined);
     }
+  }, 20_000);
+
+  it("uses one in-memory tick guard for the repair and storeSection playlist writes", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    // Capture every section-parts write this tick makes, delegating to the
+    // real writer so the playlist still lands.
+    const live = await import("@/lib/tts/live-join");
+    const realSync = live.syncLiveSectionPlaylist;
+    const captured: Array<(() => Promise<boolean>) | undefined> = [];
+    vi.spyOn(live, "syncLiveSectionPlaylist").mockImplementation(
+      (jobId, segments, opts) => {
+        captured.push(opts?.holdsLease);
+        return realSync(jobId, segments, opts);
+      }
+    );
+    // Count the lease SELECT the old DB-backed repair guard issued, so the
+    // guard itself can be proved in-memory.
+    const turso = await import("@/lib/turso");
+    const realQueryOne = turso.queryOne;
+    let leaseReads = 0;
+    vi.spyOn(turso, "queryOne").mockImplementation(
+      (async (sql: string, args?: (string | number | boolean | null)[]) => {
+        if (sql === "SELECT processing_lease_token, deleted_at FROM jobs WHERE id = ?") {
+          leaseReads += 1;
+        }
+        return realQueryOne(sql, args);
+      }) as typeof turso.queryOne
+    );
+    let releaseLater!: () => void;
+    const laterHeld = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    gpuFetch({
+      render: async (body) => {
+        if ((body.sectionIndex ?? 0) > 0) await laterHeld;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "G",
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    let tickSettled = false;
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 }).finally(
+      () => {
+        tickSettled = true;
+      }
+    );
+    try {
+      await vi.waitFor(async () => {
+        expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(true);
+        expect(captured.filter(Boolean).length).toBeGreaterThanOrEqual(2);
+      }, { timeout: 15_000, interval: 50 });
+      expect(tickSettled).toBe(false);
+      // The first-audio repair and the storeSection write ride the same
+      // guard, and invoking it reads no lease row.
+      const tickGuard = captured.find(Boolean);
+      expect(tickGuard).toBeDefined();
+      expect(captured.every((guard) => guard === tickGuard)).toBe(true);
+      const readsBefore = leaseReads;
+      await expect(tickGuard!()).resolves.toBe(true);
+      expect(leaseReads).toBe(readsBefore);
+    } finally {
+      releaseLater();
+      await tick.catch(() => undefined);
+    }
+
+    // After the tick ends the same guard is finished (still no DB read),
+    // while the terminal completion write carried no guard and landed.
+    const readsAfterTick = leaseReads;
+    await expect(captured.find(Boolean)!()).resolves.toBe(false);
+    expect(leaseReads).toBe(readsAfterTick);
+    expect(captured).toContain(undefined);
+    await vi.waitFor(async () => {
+      const playlist = (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString(
+        "utf8"
+      );
+      expect(playlist).toContain("live/0000.mp3");
+      expect(playlist).toContain("#EXT-X-ENDLIST");
+    }, { timeout: 15_000, interval: 50 });
   }, 20_000);
 
   it("keeps first_section_at null until section 0 is ready and live.m3u8 exists", async () => {

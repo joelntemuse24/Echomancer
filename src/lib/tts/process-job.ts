@@ -454,7 +454,7 @@ export function sectionAttemptBudgetMs(providerId: string, text: string): number
  * This long budget is kept ONLY when `gpuRequired` is true — the CPU fleet
  * cannot speak the voice, so there is no fallback to fail over to. A
  * confirmed `gpuRequired` attempt keeps the ordinary section clock (this
- * helper with `l4ConfirmedThisTick` set). When CPU can serve the book, an
+ * helper with `l4Confirmed` set). When CPU can serve the book, an
  * unconfirmed (hedged) or confirmed L4 attempt uses the tight
  * {@link kokoroGpuHedgeTimeoutMs} clock instead: a warm L4 renders in well
  * under a second and a healthy cold restore in a few seconds, so waiting
@@ -468,12 +468,12 @@ export { kokoroGpuHedgeTimeoutMs, KOKORO_GPU_HEDGE_TIMEOUT_MS };
 
 export function kokoroGpuSectionAttemptBudgetMs(
   text: string,
-  l4ConfirmedThisTick: boolean,
+  l4Confirmed: boolean,
   deadlineMs?: number,
   now = Date.now()
 ): number {
   const budgetMs = sectionAttemptBudgetMs("drew", text);
-  if (l4ConfirmedThisTick) return budgetMs;
+  if (l4Confirmed) return budgetMs;
   const floor = Math.max(budgetMs, KOKORO_GPU_COLD_RESTORE_BUDGET_MS);
   if (deadlineMs == null) return floor;
   return Math.max(floor, deadlineMs - now);
@@ -514,6 +514,25 @@ export function kokoroGpuAttemptBudgetMs(args: {
     );
   }
   return kokoroGpuHedgeTimeoutMs(args.text);
+}
+
+/**
+ * Jobs whose L4 has answered with a real (non-cache) take in this process.
+ *
+ * Confirmation is per job, not per tick: a tick boundary must not send the
+ * next sections back to the CPU fleet while a warm GPU was rendering the
+ * ones before them (job `461c590c`: tick 2 sent sections 12–82 to CPU at
+ * ~24 s each while the GPU rendered 83+ at ~3 s, freezing the playable
+ * prefix at 6:14). A hard L4 miss clears the entry, so a GPU that is
+ * actually down falls back to CPU on the next claim instead of being
+ * trusted forever. A worker restart forgets the set; the next tick then
+ * re-probes the L4 exactly like a first tick.
+ */
+const kokoroGpuConfirmedJobs = new Set<string>();
+
+/** Tests only: a reused job id must not inherit another case's confirmation. */
+export function resetKokoroGpuConfirmationForTests(): void {
+  kokoroGpuConfirmedJobs.clear();
 }
 
 function fishAttemptBudgetMs(chars: number): number {
@@ -1223,6 +1242,14 @@ async function repairLivePlaylist(opts: {
   liveJoinOn: boolean;
   flush?: boolean;
   openingUnmastered?: boolean;
+  /**
+   * In-memory guard for this tick's section-parts writes. No Turso read:
+   * the first-audio copy/publish must not wait on a lease SELECT. Marked
+   * finished synchronously when the tick hands its lease back or ends;
+   * a queued pass then publishes nothing and the next tick repairs again
+   * under its own guard. The folded join below keeps its DB lease check.
+   */
+  sectionPlaylistHoldsLease: () => Promise<boolean>;
 }): Promise<boolean> {
   if (!opts.liveJoinOn) return false;
   const first = opts.segments.find((segment) => segment.index === 0);
@@ -1234,6 +1261,10 @@ async function repairLivePlaylist(opts: {
   await syncLiveSectionPlaylist(opts.jobId, opts.segments, {
     complete: opts.flush === true,
     openingUnmastered: opts.openingUnmastered === true,
+    // Fast in-memory tick guard (see opts): a repair pass that runs after
+    // this tick finished must not write `live.m3u8` into the next run,
+    // and section 0's copy/publish pays no lease SELECT for the check.
+    holdsLease: opts.sectionPlaylistHoldsLease,
   }).catch((err) => {
     console.warn(
       `[Job ${opts.jobId}] live section parts:`,
@@ -2323,6 +2354,7 @@ async function runClaimedTick(
   yieldSlot?: boolean;
   /** The drain aborted this run. The lease is already gone, so it is not released again. */
   abandoned?: boolean;
+  requeued?: boolean;
 }> {
   const jobId = job.id;
   const providerId = job.tts_provider || "";
@@ -2367,6 +2399,26 @@ async function runClaimedTick(
         `[Job ${jobId}] waiting for extract (${uploadState}) — parking waiting`
       );
       await releaseLease(jobId, lease, { status: "waiting" }).catch(() => {});
+      // Extract can finish while this park is being written. The finish
+      // wake only queues rows that are already `waiting`, so a wake that
+      // lands first updates nothing and the book then sits until the drain
+      // interval (job bed9a342, 30 Dec 2026). Re-read after the park: if
+      // the text is ready, queue this book and let the settle drain it.
+      const parkedUpload = job.pdf_storage_path
+        ? await getUploadByStoragePath(job.pdf_storage_path).catch(() => null)
+        : null;
+      if (parkedUpload && uploadStatus(parkedUpload) === "ready") {
+        const { releaseWaitingTakehomesForUpload } = await import(
+          "@/lib/jobs/release-waiting-takehomes"
+        );
+        await releaseWaitingTakehomesForUpload(parkedUpload.id).catch(() => undefined);
+        return {
+          done: false,
+          requeued: true,
+          nextIndex: job.next_section_index ?? 0,
+          total: job.total_sections ?? 0,
+        };
+      }
       return {
         done: false,
         busy: true,
@@ -2663,7 +2715,8 @@ async function runClaimedTick(
    *
    * A warm L4 takes section 0 straight away: that POST restores the GPU
    * snapshot and returns section 0 audio in one request. Later sections
-   * follow once this tick's first L4 reply has landed. While the L4 is
+   * follow once the L4 has answered for this job (an earlier tick's reply
+   * counts). While the L4 is
    * still cold, sections render on the warm CPU fleet and the GPU takes
    * over as soon as its warm answers. A hard L4 miss falls back to the
    * local opener and the CPU fleet, except when the CPU fleet cannot speak
@@ -2679,14 +2732,24 @@ async function runClaimedTick(
 
   const gpuRequired = kokoroGpuRequiredForDrewProsody(providerId);
   let gpuGaveUp = false;
-  let gpuConfirmedThisTick = false;
-  // While the L4 is still cold (no warm answer yet and no confirmed take
-  // this tick), sections render on the warm CPU fleet instead of waiting
-  // behind a Modal GPU allocation. The background warm keeps running; the
-  // first claim after it answers routes to the GPU. A book that must stay
-  // on the L4 (`gpuRequired`) never takes this CPU path.
+  // Confirmed for this job, including takes stored by earlier ticks of the
+  // same run (see `kokoroGpuConfirmedJobs`). A hard miss clears both this
+  // flag and the remembered confirmation.
+  let gpuConfirmed = kokoroGpuConfirmedJobs.has(jobId);
+  const noteKokoroGpuHardMiss = (): void => {
+    gpuGaveUp = true;
+    gpuConfirmed = false;
+    kokoroGpuConfirmedJobs.delete(jobId);
+  };
+  // While the L4 is still cold (no warm answer yet, no confirmed take for
+  // this job, and not a book that must stay on the L4), sections render on
+  // the warm CPU fleet instead of waiting behind a Modal GPU allocation.
+  // The background warm keeps running; the first claim after it answers
+  // routes to the GPU, and in-flight CPU renders are then reassigned to it
+  // (see the pool's CPU-abort watch). A book that must stay on the L4
+  // (`gpuRequired`) never takes this CPU path.
   const gpuWarmGateOpen = (): boolean =>
-    gpuRequired || gpuConfirmedThisTick || kokoroGpuWarmReady();
+    gpuRequired || gpuConfirmed || kokoroGpuWarmReady();
   let kokoroGpuBookLeft = false;
   const leaveKokoroGpuWarm = () => {
     if (!gpuEligible || kokoroGpuBookLeft) return;
@@ -2698,6 +2761,32 @@ async function runClaimedTick(
   // continues after the tick returns lands in the next test's storage.
   let playlistRepairDirty = false;
   let playlistRepairLoop: Promise<void> | null = null;
+  // In-memory guard for this tick's section-parts playlist writes (the
+  // repair passes and `storeSection`). No Turso read, so section 0's
+  // first-audio copy/publish never waits on a lease SELECT. Marked
+  // finished synchronously when this tick hands its lease back (the
+  // requeue below, a lost lease, an abandoned run) and again when the
+  // tick ends in `finally`; a queued pass then publishes nothing — the
+  // copies are immutable and an already-listed playlist is untouched —
+  // and the next tick repairs under its own guard. Terminal completion
+  // writes pass no guard, so they still publish after this tick ends.
+  let tickPlaylistFinished = false;
+  const tickPlaylistHoldsLease = async (): Promise<boolean> => !tickPlaylistFinished;
+  const finishTickPlaylistWriters = (): void => {
+    tickPlaylistFinished = true;
+  };
+  // Set when the wave claims this job again immediately: the normal
+  // requeue return below, and a LeaseLostError throw (the tick wrapper
+  // hands the token back when it is still ours and the wave loops to
+  // `again`). On those returns this tick must not sit idle waiting for
+  // a playlist repair: the tick guard above is already finished, so a
+  // repair still copying publishes no `live.m3u8` after the handback,
+  // and the next tick repairs again under its own lease.
+  // Every other return keeps the bounded wait, which settles the repair
+  // while this tick's lease is still the row's (a busy/deferred throw is
+  // released only by the wrapper after this finally) or ends the book;
+  // the guard is finished right after that wait.
+  let tickRequeuedForNextTick = false;
   let flushAfterPlaylist: (() => void) | null = null;
   try {
   if (gpuEligible) {
@@ -2958,6 +3047,7 @@ async function runClaimedTick(
           typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
         liveJoinOn,
         openingUnmastered,
+        sectionPlaylistHoldsLease: tickPlaylistHoldsLease,
       });
       const flight = attempt.finally(() => {
         if (playlistRepairFlight === flight) playlistRepairFlight = null;
@@ -3104,6 +3194,7 @@ async function runClaimedTick(
                 : undefined,
             liveJoinOn,
             openingUnmastered,
+            sectionPlaylistHoldsLease: tickPlaylistHoldsLease,
           });
         }
       } catch (err) {
@@ -3735,7 +3826,18 @@ async function runClaimedTick(
        * still settling; the pool must keep its single-probe flag set
        * until this fires, or the next section starts an overlapping probe.
        */
-      onKokoroGpuHedgeSettled?: () => void
+      onKokoroGpuHedgeSettled?: () => void,
+      /**
+       * Per-section abort for a CPU render. The pool fires it when the L4
+       * becomes available, so the section's claim is released and a GPU
+       * lane reclaims it instead of the playable prefix waiting on a slow
+       * CPU take. Only the CPU attempt reads it; a GPU attempt in this
+       * call gets its own signal handling. When it fires, this attempt
+       * releases the claim without recording retry/failed, and a take
+       * that arrives anyway (the provider ignored the abort) is dropped
+       * rather than stored beside the GPU reclaim.
+       */
+      sectionAbortSignal?: AbortSignal
     ): Promise<{
       result: SynthesisSuccess | SynthesisFailure;
       /** Mastering + the segment row. No-op for a failed take. */
@@ -3796,7 +3898,7 @@ async function runClaimedTick(
         jobId,
         provider.id,
         sections[index]!,
-        kokoroGpu && gpuRequired && !gpuConfirmedThisTick
+        kokoroGpu && gpuRequired && !gpuConfirmed
           ? kokoroGpuSectionAttemptBudgetMs(
               sections[index]!,
               false,
@@ -3841,6 +3943,22 @@ async function runClaimedTick(
           : {}),
         ...(gpuHedgeCpuWon ? { gpuHedgeCpuWon: true } : {}),
         ...(gpuHardMiss ? { gpuHardMiss: true } : {}),
+      });
+      // A reassigned CPU attempt is not a synthesis failure: the pool
+      // fired `sectionAbortSignal` because a GPU lane is taking this
+      // section over. Release the claim without writing a retry/failed
+      // row (a retry row would burn the section's next attempt, and a
+      // section already on retry would be failed outright), and discard
+      // the take even when the provider ignored the abort and answered
+      // late, so it cannot race the GPU reclaim's store.
+      const reassignedToGpu = () => sectionAbortSignal?.aborted === true;
+      const reassignedResult = () => ({
+        result: {
+          ok: false as const,
+          error: "CPU render reassigned to the Kokoro L4",
+        },
+        store: async () => {},
+        ...gpuMissFields(),
       });
       const stopIfLeaseLost = async () => {
         if (await takehomeLeaseStopped(jobId, lease)) {
@@ -3899,7 +4017,13 @@ async function runClaimedTick(
             omnivoiceReferencePace:
               sectionClonePin === "omnivoice" ? omnivoiceReferencePace : undefined,
             squeakGuard,
-            abortSignal: opts?.signal,
+            // A per-section abort (CPU render reassigned to a freed GPU)
+            // rides beside the tick signal; either one stops the attempt.
+            abortSignal: sectionAbortSignal
+              ? opts?.signal
+                ? AbortSignal.any([opts.signal, sectionAbortSignal])
+                : sectionAbortSignal
+              : opts?.signal,
             useCache:
               segments.find((segment) => segment.index === index)?.status === "retry"
                 ? false
@@ -3912,12 +4036,12 @@ async function runClaimedTick(
             // keeps the normal section clock instead of the hedge clock.
             kokoroGpuRequired: gpuRequired,
             kokoroGpuColdRestore:
-              kokoroGpu && !gpuConfirmedThisTick && gpuRequired,
+              kokoroGpu && !gpuConfirmed && gpuRequired,
           };
         let synthesized: SynthesisSuccess | SynthesisFailure;
         let hedgeTriedCpu = false;
         if (kokoroGpu) {
-          if (kokoroGpuHedge && !gpuRequired && !gpuConfirmedThisTick) {
+          if (kokoroGpuHedge && !gpuRequired && !gpuConfirmed) {
             // Hedge the unconfirmed L4 against the warm CPU fleet. Both
             // attempts start together, each with its own AbortController;
             // the first `ok: true` wins, the loser is aborted and dropped,
@@ -4084,8 +4208,13 @@ async function runClaimedTick(
             if (!gpuHedgeCpuWon && !gpuHardMiss) {
               usedGpu = true;
               // A cache hit did not restore the GPU. Hold one lane until a
-              // real L4 reply lands on this tick.
-              if (!synthesized.fromCache) gpuConfirmedThisTick = true;
+              // real L4 reply lands. Remember it for the whole job, so the
+              // next tick keeps its sections on the GPU instead of
+              // re-hedging them onto the CPU fleet.
+              if (!synthesized.fromCache) {
+                gpuConfirmed = true;
+                kokoroGpuConfirmedJobs.add(jobId);
+              }
             }
             // A take that arrived after cancel must not be stored, and must
             // not be spoken again on CPU.
@@ -4216,6 +4345,7 @@ async function runClaimedTick(
             if (await takehomeLeaseStopped(jobId, lease)) {
               throw new LeaseLostError(jobId);
             }
+            if (reassignedToGpu()) return reassignedResult();
             releaseKokoroLocalOpenerSlot();
             localOpenerHeld = false;
             const modalSlot =
@@ -4251,6 +4381,7 @@ async function runClaimedTick(
             if (await takehomeLeaseStopped(jobId, lease)) {
               throw new LeaseLostError(jobId);
             }
+            if (reassignedToGpu()) return reassignedResult();
             releaseKokoroLocalOpenerSlot();
             localOpenerHeld = false;
             const modalSlot =
@@ -4279,6 +4410,10 @@ async function runClaimedTick(
           }
         }
         if (!synthesized.ok) {
+          // Reassigned to a GPU lane: release the claim without the
+          // retry/failed write below (and without parking the book on a
+          // held/cold result this abort produced).
+          if (reassignedToGpu()) return reassignedResult();
           if (synthesized.held) {
             if (synthesized.deployFault) kokoroDeployHold = true;
             if (kokoroBook) kokoroHoldError = synthesized.error;
@@ -4358,6 +4493,11 @@ async function runClaimedTick(
           }
         }
 
+        // A provider that ignored the reassignment abort and answered
+        // late must not hand its take off to be stored: the GPU lane
+        // reclaiming this section would race this store.
+        if (reassignedToGpu()) return reassignedResult();
+
         // Speech is finished. The container permit goes back **now**, so the
         // next section can speak while this one is mastered. Mastering and
         // the final join are separate CPU placements.
@@ -4367,8 +4507,13 @@ async function runClaimedTick(
         handedOff = true;
         return {
           result: synthesized,
+          // Re-checked at store time: an abort landing between the
+          // hand-off above and this call discards the take instead of
+          // publishing it beside the GPU reclaim.
           store: () =>
-            storeSection(index, synthesized, nextWriteIndex, life.end),
+            reassignedToGpu()
+              ? Promise.resolve()
+              : storeSection(index, synthesized, nextWriteIndex, life.end),
           ...(usedGpu ? { usedGpu: true } : {}),
           ...gpuMissFields(),
         };
@@ -4537,7 +4682,12 @@ async function runClaimedTick(
           const snapshot = segments;
           const crossfadeMs =
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
-          void syncLiveSectionPlaylist(jobId, snapshot, { openingUnmastered }).catch((err) => {
+          // Same tick guard as the repair passes: omitting it would
+          // overwrite the queued snapshot's guard in the writer queue.
+          void syncLiveSectionPlaylist(jobId, snapshot, {
+            openingUnmastered,
+            holdsLease: tickPlaylistHoldsLease,
+          }).catch((err) => {
             console.warn(
               `[Job ${jobId}] live section parts:`,
               err instanceof Error ? err.message : err
@@ -4781,6 +4931,7 @@ async function runClaimedTick(
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
           liveJoinOn,
           openingUnmastered,
+          sectionPlaylistHoldsLease: tickPlaylistHoldsLease,
         });
       } finally {
         // The render joined the warm. Keep the slot so a restart probe
@@ -4937,6 +5088,23 @@ async function runClaimedTick(
       // first section is still restoring would otherwise sit until that POST
       // returned. This watch notices the lost lease and aborts the in-flight
       // L4 call.
+      //
+      // The same watch reassigns CPU renders to a freed GPU: sections a lane
+      // claimed on CPU during the cold start are aborted as soon as the L4
+      // gate opens, so their claims release and the earliest missing
+      // sections are reclaimed by GPU lanes instead of the playable prefix
+      // waiting on a ~24 s CPU take while the GPU works later sections.
+      const cpuRenderAborts = new Map<number, AbortController>();
+      const abortCpuRendersForGpu = (): void => {
+        if (!gpuEligible || gpuGaveUp || !gpuWarmGateOpen()) return;
+        for (const [cpuIndex, controller] of cpuRenderAborts) {
+          if (controller.signal.aborted) continue;
+          controller.abort();
+          console.log(
+            `[Job ${jobId}] Kokoro L4 available — reassigning section ${cpuIndex} from CPU to the GPU`
+          );
+        }
+      };
       let gpuLeaseWatchStop = false;
       let gpuLeaseWatch: Promise<void> | null = null;
       const startGpuLeaseWatch = () => {
@@ -4947,6 +5115,7 @@ async function runClaimedTick(
               rollingMasterAdoptLeaseLost = new LeaseLostError(jobId);
               return;
             }
+            abortCpuRendersForGpu();
             await sleepMs(100);
           }
         })();
@@ -5014,7 +5183,7 @@ async function runClaimedTick(
           nextClaimableIndex(segments, total, claimedSet) === 0 &&
           (!gpuEligible ||
             (gpuGaveUp && !gpuRequired) ||
-            (!gpuRequired && !gpuConfirmedThisTick && !kokoroGpuWarmReady()))
+            (!gpuRequired && !gpuConfirmed && !kokoroGpuWarmReady()))
         ) {
           if (gpuEligible && !gpuWarmGateOpen()) beginKokoroGpuWarm();
           claimedSet.add(0);
@@ -5062,20 +5231,16 @@ async function runClaimedTick(
             // section 0 itself is still in flight on the L4, the one-lane
             // GPU opening budget still applies, so later sections cannot
             // 429-starve the opener.
-            const hedgeMode =
-              onGpu &&
-              !gpuRequired &&
-              !gpuConfirmedThisTick &&
-              kokoroGpuWarmReady() &&
-              settled(first);
+            // A warm-ready L4 is past the cold window. Do not widen CPU
+            // lanes to render ahead of the playhead while it is warm.
             const full =
-              onGpu && !hedgeMode
+              onGpu
                 ? kokoroGpuLaneBudget(maxClaim)
                 : await kokoroLaneBudget();
-            if (onGpu && !hedgeMode) {
+            if (onGpu) {
               return kokoroGpuOpeningLaneBudget({
                 full,
-                l4ConfirmedThisTick: gpuConfirmedThisTick,
+                l4Confirmed: gpuConfirmed,
               });
             }
             return kokoroOpeningLaneBudget({
@@ -5124,12 +5289,13 @@ async function runClaimedTick(
                 if (Number.isFinite(claimsLeft)) claimsLeft += 1;
                 return null;
               }
-              // Reserve before any await. Later claims wait on sections.json,
-              // and two lanes that waited together would otherwise take the
-              // same index and POST that section twice.
+              // Reserve before any await, so two lanes claiming together
+              // never take the same index. Beyond the opening pack the
+              // sections are already in memory (`awaitFullPack` above);
+              // the sections.json upload runs beside the renders and is
+              // awaited once at tick end, not per claim.
               claimedSet.add(index);
               inFlightClaims.add(index);
-              if (index >= openingCount) await awaitFrozenPersist();
               if (index === 0) schedulePlaybackAfterSection0();
               await writeWithLease(
                 jobId,
@@ -5163,8 +5329,11 @@ async function runClaimedTick(
             }
             // Hedge decision: warm-ready but unconfirmed, CPU can serve,
             // section 0 already settled, and no other lane is probing the
-            // GPU. This lane races GPU against CPU for its section; other
-            // lanes render on CPU ahead of the playhead.
+            // GPU. This lane races GPU against CPU for its own section.
+            // Other lanes stay on the GPU: once the warm has answered, the
+            // cold window is over, and a CPU Prosody G section next to the
+            // playhead is slower than the warm L4 (job bed9a342 section 2,
+            // 32.6 s on CPU while section 1 took 271 ms on the GPU).
             const firstSegment = segments.find((segment) => segment.index === 0);
             const section0Settled = Boolean(
               firstSegment &&
@@ -5177,7 +5346,7 @@ async function runClaimedTick(
             if (
               onGpu &&
               !gpuRequired &&
-              !gpuConfirmedThisTick &&
+              !gpuConfirmed &&
               index > 0 &&
               section0Settled &&
               kokoroGpuWarmReady()
@@ -5187,11 +5356,6 @@ async function runClaimedTick(
                 kokoroGpuHedgeInFlight = true;
                 hedgeTrack = { started: false };
                 activeKokoroGpuHedgeTrack = hedgeTrack;
-              } else {
-                // Another lane is already probing the unconfirmed L4.
-                // This lane must not wait on it exclusively: render on
-                // CPU ahead of the playhead instead.
-                onGpu = false;
               }
             }
             // A lane can claim while the L4 is still serving, then start
@@ -5260,8 +5424,16 @@ async function runClaimedTick(
                 }
               }
             }
+            // A CPU attempt gets a per-section abort the pool watch can
+            // fire when the L4 frees up, so this claim releases to a GPU
+            // lane instead of holding the playable prefix.
+            let cpuAbort: AbortController | null = null;
             const renderOnce = (useGpu: boolean) => {
               const track = useGpu && hedgeGpu ? hedgeTrack : null;
+              if (!useGpu && gpuEligible && !cpuAbort) {
+                cpuAbort = new AbortController();
+                cpuRenderAborts.set(index, cpuAbort);
+              }
               return renderSection(
                 index,
                 () => lowestUnclaimedAfter(segments, total, [...claimedSet]),
@@ -5284,7 +5456,8 @@ async function runClaimedTick(
                         kokoroGpuHedgeInFlight = false;
                       }
                     }
-                  : undefined
+                  : undefined,
+                useGpu ? undefined : cpuAbort?.signal
               );
             };
             try {
@@ -5332,7 +5505,7 @@ async function runClaimedTick(
                 rendered.gpuBusy !== true &&
                 (!rendered.gpuHedgeCpuWon || rendered.gpuHardMiss)
               ) {
-                gpuGaveUp = true;
+                noteKokoroGpuHardMiss();
                 console.log(
                   gpuRequired
                     ? `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "gpu miss"}); ${providerId === "drew" || !kokoroFujisakiEnabled() ? "Drew prosody G" : "Fujisaki"} stays off the ONNX CPU fleet`
@@ -5349,7 +5522,7 @@ async function runClaimedTick(
                   err.gpuBusy !== true &&
                   !/Kokoro L4 is busy/i.test(miss)
                 ) {
-                  gpuGaveUp = true;
+                  noteKokoroGpuHardMiss();
                   console.log(
                     gpuRequired
                       ? `[Job ${jobId}] Kokoro L4 missed (${miss || "gpu miss"}); ${providerId === "drew" || !kokoroFujisakiEnabled() ? "Drew prosody G" : "Fujisaki"} stays off the ONNX CPU fleet`
@@ -5376,6 +5549,9 @@ async function runClaimedTick(
               ) {
                 activeKokoroGpuHedgeTrack = null;
                 kokoroGpuHedgeInFlight = false;
+              }
+              if (cpuAbort && cpuRenderAborts.get(index) === cpuAbort) {
+                cpuRenderAborts.delete(index);
               }
               releaseGpuSlot();
             }
@@ -5843,6 +6019,9 @@ async function runClaimedTick(
       if (parts && !covered) {
         // The playlist is one file per section. There is no rolling
         // `live.mp3` to finish. Do not wait for a join that is not running.
+        // No tick guard on purpose: this terminal completion must publish
+        // after the tick ends, and a complete snapshot clears any tick
+        // guard queued ahead of it in the writer.
         void syncLiveSectionPlaylist(jobId, segments, {
           complete: true,
           openingUnmastered,
@@ -6095,6 +6274,10 @@ async function runClaimedTick(
     }
 
     if (readyKeepsLease) {
+      // Lease handback inside the tick: finish the tick's playlist
+      // writers synchronously before the token is cleared. The terminal
+      // completion write above carries no guard and still publishes.
+      finishTickPlaylistWriters();
       await execute(
         `UPDATE jobs SET processing_lease_token = NULL, lease_expires_at = NULL,
            processing_started_at = NULL, updated_at = unixepoch()
@@ -6140,6 +6323,10 @@ async function runClaimedTick(
   // that has already started; a join still in ffmpeg has not opened the
   // gate and must not upload after the token is gone.
   await sealLiveJoinUploads(jobId);
+  // Handing the lease back synchronously: a playlist pass still queued
+  // or copying publishes nothing after this point, and this tick does
+  // not wait out that pass — the next tick repairs under its own guard.
+  finishTickPlaylistWriters();
   await writeWithLease(
     jobId,
     lease,
@@ -6156,13 +6343,33 @@ async function runClaimedTick(
     ]
   );
 
+  tickRequeuedForNextTick = true;
   return { done: false, nextIndex, total, yieldSlot: false };
+  } catch (err) {
+    // A lost lease is the other immediate-next-tick return: the wrapper
+    // hands the token back when it is still ours and the wave claims
+    // again at once. The lease is already gone here, so finish the
+    // playlist writers synchronously: a bounded wait would only idle,
+    // and a still-copying pass publishes nothing further.
+    if (err instanceof LeaseLostError) {
+      tickRequeuedForNextTick = true;
+      finishTickPlaylistWriters();
+    }
+    throw err;
   } finally {
-    // A playlist repair still copying when the tick returns writes
-    // `live.m3u8` into the next run on this job. Wait it out, but a writer
-    // stuck on a section read must not hold the tick (one 2s bound, the
-    // same ceiling as the first-audio playlist check).
-    if (playlistRepairLoop) {
+    // An abandoned run's lease is already gone, so finish the writers
+    // synchronously before any wait. Otherwise a playlist repair still
+    // copying when the tick returns must not write `live.m3u8` into the
+    // next run: the tick guard refuses its publish. Wait it out (one 2s
+    // bound, the same ceiling as the first-audio playlist check) only on
+    // returns where the next run is not the wave's immediate next tick
+    // — there the repair settling while the lease is still held is the
+    // work, not dead time. On an immediate re-claim the wait is skipped
+    // (it was up to 2 s of dead time at the tick boundary while the GPU
+    // sat idle). The guard is finished right after the wait, so a writer
+    // stuck past the bound publishes nothing when it eventually returns.
+    if (opts?.signal?.aborted) finishTickPlaylistWriters();
+    if (playlistRepairLoop && !tickRequeuedForNextTick) {
       await Promise.race([
         (async () => {
           for (;;) {
@@ -6175,6 +6382,7 @@ async function runClaimedTick(
         new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
       ]);
     }
+    finishTickPlaylistWriters();
     leaveKokoroGpuWarm();
   }
 }
