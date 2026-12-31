@@ -215,17 +215,19 @@ checkpoint: row 300 and Kokoro speed 0.88 stay. Bump the suffix in
 constants change. Do not put `ACCENT_K` or `DECL_ST` in the environment.
 The A/B's defaults of those variables were a different variant.
 
-The container applies G for Drew even when the body omits the field or
-still says `fujisaki-v1`. `prosody: ""` forces the stock forward, which
-is how the Python tests keep a bit-identical unruled take. A response
-that does not return `x-kokoro-prosody: G` is not stored. A Fujisaki Drew
-take is not replayed under `-prosodyG`.
+The container applies G for Drew even when the body omits the field.
+`prosody: ""` forces the stock forward, which is how the Python tests keep
+a bit-identical unruled take. A response that does not return
+`x-kokoro-prosody: G` is not stored. An older non-G take is not replayed
+under `-prosodyG`. The retired `prosody: "fujisaki-v1"` value is rejected
+with HTTP 400.
 
 The [service workflows](../DEPLOYMENT.md#service-deploys) roll out affected
 Sowell and Kokoro GPU images. Requests for Drew Prosody G require the Torch
 path; the [ONNX runbook](kokoro-onnx-runbook.md) describes that routing
 constraint. Vercel does not synthesize Drew take-home. Re-record
-`public/voice-previews/drew.mp3` if the sample was recorded on Fujisaki.
+`public/voice-previews/drew.mp3` if the sample was recorded on a superseded
+engine path.
 
 Measured on the Hamlet passage in
 `scripts/sowell/fixtures/drew_prosody_passage.json` (the A/B's text, about

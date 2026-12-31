@@ -86,7 +86,7 @@ export function drewCacheIdentity(env: KokoroEnv = process.env): string {
 export const DREW_CACHE_VARIANT = drewCacheIdentity({});
 /**
  * Suffix for Prosody G. Mirrors `PROSODY_G_CACHE_SUFFIX` in
- * `scripts/sowell/prosody_rules.py`. A Fujisaki Drew take must not be
+ * `scripts/sowell/prosody_rules.py`. A stock Drew take must not be
  * replayed under this key. Bump both if the G constants change.
  */
 export const DREW_PROSODY_G_SUFFIX = "-prosodyG";
@@ -108,7 +108,7 @@ export const DREW_PROSODY_CPU_BLOCKED =
 
 /**
  * The take-home cache identity. Drew always speaks Prosody G, so the key
- * always ends in `-prosodyG` and never replays a Fujisaki take.
+ * always ends in `-prosodyG` and never replays a stock take.
  */
 export function drewCacheVariant(env: KokoroEnv = process.env): string {
   return `${drewCacheIdentity(env)}${DREW_PROSODY_G_SUFFIX}`;
@@ -180,7 +180,7 @@ export function kokoroFaultGaveUp(detail: string | null | undefined): string {
   return "A voice call for this book never finished, so it stopped. Finished sections are kept. Retry to continue.";
 }
 
-/** Drew always asks for Prosody G. Fujisaki is Arthur-only; Heart and Walter render stock. */
+/** Drew always asks for Prosody G. Heart and Walter render stock. */
 export function drewProsodyField(): "G" {
   return "G";
 }

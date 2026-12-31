@@ -184,11 +184,6 @@ import {
   arthurCacheVariant,
   ARTHUR_PROSODY_CPU_BLOCKED,
 } from "@/lib/tts/arthur-voice";
-import {
-  KOKORO_FUJISAKI_CPU_BLOCKED,
-  kokoroFujisakiCpuBlocked,
-  kokoroFujisakiEnabled,
-} from "@/lib/tts/kokoro-fujisaki";
 import { releaseJobFlights, RemoteCallRefused } from "@/lib/remote/layer";
 import {
   sowellCacheVariant,
@@ -2667,13 +2662,13 @@ async function runClaimedTick(
    * still cold, sections render on the warm CPU fleet and the GPU takes
    * over as soon as its warm answers. A hard L4 miss falls back to the
    * local opener and the CPU fleet, except when the CPU fleet cannot speak
-   * the same prosody. Arthur's Fujisaki on an ONNX CPU fleet stays on the
-   * L4, as do Arthur Prosody G on rollback and Drew G when its ONNX
-   * two-stage graphs are marked absent (`DREW_ONNX_PROSODY_G=0`). Heart and
-   * Walter render stock, so they may fall back to ONNX CPU.
+   * the same prosody. Arthur's optional Prosody G on an ONNX CPU fleet
+   * stays on the L4, as does Drew G when its ONNX two-stage graphs are
+   * marked absent (`DREW_ONNX_PROSODY_G=0`). Arthur's Track 8, Heart, and
+   * Walter render on ONNX CPU, so they may fall back.
    */
   const gpuEligible = kokoroBook && kokoroGpuEnabled();
-  // ONNX CPU cannot apply Arthur's Fujisaki (or Drew G when disabled
+  // ONNX CPU cannot apply Arthur's optional G (or Drew G when disabled
   // above). When the L4 is configured, a miss stays on the L4 instead of
   // POSTing a contour the CPU fleet refuses.
 
@@ -5204,9 +5199,7 @@ async function runClaimedTick(
                   error:
                     providerId === "drew"
                       ? DREW_PROSODY_CPU_BLOCKED
-                      : kokoroFujisakiCpuBlocked()
-                        ? KOKORO_FUJISAKI_CPU_BLOCKED
-                        : ARTHUR_PROSODY_CPU_BLOCKED,
+                      : ARTHUR_PROSODY_CPU_BLOCKED,
                 },
                 store: async () => {},
               };
@@ -5229,9 +5222,7 @@ async function runClaimedTick(
                       error:
                         providerId === "drew"
                           ? DREW_PROSODY_CPU_BLOCKED
-                          : kokoroFujisakiCpuBlocked()
-                            ? KOKORO_FUJISAKI_CPU_BLOCKED
-                            : ARTHUR_PROSODY_CPU_BLOCKED,
+                          : ARTHUR_PROSODY_CPU_BLOCKED,
                     },
                     store: async () => {},
                   };
@@ -5249,9 +5240,7 @@ async function runClaimedTick(
                         error:
                           providerId === "drew"
                             ? DREW_PROSODY_CPU_BLOCKED
-                            : kokoroFujisakiCpuBlocked()
-                              ? KOKORO_FUJISAKI_CPU_BLOCKED
-                              : ARTHUR_PROSODY_CPU_BLOCKED,
+                            : ARTHUR_PROSODY_CPU_BLOCKED,
                       },
                       store: async () => {},
                     };
@@ -5335,7 +5324,7 @@ async function runClaimedTick(
                 gpuGaveUp = true;
                 console.log(
                   gpuRequired
-                    ? `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "gpu miss"}); ${providerId === "drew" || !kokoroFujisakiEnabled() ? "Drew prosody G" : "Fujisaki"} stays off the ONNX CPU fleet`
+                    ? `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "gpu miss"}); ${providerId === "drew" ? "Drew prosody G" : "Arthur prosody G"} stays off the ONNX CPU fleet`
                     : `[Job ${jobId}] Kokoro L4 missed (${rendered.gpuMiss || "cpu fallback"}); remaining sections stay on CPU`
                 );
               }
@@ -5352,7 +5341,7 @@ async function runClaimedTick(
                   gpuGaveUp = true;
                   console.log(
                     gpuRequired
-                      ? `[Job ${jobId}] Kokoro L4 missed (${miss || "gpu miss"}); ${providerId === "drew" || !kokoroFujisakiEnabled() ? "Drew prosody G" : "Fujisaki"} stays off the ONNX CPU fleet`
+                      ? `[Job ${jobId}] Kokoro L4 missed (${miss || "gpu miss"}); ${providerId === "drew" ? "Drew prosody G" : "Arthur prosody G"} stays off the ONNX CPU fleet`
                       : `[Job ${jobId}] Kokoro L4 missed (${miss || "cpu fallback"}); remaining sections stay on CPU`
                   );
                 }

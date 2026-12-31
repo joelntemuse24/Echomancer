@@ -284,7 +284,6 @@ def handle_speak(
         return _json(400, {"ok": False, "error": "voice is not allowed"})
     from arthur import ARTHUR_VOICE_ID
     from drew import DREW_VOICE_ID
-    from prosody_rules import fujisaki_request_prosody
 
     if voice == DREW_VOICE_ID and not engine.ensure_drew():
         return _json(
@@ -304,32 +303,28 @@ def handle_speak(
                 "code": "ARTHUR_UNAVAILABLE",
             },
         )
-    # Missing means stock, except Drew: a missing field or a leftover
-    # fujisaki-v1 request is remapped to G. Fujisaki is Arthur-only, so a
-    # leftover fujisaki-v1 for Heart or Walter becomes stock. `prosody: ""`
-    # still forces the stock forward. This server's env is not consulted:
-    # the cache key lives in the worker that sent this.
+    # Missing means stock, except Drew: a missing field is remapped to G.
+    # `prosody: ""` still forces the stock forward. This server's env is
+    # not consulted: the cache key lives in the worker that sent this.
     raw_prosody = item.get("prosody", None)
     if raw_prosody is None or raw_prosody == "":
         prosody = ""
     elif raw_prosody == "G":
         prosody = "G"
-    elif raw_prosody == "fujisaki-v1":
-        prosody = "fujisaki-v1"
     else:
         return _json(400, {"ok": False, "error": "prosody is not supported"})
-    remapped = fujisaki_request_prosody(voice, None if raw_prosody is None else prosody)
-    prosody = "" if remapped is None else remapped
+    from prosody_rules import drew_request_prosody
+
+    prosody = drew_request_prosody(voice, None if raw_prosody is None else prosody)
+    prosody = "" if prosody is None else prosody
     if prosody and not (prosody == "G" and voice == DREW_VOICE_ID):
         # Drew G runs on ONNX via the two-stage export (F0 edited between
-        # the pre and dec graphs). Arthur's Fujisaki, and G on any other
-        # voice, still need the torch forward.
-        needed = (
-            "prosody fujisaki-v1 needs KOKORO_RUNTIME=torch"
-            if prosody == "fujisaki-v1"
-            else "prosody G needs KOKORO_RUNTIME=torch"
+        # the pre and dec graphs). G on any other voice still needs the
+        # torch forward.
+        return _json(
+            400,
+            {"ok": False, "error": "prosody G needs KOKORO_RUNTIME=torch"},
         )
-        return _json(400, {"ok": False, "error": needed})
     recipe = item.get("master")
     if recipe is not None and not isinstance(recipe, dict):
         return _json(400, {"ok": False, "error": "master is not an object"})

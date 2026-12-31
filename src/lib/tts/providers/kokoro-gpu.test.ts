@@ -356,18 +356,10 @@ describe("L4 eligibility and lane budget", () => {
         DREW_ONNX_PROSODY_G: "0",
       })
     ).toBe(true);
-    // Heart renders stock: Drew's G flag and Fujisaki never require the L4.
+    // Heart renders stock: Drew's G flag never requires the L4.
     expect(
       kokoroGpuRequiredForDrewProsody("heart", {
         ...BASE,
-        DREW_PROSODY_RULES: "1",
-        KOKORO_RUNTIME: "onnx",
-      })
-    ).toBe(false);
-    expect(
-      kokoroGpuRequiredForDrewProsody("heart", {
-        ...BASE,
-        KOKORO_FUJISAKI: "0",
         DREW_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",
       })
@@ -398,60 +390,37 @@ describe("L4 eligibility and lane budget", () => {
       })
     ).toBe(false);
     expect(
-      kokoroGpuRequiredForDrewProsody("sowell", {
-        ...BASE,
-        KOKORO_FUJISAKI: "0",
-        ARTHUR_PROSODY_RULES: "1",
-        KOKORO_RUNTIME: "onnx",
-      })
-    ).toBe(false);
-    expect(
       kokoroGpuRequiredForDrewProsody("arthur", {
         ...BASE,
-        DREW_PROSODY_RULES: "1",
-        KOKORO_RUNTIME: "onnx",
-      })
-    ).toBe(true);
-    expect(
-      kokoroGpuRequiredForDrewProsody("arthur", {
-        ...BASE,
-        KOKORO_FUJISAKI: "0",
         DREW_PROSODY_RULES: "1",
         KOKORO_RUNTIME: "onnx",
       })
     ).toBe(false);
   });
 
-  it("requires the L4 only for Arthur's Fujisaki on an ONNX CPU fleet", () => {
-    // Fujisaki still cannot run on ONNX CPU (only Drew Prosody G was added
-    // there), and it is Arthur-only. `kokoroGpuRequiredForDrewProsody`
-    // must stay true for Arthur so `gpuRequired` in the tick never lets
-    // him fall back to ONNX CPU after an L4 miss or while the L4 is cold.
-    // Heart and Walter render stock, so they fall back freely.
-    for (const providerId of ["arthur"] as const) {
-      expect(
-        kokoroGpuRequiredForDrewProsody(providerId, {
-          ...BASE,
-          KOKORO_RUNTIME: "onnx",
-        }),
-        providerId
-      ).toBe(true);
-      expect(
-        kokoroGpuRequiredForDrewProsody(providerId, {
-          ...BASE,
-          KOKORO_RUNTIME: "torch",
-        }),
-        providerId
-      ).toBe(false);
-      expect(
-        kokoroGpuRequiredForDrewProsody(providerId, {
-          ...BASE,
-          KOKORO_FUJISAKI: "0",
-          KOKORO_RUNTIME: "onnx",
-        }),
-        providerId
-      ).toBe(false);
-    }
+  it("requires the L4 only for Arthur's optional Prosody G on an ONNX CPU fleet", () => {
+    // Arthur's Track 8 export runs on ONNX CPU, so by default he falls
+    // back freely. His optional G needs the L4.
+    expect(
+      kokoroGpuRequiredForDrewProsody("arthur", {
+        ...BASE,
+        KOKORO_RUNTIME: "onnx",
+      })
+    ).toBe(false);
+    expect(
+      kokoroGpuRequiredForDrewProsody("arthur", {
+        ...BASE,
+        ARTHUR_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "onnx",
+      })
+    ).toBe(true);
+    expect(
+      kokoroGpuRequiredForDrewProsody("arthur", {
+        ...BASE,
+        ARTHUR_PROSODY_RULES: "1",
+        KOKORO_RUNTIME: "torch",
+      })
+    ).toBe(false);
     for (const providerId of ["heart", "sowell"] as const) {
       expect(
         kokoroGpuRequiredForDrewProsody(providerId, {
