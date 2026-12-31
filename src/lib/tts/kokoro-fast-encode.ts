@@ -109,9 +109,18 @@ export function kokoroFastEncodeAf(gainDb: number, targetTp: number): string {
 export const ARTHUR_LIGHT_CURVE =
   "equalizer=f=120:t=q:w=0.8:g=2.0,equalizer=f=260:t=q:w=1.2:g=-2.5,equalizer=f=3000:t=q:w=0.8:g=1.5,highshelf=f=7500:g=-2.0,acompressor=threshold=-20dB:ratio=2.2:attack=15:release=140:knee=6:makeup=1";
 
-/** Arthur curve, then the same gain and limiter as {@link kokoroFastEncodeAf}. */
+/**
+ * Approved low-end boost appended after the Arthur light-curve mastering.
+ * The final limiter ceiling is 0.82 linear, as approved by ear.
+ */
+export const ARTHUR_LIGHT_LOW_END = "lowshelf=f=180:g=3,alimiter=limit=0.82";
+
+/**
+ * Arthur curve, then the same gain and limiter as {@link kokoroFastEncodeAf},
+ * then the approved low-end boost.
+ */
 export function arthurLightEncodeAf(gainDb: number, targetTp: number): string {
-  return `${ARTHUR_LIGHT_CURVE},${kokoroFastEncodeAf(gainDb, targetTp)}`;
+  return `${ARTHUR_LIGHT_CURVE},${kokoroFastEncodeAf(gainDb, targetTp)},${ARTHUR_LIGHT_LOW_END}`;
 }
 
 function ffmpegBin(env: NodeJS.ProcessEnv = process.env): string {

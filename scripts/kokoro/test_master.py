@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "sowell"))
 
 from master import (  # noqa: E402
     ARTHUR_LIGHT_CURVE,
+    ARTHUR_LIGHT_LOW_END,
     ARTHUR_LIGHT_PLAN,
     FAST_ENCODE_PLAN,
     arthur_light_af,
@@ -195,10 +196,13 @@ def test_two_lengths_share_the_same_peak_ceiling() -> None:
 
 def test_arthur_filtergraph_is_the_approved_curve_before_gain() -> None:
     assert ARTHUR_LIGHT_CURVE == APPROVED_CURVE
+    assert ARTHUR_LIGHT_PLAN == "arthur-light-v3"
+    assert ARTHUR_LIGHT_LOW_END == "lowshelf=f=180:g=3,alimiter=limit=0.82"
     graph = arthur_light_af(1.234, -1.5)
     assert graph == (
         APPROVED_CURVE
         + ",volume=1.234dB,alimiter=limit=0.84140:attack=5:release=50:level=false"
+        + ",lowshelf=f=180:g=3,alimiter=limit=0.82"
     )
     assert fast_encode_af(1.234, -1.5) == (
         "volume=1.234dB,alimiter=limit=0.84140:attack=5:release=50:level=false"
@@ -217,7 +221,7 @@ def test_arthur_light_encode_lands_in_the_delivery_window() -> None:
     assert info["plan"] == ARTHUR_LIGHT_PLAN
     assert info["gainDb"] > loudness_gain_db(wav)
     loudness, peak, lra = measure_loudness(mp3, "arthur.mp3")
-    assert -17.1 <= loudness <= -16.4
+    assert -14.1 <= loudness <= -12.1
     assert peak <= -1.5
     assert lra <= raw_lra
     assert elapsed < 2.0

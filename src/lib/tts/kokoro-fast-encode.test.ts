@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { integratedLufs } from "@/lib/tts/clone-sample-prepare";
 import {
   ARTHUR_LIGHT_CURVE,
+  ARTHUR_LIGHT_LOW_END,
   arthurLightEncodeAf,
   encodeKokoroWavFast,
   kokoroFastEncodeAf,
@@ -140,8 +141,9 @@ describe("kokoro fast encode", () => {
     expect(ARTHUR_LIGHT_CURVE).toBe(
       "equalizer=f=120:t=q:w=0.8:g=2.0,equalizer=f=260:t=q:w=1.2:g=-2.5,equalizer=f=3000:t=q:w=0.8:g=1.5,highshelf=f=7500:g=-2.0,acompressor=threshold=-20dB:ratio=2.2:attack=15:release=140:knee=6:makeup=1"
     );
+    expect(ARTHUR_LIGHT_LOW_END).toBe("lowshelf=f=180:g=3,alimiter=limit=0.82");
     expect(arthurLightEncodeAf(1.234, -1.5)).toBe(
-      `${ARTHUR_LIGHT_CURVE},volume=1.234dB,alimiter=limit=0.84140:attack=5:release=50:level=false`
+      `${ARTHUR_LIGHT_CURVE},volume=1.234dB,alimiter=limit=0.84140:attack=5:release=50:level=false,lowshelf=f=180:g=3,alimiter=limit=0.82`
     );
   });
 
@@ -150,8 +152,8 @@ describe("kokoro fast encode", () => {
     const mp3 = await encodeKokoroWavFast(wav, "arthur");
     expect(mp3).not.toBeNull();
     const measured = measureMp3(mp3!);
-    expect(measured.lufs).toBeGreaterThanOrEqual(-17.1);
-    expect(measured.lufs).toBeLessThanOrEqual(-16.4);
+    expect(measured.lufs).toBeGreaterThanOrEqual(-14.1);
+    expect(measured.lufs).toBeLessThanOrEqual(-12.1);
     expect(measured.peakDb).toBeLessThanOrEqual(-1.5);
   });
 });
