@@ -85,7 +85,6 @@ export interface UploadResult {
   key: string;
   url: string;
   publicUrl?: string;
-  etag?: string;
 }
 
 /**
@@ -95,40 +94,22 @@ export async function uploadFile(
   key: string,
   data: Buffer | Uint8Array | string,
   contentType: string,
-  options?: {
-    isPublic?: boolean;
-    abortSignal?: AbortSignal;
-    cacheControl?: string;
-    createOnly?: boolean;
-    ifMatch?: string;
-  }
+  options?: { isPublic?: boolean; abortSignal?: AbortSignal; cacheControl?: string; createOnly?: boolean }
 ): Promise<UploadResult> {
   const client = getR2Client();
 
   try {
-    const put = await client.send(
+    await client.send(
       new PutObjectCommand({
         Bucket: R2_BUCKET_NAME,
         Key: key,
         Body: data,
         ...(options?.createOnly ? { IfNoneMatch: "*" } : {}),
-        ...(options?.ifMatch ? { IfMatch: options.ifMatch } : {}),
         ContentType: contentType,
         ...(options?.cacheControl ? { CacheControl: options.cacheControl } : {}),
       }),
       options?.abortSignal ? { abortSignal: options.abortSignal } : undefined
     );
-    if (put.ETag) {
-      const result: UploadResult = {
-        key,
-        url: getInternalUrl(key),
-        etag: put.ETag,
-      };
-      if (options?.isPublic && R2_PUBLIC_URL) {
-        result.publicUrl = `${R2_PUBLIC_URL}/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
-      }
-      return result;
-    }
   } catch (err: unknown) {
     console.error(`[R2] Upload failed for key=${key}:`, err instanceof Error ? err.name : err, err instanceof Error ? err.message : "");
     throw err;
@@ -656,13 +637,6 @@ function isAwsRangeError(err: unknown): boolean {
  * Playback must use {@link openObject} — this reads the entire object.
  */
 export async function getFile(key: string): Promise<Buffer> {
-  return (await getFileWithEtag(key)).body;
-}
-
-/** One GET response: the body and the ETag of that same object version. */
-export async function getFileWithEtag(
-  key: string
-): Promise<{ body: Buffer; etag?: string }> {
   const client = getR2Client();
 
   const response = await client.send(
@@ -679,12 +653,11 @@ export async function getFileWithEtag(
   const chunks: Buffer[] = [];
   const stream = response.Body as NodeJS.ReadableStream;
 
-  const body = await new Promise<Buffer>((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     stream.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     stream.on("error", reject);
     stream.on("end", () => resolve(Buffer.concat(chunks)));
   });
-  return { body, ...(response.ETag ? { etag: response.ETag } : {}) };
 }
 
 /**

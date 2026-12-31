@@ -61,33 +61,14 @@ import type { SynthesizeResult } from "@/lib/tts/types";
  *
  * `cold` means the pool is not serving yet, which is the ordinary case for a
  * book that starts before the GPU is up. It is not an error the book sees.
- * `busy` is a temporary 429, and `cancelled` is a wait cut short by its own
- * clock rather than a provider fault. Neither is a hard L4 miss.
  */
 export class KokoroGpuUnavailableError extends Error {
   readonly cold: boolean;
-  readonly busy: boolean;
-  readonly cancelled: boolean;
-  constructor(
-    message: string,
-    options?: { cold?: boolean; busy?: boolean; cancelled?: boolean }
-  ) {
+  constructor(message: string, options?: { cold?: boolean }) {
     super(message);
     this.name = "KokoroGpuUnavailableError";
     this.cold = options?.cold === true;
-    this.busy = options?.busy === true;
-    this.cancelled = options?.cancelled === true;
   }
-}
-
-function abortLike(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const named = err as { name?: string; code?: string };
-  return (
-    named.name === "AbortError" ||
-    named.name === "TimeoutError" ||
-    named.code === "ABORT_ERR"
-  );
 }
 
 /** L4 endpoint. Unset means the feature is off, which is the default. */
@@ -307,16 +288,7 @@ export async function synthesizeKokoroGpu(input: {
   // joins that request instead of posting a second input that Modal would
   // still render after this caller stopped waiting.
   if (input.sectionIndex === 0 || input.sectionIndex == null) {
-    try {
-      await joinKokoroGpuWarm(input.signal);
-    } catch (err) {
-      if (abortLike(err)) {
-        throw new KokoroGpuUnavailableError("Kokoro L4 warm wait aborted", {
-          cancelled: true,
-        });
-      }
-      throw err;
-    }
+    await joinKokoroGpuWarm(input.signal);
   }
   const speed = kokoroSpeedForRequest(input.providerId, input.speed);
   const prosody =
@@ -395,11 +367,6 @@ async function oneGpuPiece(opts: {
   try {
     response = await speakGpuOnce(opts, init);
   } catch (err) {
-    if (abortLike(err)) {
-      throw new KokoroGpuUnavailableError("Kokoro L4 request aborted", {
-        cancelled: true,
-      });
-    }
     throw new KokoroGpuUnavailableError(
       `Kokoro L4 request failed: ${err instanceof Error ? err.message : String(err)}`
     );
@@ -407,7 +374,7 @@ async function oneGpuPiece(opts: {
   if (response.status === 429) {
     // Busy is not a hard failure: the caller waits for a fleet slot and
     // tries the L4 again rather than spilling this section back to CPU.
-    throw new KokoroGpuUnavailableError("Kokoro L4 is busy", { busy: true });
+    throw new KokoroGpuUnavailableError("Kokoro L4 is busy");
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
