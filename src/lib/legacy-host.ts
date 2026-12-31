@@ -3,7 +3,7 @@
  *
  * `echomancer.xyz` (and its `www`) no longer serves the app: page requests
  * get one minimal page pointing at sonalit.io. Everything that is not a
- * page — API routes (the Stripe webhook, auth, worker callbacks, storage,
+ * page — API routes (the billing webhook, auth, worker callbacks, storage,
  * cron), Next assets, static files, and the Android app-link paths —
  * passes through to the normal proxy logic so those keep working on the
  * old host. Requests from the installed Android app also pass through:

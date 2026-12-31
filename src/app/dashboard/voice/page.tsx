@@ -267,7 +267,7 @@ export default function VoiceSelectionPage() {
   const identity = useViewerIdentity();
   const searchParams = useClientSearchParams();
   const cameFromCheckout = searchParams.get("upgraded") === "1";
-  // The plan is granted by the webhook, a few seconds after Stripe returns
+  // The plan is granted by the webhook, a few seconds after checkout returns
   // the reader here. Until the viewer snapshot shows a paid plan the
   // landing says so, polls briefly, then confirms. The poll stops once the
   // plan arrives or after ~90s; a reader who stays on Standard still has a

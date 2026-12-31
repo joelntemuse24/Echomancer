@@ -9,7 +9,7 @@ and functions.
 the package name and the README host are `echomancer-v2`). **Refreshed against
 `main` at `d790899a` (#520) on 2026-12-28.** Between the 2026-12-04 refresh
 (`6d7ffc2`, #381) and #463, the repo removed coins and per-plan clone limits in
-favor of Stripe subscriptions (Standard / Go / Premium, #410, #416), deleted
+favor of paid subscriptions (Standard / Go / Premium, #410, #416), deleted
 listen-prep (#404, #419), the Fish hybrid opening (#418), and the per-book
 quarter-fleet Kokoro cap (#402), added single-stream live playback for
 generating books (#408, #433, #436, #437, #441), moved OmniVoice clone reference
@@ -329,7 +329,7 @@ src/
   app/
     page.tsx                   # Landing upload / paste (+ homepage JSON-LD)
     layout.tsx                 # Fonts, theme, PlaybackProvider (root <audio>), root search/share metadata
-    pricing/page.tsx           # Standard / Go / Premium plans + Stripe checkout
+    pricing/page.tsx           # Standard / Go / Premium plans + Polar checkout
     about/page.tsx             # What Sonalit is, three steps, why it exists
     privacy/page.tsx           # Standard privacy policy (plain English, no vendor names)
     {pdf,epub,kindle}-to-audiobook/page.tsx # Format landing pages
@@ -366,7 +366,7 @@ src/
       jobs/[id]/bookmarks/[bookmarkId]/
       library/folders/         # List, create, rename, remove, and move books
       pronunciation/           # User-wide pronunciation entries (flag-gated)
-      billing/{checkout,portal,webhook}/  # Stripe subscriptions (Go / Premium)
+      billing/{checkout,portal,webhook}/  # Polar subscriptions (Go / Premium)
       cron/process-jobs/       # Operator fallback drain (no Vercel cron configured)
       storage/[[...path]]/     # Ownership-gated file proxy
       capacity/{warm,kokoro-warm,omnivoice-warm}/  # Shared CPU / Kokoro / OmniVoice warms (cookie required)
@@ -383,7 +383,7 @@ src/
       health/
   lib/
     auth/                      # session, guard, google, authjs, email-login, playback-grant, app-handoff, …
-    billing/                   # plans, guard, store, stripe, stripe-events
+    billing/                   # plans, guard, store, polar, polar-events
     features/                  # studio.ts, studio-gate.ts (NEXT_PUBLIC_STUDIO_ENABLED)
     studio/                    # audition, prefetch
     rate-limit.ts
@@ -2779,10 +2779,10 @@ clamps the change to ±25%. `serializeJob` exposes `eta_seconds`, `eta_label` an
 (`etaLabelSuffix`) and compute no ETA of their own. Stream jobs carry no section
 ETA.
 
-### Plans & Stripe billing — `src/lib/billing/`
+### Plans & Polar billing — `src/lib/billing/`
 
 Coins and per-plan clone limits were removed (#410). Subscriptions are modeled
-as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe (#416):
+as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
 
 | Plan id | Monthly hours | Studio | Price |
 |---------|---------------|--------|-------|
@@ -2805,9 +2805,11 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe (#416):
   deleted book's row or another book's row is not stolen. Clone section logs stay
   telemetry and are not added on top of the finished book.
 - `POST /api/billing/checkout`, `POST /api/billing/portal`, and
-  `POST /api/billing/webhook` (`src/lib/billing/stripe.ts`,
-  `src/lib/billing/stripe-events.ts`) handle Checkout sessions, customer
-  portal redirects, and subscription lifecycle webhooks.
+  `POST /api/billing/webhook` (`src/lib/billing/polar.ts`,
+  `src/lib/billing/polar-events.ts`) handle Polar Checkout creation (the
+  signed-in user id is the Polar external customer id), customer portal
+  sessions, and subscription lifecycle webhooks (API version 2026-10;
+  delivery ids are the `webhook-id` headers, deduped in `billing_events`).
 
 ### `src/lib/tts/premium.ts`
 
@@ -3714,7 +3716,7 @@ ARTHUR_ENABLED=1 / ARTHUR_URL / ARTHUR_TOKEN     # British male Kokoro voice (st
 ARTHUR_PROSODY_RULES=1       # Only with Fujisaki off: Arthur Prosody G instead of Track 8
 OMNIVOICE_TTS_URL / OMNIVOICE_TOKEN              # Default clone GPU when both set
 OMNIVOICE_SECTION_QA=0       # Turns off OmniVoice post-store transcript QA
-STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMIUM
+POLAR_ACCESS_TOKEN / POLAR_WEBHOOK_SECRET / POLAR_PRODUCT_GO / POLAR_PRODUCT_PREMIUM / POLAR_SERVER
 ```
 
 ### Deploy notes
@@ -4099,7 +4101,7 @@ row per `flight_key`.
 
 *Document tracks Echomancer v2 source as of 2026-12-28 (`d790899a`, #520):
 Next.js on Vercel, Turso + R2, the pm2 take-home worker behind Caddy
-(auto-deployed from `main` via `deploy-contabo.yml`), Stripe subscriptions
+(auto-deployed from `main` via `deploy-contabo.yml`), Polar subscriptions
 (Standard / Go / Premium), Library folders, flag-gated Studio
 (`NEXT_PUBLIC_STUDIO_ENABLED`, default off), the Capacitor Android app
 (`mobile/capacitor-android`, v1.0.3) and TWA asset links, Modal apps
