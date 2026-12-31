@@ -1,7 +1,7 @@
 /**
- * Stripe sends a new subscriber to `/dashboard?upgraded=1`. The dashboard is
- * only a redirect to Voices, so the flag has to ride along or the confirmation
- * it carries never arrives.
+ * Checkout sends a new subscriber to `/dashboard?upgraded=1`. The dashboard
+ * is only a redirect to Voices, so the flag has to ride along or the
+ * confirmation it carries never arrives.
  */
 
 import { describe, expect, it } from "vitest";

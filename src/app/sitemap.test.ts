@@ -16,11 +16,20 @@ describe("sitemap", () => {
     }
   });
 
-  it("includes the three format landing pages", () => {
+  it("includes every format and intent landing page", () => {
     const urls = sitemap().map((e) => e.url);
-    expect(urls).toContain("https://sonalit.io/pdf-to-audiobook");
-    expect(urls).toContain("https://sonalit.io/epub-to-audiobook");
-    expect(urls).toContain("https://sonalit.io/kindle-to-audiobook");
+    for (const path of [
+      "/pdf-to-audiobook",
+      "/epub-to-audiobook",
+      "/kindle-to-audiobook",
+      "/docx-to-audiobook",
+      "/text-to-audiobook",
+      "/listen-to-pdfs",
+      "/read-along-audiobook",
+      "/clone-your-voice-audiobook",
+    ]) {
+      expect(urls).toContain(`https://sonalit.io${path}`);
+    }
   });
 });
 
@@ -30,7 +39,7 @@ describe("robots", () => {
     const rules = Array.isArray(result.rules) ? result.rules[0] : result.rules;
     expect(rules?.userAgent).toBe("*");
     expect(rules?.allow).toBe("/");
-    expect(rules?.disallow).toEqual(["/api", "/dashboard", "/auth"]);
+    expect(rules?.disallow).toEqual(["/api", "/dashboard", "/auth", "/sign-in"]);
   });
 
   it("points at the sonalit.io sitemap only", () => {

@@ -36,18 +36,32 @@ export async function detectAndStoreSpeakers(jobId: string): Promise<string[]> {
   return named;
 }
 
+const dialogueDetections = new Set<Promise<void>>();
+
 /** Fire-and-forget. A failure leaves the book on chapter-level casting. */
 export function scheduleDialogueDetection(jobId: string): void {
-  void (async () => {
+  const work = (async () => {
     const state = await readStudioState(jobId);
     if (state.dialogueStatus === "ready") return;
     await writeStudioState(jobId, { dialogueStatus: "running" });
     await detectAndStoreSpeakers(jobId);
-  })().catch((err) => {
-    console.warn(
-      `[studio] dialogue detection failed for ${jobId}:`,
-      err instanceof Error ? err.message : err
-    );
-    void writeStudioState(jobId, { dialogueStatus: "failed" }).catch(() => undefined);
-  });
+  })()
+    .catch(async (err) => {
+      console.warn(
+        `[studio] dialogue detection failed for ${jobId}:`,
+        err instanceof Error ? err.message : err
+      );
+      await writeStudioState(jobId, { dialogueStatus: "failed" }).catch(() => undefined);
+    })
+    .finally(() => {
+      dialogueDetections.delete(work);
+    });
+  dialogueDetections.add(work);
+}
+
+/** Wait for detached dialogue detection to settle before a caller tears down. */
+export async function flushPendingDialogueDetections(): Promise<void> {
+  while (dialogueDetections.size > 0) {
+    await Promise.all([...dialogueDetections]);
+  }
 }

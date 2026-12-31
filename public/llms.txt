@@ -1,0 +1,40 @@
+# Sonalit
+
+> Sonalit turns PDF, EPUB, Word, text, and DRM-free Kindle documents into natural-sounding audiobooks you can listen to in the browser. Playback starts within seconds while the rest of the book is generated, and the finished audiobook can be downloaded as one file.
+
+Canonical site: https://sonalit.io
+
+## Pages
+
+- [Home](https://sonalit.io/): Upload a document, paste text, or share a link to make an audiobook.
+- [Pricing](https://sonalit.io/pricing): Standard, Go, and Premium plans.
+- [About](https://sonalit.io/about): What Sonalit does and how it works.
+- [Privacy](https://sonalit.io/privacy): How Sonalit handles account data and uploaded files.
+- [PDF to audiobook](https://sonalit.io/pdf-to-audiobook): Turn a text-based PDF into an audiobook.
+- [EPUB to audiobook](https://sonalit.io/epub-to-audiobook): Turn a DRM-free EPUB into an audiobook with chapters from its table of contents.
+- [Kindle to audiobook](https://sonalit.io/kindle-to-audiobook): Turn a DRM-free MOBI, AZW, or AZW3 file into an audiobook.
+- [Word to audiobook](https://sonalit.io/docx-to-audiobook): Turn a DOCX or DOC file into an audiobook.
+- [Text and articles to audio](https://sonalit.io/text-to-audiobook): Turn pasted text, TXT or RTF files, or a public web article into audio.
+- [Listen to PDFs](https://sonalit.io/listen-to-pdfs): Listen to PDF books, reports, papers, and articles instead of reading them.
+- [Read-along audiobook](https://sonalit.io/read-along-audiobook): Follow the highlighted transcript while the audio plays.
+- [Clone your voice audiobook](https://sonalit.io/clone-your-voice-audiobook): Clone a voice from a short recording and narrate your documents in it.
+
+## Supported formats
+
+- PDF with a selectable text layer
+- EPUB (DRM-free)
+- Word documents: DOCX and DOC
+- Plain text and RTF
+- DRM-free Kindle files: MOBI, AZW, AZW3, AZW4 (KFX and DRM-protected Kindle purchases are not supported)
+- Pasted text and public web article links
+
+## Pricing
+
+- Standard: free, 25 hours of narration per month
+- Go: €8 per month, 100 hours of narration
+- Premium: €16 per month, unlimited narration and Studio
+
+## Notes
+
+- Upload only documents you are entitled to convert, and use the audiobook for your own listening.
+- Sonalit is a web app at https://sonalit.io. The old domain echomancer.xyz only points visitors to Sonalit.

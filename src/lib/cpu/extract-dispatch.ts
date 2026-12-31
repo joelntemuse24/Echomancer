@@ -133,11 +133,18 @@ const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancell
  * task row itself. A past deadline with the task still open stops the
  * watch and is logged.
  */
-async function modalExtractSettled(taskId: string, uploadId: string): Promise<boolean> {
+async function modalExtractSettled(
+  taskId: string,
+  uploadId: string,
+  signal: AbortSignal
+): Promise<boolean> {
   for (;;) {
+    if (signal.aborted) return false;
     const upload = await getUploadById(uploadId).catch(() => null);
+    if (signal.aborted) return false;
     if (upload && (upload.status === "ready" || upload.status === "failed")) return true;
     const row = await getCpuTask(taskId);
+    if (signal.aborted) return false;
     if (!row) {
       console.info(`[extract] modal watch stopped for ${uploadId}: task missing`);
       return false;
@@ -149,7 +156,42 @@ async function modalExtractSettled(taskId: string, uploadId: string): Promise<bo
       console.info(`[extract] modal watch stopped for ${uploadId}: deadline`);
       return false;
     }
-    await new Promise((resolve) => setTimeout(resolve, CPU_ROW_POLL_MS));
+    await waitForModalPoll(CPU_ROW_POLL_MS, signal);
+  }
+}
+
+function waitForModalPoll(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+const modalWatches = new Set<AbortController>();
+const modalWatchPromises = new Set<Promise<void>>();
+
+function trackModalWatch(controller: AbortController, work: Promise<void>): void {
+  modalWatches.add(controller);
+  const tracked = work.finally(() => {
+    modalWatches.delete(controller);
+    modalWatchPromises.delete(tracked);
+  });
+  modalWatchPromises.add(tracked);
+}
+
+/** Stop background modal watches and wait for their last row read to settle. */
+export async function stopModalExtractWatchesForTests(): Promise<void> {
+  for (const controller of modalWatches) controller.abort();
+  while (modalWatchPromises.size > 0) {
+    await Promise.all([...modalWatchPromises]);
   }
 }
 
@@ -192,14 +234,20 @@ export async function acceptDocumentExtract(
     if (place.modalReason) {
       console.info(`[extract] ${uploadId} sent to modal: ${place.modalReason}`);
     }
-    void runCpuTask(id)
+    const controller = new AbortController();
+    const work = runCpuTask(id)
       .then(async (result) => {
+        if (controller.signal.aborted) return;
         const finished =
           result === "done" || result === "failed" || result === "cancelled";
         // `accepted` is the 202. The container is still reading. The
         // same row poll the concat wait uses is the completion signal,
         // and the wake is the one the local extract child already calls.
-        const settled = finished || (result === "accepted" && (await modalExtractSettled(id, uploadId)));
+        const settled =
+          finished ||
+          (result === "accepted" &&
+            (await modalExtractSettled(id, uploadId, controller.signal)));
+        if (controller.signal.aborted) return;
         if (settled) {
           console.info(`[extract] modal extract finished ${uploadId}; waking drain`);
           wake();
@@ -215,6 +263,7 @@ export async function acceptDocumentExtract(
           err instanceof Error ? err.message : err
         );
       });
+    trackModalWatch(controller, work);
     return { started: true, queued: true };
   }
 
@@ -278,11 +327,17 @@ export async function fallbackLocalExtractToModal(
     outputPath: `pdfs/${uploadId}/content.txt`,
   }).catch(() => {});
   console.info(`[extract] ${uploadId} local read failed; sent to modal`);
-  void runCpuTask(id)
+  const controller = new AbortController();
+  const work = runCpuTask(id)
     .then(async (result) => {
+      if (controller.signal.aborted) return;
       const finished =
         result === "done" || result === "failed" || result === "cancelled";
-      const settled = finished || (result === "accepted" && (await modalExtractSettled(id, uploadId)));
+      const settled =
+        finished ||
+        (result === "accepted" &&
+          (await modalExtractSettled(id, uploadId, controller.signal)));
+      if (controller.signal.aborted) return;
       if (settled) {
         console.info(`[extract] modal extract finished ${uploadId}; waking drain`);
         wake();
@@ -294,5 +349,6 @@ export async function fallbackLocalExtractToModal(
         err instanceof Error ? err.message : err
       );
     });
+  trackModalWatch(controller, work);
   return true;
 }

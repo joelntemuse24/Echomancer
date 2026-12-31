@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
 import { PlayerSeekGroup } from "@/components/player-seek-group";
 import { PlayerSpeedControl } from "@/components/player-speed-control";
@@ -81,6 +81,9 @@ export function ReadAlongFocus({
   onSpeedChange,
   bookmarkControl,
   playback = true,
+  audioRef,
+  liveHold,
+  liveSource,
 }: {
   document: ReadAlongDocument;
   position: ReadAlongPosition;
@@ -100,6 +103,12 @@ export function ReadAlongFocus({
   bookmarkControl?: ReactNode;
   /** Failed books keep the transcript and hide play, skip, and the seek bar. */
   playback?: boolean;
+  /** Shared player element, forwarded so focus mode frames the highlight too. */
+  audioRef?: RefObject<HTMLAudioElement | null>;
+  /** Player-page hold (live seek in flight, scrub, loading seek): see the transcript. */
+  liveHold?: () => boolean;
+  /** Source the page position describes, forwarded to the transcript. */
+  liveSource?: string | null;
 }) {
   const shellRef = useRef<HTMLDivElement>(null);
   /** The same remembered preference the inline player bar uses. */
@@ -203,6 +212,9 @@ export function ReadAlongFocus({
           position={position}
           onSeek={playback ? onSeek : undefined}
           fullscreen
+          audioRef={audioRef}
+          liveHold={liveHold}
+          liveSource={liveSource}
         />
       </div>
 
