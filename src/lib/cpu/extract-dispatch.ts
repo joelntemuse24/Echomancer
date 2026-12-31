@@ -1,6 +1,7 @@
 /**
  * Document extract as a CPU task. Local mode uses the warm child for
- * everything. Modal mode POSTs structured extracts (PDF, EPUB, DOCX, RTF,
+ * everything. Modal mode prefers idle local children for EPUBs and POSTs
+ * other structured extracts (PDF, DOCX, RTF,
  * MOBI/Kindle) and large plain-text uploads straight to `echomancer-cpu` —
  * one container per upload, no `EXTRACT_NODE_CONCURRENCY=1` queue on this
  * host — and keeps only tiny plain text on the warm child, where parsing
@@ -24,7 +25,7 @@ import {
 } from "@/lib/cpu/tasks";
 import { execute } from "@/lib/turso";
 import { getUploadById, type UploadRow } from "@/lib/turso/uploads";
-import { startNodeExtract } from "@/worker/node-extract";
+import { idleExtractChildren, startNodeExtract } from "@/worker/node-extract";
 
 const STRUCTURED: ReadonlySet<DocumentFormat> = new Set([
   "pdf",
@@ -58,11 +59,6 @@ export function plainTextExtract(row: Pick<UploadRow, "file_name" | "content_typ
   return mime === "text/markdown" || mime === "text/x-markdown";
 }
 
-/**
- * EPUB is zipped XHTML. Under a local runner the warm child reads it via
- * `extractUploadedDocument`; under Modal it dispatches like every other
- * structured format (see {@link placementForUpload}).
- */
 export function epubExtract(
   row: Pick<UploadRow, "file_name" | "content_type" | "format">
 ): boolean {
@@ -71,8 +67,18 @@ export function epubExtract(
 }
 
 /**
+ * Reserve a local placement in the same synchronous turn as the idle check.
+ * The worker slot list and this counter sit behind several awaits; checking
+ * capacity in one promise and reserving in its caller lets two placements
+ * both see the same idle child.
+ */
+function reserveLocalPlacement(): void {
+  pendingLocalClaims++;
+}
+
+/**
  * Where one upload is read. Local runner: the warm child reads everything.
- * Modal runner: structured formats and large plain text go to Modal, one
+ * Modal runner: other structured formats and large plain text go to Modal, one
  * container per upload; tiny plain text stays on the warm child. The
  * container runs the same extractor, so placement never changes the text.
  *
@@ -85,6 +91,7 @@ async function placementForUpload(uploadId: string): Promise<{
   onWorker: boolean;
   modalReason: string | null;
   retry: boolean;
+  reserved?: boolean;
 }> {
   let row: UploadRow | null;
   try {
@@ -101,7 +108,14 @@ async function placementForUpload(uploadId: string): Promise<{
     return { onWorker: false, modalReason: "upload row missing", retry: true };
   }
   if (cpuRunner() !== "modal") {
-    return { onWorker: true, modalReason: null, retry: false };
+    reserveLocalPlacement();
+    return { onWorker: true, modalReason: null, retry: false, reserved: true };
+  }
+  // Contabo 2701/1661 EPUB, Dec 30: 7–13 s end to end locally vs 16–27 s
+  // including Modal queue time. Those local measurements exclude a child backlog.
+  if (epubExtract(row) && idleExtractChildren() > pendingLocalClaims) {
+    reserveLocalPlacement();
+    return { onWorker: true, modalReason: null, retry: false, reserved: true };
   }
   if (plainTextExtract(row)) {
     const bytes = Number(row.byte_size || 0);
@@ -112,12 +126,15 @@ async function placementForUpload(uploadId: string): Promise<{
         retry: false,
       };
     }
-    return { onWorker: true, modalReason: null, retry: false };
+    reserveLocalPlacement();
+    return { onWorker: true, modalReason: null, retry: false, reserved: true };
   }
   const format =
     row.format || detectFormat(row.file_name || "", row.content_type || undefined);
   return { onWorker: false, modalReason: `structured ${format} extract`, retry: false };
 }
+
+let pendingLocalClaims = 0;
 
 const TERMINAL: ReadonlySet<CpuTaskStatus> = new Set(["done", "failed", "cancelled"]);
 
@@ -195,7 +212,7 @@ export async function stopModalExtractWatchesForTests(): Promise<void> {
   }
 }
 
-const owners = new Map<string, string>();
+const owners = new Map<string, { token: string; started: number }>();
 const beats = new Map<string, ReturnType<typeof setInterval>>();
 
 function token(): string {
@@ -210,6 +227,7 @@ export async function acceptDocumentExtract(
   uploadId: string,
   wake: () => void
 ): Promise<{ started: boolean; queued: boolean }> {
+  const started = Date.now();
   const id = cpuTaskId("extract", uploadId);
   try {
     await enqueueCpuTask({
@@ -249,7 +267,7 @@ export async function acceptDocumentExtract(
             (await modalExtractSettled(id, uploadId, controller.signal)));
         if (controller.signal.aborted) return;
         if (settled) {
-          console.info(`[extract] modal extract finished ${uploadId}; waking drain`);
+          console.info(`[extract] modal extract finished ${uploadId}; waking drain elapsed_ms=${Date.now() - started}`);
           wake();
           return;
         }
@@ -268,11 +286,16 @@ export async function acceptDocumentExtract(
   }
 
   const owner = token();
-  const claimed = await claimCpuTask(id, owner).catch(() => false);
+  let claimed = false;
+  try {
+    claimed = await claimCpuTask(id, owner).catch(() => false);
+  } finally {
+    if (place.reserved) pendingLocalClaims = Math.max(0, pendingLocalClaims - 1);
+  }
   if (!claimed) {
     return { started: false, queued: true };
   }
-  owners.set(uploadId, owner);
+  owners.set(uploadId, { token: owner, started });
   const beat = setInterval(() => {
     void heartbeatCpuTask(id, owner, CPU_TASK_LEASE_SECONDS).catch(() => {});
   }, 15_000);
@@ -289,8 +312,9 @@ export async function finishDocumentExtract(uploadId: string, ok: boolean): Prom
   owners.delete(uploadId);
   if (!owner) return;
   const id = cpuTaskId("extract", uploadId);
-  if (ok) await completeCpuTask(id, owner).catch(() => {});
-  else await failCpuTask(id, owner, "extract child failed").catch(() => {});
+  console.info(`[extract] local extract finished ${uploadId} elapsed_ms=${Date.now() - owner.started}`);
+  if (ok) await completeCpuTask(id, owner.token).catch(() => {});
+  else await failCpuTask(id, owner.token, "extract child failed").catch(() => {});
 }
 
 /**
