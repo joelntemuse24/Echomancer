@@ -66,7 +66,16 @@ function createNextAuth() {
     session: { strategy: "jwt", maxAge: 60 },
     providers:
       clientId && clientSecret
-        ? [Google({ clientId, clientSecret, checks: ["pkce", "state"] })]
+        ? [
+            Google({
+              clientId,
+              clientSecret,
+              checks: ["pkce", "state"],
+              authorization: "https://accounts.google.com/o/oauth2/v2/auth",
+              token: "https://oauth2.googleapis.com/token",
+              userinfo: "https://openidconnect.googleapis.com/v1/userinfo",
+            }),
+          ]
         : [],
     callbacks: {
       async jwt({ token, account, profile }) {
