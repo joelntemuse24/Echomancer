@@ -4,9 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PublicFooter } from "@/components/public-footer";
 import AboutPage from "@/app/about/page";
 import PrivacyPage from "@/app/privacy/page";
-import PdfPage from "@/app/pdf-to-audiobook/page";
-import EpubPage from "@/app/epub-to-audiobook/page";
-import KindlePage from "@/app/kindle-to-audiobook/page";
+import PdfPage, { metadata as pdfMeta } from "@/app/pdf-to-audiobook/page";
+import EpubPage, { metadata as epubMeta } from "@/app/epub-to-audiobook/page";
+import KindlePage, { metadata as kindleMeta } from "@/app/kindle-to-audiobook/page";
+import DocxPage, { metadata as docxMeta } from "@/app/docx-to-audiobook/page";
+import TextPage, { metadata as textMeta } from "@/app/text-to-audiobook/page";
+import ListenToPdfsPage, { metadata as listenMeta } from "@/app/listen-to-pdfs/page";
+import ReadAlongPage, { metadata as readAlongMeta } from "@/app/read-along-audiobook/page";
+import CloneVoicePage, { metadata as cloneMeta } from "@/app/clone-your-voice-audiobook/page";
+import type { Metadata } from "next";
+import { PUBLIC_PATHS, SITE_URL } from "@/lib/seo";
 
 vi.mock("next/link", () => ({
   default: ({
@@ -97,24 +104,77 @@ describe("about page", () => {
   });
 });
 
-const LANDINGS = [
+const LANDINGS: readonly {
+  name: string;
+  path: string;
+  Page: () => React.ReactElement;
+  meta: Metadata;
+  h1: string;
+  cta: string;
+}[] = [
   {
     name: "PDF",
+    path: "/pdf-to-audiobook",
     Page: PdfPage,
+    meta: pdfMeta,
     h1: "Turn a PDF into an audiobook",
     cta: "Turn a PDF into an audiobook",
   },
   {
     name: "EPUB",
+    path: "/epub-to-audiobook",
     Page: EpubPage,
+    meta: epubMeta,
     h1: "Turn an EPUB into an audiobook",
     cta: "Turn an EPUB into an audiobook",
   },
   {
     name: "Kindle",
+    path: "/kindle-to-audiobook",
     Page: KindlePage,
+    meta: kindleMeta,
     h1: "Turn a DRM-free Kindle file into an audiobook",
     cta: "Turn a Kindle file into an audiobook",
+  },
+  {
+    name: "Word",
+    path: "/docx-to-audiobook",
+    Page: DocxPage,
+    meta: docxMeta,
+    h1: "Turn a Word document into an audiobook",
+    cta: "Turn a Word document into an audiobook",
+  },
+  {
+    name: "Text",
+    path: "/text-to-audiobook",
+    Page: TextPage,
+    meta: textMeta,
+    h1: "Turn text or an article into audio",
+    cta: "Turn text into audio",
+  },
+  {
+    name: "Listen to PDFs",
+    path: "/listen-to-pdfs",
+    Page: ListenToPdfsPage,
+    meta: listenMeta,
+    h1: "Listen to your PDFs",
+    cta: "Listen to a PDF",
+  },
+  {
+    name: "Read along",
+    path: "/read-along-audiobook",
+    Page: ReadAlongPage,
+    meta: readAlongMeta,
+    h1: "Read along while you listen",
+    cta: "Make a read-along audiobook",
+  },
+  {
+    name: "Clone voice",
+    path: "/clone-your-voice-audiobook",
+    Page: CloneVoicePage,
+    meta: cloneMeta,
+    h1: "Clone your voice for your audiobooks",
+    cta: "Clone a voice and make an audiobook",
   },
 ] as const;
 
@@ -133,6 +193,50 @@ describe("format landing pages", () => {
     }
   );
 
+  it.each(LANDINGS)(
+    "$name has metadata on sonalit.io and FAQPage JSON-LD matching its visible questions",
+    ({ Page, path, meta }) => {
+      expect(meta.alternates?.canonical).toBe(path);
+      expect((meta.openGraph as { url?: string }).url).toBe(`${SITE_URL}${path}`);
+      expect(meta.description).toBeTruthy();
+
+      const { container } = render(<Page />);
+      const scripts = container.querySelectorAll(
+        'script[type="application/ld+json"]'
+      );
+      expect(scripts).toHaveLength(1);
+      const data = JSON.parse(scripts[0]?.textContent ?? "{}");
+      expect(data["@type"]).toBe("FAQPage");
+      expect(data.url).toBe(`${SITE_URL}${path}`);
+      const asked = (data.mainEntity as Array<{ name: string }>).map(
+        (q) => q.name
+      );
+      const visible = headings(container, "dt");
+      expect(asked).toEqual(visible);
+      expect(asked.length).toBeGreaterThanOrEqual(3);
+    }
+  );
+
+  it.each(LANDINGS)(
+    "$name links to other intent pages and has a how-it-works, formats, and FAQ section",
+    ({ Page, path }) => {
+      const { container } = render(<Page />);
+      const h2s = headings(container, "h2");
+      expect(h2s).toContain("How it works");
+      expect(h2s).toContain("Supported formats");
+      expect(h2s).toContain("Questions");
+      expect(h2s).toContain("More ways to listen");
+      const internal = Array.from(container.querySelectorAll("a"))
+        .map((a) => a.getAttribute("href") ?? "")
+        .filter((href) => href.startsWith("/") && href !== "/");
+      const others = internal.filter((href) => href !== path);
+      expect(new Set(others).size).toBeGreaterThanOrEqual(3);
+      for (const href of others) {
+        expect(PUBLIC_PATHS).toContain(href);
+      }
+    }
+  );
+
   it("Kindle copy is accurate about supported and unsupported files", () => {
     const { container } = render(<KindlePage />);
     const text = container.textContent ?? "";
@@ -142,17 +246,23 @@ describe("format landing pages", () => {
     expect(text).toContain("KFX files do not work");
   });
 
-  it("the three H1s are all different", () => {
-    const seen = new Set<string>();
-    for (const { Page } of LANDINGS) {
-      const { container, unmount } = render(<Page />);
-      const [h1] = headings(container, "h1");
-      expect(h1).toBeTruthy();
-      expect(seen.has(h1 ?? "")).toBe(false);
-      seen.add(h1 ?? "");
-      unmount();
+  it("every public path has a landing page with its own H1, title, and description", () => {
+    const h1s = new Set<string>();
+    const titles = new Set<string>();
+    const descriptions = new Set<string>();
+    for (const { Page, path, h1, meta } of LANDINGS) {
+      expect(PUBLIC_PATHS).toContain(path);
+      expect(meta.title).toBeTruthy();
+      expect(meta.description).toBeTruthy();
+      h1s.add(h1);
+      titles.add(String(meta.title));
+      descriptions.add(String(meta.description));
+      expect(headings(render(<Page />).container, "h1")).toEqual([h1]);
+      cleanup();
     }
-    expect(seen.size).toBe(3);
+    expect(h1s.size).toBe(LANDINGS.length);
+    expect(titles.size).toBe(LANDINGS.length);
+    expect(descriptions.size).toBe(LANDINGS.length);
   });
 });
 

@@ -17,6 +17,11 @@ export const PUBLIC_PATHS = [
   "/pdf-to-audiobook",
   "/epub-to-audiobook",
   "/kindle-to-audiobook",
+  "/docx-to-audiobook",
+  "/text-to-audiobook",
+  "/listen-to-pdfs",
+  "/read-along-audiobook",
+  "/clone-your-voice-audiobook",
 ] as const;
 
 export type PublicPath = (typeof PUBLIC_PATHS)[number];
@@ -63,6 +68,11 @@ export function publicPageMetadata({
       images: [OG_IMAGE.url],
     },
   };
+}
+
+export interface FaqItem {
+  question: string;
+  answer: string;
 }
 
 /** Organization details shared by the home page's structured data. */
@@ -121,6 +131,23 @@ export function softwareApplicationJsonLd() {
           unitCode: "MON",
         },
       },
+    })),
+  };
+}
+
+export function faqPageJsonLd(
+  items: readonly FaqItem[],
+  path: string = "/"
+) {
+  const pageUrl = path === "/" ? SITE_URL : `${SITE_URL}${path}`;
+  return {
+    "@type": "FAQPage",
+    "@id": `${pageUrl}#faq`,
+    url: pageUrl,
+    mainEntity: items.map((item) => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: { "@type": "Answer", text: item.answer },
     })),
   };
 }

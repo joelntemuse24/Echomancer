@@ -13,6 +13,11 @@ Canonical site: https://sonalit.io
 - [PDF to audiobook](https://sonalit.io/pdf-to-audiobook): Turn a text-based PDF into an audiobook.
 - [EPUB to audiobook](https://sonalit.io/epub-to-audiobook): Turn a DRM-free EPUB into an audiobook with chapters from its table of contents.
 - [Kindle to audiobook](https://sonalit.io/kindle-to-audiobook): Turn a DRM-free MOBI, AZW, or AZW3 file into an audiobook.
+- [Word to audiobook](https://sonalit.io/docx-to-audiobook): Turn a DOCX or DOC file into an audiobook.
+- [Text and articles to audio](https://sonalit.io/text-to-audiobook): Turn pasted text, TXT or RTF files, or a public web article into audio.
+- [Listen to PDFs](https://sonalit.io/listen-to-pdfs): Listen to PDF books, reports, papers, and articles instead of reading them.
+- [Read-along audiobook](https://sonalit.io/read-along-audiobook): Follow the highlighted transcript while the audio plays.
+- [Clone your voice audiobook](https://sonalit.io/clone-your-voice-audiobook): Clone a voice from a short recording and narrate your documents in it.
 
 ## Supported formats
 
