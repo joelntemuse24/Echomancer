@@ -24,8 +24,10 @@ import {
   enterKokoroGpuBook,
   kokoroGpuLaneBudget,
   leaveKokoroGpuBook,
+  releaseKokoroGpuFleetSlot,
   resetKokoroGpuFleetSlotsForTests,
   resetKokoroGpuSpeakFlightsForTests,
+  tryAcquireKokoroGpuFleetSlot,
 } from "@/lib/tts/providers/kokoro-gpu";
 import {
   joinKokoroGpuWarm,
@@ -1649,6 +1651,100 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(started[0]).toBe(0);
     expect(finished[0]).toBe(0);
     expect(cpu.calls).toHaveLength(0);
+  }, 30_000);
+
+  it("does not dispatch a later claimed section while the earlier claim is still in flight", async () => {
+    pinOnnx();
+    process.env.KOKORO_WORKER_INFLIGHT = "2";
+    process.env.SOWELL_BOOK_LANES = "2";
+    await seedKokoroJob({
+      text: "The harbor was quiet after the rain. ".repeat(200),
+    });
+    await installCpuAdapter();
+    await stubConcat();
+    gpuFetch();
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+
+    const { gpuCalls } = gpuFetch({
+      render: async () =>
+        new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "G",
+          },
+        }),
+    });
+    expect(tryAcquireKokoroGpuFleetSlot()).toBe(true);
+    expect(tryAcquireKokoroGpuFleetSlot()).toBe(true);
+
+    const turso = await import("@/lib/turso");
+    const realExecute = turso.execute.bind(turso);
+    let releaseEarlierClaim!: () => void;
+    const earlierClaimReleased = new Promise<void>((resolve) => {
+      releaseEarlierClaim = resolve;
+    });
+    let releaseLaterClaim!: () => void;
+    const laterClaimed = new Promise<void>((resolve) => {
+      releaseLaterClaim = resolve;
+    });
+    let heldEarlier = false;
+    vi.spyOn(turso, "execute").mockImplementation(async (sql, args) => {
+      const text = String(sql);
+      const claimWrite =
+        text.includes("UPDATE jobs SET next_section_index") &&
+        text.includes("total_sections") &&
+        !text.includes("segments_json");
+      if (claimWrite && args?.[0] === 2 && !heldEarlier) {
+        heldEarlier = true;
+        await earlierClaimReleased;
+      }
+      const result = await realExecute(sql, args);
+      if (claimWrite && args?.[0] === 3) releaseLaterClaim();
+      return result;
+    });
+
+    const tick = processTakehomeTick(JOB_ID, {
+      deadlineMs: Date.now() + 60_000,
+    });
+    try {
+      await vi.waitFor(() => expect(heldEarlier).toBe(true), {
+        timeout: 15_000,
+        interval: 20,
+      });
+      await Promise.race([
+        laterClaimed,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("later claim never wrote")), 15_000)
+        ),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      releaseKokoroGpuFleetSlot();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(0);
+
+      releaseEarlierClaim();
+      await tick;
+      const row = await jobRow(JOB_ID);
+      expect(segmentsOf(row).every((s) => s.status === "ready")).toBe(true);
+      expect(
+        gpuCalls.filter((call) => !call.warm).map((call) => call.sectionIndex)
+      ).toContain(1);
+      expect(gpuCalls.filter((call) => !call.warm)[0]?.sectionIndex).toBe(1);
+    } finally {
+      releaseEarlierClaim();
+      await tick.catch(() => undefined);
+    }
   }, 30_000);
 
   it("retries a 429 on the L4 and keeps later claims on the GPU", async () => {

@@ -3717,28 +3717,48 @@ async function runClaimedTick(
       number,
       { start: () => void; skip: () => void }
     >();
+    const gpuWaiters = new Set<number>();
+    const gpuGrants = new Set<number>();
     const skipColdTakes = () => {
       for (const [index, take] of [...coldTakes]) {
         coldTakes.delete(index);
         take.skip();
       }
     };
-    const raceColdTakes = () => {
+    const pumpKokoroGpuSlots = () => {
       if (gpuGaveUp || opts?.signal?.aborted) {
         skipColdTakes();
         return;
       }
-      if (!gpuWarmGateOpen()) return;
-      for (const index of [...coldTakes.keys()].sort((a, b) => a - b)) {
-        if (!tryAcquireKokoroGpuFleetSlot()) break;
-        const take = coldTakes.get(index)!;
-        coldTakes.delete(index);
+      const coldEligible = gpuWarmGateOpen();
+      for (;;) {
+        let next: number | null = null;
+        for (const index of gpuWaiters) {
+          if (next === null || index < next) next = index;
+        }
+        if (coldEligible) {
+          for (const index of coldTakes.keys()) {
+            if (next === null || index < next) next = index;
+          }
+        }
+        if (next === null) return;
+        if (!tryAcquireKokoroGpuFleetSlot()) return;
+        if (gpuWaiters.delete(next)) {
+          gpuGrants.add(next);
+          continue;
+        }
+        const take = coldTakes.get(next);
+        if (!take) {
+          releaseKokoroGpuFleetSlot();
+          continue;
+        }
+        coldTakes.delete(next);
         take.start();
       }
     };
     const releaseL4 = () => {
       releaseKokoroGpuFleetSlot();
-      raceColdTakes();
+      pumpKokoroGpuSlots();
     };
     const confirmGpu = () => {
       if (!gpuGaveUp) ttsOptions.kokoroGpuConfirmed = true;
@@ -4191,7 +4211,7 @@ async function runClaimedTick(
             };
             opts?.signal?.addEventListener("abort", onAbort, { once: true });
             void joinKokoroGpuWarm()
-              .then(raceColdTakes)
+              .then(pumpKokoroGpuSlots)
               .catch(() => {
                 skipColdTakes();
               });
@@ -4978,19 +4998,47 @@ async function runClaimedTick(
         gpuLeaseWatch = null;
       };
       const claimedSet = new Set<number>();
+      const dispatchOrder = new Set<number>();
+      const dispatchWaiters = new Map<number, Array<() => void>>();
+      const wakeDispatchWaiters = () => {
+        for (const [index, resolvers] of [...dispatchWaiters]) {
+          if ([...dispatchOrder].some((pending) => pending < index)) continue;
+          dispatchWaiters.delete(index);
+          for (const resolve of resolvers) resolve();
+        }
+      };
+      const waitForDispatchTurn = async (index: number) => {
+        while ([...dispatchOrder].some((pending) => pending < index)) {
+          await new Promise<void>((resolve) => {
+            const list = dispatchWaiters.get(index);
+            if (list) list.push(resolve);
+            else dispatchWaiters.set(index, [resolve]);
+          });
+        }
+      };
+      const markDispatchStarted = (index: number) => {
+        if (!dispatchOrder.delete(index)) return;
+        wakeDispatchWaiters();
+      };
       const sleepMs = (ms: number) =>
         new Promise<void>((resolve) => setTimeout(resolve, ms));
       startGpuLeaseWatch();
-      const waitForKokoroGpuSlot = async (): Promise<boolean> => {
-        while (!gpuGaveUp && !opts?.signal?.aborted) {
-          if (await takehomeLeaseStopped(jobId, lease)) {
-            throw new LeaseLostError(jobId);
+      const waitForKokoroGpuSlot = async (index: number): Promise<boolean> => {
+        gpuWaiters.add(index);
+        try {
+          while (!gpuGaveUp && !opts?.signal?.aborted) {
+            if (await takehomeLeaseStopped(jobId, lease)) {
+              throw new LeaseLostError(jobId);
+            }
+            pumpKokoroGpuSlots();
+            if (gpuGrants.delete(index)) return true;
+            await sleepMs(40);
           }
-          raceColdTakes();
-          if (tryAcquireKokoroGpuFleetSlot()) return true;
-          await sleepMs(40);
+          return false;
+        } finally {
+          gpuWaiters.delete(index);
+          if (gpuGrants.delete(index)) releaseL4();
         }
-        return false;
       };
       // Lane width is the per-book ceiling. A caller-supplied
       // `sectionsPerTick` (a short wave, or a test) only limits how many
@@ -5030,12 +5078,14 @@ async function runClaimedTick(
         ) {
           if (gpuEligible && !gpuWarmGateOpen()) beginKokoroGpuWarm();
           claimedSet.add(0);
+          dispatchOrder.add(0);
           inFlightClaims.add(0);
           if (Number.isFinite(claimsLeft)) claimsLeft -= 1;
           schedulePlaybackAfterSection0();
           localOpenerWork = (async () => {
             try {
               section0Started = true;
+              markDispatchStarted(0);
               const rendered = await renderSection(0, () =>
                 lowestUnclaimedAfter(segments, total, [...claimedSet])
               );
@@ -5047,6 +5097,7 @@ async function runClaimedTick(
                 localOpenerError = err;
               }
             } finally {
+              markDispatchStarted(0);
               const stored = segments.find((segment) => segment.index === 0);
               if (stored?.status === "retry") claimedSet.delete(0);
               inFlightClaims.delete(0);
@@ -5070,7 +5121,7 @@ async function runClaimedTick(
             if (onGpu) {
               return kokoroGpuOpeningLaneBudget({
                 full,
-                l4ConfirmedThisTick: ttsOptions.kokoroGpuConfirmed === true || settled(first),
+                l4ConfirmedThisTick: ttsOptions.kokoroGpuConfirmed === true,
               });
             }
             return kokoroOpeningLaneBudget({
@@ -5123,6 +5174,7 @@ async function runClaimedTick(
               // and two lanes that waited together would otherwise take the
               // same index and POST that section twice.
               claimedSet.add(index);
+              dispatchOrder.add(index);
               inFlightClaims.add(index);
               if (index >= openingCount) await awaitFrozenPersist();
               if (index === 0) schedulePlaybackAfterSection0();
@@ -5143,63 +5195,53 @@ async function runClaimedTick(
             }
           },
           render: async (index) => {
-            // Mark the opener on the wire before any GPU wait or POST, so
-            // parked lanes do not treat the earlier claim as a start.
-            if (index === 0) section0Started = true;
-            if (index === 1) section1Started = true;
-            let onGpu = gpuEligible && !gpuGaveUp;
-            // Cold L4: keep the warm POST running in the background and
-            // speak this section on the CPU fleet now. The gate re-reads
-            // on every claim, so the first section after the warm answers
-            // (or after the job confirmed the L4) routes to the GPU again.
-            if (onGpu && !gpuWarmGateOpen()) {
-              beginKokoroGpuWarm();
-              onGpu = false;
-            }
-            // A lane can claim while the L4 is still serving, then start
-            // render after another lane's miss set gpuGaveUp. G on ONNX CPU
-            // must not take that claimed section.
-            if (gpuRequired && gpuEligible && !onGpu) {
-              return {
-                result: {
-                  ok: false as const,
-                  error:
-                    providerId === "drew"
-                      ? DREW_PROSODY_CPU_BLOCKED
-                      : ARTHUR_PROSODY_CPU_BLOCKED,
-                },
-                store: async () => {},
-              };
-            }
-            let gpuSlotHeld = false;
-            const releaseGpuSlot = () => {
-              if (!gpuSlotHeld) return;
-              gpuSlotHeld = false;
-              releaseL4();
+            await waitForDispatchTurn(index);
+            let dispatchStarted = false;
+            const markStarted = () => {
+              if (dispatchStarted) return;
+              dispatchStarted = true;
+              markDispatchStarted(index);
             };
-            if (onGpu) {
-              if (opts?.signal?.aborted || gpuGaveUp) {
-                if (await takehomeLeaseStopped(jobId, lease)) {
-                  throw new LeaseLostError(jobId);
-                }
-                if (gpuRequired) {
-                  return {
-                    result: {
-                      ok: false as const,
-                      error:
-                        providerId === "drew"
-                          ? DREW_PROSODY_CPU_BLOCKED
-                          : ARTHUR_PROSODY_CPU_BLOCKED,
-                    },
-                    store: async () => {},
-                  };
-                }
+            try {
+              // Mark the opener on the wire before any GPU wait or POST, so
+              // parked lanes do not treat the earlier claim as a start.
+              if (index === 0) section0Started = true;
+              if (index === 1) section1Started = true;
+              let onGpu = gpuEligible && !gpuGaveUp;
+              // Cold L4: keep the warm POST running in the background and
+              // speak this section on the CPU fleet now. The gate re-reads
+              // on every claim, so the first section after the warm answers
+              // (or after the job confirmed the L4) routes to the GPU again.
+              if (onGpu && !gpuWarmGateOpen()) {
+                beginKokoroGpuWarm();
                 onGpu = false;
-              } else if (await takehomeLeaseStopped(jobId, lease)) {
-                throw new LeaseLostError(jobId);
-              } else {
-                gpuSlotHeld = await waitForKokoroGpuSlot();
-                if (!gpuSlotHeld) {
+              }
+              // A lane can claim while the L4 is still serving, then start
+              // render after another lane's miss set gpuGaveUp. G on ONNX CPU
+              // must not take that claimed section.
+              if (gpuRequired && gpuEligible && !onGpu) {
+                return {
+                  result: {
+                    ok: false as const,
+                    error:
+                      providerId === "drew"
+                        ? DREW_PROSODY_CPU_BLOCKED
+                        : ARTHUR_PROSODY_CPU_BLOCKED,
+                  },
+                  store: async () => {},
+                };
+              }
+              let gpuSlotHeld = false;
+              const releaseGpuSlot = () => {
+                if (!gpuSlotHeld) return;
+                gpuSlotHeld = false;
+                releaseL4();
+              };
+              if (onGpu) {
+                if (opts?.signal?.aborted || gpuGaveUp) {
+                  if (await takehomeLeaseStopped(jobId, lease)) {
+                    throw new LeaseLostError(jobId);
+                  }
                   if (gpuRequired) {
                     return {
                       result: {
@@ -5213,47 +5255,69 @@ async function runClaimedTick(
                     };
                   }
                   onGpu = false;
+                } else if (await takehomeLeaseStopped(jobId, lease)) {
+                  throw new LeaseLostError(jobId);
+                } else {
+                  gpuSlotHeld = await waitForKokoroGpuSlot(index);
+                  if (!gpuSlotHeld) {
+                    if (gpuRequired) {
+                      return {
+                        result: {
+                          ok: false as const,
+                          error:
+                            providerId === "drew"
+                              ? DREW_PROSODY_CPU_BLOCKED
+                              : ARTHUR_PROSODY_CPU_BLOCKED,
+                        },
+                        store: async () => {},
+                      };
+                    }
+                    onGpu = false;
+                  }
                 }
               }
-            }
-            const renderOnce = (useGpu: boolean) => {
-              return renderSection(
-                index,
-                () => lowestUnclaimedAfter(segments, total, [...claimedSet]),
-                undefined,
-                useGpu,
-                useGpu ? releaseGpuSlot : undefined,
-              );
-            };
-            try {
-              let rendered = await renderOnce(onGpu);
-              while (
-                onGpu &&
-                rendered.gpuBusy === true &&
-                !rendered.result.ok &&
-                !gpuGaveUp &&
-                !opts?.signal?.aborted
-              ) {
-                await sleepMs(40);
-                gpuSlotHeld = await waitForKokoroGpuSlot();
-                if (!gpuSlotHeld) {
-                  if (gpuRequired) break;
-                  onGpu = false;
-                  rendered = await renderOnce(false);
-                  break;
-                }
-                rendered = await renderOnce(true);
-              }
-              return rendered;
-            } catch (err) {
-              if (!(err instanceof ProviderSlotBusyError)) throw err;
-              providerCapFull = true;
-              return {
-                result: { ok: false as const, error: err.message },
-                store: async () => {},
+              const renderOnce = (useGpu: boolean) => {
+                return renderSection(
+                  index,
+                  () => lowestUnclaimedAfter(segments, total, [...claimedSet]),
+                  undefined,
+                  useGpu,
+                  useGpu ? releaseGpuSlot : undefined,
+                );
               };
+              try {
+                markStarted();
+                let rendered = await renderOnce(onGpu);
+                while (
+                  onGpu &&
+                  rendered.gpuBusy === true &&
+                  !rendered.result.ok &&
+                  !gpuGaveUp &&
+                  !opts?.signal?.aborted
+                ) {
+                  await sleepMs(40);
+                  gpuSlotHeld = await waitForKokoroGpuSlot(index);
+                  if (!gpuSlotHeld) {
+                    if (gpuRequired) break;
+                    onGpu = false;
+                    rendered = await renderOnce(false);
+                    break;
+                  }
+                  rendered = await renderOnce(true);
+                }
+                return rendered;
+              } catch (err) {
+                if (!(err instanceof ProviderSlotBusyError)) throw err;
+                providerCapFull = true;
+                return {
+                  result: { ok: false as const, error: err.message },
+                  store: async () => {},
+                };
+              } finally {
+                releaseGpuSlot();
+              }
             } finally {
-              releaseGpuSlot();
+              markStarted();
             }
           },
           afterRender: async (index, rendered) => {
