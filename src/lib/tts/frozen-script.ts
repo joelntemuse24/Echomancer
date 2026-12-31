@@ -758,25 +758,22 @@ export async function persistFrozenScript(
   script: Pick<FrozenScript, "speakable" | "sections">
 ): Promise<void> {
   const prefix = frozenScriptPrefix(jobId);
-  // Independent objects. Section 0 synthesis already overlaps this persist;
-  // uploading both at once cuts the wait before later sections may start.
-  await Promise.all([
-    uploadFile(
-      prefix,
-      FROZEN_SPEAKABLE_NAME,
-      Buffer.from(script.speakable, "utf8"),
-      "text/plain; charset=utf-8"
-    ),
-    uploadFile(
-      prefix,
-      FROZEN_SECTIONS_NAME,
-      Buffer.from(JSON.stringify(script.sections), "utf8"),
-      "application/json"
-    ),
-  ]);
+  const sections = Buffer.from(JSON.stringify(script.sections));
+  try {
+    await uploadFile(prefix, FROZEN_SECTIONS_NAME, sections, "application/json", { createOnly: true });
+  } catch (err) {
+    const conflict = err as { code?: string; $metadata?: { httpStatusCode?: number } };
+    if (conflict.code !== "EEXIST" && conflict.$metadata?.httpStatusCode !== 412) throw err;
+    const winner = await downloadFile(frozenSectionsPath(jobId));
+    if (!winner.equals(sections)) {
+      throw new Error(`[Job ${jobId}] conflicting frozen pack discarded`);
+    }
+    return;
+  }
+  await uploadFile(prefix, FROZEN_SPEAKABLE_NAME, Buffer.from(script.speakable),
+    "text/plain; charset=utf-8");
 }
 
-/** Section outline only. Does not download `speakable.txt`. */
 export async function loadFrozenSectionOutline(
   jobId: string
 ): Promise<FrozenSection[] | null> {
@@ -1093,31 +1090,7 @@ export async function buildAndPersistFrozenScript(
       : prepYielding(jobId, input, loadedChapters);
   let outcome: PrepOutcome;
   try {
-    // Modal CPU prep first when eligible: the opening dispatch runs in its
-    // own container and is awaited, the full pack follows as a background
-    // dispatch. Dynamic import keeps the frozen-script module graph free
-    // of a static cycle through the CPU runner. Any Modal failure falls
-    // back to the local worker/yielding prep below with identical output.
-    const modalOutcome = await (async (): Promise<PrepOutcome | null> => {
-      if (prepWorkerDisabledForTests) return null;
-      const prep = await import("@/lib/cpu/prep-dispatch");
-      if (!prep.modalPrepEligible(input)) return null;
-      const modal = await prep.runModalPrep(jobId, input, loadedChapters);
-      return {
-        built: { speakable: modal.speakable, sections: modal.sections, rebuilt: true },
-        openingComplete: modal.openingComplete,
-        chaptersDoc: modal.chaptersDoc,
-        ...(modal.finishPack ? { fullPack: modal.finishPack } : {}),
-        ...(modal.fullChaptersDoc ? { fullChaptersDoc: modal.fullChaptersDoc } : {}),
-      };
-    })().catch(async (err: unknown) => {
-      console.warn(
-        `[Job ${jobId}] modal prep unavailable, local prep:`,
-        err instanceof Error ? err.message : err
-      );
-      return localPrep();
-    });
-    outcome = modalOutcome ?? (await localPrep());
+    outcome = await localPrep();
   } catch (err) {
     lagMonitor?.disable();
     throw err;
@@ -1159,6 +1132,9 @@ export async function buildAndPersistFrozenScript(
     : (async () => {
         if (finishPackGateForTests) await finishPackGateForTests;
         const full = await fullPackFn();
+        if (JSON.stringify(full.sections.slice(0, built.sections.length)) !== JSON.stringify(built.sections)) {
+          throw new Error("Full pack differs from the rendered opening");
+        }
         const fullPack = resolvePackChars(full.speakable, input);
         console.log(
           `[Job ${jobId}] pack evenFanout=${fullPack.evenFanout ?? "off"} sections=${full.sections.length} target=${fullPack.maxChars} first=${full.sections[0]?.text.length ?? 0} max=${full.sections.reduce((n, s) => Math.max(n, s.text.length), 0)}`

@@ -15,12 +15,17 @@ import {
 const STORAGE_ROOT = process.env.STORAGE_PATH || (process.env.VERCEL ? "/tmp" : "./data/storage");
 
 /** Replace a local object without exposing a truncated file to readers. */
-async function writeLocalObject(filePath: string, buffer: Buffer): Promise<void> {
+async function writeLocalObject(filePath: string, buffer: Buffer, createOnly = false): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(tmpPath, buffer);
-    await fs.rename(tmpPath, filePath);
+    if (createOnly) {
+      await fs.link(tmpPath, filePath);
+      await fs.unlink(tmpPath);
+    } else {
+      await fs.rename(tmpPath, filePath);
+    }
   } catch (err) {
     await fs.unlink(tmpPath).catch(() => undefined);
     throw err;
@@ -55,7 +60,7 @@ export async function uploadFile(
   filename: string,
   data: Buffer | ArrayBuffer | Uint8Array,
   contentType?: string,
-  options?: { abortSignal?: AbortSignal; cacheControl?: string }
+  options?: { abortSignal?: AbortSignal; cacheControl?: string; createOnly?: boolean }
 ): Promise<{ path: string; size: number }> {
   let buffer: Buffer;
   if (Buffer.isBuffer(data)) {
@@ -77,6 +82,7 @@ export async function uploadFile(
     await r2UploadFile(storagePath, buffer, contentType || "application/octet-stream", {
       abortSignal: options?.abortSignal,
       cacheControl: options?.cacheControl,
+      createOnly: options?.createOnly,
     });
   } else {
     // Dev-only local fallback. `writeFile` truncates first, so a reader
@@ -84,7 +90,7 @@ export async function uploadFile(
     // sibling temp file and rename it over the object, which replaces the
     // previous bytes in one step.
     const filePath = path.join(STORAGE_ROOT, storagePath);
-    await writeLocalObject(filePath, buffer);
+    await writeLocalObject(filePath, buffer, options?.createOnly);
   }
 
   return {
