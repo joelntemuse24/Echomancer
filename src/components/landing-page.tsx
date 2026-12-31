@@ -248,11 +248,12 @@ export function LandingPage() {
         <AuthControls identity={identity} callbackUrl="/" />
       </nav>
 
-      <section className="px-5 pb-20 pt-14 sm:px-8 sm:pt-24">
+      <main className="px-5 pb-20 pt-14 sm:px-8 sm:pt-24">
         <div className="mx-auto max-w-lg space-y-10 sm:space-y-14 text-center">
           <div>
             <h1>
               <SonalitStackedLockup className="text-5xl sm:text-6xl" />
+              <span className="sr-only"> — document to audiobook</span>
             </h1>
           </div>
 
@@ -438,7 +439,7 @@ export function LandingPage() {
             ) : null}
           </div>
         </div>
-      </section>
+      </main>
 
       <PublicFooter />
     </div>

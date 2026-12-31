@@ -9,6 +9,7 @@ import {
   acceptDocumentExtract,
   fallbackLocalExtractToModal,
   finishDocumentExtract,
+  stopModalExtractWatchesForTests,
 } from "@/lib/cpu/extract-dispatch";
 import { completeCpuTask, getCpuTask } from "@/lib/cpu/tasks";
 import { queueWaitingAfterExtract } from "@/lib/jobs/release-waiting-takehomes";
@@ -57,6 +58,7 @@ describe("modal extract wake", () => {
   });
 
   afterEach(async () => {
+    await stopModalExtractWatchesForTests();
     resetNodeExtractForTests();
     if (server) await close(server);
     server = null;

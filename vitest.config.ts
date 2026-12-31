@@ -18,7 +18,9 @@ export default defineConfig({
     setupFiles: ['./src/test/setup-env.ts'],
     server: {
       deps: {
-        inline: ['next-auth', '@auth/core'],
+        // The Polar Next adapter imports "next/server" without the .js
+        // extension too, so it needs the same inlining as next-auth.
+        inline: ['next-auth', '@auth/core', '@polar-sh/nextjs', '@polar-sh/sdk', '@polar-sh/adapter-utils'],
       },
     },
     coverage: {

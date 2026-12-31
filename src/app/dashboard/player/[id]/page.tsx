@@ -2126,6 +2126,19 @@ function PlayerPageInner({ id }: { id: string }) {
       ? "unavailable"
       : fullyAligned ? "audio" : "estimate",
   };
+  /**
+   * The same holds `onTimeUpdate` respects, for the transcript's frame loop:
+   * a live seek still in flight or a seek that must persist on landing owns
+   * the position, a scrub drag owns the seek bar, and a seek whose file has
+   * no metadata yet still reports the old element clock. Reading the refs
+   * (and the drag state through this render's closure) keeps the loop from
+   * painting a stale frame over the page's committed position.
+   */
+  const transcriptLiveHold = () =>
+    liveSeekInFlightRef.current ||
+    pendingChapterSeekRef.current?.persistOnLand === true ||
+    isDragging ||
+    (pendingChapterSeekRef.current != null && (audioRef.current?.readyState ?? 0) < 1);
 
   const timedChapterStartMax = useMemo(() => {
     let furthest = 0;
@@ -3208,11 +3221,16 @@ function PlayerPageInner({ id }: { id: string }) {
   if (error) {
     return (
       <div className="max-w-2xl mx-auto pt-8 pb-20 text-center space-y-4">
-        <p className="text-sm text-muted-foreground">{error}</p>
+        <h1
+          className="font-serif text-3xl tracking-tight text-foreground"
+          style={{ fontWeight: 300 }}
+        >
+          {error}
+        </h1>
         <Link
           href={LIBRARY_HREF}
           prefetch={PREFETCH_SCREEN}
-          className="tap text-sm text-muted-foreground hover:text-foreground transition-colors"
+          className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground transition-colors"
         >
           Library
         </Link>
@@ -3445,6 +3463,9 @@ function PlayerPageInner({ id }: { id: string }) {
               onSeek={!showPlay || isStreamMode || !audioUrl ? undefined : seekToChar}
               onToggleFullscreen={() => setFocus(true)}
               position={readAlongPosition}
+              audioRef={audioRef}
+              liveHold={transcriptLiveHold}
+              liveSource={audioUrl}
               studioJobId={
                 studioEnabled && job.job_kind !== "stream" ? job.id : undefined
               }
@@ -3457,6 +3478,9 @@ function PlayerPageInner({ id }: { id: string }) {
         <ReadAlongFocus
           document={timedTranscript}
           position={readAlongPosition}
+          audioRef={audioRef}
+          liveHold={transcriptLiveHold}
+          liveSource={audioUrl}
           onSeek={!showPlay || isStreamMode || !audioUrl ? undefined : seekToChar}
           playback={showPlay}
           playing={liveSeekPlaying ?? isPlaying}

@@ -156,7 +156,7 @@ public class MainActivity extends BridgeActivity {
         return !isAppHost(url.getHost());
     }
 
-    /** Open non-Echomancer pages (Google sign-in, Stripe, docs links…) in a Chrome Custom Tab. */
+    /** Open non-Echomancer pages (Google sign-in, billing, docs links…) in a Chrome Custom Tab. */
     private void openExternal(Uri url) {
         try {
             CustomTabsIntent tab = new CustomTabsIntent.Builder().setShowTitle(true).build();

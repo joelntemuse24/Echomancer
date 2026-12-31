@@ -99,7 +99,7 @@ export function DashboardChrome({
                       prefetch={PREFETCH_SCREEN}
                       {...voicesIntent(item.href)}
                       className={cn(
-                        "text-sm transition-colors",
+                        "inline-flex min-h-11 items-center text-sm transition-colors",
                         isActive
                           ? "font-medium text-foreground"
                           : "text-muted-foreground hover:text-foreground"
@@ -140,7 +140,7 @@ export function DashboardChrome({
         <div className="flex justify-end">
           <Link
             href="/pricing"
-            className="font-sans text-xs text-foreground/40 transition-colors hover:text-foreground/80"
+            className="inline-flex min-h-11 items-center font-sans text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
             {NAV.pricing}
           </Link>
