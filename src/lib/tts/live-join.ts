@@ -724,8 +724,11 @@ export function syncLiveSectionPlaylist(
   opts?: { complete?: boolean; openingUnmastered?: boolean }
 ): Promise<void> {
   const prev = sectionPlaylistLatest.get(jobId);
+  // A delayed shorter snapshot must not displace a queued gap-filling write.
+  const keep = prev && masteredPrefix(prev.segments, prev.openingUnmastered).length >
+    masteredPrefix(segments, opts?.openingUnmastered || prev.openingUnmastered).length;
   sectionPlaylistLatest.set(jobId, {
-    segments,
+    segments: keep ? prev.segments : segments,
     complete: opts?.complete === true || prev?.complete === true,
     openingUnmastered: opts?.openingUnmastered === true || prev?.openingUnmastered === true,
   });

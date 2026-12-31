@@ -549,7 +549,11 @@ describe("per-section live parts", () => {
       },
       laterOnly[1]!,
     ];
-    await syncLiveSectionPlaylist(jobId, both);
+    await syncLiveSectionPlaylist(jobId, both.slice(0, 1));
+    await Promise.all([
+      syncLiveSectionPlaylist(jobId, both),
+      syncLiveSectionPlaylist(jobId, both.slice(0, 1)),
+    ]);
     const playlist = readHlsPlaylist(
       (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
     );
