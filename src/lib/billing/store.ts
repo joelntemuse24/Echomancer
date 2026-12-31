@@ -193,8 +193,8 @@ export type ApplySubscriptionResult = "applied" | "duplicate" | "ignored" | "no_
  * of the pair lands second, the recovered state is the one kept and a
  * stale degraded snapshot cannot regress it. A terminal clear outranks
  * even a clean snapshot, so a stale active cannot re-grant a revoked
- * subscription at the same clock. When `modified_at` differs the clock
- * decides first and this rank never applies, so a genuinely later
+ * subscription at the same clock. When the payload timestamp differs the
+ * clock decides first and this rank never applies, so a genuinely later
  * past-due or cancellation still lands.
  */
 function eventPriority(state: SubscriptionState): number {
@@ -252,13 +252,17 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
       return "ignored";
     }
 
-    // Order by the subscription's own `modified_at` when the payload carries
-    // it, falling back to the payload timestamp. Two events generated
-    // together (a lifecycle event and its accompanying `subscription.updated`,
-    // or a failure and a same-moment recovery) can share a payload
-    // timestamp while their `modified_at` values still show which snapshot
-    // is newer; `billing_event_at` stores this ordering clock only.
-    const eventClock = state.modifiedAt ?? state.eventAt;
+    // Order only by the payload timestamp, for every delivery. The
+    // subscription's `modified_at` is nullable in Polar's model, so a
+    // degraded snapshot carrying it and a legitimate recovery/uncancel at
+    // the same payload timestamp without it would compare different clocks
+    // if `modified_at` were used when present: the recovery's clock would
+    // read older and be dropped before the priority tie-break. Ties at the
+    // same payload timestamp are instead settled by `eventPriority` below,
+    // so mixed `modified_at` presence cannot matter. A genuinely later
+    // payload timestamp still wins outright. `billing_event_at` stores this
+    // ordering clock only.
+    const eventClock = state.eventAt;
     const priority = eventPriority(state);
     if (owner.eventAt !== null && eventClock < owner.eventAt) return "ignored";
     if (owner.eventAt === eventClock && priority <= owner.eventPriority) return "ignored";

@@ -174,10 +174,17 @@ describe("subscription events", () => {
     expect(subscriptionStateFromPolarEvent(event)).toMatchObject({ eventId: "evt_from_body" });
   });
 
-  it("carries the subscription modified_at as the ordering clock", () => {
-    expect(state(payload("subscription.active", { modifiedAtMs: AT_MS + 500 })))
-      .toMatchObject({ eventAt: AT_MS, modifiedAt: AT_MS + 500 });
-    expect(state(payload("subscription.active"))).toMatchObject({ modifiedAt: null });
+  it("does not carry modified_at: only the payload timestamp orders", () => {
+    // `modified_at` is nullable in Polar's model, so ordering by it when
+    // present would compare different clocks for mixed payloads. The state
+    // must not expose it, and the payload timestamp is the ordering clock.
+    const withModified = state(payload("subscription.active", { modifiedAtMs: AT_MS + 500 }));
+    const withoutModified = state(payload("subscription.active", { modifiedAtMs: null }));
+    expect(withModified).not.toHaveProperty("modifiedAt");
+    expect(withoutModified).not.toHaveProperty("modifiedAt");
+    expect(withModified).toMatchObject({ eventAt: AT_MS });
+    expect(withoutModified).toMatchObject({ eventAt: AT_MS });
+    expect(withModified).toEqual(withoutModified);
   });
 
   it("renews on cycled with the new period end", () => {

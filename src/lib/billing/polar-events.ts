@@ -14,13 +14,6 @@ export interface SubscriptionState {
   eventId: string;
   /** Event time in unix milliseconds, from the payload timestamp. */
   eventAt: number;
-  /**
-   * The subscription's own `modified_at` in unix milliseconds, when the
-   * payload carries it. Polar sends a `subscription.updated` beside each
-   * lifecycle event and events generated together can share one payload
-   * timestamp, so the store orders by this clock when present.
-   */
-  modifiedAt?: number | null;
   /** The app user id (`customer.external_id` at checkout), when carried. */
   userId: string | null;
   /** The Polar customer id. */
@@ -96,7 +89,6 @@ function fromSubscription(
   const base = {
     eventId,
     eventAt,
-    modifiedAt: asTimestampMs(data.modified_at),
     userId,
     customerId,
     subscriptionId,
