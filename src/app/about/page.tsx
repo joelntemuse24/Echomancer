@@ -3,6 +3,7 @@ import Link from "next/link";
 import { PublicFooter } from "@/components/public-footer";
 import { SonalitHomeCorner } from "@/components/sonalit-logo";
 import { publicPageMetadata } from "@/lib/seo";
+import { publicProseBodyClass, publicProseTextClass } from "@/lib/public-prose";
 
 export const metadata: Metadata = publicPageMetadata({
   title: "About · Sonalit",
@@ -12,8 +13,7 @@ export const metadata: Metadata = publicPageMetadata({
 });
 
 const headingClass = "font-serif text-3xl tracking-tight";
-const bodyClass =
-  "mt-4 space-y-4 text-[15px] leading-relaxed text-muted-foreground";
+const bodyClass = publicProseBodyClass;
 
 export default function AboutPage() {
   return (
@@ -44,7 +44,7 @@ export default function AboutPage() {
               <h3 className="text-[15px] font-medium text-foreground">
                 1. Upload your document
               </h3>
-              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+              <p className={`mt-2 ${publicProseTextClass}`}>
                 Choose a PDF, EPUB, Word file, text file, or DRM-free Kindle
                 file (MOBI, AZW, or AZW3) — or paste text or a link instead.
                 Only upload files you are entitled to use.
@@ -54,7 +54,7 @@ export default function AboutPage() {
               <h3 className="text-[15px] font-medium text-foreground">
                 2. Choose a voice
               </h3>
-              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+              <p className={`mt-2 ${publicProseTextClass}`}>
                 Pick one of the built-in narrators, or clone a voice from a
                 short recording and have your books read in it.
               </p>
@@ -63,7 +63,7 @@ export default function AboutPage() {
               <h3 className="text-[15px] font-medium text-foreground">
                 3. Listen as it is made
               </h3>
-              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+              <p className={`mt-2 ${publicProseTextClass}`}>
                 The opening plays almost straight away, chapter by chapter,
                 while the rest is generated. When the whole book is ready,
                 you can download it as a single audiobook file too.

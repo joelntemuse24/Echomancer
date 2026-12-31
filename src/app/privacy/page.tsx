@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { PublicFooter } from "@/components/public-footer";
 import { SonalitHomeCorner } from "@/components/sonalit-logo";
 import { publicPageMetadata } from "@/lib/seo";
+import { publicProseBodyClass } from "@/lib/public-prose";
 
 export const metadata: Metadata = publicPageMetadata({
   title: "Privacy policy · Sonalit",
@@ -14,7 +15,7 @@ const CONTACT_EMAIL = "privacy@sonalit.io";
 
 const sectionClass = "mt-12";
 const headingClass = "font-serif text-3xl tracking-tight";
-const bodyClass = "mt-4 space-y-4 text-[15px] leading-relaxed text-muted-foreground";
+const bodyClass = publicProseBodyClass;
 const linkClass =
   "tap-44 text-foreground underline underline-offset-4 transition-colors hover:text-copper";
 
@@ -29,7 +30,7 @@ export default function PrivacyPage() {
         >
           Privacy policy
         </h1>
-        <p className="mt-4 text-sm text-muted-foreground">
+        <p className="mt-4 text-sm leading-relaxed text-prose">
           Last updated: 30 December 2026
         </p>
 

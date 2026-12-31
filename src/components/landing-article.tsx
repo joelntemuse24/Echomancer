@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PublicFooter } from "@/components/public-footer";
 import { SonalitHomeCorner } from "@/components/sonalit-logo";
+import { publicProseBodyClass, publicProseTextClass } from "@/lib/public-prose";
 import {
   faqPageJsonLd,
   jsonLdString,
@@ -9,8 +10,7 @@ import {
 } from "@/lib/seo";
 
 export const landingHeadingClass = "font-serif text-3xl tracking-tight";
-export const landingBodyClass =
-  "mt-4 space-y-4 text-[15px] leading-relaxed text-muted-foreground";
+export const landingBodyClass = publicProseBodyClass;
 
 export interface LandingSection {
   id: string;
@@ -74,7 +74,7 @@ export function FaqSection({
             <dt className="text-[15px] font-medium text-foreground">
               {item.question}
             </dt>
-            <dd className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+            <dd className={`mt-2 ${publicProseTextClass}`}>
               {item.answer}
             </dd>
           </div>
@@ -180,7 +180,7 @@ export function LandingArticle({
           >
             How it works
           </h2>
-          <ol className="mt-4 list-decimal space-y-2 pl-5 text-[15px] leading-relaxed text-muted-foreground">
+          <ol className={`mt-4 list-decimal space-y-2 pl-5 ${publicProseTextClass}`}>
             {steps.map((step) => (
               <li key={step}>{step}</li>
             ))}
@@ -195,7 +195,7 @@ export function LandingArticle({
           >
             Supported formats
           </h2>
-          <ul className="mt-4 list-disc space-y-2 pl-5 text-[15px] leading-relaxed text-muted-foreground">
+          <ul className={`mt-4 list-disc space-y-2 pl-5 ${publicProseTextClass}`}>
             {formats.map((format) => (
               <li key={format}>{format}</li>
             ))}

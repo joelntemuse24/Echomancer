@@ -60,16 +60,16 @@ export default async function PricingPage() {
                     {price?.amount ?? "Free"}
                   </span>
                 ) : <span className="block min-h-12 font-sans text-2xl">Price unavailable</span>}
-                <span className="mt-1 block h-5 font-sans text-sm text-muted-foreground">
+                <span className="mt-1 block h-5 font-sans text-sm text-prose">
                   {price?.interval ?? ""}
                 </span>
               </p>
-              <p className="mt-4 font-sans text-sm leading-relaxed text-muted-foreground">
+              <p className="mt-4 font-sans text-sm leading-relaxed text-prose">
                 {hoursLine(tier)}
               </p>
               <div className="mt-auto pt-6">
                 {current ? (
-                  <span className="inline-flex h-11 w-full items-center justify-center font-sans text-sm text-muted-foreground">
+                  <span className="inline-flex h-11 w-full items-center justify-center font-sans text-sm text-prose">
                     Current plan
                   </span>
                 ) : id === "standard" ? (
@@ -90,7 +90,7 @@ export default async function PricingPage() {
                     Choose {tier.name}
                   </Link>
                 ) : (
-                  <span className="inline-flex h-11 w-full items-center justify-center font-sans text-sm text-muted-foreground">
+                  <span className="inline-flex h-11 w-full items-center justify-center font-sans text-sm text-prose">
                     {price ? "Billing temporarily unavailable" : "Currently unavailable"}
                   </span>
                 )}
