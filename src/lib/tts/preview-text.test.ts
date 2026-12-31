@@ -6,6 +6,7 @@ import {
 
 describe("preview-text", () => {
   it("keeps the sample to one short sentence", () => {
+    expect(PREVIEW_TEXT).toBe("Hi, I'm a narrator on Sonalit.");
     expect(PREVIEW_TEXT.length).toBeLessThan(90);
     expect(PREVIEW_TEXT.toLowerCase()).toContain("sonalit");
   });

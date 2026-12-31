@@ -20,8 +20,7 @@
  * Libby is served Heart's sample. A request that names Ryan is
  * served Arthur's sample.
  */
-export const PREVIEW_TEXT =
-  "Hi — I'm an AI narrator on Sonalit. Here's how I sound.";
+export const PREVIEW_TEXT = "Hi, I'm a narrator on Sonalit.";
 
 /** Browser-safe MIME sniff for preview playback (no Node Buffer). */
 export function sniffPreviewMime(
