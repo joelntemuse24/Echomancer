@@ -10,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
   type MouseEvent,
+  type RefObject,
 } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import {
@@ -38,6 +39,8 @@ import {
   setBoolPref,
   subscribePrefs,
 } from "@/lib/player/player-prefs";
+import { samePlaybackSource } from "@/lib/player/element-playback";
+import { liveSessionAttached } from "@/lib/player/live-session";
 import { cn } from "@/lib/utils";
 import { StudioSectionActions } from "@/components/studio-section-actions";
 import { isStudioEnabled } from "@/lib/features/studio";
@@ -96,6 +99,59 @@ function usePrefersReducedMotion(): boolean {
 type BlockState = "past" | "current" | "upcoming";
 
 type SentenceSpan = ReturnType<typeof sentenceSpans>[number];
+
+const NO_SPANS: SentenceSpan[] = [];
+
+/** Sentence spans per block object, computed once and reused by render and the frame loop. */
+const blockSpansCache = new WeakMap<TranscriptBlock, SentenceSpan[]>();
+function spansForBlock(block: TranscriptBlock): SentenceSpan[] {
+  let spans = blockSpansCache.get(block);
+  if (!spans) {
+    spans = sentenceSpans(block.text);
+    blockSpansCache.set(block, spans);
+  }
+  return spans;
+}
+
+function elementSourceOf(el: HTMLAudioElement): string {
+  return el.currentSrc || el.src || el.getAttribute?.("src") || "";
+}
+
+/**
+ * Whether `el`'s clock may be mapped onto the committed position. Normally
+ * the element must be playing the source the page position describes
+ * (`liveSource`, the page's current `audioUrl`, compared with the shared
+ * `samePlaybackSource` rule). Until the page commits a new source — a
+ * handoff, a live attach — the element still holds the old file and the
+ * clocks must not be mixed; the loop re-checks every frame, so tracking
+ * resumes on its own as soon as they agree again.
+ *
+ * One exception (#559): the element can already be attached to a live
+ * session while page state still names the previous section file, and the
+ * page then derives the live (`full`) timeline from the element itself.
+ * The committed position is that live timeline, so the live element's
+ * clock is trusted even though its `blob:` source differs from `audioUrl`.
+ */
+function elementClockTrusted(
+  el: HTMLAudioElement,
+  expected: string | null | undefined,
+  mode: ReadAlongPosition["mode"]
+): boolean {
+  if (samePlaybackSource(elementSourceOf(el), expected)) return true;
+  return mode === "full" && liveSessionAttached(el);
+}
+
+/** Block containing a readable-text offset (same walk as `activeBlockIndex`). */
+function blockIndexForChar(doc: ReadAlongDocument, char: number): number {
+  let low = 0;
+  let high = doc.blocks.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (doc.blocks[mid]!.charStart <= char) low = mid + 1;
+    else high = mid;
+  }
+  return Math.max(0, low - 1);
+}
 
 const toolbarButton = cn(styles.control,
   "inline-flex min-h-9 min-w-9 items-center justify-center gap-2 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground active:bg-foreground/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground");
@@ -168,6 +224,9 @@ export function ReadAlongTranscript({
   fullscreen = false,
   onToggleFullscreen,
   studioJobId,
+  audioRef,
+  liveHold,
+  liveSource,
 }: {
   document: ReadAlongDocument;
   position: ReadAlongPosition;
@@ -179,38 +238,86 @@ export function ReadAlongTranscript({
   onToggleFullscreen?: () => void;
   /** Take-home books can regenerate a section from the transcript. */
   studioJobId?: string;
+  /**
+   * The shared player element. While it plays, the highlight is derived from
+   * its actual `currentTime` (never a wall-clock extrapolation) so it tracks
+   * the audio between `timeupdate` events at every playback rate.
+   */
+  audioRef?: RefObject<HTMLAudioElement | null>;
+  /**
+   * True while the player page holds the position on purpose (a live seek in
+   * flight, a seek that must persist on landing, a scrub drag, a seek file
+   * still loading). The page position is then authoritative.
+   */
+  liveHold?: () => boolean;
+  /**
+   * The source the page position describes (its current `audioUrl`). The
+   * element clock is only trusted while the element is playing that source,
+   * or while a live session is attached on the live timeline; see
+   * `elementClockTrusted`.
+   */
+  liveSource?: string | null;
 }) {
+  /**
+   * Bump-only tick: the frame loop below calls this when the sentence under
+   * the element changes, and the render it causes re-reads the element.
+   * There is deliberately no stored override time — while playing and not
+   * held, every render (a `timeupdate`, a document/timing refresh) derives
+   * the highlight straight from the element, and while paused or held every
+   * render takes the page position, so a backward seek can never be painted
+   * over by a stale frame sample.
+   */
+  const [, setFrameTick] = useState(0);
+  /** Latest committed props for the frame loop, refreshed after each commit. */
+  const committedRef = useRef({ document, position, liveSource, liveHold, audioRef });
+  /** Block|sentence-start currently on screen; the loop compares against it. */
+  const displayedKeyRef = useRef<string | null>(null);
+
+  const element = audioRef?.current ?? null;
+  const liveTimeNow =
+    element &&
+    !element.paused &&
+    !element.ended &&
+    element.readyState >= 1 &&
+    Number.isFinite(element.currentTime) &&
+    elementClockTrusted(element, liveSource, position.mode) &&
+    liveHold?.() !== true
+      ? element.currentTime
+      : null;
+  const effectivePosition: ReadAlongPosition =
+    liveTimeNow != null ? { ...position, currentTime: liveTimeNow } : position;
+
   const active = useMemo(
-    () => activeBlockIndex(document, position),
+    () => activeBlockIndex(document, effectivePosition),
     // Position is rebuilt every tick; depend on its fields, not identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       document,
-      position.mode,
-      position.currentTime,
-      position.duration,
-      position.sectionIndex,
-      position.streamCursor,
-      position.timingQuality,
+      effectivePosition.mode,
+      effectivePosition.currentTime,
+      effectivePosition.duration,
+      effectivePosition.sectionIndex,
+      effectivePosition.streamCursor,
+      effectivePosition.timingQuality,
     ]
   );
   const activeChar = useMemo(
-    () => (active >= 0 ? charIndexForPlayback(document, position) : 0),
+    () => (active >= 0 ? charIndexForPlayback(document, effectivePosition) : 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       active,
       document,
-      position.mode,
-      position.currentTime,
-      position.duration,
-      position.sectionIndex,
-      position.streamCursor,
-      position.timingQuality,
+      effectivePosition.mode,
+      effectivePosition.currentTime,
+      effectivePosition.duration,
+      effectivePosition.sectionIndex,
+      effectivePosition.streamCursor,
+      effectivePosition.timingQuality,
     ]
   );
 
   const activeBlock = document.blocks[active];
-  const activeSpans = useMemo(() => sentenceSpans(activeBlock?.text ?? ""), [activeBlock]);
+  const activeSpans = activeBlock ? spansForBlock(activeBlock) : NO_SPANS;
   let activeSentence: SentenceSpan | null = null;
   if (activeBlock && activeSpans.length > 0) {
     const offset = activeChar - activeBlock.charStart;
@@ -220,6 +327,7 @@ export function ReadAlongTranscript({
       activeSentence = span;
     }
   }
+  const displayedKey = active < 0 ? "-1" : `${active}|${activeSentence?.start ?? -1}`;
 
   const total = document.blocks.length;
   const reducedMotion = usePrefersReducedMotion();
@@ -301,6 +409,114 @@ export function ReadAlongTranscript({
 
   useEffect(() => () => clearResumeTimer(), [clearResumeTimer]);
 
+  // The loop reads committed props, never render-phase snapshots: refresh
+  // them (and the on-screen sentence key) after every commit, before the
+  // passive loop effect below runs.
+  useLayoutEffect(() => {
+    committedRef.current = { document, position, liveSource, liveHold, audioRef };
+  });
+  useLayoutEffect(() => {
+    displayedKeyRef.current = displayedKey;
+  }, [displayedKey]);
+
+  /**
+   * While the shared element plays, compare the sentence under its actual
+   * `currentTime` with the one on screen once per frame and bump a re-render
+   * when it changes; the render then re-reads the element (see above).
+   * `timeupdate` is ~4 Hz, so at 2x–3x the page position can be most of a
+   * second of media behind the audio; the element clock is not. The loop
+   * keeps checking while held or while the element source does not yet
+   * match the committed timeline — it just does not bump — so tracking
+   * resumes by itself. It stops scheduling on pause/end/hidden and resyncs
+   * on play, playing, ratechange, seeked, and becoming visible again.
+   */
+  useEffect(() => {
+    const audio = audioRef?.current;
+    if (!audio || typeof requestAnimationFrame !== "function") return;
+    let rafId: number | null = null;
+    let cancelled = false;
+
+    const check = () => {
+      if (cancelled) return;
+      const committed = committedRef.current;
+      const el = committed.audioRef?.current ?? audio;
+      if (!el || el.paused || el.ended || el.readyState < 1) return;
+      if (committed.liveHold?.()) return;
+      if (!elementClockTrusted(el, committed.liveSource, committed.position.mode)) return;
+      const at = el.currentTime;
+      if (!Number.isFinite(at)) return;
+      const candidate: ReadAlongPosition = { ...committed.position, currentTime: at };
+      if (candidate.timingQuality === "unavailable") return;
+      if (candidate.mode === "stream" && candidate.streamCursor == null) return;
+      const doc = committed.document;
+      const char = charIndexForPlayback(doc, candidate);
+      const blockIndex = blockIndexForChar(doc, char);
+      const block = doc.blocks[blockIndex];
+      if (!block) return;
+      const spans = spansForBlock(block);
+      let start = spans[0]?.start ?? -1;
+      if (spans.length > 0) {
+        const offset = char - block.charStart;
+        for (const span of spans) {
+          if (offset < span.start) break;
+          start = span.start;
+        }
+      }
+      if (`${blockIndex}|${start}` !== displayedKeyRef.current) {
+        setFrameTick((tick) => tick + 1);
+      }
+    };
+    const schedule = () => {
+      if (cancelled || rafId != null) return;
+      const el = committedRef.current.audioRef?.current ?? audio;
+      if (!el || el.paused || el.ended) return;
+      if (globalThis.document.visibilityState === "hidden") return;
+      rafId = requestAnimationFrame(frame);
+    };
+    const frame = () => {
+      rafId = null;
+      if (cancelled) return;
+      check();
+      schedule();
+    };
+    const stop = () => {
+      if (rafId != null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+    };
+    const resync = () => {
+      check();
+      schedule();
+    };
+    const onVisibility = () => {
+      // `document` is this component's transcript prop; the page one is global.
+      if (globalThis.document.visibilityState === "hidden") stop();
+      else resync();
+    };
+
+    audio.addEventListener("play", resync);
+    audio.addEventListener("playing", resync);
+    audio.addEventListener("ratechange", resync);
+    audio.addEventListener("seeked", resync);
+    audio.addEventListener("pause", stop);
+    audio.addEventListener("ended", stop);
+    globalThis.document.addEventListener("visibilitychange", onVisibility);
+    resync();
+
+    return () => {
+      cancelled = true;
+      stop();
+      audio.removeEventListener("play", resync);
+      audio.removeEventListener("playing", resync);
+      audio.removeEventListener("ratechange", resync);
+      audio.removeEventListener("seeked", resync);
+      audio.removeEventListener("pause", stop);
+      audio.removeEventListener("ended", stop);
+      globalThis.document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [audioRef]);
+
   // A new document (a stream plan, a finished book) starts from the playhead.
   useEffect(() => {
     setWin(initialWindow(activeRef.current, totalRef.current));
@@ -334,7 +550,12 @@ export function ReadAlongTranscript({
       const target = node.querySelector<HTMLElement>("[data-active-sentence]") ?? node;
       const delta = followScrollDelta(view, box(target.getBoundingClientRect()));
       if (delta == null) return "done";
-      const smooth = !reducedMotion && Math.abs(delta) < view.height * 2;
+      // Above 1x a new sentence can arrive while a smooth scroll is still
+      // running; restarting the animation for each one chases the playhead
+      // and falls behind. Place it directly instead. At 1x the smooth drift
+      // is kept.
+      const rate = committedRef.current.audioRef?.current?.playbackRate ?? 1;
+      const smooth = !reducedMotion && rate <= 1 && Math.abs(delta) < view.height * 2;
       const moved = scrollRootBy(root, delta, smooth);
       return smooth || !moved ? "done" : "retry";
     };

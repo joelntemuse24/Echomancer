@@ -2126,6 +2126,19 @@ function PlayerPageInner({ id }: { id: string }) {
       ? "unavailable"
       : fullyAligned ? "audio" : "estimate",
   };
+  /**
+   * The same holds `onTimeUpdate` respects, for the transcript's frame loop:
+   * a live seek still in flight or a seek that must persist on landing owns
+   * the position, a scrub drag owns the seek bar, and a seek whose file has
+   * no metadata yet still reports the old element clock. Reading the refs
+   * (and the drag state through this render's closure) keeps the loop from
+   * painting a stale frame over the page's committed position.
+   */
+  const transcriptLiveHold = () =>
+    liveSeekInFlightRef.current ||
+    pendingChapterSeekRef.current?.persistOnLand === true ||
+    isDragging ||
+    (pendingChapterSeekRef.current != null && (audioRef.current?.readyState ?? 0) < 1);
 
   const timedChapterStartMax = useMemo(() => {
     let furthest = 0;
@@ -3445,6 +3458,9 @@ function PlayerPageInner({ id }: { id: string }) {
               onSeek={!showPlay || isStreamMode || !audioUrl ? undefined : seekToChar}
               onToggleFullscreen={() => setFocus(true)}
               position={readAlongPosition}
+              audioRef={audioRef}
+              liveHold={transcriptLiveHold}
+              liveSource={audioUrl}
               studioJobId={
                 studioEnabled && job.job_kind !== "stream" ? job.id : undefined
               }
@@ -3457,6 +3473,9 @@ function PlayerPageInner({ id }: { id: string }) {
         <ReadAlongFocus
           document={timedTranscript}
           position={readAlongPosition}
+          audioRef={audioRef}
+          liveHold={transcriptLiveHold}
+          liveSource={audioUrl}
           onSeek={!showPlay || isStreamMode || !audioUrl ? undefined : seekToChar}
           playback={showPlay}
           playing={liveSeekPlaying ?? isPlaying}
