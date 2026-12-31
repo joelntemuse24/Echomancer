@@ -5,7 +5,7 @@ import { createReadStream } from "fs";
 import { Readable } from "stream";
 import { createWriteStream } from "fs";
 import { pipeline } from "stream/promises";
-import { isR2Configured, openObject, uploadFile as r2UploadFile, uploadFileFromPath as r2UploadFileFromPath, uploadFileWithPrefix as r2UploadFileWithPrefix, downloadFileToPath as r2DownloadFileToPath, getFile as r2GetFile, copyObject as r2CopyObject, deleteFile as r2DeleteFile, deleteFiles as r2DeleteFiles, listFiles as r2ListFiles, getDownloadUrl as r2GetDownloadUrl, getPlaybackUrl as r2GetPlaybackUrl, getFileWithEtag as r2GetFileWithEtag } from "@/lib/r2-storage";
+import { isR2Configured, openObject, uploadFile as r2UploadFile, uploadFileFromPath as r2UploadFileFromPath, uploadFileWithPrefix as r2UploadFileWithPrefix, downloadFileToPath as r2DownloadFileToPath, getFile as r2GetFile, copyObject as r2CopyObject, deleteFile as r2DeleteFile, deleteFiles as r2DeleteFiles, listFiles as r2ListFiles, getDownloadUrl as r2GetDownloadUrl, getPlaybackUrl as r2GetPlaybackUrl } from "@/lib/r2-storage";
 import {
   parseByteRange,
   RangeNotSatisfiableError,
@@ -15,84 +15,16 @@ import {
 const STORAGE_ROOT = process.env.STORAGE_PATH || (process.env.VERCEL ? "/tmp" : "./data/storage");
 
 /** Replace a local object without exposing a truncated file to readers. */
-async function writeLocalObject(
-  filePath: string,
-  buffer: Buffer,
-  createOnly = false
-): Promise<string> {
+async function writeLocalObject(filePath: string, buffer: Buffer): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(tmpPath, buffer);
-    const etag = localObjectEtag(await fs.stat(tmpPath));
-    if (createOnly) {
-      await fs.link(tmpPath, filePath);
-      await fs.unlink(tmpPath);
-    } else {
-      await fs.rename(tmpPath, filePath);
-    }
-    return etag;
+    await fs.rename(tmpPath, filePath);
   } catch (err) {
     await fs.unlink(tmpPath).catch(() => undefined);
     throw err;
   }
-}
-
-function localObjectEtag(stats: Awaited<ReturnType<typeof fs.stat>>): string {
-  return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}`;
-}
-
-const storageGlobals = globalThis as typeof globalThis & {
-  __echomancerLocalConditionalLocks?: Map<string, Promise<void>>;
-};
-const localConditionalLocks =
-  (storageGlobals.__echomancerLocalConditionalLocks ??= new Map<
-    string,
-    Promise<void>
-  >());
-
-async function withLocalConditionalLock<T>(
-  filePath: string,
-  work: () => Promise<T>
-): Promise<T> {
-  const prev = localConditionalLocks.get(filePath) ?? Promise.resolve();
-  let release!: () => void;
-  const mine = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const chain = prev.then(() => mine);
-  localConditionalLocks.set(filePath, chain);
-  await prev;
-  try {
-    return await work();
-  } finally {
-    release();
-    if (localConditionalLocks.get(filePath) === chain) {
-      localConditionalLocks.delete(filePath);
-    }
-  }
-}
-
-function preconditionFailedError(): Error {
-  const err = new Error("Precondition failed");
-  err.name = "PreconditionFailed";
-  return err;
-}
-
-export function isStoragePreconditionFailed(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const named = err as {
-    name?: string;
-    code?: string;
-    Code?: string;
-    $metadata?: { httpStatusCode?: number };
-  };
-  return (
-    named.code === "EEXIST" ||
-    named.name === "PreconditionFailed" ||
-    named.Code === "PreconditionFailed" ||
-    named.$metadata?.httpStatusCode === 412
-  );
 }
 
 // Ensure storage directories exist
@@ -123,13 +55,8 @@ export async function uploadFile(
   filename: string,
   data: Buffer | ArrayBuffer | Uint8Array,
   contentType?: string,
-  options?: {
-    abortSignal?: AbortSignal;
-    cacheControl?: string;
-    createOnly?: boolean;
-    ifMatch?: string;
-  }
-): Promise<{ path: string; size: number; etag?: string }> {
+  options?: { abortSignal?: AbortSignal; cacheControl?: string }
+): Promise<{ path: string; size: number }> {
   let buffer: Buffer;
   if (Buffer.isBuffer(data)) {
     buffer = data;
@@ -147,50 +74,17 @@ export async function uploadFile(
     throw err;
   }
   if (isR2Configured()) {
-    const uploaded = await r2UploadFile(
-      storagePath,
-      buffer,
-      contentType || "application/octet-stream",
-      {
-        abortSignal: options?.abortSignal,
-        cacheControl: options?.cacheControl,
-        createOnly: options?.createOnly,
-        ifMatch: options?.ifMatch,
-      }
-    );
-    return {
-      path: storagePath,
-      size: buffer.length,
-      ...(uploaded.etag ? { etag: uploaded.etag } : {}),
-    };
+    await r2UploadFile(storagePath, buffer, contentType || "application/octet-stream", {
+      abortSignal: options?.abortSignal,
+      cacheControl: options?.cacheControl,
+    });
   } else {
     // Dev-only local fallback. `writeFile` truncates first, so a reader
     // during a playlist rewrite can observe an empty `live.m3u8`. Write a
     // sibling temp file and rename it over the object, which replaces the
     // previous bytes in one step.
     const filePath = path.join(STORAGE_ROOT, storagePath);
-    let etag: string;
-    if (options?.ifMatch) {
-      etag = await withLocalConditionalLock(filePath, async () => {
-        let current: string | null = null;
-        try {
-          current = localObjectEtag(await fs.stat(filePath));
-        } catch (err) {
-          if (!missingObject(err)) throw err;
-        }
-        if (current === null || current !== options.ifMatch) {
-          throw preconditionFailedError();
-        }
-        return writeLocalObject(filePath, buffer);
-      });
-    } else {
-      etag = await writeLocalObject(filePath, buffer, options?.createOnly);
-    }
-    return {
-      path: storagePath,
-      size: buffer.length,
-      etag,
-    };
+    await writeLocalObject(filePath, buffer);
   }
 
   return {
@@ -277,38 +171,6 @@ export async function downloadFile(storagePath: string): Promise<Buffer> {
   // Dev-only local fallback
   const filePath = path.join(STORAGE_ROOT, storagePath);
   return fs.readFile(filePath);
-}
-
-/**
- * One object read paired with the ETag of those exact bytes. R2 returns both
- * from the same GET; local reads one inode through one descriptor, so a
- * concurrent rename cannot pair an old body with a new ETag.
- */
-export async function downloadFileWithEtag(
-  storagePath: string
-): Promise<{ data: Buffer; etag?: string } | null> {
-  if (isR2Configured()) {
-    try {
-      const opened = await r2GetFileWithEtag(storagePath);
-      return { data: opened.body, ...(opened.etag ? { etag: opened.etag } : {}) };
-    } catch (err) {
-      if (missingObject(err)) return null;
-      throw err;
-    }
-  }
-  try {
-    const handle = await fs.open(path.join(STORAGE_ROOT, storagePath), "r");
-    try {
-      const stats = await handle.stat();
-      const data = await handle.readFile();
-      return { data, etag: localObjectEtag(stats) };
-    } finally {
-      await handle.close();
-    }
-  } catch (err) {
-    if (missingObject(err)) return null;
-    throw err;
-  }
 }
 
 /**
@@ -529,11 +391,7 @@ export async function readObjectStat(
   }
   try {
     const stats = await fs.stat(path.join(STORAGE_ROOT, storagePath));
-    return {
-      size: stats.size,
-      modified: stats.mtime,
-      etag: localObjectEtag(stats),
-    };
+    return { size: stats.size, modified: stats.mtime };
   } catch (err) {
     if (missingObject(err)) return null;
     throw err;

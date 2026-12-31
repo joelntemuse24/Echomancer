@@ -810,7 +810,13 @@ describe("a remote cpu wait does not block another book", () => {
     process.env.CPU_RUNNER = "modal";
     process.env.CPU_DISPATCH_ACCEPT_MS = "400";
     process.env.CPU_YIELD_SEC = "30";
-    const live = await listen(async () => {
+    const live = await listen(async (body) => {
+      // Prep rows execute like a real container would; only the section
+      // master stays wedged, which is what this test is about.
+      if (body.taskId?.startsWith("prep:") && body.ownerToken) {
+        void runCpuTask(body.taskId, { adoptOwner: body.ownerToken }).catch(() => undefined);
+        return { status: 202, json: { ok: true, accepted: true } };
+      }
       await new Promise((resolve) => setTimeout(resolve, 30_000));
       return { status: 202, json: { ok: true, accepted: true } };
     });
@@ -874,7 +880,8 @@ describe("a remote cpu wait does not block another book", () => {
         status: string;
       }>;
       expect(still[0]?.status).toBe("mastering");
-      expect(live.posts()).toBe(1);
+      // One prep opening (executed) plus the one wedged master placement.
+      expect(live.posts()).toBe(2);
     } finally {
       await close(live.server);
     }
