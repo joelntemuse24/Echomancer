@@ -8,6 +8,7 @@ import {
   billingApiError,
   billingReturnOrigin,
   createCustomerPortalUrl,
+  isStaleCustomerId,
   missingPolarCustomer,
 } from "@/lib/billing/polar";
 
@@ -44,8 +45,23 @@ export async function POST(request: NextRequest) {
       });
       return NextResponse.json({ url });
     } catch (error) {
-      if (missingPolarCustomer(error)) throw noBillingAccount();
-      throw error;
+      if (!missingPolarCustomer(error)) throw error;
+      // A stored Polar id Polar no longer has may be stale while the customer
+      // still exists by external customer id: retry once that way, as the
+      // checkout route does, before reporting no billing account. An external
+      // attempt (no stored id, or a stale `cus_…` id) has already had its try.
+      if (!account.customerId || isStaleCustomerId(account.customerId)) throw noBillingAccount();
+      try {
+        const url = await createCustomerPortalUrl({
+          userId: session.userId,
+          customerId: null,
+          returnUrl: `${billingReturnOrigin()}/pricing`,
+        });
+        return NextResponse.json({ url });
+      } catch (retryError) {
+        if (missingPolarCustomer(retryError)) throw noBillingAccount();
+        throw retryError;
+      }
     }
   } catch (error) {
     return handleApiError(error instanceof SyntaxError

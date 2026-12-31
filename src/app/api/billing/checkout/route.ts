@@ -47,9 +47,10 @@ export async function POST(request: NextRequest) {
     }
     if (live) {
       // A live subscription was just found by external customer id, so a
-      // 404 for the stored customer id means that id is stale rather than
-      // that no customer exists: retry once by external customer id. Still
-      // missing there is the portal route's NO_BILLING_ACCOUNT, not a 502.
+      // missing-customer error (404, or Polar's 422 "Customer does not
+      // exist.") for the stored customer id means that id is stale rather
+      // than that no customer exists: retry once by external customer id.
+      // Still missing there is the portal route's NO_BILLING_ACCOUNT, not a 502.
       let url: string;
       try {
         url = await createCustomerPortalUrl({

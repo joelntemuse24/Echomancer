@@ -32,7 +32,10 @@ export function BillingButton(props: BillingButtonProps) {
         code?: string;
       } | null;
       if (body?.code === "NO_BILLING_ACCOUNT") {
-        window.location.reload();
+        // No Polar customer stands behind this account, so reloading would
+        // only return to the same page and the same button. Say so instead.
+        setError(body.error || "Choose a plan to set up billing.");
+        setPending(false);
         return;
       }
       if (!response.ok || !body?.url) {

@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, isDurableUserId, verifySessionToken } from "@/lib/auth/session";
 import { PLANS, isLiveSubscriptionStatus, resolvePlan } from "@/lib/billing/plans";
+import { isStaleCustomerId } from "@/lib/billing/polar";
 import { getBillingAccount, getPlan, type BillingAccount } from "@/lib/billing/store";
 
 type Subscription = {
@@ -21,9 +22,15 @@ const NO_SUBSCRIPTION: Subscription = {
  * none. Without one, a paid row (a subscription id, or a go/premium plan)
  * is a subscription this page cannot confirm — `legacy`, which keeps the
  * generic portal action — and a bare customer id is `unknown`.
+ *
+ * A stored id from before the Polar switch (`cus_…`) names no Polar
+ * customer or subscription, so it is treated like no customer at all: the
+ * page offers Polar checkout for another plan instead of a portal session
+ * Polar would refuse, while `getPlan` still reports any granted or legacy
+ * entitlement those columns carry.
  */
 function subscriptionFor(account: BillingAccount | null): Subscription {
-  if (!account?.customerId) return NO_SUBSCRIPTION;
+  if (!account?.customerId || isStaleCustomerId(account.customerId)) return NO_SUBSCRIPTION;
   const { status, renewsAt, cancelAt, paymentFailed } = account;
   if (status) {
     return {
@@ -52,8 +59,12 @@ export async function pricingViewer() {
   const subscription = account === undefined
     ? { ...NO_SUBSCRIPTION, state: "unknown" as const }
     : subscriptionFor(account);
+  // `hasCustomer` gates the portal links, so it counts only a stored Polar
+  // customer id — a stale `cus_…` id has no Polar customer behind it.
   return {
-    plan, signedIn: true, hasCustomer: Boolean(account?.customerId), subscription,
+    plan, signedIn: true,
+    hasCustomer: Boolean(account?.customerId && !isStaleCustomerId(account.customerId)),
+    subscription,
     renewsInFuture: (subscription.renewsAt ?? 0) * 1000 > now,
     cancelsInFuture: (subscription.cancelAt ?? 0) * 1000 > now,
   };

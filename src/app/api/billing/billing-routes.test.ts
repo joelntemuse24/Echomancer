@@ -19,6 +19,9 @@ const scenario = {
   subscriptions: [] as { id: string; status: string }[],
   portalMissing: false,
   portalMissingForCustomerId: false,
+  portalMissing422: false,
+  portalMissing422ForCustomerId: false,
+  portalUnrelated422: false,
 };
 
 const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: string }) => {
@@ -44,6 +47,35 @@ const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: 
     if (scenario.portalMissing || (scenario.portalMissingForCustomerId && body.customer_id)) {
       return Response.json({ detail: "Customer not found" }, { status: 404 });
     }
+    if (scenario.portalUnrelated422) {
+      return Response.json(
+        {
+          detail: [{
+            loc: ["body", "return_url"],
+            msg: "Input should be a valid URL.",
+            type: "value_error",
+            input: body.return_url ?? null,
+          }],
+        },
+        { status: 422 },
+      );
+    }
+    if (scenario.portalMissing422 || (scenario.portalMissing422ForCustomerId && body.customer_id)) {
+      // Polar's missing-customer 422, verbatim in shape: the SDK turns this
+      // body into an HTTPValidationError carrying it as `error.detail`.
+      const field = body.customer_id ? "customer_id" : "external_customer_id";
+      return Response.json(
+        {
+          detail: [{
+            loc: ["body", field],
+            msg: "Customer does not exist.",
+            type: "value_error",
+            input: body.customer_id ?? body.external_customer_id ?? null,
+          }],
+        },
+        { status: 422 },
+      );
+    }
     return Response.json({ customer_portal_url: portalUrl });
   }
   throw new Error(`Unexpected Polar request in test: ${method} ${url}`);
@@ -63,6 +95,9 @@ beforeEach(async () => {
   scenario.subscriptions = [];
   scenario.portalMissing = false;
   scenario.portalMissingForCustomerId = false;
+  scenario.portalMissing422 = false;
+  scenario.portalMissing422ForCustomerId = false;
+  scenario.portalUnrelated422 = false;
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
   vi.stubEnv("POLAR_PRODUCT_GO", GO_PRODUCT);
@@ -163,6 +198,38 @@ describe("POST /api/billing/checkout", () => {
     expect(await response.clone().json()).toMatchObject({ code: "NO_BILLING_ACCOUNT" });
     expect(callsTo("/v1/checkouts/")).toHaveLength(0);
   });
+
+  it("retries the portal by external customer id when Polar 422s the stored customer id as missing", async () => {
+    await seedUser("polar-customer-stale");
+    scenario.subscriptions = [{ id: "sub-live", status: "active" }];
+    scenario.portalMissing422ForCustomerId = true;
+    expect(await (await startCheckout()).json()).toEqual({ url: portalUrl });
+    expect(callsTo("/v1/checkouts/")).toHaveLength(0);
+    expect(callsTo("/v1/customer-sessions/")).toHaveLength(2);
+    expect(postedBody("/v1/customer-sessions/")).toMatchObject({ external_customer_id: USER });
+    expect(postedBody("/v1/customer-sessions/")).not.toHaveProperty("customer_id");
+  });
+
+  it("returns NO_BILLING_ACCOUNT when Polar 422s the portal session as missing for both ids", async () => {
+    await seedUser("polar-customer-1");
+    scenario.subscriptions = [{ id: "sub-live", status: "active" }];
+    scenario.portalMissing422 = true;
+    const response = await startCheckout();
+    expect(response.status).toBe(400);
+    expect(await response.clone().json()).toMatchObject({ code: "NO_BILLING_ACCOUNT" });
+    expect(callsTo("/v1/checkouts/")).toHaveLength(0);
+  });
+
+  it("creates a checkout for a user whose only stored customer is from the previous provider", async () => {
+    await seedUser("cus_stale_old", "go");
+    expect(await (await startCheckout({ plan: "premium" })).json()).toEqual({ url: checkoutUrl });
+    expect(postedBody("/v1/checkouts/")).toMatchObject({
+      products: [PREMIUM_PRODUCT],
+      external_customer_id: USER,
+    });
+    // The existing plan is kept and no billing columns are rewritten.
+    expect(await getBillingAccount(USER)).toMatchObject({ customerId: "cus_stale_old", planId: "go" });
+  });
 });
 
 describe("POST /api/billing/portal", () => {
@@ -203,5 +270,46 @@ describe("POST /api/billing/portal", () => {
     const response = await startPortal();
     expect(response.status).toBe(400);
     expect(await response.clone().json()).toMatchObject({ code: "NO_BILLING_ACCOUNT" });
+  });
+
+  it("returns NO_BILLING_ACCOUNT when Polar 422s the external customer id as missing", async () => {
+    // The reported case: an active granted/legacy plan whose only stored
+    // customer is an old Stripe id, so the portal is created by external id.
+    await seedUser("cus_stale_old", "go");
+    scenario.portalMissing422 = true;
+    const response = await startPortal();
+    expect(response.status).toBe(400);
+    expect(await response.clone().json()).toMatchObject({ code: "NO_BILLING_ACCOUNT" });
+    expect(callsTo("/v1/customer-sessions/")).toHaveLength(1);
+    expect(postedBody("/v1/customer-sessions/")).toMatchObject({ external_customer_id: USER });
+    expect(postedBody("/v1/customer-sessions/")).not.toHaveProperty("customer_id");
+  });
+
+  it("returns NO_BILLING_ACCOUNT when Polar 422s the stored customer id and the external retry as missing", async () => {
+    await seedUser("11111111-2222-4333-8444-555555555555");
+    scenario.portalMissing422 = true;
+    const response = await startPortal();
+    expect(response.status).toBe(400);
+    expect(await response.clone().json()).toMatchObject({ code: "NO_BILLING_ACCOUNT" });
+    expect(callsTo("/v1/customer-sessions/")).toHaveLength(2);
+    expect(postedBody("/v1/customer-sessions/")).toMatchObject({ external_customer_id: USER });
+  });
+
+  it("retries by external customer id when Polar 422s only the stored customer id as missing", async () => {
+    await seedUser("11111111-2222-4333-8444-555555555555");
+    scenario.portalMissing422ForCustomerId = true;
+    expect(await (await startPortal()).json()).toEqual({ url: portalUrl });
+    expect(callsTo("/v1/customer-sessions/")).toHaveLength(2);
+    expect(postedBody("/v1/customer-sessions/")).toMatchObject({ external_customer_id: USER });
+    expect(postedBody("/v1/customer-sessions/")).not.toHaveProperty("customer_id");
+  });
+
+  it("still returns the billing error for an unrelated Polar 422", async () => {
+    await seedUser("11111111-2222-4333-8444-555555555555");
+    scenario.portalUnrelated422 = true;
+    const response = await startPortal();
+    expect(response.status).toBe(502);
+    expect(await response.clone().json()).toMatchObject({ code: "BILLING_UNAVAILABLE" });
+    expect(callsTo("/v1/customer-sessions/")).toHaveLength(1);
   });
 });
