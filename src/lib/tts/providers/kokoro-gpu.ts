@@ -487,11 +487,38 @@ async function oneGpuPiece(opts: {
 
 type GpuFlight = {
   promise: Promise<Response>;
+  retainTimer?: ReturnType<typeof setTimeout>;
 };
 
 const gpuSpeakFlights = new Map<string, GpuFlight>();
 
+/** How long a completed flight waits for a cancelled waiter's retry to join. */
+export const KOKORO_GPU_FLIGHT_RETAIN_MS = 5 * 60_000;
+
+function unrefRetainTimer(timer: ReturnType<typeof setTimeout>): void {
+  try {
+    const candidate = timer as { unref?: unknown };
+    if (typeof candidate.unref === "function") {
+      (candidate.unref as () => void).call(timer);
+    }
+  } catch {
+    // A fake or exotic timer without unref still expires the entry.
+  }
+}
+
+function dropGpuFlight(key: string, flight: GpuFlight): void {
+  if (gpuSpeakFlights.get(key) !== flight) return;
+  gpuSpeakFlights.delete(key);
+  if (flight.retainTimer) {
+    clearTimeout(flight.retainTimer);
+    flight.retainTimer = undefined;
+  }
+}
+
 export function resetKokoroGpuSpeakFlightsForTests(): void {
+  for (const flight of gpuSpeakFlights.values()) {
+    if (flight.retainTimer) clearTimeout(flight.retainTimer);
+  }
   gpuSpeakFlights.clear();
 }
 
@@ -530,9 +557,7 @@ async function speakGpuOnce(
     existing ??
     startGpuSpeakFlight(opts, init, key);
   return waitForGpuResponse(flight.promise, opts.signal, () => {
-    if (key && gpuSpeakFlights.get(key) === flight) {
-      gpuSpeakFlights.delete(key);
-    }
+    if (key) dropGpuFlight(key, flight);
   });
 }
 
@@ -573,10 +598,22 @@ function startGpuSpeakFlight(
     gpuSpeakFlights.set(key, flight);
     // A failed flight is removed so the next call posts again. A successful
     // flight is removed when a waiter delivers it; if every waiter was
-    // cancelled first, the completed take stays here for the retry to join.
-    void promise.then(undefined, () => {
-      if (gpuSpeakFlights.get(key) === flight) gpuSpeakFlights.delete(key);
-    });
+    // cancelled first, the completed take stays here for a bounded window so
+    // the retry can join it, then expires so the buffered audio is not pinned
+    // for the life of the worker.
+    void promise.then(
+      () => {
+        if (gpuSpeakFlights.get(key) !== flight) return;
+        const timer = setTimeout(() => {
+          dropGpuFlight(key, flight);
+        }, KOKORO_GPU_FLIGHT_RETAIN_MS);
+        unrefRetainTimer(timer);
+        flight.retainTimer = timer;
+      },
+      () => {
+        dropGpuFlight(key, flight);
+      }
+    );
   }
   return flight;
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   enterKokoroGpuBook,
+  KOKORO_GPU_FLIGHT_RETAIN_MS,
   kokoroGpuEnabled,
   kokoroGpuHedgeTimeoutMs,
   KOKORO_GPU_HEDGE_TIMEOUT_MS,
@@ -246,6 +247,54 @@ describe("L4 cold-start single flight", () => {
       fetchImpl,
     }).catch(() => undefined);
     expect(posts).toBe(2);
+  });
+
+  it("expires a settled flight that no retry joined", async () => {
+    vi.useFakeTimers();
+    try {
+      let posts = 0;
+      const fetchImpl = (async () => {
+        posts += 1;
+        return new Response(new Uint8Array(64), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": "lex1",
+            "x-kokoro-prosody": "G",
+          },
+        });
+      }) as typeof fetch;
+      const cancel = new AbortController();
+      cancel.abort();
+      await expect(
+        synthesizeKokoroGpu({
+          text: "Hello there.",
+          providerId: "drew",
+          jobId: "job-expire",
+          sectionIndex: 0,
+          env: BASE,
+          fetchImpl,
+          signal: cancel.signal,
+        })
+      ).rejects.toThrow(/aborted/);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(KOKORO_GPU_FLIGHT_RETAIN_MS);
+      await synthesizeKokoroGpu({
+        text: "Hello there.",
+        providerId: "drew",
+        jobId: "job-expire",
+        sectionIndex: 0,
+        env: BASE,
+        fetchImpl,
+      }).catch(() => undefined);
+      expect(posts).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops waiting for a warm on cancel and leaves the warm POST open", async () => {

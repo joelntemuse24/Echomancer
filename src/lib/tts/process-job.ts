@@ -5262,10 +5262,15 @@ async function runClaimedTick(
             } finally {
               const stored = segments.find((segment) => segment.index === index);
               const parked =
-                rendered.result.ok === false && rendered.result.held === true;
+                rendered.result.ok === false &&
+                (rendered.result.held === true ||
+                  (rendered.result.cold === true &&
+                    rendered.result.cancelled !== true));
               // A finished attempt that left a hole, or a retry row, is
-              // claimable again in this tick. A 429 or an in-flight refusal
-              // stays claimed so the same section is not posted in a loop.
+              // claimable again in this tick. A 429, an in-flight refusal, or
+              // a fast 502/503/504 stays claimed so the same section is not
+              // posted in a loop. A cancelled attempt is retried here because
+              // the same flight is still open or retained for it to join.
               if (!parked && (!stored || stored.status === "retry")) {
                 claimedSet.delete(index);
               }

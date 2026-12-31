@@ -450,6 +450,49 @@ describe("Kokoro L4 handoff through the real tick", () => {
     );
   });
 
+  it("posts a confirmed section to the L4 once per tick on persistent 503", async () => {
+    await seedKokoroJob({ text: SHORT_BOOK_TEXT });
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    gpuFetch();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    const firstRow = await jobRow(JOB_ID);
+    const total = Number(firstRow?.total_sections ?? 0);
+    const ready = segmentsOf(firstRow).filter((section) => section.status === "ready").length;
+    const unready = total - ready;
+    expect(unready).toBeGreaterThan(0);
+
+    const cpuBefore = cpu.calls.length;
+    resetKokoroGpuWarmForTests();
+    let coldPosts = 0;
+    gpuFetch({
+      render: () => {
+        coldPosts += 1;
+        return new Response("cold", { status: 503 });
+      },
+    });
+    await processTakehomeTick(JOB_ID, {
+      deadlineMs: Date.now() + 2_000,
+    }).catch(() => undefined);
+
+    expect(coldPosts).toBeGreaterThan(0);
+    expect(coldPosts).toBe(unready);
+    expect(cpu.calls.length).toBe(cpuBefore);
+    const coldSegments = segmentsOf(await jobRow(JOB_ID));
+    expect(
+      coldSegments.some(
+        (section) =>
+          section.index > 0 &&
+          (section.status === "retry" || section.status === "failed")
+      )
+    ).toBe(false);
+  });
+
   it("keeps the L4 rescue alive when the losing CPU take hits a busy slot", async () => {
     pinOnnx();
     process.env.SOWELL_BOOK_LANES = "1";
@@ -1232,6 +1275,10 @@ describe("Kokoro L4 handoff through the real tick", () => {
       await started;
       // Cancel the attempt clock, not the tick or the job.
       for (const waiter of waiters) waiter.abort();
+      // The same-tick retry attaches to the still-open flight.
+      await vi.waitFor(() => {
+        expect(waiters.length).toBeGreaterThan(1);
+      });
       releaseGpu();
       await tick;
 
@@ -1249,6 +1296,86 @@ describe("Kokoro L4 handoff through the real tick", () => {
       releaseGpu();
       timeoutSpy.mockRestore();
       await tick.catch(() => undefined);
+    }
+  });
+
+  it("retains a completed L4 take for a later tick after the waiter was cancelled", async () => {
+    await seedKokoroJob({ text: "The harbor was quiet after the rain." });
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    let releaseGpu!: () => void;
+    const gpuHeld = new Promise<void>((resolve) => {
+      releaseGpu = resolve;
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let posts = 0;
+    const { gpuCalls } = gpuFetch({
+      render: async () => {
+        posts += 1;
+        markStarted();
+        await gpuHeld;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "G",
+          },
+        });
+      },
+    });
+    const waiters: AbortController[] = [];
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation(() => {
+        const controller = new AbortController();
+        waiters.push(controller);
+        return controller.signal;
+      });
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const firstTick = processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    try {
+      await started;
+      for (const waiter of waiters) waiter.abort();
+      await firstTick;
+      expect(posts).toBe(1);
+      expect(
+        segmentsOf(await jobRow(JOB_ID)).some(
+          (section) => section.index === 0 && section.status === "ready"
+        )
+      ).toBe(false);
+
+      releaseGpu();
+      // Let the buffered response settle before the retry starts, so this
+      // exercises the retained flight rather than joining one still in flight.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 });
+
+      expect(posts).toBe(1);
+      expect(cpu.calls).toHaveLength(0);
+      const segments = segmentsOf(await jobRow(JOB_ID));
+      expect(segments.find((section) => section.index === 0)?.status).toBe("ready");
+      expect(
+        segments.some(
+          (section) => section.status === "retry" || section.status === "failed"
+        )
+      ).toBe(false);
+      expect(gpuCalls.filter((call) => !call.warm)).toHaveLength(1);
+    } finally {
+      releaseGpu();
+      timeoutSpy.mockRestore();
+      await firstTick.catch(() => undefined);
     }
   });
 
