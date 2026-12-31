@@ -157,7 +157,7 @@ function authHeaders(apiKey: string): Record<string, string> {
   return { Authorization: `Bearer ${apiKey}` };
 }
 
-function nativeModel(model?: string): string {
+export function fishNativeModel(model?: string | null): string {
   if (!model) return FISH_NATIVE_FREE_MODEL;
   if (model.includes("fish-audio/") || model.includes(":free")) {
     return FISH_NATIVE_FREE_MODEL;
@@ -165,6 +165,15 @@ function nativeModel(model?: string): string {
   // Already a native id (s2.1-pro-free, s2-pro, …)
   if (!model.includes("/")) return model;
   return FISH_NATIVE_FREE_MODEL;
+}
+
+/** The free tier rejects `prosody.speed`; other native Fish models accept it. */
+export function fishModelSupportsProsodySpeed(model?: string | null): boolean {
+  return fishNativeModel(model) !== FISH_NATIVE_FREE_MODEL;
+}
+
+function nativeModel(model?: string): string {
+  return fishNativeModel(model);
 }
 
 export type FishCloneResult = {

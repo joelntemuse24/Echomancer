@@ -61,6 +61,7 @@ type Ledger = {
   notBefore: number;
   terminal: boolean;
   runningUntil: number;
+  target: string | null;
 };
 
 export type PreviewBakeClaim =
@@ -109,9 +110,10 @@ async function readLedger(rowId: string): Promise<Ledger | null> {
     preview_bake_not_before: number | null;
     preview_bake_terminal: number | null;
     preview_bake_running_until: number | null;
+    preview_bake_target: string | null;
   }>(
     `SELECT preview_bake_attempts, preview_bake_not_before, preview_bake_terminal,
-            preview_bake_running_until
+            preview_bake_running_until, preview_bake_target
      FROM cloned_voices WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
     [rowId]
   );
@@ -121,7 +123,56 @@ async function readLedger(rowId: string): Promise<Ledger | null> {
     notBefore: Number(row.preview_bake_not_before) || 0,
     terminal: Number(row.preview_bake_terminal) === 1,
     runningUntil: Number(row.preview_bake_running_until) || 0,
+    target: row.preview_bake_target ?? null,
   };
+}
+
+function previewTargetForRow(row: {
+  id: string;
+  fish_voice_id: string | null;
+  model: string | null;
+}): string | null {
+  const reference = row.fish_voice_id?.trim();
+  if (!reference || isLocalCloneVoiceId(reference)) return null;
+  const catalogVoiceId = catalogIdForClone(row.id);
+  const plan = planClonePreview({
+    catalogVoiceId,
+    text: PREVIEW_TEXT,
+    model: row.model,
+  });
+  return clonePreviewWritePath(
+    {
+      id: catalogVoiceId,
+      providerVoiceId: reference,
+      model: row.model,
+    },
+    plan,
+    PREVIEW_TEXT,
+    CLONE_PREVIEW_BAKE_ENGINE
+  );
+}
+
+/**
+ * A terminal failure belongs to the preview key it tried. When that key
+ * changes (a new line, recipe, model, reference, or speed rule), reset the
+ * old ledger so Play can bake the current preview once.
+ */
+async function syncPreviewBakeTarget(
+  rowId: string,
+  target: string | null
+): Promise<void> {
+  if (!target) return;
+  await execute(
+    `UPDATE cloned_voices
+     SET preview_bake_attempts = 0,
+         preview_bake_not_before = NULL,
+         preview_bake_terminal = 0,
+         preview_bake_running_until = NULL,
+         preview_bake_target = ?
+     WHERE id = ? AND deleted_at IS NULL
+       AND COALESCE(preview_bake_target, '') <> ?`,
+    [target, rowId, target]
+  ).catch(() => {});
 }
 
 function claimFromLedger(ledger: Ledger, now: number): PreviewBakeClaim {
@@ -144,26 +195,34 @@ export async function claimClonePreviewBake(
   const rowId = rowIdOf(catalogIdOf(rawId));
   if (!rowId) return { kind: "failed", retryAfterMs: 0 };
   await ensureTtsJobColumns();
-  const local = await queryOne<{ fish_voice_id: string | null }>(
-    `SELECT fish_voice_id FROM cloned_voices WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+  const local = await queryOne<{
+    id: string;
+    fish_voice_id: string | null;
+    model: string | null;
+  }>(
+    `SELECT id, fish_voice_id, model
+     FROM cloned_voices WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
     [rowId]
   );
-  if (isLocalCloneVoiceId(local?.fish_voice_id)) {
+  if (!local || isLocalCloneVoiceId(local.fish_voice_id)) {
     return { kind: "failed", retryAfterMs: 0 };
   }
+  const target = previewTargetForRow(local);
+  await syncPreviewBakeTarget(rowId, target);
   const now = opts?.now ?? nowMs();
   const force = opts?.force === true;
   const runningUntil = now + RUNNING_HOLD_MS;
   const result = await execute(
     `UPDATE cloned_voices
      SET preview_bake_running_until = ?,
+         preview_bake_target = ?,
          preview_bake_terminal = CASE WHEN ? = 1 THEN 0 ELSE preview_bake_terminal END
      WHERE id = ?
        AND deleted_at IS NULL
        AND (preview_bake_running_until IS NULL OR preview_bake_running_until <= ?)
        AND (preview_bake_not_before IS NULL OR preview_bake_not_before <= ?)
        AND (? = 1 OR COALESCE(preview_bake_terminal, 0) = 0)`,
-    [runningUntil, force ? 1 : 0, rowId, now, now, force ? 1 : 0]
+    [runningUntil, target, force ? 1 : 0, rowId, now, now, force ? 1 : 0]
   );
   if (result.rowsAffected > 0) return { kind: "start" };
   const ledger = await readLedger(rowId);
@@ -374,7 +433,11 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
     await releaseClonePreviewBake(rowId);
     return { status: 404, json: { error: "That sample isn't available.", code: "NOT_FOUND" } };
   }
-  const plan = planClonePreview({ catalogVoiceId: catalog.id, text: PREVIEW_TEXT });
+  const plan = planClonePreview({
+    catalogVoiceId: catalog.id,
+    text: PREVIEW_TEXT,
+    model: catalog.model,
+  });
   const writePath = clonePreviewWritePath(
     catalog,
     plan,
@@ -385,6 +448,7 @@ async function runBake(rawId: string, opts?: { force?: boolean }): Promise<BakeP
     await noteBakeFailure(rowId, now);
     return failedPayload(backoffMs(1));
   }
+  await syncPreviewBakeTarget(rowId, writePath);
   const existing = await findStoredClonePreview(
     catalog,
     plan,

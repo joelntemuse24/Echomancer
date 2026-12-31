@@ -126,10 +126,11 @@ function voiceOf(clone: { id: string; fish_voice_id: string; model: string }) {
   };
 }
 
-function planFor(clone: { id: string }) {
+function planFor(clone: { id: string; model: string }) {
   return planClonePreview({
     catalogVoiceId: catalogIdForClone(clone.id),
     text: PREVIEW_TEXT,
+    model: clone.model,
   });
 }
 

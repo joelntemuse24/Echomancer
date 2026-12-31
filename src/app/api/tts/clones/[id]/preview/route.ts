@@ -194,7 +194,11 @@ export async function GET(
       );
     }
     const { catalog, row } = owned;
-    const plan = planClonePreview({ catalogVoiceId: catalog.id, text: PREVIEW_TEXT });
+    const plan = planClonePreview({
+      catalogVoiceId: catalog.id,
+      text: PREVIEW_TEXT,
+      model: catalog.model,
+    });
     const paths = clonePreviewReadPaths(catalog, plan);
     if (paths.length === 0) return storagePathOr404();
 
@@ -249,6 +253,7 @@ export async function POST(
     const plan = planClonePreview({
       catalogVoiceId: catalog.id,
       text: PREVIEW_TEXT,
+      model: catalog.model,
     });
     const paths = clonePreviewReadPaths(catalog, plan);
     if (paths.length === 0) return storagePathOr404();
