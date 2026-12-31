@@ -31,7 +31,7 @@
 
 import { deleteFile, downloadFile, fileExists, uploadFile } from "@/lib/storage";
 import { deferWrite, flushDeferredWrites } from "@/lib/async-write";
-import { execute, query, queryOne } from "@/lib/turso";
+import { execute, query, queryOne, describeTursoError } from "@/lib/turso";
 import { isWorkerLoopFatal, withTransientDbRetry } from "@/lib/transient-error";
 import { recordTakehomeUsage } from "@/lib/billing/usage";
 import { getPlan, monthlyUsage } from "@/lib/billing/store";
@@ -1140,14 +1140,25 @@ export async function kokoroFairnessRank(
 }
 
 async function takehomeLeaseStopped(jobId: string, lease: string): Promise<boolean> {
-  const row = await queryOne<{
+  const started = Date.now();
+  console.log(`[Job ${jobId}] lease check start`);
+  let row: {
     status: string;
     deleted_at: number | null;
     processing_lease_token: string | null;
-  }>(
-    `SELECT status, deleted_at, processing_lease_token FROM jobs WHERE id = ?`,
-    [jobId]
-  );
+  } | null;
+  try {
+    row = await queryOne<{
+      status: string;
+      deleted_at: number | null;
+      processing_lease_token: string | null;
+    }>(
+      `SELECT status, deleted_at, processing_lease_token FROM jobs WHERE id = ?`,
+      [jobId]
+    );
+  } finally {
+    console.log(`[Job ${jobId}] lease check end ms=${Date.now() - started}`);
+  }
   if (!row || row.deleted_at != null || row.status === "cancelled") {
     const { haltBook } = await import("@/lib/remote/layer");
     const reason = row?.deleted_at != null ? "deleted" : "cancelled";
@@ -2296,7 +2307,10 @@ export async function processTakehomeTick(
       };
     }
     // Hand the job back as `queued` so a later wave retries it.
-    console.error(`[Job ${jobId}] tick failed, returning to queue:`, err);
+    console.error(
+      `[Job ${jobId}] tick failed, returning to queue: ${describeTursoError(err)}`,
+      err
+    );
     await releaseLease(jobId, lease, { status: "queued" }).catch(() => {});
     throw err;
   } finally {
@@ -5008,12 +5022,20 @@ async function runClaimedTick(
         }
       };
       const waitForDispatchTurn = async (index: number) => {
-        while ([...dispatchOrder].some((pending) => pending < index)) {
-          await new Promise<void>((resolve) => {
-            const list = dispatchWaiters.get(index);
-            if (list) list.push(resolve);
-            else dispatchWaiters.set(index, [resolve]);
-          });
+        const started = Date.now();
+        console.log(`[Job ${jobId}] dispatch wait start section=${index}`);
+        try {
+          while ([...dispatchOrder].some((pending) => pending < index)) {
+            await new Promise<void>((resolve) => {
+              const list = dispatchWaiters.get(index);
+              if (list) list.push(resolve);
+              else dispatchWaiters.set(index, [resolve]);
+            });
+          }
+        } finally {
+          console.log(
+            `[Job ${jobId}] dispatch wait end section=${index} ms=${Date.now() - started}`
+          );
         }
       };
       const markDispatchStarted = (index: number) => {
@@ -5178,19 +5200,27 @@ async function runClaimedTick(
               inFlightClaims.add(index);
               if (index >= openingCount) await awaitFrozenPersist();
               if (index === 0) schedulePlaybackAfterSection0();
-              await writeWithLease(
-                jobId,
-                lease,
-                `UPDATE jobs SET next_section_index = ?, total_sections = ?,
-                   status = 'processing', updated_at = unixepoch()
-                 WHERE id = ? AND processing_lease_token = ?`,
-                [
-                  noteNextSectionIndex(
-                    lowestUnclaimedAfter(segments, total, [...claimedSet])
-                  ),
-                  packComplete ? total : job.total_sections,
-                ]
-              );
+              const claimStarted = Date.now();
+              console.log(`[Job ${jobId}] claim write start section=${index}`);
+              try {
+                await writeWithLease(
+                  jobId,
+                  lease,
+                  `UPDATE jobs SET next_section_index = ?, total_sections = ?,
+                     status = 'processing', updated_at = unixepoch()
+                   WHERE id = ? AND processing_lease_token = ?`,
+                  [
+                    noteNextSectionIndex(
+                      lowestUnclaimedAfter(segments, total, [...claimedSet])
+                    ),
+                    packComplete ? total : job.total_sections,
+                  ]
+                );
+              } finally {
+                console.log(
+                  `[Job ${jobId}] claim write end section=${index} ms=${Date.now() - claimStarted}`
+                );
+              }
               return index;
             }
           },
