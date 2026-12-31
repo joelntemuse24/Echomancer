@@ -2319,6 +2319,7 @@ async function runClaimedTick(
   total: number;
   busy?: boolean;
   deferred?: boolean;
+  requeued?: boolean;
   /** Let another take-home use the GPU before this wave continues. */
   yieldSlot?: boolean;
   /** The drain aborted this run. The lease is already gone, so it is not released again. */
@@ -2366,7 +2367,17 @@ async function runClaimedTick(
       console.log(
         `[Job ${jobId}] waiting for extract (${uploadState}) — parking waiting`
       );
-      await releaseLease(jobId, lease, { status: "waiting" }).catch(() => {});
+      const parked = await releaseLease(jobId, lease, { status: "waiting" });
+      // The extract wake can observe a processing lease just before this park.
+      // A claim accepts waiting rows, so retry in this wave if the wake raced us.
+      if (parked) {
+        const current = await getUploadByStoragePath(job.pdf_storage_path).catch(() => null);
+        if (current && ["ready", "failed"].includes(uploadStatus(current))) {
+          console.info(`[Job ${jobId}] extract settled during park; retrying immediately`);
+          return { done: false, requeued: true, nextIndex: job.next_section_index ?? 0,
+            total: job.total_sections ?? 0 };
+        }
+      }
       return {
         done: false,
         busy: true,
@@ -2657,6 +2668,7 @@ async function runClaimedTick(
     );
     ttsOptions = applyResolvedDelivery(ttsOptions, delivery);
   }
+  const openingAt = Date.now();
   const text = frozen.speakable;
   /**
    * Kokoro L4 handoff for this tick.
@@ -2813,6 +2825,7 @@ async function runClaimedTick(
     fanout = await kokoroLaneBudget();
   }
 
+  const inputsAt = Date.now();
   if (total === 0) {
     leaveKokoroGpuWarm();
     await awaitFrozenPersist();
@@ -2852,6 +2865,7 @@ async function runClaimedTick(
     };
   }
 
+  const billingAt = Date.now();
   const pinOnThisWrite =
     cloneVoice && !storedPin && Boolean(pinForPack) ? pinForPack : null;
   if (
@@ -2891,6 +2905,7 @@ async function runClaimedTick(
     }
   }
 
+  const metadataAt = Date.now();
   let segments = parseSegments(job.segments_json);
   const readyAtTickStart = readyIndexSet(segments);
   const liveJoinOn =
@@ -4990,6 +5005,9 @@ async function runClaimedTick(
         opts?.sectionsPerTick ??
         (opts?.deadlineMs ? Number.POSITIVE_INFINITY : maxClaim);
       let claimsLeft = claimsPerTick;
+      if (!existingFrozen) {
+        console.info(`[Job ${jobId}] pre-pool inputs_ms=${inputsAt - openingAt} billing_ms=${billingAt - inputsAt} metadata_ms=${metadataAt - billingAt} recovery_ms=${Date.now() - metadataAt}`);
+      }
       console.log(
         `[Job ${jobId}] kokoro rolling pool lanes=${maxClaim} fleet=${kokoroFleetCap} ` +
           `book_cap=${sowellCap} fair_share=${fanout} rank=${kokoroRank} ` +

@@ -16,6 +16,7 @@ import * as uploads from "@/lib/turso/uploads";
 import { jobRow, resetDatabase, seedJob, USER_A } from "@/test/harness";
 import {
   installExtractChildSpawner,
+  prewarmNodeExtract,
   resetNodeExtractForTests,
   setExtractFinishedHandler,
 } from "@/worker/node-extract";
@@ -143,7 +144,7 @@ describe("modal extract wake", () => {
     }
   });
 
-  it("reads tiny txt and markdown on the warm worker and posts structured uploads to Modal", async () => {
+  it("reads EPUB on an idle local child and keeps PDF on Modal", async () => {
     const live = await listen();
     server = live.server;
     process.env.CPU_RUNNER = "modal";
@@ -203,6 +204,8 @@ describe("modal extract wake", () => {
       ["up-epub", USER_A, "pdfs/up-epub/source.epub", "pdfs/up-epub/source.epub", "book.epub", "epub", "application/epub+zip"]
     );
 
+    prewarmNodeExtract();
+    await Promise.resolve();
     const txt = await acceptDocumentExtract("up-txt", () => {});
     const md = await acceptDocumentExtract("up-md", () => {});
     const pdf = await acceptDocumentExtract("up-pdf", () => {});
@@ -211,16 +214,16 @@ describe("modal extract wake", () => {
       expect(sent.some((message) => message.uploadId === "up-txt")).toBe(true);
       expect(sent.some((message) => message.uploadId === "up-md")).toBe(true);
       expect(finished).toEqual(expect.arrayContaining(["up-txt", "up-md"]));
-      expect(finished).toHaveLength(2);
+      expect(finished).toHaveLength(3);
     });
     expect(sent.some((message) => message.uploadId === "up-pdf")).toBe(false);
-    expect(sent.some((message) => message.uploadId === "up-epub")).toBe(false);
+    expect(sent.some((message) => message.uploadId === "up-epub")).toBe(true);
     expect(txt.queued || txt.started).toBe(true);
     expect(md.queued || md.started).toBe(true);
-    expect(epub).toEqual({ started: true, queued: true });
+    expect(epub).toEqual({ started: true, queued: false });
     expect(pdf).toEqual({ started: true, queued: true });
     await vi.waitFor(() => {
-      expect(live.posts()).toBe(2);
+      expect(live.posts()).toBe(1);
     });
     for (const id of ["extract:up-pdf", "extract:up-epub"]) {
       const row = await getCpuTask(id);
@@ -232,7 +235,7 @@ describe("modal extract wake", () => {
     expect(child?.type).toBe("extract");
   });
 
-  it("posts every structured format and a large txt to Modal, and reads a tiny txt locally", async () => {
+  it("routes EPUB to Modal while the child is busy", async () => {
     const live = await listen();
     server = live.server;
     process.env.CPU_RUNNER = "modal";
@@ -246,6 +249,7 @@ describe("modal extract wake", () => {
         send(message: unknown) {
           const body = message as { uploadId?: string };
           if (body.uploadId) sent.push(body.uploadId);
+          if (body.uploadId === "up-tiny") return true;
           queueMicrotask(() => {
             for (const listener of listeners) {
               listener({ type: "done", requestId: 1, status: "ready", heapMb: 1 });
@@ -303,12 +307,12 @@ describe("modal extract wake", () => {
       );
     }
 
-    for (const id of ["up-text", "up-scan", "up-miss", "up-epub", "up-docx", "up-big", "up-tiny"]) {
+    for (const id of ["up-tiny", "up-text", "up-scan", "up-miss", "up-epub", "up-docx", "up-big"]) {
       await acceptDocumentExtract(id, () => {});
     }
     await vi.waitFor(() => {
       expect(sent).toEqual(["up-tiny"]);
-      expect(finished).toEqual(["up-tiny"]);
+      expect(finished).toEqual([]);
       expect(live.posts()).toBe(6);
     });
     for (const id of ["extract:up-text", "extract:up-scan", "extract:up-miss", "extract:up-epub", "extract:up-docx", "extract:up-big"]) {

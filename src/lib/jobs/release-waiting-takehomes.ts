@@ -63,6 +63,7 @@ export async function queueWaitingAfterExtract<T>(
   uploadId: string,
   drain: () => Promise<T>
 ): Promise<T> {
+  const wakeAt = Date.now();
   try {
     await releaseWaitingTakehomesForUpload(uploadId);
   } catch (err) {
@@ -71,5 +72,8 @@ export async function queueWaitingAfterExtract<T>(
       err instanceof Error ? err.message : err
     );
   }
-  return drain();
+  const releasedAt = Date.now();
+  const result = await drain();
+  console.info(`[extract] wake ${uploadId} release_ms=${releasedAt - wakeAt} drain_ms=${Date.now() - releasedAt}`);
+  return result;
 }

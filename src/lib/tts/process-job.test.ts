@@ -202,6 +202,21 @@ describe("processTakehomeTick", () => {
     expect(fake.calls.length).toBeGreaterThan(0);
   });
 
+  it("reclaims in the same wave when extract completes between the upload read and park", async () => {
+    await seedTakehomeJob();
+    const uploads = await import("@/lib/turso/uploads");
+    const read = uploads.getUploadByStoragePath;
+    vi.spyOn(uploads, "getUploadByStoragePath").mockImplementationOnce(async (path) => {
+      const row = await read(path);
+      return row && { ...row, status: "extracting" };
+    });
+    const fake = await useProvider();
+    const { processTakehomeTick, takehomeWaveAfterTick } = await import("@/lib/tts/process-job");
+    expect(takehomeWaveAfterTick(await processTakehomeTick(JOB_ID))).toBe("again");
+    await processTakehomeTick(JOB_ID);
+    expect(fake.calls.length).toBeGreaterThan(0);
+  });
+
   it("returns a deferred wave on the first tick instead of spinning", async () => {
     await seedTakehomeJob();
     await execute(
