@@ -3221,11 +3221,16 @@ function PlayerPageInner({ id }: { id: string }) {
   if (error) {
     return (
       <div className="max-w-2xl mx-auto pt-8 pb-20 text-center space-y-4">
-        <p className="text-sm text-muted-foreground">{error}</p>
+        <h1
+          className="font-serif text-3xl tracking-tight text-foreground"
+          style={{ fontWeight: 300 }}
+        >
+          {error}
+        </h1>
         <Link
           href={LIBRARY_HREF}
           prefetch={PREFETCH_SCREEN}
-          className="tap text-sm text-muted-foreground hover:text-foreground transition-colors"
+          className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground transition-colors"
         >
           Library
         </Link>
