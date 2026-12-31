@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isTransientWorkerError,
+  isWorkerLoopFatal,
   TRANSIENT_DB_DELAYS_MS,
   transientDbBackoffTotalMs,
   withTransientDbRetry,
@@ -24,6 +25,14 @@ describe("isTransientWorkerError", () => {
     expect(isTransientWorkerError(Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" }))).toBe(
       true
     );
+  });
+
+  it("treats an AbortSignal timeout reason as transient, not fatal", async () => {
+    const signal = AbortSignal.timeout(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(signal.reason.name).toBe("TimeoutError");
+    expect(isTransientWorkerError(signal.reason)).toBe(true);
+    expect(isWorkerLoopFatal(signal.reason)).toBe(false);
   });
 
   it("does not treat a programming error or a client 400 as transient", () => {

@@ -1,9 +1,13 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { createClient } from "@libsql/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createTursoTimeoutFetch,
   describeTursoError,
   execute,
   getTursoClient,
+  tursoRequestTimeoutMs,
 } from "@/lib/turso";
 
 afterEach(() => {
@@ -47,6 +51,81 @@ describe("Turso request timeout", () => {
     await expect(pending).rejects.toThrow("caller aborted");
     expect(signals[1]?.aborted).toBe(true);
   });
+
+  it("applies the timeout to Request inputs and keeps the Request signal", async () => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: unknown, init?: RequestInit) => {
+        if (!(input instanceof Request)) {
+          return Promise.reject(new Error("expected Request"));
+        }
+        const signal = init?.signal;
+        if (!signal) return Promise.reject(new Error("missing signal"));
+        signals.push(signal);
+        return new Promise((_resolve, reject) => {
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      })
+    );
+
+    const timedFetch = createTursoTimeoutFetch(20);
+    await expect(
+      timedFetch(new Request("https://db.example.test/v2/pipeline", { method: "POST", body: "{}" }))
+    ).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(signals[0]?.aborted).toBe(true);
+
+    const controller = new AbortController();
+    const pending = timedFetch(
+      new Request("https://db.example.test/v2/pipeline", {
+        method: "POST",
+        body: "{}",
+        signal: controller.signal,
+      })
+    );
+    controller.abort(new Error("caller aborted"));
+    await expect(pending).rejects.toThrow("caller aborted");
+    expect(signals[1]?.aborted).toBe(true);
+  });
+
+  it("times out a real libSQL HTTP client request", async () => {
+    const server = http.createServer((req, _res) => {
+      req.resume();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const db = createClient({
+      url: `http://127.0.0.1:${port}`,
+      fetch: createTursoTimeoutFetch(40),
+    });
+    try {
+      await expect(db.execute("SELECT 1")).rejects.toMatchObject({
+        name: "TimeoutError",
+      });
+    } finally {
+      db.close();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("Turso timeout config", () => {
+  it("reads TURSO_REQUEST_TIMEOUT_MS and falls back on invalid values", () => {
+    expect(tursoRequestTimeoutMs()).toBe(30_000);
+    vi.stubEnv("TURSO_REQUEST_TIMEOUT_MS", "1500");
+    expect(tursoRequestTimeoutMs()).toBe(1500);
+    vi.stubEnv("TURSO_REQUEST_TIMEOUT_MS", "0");
+    expect(tursoRequestTimeoutMs()).toBe(30_000);
+    vi.stubEnv("TURSO_REQUEST_TIMEOUT_MS", "nope");
+    expect(tursoRequestTimeoutMs()).toBe(30_000);
+  });
 });
 
 describe("Turso error context", () => {
@@ -88,5 +167,20 @@ describe("Turso error context", () => {
       "cause=Error[UND_ERR_SOCKET]: SocketError: other side closed"
     );
     expect(description).not.toContain("super-secret-param");
+  });
+
+  it("keeps context non-enumerable and tolerates frozen errors", async () => {
+    const client = getTursoClient();
+    const failure = new Error("libsql failed");
+    vi.spyOn(client, "execute").mockRejectedValueOnce(failure);
+    const caught = await execute("SELECT 1").catch((error: unknown) => error);
+    expect(caught).toBe(failure);
+    expect(Object.prototype.propertyIsEnumerable.call(caught, "sql")).toBe(false);
+    expect(describeTursoError(caught)).toContain("op=execute");
+
+    const frozen = Object.freeze(new Error("frozen failure"));
+    vi.spyOn(client, "execute").mockRejectedValueOnce(frozen);
+    const caughtFrozen = await execute("SELECT 1").catch((error: unknown) => error);
+    expect(caughtFrozen).toBe(frozen);
   });
 });

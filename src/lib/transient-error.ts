@@ -66,6 +66,7 @@ export function isWorkerLoopFatal(err: unknown): boolean {
 }
 
 function transientNode(err: object): boolean {
+  if ((err as { name?: unknown }).name === "TimeoutError") return true;
   const code = "code" in err && typeof err.code === "string" ? err.code : "";
   if (TRANSIENT_CODES.has(code)) return true;
   const status = statusOf(err);

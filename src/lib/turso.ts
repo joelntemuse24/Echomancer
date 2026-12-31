@@ -22,7 +22,7 @@ function retryRead<T>(sql: string, work: () => Promise<T>): Promise<T> {
 
 const DEFAULT_TURSO_REQUEST_TIMEOUT_MS = 30_000;
 
-function tursoRequestTimeoutMs(): number {
+export function tursoRequestTimeoutMs(): number {
   const raw = process.env.TURSO_REQUEST_TIMEOUT_MS?.trim();
   if (!raw) return DEFAULT_TURSO_REQUEST_TIMEOUT_MS;
   const parsed = Number(raw);
@@ -31,6 +31,8 @@ function tursoRequestTimeoutMs(): number {
     : DEFAULT_TURSO_REQUEST_TIMEOUT_MS;
 }
 
+// Installed on the app's shared Node/Vercel client only. The Cloudflare
+// extract worker and standalone calibration CLI build their own clients.
 export function createTursoTimeoutFetch(timeoutMs: number): typeof fetch {
   return (input, init) => {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -62,23 +64,31 @@ function annotateTursoError(
   error: unknown,
   context: { operation: string; sql: string; host: string }
 ): Error {
-  const annotated: Error & {
+  const annotated =
+    error && typeof error === "object"
+      ? (error as Error)
+      : new Error(String(error), { cause: error });
+  const record = annotated as Error & {
     operation?: string;
     sql?: string;
     host?: string;
-    cause?: unknown;
-  } =
-    error && typeof error === "object"
-      ? (error as Error & {
-          operation?: string;
-          sql?: string;
-          host?: string;
-          cause?: unknown;
-        })
-      : new Error(String(error), { cause: error });
-  if (annotated.operation === undefined) annotated.operation = context.operation;
-  if (annotated.sql === undefined) annotated.sql = truncateSql(context.sql);
-  if (annotated.host === undefined) annotated.host = context.host;
+  };
+  const attach = (key: "operation" | "sql" | "host", value: string) => {
+    if (record[key] !== undefined) return;
+    try {
+      Object.defineProperty(record, key, {
+        value,
+        enumerable: false,
+        writable: true,
+        configurable: true,
+      });
+    } catch {
+      // Frozen or sealed errors keep their original shape.
+    }
+  };
+  attach("operation", context.operation);
+  attach("sql", truncateSql(context.sql));
+  attach("host", context.host);
   return annotated;
 }
 
@@ -201,13 +211,20 @@ export async function executeBatch(
 ) {
   if (statements.length === 0) return [];
   const db = getTursoClient();
-  const sql = statements.map((s) => s.sql).join("; ");
-  return withTursoContext("batch", sql, () =>
-    db.batch(
+  try {
+    return await db.batch(
       statements.map((s) => ({ sql: s.sql, args: s.args || [] })),
       "write"
-    )
-  );
+    );
+  } catch (error) {
+    const rawIndex =
+      error && typeof error === "object" && "statementIndex" in error
+        ? (error as { statementIndex?: unknown }).statementIndex
+        : undefined;
+    const index = typeof rawIndex === "number" ? rawIndex : 0;
+    const sql = statements[index]?.sql ?? statements[0]?.sql ?? "";
+    throw annotateTursoError(error, { operation: "batch", sql, host: tursoHost() });
+  }
 }
 
 // Transaction helper
@@ -251,7 +268,7 @@ export async function transaction<T>(
         return (r.rows as T[])[0] || null;
       },
     });
-    await withTursoContext("transaction.commit", lastSql || "COMMIT", () =>
+    await withTursoContext("transaction.commit", "COMMIT", () =>
       tx!.commit()
     );
     return result;
