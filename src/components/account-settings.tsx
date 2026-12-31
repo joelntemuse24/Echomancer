@@ -2,6 +2,7 @@
 
 import { AuthControls } from "@/components/auth-controls";
 import { CloneAccountList } from "@/components/clone-account-list";
+import { BillingButton } from "@/components/pricing-actions";
 import { DarkModeToggle } from "@/components/dark-mode-toggle";
 import type { ViewerIdentity } from "@/lib/auth/identity";
 import { NAV } from "@/lib/ux-copy";
@@ -37,6 +38,16 @@ export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
           <dd className="mt-1 text-foreground">{identity.email || "—"}</dd>
         </div>
       </dl>
+
+      {identity.hasBillingCustomer ? (
+        <div className="text-sm">
+          <BillingButton
+            action="portal"
+            label="Manage billing"
+            className="self-start text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground"
+          />
+        </div>
+      ) : null}
 
       <CloneAccountList />
 

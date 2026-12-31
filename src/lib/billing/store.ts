@@ -133,6 +133,20 @@ export async function getPlanIdNoMigrate(
   return row ? effectivePlan(row, now).id : null;
 }
 
+/**
+ * The stored billing customer id without migrating, for the same header
+ * reads as `getPlanIdNoMigrate`. Callers decide whether the id names a
+ * real Polar customer (`isStaleCustomerId` in `polar.ts`).
+ */
+export async function getBillingCustomerIdNoMigrate(userId: string): Promise<string | null> {
+  if (!userId) return null;
+  const row = await queryOne<{ customerId: string | null }>(
+    `SELECT billing_customer_id AS customerId FROM users WHERE id = ?`,
+    [userId],
+  ).catch(() => null);
+  return row?.customerId ?? null;
+}
+
 /** Hours this account has generated since the first of the month. */
 export async function monthlyUsage(userId: string, now = new Date()): Promise<UsageThisMonth> {
   const chars = await takehomeCharsThisMonth(userId, now);

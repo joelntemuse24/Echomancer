@@ -14,8 +14,9 @@ import {
 
 export const runtime = "nodejs";
 
-// Accepted for compatibility with the pricing page's portal links. The
-// customer portal has no per-action deep links, so every flow opens it.
+// Accepted for compatibility with the pricing page's plan-change buttons
+// and the account page's Manage billing link. The customer portal has no
+// per-action deep links, so every flow opens it.
 const portalBody = z.object({
   flow: z.enum(["payment_method_update", "subscription_update", "subscription_cancel"]).optional(),
 });

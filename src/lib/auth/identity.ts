@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
-import { getPlanIdNoMigrate } from "@/lib/billing/store";
+import { isStaleCustomerId } from "@/lib/billing/polar";
+import { getBillingCustomerIdNoMigrate, getPlanIdNoMigrate } from "@/lib/billing/store";
 import { isEmailLoginConfigured } from "@/lib/auth/email-login";
 import { getUserById, isGoogleOAuthConfigured } from "@/lib/auth/google";
 import {
@@ -19,6 +20,8 @@ export type ViewerIdentity =
       image: string | null;
       /** The resolved plan id, when the reader could compute one. */
       planId?: string | null;
+      /** A stored Polar customer id stands behind this account. */
+      hasBillingCustomer?: boolean;
     };
 
 export async function getViewerIdentity(): Promise<ViewerIdentity> {
@@ -41,7 +44,10 @@ export async function getViewerIdentity(): Promise<ViewerIdentity> {
     // webhook has granted it. Read without migrating (this path must not
     // wait on schema work), and a failure degrades to "unknown", never to
     // signed-out.
-    const planId = await getPlanIdNoMigrate(session.userId).catch(() => null);
+    const [planId, customerId] = await Promise.all([
+      getPlanIdNoMigrate(session.userId).catch(() => null),
+      getBillingCustomerIdNoMigrate(session.userId).catch(() => null),
+    ]);
     return {
       signedIn: true,
       googleEnabled,
@@ -50,6 +56,7 @@ export async function getViewerIdentity(): Promise<ViewerIdentity> {
       email: user?.email ?? null,
       image: user?.image ?? null,
       planId,
+      hasBillingCustomer: Boolean(customerId && !isStaleCustomerId(customerId)),
     };
   } catch {
     return { signedIn: false, googleEnabled, emailEnabled };

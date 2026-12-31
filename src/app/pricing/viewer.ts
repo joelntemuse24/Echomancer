@@ -4,17 +4,8 @@ import { PLANS, isLiveSubscriptionStatus, resolvePlan } from "@/lib/billing/plan
 import { isStaleCustomerId } from "@/lib/billing/polar";
 import { getBillingAccount, getPlan, type BillingAccount } from "@/lib/billing/store";
 
-type Subscription = {
-  state: "live" | "none" | "legacy" | "unknown";
-  status: string | null;
-  renewsAt: number | null;
-  cancelAt: number | null;
-  paymentFailed: boolean;
-};
-
-const NO_SUBSCRIPTION: Subscription = {
-  state: "none", status: null, renewsAt: null, cancelAt: null, paymentFailed: false,
-};
+/** What the plan cards need to know about a paid subscription. */
+export type SubscriptionState = "live" | "none" | "legacy" | "unknown";
 
 /**
  * The subscription state comes from the stored billing columns alone; the
@@ -29,43 +20,29 @@ const NO_SUBSCRIPTION: Subscription = {
  * Polar would refuse, while `getPlan` still reports any granted or legacy
  * entitlement those columns carry.
  */
-function subscriptionFor(account: BillingAccount | null): Subscription {
-  if (!account?.customerId || isStaleCustomerId(account.customerId)) return NO_SUBSCRIPTION;
-  const { status, renewsAt, cancelAt, paymentFailed } = account;
-  if (status) {
-    return {
-      state: isLiveSubscriptionStatus(status) ? "live" : "none",
-      status, renewsAt, cancelAt, paymentFailed,
-    };
+function subscriptionStateFor(account: BillingAccount | null): SubscriptionState {
+  if (!account?.customerId || isStaleCustomerId(account.customerId)) return "none";
+  if (account.status) {
+    return isLiveSubscriptionStatus(account.status) ? "live" : "none";
   }
   const hadSubscription = account.subscriptionId || account.planId === "go" || account.planId === "premium";
-  return {
-    state: hadSubscription ? "legacy" : "unknown",
-    status, renewsAt, cancelAt, paymentFailed,
-  };
+  return hadSubscription ? "legacy" : "unknown";
 }
 
 export async function pricingViewer() {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   const session = await verifySessionToken(token).catch(() => null);
   if (!session || !isDurableUserId(session.userId)) {
-    return { plan: PLANS.standard, signedIn: false, hasCustomer: false, subscription: NO_SUBSCRIPTION, renewsInFuture: false, cancelsInFuture: false };
+    return { plan: PLANS.standard, signedIn: false, subscriptionState: "none" as SubscriptionState };
   }
   const now = Date.now();
   const [plan, account] = await Promise.all([
     getPlan(session.userId, now).catch(() => resolvePlan(null, now)),
     getBillingAccount(session.userId).catch(() => undefined),
   ]);
-  const subscription = account === undefined
-    ? { ...NO_SUBSCRIPTION, state: "unknown" as const }
-    : subscriptionFor(account);
-  // `hasCustomer` gates the portal links, so it counts only a stored Polar
-  // customer id — a stale `cus_…` id has no Polar customer behind it.
   return {
-    plan, signedIn: true,
-    hasCustomer: Boolean(account?.customerId && !isStaleCustomerId(account.customerId)),
-    subscription,
-    renewsInFuture: (subscription.renewsAt ?? 0) * 1000 > now,
-    cancelsInFuture: (subscription.cancelAt ?? 0) * 1000 > now,
+    plan,
+    signedIn: true,
+    subscriptionState: (account === undefined ? "unknown" : subscriptionStateFor(account)) as SubscriptionState,
   };
 }
