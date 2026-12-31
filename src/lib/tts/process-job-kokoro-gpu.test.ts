@@ -2458,6 +2458,102 @@ describe("Kokoro L4 handoff through the real tick", () => {
     }
   }, 20_000);
 
+  it("uses one in-memory tick guard for the repair and storeSection playlist writes", async () => {
+    process.env.TTS_LIVE_JOIN = "1";
+    process.env.TTS_SECTION_MASTER = "1";
+    process.env.WORKER = "1";
+    await seedKokoroJob();
+    await installCpuAdapter();
+    await stubConcat();
+    const sectionMaster = await import("@/lib/tts/section-master");
+    vi.spyOn(sectionMaster, "masterSectionBuffer").mockResolvedValue(fakeMp3());
+    // Capture every section-parts write this tick makes, delegating to the
+    // real writer so the playlist still lands.
+    const live = await import("@/lib/tts/live-join");
+    const realSync = live.syncLiveSectionPlaylist;
+    const captured: Array<(() => Promise<boolean>) | undefined> = [];
+    vi.spyOn(live, "syncLiveSectionPlaylist").mockImplementation(
+      (jobId, segments, opts) => {
+        captured.push(opts?.holdsLease);
+        return realSync(jobId, segments, opts);
+      }
+    );
+    // Count the lease SELECT the old DB-backed repair guard issued, so the
+    // guard itself can be proved in-memory.
+    const turso = await import("@/lib/turso");
+    const realQueryOne = turso.queryOne;
+    let leaseReads = 0;
+    vi.spyOn(turso, "queryOne").mockImplementation(
+      (async (sql: string, args?: (string | number | boolean | null)[]) => {
+        if (sql === "SELECT processing_lease_token, deleted_at FROM jobs WHERE id = ?") {
+          leaseReads += 1;
+        }
+        return realQueryOne(sql, args);
+      }) as typeof turso.queryOne
+    );
+    let releaseLater!: () => void;
+    const laterHeld = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    gpuFetch({
+      render: async (body) => {
+        if ((body.sectionIndex ?? 0) > 0) await laterHeld;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "G",
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    let tickSettled = false;
+    const tick = processTakehomeTick(JOB_ID, { deadlineMs: Date.now() + 60_000 }).finally(
+      () => {
+        tickSettled = true;
+      }
+    );
+    try {
+      await vi.waitFor(async () => {
+        expect(await fileExists(`audiobooks/${JOB_ID}/live.m3u8`)).toBe(true);
+        expect(captured.filter(Boolean).length).toBeGreaterThanOrEqual(2);
+      }, { timeout: 15_000, interval: 50 });
+      expect(tickSettled).toBe(false);
+      // The first-audio repair and the storeSection write ride the same
+      // guard, and invoking it reads no lease row.
+      const tickGuard = captured.find(Boolean);
+      expect(tickGuard).toBeDefined();
+      expect(captured.every((guard) => guard === tickGuard)).toBe(true);
+      const readsBefore = leaseReads;
+      await expect(tickGuard!()).resolves.toBe(true);
+      expect(leaseReads).toBe(readsBefore);
+    } finally {
+      releaseLater();
+      await tick.catch(() => undefined);
+    }
+
+    // After the tick ends the same guard is finished (still no DB read),
+    // while the terminal completion write carried no guard and landed.
+    const readsAfterTick = leaseReads;
+    await expect(captured.find(Boolean)!()).resolves.toBe(false);
+    expect(leaseReads).toBe(readsAfterTick);
+    expect(captured).toContain(undefined);
+    await vi.waitFor(async () => {
+      const playlist = (await downloadFile(`audiobooks/${JOB_ID}/live.m3u8`)).toString(
+        "utf8"
+      );
+      expect(playlist).toContain("live/0000.mp3");
+      expect(playlist).toContain("#EXT-X-ENDLIST");
+    }, { timeout: 15_000, interval: 50 });
+  }, 20_000);
+
   it("keeps first_section_at null until section 0 is ready and live.m3u8 exists", async () => {
     process.env.TTS_LIVE_JOIN = "1";
     process.env.TTS_SECTION_MASTER = "1";

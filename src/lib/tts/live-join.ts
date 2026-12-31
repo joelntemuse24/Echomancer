@@ -730,11 +730,17 @@ export function syncLiveSectionPlaylist(
     complete?: boolean;
     openingUnmastered?: boolean;
     /**
-     * Lease guard for a tick's playlist repair. A pass queued behind a
+     * Lease guard for a tick's playlist writes. A pass queued behind a
      * slow copy runs after its tick may have handed the lease back; with
-     * this set it publishes nothing then, so it cannot write `live.m3u8`
-     * into the next run. The next tick's own repair carries its lease
-     * and publishes the newer snapshot. Callers outside a tick omit it.
+     * this set it publishes nothing then (an already-listed playlist is
+     * left untouched), so it cannot write `live.m3u8` into the next run.
+     * The next tick's own write carries its guard and publishes the newer
+     * snapshot. An ordinary snapshot that omits it keeps the previous
+     * snapshot's guard, so a caller inside a tick cannot clear that guard
+     * by omission. A complete snapshot that omits it clears the guard:
+     * terminal completion and callers outside a tick (the CPU runner's
+     * final write) must still publish after the tick that queued ahead
+     * of them has finished.
      */
     holdsLease?: () => Promise<boolean>;
   }
@@ -744,9 +750,12 @@ export function syncLiveSectionPlaylist(
     segments,
     complete: opts?.complete === true || prev?.complete === true,
     openingUnmastered: opts?.openingUnmastered === true || prev?.openingUnmastered === true,
-    // The latest snapshot's guard governs the queued pass: a newer
-    // snapshot replaces an unstarted one wholesale (see above).
-    holdsLease: opts?.holdsLease,
+    // An explicit guard governs the queued pass: a newer snapshot
+    // replaces an unstarted one wholesale (see above). Omission keeps
+    // the previous guard for ordinary snapshots and clears it only for
+    // a complete (terminal/outside-a-tick) snapshot.
+    holdsLease:
+      opts?.holdsLease ?? (opts?.complete === true ? undefined : prev?.holdsLease),
   });
   return enqueuePlaylist(jobId, () => {
     const latest = sectionPlaylistLatest.get(jobId);

@@ -1242,6 +1242,14 @@ async function repairLivePlaylist(opts: {
   liveJoinOn: boolean;
   flush?: boolean;
   openingUnmastered?: boolean;
+  /**
+   * In-memory guard for this tick's section-parts writes. No Turso read:
+   * the first-audio copy/publish must not wait on a lease SELECT. Marked
+   * finished synchronously when the tick hands its lease back or ends;
+   * a queued pass then publishes nothing and the next tick repairs again
+   * under its own guard. The folded join below keeps its DB lease check.
+   */
+  sectionPlaylistHoldsLease: () => Promise<boolean>;
 }): Promise<boolean> {
   if (!opts.liveJoinOn) return false;
   const first = opts.segments.find((segment) => segment.index === 0);
@@ -1253,11 +1261,10 @@ async function repairLivePlaylist(opts: {
   await syncLiveSectionPlaylist(opts.jobId, opts.segments, {
     complete: opts.flush === true,
     openingUnmastered: opts.openingUnmastered === true,
-    // Same lease the folded join below already checks: a repair pass
-    // that runs after this tick handed the lease back must not write
-    // `live.m3u8` into the next run (the section-parts writer had no
-    // such check, unlike `extendLiveJoin`).
-    holdsLease: () => liveJoinHoldsLease(opts.jobId, opts.lease),
+    // Fast in-memory tick guard (see opts): a repair pass that runs after
+    // this tick finished must not write `live.m3u8` into the next run,
+    // and section 0's copy/publish pays no lease SELECT for the check.
+    holdsLease: opts.sectionPlaylistHoldsLease,
   }).catch((err) => {
     console.warn(
       `[Job ${opts.jobId}] live section parts:`,
@@ -2754,16 +2761,31 @@ async function runClaimedTick(
   // continues after the tick returns lands in the next test's storage.
   let playlistRepairDirty = false;
   let playlistRepairLoop: Promise<void> | null = null;
+  // In-memory guard for this tick's section-parts playlist writes (the
+  // repair passes and `storeSection`). No Turso read, so section 0's
+  // first-audio copy/publish never waits on a lease SELECT. Marked
+  // finished synchronously when this tick hands its lease back (the
+  // requeue below, a lost lease, an abandoned run) and again when the
+  // tick ends in `finally`; a queued pass then publishes nothing — the
+  // copies are immutable and an already-listed playlist is untouched —
+  // and the next tick repairs under its own guard. Terminal completion
+  // writes pass no guard, so they still publish after this tick ends.
+  let tickPlaylistFinished = false;
+  const tickPlaylistHoldsLease = async (): Promise<boolean> => !tickPlaylistFinished;
+  const finishTickPlaylistWriters = (): void => {
+    tickPlaylistFinished = true;
+  };
   // Set when the wave claims this job again immediately: the normal
   // requeue return below, and a LeaseLostError throw (the tick wrapper
   // hands the token back when it is still ours and the wave loops to
   // `again`). On those returns this tick must not sit idle waiting for
-  // a playlist repair: `repairLivePlaylist` now lease-guards both
-  // writers, so a repair still copying publishes no `live.m3u8` after
-  // the handback, and the next tick repairs again under its own lease.
+  // a playlist repair: the tick guard above is already finished, so a
+  // repair still copying publishes no `live.m3u8` after the handback,
+  // and the next tick repairs again under its own lease.
   // Every other return keeps the bounded wait, which settles the repair
   // while this tick's lease is still the row's (a busy/deferred throw is
-  // released only by the wrapper after this finally) or ends the book.
+  // released only by the wrapper after this finally) or ends the book;
+  // the guard is finished right after that wait.
   let tickRequeuedForNextTick = false;
   let flushAfterPlaylist: (() => void) | null = null;
   try {
@@ -3025,6 +3047,7 @@ async function runClaimedTick(
           typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
         liveJoinOn,
         openingUnmastered,
+        sectionPlaylistHoldsLease: tickPlaylistHoldsLease,
       });
       const flight = attempt.finally(() => {
         if (playlistRepairFlight === flight) playlistRepairFlight = null;
@@ -3171,6 +3194,7 @@ async function runClaimedTick(
                 : undefined,
             liveJoinOn,
             openingUnmastered,
+            sectionPlaylistHoldsLease: tickPlaylistHoldsLease,
           });
         }
       } catch (err) {
@@ -4658,7 +4682,12 @@ async function runClaimedTick(
           const snapshot = segments;
           const crossfadeMs =
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined;
-          void syncLiveSectionPlaylist(jobId, snapshot, { openingUnmastered }).catch((err) => {
+          // Same tick guard as the repair passes: omitting it would
+          // overwrite the queued snapshot's guard in the writer queue.
+          void syncLiveSectionPlaylist(jobId, snapshot, {
+            openingUnmastered,
+            holdsLease: tickPlaylistHoldsLease,
+          }).catch((err) => {
             console.warn(
               `[Job ${jobId}] live section parts:`,
               err instanceof Error ? err.message : err
@@ -4902,6 +4931,7 @@ async function runClaimedTick(
             typeof ttsOptions.crossfadeMs === "number" ? ttsOptions.crossfadeMs : undefined,
           liveJoinOn,
           openingUnmastered,
+          sectionPlaylistHoldsLease: tickPlaylistHoldsLease,
         });
       } finally {
         // The render joined the warm. Keep the slot so a restart probe
@@ -5989,6 +6019,9 @@ async function runClaimedTick(
       if (parts && !covered) {
         // The playlist is one file per section. There is no rolling
         // `live.mp3` to finish. Do not wait for a join that is not running.
+        // No tick guard on purpose: this terminal completion must publish
+        // after the tick ends, and a complete snapshot clears any tick
+        // guard queued ahead of it in the writer.
         void syncLiveSectionPlaylist(jobId, segments, {
           complete: true,
           openingUnmastered,
@@ -6241,6 +6274,10 @@ async function runClaimedTick(
     }
 
     if (readyKeepsLease) {
+      // Lease handback inside the tick: finish the tick's playlist
+      // writers synchronously before the token is cleared. The terminal
+      // completion write above carries no guard and still publishes.
+      finishTickPlaylistWriters();
       await execute(
         `UPDATE jobs SET processing_lease_token = NULL, lease_expires_at = NULL,
            processing_started_at = NULL, updated_at = unixepoch()
@@ -6286,6 +6323,10 @@ async function runClaimedTick(
   // that has already started; a join still in ffmpeg has not opened the
   // gate and must not upload after the token is gone.
   await sealLiveJoinUploads(jobId);
+  // Handing the lease back synchronously: a playlist pass still queued
+  // or copying publishes nothing after this point, and this tick does
+  // not wait out that pass — the next tick repairs under its own guard.
+  finishTickPlaylistWriters();
   await writeWithLease(
     jobId,
     lease,
@@ -6307,21 +6348,27 @@ async function runClaimedTick(
   } catch (err) {
     // A lost lease is the other immediate-next-tick return: the wrapper
     // hands the token back when it is still ours and the wave claims
-    // again at once. The lease is already gone here, so a bounded wait
-    // would only idle — the repair's lease guard refuses its publish.
-    if (err instanceof LeaseLostError) tickRequeuedForNextTick = true;
+    // again at once. The lease is already gone here, so finish the
+    // playlist writers synchronously: a bounded wait would only idle,
+    // and a still-copying pass publishes nothing further.
+    if (err instanceof LeaseLostError) {
+      tickRequeuedForNextTick = true;
+      finishTickPlaylistWriters();
+    }
     throw err;
   } finally {
-    // A playlist repair still copying when the tick returns must not
-    // write `live.m3u8` into the next run. It cannot: both writers in
-    // `repairLivePlaylist` check this tick's lease before publishing,
-    // and the handback above (or the lost lease) makes that check fail.
-    // Wait it out (one 2s bound, the same ceiling as the first-audio
-    // playlist check) only on returns where the next run is not the
-    // wave's immediate next tick — there the repair settling while the
-    // lease is still held is the work, not dead time. On an immediate
-    // re-claim the wait is skipped (it was up to 2 s of dead time at
-    // the tick boundary while the GPU sat idle).
+    // An abandoned run's lease is already gone, so finish the writers
+    // synchronously before any wait. Otherwise a playlist repair still
+    // copying when the tick returns must not write `live.m3u8` into the
+    // next run: the tick guard refuses its publish. Wait it out (one 2s
+    // bound, the same ceiling as the first-audio playlist check) only on
+    // returns where the next run is not the wave's immediate next tick
+    // — there the repair settling while the lease is still held is the
+    // work, not dead time. On an immediate re-claim the wait is skipped
+    // (it was up to 2 s of dead time at the tick boundary while the GPU
+    // sat idle). The guard is finished right after the wait, so a writer
+    // stuck past the bound publishes nothing when it eventually returns.
+    if (opts?.signal?.aborted) finishTickPlaylistWriters();
     if (playlistRepairLoop && !tickRequeuedForNextTick) {
       await Promise.race([
         (async () => {
@@ -6335,6 +6382,7 @@ async function runClaimedTick(
         new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
       ]);
     }
+    finishTickPlaylistWriters();
     leaveKokoroGpuWarm();
   }
 }
