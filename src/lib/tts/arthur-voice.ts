@@ -69,10 +69,10 @@ export function arthurRuntimeLabel(env: KokoroEnv = process.env): "onnx" | "torc
  * `-t8p` and appends `-prosodyG`.
  */
 /**
- * Arthur loudness-only delivery encode. Bumped off `-fastMp3-alight1` so a
- * light-curve take is not replayed as the new voice.
+ * Arthur light-curve delivery encode. Bumped off `-fastMp3-aloud1` and
+ * `-fastMp3-alight1` so a loudness-only take is not replayed under the curve.
  */
-export const ARTHUR_MASTER_CACHE_SUFFIX = "-fastMp3-aloud1";
+export const ARTHUR_MASTER_CACHE_SUFFIX = "-fastMp3-alight2";
 /** Track 8 with the longer full-stop pause. Earlier `-t8` takes must not replay. */
 export const ARTHUR_PROSODY_CACHE_SUFFIX = "-t8p";
 /** Header a Track 8 container returns. Same value as the ONNX manifest. */

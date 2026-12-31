@@ -19,15 +19,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sowell"))
 
 from master import (  # noqa: E402
-    ARTHUR_LOUDNESS_PLAN,
+    ARTHUR_LIGHT_CURVE,
+    ARTHUR_LIGHT_PLAN,
     FAST_ENCODE_PLAN,
-    arthur_loudness_af,
+    arthur_light_af,
+    arthur_light_gain_db,
     check_recipe,
     fast_encode_af,
     integrated_lufs,
     loudness_gain_db,
     master_wav,
-    peak_safe_gain_db,
     wav_pcm_mono,
     wav_peak_linear,
 )
@@ -136,6 +137,13 @@ def dynamic_speech_wav() -> bytes:
 
 FAST_RECIPE = {"encode": "fast", "sampleRate": 44100, "bitrate": "128k", "targetTp": -1.5}
 ARTHUR_RECIPE = {**FAST_RECIPE, "chain": "arthur"}
+APPROVED_CURVE = (
+    "equalizer=f=120:t=q:w=0.8:g=2.0,"
+    "equalizer=f=260:t=q:w=1.2:g=-2.5,"
+    "equalizer=f=3000:t=q:w=0.8:g=1.5,"
+    "highshelf=f=7500:g=-2.0,"
+    "acompressor=threshold=-20dB:ratio=2.2:attack=15:release=140:knee=6:makeup=1"
+)
 
 
 def test_fast_recipe_does_not_need_loudnorm_strings() -> None:
@@ -185,12 +193,13 @@ def test_two_lengths_share_the_same_peak_ceiling() -> None:
     assert len(short) > 1000 and len(long) > len(short)
 
 
-def test_arthur_filtergraph_is_loudness_gain_only() -> None:
-    graph = arthur_loudness_af(1.234)
-    assert graph == "volume=1.234dB"
-    assert "alimiter" not in graph
-    assert "acompressor" not in graph
-    assert "equalizer" not in graph
+def test_arthur_filtergraph_is_the_approved_curve_before_gain() -> None:
+    assert ARTHUR_LIGHT_CURVE == APPROVED_CURVE
+    graph = arthur_light_af(1.234, -1.5)
+    assert graph == (
+        APPROVED_CURVE
+        + ",volume=1.234dB,alimiter=limit=0.84140:attack=5:release=50:level=false"
+    )
     assert fast_encode_af(1.234, -1.5) == (
         "volume=1.234dB,alimiter=limit=0.84140:attack=5:release=50:level=false"
     )
@@ -198,24 +207,21 @@ def test_arthur_filtergraph_is_loudness_gain_only() -> None:
     assert check_recipe(ARTHUR_RECIPE)["chain"] == "arthur"
 
 
-def test_arthur_gain_is_reduced_when_the_lift_would_clip() -> None:
-    wav = tone_wav(0.9)
-    gain = peak_safe_gain_db(wav, 6.0, -1.5)
-    assert gain < 6.0
-    assert wav_peak_linear(wav) * (10 ** (gain / 20)) <= 10 ** (-1.5 / 20) + 1e-6
-
-
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required to encode")
-def test_arthur_loudness_encode_lands_in_the_delivery_window() -> None:
+def test_arthur_light_encode_lands_in_the_delivery_window() -> None:
     wav = dynamic_speech_wav()
+    raw_i, _raw_peak, raw_lra = measure_loudness(wav, "raw.wav")
     started = time.perf_counter()
     mp3, info = master_wav(wav, 6.0, ARTHUR_RECIPE)
     elapsed = time.perf_counter() - started
-    assert info["plan"] == ARTHUR_LOUDNESS_PLAN
-    loudness, peak, _lra = measure_loudness(mp3, "arthur.mp3")
-    assert -18 <= loudness <= -15.5
+    assert info["plan"] == ARTHUR_LIGHT_PLAN
+    assert info["gainDb"] > loudness_gain_db(wav)
+    loudness, peak, lra = measure_loudness(mp3, "arthur.mp3")
+    assert -17.1 <= loudness <= -16.4
     assert peak <= -1.5
+    assert lra <= raw_lra
     assert elapsed < 2.0
+    assert raw_i < -20
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is required to encode")
@@ -226,3 +232,4 @@ def test_drew_recipe_stays_on_the_fast_encode() -> None:
     loudness, peak = measure_mp3(mp3)
     assert -18 <= loudness <= -16
     assert peak <= -1.5
+    assert arthur_light_gain_db(wav) != loudness_gain_db(wav)
