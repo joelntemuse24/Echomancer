@@ -30,7 +30,7 @@ describe("robots", () => {
     const rules = Array.isArray(result.rules) ? result.rules[0] : result.rules;
     expect(rules?.userAgent).toBe("*");
     expect(rules?.allow).toBe("/");
-    expect(rules?.disallow).toEqual(["/api", "/dashboard", "/auth"]);
+    expect(rules?.disallow).toEqual(["/api", "/dashboard", "/auth", "/sign-in"]);
   });
 
   it("points at the sonalit.io sitemap only", () => {
