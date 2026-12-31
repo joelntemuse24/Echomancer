@@ -262,6 +262,30 @@ function audio(): HTMLAudioElement {
   return element;
 }
 
+/** Manual animation-frame queue so tests can frame the highlight without timeupdate. */
+const rafQueue = new Map<number, FrameRequestCallback>();
+let rafSeq = 0;
+function stubAnimationFrames() {
+  rafQueue.clear();
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    const id = ++rafSeq;
+    rafQueue.set(id, cb);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+    rafQueue.delete(id);
+  });
+}
+function flushAnimationFrames(frames = 3) {
+  act(() => {
+    for (let i = 0; i < frames; i++) {
+      const callbacks = [...rafQueue.values()];
+      rafQueue.clear();
+      for (const cb of callbacks) cb(0);
+    }
+  });
+}
+
 async function emit(target: EventTarget, name: string) {
   await act(async () => {
     target.dispatchEvent(new Event(name));
@@ -832,6 +856,32 @@ describe("player resume", () => {
     await emit(element, "timeupdate");
     expect(highlight()).toBe("Now go.");
   });
+
+  it.each([1, 1.5, 2, 3])(
+    "frames the finished-book highlight at %sx from element time, no timeupdate",
+    async (rate) => {
+      setupTranscript();
+      stubAnimationFrames();
+      await openPlayer();
+      const element = audio();
+      mediaOf(element).duration = 10;
+      element.currentTime = 7.9;
+      await emit(element, "timeupdate");
+      fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+      await settle();
+      const highlight = () => document.querySelector("[data-active-sentence]")?.textContent;
+      expect(highlight()).toBe("Wait.");
+      element.playbackRate = rate;
+      await act(async () => {
+        await element.play();
+      });
+      // 0.2 s of wall time at this rate. The element clock moves; no
+      // timeupdate fires, so only a frame reading the element can follow.
+      element.currentTime = 7.9 + 0.2 * rate;
+      flushAnimationFrames(3);
+      expect(highlight()).toBe("Now go.");
+    }
+  );
 
   it("shows exact timing on the matching standalone section", async () => {
     setupTranscript();
@@ -1853,5 +1903,82 @@ describe("live seek through the player page", () => {
     // Timing describes a 10 s take; the live part is 20 s, so the
     // weight-model highlight (sentence two by 12 s) stands.
     expect(document.querySelector("[data-active-sentence]")?.textContent).toBe("Now go.");
+  });
+
+  it.each([1, 1.5, 2, 3])(
+    "frames the live-book highlight at %sx from element time, no timeupdate",
+    async (rate) => {
+      setupLiveTranscript(20);
+      stubAnimationFrames();
+      const { element } = await livePlayer();
+      element.playbackRate = rate;
+      element.currentTime = 15.9;
+      await emit(element, "timeupdate");
+      fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+      await settle();
+      const highlight = () => document.querySelector("[data-active-sentence]")?.textContent;
+      // The measured onset of "Now go." is 16 s, so 15.9 s still shows "Wait.".
+      expect(highlight()).toBe("Wait.");
+      await act(async () => {
+        await element.play();
+      });
+      // 0.2 s of wall time at this rate, past the onset at every rate. No
+      // timeupdate fires after this, so only a frame reading the live
+      // element clock can move the highlight.
+      element.currentTime = 15.9 + 0.2 * rate;
+      flushAnimationFrames(3);
+      expect(highlight()).toBe("Now go.");
+    }
+  );
+
+  it("frames the highlight on the live element while page state still holds the section URL", async () => {
+    setupLiveTranscript(20);
+    stubAnimationFrames();
+    const fixture = installLiveBook();
+    const unhold = fixture.holdPlaylists();
+    await openPlayer();
+    const element = audio();
+    // The page seeded the first part file and its live attach is still
+    // waiting on the held playlist.
+    expect(element.src).toContain("/sections/0000.mp3");
+    // Invalidate that attach (as a release would), then put the same
+    // element on the live timeline directly, as #559 allows: the element
+    // is on the live (blob) source while page `audioUrl` still names the
+    // part file, and the transcript position is already the live timeline.
+    releaseLiveSession(element);
+    unhold();
+    const result = await syncLivePlayback({
+      audio: element,
+      playlistUrl: `/api/storage/audiobooks/${JOB}/live.m3u8`,
+      jobId: JOB,
+      resumeAt: 0,
+      play: false,
+      listenerPaused: true,
+    });
+    expect(result.attached).toBe(true);
+    expect(liveSessionAttached(element)).toBe(true);
+    // Hold the playlist again so the page's own attach cannot catch
+    // `audioUrl` up to the live source before the assertions.
+    const unholdAgain = fixture.holdPlaylists();
+    expect(element.src).not.toContain("/sections/");
+    element.currentTime = 15.9;
+    await emit(element, "timeupdate");
+    fireEvent.click(screen.getByRole("button", { name: "Transcript" }));
+    await settle();
+    const highlight = () => document.querySelector("[data-active-sentence]")?.textContent;
+    // The measured onset of "Now go." is 16 s, so 15.9 s still shows "Wait.".
+    expect(highlight()).toBe("Wait.");
+    element.playbackRate = 2;
+    await act(async () => {
+      await element.play();
+    });
+    // 0.2 s of wall time at 2x, past the onset. No timeupdate fires, and
+    // the element source differs from the stale section `audioUrl`, so
+    // only trusting the attached live element can move the highlight.
+    element.currentTime = 15.9 + 0.2 * 2;
+    flushAnimationFrames(3);
+    expect(highlight()).toBe("Now go.");
+    unholdAgain();
+    await settle();
   });
 });
