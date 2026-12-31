@@ -15,16 +15,82 @@ import {
 const STORAGE_ROOT = process.env.STORAGE_PATH || (process.env.VERCEL ? "/tmp" : "./data/storage");
 
 /** Replace a local object without exposing a truncated file to readers. */
-async function writeLocalObject(filePath: string, buffer: Buffer): Promise<void> {
+async function writeLocalObject(
+  filePath: string,
+  buffer: Buffer,
+  createOnly = false
+): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(tmpPath, buffer);
-    await fs.rename(tmpPath, filePath);
+    if (createOnly) {
+      await fs.link(tmpPath, filePath);
+      await fs.unlink(tmpPath);
+    } else {
+      await fs.rename(tmpPath, filePath);
+    }
   } catch (err) {
     await fs.unlink(tmpPath).catch(() => undefined);
     throw err;
   }
+}
+
+function localObjectEtag(stats: Awaited<ReturnType<typeof fs.stat>>): string {
+  return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}`;
+}
+
+const storageGlobals = globalThis as typeof globalThis & {
+  __echomancerLocalConditionalLocks?: Map<string, Promise<void>>;
+};
+const localConditionalLocks =
+  (storageGlobals.__echomancerLocalConditionalLocks ??= new Map<
+    string,
+    Promise<void>
+  >());
+
+async function withLocalConditionalLock<T>(
+  filePath: string,
+  work: () => Promise<T>
+): Promise<T> {
+  const prev = localConditionalLocks.get(filePath) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chain = prev.then(() => mine);
+  localConditionalLocks.set(filePath, chain);
+  await prev;
+  try {
+    return await work();
+  } finally {
+    release();
+    if (localConditionalLocks.get(filePath) === chain) {
+      localConditionalLocks.delete(filePath);
+    }
+  }
+}
+
+function preconditionFailedError(): Error {
+  const err = new Error("Precondition failed");
+  err.name = "PreconditionFailed";
+  return err;
+}
+
+export function isStoragePreconditionFailed(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const named = err as {
+    name?: string;
+    code?: string;
+    Code?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  return (
+    named.code === "EEXIST" ||
+    named.name === "PreconditionFailed" ||
+    named.Code === "PreconditionFailed" ||
+    named.$metadata?.httpStatusCode === 412
+  );
 }
 
 // Ensure storage directories exist
@@ -55,8 +121,13 @@ export async function uploadFile(
   filename: string,
   data: Buffer | ArrayBuffer | Uint8Array,
   contentType?: string,
-  options?: { abortSignal?: AbortSignal; cacheControl?: string }
-): Promise<{ path: string; size: number }> {
+  options?: {
+    abortSignal?: AbortSignal;
+    cacheControl?: string;
+    createOnly?: boolean;
+    ifMatch?: string;
+  }
+): Promise<{ path: string; size: number; etag?: string }> {
   let buffer: Buffer;
   if (Buffer.isBuffer(data)) {
     buffer = data;
@@ -74,17 +145,44 @@ export async function uploadFile(
     throw err;
   }
   if (isR2Configured()) {
-    await r2UploadFile(storagePath, buffer, contentType || "application/octet-stream", {
-      abortSignal: options?.abortSignal,
-      cacheControl: options?.cacheControl,
-    });
+    const uploaded = await r2UploadFile(
+      storagePath,
+      buffer,
+      contentType || "application/octet-stream",
+      {
+        abortSignal: options?.abortSignal,
+        cacheControl: options?.cacheControl,
+        createOnly: options?.createOnly,
+        ifMatch: options?.ifMatch,
+      }
+    );
+    return {
+      path: storagePath,
+      size: buffer.length,
+      ...(uploaded.etag ? { etag: uploaded.etag } : {}),
+    };
   } else {
     // Dev-only local fallback. `writeFile` truncates first, so a reader
     // during a playlist rewrite can observe an empty `live.m3u8`. Write a
     // sibling temp file and rename it over the object, which replaces the
     // previous bytes in one step.
     const filePath = path.join(STORAGE_ROOT, storagePath);
-    await writeLocalObject(filePath, buffer);
+    if (options?.ifMatch) {
+      await withLocalConditionalLock(filePath, async () => {
+        let current: string | null = null;
+        try {
+          current = localObjectEtag(await fs.stat(filePath));
+        } catch (err) {
+          if (!missingObject(err)) throw err;
+        }
+        if (current === null || current !== options.ifMatch) {
+          throw preconditionFailedError();
+        }
+        await writeLocalObject(filePath, buffer);
+      });
+    } else {
+      await writeLocalObject(filePath, buffer, options?.createOnly);
+    }
   }
 
   return {
@@ -391,7 +489,11 @@ export async function readObjectStat(
   }
   try {
     const stats = await fs.stat(path.join(STORAGE_ROOT, storagePath));
-    return { size: stats.size, modified: stats.mtime };
+    return {
+      size: stats.size,
+      modified: stats.mtime,
+      etag: localObjectEtag(stats),
+    };
   } catch (err) {
     if (missingObject(err)) return null;
     throw err;

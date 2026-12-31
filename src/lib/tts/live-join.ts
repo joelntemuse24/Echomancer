@@ -5,6 +5,7 @@ import {
   downloadFile,
   downloadFileToPath,
   fileExists,
+  isStoragePreconditionFailed,
   listFiles,
   readObjectStat,
   uploadFile,
@@ -579,15 +580,27 @@ function sectionPartsPlaylist(
 
 /** Last playlist body this process wrote or read, so a later pass skips R2. */
 const playlistBodies = new Map<string, string | null>();
+const playlistEtags = new Map<string, string | null>();
 const PLAYLIST_BODIES_MAX_JOBS = 32;
 
-function rememberPlaylistBody(jobId: string, body: string | null): void {
+function rememberPlaylistBody(
+  jobId: string,
+  body: string | null,
+  etag?: string | null
+): void {
   playlistBodies.delete(jobId);
   playlistBodies.set(jobId, body);
+  if (etag === undefined) {
+    playlistEtags.delete(jobId);
+  } else {
+    playlistEtags.delete(jobId);
+    playlistEtags.set(jobId, etag);
+  }
   while (playlistBodies.size > PLAYLIST_BODIES_MAX_JOBS) {
     const oldest = playlistBodies.keys().next();
     if (oldest.done) break;
     playlistBodies.delete(oldest.value);
+    playlistEtags.delete(oldest.value);
   }
 }
 
@@ -605,18 +618,50 @@ function missingPlaylist(err: unknown): boolean {
   return named.$metadata?.httpStatusCode === 404;
 }
 
-async function playlistText(jobId: string): Promise<string | null> {
-  if (playlistBodies.has(jobId)) return playlistBodies.get(jobId) ?? null;
+async function playlistSnapshot(
+  jobId: string,
+  refresh = false
+): Promise<{ text: string | null; etag: string | null; exists: boolean }> {
   const key = `audiobooks/${jobId}/${PLAYLIST_FILE}`;
+  if (!refresh && playlistBodies.has(jobId)) {
+    const text = playlistBodies.get(jobId) ?? null;
+    if (playlistEtags.has(jobId)) {
+      const etag = playlistEtags.get(jobId) ?? null;
+      return { text, etag, exists: text !== null };
+    }
+    if (text === null) return { text: null, etag: null, exists: false };
+    try {
+      const stat = await readObjectStat(key);
+      if (!stat) {
+        rememberPlaylistBody(jobId, null, null);
+        return { text: null, etag: null, exists: false };
+      }
+      const etag = stat.etag ?? null;
+      playlistEtags.set(jobId, etag);
+      return { text, etag, exists: true };
+    } catch {
+      return { text, etag: null, exists: true };
+    }
+  }
   try {
+    const stat = await readObjectStat(key);
+    if (!stat) {
+      rememberPlaylistBody(jobId, null, null);
+      return { text: null, etag: null, exists: false };
+    }
     const text = (await downloadFile(key)).toString("utf8");
-    rememberPlaylistBody(jobId, text);
-    return text;
+    const etag = stat.etag ?? null;
+    rememberPlaylistBody(jobId, text, etag);
+    return { text, etag, exists: true };
   } catch (err) {
     if (!missingPlaylist(err)) throw err;
-    rememberPlaylistBody(jobId, null);
-    return null;
+    rememberPlaylistBody(jobId, null, null);
+    return { text: null, etag: null, exists: false };
   }
+}
+
+async function playlistText(jobId: string): Promise<string | null> {
+  return (await playlistSnapshot(jobId)).text;
 }
 
 /** True when the playlist is one file per section, not a folded slice of full.mp3. */
@@ -678,6 +723,7 @@ export function resetLiveJoinCachesForTests(): void {
   superseded.clear();
   uploads.clear();
   playlistBodies.clear();
+  playlistEtags.clear();
   sectionPlaylistLatest.clear();
   playlistQueues.clear();
   sectionPartSizes.clear();
@@ -816,9 +862,17 @@ async function writeSectionPlaylist(
 ): Promise<void> {
   const prefix = masteredPrefix(segments, openingUnmastered);
   if (prefix.length === 0) return;
-  const existingText = await playlistText(jobId);
-  const sectionParts = existingText != null && existingText.includes(SECTION_PARTS_MARK);
-  const existing = sectionParts && existingText ? readHlsPlaylist(existingText) : null;
+  const playlistKey = `audiobooks/${jobId}/${PLAYLIST_FILE}`;
+  const snapshot = await playlistSnapshot(jobId);
+  let playlistExists = snapshot.exists;
+  let playlistEtag = snapshot.etag;
+  let existingText = snapshot.text;
+  const existing =
+    existingText != null && existingText.includes(SECTION_PARTS_MARK)
+      ? readHlsPlaylist(existingText)
+      : null;
+  let existingComplete = existing?.complete === true;
+  let existingCount = existing?.segments.length ?? 0;
 
   // The already-published prefix, and nothing past it. An entry that is not
   // a `live/NNNN.mp3` in index order (a folded slice from an older pass) ends
@@ -835,31 +889,95 @@ async function writeSectionPlaylist(
 
   // A cold process knows the entries but not their bytes. One HEAD each,
   // once, keeps `#ECH-BYTES` truthful without touching the audio.
-  const unsized = listed.map((_, index) => index).filter((index) => !(sizes[index]! > 0));
-  if (unsized.length > 0) {
-    await mapPool(unsized, LIVE_SECTION_IO_CONCURRENCY, async (index) => {
-      const stat = await readObjectStat(`audiobooks/${jobId}/${listed[index]!.uri}`);
-      sizes[index] = stat?.size ?? 0;
-    });
-  }
-  rememberSectionPartSizes(jobId, sizes);
+  const fillSizes = async () => {
+    const unsized = listed
+      .map((_, index) => index)
+      .filter((index) => !(sizes[index]! > 0));
+    if (unsized.length > 0) {
+      await mapPool(unsized, LIVE_SECTION_IO_CONCURRENCY, async (index) => {
+        const stat = await readObjectStat(`audiobooks/${jobId}/${listed[index]!.uri}`);
+        sizes[index] = stat?.size ?? 0;
+      });
+    }
+    rememberSectionPartSizes(jobId, sizes);
+  };
+  await fillSizes();
 
   let written = existingText;
+  const refreshFromRemote = async () => {
+    const fresh = await playlistSnapshot(jobId, true);
+    playlistExists = fresh.exists;
+    playlistEtag = fresh.etag;
+    existingText = fresh.text;
+    written = existingText;
+    const remote =
+      fresh.text != null && fresh.text.includes(SECTION_PARTS_MARK)
+        ? readHlsPlaylist(fresh.text)
+        : null;
+    if (!remote) return;
+    if (remote.complete) {
+      existingComplete = true;
+      existingCount = Math.max(existingCount, remote.segments.length);
+    }
+    const remoteListed: LiveSegment[] = [];
+    const remoteSizes: number[] = [];
+    const cached = sectionPartSizes.get(jobId) ?? [];
+    for (let index = 0; index < remote.segments.length; index++) {
+      const entry = remote.segments[index]!;
+      if (entry.uri !== `live/${String(index).padStart(4, "0")}.mp3`) break;
+      remoteListed.push(entry);
+      remoteSizes.push(sizes[index] ?? cached[index] ?? 0);
+    }
+    // Another worker advanced the playlist while we were copying. Adopt its
+    // longer immutable prefix instead of replacing it with ours.
+    if (remoteListed.length > listed.length) {
+      listed.splice(0, listed.length, ...remoteListed);
+      sizes.splice(0, sizes.length, ...remoteSizes);
+      await fillSizes();
+    }
+  };
+
   const publish = async (complete: boolean) => {
-    const bytes = sizes.reduce((sum, size) => sum + (size > 0 ? size : 0), 0);
-    const body = sectionPartsPlaylist(listed, bytes, complete);
-    // This process already stored this body. Trust that write instead of
-    // reading the object again; a later pass still publishes a changed body.
-    if (written === body && livePlaylistWritten(jobId)) return;
-    await uploadFile(
-      `audiobooks/${jobId}`,
-      PLAYLIST_FILE,
-      Buffer.from(body),
-      HLS_PLAYLIST_CONTENT_TYPE,
-      { cacheControl: LIVE_PLAYLIST_CACHE_CONTROL }
-    );
-    written = body;
-    rememberPlaylistBody(jobId, body);
+    for (;;) {
+      const shouldComplete =
+        complete || (existingComplete && listed.length >= existingCount);
+      const bytes = sizes.reduce((sum, size) => sum + (size > 0 ? size : 0), 0);
+      const body = sectionPartsPlaylist(listed, bytes, shouldComplete);
+      // This process already stored this body. Trust that write instead of
+      // reading the object again; a later pass still publishes a changed body.
+      if (written === body && livePlaylistWritten(jobId) && playlistExists) return;
+      try {
+        const uploaded = await uploadFile(
+          `audiobooks/${jobId}`,
+          PLAYLIST_FILE,
+          Buffer.from(body),
+          HLS_PLAYLIST_CONTENT_TYPE,
+          {
+            cacheControl: LIVE_PLAYLIST_CACHE_CONTROL,
+            ...(playlistExists
+              ? playlistEtag
+                ? { ifMatch: playlistEtag }
+                : {}
+              : { createOnly: true }),
+          }
+        );
+        let etag = uploaded.etag ?? null;
+        if (!etag) {
+          const stat = await readObjectStat(playlistKey);
+          etag = stat?.etag ?? null;
+        }
+        written = body;
+        playlistExists = true;
+        playlistEtag = etag;
+        rememberPlaylistBody(jobId, body, etag);
+        return;
+      } catch (err) {
+        if (!isStoragePreconditionFailed(err)) throw err;
+        // A conditional write lost to another publisher. Re-read its body,
+        // keep the longer prefix, and retry against its etag.
+        await refreshFromRemote();
+      }
+    }
   };
 
   // Section 0 alone first: a listener has nothing to play until it is
@@ -876,8 +994,8 @@ async function writeSectionPlaylist(
     });
     sizes.push(published.size);
     rememberSectionPartSizes(jobId, sizes);
-    index = 1;
-    await publish(completeRequested && index >= prefix.length);
+    await publish(completeRequested && listed.length >= prefix.length);
+    index = listed.length;
   }
   if (index < prefix.length) {
     const rest = prefix.slice(index);
@@ -902,7 +1020,7 @@ async function writeSectionPlaylist(
 
   const complete =
     completeRequested ||
-    (existing?.complete === true && listed.length >= existing.segments.length);
+    (existingComplete && listed.length >= existingCount);
   await publish(complete);
 }
 

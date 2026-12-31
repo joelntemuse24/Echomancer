@@ -311,6 +311,7 @@ import {
   KOKORO_GPU_HEDGE_TIMEOUT_MS,
   kokoroGpuRequiredForDrewProsody,
   kokoroGpuLaneBudget,
+  KokoroGpuUnavailableError,
   leaveKokoroGpuBook,
   releaseKokoroGpuFleetSlot,
   synthesizeKokoroGpu,
@@ -3680,14 +3681,27 @@ async function runClaimedTick(
       return true;
     };
     // A cold-start CPU take keeps its claim. Only its winning audio enters storeSection.
-    const coldTakes = new Map<number, () => void>();
+    const coldTakes = new Map<
+      number,
+      { start: () => void; skip: () => void }
+    >();
+    const skipColdTakes = () => {
+      for (const [index, take] of [...coldTakes]) {
+        coldTakes.delete(index);
+        take.skip();
+      }
+    };
     const raceColdTakes = () => {
-      if (gpuGaveUp || !gpuWarmGateOpen() || opts?.signal?.aborted) return;
+      if (gpuGaveUp || opts?.signal?.aborted) {
+        skipColdTakes();
+        return;
+      }
+      if (!gpuWarmGateOpen()) return;
       for (const index of [...coldTakes.keys()].sort((a, b) => a - b)) {
         if (!tryAcquireKokoroGpuFleetSlot()) break;
-        const start = coldTakes.get(index)!;
+        const take = coldTakes.get(index)!;
         coldTakes.delete(index);
-        start();
+        take.start();
       }
     };
     const releaseL4 = () => {
@@ -3699,6 +3713,7 @@ async function runClaimedTick(
     };
     const hardMiss = (error: string) => {
       gpuGaveUp = true;
+      skipColdTakes();
       if (ttsOptions.kokoroGpuConfirmed) {
         delete ttsOptions.kokoroGpuConfirmed;
         segmentWriteDirty = true;
@@ -3866,6 +3881,7 @@ async function runClaimedTick(
               kokoroGpu && ttsOptions.kokoroGpuConfirmed !== true && gpuRequired,
           };
         let synthesized: SynthesisSuccess | SynthesisFailure;
+        let raceCacheSelected = false;
         if (kokoroGpu) {
           try {
             synthesized = await synthesizeChecked({ ...synthArgs, kokoroGpuOnly: true }, speechRate);
@@ -3902,7 +3918,16 @@ async function runClaimedTick(
                 gpuBusy: true,
               };
             }
-            if (!synthesized.held && !synthesized.cold) hardMiss(synthesized.error);
+            if (synthesized.cold) {
+              // A cold L4 is not a miss and not permission to leave the L4.
+              // Park this section; a confirmed book comes back to the GPU on
+              // the next tick with its confirmation intact.
+              return {
+                result: synthesized,
+                store: async () => {},
+              };
+            }
+            if (!synthesized.held) hardMiss(synthesized.error);
             if (gpuRequired) {
               console.warn(
                 `[Job ${jobId}] section ${index} stayed off the ONNX CPU fleet after the Kokoro L4 miss: ${synthesized.error}`
@@ -4045,39 +4070,182 @@ async function runClaimedTick(
             const gpu = new AbortController();
             const signal = (controller: AbortController) => opts?.signal
               ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
-            const cpuTake = synthesizeChecked({ ...synthArgs, abortSignal: signal(cpu) }, speechRate);
-            const rescue = new Promise<SynthesisSuccess>((resolve) => {
-              coldTakes.set(index, () => {
-                void (async () => {
-                  try {
-                    await stopIfLeaseLost();
-                    if (gpu.signal.aborted || gpuGaveUp) return;
-                    const take = await synthesizeChecked({ ...synthArgs, kokoroGpuOnly: true,
-                      abortSignal: signal(gpu) }, speechRate);
-                    if (gpu.signal.aborted || opts?.signal?.aborted) return;
-                    if (take.ok) {
-                      if (!take.fromCache) confirmGpu();
-                      resolve(take);
-                    } else if (!take.held && !take.cold && !/Kokoro L4 is busy|This book was stopped/i.test(take.error)) {
-                      hardMiss(take.error);
-                    }
-                  } finally {
-                    releaseL4();
-                  }
-                })().catch(() => undefined);
-              });
+            const cpuTake = synthesizeChecked(
+              {
+                ...synthArgs,
+                abortSignal: signal(cpu),
+                skipCacheWrite: true,
+              },
+              speechRate
+            );
+            type RaceOutcome = SynthesisSuccess | SynthesisFailure;
+            let resolveGpu!: (outcome: RaceOutcome) => void;
+            let rejectGpu!: (err: unknown) => void;
+            const gpuTake = new Promise<RaceOutcome>((resolve, reject) => {
+              resolveGpu = resolve;
+              rejectGpu = reject;
             });
-            void joinKokoroGpuWarm().then(raceColdTakes);
+            let gpuSettled = false;
+            const settleGpu = (outcome: RaceOutcome) => {
+              if (gpuSettled) return;
+              gpuSettled = true;
+              resolveGpu(outcome);
+            };
+            const failGpu = (err: unknown) => {
+              if (gpuSettled) return;
+              gpuSettled = true;
+              rejectGpu(err);
+            };
+            const startRescue = () => {
+              void (async () => {
+                try {
+                  await stopIfLeaseLost();
+                  if (gpu.signal.aborted || opts?.signal?.aborted) {
+                    settleGpu({ ok: false, error: "Aborted" });
+                    return;
+                  }
+                  if (gpuGaveUp) {
+                    settleGpu({ ok: false, error: "Kokoro L4 unavailable" });
+                    return;
+                  }
+                  const take = await synthesizeChecked(
+                    {
+                      ...synthArgs,
+                      kokoroGpuOnly: true,
+                      skipCacheWrite: true,
+                      abortSignal: signal(gpu),
+                    },
+                    speechRate
+                  );
+                  if (gpu.signal.aborted || opts?.signal?.aborted) {
+                    settleGpu({ ok: false, error: "Aborted" });
+                    return;
+                  }
+                  if (
+                    !take.ok &&
+                    !take.held &&
+                    !take.cold &&
+                    !/Kokoro L4 is busy|This book was stopped/i.test(take.error)
+                  ) {
+                    hardMiss(take.error);
+                  }
+                  settleGpu(take);
+                } catch (err) {
+                  failGpu(err);
+                } finally {
+                  releaseL4();
+                }
+              })();
+            };
+            coldTakes.set(index, {
+              start: startRescue,
+              skip: () => settleGpu({ ok: false, error: "Kokoro L4 unavailable" }),
+            });
+            const onAbort = () => {
+              skipColdTakes();
+            };
+            opts?.signal?.addEventListener("abort", onAbort, { once: true });
+            void joinKokoroGpuWarm()
+              .then(raceColdTakes)
+              .catch(() => {
+                skipColdTakes();
+              });
             try {
-              synthesized = await Promise.race([cpuTake, rescue]);
+              synthesized = await new Promise<SynthesisSuccess | SynthesisFailure>(
+                (resolve, reject) => {
+                  let cpuOutcome: RaceOutcome | null = null;
+                  let gpuOutcome: RaceOutcome | null = null;
+                  let finished = false;
+                  const choose = (success: SynthesisSuccess) => {
+                    if (finished) return;
+                    finished = true;
+                    if (success === cpuOutcome) gpu.abort();
+                    else cpu.abort();
+                    if (success !== cpuOutcome) {
+                      // The GPU path is the winner only when its take is
+                      // usable; the CPU result was not a success.
+                      if (!success.fromCache) confirmGpu();
+                    }
+                    resolve(success);
+                  };
+                  const settleRace = () => {
+                    if (finished) return;
+                    if (cpuOutcome?.ok) {
+                      choose(cpuOutcome);
+                      return;
+                    }
+                    if (gpuOutcome?.ok) {
+                      choose(gpuOutcome);
+                      return;
+                    }
+                    if (cpuOutcome && gpuOutcome) {
+                      finished = true;
+                      resolve(cpuOutcome);
+                    }
+                  };
+                  cpuTake.then(
+                    (outcome) => {
+                      cpuOutcome = outcome;
+                      settleRace();
+                    },
+                    (err) => {
+                      if (finished) return;
+                      finished = true;
+                      cpu.abort();
+                      gpu.abort();
+                      reject(err);
+                    }
+                  );
+                  gpuTake.then(
+                    (outcome) => {
+                      gpuOutcome = outcome;
+                      settleRace();
+                    },
+                    (err) => {
+                      if (finished) return;
+                      finished = true;
+                      cpu.abort();
+                      gpu.abort();
+                      reject(err);
+                    }
+                  );
+                }
+              );
             } finally {
+              opts?.signal?.removeEventListener("abort", onAbort);
               coldTakes.delete(index);
               cpu.abort();
               gpu.abort();
             }
+            raceCacheSelected = synthesized.ok;
             await stopIfLeaseLost();
           } else {
             synthesized = await synthesizeChecked(synthArgs, speechRate);
+          }
+        }
+        if (opts?.signal?.aborted) {
+          await stopIfLeaseLost();
+          return {
+            result: { ok: false, error: "Aborted" },
+            store: async () => {},
+          };
+        }
+        if (raceCacheSelected && synthesized.ok && synthesized.cacheKey) {
+          await stopIfLeaseLost();
+          if (
+            process.env.TTS_SECTION_CACHE !== "0" &&
+            !(process.env.VITEST && process.env.TTS_SECTION_CACHE !== "1")
+          ) {
+            deferWrite(
+              "kokoro section cache",
+              writeSectionCache(
+                synthesized.cacheKey,
+                synthesized.extension,
+                synthesized.audio,
+                synthesized.contentType,
+                opts?.signal
+              )
+            );
           }
         }
         if (!synthesized.ok) {
@@ -6035,6 +6203,7 @@ async function synthesizeChecked(
     omnivoiceReferencePace?: number | null;
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
+    skipCacheWrite?: boolean;
     /** True when CPU cannot serve this voice (`gpuRequired` in the tick). */
     kokoroGpuRequired?: boolean;
     kokoroGpuColdRestore?: boolean;
@@ -6082,7 +6251,12 @@ async function synthesizeChecked(
         : null;
     },
   });
-  if (!args.abortSignal?.aborted && guarded.regenerated && checked.cacheKey) {
+  if (
+    !args.skipCacheWrite &&
+    !args.abortSignal?.aborted &&
+    guarded.regenerated &&
+    checked.cacheKey
+  ) {
     await writeSectionCache(
       checked.cacheKey,
       extensionForContentType(guarded.rawContentType),
@@ -6117,6 +6291,7 @@ async function synthesizeSettled(
     clonePin?: CloneProviderChoice | null;
     localOpenerOnly?: boolean;
     kokoroGpuOnly?: boolean;
+    skipCacheWrite?: boolean;
     /** True when CPU cannot serve this voice (`gpuRequired` in the tick). */
     kokoroGpuRequired?: boolean;
     kokoroGpuColdRestore?: boolean;
@@ -6311,6 +6486,8 @@ async function synthesizeSection(args: {
   localOpenerOnly?: boolean;
   /** Speak this section on the Kokoro L4 only. A miss falls back to CPU. */
   kokoroGpuOnly?: boolean;
+  /** A raced take is cached only after the winning audio is selected. */
+  skipCacheWrite?: boolean;
   /**
    * True when CPU cannot serve this voice and the book must stay on the
    * L4 (`gpuRequired` in the tick). Such an attempt keeps the
@@ -6720,7 +6897,7 @@ async function synthesizeSection(args: {
         // the winner already published this section. Skipping the cache
         // write also keeps a late loser from overwriting the winner's
         // cached audio under the same key.
-        if (cacheEnabled && !args.abortSignal?.aborted) {
+        if (cacheEnabled && !args.abortSignal?.aborted && !args.skipCacheWrite) {
           if (args.clonePin === "omnivoice") {
             if (result.cacheable === true) {
               await rewriteSectionCacheTake({
@@ -6777,7 +6954,7 @@ async function synthesizeSection(args: {
         }
         if (args.kokoroGpuOnly) {
           lastError = err instanceof Error ? err.message : String(err);
-          return { ok: false, error: lastError, kokoroGpuMiss: true };
+          return kokoroGpuFailure(err, lastError);
         }
         if (err instanceof ProviderSlotBusyError) throw err;
         if (isKokoroBusyError(err)) {
@@ -6870,7 +7047,7 @@ async function synthesizeSection(args: {
       if (err instanceof ProviderSlotBusyError) throw err;
       if (args.kokoroGpuOnly) {
         lastError = err instanceof Error ? err.message : String(err);
-        return { ok: false, error: lastError, kokoroGpuMiss: true };
+        return kokoroGpuFailure(err, lastError);
       }
       if (isKokoroBusyError(err)) {
         noteKokoroBusy();
@@ -6919,6 +7096,17 @@ async function synthesizeSection(args: {
     return { ok: false, error: lastError, kokoroGpuMiss: true };
   }
   return { ok: false, error: lastError };
+}
+
+function kokoroGpuFailure(err: unknown, lastError: string): SynthesisFailure {
+  return {
+    ok: false,
+    error: lastError,
+    kokoroGpuMiss: true,
+    ...(err instanceof KokoroGpuUnavailableError && err.cold
+      ? { cold: true }
+      : {}),
+  };
 }
 
 /** First Kokoro hold starts the fault clock. A later hold keeps that time. */

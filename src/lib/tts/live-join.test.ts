@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { readHlsPlaylist } from "@/lib/player/live-playlist";
+import { hlsEventPlaylist, readHlsPlaylist } from "@/lib/player/live-playlist";
 import { playbackChaptersWithTimes } from "@/lib/player/playback-chapters";
 import {
   appendMasteredSection,
@@ -685,6 +685,91 @@ describe("per-section live parts", () => {
       "live/0000.mp3",
       "live/0001.mp3",
     ]);
+  });
+
+  it("never lets a delayed publisher shorten a playlist advanced by another writer", async () => {
+    const jobId = "live-section-two-publishers";
+    const audio = Buffer.from("section-bytes");
+    const segments: JobSegment[] = [];
+    for (let index = 0; index < 4; index++) {
+      const name = `${String(index).padStart(4, "0")}.mp3`;
+      await uploadFile(`audiobooks/${jobId}/sections`, name, audio, "audio/mpeg");
+      segments.push({
+        index,
+        path: `audiobooks/${jobId}/sections/${name}`,
+        status: "ready",
+        mastered: true,
+        durationSeconds: 2,
+      });
+    }
+
+    const versions: number[][] = [];
+    const originalUpload = storage.uploadFile;
+    vi.spyOn(storage, "uploadFile").mockImplementation(async (dir, name, body, type, opts) => {
+      if (name === "live.m3u8") {
+        versions.push(
+          readHlsPlaylist(Buffer.from(body as Buffer).toString("utf8")).segments.map(
+            (segment) => Number(segment.uri.match(/live\/(\d+)\.mp3$/)?.[1])
+          )
+        );
+      }
+      return originalUpload(dir, name, body, type, opts);
+    });
+
+    await syncLiveSectionPlaylist(jobId, segments.slice(0, 2));
+    const baseline = await storage.readObjectStat(`audiobooks/${jobId}/live.m3u8`);
+    expect(baseline?.etag).toBeTruthy();
+
+    // Another worker publishes section 3 while this one is delayed copying
+    // section 2. It updates only if the baseline is still current.
+    const originalCopy = storage.copyFile;
+    let advanced = false;
+    vi.spyOn(storage, "copyFile").mockImplementation(async (from, to, type) => {
+      await originalCopy(from, to, type);
+      if (!advanced && to.endsWith("/live/0002.mp3")) {
+        advanced = true;
+        await originalCopy(
+          `audiobooks/${jobId}/sections/0003.mp3`,
+          `audiobooks/${jobId}/live/0003.mp3`,
+          "audio/mpeg"
+        );
+        const body = hlsEventPlaylist(
+          segments.map((segment) => ({
+            uri: `live/${String(segment.index).padStart(4, "0")}.mp3`,
+            seconds: 2,
+          })),
+          audio.length * segments.length,
+          false
+        ).replace("#EXTM3U\n", "#EXTM3U\n#ECH-PARTS:section\n");
+        await originalUpload(
+          `audiobooks/${jobId}`,
+          "live.m3u8",
+          Buffer.from(body),
+          "application/vnd.apple.mpegurl",
+          { cacheControl: "no-store", ifMatch: baseline!.etag }
+        );
+      }
+    });
+
+    await syncLiveSectionPlaylist(jobId, segments.slice(0, 3));
+    expect(advanced).toBe(true);
+    expect(versions.length).toBeGreaterThan(1);
+    for (let i = 1; i < versions.length; i++) {
+      expect(versions[i]!.length).toBeGreaterThanOrEqual(versions[i - 1]!.length);
+      for (let j = 0; j < i; j++) {
+        expect(versions[i]!.slice(0, versions[j]!.length)).toEqual(versions[j]);
+      }
+    }
+    const final = readHlsPlaylist(
+      (await downloadFile(`audiobooks/${jobId}/live.m3u8`)).toString("utf8")
+    );
+    expect(final.segments.map((segment) => segment.uri)).toEqual([
+      "live/0000.mp3",
+      "live/0001.mp3",
+      "live/0002.mp3",
+      "live/0003.mp3",
+    ]);
+    vi.restoreAllMocks();
   });
 
   it("uses a stored durationSeconds and does not re-download live/0000.mp3", async () => {

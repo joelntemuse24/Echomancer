@@ -390,6 +390,171 @@ describe("Kokoro L4 handoff through the real tick", () => {
     expect(cpu.calls).toHaveLength(1);
   });
 
+  it("keeps a confirmed book on the L4 through a cold reply", async () => {
+    await seedKokoroJob({ text: SHORT_BOOK_TEXT });
+    const cpu = await installCpuAdapter();
+    await stubConcat();
+    gpuFetch();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    const confirmed = JSON.parse(
+      String((await jobRow(JOB_ID))?.tts_options || "{}")
+    ) as { kokoroGpuConfirmed?: boolean };
+    expect(confirmed.kokoroGpuConfirmed).toBe(true);
+    expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 0)?.status).toBe(
+      "ready"
+    );
+
+    const cpuBefore = cpu.calls.length;
+    resetKokoroGpuWarmForTests();
+    const cold = gpuFetch({
+      render: () => new Response("cold", { status: 503 }),
+    });
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    }).catch(() => undefined);
+
+    expect(cold.gpuCalls.some((call) => call.sectionIndex === 1)).toBe(true);
+    expect(cpu.calls.length).toBe(cpuBefore);
+    const coldSegments = segmentsOf(await jobRow(JOB_ID));
+    expect(
+      coldSegments.some(
+        (section) =>
+          section.index === 1 &&
+          (section.status === "retry" || section.status === "failed")
+      )
+    ).toBe(false);
+    const afterCold = JSON.parse(
+      String((await jobRow(JOB_ID))?.tts_options || "{}")
+    ) as { kokoroGpuConfirmed?: boolean };
+    expect(afterCold.kokoroGpuConfirmed).toBe(true);
+
+    resetKokoroGpuWarmForTests();
+    const retry = gpuFetch();
+    await processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    }).catch(() => undefined);
+    expect(retry.gpuCalls.some((call) => call.sectionIndex === 1)).toBe(true);
+    expect(cpu.calls.length).toBe(cpuBefore);
+    expect(segmentsOf(await jobRow(JOB_ID)).find((s) => s.index === 1)?.status).toBe(
+      "ready"
+    );
+  });
+
+  it("waits for the L4 rescue after the cold CPU take fails", async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "1";
+    await seedKokoroJob({ text: SHORT_BOOK_TEXT });
+    await stubConcat();
+    const providers = await import("@/lib/tts/providers");
+    const cpu = createFakeProvider(async () => {
+      throw new Error("400 bad request");
+    });
+    cpu.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+    let releaseWarm!: () => void;
+    const warmHeld = new Promise<void>((resolve) => {
+      releaseWarm = resolve;
+    });
+    let releaseGpu!: () => void;
+    const gpuHeld = new Promise<void>((resolve) => {
+      releaseGpu = resolve;
+    });
+    const { gpuCalls } = gpuFetch({
+      holdWarm: warmHeld,
+      render: async (body) => {
+        if ((body.sectionIndex ?? 0) === 0) await gpuHeld;
+        return new Response(new Uint8Array(toneWav()), {
+          status: 200,
+          headers: {
+            "content-type": "audio/wav",
+            "x-sowell-infer-ms": "1800",
+            "x-kokoro-voice": "drew",
+            "x-kokoro-speed": "0.88",
+            "x-kokoro-runtime": "torch",
+            "x-kokoro-engine": "gpu",
+            "x-kokoro-pronunciation": KOKORO_PRONUNCIATION_ID,
+            "x-kokoro-prosody": "G",
+          },
+        });
+      },
+    });
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+    });
+    await vi.waitFor(() => expect(cpu.calls).toHaveLength(1));
+    releaseWarm();
+    await vi.waitFor(() =>
+      expect(gpuCalls.some((call) => call.sectionIndex === 0)).toBe(true)
+    );
+    releaseGpu();
+    await tick;
+
+    expect(gpuCalls.some((call) => call.sectionIndex === 0)).toBe(true);
+    expect(cpu.calls).toHaveLength(1);
+    const segments = segmentsOf(await jobRow(JOB_ID));
+    expect(segments.find((s) => s.index === 0)?.status).toBe("ready");
+    expect(
+      segments.some(
+        (section) => section.status === "retry" || section.status === "failed"
+      )
+    ).toBe(false);
+  });
+
+  it("does not write a failure for a cancelled cold race with a valid lease", async () => {
+    pinOnnx();
+    process.env.SOWELL_BOOK_LANES = "1";
+    await seedKokoroJob({ text: SHORT_BOOK_TEXT });
+    await stubConcat();
+    const providers = await import("@/lib/tts/providers");
+    let releaseCpu!: () => void;
+    const cpuHeld = new Promise<void>((resolve) => {
+      releaseCpu = resolve;
+    });
+    const cpu = createFakeProvider(async () => {
+      await cpuHeld;
+      return { audio: fakeMp3(), contentType: "audio/mpeg" };
+    });
+    cpu.id = "drew";
+    vi.spyOn(providers, "resolveStockAdapter").mockReturnValue(cpu);
+    let releaseWarm!: () => void;
+    const warmHeld = new Promise<void>((resolve) => {
+      releaseWarm = resolve;
+    });
+    gpuFetch({ holdWarm: warmHeld });
+    const abort = new AbortController();
+
+    const { processTakehomeTick } = await import("@/lib/tts/process-job");
+    const tick = processTakehomeTick(JOB_ID, {
+      sectionsPerTick: 1,
+      deadlineMs: Date.now() + 60_000,
+      signal: abort.signal,
+    });
+    await vi.waitFor(() => expect(cpu.calls).toHaveLength(1));
+    abort.abort();
+    releaseCpu();
+    releaseWarm();
+    await tick.catch(() => undefined);
+
+    const segments = segmentsOf(await jobRow(JOB_ID));
+    expect(
+      segments.some(
+        (section) =>
+          section.index === 0 &&
+          (section.status === "retry" || section.status === "failed")
+      )
+    ).toBe(false);
+  });
+
   it("sends section 0 straight to the L4 without a warm probe", async () => {
     await seedKokoroJob();
     const cpu = await installCpuAdapter("drew", 80);
