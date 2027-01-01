@@ -89,12 +89,26 @@ function audioFrames(audio: Buffer) {
   return audio.subarray(xingFrameCount(audio, offset, frame) ? offset + frame.length : offset);
 }
 
-export async function synthesizeReaderSentence(input: {
+type ReaderInput = {
   userId: string;
   catalogVoiceId: string;
   text: string;
   signal: AbortSignal;
-}): Promise<{ audio: Buffer; mimeType: string; durationSeconds: number }> {
+};
+
+type ReaderTake = { audio: Buffer; mimeType: string; durationSeconds: number };
+
+export async function synthesizeReaderSentence(input: ReaderInput): Promise<ReaderTake> {
+  const { audio, mimeType, durationSeconds } = await render(input, false);
+  return { audio, mimeType, durationSeconds };
+}
+
+/** Pull one playable source prefix. No suffix work starts until the next POST. */
+export function synthesizeReaderPrefix(input: ReaderInput) {
+  return render(input, true);
+}
+
+async function render(input: ReaderInput, prefix: boolean) {
   const { userId, catalogVoiceId, signal } = input;
   signal.throwIfAborted();
   const [{ voice, providerPin }, entries] = await Promise.all([
@@ -103,13 +117,22 @@ export async function synthesizeReaderSentence(input: {
   signal.throwIfAborted();
   // A selection is already the intended content. Book cleanup can delete an
   // address, a link or an affiliation even when the rest survives.
-  const source = expandTypographicLigatures(input.text.replace(/\r\n?/g, "\n")).trim();
-  const delivery = resolveDeliverySettings(source);
-  const normalized = source.split(/((?:https?:\/\/|www\.)\S+|(?<!\S)\S+@\S+)/gi)
-    .map((part, index) => index % 2 ? part : normalizeNumbersAndAbbreviations(part))
-    .join("");
-  const script = providerPin ? normalized : narrationScriptForSynthesis(normalized, voice.provider, delivery);
-  const spoken = applyPronunciationDictionary(script, entries);
+  function prepare(raw: string) {
+    const source = expandTypographicLigatures(raw.replace(/\r\n?/g, "\n")).trim();
+    const delivery = resolveDeliverySettings(source);
+    const normalized = source.split(/((?:https?:\/\/|www\.)\S+|(?<!\S)\S+@\S+)/gi)
+      .map((part, index) => index % 2 ? part : normalizeNumbersAndAbbreviations(part))
+      .join("");
+    const script = providerPin ? normalized : narrationScriptForSynthesis(normalized, voice.provider, delivery);
+    return { spoken: applyPronunciationDictionary(script, entries), pauseStyle: delivery.pauseStyle };
+  }
+  const max = providerPin ? omnivoiceSectionChars()
+    : isKokoroCpuProvider(voice.provider) ? KOKORO_CPU_REQUEST_MAX_CHARS : voice.maxCharsPerRequest;
+  const full = prepare(input.text);
+  const sourceEnd = prefix && full.spoken.length > max
+    ? prefixBoundary(input.text, full.spoken, max, (raw) => prepare(raw).spoken)
+    : input.text.length;
+  const spoken = sourceEnd === input.text.length ? full.spoken : prepare(input.text.slice(0, sourceEnd)).spoken;
   if (!spoken.trim()) throw new AppError("NO_TEXT", "No readable text.", 400);
 
   const voiceId = voice.providerVoiceId;
@@ -119,15 +142,13 @@ export async function synthesizeReaderSentence(input: {
   const adapter = providerPin ? null : resolveStockAdapter({
     provider: voice.provider, model: voice.model, catalogVoiceId,
   });
-  const max = providerPin ? omnivoiceSectionChars()
-    : isKokoroCpuProvider(voice.provider) ? KOKORO_CPU_REQUEST_MAX_CHARS : voice.maxCharsPerRequest;
   const parts: Buffer[] = [];
   let durationSeconds = 0;
   for (const text of splitReaderSpeech(spoken, max)) {
     signal.throwIfAborted();
     const request = {
       text, voiceId, catalogVoiceId, language: voice.locale, model: voice.model, signal,
-      allowFallback: false, pauseStyle: delivery.pauseStyle, sectionIndex: parts.length,
+      allowFallback: false, pauseStyle: full.pauseStyle, sectionIndex: parts.length,
     };
     const take = reference
       ? await synthesizeOmniVoice({ ...request, cloneProviderPin: providerPin, speed: reference.speed }, reference)
@@ -149,5 +170,32 @@ export async function synthesizeReaderSentence(input: {
     durationSeconds += seconds;
   }
   const audio = parts.length === 1 ? parts[0]! : Buffer.concat(parts.map(audioFrames));
-  return { audio, mimeType: "audio/mpeg", durationSeconds };
+  return { audio, mimeType: "audio/mpeg", durationSeconds, sourceEnd };
+}
+
+// A provider split may be inside one respelling, so its spoken length is not
+// a source offset. Only accept cuts that reproduce the entire prepared script.
+function prefixBoundary(raw: string, spoken: string, max: number, prepare: (s: string) => string) {
+  const ends: number[] = [];
+  for (const match of raw.matchAll(/(?:\S\s+|[,;:!?.…\/—-])(?=\S)/gu)) ends.push(match.index + match[0].length);
+  let lo = 0;
+  let hi = ends.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (prepare(raw.slice(0, ends[mid])).length <= max) lo = mid + 1;
+    else hi = mid;
+  }
+  // A multiword pronunciation or context-dependent abbreviation can cross
+  // the proposed boundary. Move back to the previous whole phrase instead.
+  for (let i = lo - 1; i >= 0; i--) {
+    const end = ends[i]!;
+    const left = prepare(raw.slice(0, end));
+    if (!left || left.length > max || !spoken.startsWith(left)) continue;
+    const right = prepare(raw.slice(end));
+    const remainder = spoken.slice(left.length);
+    if (right && (/\s/u.test(raw[end - 1]!) ? remainder.trimStart() : remainder) === right) return end;
+  }
+  // An indivisible source token cannot be apportioned by guessing its length.
+  // Keep the full-response path, which still splits at provider limits.
+  return raw.length;
 }

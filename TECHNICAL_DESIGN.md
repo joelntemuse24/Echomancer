@@ -629,6 +629,32 @@ never between UTF-16 surrogates. The worker checks the expanded pronunciation
 script again against the actual voice limit. An ordinary request still returns
 one MP3. A caller passing a longer sentence directly gets a single joined MP3.
 
+**Opt-in prefix delivery.** A saved pronunciation can expand one browser piece
+into several provider requests. `X-Reader-Delivery: prefix` on the same internal
+POST asks for just one playable source prefix. The response is the same MP3
+and duration, plus `X-Reader-Source-End: N`, an exclusive UTF-16 offset relative
+to the submitted text, including consumed whitespace. Only cut where separately
+preparing the two sides preserves the full spoken script. If there is no safe
+cut, render the full input using normal provider splitting. No text is dropped.
+Without the request header, existing whole-sentence delivery is unchanged.
+
+The web caller must opt in only after supporting incremental commits:
+
+- Reserve the quota-fitting original text as before. Validate `N` as a positive
+  integer no larger than the submitted length, not inside a surrogate pair.
+  A legacy worker without this header returns the whole submitted text.
+- In one transaction verify the active session and lease, debit **N original
+  units** and measured seconds, persist the private retry bytes keyed by session,
+  sentence and source offset, and keep only the remaining original units held.
+  Keep the original request fingerprint and admission month. Never charge the
+  expanded string or commit the whole reservation for a partial response.
+- Emit only after commit, using the same sentence index, a distinct ordered part
+  sequence, and absolute range `[start + offset, start + offset + N)`. Advance by
+  N and POST the untouched suffix with the same voice and header. Retry committed
+  ranges from their stored bytes. On stop/failure release only the unused hold.
+  Complete or report a quota boundary only after all admitted units are sent.
+  This is a worker capability, not a change to the web billing or client protocol.
+
 Treat the input as deliberate selection text: do not apply book furniture,
 link or affiliation removal. Validate each final MP3 by decoding mono PCM with
 ffmpeg. Reject silent or undecodable bytes before responding; the validation

@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDurableUserId } from "@/lib/auth/session";
 import { VERCEL_FUNCTION_BODY_LIMIT_BYTES } from "@/lib/document-formats";
 import { AppError } from "@/lib/errors";
-import { synthesizeReaderSentence } from "@/lib/reader/synthesize";
+import { synthesizeReaderPrefix, synthesizeReaderSentence } from "@/lib/reader/synthesize";
 import { authorizeWorkerRequest } from "@/worker/auth";
 
 export async function handleReaderSynthesis(req: IncomingMessage, res: ServerResponse) {
@@ -45,11 +45,15 @@ export async function handleReaderSynthesis(req: IncomingMessage, res: ServerRes
         typeof catalogVoiceId !== "string" || !catalogVoiceId.trim() ||
         typeof text !== "string" || !text.trim()) return fail(400, "INVALID_REQUEST");
     if (res.destroyed) return;
-    const result = await synthesizeReaderSentence({ userId, catalogVoiceId, text, signal: controller.signal });
+    const input = { userId, catalogVoiceId, text, signal: controller.signal };
+    const result = req.headers["x-reader-delivery"] === "prefix"
+      ? await synthesizeReaderPrefix(input)
+      : await synthesizeReaderSentence(input);
     if (controller.signal.aborted) return;
     res.writeHead(200, {
       "content-type": result.mimeType,
       "content-length": result.audio.length,
+      ...("sourceEnd" in result ? { "x-reader-source-end": String(result.sourceEnd) } : {}),
       "x-audio-duration-seconds": String(result.durationSeconds),
     });
     res.end(result.audio);
