@@ -78,11 +78,7 @@ final class ReaderOverlay {
     }
 
     static void onWindowTransition(int windowId) {
-        if (tab != null && !tab.gesture.acceptsWindowTransition(windowId)) tab.cancelTouch();
-    }
-
-    static void onFocusedWindowChanged(int windowId) {
-        if (tab != null && !tab.gesture.focusedWindowChanged(windowId)) tab.cancelTouch();
+        if (tab != null && tab.tracking && !tab.gesture.onWindowTransition(windowId)) tab.cancelTouch();
     }
 
     static void onWindowRemoved(int windowId) {
