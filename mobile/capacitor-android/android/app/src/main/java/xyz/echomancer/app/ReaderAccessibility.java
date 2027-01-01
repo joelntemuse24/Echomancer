@@ -1,23 +1,27 @@
 package xyz.echomancer.app;
 
 import android.accessibilityservice.AccessibilityService;
+import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Rect;
+import android.os.Build;
+import android.provider.Settings;
 import android.text.InputType;
+import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.util.ArrayDeque;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /** No event text, no background traversal, no gesture automation. */
 public final class ReaderAccessibility extends AccessibilityService {
     private static ReaderAccessibility running;
-    private String foreground;
     record Excerpt(String text, boolean partial) {}
 
-    static String foregroundPackage() { return running == null ? null : running.foreground; }
     static boolean available() { return running != null; }
 
     @Override protected void onServiceConnected() {
@@ -26,44 +30,118 @@ public final class ReaderAccessibility extends AccessibilityService {
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (!ReaderOverlay.enabled(this) || !ReaderOverlay.consented(this) || !android.provider.Settings.canDrawOverlays(this)
-            || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
-        CharSequence name = event.getPackageName();
-        foreground = name == null ? null : name.toString();
-        ReaderOverlay.sync(this);
+        if (running != this) return;
+        int type = event.getEventType();
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            // Sonalit's non-focusable overlay can emit its own window event.
+            if (!getPackageName().contentEquals(event.getPackageName() == null ? "" : event.getPackageName())) {
+                ReaderOverlay.onWindowTransition(event.getWindowId());
+            }
+        } else if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            if (Build.VERSION.SDK_INT >= 28) {
+                int changes = event.getWindowChanges();
+                if ((changes & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0) {
+                    ReaderOverlay.onWindowRemoved(event.getWindowId());
+                }
+            }
+        } else return;
+        if (screenReadingAllowed(this)) ReaderOverlay.sync(this);
     }
 
-    @Override public void onInterrupt() { }
+    @Override public void onInterrupt() { ReaderOverlay.cancelGesture(); }
     @Override public void onDestroy() {
-        if (running == this) running = null;
-        foreground = null;
-        ReaderOverlay.sync(this);
+        serviceDisconnected();
         super.onDestroy();
     }
     @Override public boolean onUnbind(Intent intent) {
-        if (running == this) running = null;
-        foreground = null;
-        ReaderOverlay.sync(this);
+        serviceDisconnected();
         return super.onUnbind(intent);
     }
 
-    static Excerpt readForeground(Context context) {
-        if (running == null || !ReaderOverlay.enabled(context) || !ReaderOverlay.consented(context)) return null;
-        var lock = context.getSystemService(android.app.KeyguardManager.class);
+    private void serviceDisconnected() {
+        if (running != this) return;
+        running = null;
+        ReaderOverlay.cancelGesture();
+        ReaderOverlay.sync(this);
+    }
+
+    private static boolean screenReadingAllowed(Context context) {
+        return ReaderOverlay.enabled(context) && ReaderOverlay.consented(context) && Settings.canDrawOverlays(context);
+    }
+
+    static ReaderOverlayGesture.Target foreground(Context context, int displayId) {
+        if (running == null || !screenReadingAllowed(context)) return null;
+        return running.captureForeground(displayId);
+    }
+
+    static Excerpt readForeground(Context context, ReaderOverlayGesture.Target target) {
+        if (target == null || running == null || !screenReadingAllowed(context)) return null;
+        var lock = context.getSystemService(KeyguardManager.class);
         if (lock != null && lock.isKeyguardLocked()) return null;
-        return running.extract();
+        return running.extract(target);
+    }
+
+    // Input focus stays on the app during a touch on the non-focusable floating tab.
+    // The active accessibility window can instead follow the touch.
+    @SuppressWarnings("deprecation")
+    private AccessibilityNodeInfo foregroundRoot(int displayId, int expectedWindow) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            var windowsByDisplay = getWindowsOnAllDisplays();
+            try {
+                return focusedRoot(windowsByDisplay.get(displayId), expectedWindow);
+            } finally {
+                for (int i = 0; i < windowsByDisplay.size(); i++) recycleWindows(windowsByDisplay.valueAt(i));
+            }
+        }
+        if (displayId != Display.DEFAULT_DISPLAY) return null;
+        var windows = getWindows();
+        try {
+            return focusedRoot(windows, expectedWindow);
+        } finally { recycleWindows(windows); }
     }
 
     @SuppressWarnings("deprecation")
-    private Excerpt extract() {
-        if (!android.provider.Settings.canDrawOverlays(this)) return null;
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+    private static void recycleWindows(List<AccessibilityWindowInfo> windows) {
+        for (AccessibilityWindowInfo window : windows) window.recycle();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static AccessibilityNodeInfo focusedRoot(List<AccessibilityWindowInfo> windows, int expectedWindow) {
+        if (windows == null) return null;
+        for (AccessibilityWindowInfo window : windows) {
+            if (!window.isFocused() || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION
+                || (expectedWindow >= 0 && window.getId() != expectedWindow)) continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root == null || root.getWindowId() == window.getId()) return root;
+            root.recycle();
+            return null;
+        }
+        return null;
+    }
+
+    private ReaderOverlayGesture.Target captureForeground(int displayId) {
+        return captureForeground(displayId, -1);
+    }
+
+    @SuppressWarnings("deprecation")
+    private ReaderOverlayGesture.Target captureForeground(int displayId, int expectedWindow) {
+        AccessibilityNodeInfo root = foregroundRoot(displayId, expectedWindow);
         if (root == null) return null;
+        try {
+            CharSequence owner = root.getPackageName();
+            return owner == null ? null : new ReaderOverlayGesture.Target(owner.toString(), root.getWindowId(), displayId);
+        } finally { root.recycle(); }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Excerpt extract(ReaderOverlayGesture.Target target) {
+        String foreground = target.packageName();
         // Do not read Sonalit's own, system UI, keyboard or a hidden application's windows.
-        CharSequence owner = root.getPackageName();
-        if (owner == null || foreground == null || !foreground.contentEquals(owner) || foreground.equals(getPackageName())
-            || foreground.equals("android") || foreground.equals("com.android.systemui") || foreground.equals("com.android.settings")
-            || ReaderOverlay.hidden(this).contains(foreground)) {
+        if (foreground.equals(getPackageName()) || foreground.equals("android") || foreground.equals("com.android.systemui")
+            || foreground.equals("com.android.settings") || ReaderOverlay.hidden(this).contains(foreground)) return null;
+        AccessibilityNodeInfo root = foregroundRoot(target.displayId(), target.windowId());
+        if (root == null) return null;
+        if (root.getPackageName() == null || !foreground.contentEquals(root.getPackageName())) {
             root.recycle();
             return null;
         }
@@ -110,6 +188,7 @@ public final class ReaderAccessibility extends AccessibilityService {
                 } finally { node.recycle(); }
             }
         } finally { for (AccessibilityNodeInfo node : nodes) node.recycle(); }
+        if (!target.equals(captureForeground(target.displayId(), target.windowId()))) return null;
         return selected != null ? new Excerpt(selected, false)
             : visible.isEmpty() ? null : new Excerpt(String.join("\n", visible), true);
     }
