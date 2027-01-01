@@ -24,7 +24,7 @@ const response = (bytes = audio) => new Response(Uint8Array.from(bytes), {
   headers: { "content-type": "audio/mpeg", "x-audio-duration-seconds": "1.5" },
 });
 const worker = vi.fn<typeof fetch>();
-let headers: { authorization: string };
+let headers: { authorization: string; "X-Reader-Delivery"?: string };
 async function connect(owner: string) {
   const code = await issueCode({ ...binding, userId: owner, challenge: computePkceChallenge(verifier) });
   const tokens = await exchangeCode({ ...binding, code, verifier });
@@ -56,7 +56,7 @@ beforeEach(async () => {
     vi.stubEnv(`${voice}_TOKEN`, "test");
   }
   await execute("INSERT INTO users (id, google_sub) VALUES (?, 'a'), (?, 'b')", [userId, SIGNED_IN_B]);
-  headers = await connect(userId);
+  headers = { ...await connect(userId), "X-Reader-Delivery": "prefix" };
   vi.stubGlobal("fetch", worker.mockReset().mockImplementation(async () => response()));
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
@@ -174,10 +174,11 @@ it("replays a lost partial response on a fresh instance at the original UTF-16 o
   expect(await query("SELECT chars_processed FROM usage_logs WHERE action = 'reader_generated'")).toEqual([{ chars_processed: 5 }]);
 });
 
-it("rejects expired copies before the worker sweep, then deletes them", async () => {
+it("does not trust expired audio without a receipt from the original charge", async () => {
   const key = randomUUID();
   await (await start("Hello", key)).text();
   await execute("UPDATE reader_retries SET expires_at = 0");
+  await execute("DELETE FROM reader_range_receipts");
   expect(await (await start("Hello", key)).text()).toContain("ALREADY_GENERATED");
   await store.sweepReaderRetries();
   expect(await query("SELECT * FROM reader_retries")).toHaveLength(0);
@@ -244,4 +245,308 @@ it("fails closed on seek when the counter is unavailable", async () => {
   await execute("DROP TABLE rate_limits");
   expect((await next(id)).status).toBe(429);
   expect(worker).toHaveBeenCalledTimes(1);
+});
+
+
+function prefix(end: string, bytes = audio) {
+  const result = response(bytes);
+  result.headers.set("x-reader-source-end", end);
+  return result;
+}
+
+function audioEvents(raw: string) {
+  return raw.split("\r\n").filter(line => line.startsWith('{"type":"audio"')).map(line => JSON.parse(line));
+}
+
+it("flushes a measured prefix while the suffix is held and replays both in source order", async () => {
+  const id = sessionId(await (await start()).text());
+  const second = Buffer.from(audio);
+  second[second.length - 1] = second[second.length - 1]! ^ 1;
+  let resolve!: (res: Response) => void;
+  const pending = new Promise<Response>(done => { resolve = done; });
+  worker.mockResolvedValueOnce(prefix("3")).mockImplementationOnce(() => pending);
+  const reader = (await next(id)).body!.getReader();
+  let raw = "";
+  while (!raw.includes(audio.toString())) {
+    const chunk = await reader.read();
+    if (chunk.done) throw new Error("No opening audio");
+    raw += Buffer.from(chunk.value).toString();
+  }
+  expect(audioEvents(raw)).toMatchObject([{ sentenceIndex: 1, sequence: 1, start: 6, end: 9, more: true }]);
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(8), reservedHours: audioHoursForChars(3) });
+  expect(await (await next(id)).text()).toContain("IN_PROGRESS");
+  resolve(prefix("3", second));
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    raw += Buffer.from(chunk.value).toString();
+  }
+  expect(raw).toContain('"type":"completed"');
+  expect(audioEvents(raw)[1]).toMatchObject({ sentenceIndex: 1, sequence: 2, start: 9, end: 12, more: false });
+  expect(worker.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).text)).toEqual(["Hello", "World.", "ld."]);
+  for (const [, init] of worker.mock.calls) expect(new Headers(init!.headers).get("X-Reader-Delivery")).toBe("prefix");
+  const replay = Buffer.from(await (await next(id)).arrayBuffer());
+  expect(replay.indexOf(audio)).toBeGreaterThan(0);
+  expect(replay.indexOf(second)).toBeGreaterThan(replay.indexOf(audio));
+  expect(audioEvents(replay.toString())).toEqual(audioEvents(raw));
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(11) });
+  expect(worker).toHaveBeenCalledTimes(3);
+  expect(await query("SELECT source_offset, chars, duration_seconds FROM reader_prefix_retries ORDER BY source_offset"))
+    .toEqual([0, 3].map(source_offset => ({ source_offset, chars: 3, duration_seconds: 1.5 })));
+  await stop(id);
+  expect(await query("SELECT * FROM reader_prefix_retries")).toHaveLength(0);
+});
+
+it("keeps only the audible prefix on failure and resumes the untouched UTF-16 suffix once", async () => {
+  const key = randomUUID();
+  const text = "A\u{1F600} next word";
+  worker.mockResolvedValueOnce(prefix("4")).mockRejectedValueOnce(new Error("interrupted"));
+  const failed = await (await start(text, key)).text();
+  expect(failed).toContain('"type":"failed"');
+  expect(audioEvents(failed)).toMatchObject([{ start: 0, end: 4, more: true }]);
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(4) });
+  expect(await (await start("different", key)).text()).toContain("ALREADY_GENERATED");
+  worker.mockResolvedValueOnce(prefix("5"));
+  const recovered = await (await start(text, key)).text();
+  expect(audioEvents(recovered)).toMatchObject([
+    { start: 0, end: 4, more: true }, { start: 4, end: 9, more: true }, { start: 9, end: 13, more: false },
+  ]);
+  expect(recovered).toContain('"type":"completed"');
+  expect(audioEvents(await (await start(text, key)).text())).toEqual(audioEvents(recovered));
+  expect(worker.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).text)).toEqual([text, "next word", "next word", "word"]);
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(text.length) });
+});
+
+it("cancels the suffix on disconnect without discarding the prefix charge", async () => {
+  let notify!: () => void;
+  const started = new Promise<void>(done => { notify = done; });
+  worker.mockResolvedValueOnce(prefix("2")).mockImplementationOnce((_, init) => new Promise((_, reject) => {
+    init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
+    notify();
+  }));
+  const key = randomUUID();
+  const result = await start("Hello", key);
+  await started;
+  await execute("UPDATE reader_prefix_retries SET expires_at = 0");
+  await store.sweepReaderRetries();
+  expect(await query("SELECT source_offset FROM reader_prefix_retries")).toEqual([{ source_offset: 0 }]);
+  await result.body!.cancel();
+  await vi.waitFor(async () => expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(2) }));
+  expect(audioEvents(await (await start("Hello", key)).text())).toMatchObject([{ end: 2, more: true }, { end: 5, more: false }]);
+  expect(worker).toHaveBeenCalledTimes(3);
+});
+
+it("reports quota only after the last admitted prefix, including on retry", async () => {
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 4 });
+  const key = randomUUID();
+  worker.mockResolvedValueOnce(prefix("2"));
+  for (let i = 0; i < 2; i++) {
+    const raw = await (await start("Hello", key)).text();
+    expect(audioEvents(raw)).toMatchObject([{ end: 2, more: true }, { end: 4, more: false }]);
+    expect(raw.indexOf("quota_reached")).toBeGreaterThan(raw.lastIndexOf(audio.toString()));
+    expect(raw).not.toContain('"type":"completed"');
+  }
+  expect(worker).toHaveBeenCalledTimes(2);
+});
+
+it.each(["0", "-1", "1.5", "2", "6", "1e0", ""])("rejects invalid prefix count %s without charging", async end => {
+  worker.mockResolvedValueOnce(prefix(end));
+  const raw = await (await start("A\u{1F600} B")).text();
+  expect(raw).toContain('"type":"failed"');
+  expect(audioEvents(raw)).toHaveLength(0);
+  expect(await monthlyUsage(userId)).toEqual({ hours: 0 });
+});
+
+it("marks a replayed prefix final if the released suffix no longer fits", async () => {
+  const key = randomUUID();
+  worker.mockResolvedValueOnce(prefix("2")).mockRejectedValueOnce(new Error("interrupted"));
+  expect(await (await start("Hello", key)).text()).toContain('"type":"failed"');
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 2 });
+  const raw = await (await start("Hello", key)).text();
+  expect(audioEvents(raw)).toMatchObject([{ start: 0, end: 2, more: false }]);
+  expect(raw).toContain("quota_reached");
+  expect(worker).toHaveBeenCalledTimes(2);
+});
+
+it("keeps legacy POST and seek single-part, even on a retry of an opted-in request", async () => {
+  const legacy = { authorization: headers.authorization };
+  const key = randomUUID();
+  const post = () => postWithHeaders(legacy, key);
+  const raw = await (await post()).text();
+  expect(audioEvents(raw)).toMatchObject([{ more: false, end: 5 }]);
+  expect(audioEvents(raw)[0]).not.toHaveProperty("resumeToken");
+  expect(audioEvents(await (await next(sessionId(raw), legacy)).text())).toMatchObject([{ more: false, end: 12 }]);
+  for (const [, init] of worker.mock.calls) expect(new Headers(init!.headers).has("x-reader-delivery")).toBe(false);
+  worker.mockResolvedValueOnce(prefix("2"));
+  const unexpected = await (await postWithHeaders(legacy, randomUUID())).text();
+  expect(audioEvents(unexpected)).toHaveLength(0);
+  expect(unexpected).toContain('"type":"failed"');
+  const multipartKey = randomUUID();
+  worker.mockResolvedValueOnce(prefix("2"));
+  expect(audioEvents(await (await start("Hello", multipartKey)).text())).toHaveLength(2);
+  expect(audioEvents(await (await postWithHeaders(legacy, multipartKey)).text())).toHaveLength(0);
+  expect(worker).toHaveBeenCalledTimes(5);
+});
+
+async function postWithHeaders(auth: typeof headers, idempotencyKey: string) {
+  return POST(await buildRequest(path, { headers: auth, body: { text: "Hello", idempotencyKey } }));
+}
+
+async function interruptedRead() {
+  const body = { start: 17, text: "A\u{1F600} next word", sentenceIndex: 0 };
+  worker.mockResolvedValueOnce(prefix("4")).mockResolvedValueOnce(prefix("5")).mockRejectedValueOnce(new Error("lost"));
+  const raw = await (await POST(await buildRequest(path, { headers, body: { ...body, idempotencyKey: randomUUID() } }))).text();
+  const id = sessionId(raw);
+  const events = audioEvents(raw);
+  expect(events).toMatchObject([{ more: true, end: 21, resumeToken: expect.any(String) },
+    { more: true, end: 26, resumeToken: expect.any(String) }]);
+  await execute("UPDATE reader_prefix_retries SET expires_at = 0");
+  await store.sweepReaderRetries();
+  expect(await query("SELECT * FROM reader_prefix_retries")).toHaveLength(0);
+  const resume = async (overrides: Record<string, unknown> = {}, auth = headers) =>
+    seek(await buildRequest(`${path}/${id}/seek`, { headers: auth,
+      body: { ...body, resumeOffset: 9, resumeToken: events[1].resumeToken, ...overrides },
+    }), routeParams({ id }));
+  return { resume, events };
+}
+
+it("resumes after swept prefixes using the original UTF-16 text and proof, charging only the missing suffix", async () => {
+  const { resume } = await interruptedRead();
+  for (let i = 0; i < 2; i++) {
+    const raw = await (await resume()).text();
+    expect(audioEvents(raw)).toMatchObject([{ start: 26, end: 30, more: false, sequence: 2 }]);
+    expect(raw).toContain('"type":"completed"');
+  }
+  expect(worker).toHaveBeenCalledTimes(4);
+  expect(JSON.parse(String(worker.mock.calls[3]![1]!.body)).text).toBe("word");
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(13) });
+});
+
+it("rejects mismatched proofs and missing committed ranges before claiming a suffix", async () => {
+  const { resume, events } = await interruptedRead();
+  for (const resumeOffset of [undefined, 0, -1, 2, 4, 8, 9.5, 10, 13, 14]) {
+    expect((await resume({ resumeOffset })).status).toBe(400);
+  }
+  for (const overrides of [{ resumeToken: undefined }, { resumeToken: events[0].resumeToken },
+    { resumeToken: events[1].resumeToken + "x" }, { start: 18 }, { sentenceIndex: 1 }, { text: "different content" }]) {
+    expect((await resume(overrides)).status).toBe(400);
+  }
+  expect((await resume({}, { authorization: headers.authorization })).status).toBe(400);
+  expect((await resume({}, { ...headers, ...await connect(userId) })).status).toBe(404);
+  await execute("DELETE FROM usage_logs WHERE chars_processed = 4 AND action = 'reader_generated'");
+  expect((await resume()).status).toBe(400);
+  expect(worker).toHaveBeenCalledTimes(3);
+  expect(await query("SELECT id FROM usage_logs WHERE action = 'reader_reserved'")).toHaveLength(0);
+});
+
+it.each([0, 2])("limits a proven resume to the remaining %i source units", async remaining => {
+  const { resume } = await interruptedRead();
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 9 - remaining });
+  const raw = await (await resume()).text();
+  expect(raw).toContain('"type":"quota_reached"');
+  expect(audioEvents(raw)).toMatchObject(remaining ? [{ start: 26, end: 28, more: false }] : []);
+  expect(worker).toHaveBeenCalledTimes(remaining ? 4 : 3);
+});
+
+it("keeps the signed original admission even when more hours become available", async () => {
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 11 });
+  const { resume } = await interruptedRead();
+  await execute("UPDATE users SET plan_id = 'premium', plan_renews_at = unixepoch() + 3600 WHERE id = ?", [userId]);
+  const raw = await (await resume()).text();
+  expect(audioEvents(raw)).toMatchObject([{ start: 26, end: 28, more: false }]);
+  expect(raw).toContain('"type":"quota_reached"');
+  expect(JSON.parse(String(worker.mock.calls[3]![1]!.body)).text).toBe("wo");
+});
+
+async function expireAudio() {
+  await execute("UPDATE reader_retries SET expires_at = 0");
+  await execute("UPDATE reader_prefix_retries SET expires_at = 0");
+  await store.sweepReaderRetries();
+  expect(await query("SELECT * FROM reader_retries")).toHaveLength(0);
+  expect(await query("SELECT * FROM reader_prefix_retries")).toHaveLength(0);
+}
+
+it("repairs an opening lost before metadata without extending audio retention or changing its charge", async () => {
+  const key = randomUUID();
+  const lost = await start("Hello", key);
+  await vi.waitFor(async () => expect(await query("SELECT chars FROM reader_range_receipts")).toEqual([{ chars: 5 }]));
+  await lost.body!.cancel();
+  const ledger = await query("SELECT * FROM usage_logs");
+  await expireAudio();
+  expect(await (await start("Hallo", key)).text()).toContain("ALREADY_GENERATED");
+  const moved = await POST(await buildRequest(path, { headers, body: { idempotencyKey: key, start: 1, text: "Hello" } }));
+  expect(await moved.text()).toContain("ALREADY_GENERATED");
+  expect(worker).toHaveBeenCalledTimes(1);
+  expect(audioEvents(await (await start("Hello", key)).text())).toMatchObject([{ start: 0, end: 5, more: false }]);
+  expect(worker).toHaveBeenCalledTimes(2);
+  expect(await query("SELECT * FROM usage_logs")).toEqual(ledger);
+  expect(await query("SELECT * FROM reader_retries")).toHaveLength(0);
+  expect(JSON.stringify(await query("SELECT * FROM reader_range_receipts"))).not.toContain("Hello");
+});
+
+it("repairs a missing paid suffix from the previous proof at quota without repeating the buffered head", async () => {
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 4 });
+  worker.mockResolvedValueOnce(prefix("2"));
+  const raw = await (await start("Hello")).text();
+  const id = sessionId(raw);
+  const { resumeToken } = audioEvents(raw)[0];
+  await expireAudio();
+  const ledger = await query("SELECT * FROM usage_logs");
+  const result = await seek(await buildRequest(`${path}/${id}/seek`, {
+    headers, body: { sentenceIndex: 0, text: "Hello", resumeOffset: 2, resumeToken },
+  }), routeParams({ id }));
+  const repaired = await result.text();
+  expect(audioEvents(repaired)).toMatchObject([{ start: 2, end: 4, sequence: 1, more: false }]);
+  expect(repaired).toContain("quota_reached");
+  expect(worker).toHaveBeenCalledTimes(3);
+  const init = worker.mock.calls[2]![1]!;
+  expect(JSON.parse(String(init.body)).text).toBe("ll");
+  expect(new Headers(init.headers).has("X-Reader-Delivery")).toBe(false);
+  expect(await query("SELECT * FROM usage_logs")).toEqual(ledger);
+  expect(await query("SELECT * FROM reader_prefix_retries")).toHaveLength(0);
+});
+
+it("serializes concurrent repairs and aborts on stop without changing billed usage", async () => {
+  const key = randomUUID();
+  const id = sessionId(await (await start("Hello", key)).text());
+  await expireAudio();
+  let notify!: (signal: AbortSignal) => void;
+  const started = new Promise<AbortSignal>(resolve => { notify = resolve; });
+  worker.mockImplementationOnce((_, init) => new Promise((_, reject) => {
+    const signal = init!.signal!;
+    signal.addEventListener("abort", () => reject(signal.reason));
+    notify(signal);
+  }));
+  const repair = await start("Hello", key);
+  const signal = await started;
+  expect(await (await start("Hello", key)).text()).toContain("IN_PROGRESS");
+  expect(worker).toHaveBeenCalledTimes(2);
+  await stop(id);
+  expect(signal.aborted).toBe(true);
+  expect(await repair.text()).toContain('"type":"cancelled"');
+  expect(await query("SELECT * FROM reader_range_receipts")).toHaveLength(0);
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(5) });
+});
+
+it("does not synthesize with tampered admission or a failed repair limiter", async () => {
+  const key = randomUUID();
+  await (await start("Hello", key)).text();
+  await expireAudio();
+  await execute("UPDATE reader_range_receipts SET admitted = 4");
+  expect(await (await start("Hello", key)).text()).toContain("ALREADY_GENERATED");
+  await execute("UPDATE reader_range_receipts SET admitted = 5");
+  await execute(`CREATE TRIGGER reject_repair BEFORE INSERT ON rate_limits WHEN NEW.key LIKE 'reader-repair:%'
+    BEGIN SELECT RAISE(ABORT, 'unavailable'); END`);
+  expect(await (await start("Hello", key)).text()).toContain("RATE_LIMITED");
+  expect(worker).toHaveBeenCalledTimes(1);
+  expect(await query("SELECT repair_token FROM reader_range_receipts")).toEqual([{ repair_token: null }]);
+});
+
+it("rolls back both charge and audio when the receipt write fails", async () => {
+  const id = sessionId(await (await start()).text());
+  await execute(`CREATE TRIGGER reject_receipt BEFORE INSERT ON reader_range_receipts BEGIN SELECT RAISE(ABORT, 'failed'); END`);
+  worker.mockResolvedValueOnce(prefix("3"));
+  expect(await (await next(id)).text()).toContain('"type":"failed"');
+  expect(await query("SELECT * FROM reader_prefix_retries")).toHaveLength(0);
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(5) });
 });

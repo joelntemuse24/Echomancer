@@ -32,7 +32,15 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   const pdfRequests: string[] = [];
   const offsets: number[] = [];
   let dropFirst = true;
+  let releaseTail!: () => void;
+  const tailGate = new Promise<void>(resolve => { releaseTail = resolve; });
+  const resumed: object[] = [];
+  const interrupted = new Set<string>();
   let opening: Promise<void> | undefined;
+  let releaseAhead!: () => void;
+  const aheadGate = new Promise<void>(resolve => { releaseAhead = resolve; });
+  let aheadAborted = false;
+  let skippedAborted = false;
   const server = createServer(async (req, res) => {
     if (req.headers["sec-fetch-dest"] === "empty" && !req.url?.startsWith("/api/")) pdfRequests.push(req.url!);
     if (req.url === "/document" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
@@ -59,9 +67,19 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     if (req.method === "DELETE") { sent.push("stop"); return res.end(); }
     let body = "";
     for await (const data of req) body += data;
-    const { text, sentenceIndex = 0, start } = JSON.parse(body);
+    if (req.headers["x-reader-delivery"] !== "prefix") return res.writeHead(400).end();
+    const input = JSON.parse(body);
+    const { text, sentenceIndex = 0, start } = input;
     sent.push(text);
     if (sentenceIndex === 0) await opening;
+    if (text === "Held lookahead.") {
+      res.on("close", () => { if (!res.writableEnded) aheadAborted = true; });
+      await aheadGate;
+    }
+    if (text === "Obsolete lookahead.") {
+      res.on("close", () => { skippedAborted = true; });
+      return;
+    }
     res.setHeader("Content-Type", 'multipart/mixed; boundary="mock"');
     function part(value: object) {
       const binary = Buffer.isBuffer(value);
@@ -77,6 +95,35 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
         dropFirst = false;
         return res.end();
       }
+    }
+    if (["Early tail.", "Retry tail.", "Proof tail.", "Spent tail.", "Older tail.", "Gapxx tail."].includes(text)) {
+      const legacy = text === "Retry tail." || text === "Older tail.";
+      const prefix = { type: "audio", sentenceIndex, start, end: start + 5, mimeType: "audio/wav", durationSeconds: 2 };
+      const retry = interrupted.has(text);
+      if (retry) {
+        resumed.push({ url: req.url, ...input });
+        if (legacy ? input.resumeToken || input.resumeOffset : input.resumeToken !== "mock-proof" || input.resumeOffset !== 5) {
+          return res.end();
+        }
+      }
+      if (!retry || legacy) {
+        const more = !(retry && text === "Older tail.");
+        part({ ...prefix, more, resumeToken: legacy ? undefined : "mock-proof" });
+        part(wav(2));
+      }
+      if (text === "Early tail.") await tailGate;
+      else if (!retry) {
+        interrupted.add(text);
+        return res.end();
+      }
+      if (text === "Spent tail." || text === "Older tail.") {
+        part({ type: "quota_reached" });
+        return res.end("--mock--\r\n");
+      }
+      part({ ...prefix, start: prefix.end + (text === "Gapxx tail." ? 1 : 0), end: start + text.length, more: false, durationSeconds: 12 });
+      part(wav(12));
+      part({ type: "completed" });
+      return res.end("--mock--\r\n");
     }
     const natural = text === "Limit sample.";
     const partial = natural || text === "Quota sample.";
@@ -95,12 +142,17 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   for (const entry of ["audio", "worker", "content", "popup"]) {
     const path = join(dir, entry + ".js");
     const clock = entry === "audio" ? `const NativeAudio = Audio;
-      window.Audio = class extends NativeAudio { constructor() { super(); globalThis.player = this; } };
+      const played = [];
+      window.Audio = class extends NativeAudio { constructor() {
+        super(); globalThis.player = this;
+        this.addEventListener("playing", () => played.push(this.duration));
+      } };
       const setAction = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
       const actions = {};
       navigator.mediaSession.setActionHandler = (name, fn) => { actions[name] = fn; setAction(name, fn); };
       chrome.runtime.onMessage.addListener((message, sender, reply) => {
         if (message.media) { actions[message.media]({}); reply(true); }
+        if (message.played) reply(played);
         if (message.clock) reply(globalThis.player?.currentTime ?? 0);
       });` : "";
     writeFileSync(path, clock + readFileSync(path, "utf8").replaceAll("https://sonalit.io", origin).replace('mode: "closed"', 'mode: "open"'));
@@ -117,14 +169,16 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     const page = await context.newPage();
     page.on("pageerror", error => console.warn(error.message));
     await page.goto(origin);
-    await page.bringToFront();
     const dock = page.locator("#dock");
     await expect(dock).toBeVisible({ timeout: test.info().timeout });
+    await page.bringToFront();
+    await expect.poll(() => worker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url)).toBe(origin + "/");
     expect(sent).toEqual([]);
     await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector("p")!));
     await dock.click();
-    await expect(page.locator("#voice")).toHaveText("Arthur");
     await expect.poll(() => sent).toEqual(["Only.", "Next sentence."]);
+    await page.bringToFront();
+    await expect(page.locator("#voice")).toHaveText("Arthur");
     await expect(page.locator("[role=status]")).toBeEmpty();
     expect(await page.evaluate(() => document.querySelector("main")!.innerHTML)).toBe("<p>Only. Next sentence.</p>");
     const clock = () => worker.evaluate(() => chrome.runtime.sendMessage({ clock: true }));
@@ -209,13 +263,16 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.goto(origin + "/document");
     expect(sent).toHaveLength(beforePdf);
     await popup.reload();
+    // A real toolbar popup does not activate a browser tab. Keep the PDF
+    // tab active when dispatching clicks in this test-only popup page.
+    const clickPdfControl = (selector: string) => popup.locator(selector).evaluate((button: HTMLButtonElement) => button.click());
     await expect(popup.locator("#read")).toHaveText("Read PDF with Sonalit");
-    await popup.locator("#read").click();
+    await clickPdfControl("#read");
     await expect(popup.locator("#retry")).toBeVisible();
     expect(sent).toHaveLength(beforePdf);
     const refused = async () => {
       await popup.reload();
-      await popup.locator("#retry").click();
+      await clickPdfControl("#retry");
       await expect(popup.locator("#status")).toContainText("original PDF tab");
       expect(pdfRequests).toEqual(["/document"]);
       expect(sent).toHaveLength(beforePdf);
@@ -230,10 +287,10 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.goto(origin + "/document");
     await refused();
     failPdf = true;
-    await popup.locator("#read").click();
+    await clickPdfControl("#read");
     await expect.poll(() => pdfRequests.length).toBe(2);
     await expect(popup.locator("#retry")).toBeVisible();
-    await popup.locator("#retry").click();
+    await clickPdfControl("#retry");
     await expect.poll(() => sent.slice(beforePdf)).toEqual(["We crossed the international border.", "Then we went home."]);
     await expect(popup.locator("#now")).toContainText("Arthur");
     await popup.locator("#speed").selectOption("1");
@@ -271,6 +328,92 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
       }, value);
       await dock.click();
     };
+    const played = () => worker.evaluate(() => chrome.runtime.sendMessage({ played: true }).catch(() => []) as Promise<number[]>);
+    // Sentence 1 is cached and sentence 2 is still being synthesized when
+    // we return to sentence 0 and press Next again.
+    await selectText("First cached. Second cached. Held lookahead.");
+    await expect.poll(() => sent.at(-1)).toBe("Second cached.");
+    await page.locator("#next").click();
+    await expect.poll(() => sent.at(-1)).toBe("Held lookahead.");
+    await page.locator("#prev").click();
+    await expect(page.locator("#sentence")).toHaveText("First cached.");
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("Second cached.");
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("Held lookahead.");
+    releaseAhead();
+    await expect(page.locator("[role=status]")).toBeEmpty();
+    expect(aheadAborted).toBe(false);
+    expect(sent.filter(text => text === "Held lookahead.")).toHaveLength(1);
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    await selectText("First skip. Obsolete lookahead. Uncached destination.");
+    await expect.poll(() => sent.at(-1)).toBe("Obsolete lookahead.");
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("Obsolete lookahead.");
+    await page.locator("#next").click();
+    await expect.poll(() => sent.at(-1)).toBe("Uncached destination.");
+    await expect.poll(() => skippedAborted).toBe(true);
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    const prior = (await played()).length;
+    await selectText("  Early tail. After split.");
+    // The server cannot release the second body until the first WAV is audible.
+    await expect.poll(async () => (await played()).slice(prior)).toEqual([2]);
+    expect(sent).not.toContain("After split.");
+    releaseTail();
+    await expect.poll(async () => (await played()).slice(prior)).toEqual([2, 12]);
+    await expect(page.locator("#sentence")).toHaveText("tail.");
+    await page.locator("#toggle").click();
+    await expect(page.locator("#toggle")).toHaveText("Play");
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await page.locator("#toggle").click();
+    await expect.poll(played).toEqual([12]);
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("After split.");
+    await page.locator("#prev").click();
+    await expect(page.locator("#sentence")).toHaveText("Early");
+    expect(sent.filter(t => t === "Early tail.")).toHaveLength(1);
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    const beforeRetry = (await played()).length;
+    await selectText("Retry tail.");
+    await expect(page.locator("#toggle")).toHaveText("Retry");
+    await page.locator("#toggle").click();
+    await expect.poll(async () => (await played()).slice(beforeRetry)).toEqual([2, 12]);
+    await expect(page.locator("#sentence")).toHaveText("tail.");
+    expect(sent.filter(t => t === "Retry tail.")).toHaveLength(2);
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    const seek = { url: "/api/reader/sessions/fixture/seek", sentenceIndex: 0 };
+    expect(resumed).toEqual([{ ...seek, start: 0, text: "Retry tail." }]);
+    await selectText("  Proof tail.");
+    await expect(page.locator("#toggle")).toHaveText("Retry");
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await page.locator("#toggle").click();
+    await expect.poll(played).toEqual([12]);
+    await expect(page.locator("#sentence")).toHaveText("tail.");
+    expect(resumed.at(-1)).toEqual({ ...seek, start: 2, text: "Proof tail.", resumeOffset: 5, resumeToken: "mock-proof" });
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    for (const text of ["Spent tail.", "Older tail.", "Gapxx tail."]) {
+      const count = (await played()).length;
+      await selectText(text + " Must not render.");
+      await expect(page.locator("#toggle")).toHaveText("Retry");
+      await page.locator("#toggle").click();
+      const gap = text === "Gapxx tail.";
+      await expect(page.locator("[role=status]")).toHaveText(gap ? "Invalid sentence offsets" : "Monthly hours exhausted");
+      expect((await played()).slice(count)).toEqual([2]);
+      if (!gap) {
+        await expect(page.locator("#sentence")).toHaveText(text.slice(0, 5));
+        await worker.evaluate(() => chrome.offscreen.closeDocument());
+        await page.locator("#next").click();
+        await expect(page.locator("[role=status]")).toHaveText("Monthly hours exhausted");
+        expect(sent).not.toContain("Must not render.");
+      }
+      await page.locator("#stop").click();
+      await expect.poll(clean).toBe(true);
+    }
     await selectText("  Beginning " + "long ".repeat(500) + "end. Final sentence.");
     await expect(page.locator("#toggle")).toHaveText("Retry");
     await page.locator("#toggle").click();
@@ -336,6 +479,8 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await expect(popup.locator("#status")).toContainText("Remote revocation was not confirmed");
     expect(await worker.evaluate(() => chrome.storage.local.get("credentials"))).toEqual({});
   } finally {
+    releaseTail();
+    releaseAhead();
     await context.close();
     server.close();
     rmSync(dir, { force: true, recursive: true });

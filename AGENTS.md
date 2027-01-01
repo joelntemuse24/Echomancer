@@ -104,8 +104,11 @@ Reader sessions belong to one companion family, not a web cookie. Each
 sentence uses the same pinned catalog ID and a reservation keyed by session
 and sentence index. Commit measured, audible audio once before streaming it.
 Do not put reader text in the library, logs or the shared book cache. The
-browser holds played sentences for replay. A private Turso retry copy expires
-at the two-minute playback grant limit. Commit it with the charge under the
+browser holds played sentences for replay. Private Turso retry audio uses the
+two-minute playback grant as its reconnect window. For multipart speech,
+keep the chain recoverable while its suffix lease is active. Renewals refresh
+the window; completion or interruption starts the final two minutes. A
+single-part copy expires two minutes after commit. Commit audio under the
 live session, family and reservation fence. Stop and replacement delete the
 copy; the VM drain sweeps expired copies even without further web requests.
 
@@ -127,10 +130,14 @@ in both web and extension; dispatch each source range independently. Never
 run selections through book cleanup. Check decoded MP3 samples for silence
 without replacing the provider's mastered bytes.
 
-`X-Reader-Delivery: prefix` opts the worker into source-counted pulls. Use it
-only with a caller that commits each returned `X-Reader-Source-End` range and
-retry bytes before playback. Never count pronunciation-expanded characters or
-charge the entire input for the first prefix. See TECHNICAL_DESIGN.md.
+Only forward `X-Reader-Delivery: prefix` on explicit client opt-in. Commit each
+`X-Reader-Source-End` range and private retry bytes before playback. Keep the
+suffix held and emit `more: true` until the last admitted range. Reconnect
+with the original sentence and replay committed offsets, or seek with the
+relative `resumeOffset` and `resumeToken` from the last buffered prefix.
+Verify the signed boundary and continuous generated ledger before skipping.
+Never count pronunciation-expanded characters or charge the entire input for
+the first prefix. See TECHNICAL_DESIGN.md.
 
 For signed-in users, Account and Voices share the default reading voice
 through `/api/account/reading-voice`. A browser pick is not proof of clone

@@ -577,8 +577,8 @@ The browser sends the opening sentence to `POST /api/reader/sessions`
 with a random UUID `idempotencyKey`. Later sentences use POST to
 `/api/reader/sessions/[id]/seek` with `sentenceIndex`, UTF-16 `start` and
 `text`. Each request returns multipart/mixed: session metadata, audio
-metadata, MP3 and completion, or a terminal error. Each part declares its
-byte length. The browser schedules lookahead and can stop posting on pause.
+metadata and an MP3 for each source range, then completion or a terminal error.
+Each part declares its byte length. The browser schedules lookahead and can stop posting on pause.
 The worker receives the pinned catalog ID and the requested sentence at
 `/reader/synthesize`. DELETE stops the session. A new session supersedes
 the previous one on that connection. Admission uses the existing live TTS
@@ -599,7 +599,7 @@ same family, session, sentence index and keyed fingerprint of start and text.
 Expiration is enforced on read. The VM drain sweeps expired copies (normally
 every 15 seconds), stop and replacement delete them, and family deletion
 cascades. The browser buffers longer replays. An expired copy never causes a
-second charge or synthesis. No R2 write is involved.
+second charge. Only a verified missing range can be regenerated. No R2 write is involved.
 
 Local stop, replacement and disconnect abort active calls. Recheck after
 reservation and poll while rendering at the player's first-audio cadence
@@ -643,7 +643,10 @@ preparing the two sides preserves the full spoken script. If there is no safe
 cut, render the full input using normal provider splitting. No text is dropped.
 Without the request header, existing whole-sentence delivery is unchanged.
 
-The web caller must opt in only after supporting incremental commits:
+Clients opt in with `X-Reader-Delivery: prefix` on both session creation and
+seek. Only then does the web tier forward that header on each worker pull.
+Legacy calls receive one MP3 and never receive a partial multipart replay.
+For opted-in calls:
 
 - Reserve the quota-fitting original text as before. Validate `N` as a positive
   integer no larger than the submitted length, not inside a surrogate pair.
@@ -658,7 +661,40 @@ The web caller must opt in only after supporting incremental commits:
   N and POST the untouched suffix with the same voice and header. Retry committed
   ranges from their stored bytes. On stop/failure release only the unused hold.
   Complete or report a quota boundary only after all admitted units are sent.
-  This is a worker capability, not a change to the web billing or client protocol.
+  Each audio event has `more: true` until the last admitted range for its
+  sentence, then `more: false`. Only a final short range implies a quota cut.
+
+Single-part audio keeps the existing `reader_retries` table and sentence key.
+For multipart audio `reader_prefix_retries` adds the relative source offset
+and admitted end. Move the existing reservation key to the next offset and
+insert a generated row for the old offset in the same transaction as its MP3.
+The token and heartbeat stay with the suffix. On reconnect, walk the same
+keys from offset zero. Replay committed ranges, never dispatch a held range
+again, and reserve only the missing suffix if its hold has been released.
+The sweep protects the whole chain during an active suffix lease. Renewals,
+completion and interruption refresh the chain's two-minute reconnect window.
+`sequence` orders parts within one response only. Identify each range across
+responses by session, sentence index and its absolute source offset.
+The same expiry sweep and session/family deletion cover both retry tables.
+
+A client that buffered a `more: true` part can seek after the retry bytes
+expire. Keep its opaque `resumeToken` with the audio. POST the full original
+`text`, `start`, `sentenceIndex`, plus `resumeOffset` (part end minus the
+original start, in UTF-16 units) and `resumeToken` together. The token signs
+the authenticated family, account, session, index, original fingerprint,
+committed boundary and admitted length. The server verifies continuous
+`reader_generated` rows from zero through that exact boundary before skipping
+any audio. Invalid proofs return 400. This does not extend audio retention.
+The suffix still needs admission; zero remaining capacity sends `quota_reached`
+without another audio part or worker call.
+
+If delivery failed after charging and the retry MP3 expired, a live session
+can recover the exact paid range using `reader_range_receipts`. The receipt
+is committed with the charge and binds the account, session, original text
+fingerprint and range without storing text. A repair lease serializes retries.
+Replacement audio can differ slightly; it is neither stored nor charged again.
+Without a continuation proof, the server cannot tell discarded audio from a
+lost opening. Historical charges without a receipt cannot be repaired.
 
 Treat the input as deliberate selection text: do not apply book furniture,
 link or affiliation removal. Validate each final MP3 by decoding mono PCM with
