@@ -157,7 +157,8 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
       });` : "";
     writeFileSync(path, clock + readFileSync(path, "utf8").replaceAll("https://sonalit.io", origin).replace('mode: "closed"', 'mode: "open"'));
   }
-  const context = await chromium.launchPersistentContext("", { channel: "chromium", headless: true,
+  const context = await chromium.launchPersistentContext("", {
+    channel: process.env.PLAYWRIGHT_CHANNEL ?? "chromium", headless: true,
     args: [`--load-extension=${dir}`, `--disable-extensions-except=${dir}`] });
   try {
     const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
@@ -262,6 +263,15 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.bringToFront();
     await page.goto(origin + "/document");
     expect(sent).toHaveLength(beforePdf);
+    const waitForPdfTarget = async () => {
+      await expect.poll(() => worker.evaluate(async url => {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.id === undefined || tab.pendingUrl || tab.url !== url) return false;
+        const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+        return !!frame?.documentId && frame.url === url;
+      }, `${origin}/document`)).toBe(true);
+    };
+    await waitForPdfTarget();
     await popup.reload();
     // A real toolbar popup does not activate a browser tab. Keep the PDF
     // tab active when dispatching clicks in this test-only popup page.
@@ -287,6 +297,9 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.goto(origin + "/document");
     await refused();
     failPdf = true;
+    await waitForPdfTarget();
+    await popup.reload();
+    await expect(popup.locator("#read")).toHaveText("Read PDF with Sonalit");
     await clickPdfControl("#read");
     await expect.poll(() => pdfRequests.length).toBe(2);
     await expect(popup.locator("#retry")).toBeVisible();
