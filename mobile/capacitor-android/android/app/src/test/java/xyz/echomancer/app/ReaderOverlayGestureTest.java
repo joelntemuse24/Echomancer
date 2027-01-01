@@ -11,7 +11,7 @@ public class ReaderOverlayGestureTest {
 
     @Test public void matchingWindowFinishesOnlyOnce() {
         gesture.begin(ORIGINAL);
-        assertTrue(gesture.acceptsWindowTransition(10));
+        assertTrue(gesture.onWindowTransition(10));
         assertTrue(gesture.finish(new ReaderOverlayGesture.Target("example.notes", 10, 0)));
         assertFalse(gesture.finish(ORIGINAL));
     }
@@ -30,17 +30,10 @@ public class ReaderOverlayGestureTest {
 
     @Test public void cannotResumeWhenOriginalWindowComesBack() {
         gesture.begin(ORIGINAL);
-        assertFalse(gesture.focusedWindowChanged(11));
+        assertFalse(gesture.onWindowTransition(11));
         assertFalse(gesture.targetsWindow(10));
         // Returning focus to the original window cannot resurrect this touch.
-        assertFalse(gesture.focusedWindowChanged(10));
-        assertFalse(gesture.finish(ORIGINAL));
-    }
-
-    @Test public void focusChangesCancelEvenIfWindowIdReturns() {
-        gesture.begin(ORIGINAL);
-        assertFalse(gesture.acceptsWindowTransition(11));
-        assertFalse(gesture.acceptsWindowTransition(10));
+        assertFalse(gesture.onWindowTransition(10));
         assertFalse(gesture.finish(ORIGINAL));
     }
 
