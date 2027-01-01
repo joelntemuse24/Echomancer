@@ -21,7 +21,8 @@ export async function GET(request: Request) {
     const { userId } = client;
     const [voice, plan, usage] = await Promise.all([voiceName(userId), getPlan(userId), monthlyUsage(userId)]);
     if (!voice) return reply({ error: "Choose another reading voice.", settingsUrl: "/dashboard/voice" }, 409);
-    const remainingHours = plan.monthlyHours === null ? null : Math.max(0, plan.monthlyHours - usage.hours);
+    const usedHours = usage.hours + (usage.reservedHours ?? 0);
+    const remainingHours = plan.monthlyHours === null ? null : Math.max(0, plan.monthlyHours - usedHours);
     return reply({ voice, remainingHours });
   } catch (error) {
     return companionError(error);
