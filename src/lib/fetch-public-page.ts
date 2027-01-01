@@ -46,7 +46,17 @@ const USER_AGENT =
 
 const EMPTY_MESSAGE = "Not enough text. Paste it instead.";
 const CHROME_MESSAGE = "Not a page to read. Paste the text.";
-const BROWSER_CHALLENGE = /^(?:just a moment[.!…]*\s+)?(?:enable javascript and cookies to continue|checking your browser before accessing|please verify (?:that )?you are human to continue)[.!]?$/i;
+const CHALLENGE_INSTRUCTION = /^(?:enable javascript and cookies to continue|checking your browser before accessing|please verify (?:that )?you are human to continue)[.!]?$/i;
+const CHALLENGE_DECORATION = /^(?:just a moment[.!…]*|performance (?:&|and) security by cloudflare|cloudflare ray id: [a-f0-9]+)$/i;
+const READER_NAV_LABEL = /^(?:log in|sign up|sign in|my books|subjects|trending|main menu|skip to content|subscribe)$/i;
+
+function isReaderInterstitial(text: string): boolean {
+  const lines = text.trim().split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  if (lines.some((line) => CHALLENGE_INSTRUCTION.test(line)) &&
+      lines.every((line) => CHALLENGE_INSTRUCTION.test(line) || CHALLENGE_DECORATION.test(line))) return true;
+  const navigation = lines.filter((line) => READER_NAV_LABEL.test(line));
+  return navigation.length >= 4 && lines.every((line) => READER_NAV_LABEL.test(line) || /^verification failed\.?(?: please try again\.?)?$/i.test(line));
+}
 const TOO_LARGE_MESSAGE = "That page is too long. Paste the text.";
 const UNREACHABLE_MESSAGE = "Couldn't reach that page. Check the link.";
 const UNREADABLE_MESSAGE = "Couldn't read that page. Paste the text.";
@@ -211,15 +221,24 @@ export function setPageDepsForTests(next: PageDeps | null): void {
 function inflate(body: Buffer, encoding: string): Buffer {
   const enc = encoding.toLowerCase().trim();
   if (!enc || enc === "identity") return body;
-  if (enc === "gzip" || enc === "x-gzip") return zlib.gunzipSync(body);
-  if (enc === "deflate") {
-    try {
-      return zlib.inflateSync(body);
-    } catch {
-      return zlib.inflateRawSync(body);
+  const options = { maxOutputLength: URL_MAX_BYTES };
+  try {
+    if (enc === "gzip" || enc === "x-gzip") return zlib.gunzipSync(body, options);
+    if (enc === "deflate") {
+      try {
+        return zlib.inflateSync(body, options);
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "Z_DATA_ERROR") throw error;
+        return zlib.inflateRawSync(body, options);
+      }
     }
+    if (enc === "br") return zlib.brotliDecompressSync(body, options);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ERR_BUFFER_TOO_LARGE") {
+      throw new PublicUrlError("URL_TOO_LARGE", TOO_LARGE_MESSAGE);
+    }
+    throw error;
   }
-  if (enc === "br") return zlib.brotliDecompressSync(body);
   throw new PublicUrlError("URL_UNSUPPORTED", UNSUPPORTED_MESSAGE);
 }
 
@@ -483,7 +502,7 @@ export async function readPublicUrl(
         if (!page.text.trim()) {
           throw new PublicUrlError("URL_EMPTY", "No readable text. Paste it instead.");
         }
-        if (page.html !== null && (isFrontendChrome(page.text) || BROWSER_CHALLENGE.test(page.text.trim()))) {
+        if (page.html !== null && isReaderInterstitial(page.text)) {
           throw new PublicUrlError("URL_EMPTY", CHROME_MESSAGE);
         }
         return { text: page.text, title: null };
