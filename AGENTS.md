@@ -1718,6 +1718,17 @@ NEXT_PUBLIC_APP_URL=https://your-domain.com
 STORAGE_PATH=./data/storage # Dev only — ignored when R2 is configured
 ```
 
+## Reader usage
+
+`src/lib/billing/reader-usage.ts` reserves one server-sized chunk at a time.
+Only `reserved` starts synthesis. Renew a slow call before its TTS lease
+expires. Commit valid audio with its measured seconds before delivery;
+release in `finally`, including on silence, failure or cancellation. Never
+synthesize again for `generated` or `pending`. Stable session/chunk IDs
+must identify immutable ranges, never page text or URLs. `monthlyUsage.hours`
+counts completed books and generated chunks. Active holds reduce admission
+capacity only. Propagate usage errors; never substitute zero.
+
 ## Schema
 
 `src/lib/tts/schema-migrate.ts` → `ensureTtsJobColumns()` runs on request paths

@@ -9,7 +9,7 @@ import {
 } from "@/lib/billing/plans";
 import type { SubscriptionState } from "@/lib/billing/polar-events";
 import type { PaidPlanId } from "@/lib/billing/polar";
-import { takehomeCharsThisMonth } from "@/lib/billing/usage";
+import { monthlyCharacters } from "@/lib/billing/usage";
 
 const BILLING_COLUMNS = {
   plan_id: "TEXT",
@@ -29,7 +29,9 @@ const BILLING_COLUMNS = {
  * `month_key` makes a month's usage one indexed range read. Without it every
  * quota check scans a person's whole history.
  */
-const USAGE_COLUMNS = { month_key: "TEXT", job_id: "TEXT" };
+const USAGE_COLUMNS = {
+  month_key: "TEXT", job_id: "TEXT", reader_key: "TEXT", expires_at: "INTEGER",
+};
 
 /** `YYYY-MM` in UTC. One definition, so a quota and a read agree. */
 export function monthKey(now = new Date()): string {
@@ -61,6 +63,8 @@ async function migrateBillingSchema(): Promise<void> {
   await ensureTtsJobColumns();
   await ensureColumns("users", BILLING_COLUMNS);
   await ensureColumns("usage_logs", USAGE_COLUMNS);
+  await execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_reader_chunk
+    ON usage_logs (user_id, reader_key) WHERE reader_key IS NOT NULL`);
   await execute(`CREATE TABLE IF NOT EXISTS billing_events (event_id TEXT PRIMARY KEY)`);
   await execute(`CREATE TABLE IF NOT EXISTS billing_retired_subscriptions (subscription_id TEXT PRIMARY KEY)`);
   await execute(`CREATE INDEX IF NOT EXISTS idx_users_billing_customer ON users (billing_customer_id)`);
@@ -149,8 +153,11 @@ export async function getBillingCustomerIdNoMigrate(userId: string): Promise<str
 
 /** Hours this account has generated since the first of the month. */
 export async function monthlyUsage(userId: string, now = new Date()): Promise<UsageThisMonth> {
-  const chars = await takehomeCharsThisMonth(userId, now);
-  return { hours: audioHoursForChars(chars) };
+  const { generated, held } = await monthlyCharacters(userId, now);
+  return {
+    hours: audioHoursForChars(generated),
+    ...(held ? { reservedHours: audioHoursForChars(held) } : {}),
+  };
 }
 
 /** Whether any usage rows exist this month, for a usage display. */
