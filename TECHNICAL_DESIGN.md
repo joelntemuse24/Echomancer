@@ -583,6 +583,22 @@ Responses are `private, no-store`. Error JSON has only `code`: `VOICE_NOT_FOUND`
 (404), `VOICE_UNAVAILABLE` (503), `SYNTHESIS_FAILED` (502), or request errors
 (400, 401, 413). Never forward a companion credential or web cookie here.
 
+For shared seek, highlight, and billing boundaries, both the browser and web
+API import `readerPieceSpans(text)` from `src/lib/reader/pieces.ts`. Its array
+index is the piece index; each `{ start, end }` is a half-open UTF-16 range
+in the original text. Dispatch `text.slice(start, end)` independently so an
+oversized sentence does not delay its first playable piece. This uses the
+player sentence rules and the smaller of the Kokoro request ceiling and the
+minimum configured OmniVoice section size. Cut at whitespace if possible,
+never between UTF-16 surrogates. The worker checks the expanded pronunciation
+script again against the actual voice limit. An ordinary request still returns
+one MP3. A caller passing a longer sentence directly gets a single joined MP3.
+
+Treat the input as deliberate selection text: do not apply book furniture,
+link or affiliation removal. Validate each final MP3 by decoding mono PCM with
+ffmpeg. Reject silent or undecodable bytes before responding; the validation
+pass does not re-encode the audio or change the duration used for metering.
+
 The worker validates the exact listed voice or owned clone on every call. It
 applies account pronunciations after speech normalization and splits long
 sentences at provider limits. Kokoro uses the existing GPU hedge and only
