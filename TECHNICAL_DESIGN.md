@@ -571,6 +571,24 @@ and remaining hours only. DELETE `/api/reader/connection` disconnects
 the caller; Account lists and disconnects individual client families.
 The proxy never mints a web session for token or reader endpoints.
 
+### Reader sentence transport
+
+The browser sends the opening sentence to `POST /api/reader/sessions`
+with a random UUID `idempotencyKey`. Later sentences use POST to
+`/api/reader/sessions/[id]/seek` with `sentenceIndex`, UTF-16 `start` and
+`text`. Each request returns multipart/mixed: session metadata, audio
+metadata, MP3 and completion, or a terminal error. Each part declares its
+byte length. The browser schedules lookahead and can stop posting on pause.
+The worker receives the pinned catalog ID and the requested sentence at
+`/reader/synthesize`. DELETE stops the session. A new session supersedes
+the previous one on that connection. Admission uses the existing live TTS
+start budget, not the book creation budget.
+
+Session rows contain identifiers and stop state, never text. A retry can
+reuse a same-process audio copy for the playback grant lifetime (2 minutes).
+The browser retains buffered audio for seeking; if a different web process
+has no copy, it refuses to charge or synthesize the same index again.
+
 ## 5. Ownership guards
 
 ### `src/lib/auth/guard.ts`

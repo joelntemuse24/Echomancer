@@ -100,6 +100,13 @@ variables before a test file loads. Do not put the credentials back.
 
 ## Ownership model — read this first
 
+Reader sessions belong to one companion family, not a web cookie. Each
+sentence uses the same pinned catalog ID and a reservation keyed by session
+and sentence index. Commit measured, audible audio once before streaming it.
+Do not put reader text in the library, logs or the shared book cache. The
+browser holds played sentences for replay; the web process only holds a
+short, private retry copy.
+
 `/auth/companion` uses browser sign-in for consent only. Set
 `COMPANION_EXTENSION_IDS` to the approved Chrome and Edge extension IDs,
 comma-separated. Empty disables new connections. Never use a wildcard.
