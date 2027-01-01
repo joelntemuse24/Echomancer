@@ -46,7 +46,7 @@ function selected(doc: Document): Passage | null {
 
 function visible(element: Element) {
   const style = element.ownerDocument.defaultView!.getComputedStyle(element);
-  return !element.matches('[hidden],[inert],[aria-hidden="true" i],details:not([open]) > :not(summary)') &&
+  return !element.matches('[hidden],[inert],[aria-hidden="true" i]') &&
     style.display !== "none" && style.visibility === "visible" && style.opacity !== "0" &&
     style.contentVisibility !== "hidden";
 }
@@ -68,10 +68,14 @@ function article(doc: Document): Passage | null {
   const sources: Text[] = [];
   function prepare(original: Element, clone: Element) {
     clone.removeAttribute("data-sonalit-source");
+    // A closed disclosure renders only its first direct summary, not even bare text.
+    const closed = original.matches("details:not([open])");
+    const summary = closed ? original.querySelector(":scope > summary") : null;
     const children = Array.from(clone.childNodes);
     original.childNodes.forEach((child, i) => {
       const target = children[i]!;
-      if (child.nodeType === Node.ELEMENT_NODE) {
+      if (closed && child !== summary) target.remove();
+      else if (child.nodeType === Node.ELEMENT_NODE) {
         if (excluded(child as Element)) target.remove();
         else prepare(child as Element, target as Element);
       } else if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim()) {
@@ -115,7 +119,7 @@ function article(doc: Document): Passage | null {
       }
       return;
     }
-    const block = BLOCK_TAGS.has(el.localName) || el.matches("h1,h2,h3,h4,h5,h6,blockquote,hr");
+    const block = BLOCK_TAGS.has(el.localName) || el.matches("h1,h2,h3,h4,h5,h6,blockquote,hr,details,summary");
     if (block) space = "\n\n";
     if (el.matches("br,td,th")) space ||= " ";
     for (const child of el.childNodes) {
@@ -134,27 +138,25 @@ function article(doc: Document): Passage | null {
   return runs.length ? bindPassage(doc, region ? "article" : "fallback", text, runs) : null;
 }
 
-function* documents(doc: Document): Generator<Document> {
-  const active = doc.activeElement;
-  const frames = Array.from(doc.querySelectorAll("iframe"));
-  if (active?.localName === "iframe") {
-    const frame = active as HTMLIFrameElement;
-    if (!visible(frame) || !frame.contentDocument) return;
-    yield* documents(frame.contentDocument);
+function visibleFrame(frame: Element) {
+  for (let el: Element | null = frame; el; el = el.parentElement) {
+    if (!visible(el)) return false;
+    const parent: Element | null = el.parentElement;
+    if (parent?.matches("details:not([open])") && parent.querySelector(":scope > summary") !== el) return false;
   }
-  yield doc;
-  for (const frame of frames) {
-    if (active !== frame && visible(frame) && frame.contentDocument) yield* documents(frame.contentDocument);
-  }
+  return true;
 }
 
 /** Invoke synchronously on user intent, before moving focus to the player. */
 export function extractHtml(doc: Document): Passage | null {
-  if (doc.activeElement?.localName === "iframe" && !(doc.activeElement as HTMLIFrameElement).contentDocument) return null;
-  for (const source of documents(doc)) {
-    if (source.activeElement?.matches('input[type="password" i]')) return null;
-    const passage = selected(source);
-    if (passage) return passage;
+  // Inactive frames keep their own selections even after focus has moved away.
+  let source = doc;
+  while (source.activeElement?.localName === "iframe") {
+    const frame = source.activeElement as HTMLIFrameElement;
+    if (!visibleFrame(frame)) return article(doc);
+    if (!frame.contentDocument) return null;
+    source = frame.contentDocument;
   }
-  return article(doc);
+  if (source.activeElement?.matches('input[type="password" i]')) return null;
+  return selected(source) ?? article(doc);
 }
