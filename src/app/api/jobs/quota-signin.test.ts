@@ -1,3 +1,5 @@
+import { CHARS_PER_AUDIO_HOUR, PLANS } from "@/lib/billing/plans";
+import { completeReaderChunk, reserveReaderChunk } from "@/lib/billing/reader-usage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { POST } from "@/app/api/jobs/route";
 import { execute, queryOne } from "@/lib/turso";
@@ -143,4 +145,24 @@ describe("quota uses the stored upload size", () => {
     );
     expect(Number(row?.n)).toBe(0);
   });
+});
+
+it("refuses book creation while reader quota is held and after it is generated", async () => {
+  const userId = SIGNED_IN_A;
+  const pdfStoragePath = await seedUpload({ id: UPLOAD_ID_A, userId, text: "Reading. ".repeat(100) });
+  const result = await reserveReaderChunk({
+    userId, sessionId: "session", chunkId: "chunk", chars: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR,
+  });
+  if (result.status !== "reserved") throw new Error(result.status);
+  async function attempt() {
+    const response = await POST(await buildRequest("/api/jobs", {
+      userId, body: { mode: "stock", jobKind: "takehome", pdfStoragePath, bookTitle: "Over quota" },
+    }));
+    expect(response.status).toBe(402);
+    expect((await response.json()).code).toBe("PLAN_HOURS_EXHAUSTED");
+  }
+  await attempt();
+  await completeReaderChunk(result.reservation, 10);
+  await attempt();
+  expect(await queryOne(`SELECT COUNT(*) AS n FROM jobs`)).toEqual({ n: 0 });
 });
