@@ -1,6 +1,7 @@
 import { AppError } from "@/lib/errors";
 import { resolvePinnedReadingVoice } from "@/lib/reader/voice";
-import { normalizeSourceText } from "@/lib/source-text";
+import { expandTypographicLigatures } from "@/lib/ligatures";
+import { splitReaderSpeech } from "@/lib/reader/pieces";
 import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
 import { resolveDeliverySettings } from "@/lib/tts/delivery-settings";
 import { id3v2TotalBytes } from "@/lib/tts/id3-size";
@@ -11,7 +12,7 @@ import {
   releaseKokoroLocalOpenerSlot, synthesizeKokoroLocalOpener,
 } from "@/lib/tts/kokoro-local-opener";
 import { mp3DurationSeconds, mp3FrameAt, xingFrameCount } from "@/lib/tts/mp3-duration";
-import { narrationScriptForSynthesis, omnivoiceSpokenSection } from "@/lib/tts/narration-script";
+import { narrationScriptForSynthesis } from "@/lib/tts/narration-script";
 import { normalizeNumbersAndAbbreviations } from "@/lib/tts/normalize-speakable";
 import { ensureOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
 import { applyPronunciationDictionary, listPronunciationEntries } from "@/lib/tts/pronunciation-dict";
@@ -23,10 +24,9 @@ import {
 } from "@/lib/tts/providers/kokoro-gpu";
 import { synthesizeOmniVoice } from "@/lib/tts/providers/omnivoice";
 import { omnivoiceSectionChars } from "@/lib/tts/providers/omnivoice-config";
-import { splitSowellText } from "@/lib/tts/providers/sowell";
 import { masterSectionBuffer, shouldSectionMaster } from "@/lib/tts/section-master";
 import { isKokoroCpuProvider, KOKORO_CPU_REQUEST_MAX_CHARS } from "@/lib/tts/section-size";
-import { toSpeakableText } from "@/lib/tts/speakable-text";
+import { decodeMonoPcm } from "@/lib/tts/section-squeak-guard";
 import type { SynthesizeInput, SynthesizeResult, TtsProviderAdapter } from "@/lib/tts/types";
 
 async function speakStock(adapter: TtsProviderAdapter, input: SynthesizeInput & { signal: AbortSignal }) {
@@ -101,13 +101,14 @@ export async function synthesizeReaderSentence(input: {
     resolvePinnedReadingVoice(userId, catalogVoiceId), listPronunciationEntries(userId),
   ]);
   signal.throwIfAborted();
-  const source = normalizeSourceText(input.text) || input.text.trim();
+  // A selection is already the intended content. Book cleanup can delete an
+  // address, a link or an affiliation even when the rest survives.
+  const source = expandTypographicLigatures(input.text.replace(/\r\n?/g, "\n")).trim();
   const delivery = resolveDeliverySettings(source);
-  // Book cleanup can classify a deliberate one-word selection as furniture.
-  const speakable = toSpeakableText(source, delivery) || source;
-  const script = providerPin
-    ? omnivoiceSpokenSection(speakable)
-    : narrationScriptForSynthesis(normalizeNumbersAndAbbreviations(speakable), voice.provider, delivery);
+  const normalized = source.split(/((?:https?:\/\/|www\.)\S+|(?<!\S)\S+@\S+)/gi)
+    .map((part, index) => index % 2 ? part : normalizeNumbersAndAbbreviations(part))
+    .join("");
+  const script = providerPin ? normalized : narrationScriptForSynthesis(normalized, voice.provider, delivery);
   const spoken = applyPronunciationDictionary(script, entries);
   if (!spoken.trim()) throw new AppError("NO_TEXT", "No readable text.", 400);
 
@@ -122,7 +123,7 @@ export async function synthesizeReaderSentence(input: {
     : isKokoroCpuProvider(voice.provider) ? KOKORO_CPU_REQUEST_MAX_CHARS : voice.maxCharsPerRequest;
   const parts: Buffer[] = [];
   let durationSeconds = 0;
-  for (const text of splitSowellText(spoken, max)) {
+  for (const text of splitReaderSpeech(spoken, max)) {
     signal.throwIfAborted();
     const request = {
       text, voiceId, catalogVoiceId, language: voice.locale, model: voice.model, signal,
@@ -136,6 +137,14 @@ export async function synthesizeReaderSentence(input: {
     signal.throwIfAborted();
     const seconds = audio && mp3DurationSeconds(audio);
     if (!audio || !seconds || isEmptyOrSilentAudio(audio)) throw new Error("Invalid reader audio");
+    // Encoded silence still has valid headers, duration and nonzero bytes.
+    // Decode only for validation; deliver the original MP3 unchanged.
+    const pcm = await decodeMonoPcm(audio);
+    signal.throwIfAborted();
+    // One signed 16-bit PCM step, expressed in the decoder’s float scale.
+    if (!pcm.some((sample) => Number.isFinite(sample) && Math.abs(sample) >= 1 / 32768)) {
+      throw new Error("Silent reader audio");
+    }
     parts.push(audio);
     durationSeconds += seconds;
   }
