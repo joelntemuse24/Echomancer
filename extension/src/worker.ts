@@ -30,8 +30,17 @@ runtime.onInstalled.addListener(({ reason }) => {
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "read" && tab?.id !== undefined) void send(tab.id, { capture: "selection" });
 });
+async function readPdf(tab: chrome.tabs.Tab) {
+  if (!tab.url || !/^(https?|file):/.test(tab.url)) return false;
+  const fileAccess = !tab.url.startsWith("file:") || await chrome.extension.isAllowedFileSchemeAccess();
+  const { speed = 1 } = await local.get<{ speed?: number }>("speed");
+  return player("pdf", { url: tab.url, fileAccess, key: crypto.randomUUID(), id: crypto.randomUUID(), title: "PDF", speed });
+}
+
 chrome.commands.onCommand.addListener((name, tab) => {
-  if (name === "read" && tab?.id !== undefined) void send(tab.id, { capture: "page" });
+  if (name !== "read" || tab?.id === undefined) return;
+  if (tab.url && /\.pdf(?:[?#]|$)/i.test(tab.url)) void readPdf(tab);
+  else void send(tab.id, { capture: "page" });
 });
 
 async function handle(message: Record<string, unknown>, sender: chrome.runtime.MessageSender) {
@@ -39,6 +48,14 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
   const { action, value } = message;
   const popup = sender.url === runtime.getURL("popup.html");
   const audio = sender.url === audioUrl;
+  if (popup && action === "pdf") {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || tab.id !== message.tabId) return false;
+    return readPdf(tab);
+  }
+  if (popup && typeof action === "string" && ["previous", "next", "toggle", "stop", "retry"].includes(action)) {
+    return player(action);
+  }
   if (action === "token" && (audio || popup)) return token(typeof message.rejected === "string" ? message.rejected : undefined);
   if (audio && action === "state") {
     await session.set({ state: value });

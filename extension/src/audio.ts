@@ -3,11 +3,13 @@ import { assignPlaybackRate } from "../../src/lib/player/playback-speed";
 import { installMediaSessionActions } from "../../src/lib/player/media-session";
 import { parts } from "./multipart";
 import { request } from "./api";
+import { extractPdf, PdfError } from "./pdf";
 
 type Source = { key: string; id: string; text: string; title: string; speed: number };
 type Clip = { blob: Blob; seconds: number };
 const media = navigator.mediaSession;
 let active: Read | undefined;
+let documentRead: AbortController | undefined;
 const publish = (value: object | null) => chrome.runtime.sendMessage({ action: "state", value });
 
 class Read {
@@ -23,11 +25,16 @@ class Read {
   loadingIndex?: number;
   latency = 0;
   failed?: { index: number; reason: string };
+  pages?: ReturnType<typeof extractPdf>;
+  gettingPage = false;
+  advanceOnPage = false;
+  afterFirstPlay?: () => void;
+
   constructor(public source: Source) {
     this.spans = sentenceSpans(source.text);
     this.audio.onended = () => this.jump(1);
     this.audio.ontimeupdate = () => this.fill();
-    this.audio.onplaying = () => { this.report(); this.fill(); };
+    this.audio.onplaying = () => { this.afterFirstPlay?.(); this.afterFirstPlay = undefined; this.report(); this.fill(); };
     this.audio.onwaiting = () => this.report();
     this.audio.onerror = () => this.fail("Could not play this sentence.");
   }
@@ -48,6 +55,8 @@ class Read {
   }
   async stop(replacing = false) {
     active = undefined;
+    documentRead?.abort();
+    void this.pages?.return(undefined);
     this.pending?.abort();
     this.release();
     this.clips.clear();
@@ -84,8 +93,36 @@ class Read {
     this.report();
     this.fill();
   }
+  async appendPage() {
+    if (!this.pages || this.gettingPage || active !== this) return;
+    this.gettingPage = true;
+    try {
+      const page = await this.pages.next();
+      if (active !== this) return;
+      if (page.done) this.pages = undefined;
+      else {
+        const offset = this.source.text.length + 2;
+        this.source.text += "\n\n" + page.value.text;
+        for (const span of sentenceSpans(page.value.text)) {
+          this.spans.push({ start: span.start + offset, end: span.end + offset });
+        }
+      }
+      this.gettingPage = false;
+      if (this.advanceOnPage) this.jump(1);
+      else this.fill();
+    } catch {
+      if (active === this) this.fail("Could not read the next PDF page.");
+    }
+  }
+
   jump(delta: number) {
     const next = Math.max(0, this.index + delta);
+    this.advanceOnPage = false;
+    if (!this.spans[next] && this.pages) {
+      this.advanceOnPage = true;
+      void this.appendPage();
+      return;
+    }
     if (!this.spans[next]) return void this.stop();
     if (!this.session && next !== 0) return;
     if (this.session && this.loadingIndex !== next && !this.clips.has(next)) {
@@ -101,7 +138,10 @@ class Read {
     let i = this.index;
     let ahead = -this.audio.currentTime;
     while (this.clips.has(i)) ahead += this.clips.get(i++)!.seconds;
-    if (!this.spans[i]) return;
+    if (!this.spans[i]) {
+      if (!this.afterFirstPlay && this.clips.has(this.index)) void this.appendPage();
+      return;
+    }
     if (this.failed?.index === i) {
       if (i === this.index) {
         const { reason } = this.failed;
@@ -163,14 +203,37 @@ installMediaSessionActions({
 }, { chapterSkip: true, skipSeconds: 10 });
 media.setActionHandler("stop", () => void active?.stop());
 
+async function startPdf(message: Source & { url: string; fileAccess: boolean }) {
+  documentRead?.abort();
+  void active?.stop(true);
+  const controller = documentRead = new AbortController();
+  const pages = extractPdf(message.url, { signal: controller.signal, hasFileAccess: async () => message.fileAccess });
+  const { title, key, id, speed } = message;
+  try {
+    const first = await pages.next();
+    if (controller.signal.aborted || first.done) return;
+    const read = active = new Read({ title, key, id, speed, text: first.value.text });
+    read.pages = pages;
+    read.afterFirstPlay = () => void read.appendPage();
+    read.play();
+  } catch (error) {
+    if (!controller.signal.aborted) void publish({ id, title, paused: true, speed, sentence: "", voice: "",
+      error: error instanceof PdfError ? error.message : "Could not read the PDF." });
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id || sender.tab || message?.target !== "audio") return;
   const { command } = message;
-  if (command === "read") {
+  if (command === "pdf") {
+    void startPdf(message);
+  } else if (command === "read") {
+    documentRead?.abort();
     void active?.stop(true);
     active = new Read(message);
     active.play();
   } else if (command === "stop") {
+    documentRead?.abort();
     void (active?.stop() ?? publish(null)).then(() => reply(true));
     return true;
   } else if (active) {

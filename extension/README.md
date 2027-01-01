@@ -35,11 +35,13 @@ keeps playback running during navigation. All code ships locally.
 
 ## Integration
 
-The HTML entry is `capture` in `content.ts`. A separate PDF change should
-route an explicit toolbar action in `popup.ts` before the unavailable-page
-notice, obtain PDF text locally and reuse the worker's `player("read", ...)`
-contract with a local display title. Do not send the URL to speech. There is
-no PDF worker or file permission in this bundle.
+The toolbar or shortcut can open `.pdf` tabs. The service worker supplies
+the active tab URL only to the offscreen document. The local PDF.js worker
+reads the first page with text at or after `#page=N`, then advances once
+audio starts. The toolbar provides controls on restricted viewer pages.
+File access is optional: enable Allow access to file URLs in extension
+settings for local PDFs. If the document cannot be opened, the upload link
+opens Sonalit; it does not transfer the PDF automatically.
 
 The offscreen document owns the active text and in-memory audio clips. The
 worker keeps a current-sentence snapshot in session storage for new tabs, not

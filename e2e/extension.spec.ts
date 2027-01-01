@@ -27,6 +27,10 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   test.setTimeout(90000);
   const sent: string[] = [];
   const server = createServer(async (req, res) => {
+    if (req.url === "/text.pdf") {
+      res.setHeader("Content-Type", "application/pdf");
+      return res.end(readFileSync("extension/fixtures/text.pdf"));
+    }
     if (!req.url?.startsWith("/api/")) {
       res.setHeader("Content-Type", "text/html");
       return res.end("<title>Fixture</title><main><p>Only. Next sentence.</p></main>");
@@ -108,6 +112,19 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await popup.goto(worker.url().replace("worker.js", "popup.html"));
     await popup.locator("#restore").click();
     await expect(dock).toBeVisible();
+    await page.bringToFront();
+    await page.goto(origin + "/text.pdf", { waitUntil: "commit" });
+    expect(sent).toHaveLength(3);
+    // Invoke the same trusted popup message while the PDF tab is active.
+    const started = await popup.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      return chrome.runtime.sendMessage({ action: "pdf", tabId: tab?.id });
+    });
+    expect(started).toBe(true);
+    await expect.poll(() => sent.slice(3)).toEqual(["We crossed the international border.", "Then we went home."]);
+    await expect(popup.locator("#sentence")).toContainText("We crossed");
+    await popup.evaluate(() => chrome.runtime.sendMessage({ action: "stop" }));
+    await expect.poll(() => sent.at(-1)).toBe("stop");
   } finally {
     await context.close();
     server.close();
