@@ -126,6 +126,28 @@ it("flushes metadata before worker audio and aborts synthesis on stop", async ()
 });
 
 
+it("retries a lost opening sentence via seek at its offset after leading whitespace", async () => {
+  const selection = "  \n Hello.";
+  const text = selection.trimStart();
+  const start = selection.length - text.length;
+  const lost = await POST(await buildRequest(path, { headers, body: { idempotencyKey: randomUUID(), start, text } }));
+  const reader = lost.body!.getReader();
+  let metadata = "";
+  while (!metadata.includes('"sessionId"')) metadata += new TextDecoder().decode((await reader.read()).value);
+  const id = sessionId(metadata);
+  await vi.waitFor(async () => expect(await query("SELECT session_id FROM reader_retries")).toEqual([{ session_id: id }]));
+  await reader.cancel();
+  const replay = await seek(await buildRequest(`${path}/${id}/seek`, {
+    headers, body: { sentenceIndex: 0, start, text },
+  }), routeParams({ id }));
+  const raw = Buffer.from(await replay.arrayBuffer());
+  expect(raw.includes(audio)).toBe(true);
+  expect(raw.toString()).toContain('"start":4,"end":10');
+  expect(raw.toString()).toContain('"type":"completed"');
+  expect(worker).toHaveBeenCalledTimes(1);
+  expect((await monthlyUsage(userId)).hours).toBe(audioHoursForChars(text.length));
+});
+
 it("replays a lost partial response on a fresh instance at the original UTF-16 offsets", async () => {
   await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 6 });
   const body = { idempotencyKey: randomUUID(), start: 41, text: "Hello\u{1F600} world" };
