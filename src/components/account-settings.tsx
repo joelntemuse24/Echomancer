@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ReadingVoiceSetting } from "@/components/reading-voice-setting";
 import { AuthControls } from "@/components/auth-controls";
+import { ConnectedClients } from "@/components/connected-clients";
 import { CloneAccountList } from "@/components/clone-account-list";
 import { BillingButton } from "@/components/pricing-actions";
 import { DarkModeToggle } from "@/components/dark-mode-toggle";
@@ -55,6 +56,8 @@ export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
       <ReadingVoiceSetting key={catalogRevision} />
 
       <CloneAccountList onChange={() => setCatalogRevision((n) => n + 1)} />
+
+      <ConnectedClients />
 
       <DarkModeToggle className="flex w-full items-center justify-between text-sm text-foreground" />
 

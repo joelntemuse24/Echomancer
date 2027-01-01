@@ -549,6 +549,28 @@ Matcher skips Next static assets, favicon, and `/.well-known/` so `assetlinks.js
 
 ---
 
+### Companion connections
+
+`/auth/companion` accepts `client_id`, `redirect_uri`, `code_challenge`,
+`code_challenge_method=S256` and `state`. Only IDs listed in
+`COMPANION_EXTENSION_IDS` and the exact `https://<id>.chromiumapp.org/`
+callback are valid. Browser consent requires sign-in, a confirmed default
+voice, and a same-origin POST. The extension checks the returned state.
+The code uses the Android handoff lifetime (two minutes), but a separate
+table and purpose. The companion tables are created on first use.
+
+POST JSON to `/api/auth/companion/token` from the extension context with
+`grantType: authorization_code`, `code`, `clientId`, `redirectUri`, `state`
+and `verifier`, or `grantType: refresh_token` and `refreshToken`. The
+response has `accessToken`, `refreshToken` and `expiresIn` in seconds.
+Access lasts 15 minutes (email login lifetime). Rotation replaces both
+tokens without extending the original 365-day session lifetime. Store only
+hashes on the server. Serialize refreshes: reusing a spent refresh token
+revokes that connection. GET `/api/reader/me` returns the display voice
+and remaining hours only. DELETE `/api/reader/connection` disconnects
+the caller; Account lists and disconnects individual client families.
+The proxy never mints a web session for token or reader endpoints.
+
 ## 5. Ownership guards
 
 ### `src/lib/auth/guard.ts`
