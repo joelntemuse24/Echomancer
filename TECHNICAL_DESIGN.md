@@ -980,6 +980,29 @@ entity decoding means a page copied as HTML cannot be read as “amp”.
 `@handle` mentions are dropped after the address rules, so an email never
 loses its local part.
 
+**Browser HTML extraction (Phase 1 library).**
+
+`extension/src/extract-html.ts` exports `extractHtml(document): Passage | null`.
+No listeners or page reads at import. Invoke before the trigger takes focus.
+A null result means ask for a selection. `mode` is `selection`, `article` or
+`fallback`. Native selection text preserves Chromium paragraph breaks, including
+in the visible, focused same-origin frame chain. Inactive frames may retain stale
+selections and are ignored. Closed details expose only their first direct summary.
+A focused password input blocks extraction. Selected
+plain input text has no DOM ranges. Whole-page extraction uses the top document
+only, filtering the clone against live computed styles and shared `html-rules`
+before Readability. Only the detached clone gets source markers. A short or
+unscorable page uses visible main/article/body content. No URL fetch or storage.
+
+Keep `Passage` in the content script. Send only `text` to the reader; leave
+normalization to the server. `ranges(start, end)` and `highlight(start, end)`
+use half-open original UTF-16 offsets. Unmapped text (e.g. a document title)
+returns no ranges; `highlight` returns false when unavailable. CSS highlights
+use a constructed stylesheet, never wrapping live text. URL changes, pagehide
+or removal of the highlighted text retire the mapping without affecting audio.
+Call `dispose()` on stop/replacement and release the passage. Browser tests
+bundle the library locally and intercept fixture requests in Playwright.
+
 **One pass for every source.** `normalizeSourceText` (`src/lib/source-text.ts`)
 is the single paragraph pass. `normalizeExtractedText` (document extract),
 `POST /api/text/upload` (paste or fetched page), and `readPublicUrl` all call

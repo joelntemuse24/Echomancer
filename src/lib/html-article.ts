@@ -12,6 +12,7 @@
  * as the fallback for pages Readability cannot score.
  */
 
+import { MIN_ARTICLE_CHARS } from "@/lib/html-rules";
 import type { BookBlock } from "@/lib/blocks";
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
@@ -19,9 +20,6 @@ import { decodeHtmlEntities, normalizePageText } from "@/lib/html-entities";
 import { htmlRegionToBlocks } from "@/lib/html-blocks";
 
 export { decodeHtmlEntities, normalizePageText } from "@/lib/html-entities";
-
-/** Below this many characters Readability's answer is not worth trusting. */
-const MIN_ARTICLE_CHARS = 250;
 
 export type HtmlArticle = {
   title: string | null;
