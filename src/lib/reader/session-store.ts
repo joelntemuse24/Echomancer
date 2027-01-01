@@ -1,7 +1,8 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { PLAYBACK_GRANT_TTL_MS } from "@/lib/auth/playback-grant";
 import { getSessionSecret } from "@/lib/auth/session";
-import { executeBatch, getTursoClient, queryOne } from "@/lib/turso";
+import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
+import { execute, executeBatch, getTursoClient, queryOne } from "@/lib/turso";
 import type { ReaderReservation } from "@/lib/billing/reader-usage";
 import type { ReaderAudio } from "./multipart";
 import { cancelLocalSession } from "./active";
@@ -42,7 +43,18 @@ CREATE TABLE IF NOT EXISTS reader_prefix_retries (
   expires_at INTEGER NOT NULL,
   PRIMARY KEY(session_id, sentence_index, source_offset)
 );
-CREATE INDEX IF NOT EXISTS reader_prefix_expiry ON reader_prefix_retries(expires_at);`;
+CREATE INDEX IF NOT EXISTS reader_prefix_expiry ON reader_prefix_retries(expires_at);
+CREATE TABLE IF NOT EXISTS reader_range_receipts (
+  session_id TEXT NOT NULL REFERENCES reader_sessions(id) ON DELETE CASCADE,
+  sentence_index INTEGER NOT NULL,
+  source_offset INTEGER NOT NULL,
+  chars INTEGER NOT NULL,
+  admitted INTEGER NOT NULL,
+  proof TEXT NOT NULL,
+  repair_token TEXT,
+  repair_until INTEGER,
+  PRIMARY KEY(session_id, sentence_index, source_offset)
+);`;
 let initialized: ReturnType<typeof getTursoClient> | undefined;
 
 async function ensureTables() {
@@ -62,7 +74,7 @@ export async function openSession(client: ReaderClient, key: string) {
   const voice = (await getReadingVoice(client.userId)) ?? DEFAULT_VOICE_ID;
   // The first insert pins the voice. A replay must not stop a newer read.
   const id = randomUUID();
-  const [, stopped, , , result] = await executeBatch([
+  const [, stopped, , , , result] = await executeBatch([
     { sql: `INSERT INTO reader_sessions (id, family_id, request_key, voice_id)
             SELECT ?, family_id, ?, ? FROM companion_families WHERE family_id = ? AND user_id = ?
             AND expires_at > ${nowMs} ON CONFLICT(family_id, request_key) DO NOTHING`,
@@ -73,6 +85,8 @@ export async function openSession(client: ReaderClient, key: string) {
     { sql: `DELETE FROM reader_retries WHERE session_id IN
             (SELECT id FROM reader_sessions WHERE family_id = ? AND stopped = 1)`, args: [client.familyId] },
     { sql: `DELETE FROM reader_prefix_retries WHERE session_id IN
+            (SELECT id FROM reader_sessions WHERE family_id = ? AND stopped = 1)`, args: [client.familyId] },
+    { sql: `DELETE FROM reader_range_receipts WHERE session_id IN
             (SELECT id FROM reader_sessions WHERE family_id = ? AND stopped = 1)`, args: [client.familyId] },
     { sql: `SELECT id, voice_id, stopped FROM reader_sessions WHERE family_id = ? AND request_key = ?`,
       args: [client.familyId, key] },
@@ -100,6 +114,8 @@ export async function markStopped(client: ReaderClient, id: string) {
       args: [id, client.familyId, client.userId] },
     { sql: `DELETE FROM reader_retries WHERE session_id = ? AND changes() = 1`, args: [id] },
     { sql: `DELETE FROM reader_prefix_retries WHERE session_id = ? AND EXISTS
+            (SELECT 1 ${liveSession} AND s.stopped = 1)`, args: [id, id, client.familyId, client.userId] },
+    { sql: `DELETE FROM reader_range_receipts WHERE session_id = ? AND EXISTS
             (SELECT 1 ${liveSession} AND s.stopped = 1)`, args: [id, id, client.familyId, client.userId] },
   ]);
   if (!stopped?.rowsAffected) return false;
@@ -192,6 +208,54 @@ export async function retryAudio(key: SentenceKey, offset: number) {
     mimeType: "audio/mpeg", chars: row.chars, admitted: row.admitted };
 }
 
+// A receipt outlives the MP3 only while the session is live. Its MAC covers
+// the original unsliced fingerprint (including start) and exact paid bounds.
+function rangeProof(key: SentenceKey, offset: number, chars: number, admitted: number) {
+  return createHmac("sha256", getSessionSecret()).update(JSON.stringify([
+    "reader-range-v1", key.userId, key.familyId, key.sessionId, key.index, key.digest, offset, chars, admitted,
+  ])).digest("base64url");
+}
+
+type Receipt = { chars: number; admitted: number; proof: string };
+export type Repair = Receipt & { token: string; key: SentenceKey; offset: number };
+
+function paidRange(key: SentenceKey, offset: number) {
+  return {
+    sql: `session_id = ? AND sentence_index = ? AND source_offset = ?
+      AND EXISTS (SELECT 1 ${liveSession} AND s.stopped = 0)
+      AND EXISTS (SELECT 1 FROM usage_logs WHERE user_id = ? AND reader_key = ?
+        AND action = 'reader_generated' AND chars_processed = reader_range_receipts.chars)`,
+    args: [key.sessionId, key.index, offset, key.sessionId, key.familyId, key.userId,
+      key.userId, JSON.stringify([key.sessionId, readerChunkId(key.index, offset)])],
+  };
+}
+
+export async function claimRepair(key: SentenceKey, offset: number, limit: number, prefix: boolean) {
+  const range = paidRange(key, offset);
+  const receipt = await queryOne<Receipt>(`SELECT chars, admitted, proof FROM reader_range_receipts
+    WHERE ${range.sql}`, range.args);
+  if (!receipt) return null;
+  const { chars, admitted, proof } = receipt;
+  if (chars <= 0 || offset + chars > admitted || admitted > limit || (!prefix && chars !== admitted) ||
+      proof !== rangeProof(key, offset, chars, admitted)) return null;
+  const token = randomUUID();
+  const result = await execute(`UPDATE reader_range_receipts SET repair_token = ?, repair_until = unixepoch() + ?
+    WHERE ${range.sql} AND proof = ? AND (repair_until IS NULL OR repair_until <= unixepoch())`,
+    [token, LEASE_TTL_SECONDS, ...range.args, proof]);
+  return result.rowsAffected ? { ...receipt, token, key, offset } : "pending";
+}
+
+// Fence publication against a newer repair, a stopped session or a revoked
+// family. Repaired bytes go straight to this response, never back to storage.
+export async function checkRepair(repair: Repair, finish: boolean) {
+  const range = paidRange(repair.key, repair.offset);
+  const update = finish ? "repair_token = NULL, repair_until = NULL" : "repair_until = unixepoch() + ?";
+  const result = await execute(`UPDATE reader_range_receipts SET ${update}
+    WHERE ${range.sql} AND proof = ? AND repair_token = ? AND repair_until > unixepoch()`,
+    [...(finish ? [] : [LEASE_TTL_SECONDS]), ...range.args, repair.proof, repair.token]);
+  return result.rowsAffected === 1;
+}
+
 // Split the hold in place: move its key to the next offset, then insert the
 // charge at the old key. The token, expiry and admission month stay with the
 // suffix. The last part converts the hold itself, as for a single response.
@@ -228,6 +292,9 @@ export async function commitAudio(key: SentenceKey, reservation: ReaderReservati
               audio, duration_seconds, chars, expires_at)
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${nowMs} + ? WHERE changes() = 1`, args: [offset, admitted, ...copy],
     },
+    { sql: `INSERT INTO reader_range_receipts (session_id, sentence_index, source_offset, chars, admitted, proof)
+            SELECT ?, ?, ?, ?, ?, ? WHERE changes() = 1`,
+      args: [key.sessionId, key.index, offset, chars, admitted, rangeProof(key, offset, chars, admitted)] },
     ...(offset ? [{
       sql: `UPDATE reader_prefix_retries SET expires_at = ${nowMs} + ?
             WHERE session_id = ? AND sentence_index = ? AND fingerprint = ? AND changes() = 1`,

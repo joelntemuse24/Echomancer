@@ -441,3 +441,15 @@ CREATE TABLE IF NOT EXISTS reader_prefix_retries (
   PRIMARY KEY(session_id, sentence_index, source_offset)
 );
 CREATE INDEX IF NOT EXISTS reader_prefix_expiry ON reader_prefix_retries(expires_at);
+
+CREATE TABLE IF NOT EXISTS reader_range_receipts (
+  session_id TEXT NOT NULL REFERENCES reader_sessions(id) ON DELETE CASCADE,
+  sentence_index INTEGER NOT NULL,
+  source_offset INTEGER NOT NULL,
+  chars INTEGER NOT NULL,
+  admitted INTEGER NOT NULL,
+  proof TEXT NOT NULL,
+  repair_token TEXT,
+  repair_until INTEGER,
+  PRIMARY KEY(session_id, sentence_index, source_offset)
+);

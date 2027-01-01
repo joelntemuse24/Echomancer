@@ -599,7 +599,7 @@ same family, session, sentence index and keyed fingerprint of start and text.
 Expiration is enforced on read. The VM drain sweeps expired copies (normally
 every 15 seconds), stop and replacement delete them, and family deletion
 cascades. The browser buffers longer replays. An expired copy never causes a
-second charge or synthesis. No R2 write is involved.
+second charge. Only a verified missing range can be regenerated. No R2 write is involved.
 
 Local stop, replacement and disconnect abort active calls. Recheck after
 reservation and poll while rendering at the player's first-audio cadence
@@ -682,6 +682,14 @@ committed boundary and admitted length. The server verifies continuous
 any audio. Invalid proofs return 400. This does not extend audio retention.
 The suffix still needs admission; zero remaining capacity sends `quota_reached`
 without another audio part or worker call.
+
+If delivery failed after charging and the retry MP3 expired, a live session
+can recover the exact paid range using `reader_range_receipts`. The receipt
+is committed with the charge and binds the account, session, original text
+fingerprint and range without storing text. A repair lease serializes retries.
+Replacement audio can differ slightly; it is neither stored nor charged again.
+Without a continuation proof, the server cannot tell discarded audio from a
+lost opening. Historical charges without a receipt cannot be repaired.
 
 Treat the input as deliberate selection text: do not apply book furniture,
 link or affiliation removal. Validate each final MP3 by decoding mono PCM with

@@ -9,7 +9,10 @@ import { getCatalogVoice } from "@/lib/tts/catalog";
 import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
 import { readerStream, type ReaderAudio } from "./multipart";
 import { trackReaderCall } from "./active";
-import { commitAudio, findSession, fingerprint, markStopped, openSession, readerChunkId, retainPrefixes, retryAudio, signReaderResume, verifyReaderResume } from "./session-store";
+import {
+  checkRepair, claimRepair, commitAudio, findSession, fingerprint, markStopped, openSession,
+  readerChunkId, retainPrefixes, retryAudio, signReaderResume, verifyReaderResume, type SentenceKey,
+} from "./session-store";
 import { ReaderVoiceUnavailable, requestReaderAudio } from "./worker-client";
 
 const sentence = z.object({ text: z.string().refine((s) => !!s.trim()), start: z.number().int().nonnegative().default(0) });
@@ -24,6 +27,9 @@ const allowStart = createRateLimiter("reader-start", 20, 60_000, { onError: "clo
 // A seek is also the normal next sentence, including at 2x. Use the existing
 // clone audio fetch budget (two requests/second), separate from new reads.
 const allowSeek = createRateLimiter("reader-seek", 120, 60_000, { onError: "closed" });
+// Each missing range costs a fresh synthesis even if one seek repairs many.
+// Use the existing live speech start budget independently of ordinary seeks.
+const allowRepair = createRateLimiter("reader-repair", 20, 60_000, { onError: "closed" });
 const unauthorized = () => reply({ error: "Connect to Sonalit." }, 401);
 const missing = () => reply({ error: "Reading not found." }, 404);
 
@@ -31,6 +37,56 @@ function fittingPrefix(text: string, remaining: number) {
   // Offsets and metering both count original UTF-16 units. Never send half a pair.
   const end = remaining > 0 && /[\uD800-\uDBFF]/.test(text[remaining - 1]!) ? remaining - 1 : remaining;
   return text.slice(0, end);
+}
+
+function watchSession(key: SentenceKey, signal: AbortSignal) {
+  const { sessionId } = key;
+  const controller = new AbortController();
+  const untrack = trackReaderCall(controller, sessionId, key.familyId);
+  const abort = AbortSignal.any([signal, controller.signal]);
+  const checkSession = async () => {
+    const current = await findSession(key, sessionId);
+    if (!current || current.stopped) controller.abort();
+  };
+  let checking = false;
+  const poll = setInterval(async () => {
+    if (checking || abort.aborted) return;
+    checking = true;
+    try { await checkSession(); } catch { controller.abort(); } finally { checking = false; }
+  }, JOB_POLL_FIRST_AUDIO_MS);
+  return { abort, controller, checkSession, close() { clearInterval(poll); untrack(); } };
+}
+
+async function recoverRange(key: SentenceKey, offset: number, admitted: number, text: string,
+  voiceId: string, prefix: boolean, signal: AbortSignal) {
+  const claim = await claimRepair(key, offset, admitted, prefix);
+  if (!claim || claim === "pending") return claim;
+  const { abort, controller, checkSession, close } = watchSession(key, signal);
+  const heartbeat = setInterval(async () => {
+    try { if (!(await checkRepair(claim, false))) controller.abort(); }
+    catch { controller.abort(); }
+  }, Math.floor(LEASE_TTL_SECONDS * 1000 / 3));
+  let released = false;
+  try {
+    if (!(await allowRepair(key.userId))) return "limited";
+    await checkSession();
+    abort.throwIfAborted();
+    // One exact range, not a new prefix decision. Never use a changed
+    // pronunciation expansion to choose a different billing boundary.
+    const take = await requestReaderAudio(key.userId, voiceId, text.slice(offset, offset + claim.chars), abort, false);
+    abort.throwIfAborted();
+    released = await checkRepair(claim, true);
+    if (!released || abort.aborted) return "cancelled";
+    return { ...take, chars: claim.chars, admitted: claim.admitted };
+  } catch (error) {
+    if (abort.aborted) return "cancelled";
+    if (error instanceof ReaderVoiceUnavailable) return "unavailable";
+    throw error;
+  } finally {
+    clearInterval(heartbeat);
+    close();
+    if (!released) await checkRepair(claim, true);
+  }
 }
 
 export async function stopReading(request: NextRequest, id: string) {
@@ -101,7 +157,12 @@ export async function readSentence(request: NextRequest, id?: string) {
       // released or expired one can be reclaimed without paying for the head.
       if (hold.status === "refused") return quota();
       while (hold.status === "generated") {
-        const cached = await retryAudio(key, offset);
+        const cached = await retryAudio(key, offset) ??
+          await recoverRange(key, offset, admitted, text, session.voice_id, prefix, signal);
+        if (cached === "cancelled") return cancelled();
+        if (cached === "pending") return emit({ type: "failed", code: "IN_PROGRESS", error: "Still reading. Try again shortly." });
+        if (cached === "limited") return emit({ type: "failed", code: "RATE_LIMITED", error: "Try again shortly." });
+        if (cached === "unavailable") return emit({ type: "failed", code: "VOICE_UNAVAILABLE", error: "Choose another reading voice in Sonalit voice settings." });
         if (!cached || (!prefix && cached.chars < cached.admitted)) return emit({ type: "failed", code: "ALREADY_GENERATED", error: "Replay the buffered sentence." });
         admitted = cached.admitted;
         const end = offset + cached.chars;
@@ -126,19 +187,7 @@ export async function readSentence(request: NextRequest, id?: string) {
         return emit({ type: "failed", code: "IN_PROGRESS", error: "Still reading. Try again shortly." });
       }
       const { reservation } = hold;
-      const controller = new AbortController();
-      const untrack = trackReaderCall(controller, sessionId, client.familyId);
-      const abort = AbortSignal.any([signal, controller.signal]);
-      const checkSession = async () => {
-        const current = await findSession(client, sessionId);
-        if (!current || current.stopped) controller.abort();
-      };
-      let checking = false;
-      const poll = setInterval(async () => {
-        if (checking || abort.aborted) return;
-        checking = true;
-        try { await checkSession(); } catch { controller.abort(); } finally { checking = false; }
-      }, JOB_POLL_FIRST_AUDIO_MS);
+      const { abort, controller, checkSession, close } = watchSession(key, signal);
       const heartbeat = setInterval(async () => {
         try {
           if (!(await renewReaderChunk(reservation))) controller.abort();
@@ -166,9 +215,8 @@ export async function readSentence(request: NextRequest, id?: string) {
         }
         throw error;
       } finally {
-        clearInterval(poll);
         clearInterval(heartbeat);
-        untrack();
+        close();
         if (!committed) {
           try { if (offset) await retainPrefixes(key); }
           finally { await releaseReaderChunk(reservation); }
