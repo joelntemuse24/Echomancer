@@ -108,6 +108,21 @@ back to a cookie. `/api/account/companions` and consent are browser-only.
 Do not send the web session to an extension. Keep the companion code and
 token tables separate from the Android app handoff.
 
+The VM's `POST /reader/synthesize` is internal only (`WORKER_SECRET`, never
+an extension token). Pass the pinned catalog id, not a preference lookup.
+Recheck ownership and availability on each sentence. Never log the selection,
+store reader audio in a job or cache, or substitute another narrator. The web
+caller owns metering. Keep the provider request tied to response close.
+Use `readerPieceSpans` from `src/lib/reader/pieces.ts` on the original text
+in both web and extension; dispatch each source range independently. Never
+run selections through book cleanup. Check decoded MP3 samples for silence
+without replacing the provider's mastered bytes.
+
+`X-Reader-Delivery: prefix` opts the worker into source-counted pulls. Use it
+only with a caller that commits each returned `X-Reader-Source-End` range and
+retry bytes before playback. Never count pronunciation-expanded characters or
+charge the entire input for the first prefix. See TECHNICAL_DESIGN.md.
+
 For signed-in users, Account and Voices share the default reading voice
 through `/api/account/reading-voice`. A browser pick is not proof of clone
 ownership. Validate the clone for the current account. Import a legacy

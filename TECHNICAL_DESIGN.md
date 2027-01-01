@@ -571,6 +571,73 @@ and remaining hours only. DELETE `/api/reader/connection` disconnects
 the caller; Account lists and disconnects individual client families.
 The proxy never mints a web session for token or reader endpoints.
 
+### Internal reader synthesis
+
+The web tier authenticates the companion and meters reads. It sends one sentence
+as JSON `{ userId, catalogVoiceId, text }` to `POST $WORKER_URL/reader/synthesize`
+with `Authorization: Bearer $WORKER_SECRET` and `Content-Type: application/json`.
+The VM uses the existing worker secret check before consuming the body. This
+route uses the Vercel body limit, not the smaller job notification envelope.
+Success is `audio/mpeg` with `x-audio-duration-seconds` measured from MP3 frames.
+Responses are `private, no-store`. Error JSON has only `code`: `VOICE_NOT_FOUND`
+(404), `VOICE_UNAVAILABLE` (503), `SYNTHESIS_FAILED` (502), or request errors
+(400, 401, 413). Never forward a companion credential or web cookie here.
+
+For shared seek, highlight, and billing boundaries, both the browser and web
+API import `readerPieceSpans(text)` from `src/lib/reader/pieces.ts`. Its array
+index is the piece index; each `{ start, end }` is a half-open UTF-16 range
+in the original text. Dispatch `text.slice(start, end)` independently so an
+oversized sentence does not delay its first playable piece. This uses the
+player sentence rules and the smaller of the Kokoro request ceiling and the
+minimum configured OmniVoice section size. Cut at whitespace if possible,
+never between UTF-16 surrogates. The worker checks the expanded pronunciation
+script again against the actual voice limit. An ordinary request still returns
+one MP3. A caller passing a longer sentence directly gets a single joined MP3.
+
+Worker health counts both whole-book jobs and authenticated reader requests
+in `inflight`; extraction remains separate. Reader requests never occupy book
+slots. On SIGINT/SIGTERM the worker stops admitting reads, waits for response
+flush or cancelled provider cleanup, then aborts shared database retries.
+
+**Opt-in prefix delivery.** A saved pronunciation can expand one browser piece
+into several provider requests. `X-Reader-Delivery: prefix` on the same internal
+POST asks for just one playable source prefix. The response is the same MP3
+and duration, plus `X-Reader-Source-End: N`, an exclusive UTF-16 offset relative
+to the submitted text, including consumed whitespace. Only cut where separately
+preparing the two sides preserves the full spoken script. If there is no safe
+cut, render the full input using normal provider splitting. No text is dropped.
+Without the request header, existing whole-sentence delivery is unchanged.
+
+The web caller must opt in only after supporting incremental commits:
+
+- Reserve the quota-fitting original text as before. Validate `N` as a positive
+  integer no larger than the submitted length, not inside a surrogate pair.
+  A legacy worker without this header returns the whole submitted text.
+- In one transaction verify the active session and lease, debit **N original
+  units** and measured seconds, persist the private retry bytes keyed by session,
+  sentence and source offset, and keep only the remaining original units held.
+  Keep the original request fingerprint and admission month. Never charge the
+  expanded string or commit the whole reservation for a partial response.
+- Emit only after commit, using the same sentence index, a distinct ordered part
+  sequence, and absolute range `[start + offset, start + offset + N)`. Advance by
+  N and POST the untouched suffix with the same voice and header. Retry committed
+  ranges from their stored bytes. On stop/failure release only the unused hold.
+  Complete or report a quota boundary only after all admitted units are sent.
+  This is a worker capability, not a change to the web billing or client protocol.
+
+Treat the input as deliberate selection text: do not apply book furniture,
+link or affiliation removal. Validate each final MP3 by decoding mono PCM with
+ffmpeg. Reject silent or undecodable bytes before responding; the validation
+pass does not re-encode the audio or change the duration used for metering.
+
+The worker validates the exact listed voice or owned clone on every call. It
+applies account pronunciations after speech normalization and splits long
+sentences at provider limits. Kokoro uses the existing GPU hedge and only
+falls back to compatible same-voice CPU paths. OmniVoice consumes the owner's
+prepared reference and pace; missing cuts are prepared transiently. A closed
+response cancels provider fetches and prevents subsequent pieces. No reader
+job, upload, section cache, or usage row is written by this endpoint.
+
 ## 5. Ownership guards
 
 ### `src/lib/auth/guard.ts`

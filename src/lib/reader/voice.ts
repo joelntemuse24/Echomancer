@@ -2,7 +2,7 @@ import { SessionRequiredError } from "@/lib/auth/guard";
 import { AppError } from "@/lib/errors";
 import { queryOne } from "@/lib/turso";
 import { getClonedVoiceForUser } from "@/lib/turso/cloned-voices";
-import { DEFAULT_VOICE_ID, getCatalogVoice } from "@/lib/tts/catalog";
+import { DEFAULT_VOICE_ID, listCatalogVoices } from "@/lib/tts/catalog";
 import { clonedVoiceToCatalog, cloneRowIdFromCatalogId } from "@/lib/tts/fish-clone";
 import { heartReady } from "@/lib/tts/heart-voice";
 import { omnivoiceConfigured } from "@/lib/tts/providers/omnivoice-config";
@@ -59,6 +59,11 @@ export async function saveReadingVoice(userId: string, id: string, onlyIfUnset =
 /** Resolve once on the synthesis worker and pin this result for the entire read. */
 export async function resolveReadingVoice(userId: string) {
   const id = (await getReadingVoice(userId)) ?? DEFAULT_VOICE_ID;
+  return resolvePinnedReadingVoice(userId, id);
+}
+
+/** No preference lookup or retirement remapping once a read has started. */
+export async function resolvePinnedReadingVoice(userId: string, id: string) {
   const cloneId = cloneRowIdFromCatalogId(id);
   if (cloneId) {
     const clone = await ownedClone(userId, cloneId);
@@ -66,7 +71,7 @@ export async function resolveReadingVoice(userId: string) {
       return { voice: clonedVoiceToCatalog(clone), providerPin: "omnivoice" as const };
     }
   } else {
-    const voice = await getCatalogVoice(id);
+    const voice = (await listCatalogVoices()).find((item) => item.id === id);
     if (voice) return { voice, providerPin: null };
   }
   throw new AppError("VOICE_UNAVAILABLE", "This reading voice is unavailable. Check voice settings.", 503, {

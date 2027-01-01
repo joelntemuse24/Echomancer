@@ -147,7 +147,8 @@ export function omnivoiceBatchUrl(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 export async function synthesizeOmniVoice(
-  input: SynthesizeInput
+  input: SynthesizeInput,
+  readerReference?: CloneReference
 ): Promise<SynthesizeResult> {
   if (!input.catalogVoiceId?.startsWith("clone:")) {
     throw new OmniVoiceProviderError("OmniVoice is only for a cloned voice");
@@ -158,6 +159,8 @@ export async function synthesizeOmniVoice(
     catalogVoiceId: input.catalogVoiceId,
     voiceId: input.voiceId,
     items: [{ key, text: input.text }],
+    reference: readerReference,
+    reader: Boolean(readerReference),
     seed: omnivoiceSeed(input.jobId ?? "preview", [key], input.seedEpoch ?? 0),
     speed: input.speed,
     signal: input.signal,
@@ -185,6 +188,8 @@ export async function synthesizeOmniVoiceBatch(opts: {
   seed: number;
   signal?: AbortSignal;
   reference?: CloneReference;
+  /** Reader accounting happens after audio validation, in the web API. */
+  reader?: boolean;
   /**
    * Pace for this call: the clone's measured pace, or a slower chosen speed,
    * inside 0.75–1.0.
@@ -386,7 +391,7 @@ export async function synthesizeOmniVoiceBatch(opts: {
   );
   const seconds = items.reduce((sum, item) => sum + item.durationSeconds, 0);
   settleOmniVoiceCall(posted.flight, "success", undefined, posted.callId);
-  deferWrite(
+  if (!opts.reader) deferWrite(
     "logUsage",
     logUsage({
       userId: reference.userId,

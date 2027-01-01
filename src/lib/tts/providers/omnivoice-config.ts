@@ -9,6 +9,7 @@
  * failed rather than spoken on another engine.
  */
 
+import { OMNIVOICE_SECTION_CHARS_MIN } from "@/lib/tts/section-size";
 import { OMNIVOICE_REFERENCE_VERSION } from "@/lib/tts/omnivoice-reference";
 
 export const OMNIVOICE_USAGE_ACTION = "omnivoice_clone";
@@ -35,7 +36,7 @@ export const OMNIVOICE_JOIN_CROSSFADE_S = 0.1;
  */
 export const OMNIVOICE_TRIMS_PIECE_TAIL = true;
 export const OMNIVOICE_SECTION_CHARS_DEFAULT = 2500;
-export const OMNIVOICE_SECTION_CHARS_MIN = 800;
+export { OMNIVOICE_SECTION_CHARS_MIN };
 export const OMNIVOICE_SECTION_CHARS_MAX = 4000;
 /**
  * Sentence-aligned target for the first render of a newly packed book.
