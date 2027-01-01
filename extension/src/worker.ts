@@ -82,7 +82,15 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     return broadcast({ reload: true });
   }
   const tab = sender.tab?.id;
-  if (tab === undefined || sender.frameId !== 0 || !sender.url || !/^https?:/.test(sender.url)) return;
+  const page = tab !== undefined && sender.frameId === 0 && sender.url && /^https?:/.test(sender.url);
+  if (!popup && !page) return;
+  if (action === "speed" && typeof value === "number" && PLAYBACK_SPEED_PRESETS.includes(value)) {
+    await local.set({ speed: value });
+    return player("speed", { speed: value });
+  }
+  if (typeof action === "string" && ["previous", "next", "toggle", "stop", "retry"].includes(action)) return player(action);
+
+  if (!page || !sender.url) return;
   const host = new URL(sender.url).hostname;
   const { hidden = [], disabled, position, speed = 1 } = await local.get<{ hidden?: string[]; disabled?: boolean; position?: object; speed?: number }>(["hidden", "disabled", "position", "speed"]);
   const blocked = disabled || hidden.includes(host) || /(^|\.)sonalit\.io$/.test(host);
@@ -106,11 +114,6 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     await session.set({ sourceDocument: { id: message.id, document: sender.documentId ?? null } });
     return player("read", { text: value, id: message.id, key: crypto.randomUUID(), title: message.title, speed });
   }
-  if (action === "speed" && typeof value === "number" && PLAYBACK_SPEED_PRESETS.includes(value)) {
-    await local.set({ speed: value });
-    return player("speed", { speed: value });
-  }
-  if (typeof action === "string" && ["previous", "next", "toggle", "stop", "retry"].includes(action)) return player(action);
   if (action === "options") return runtime.openOptionsPage();
 }
 

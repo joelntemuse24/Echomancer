@@ -51,7 +51,7 @@ function refresh(id: string | null) {
   });
 }
 document.addEventListener("visibilitychange", () => refresh(playback));
-let hidden = false;
+let hidden = true;
 let following = true;
 let position = { y: 0.5, left: false };
 function place() {
@@ -83,7 +83,7 @@ function render(next: State | null, notice = "") {
   }
   state = next;
   if (!state && !notice) panel.hidden = true;
-  if (!hidden || !panel.hidden) {
+  if (!hidden) {
     if (!host.isConnected) document.documentElement.append(host);
     place();
   } else host.remove();
@@ -105,23 +105,26 @@ function render(next: State | null, notice = "") {
   el("#follow").hidden = following || !passage;
   if (state && passage && passage.highlight(state.start, state.end)) follow();
 }
-function capture(selectionOnly = false) {
+async function capture(selectionOnly = false) {
   const next = extractHtml(document);
-  panel.hidden = false;
+  panel.hidden = hidden;
   if (!next || (selectionOnly && next.mode !== "selection")) {
     next?.dispose();
-    render(state, "Select some readable text and try again.");
-    return;
+    if (!hidden) render(state, "Select some readable text and try again.");
+    return false;
   }
   passage?.dispose();
-  passage = next;
+  if (hidden) next.dispose();
+  passage = hidden ? undefined : next;
   following = true;
   sourceId = crypto.getRandomValues(new Uint8Array(16)).reduce((s,b) => s+b.toString(16).padStart(2,"0"), "");
   playback = sourceId;
   revision++;
   const title = next.mode === "selection" ? "Selected text" : document.title;
-  render({ id: sourceId, title, voice: "", sentence: "", start: 0, end: 0, paused: false, speed: 1, buffering: true, error: "" });
-  void send("read", next.text, { title, id: sourceId }).then(ok => { if (!ok) render(null, "Could not start. Try again."); });
+  if (!hidden) render({ id: sourceId, title, voice: "", sentence: "", start: 0, end: 0, paused: false, speed: 1, buffering: true, error: "" });
+  const ok = await send("read", next.text, { title, id: sourceId });
+  if (!ok && !hidden) render(null, "Could not start. Try again.");
+  return !!ok;
 }
 let drag: { x: number; y: number; moved: boolean } | undefined;
 dock.onpointerdown = e => {
@@ -165,6 +168,11 @@ speed.onchange = () => void send("speed", Number(speed.value));
 async function init() {
   const prefs = await send("init");
   hidden = prefs.hidden;
+  if (hidden) {
+    panel.hidden = true;
+    passage?.dispose();
+    passage = undefined;
+  }
   position = prefs.position ?? position;
   refresh(prefs.playback);
 }
@@ -174,7 +182,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     foreground = message.foreground;
     refresh(playback);
   }
-  if (message.capture) capture(message.capture === "selection");
+  if (message.capture) {
+    void capture(message.capture === "selection").then(reply, () => reply(false));
+    return true;
+  }
   if ("playback" in message) refresh(message.playback);
   if (message.reload) void init();
   reply(true);

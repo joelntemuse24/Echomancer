@@ -8,6 +8,9 @@ installation's exact extension ID to the server's `COMPANION_EXTENSION_IDS`
 before connecting. Store packages have their own IDs. Never ship a development
 callback or a token. The default shortcut is Alt+Shift+S; edit under Extensions
 → Keyboard shortcuts. The toolbar can read even when the dock is hidden.
+The popup stays open for playback controls. Reopen it to control a read without
+restoring the dock or exposing the sentence on a hidden site. Next and media
+keys update the requested sentence even while the session is opening.
 
 Run `npx playwright install chromium --no-shell` then
 `npm run test:extension` after building. This launches the
