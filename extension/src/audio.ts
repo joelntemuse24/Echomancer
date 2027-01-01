@@ -237,7 +237,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     void (active?.stop() ?? publish(null)).then(() => reply(true));
     return true;
   } else if (active) {
-    if (command === "toggle") active.paused ? active.play() : active.pause();
+    if (command === "toggle") {
+      if (active.paused) active.play();
+      else active.pause();
+    }
     if (command === "retry") active.play();
     if (command === "previous") active.jump(-1);
     if (command === "next") active.jump(1);

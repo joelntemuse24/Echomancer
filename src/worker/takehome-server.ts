@@ -38,6 +38,7 @@ import {
   stopKokoroPrewarm,
 } from "@/lib/tts/kokoro-prewarm";
 import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
+import { handleReaderSynthesis } from "@/worker/reader-synthesis";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
 import { refreshMissingChapterOverlays } from "@/lib/tts/chapter-overlay";
 import { requestTranscriptTiming } from "@/worker/transcript-timing";
@@ -331,6 +332,10 @@ async function handle(
   startedAt: number
 ): Promise<void> {
   try {
+    if (req.method === "POST" && req.url === "/reader/synthesize") {
+      await handleReaderSynthesis(req, res);
+      return;
+    }
     let bodyText = "";
     if (req.method === "POST" || req.method === "PUT") {
       const body = await readBody(req);

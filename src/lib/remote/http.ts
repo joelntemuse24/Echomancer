@@ -28,6 +28,9 @@ export async function remoteFetch(opts: {
   url: string;
   init: RequestInit;
 }): Promise<Response> {
+  // Without a book identity the flight key is just the text hash. Two
+  // callers (even different voices) must never join the same Response.
+  if (opts.provider === "kokoro" && !opts.jobId) return fetch(opts.url, opts.init);
   return runRemoteCall({
     provider: opts.provider,
     path: opts.path ?? "book",

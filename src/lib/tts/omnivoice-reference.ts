@@ -119,10 +119,10 @@ export function setOmniVoicePaceMeasurerForTests(fn: PaceMeasurer | null): void 
   paceMeasurerForTests = fn;
 }
 
-async function measurePace(clip: PaceAudio, sample: PaceAudio): Promise<number | null> {
+async function measurePace(clip: PaceAudio, sample: PaceAudio, signal?: AbortSignal): Promise<number | null> {
   if (paceMeasurerForTests) return paceMeasurerForTests(clip, sample);
   const { measureOmniVoicePace } = await import("@/lib/tts/omnivoice-pace");
-  return measureOmniVoicePace(clip, sample);
+  return measureOmniVoicePace(clip, sample, process.env, fetch, signal);
 }
 
 /** Tests supply timestamps. Production uses the worker's Cohere Transcribe 2 Nano. */
@@ -240,7 +240,12 @@ async function persistRef(opts: {
   );
 }
 
-type ReferenceId = { catalogVoiceId: string; voiceId: string };
+type ReferenceId = {
+  catalogVoiceId: string;
+  voiceId: string;
+  /** Per-read reference: check ownership again, never persist a missing cut. */
+  reader?: { userId: string; signal: AbortSignal };
+};
 const builds = new Map<string, {
   speculative: boolean;
   result: Promise<OmniVoicePrepared | undefined>;
@@ -401,7 +406,7 @@ async function loadReference(
       LIMIT 1`,
     [cloneId, opts.voiceId]
   );
-  if (!row?.sample_storage_path) {
+  if (!row?.sample_storage_path || (opts.reader && row.user_id !== opts.reader.userId)) {
     throw new ModalCloneReferenceError("Clone reference sample is unavailable");
   }
   const userId = row.user_id || "anonymous";
@@ -416,7 +421,7 @@ async function loadReference(
   ) {
     if (selectionOwner !== undefined) return;
     const cacheKey = preparedReferenceKey(cloneId, opts.voiceId, row);
-    const cached = readPreparedReference(cacheKey);
+    const cached = opts.reader ? null : readPreparedReference(cacheKey);
     if (cached) {
       return preparedFrom(
         opts.catalogVoiceId,
@@ -436,12 +441,18 @@ async function loadReference(
         row.omnivoice_ref_transcript.trim(),
         Number.isFinite(pace) ? pace : null
       );
-      rememberPreparedReference(cacheKey, prepared);
+      if (!opts.reader) rememberPreparedReference(cacheKey, prepared);
       return prepared;
     }
     /* The stored clip is gone. Build it again from the sample. */
   }
 
+  if (opts.reader) {
+    opts.reader.signal.throwIfAborted();
+    const reference = await buildReference(opts, cloneId, userId, samplePath, storedTranscript, false);
+    if (!reference) throw new ModalCloneReferenceError("Clone reference is unavailable");
+    return reference;
+  }
   const key = JSON.stringify([cloneId, opts.voiceId, userId, samplePath, storedTranscript]);
   const speculative = selectionOwner !== undefined;
   for (let existing = builds.get(key); existing; existing = builds.get(key)) {
@@ -761,7 +772,11 @@ async function buildReference(
   if (!sample.length || sample.length > MAX_REFERENCE_BYTES) {
     throw new ModalCloneReferenceError("Clone reference must be between 1 byte and 15 MiB");
   }
-  const cut = await cutReference(opts, cloneId, samplePath, sample, storedTranscript, speculative);
+  opts.reader?.signal.throwIfAborted();
+  const cut = opts.reader
+    ? await cutOmniVoiceReference(sample, storedTranscript, false, opts.catalogVoiceId)
+    : await cutReference(opts, cloneId, samplePath, sample, storedTranscript, speculative);
+  opts.reader?.signal.throwIfAborted();
   if (cut.kind === "none") return;
   // A clip that is the whole sample has no other pace to be compared with.
   // Otherwise the container compares the two once, here.
@@ -769,8 +784,12 @@ async function buildReference(
     ? 1
     : await measurePace(
         { audio: cut.audio, transcript: cut.clipTranscript },
-        { audio: sample, transcript: cut.sampleTranscript }
+        { audio: sample, transcript: cut.sampleTranscript },
+        opts.reader?.signal
       );
+  if (opts.reader) {
+    return preparedFrom(opts.catalogVoiceId, userId, cut.audio, cut.clipTranscript, pace);
+  }
   const uploaded = await uploadFile(
     "clones",
     `${cloneId}/${referenceFilename()}`,
