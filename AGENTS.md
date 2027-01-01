@@ -1733,6 +1733,25 @@ NEXT_PUBLIC_APP_URL=https://your-domain.com
 STORAGE_PATH=./data/storage # Dev only — ignored when R2 is configured
 ```
 
+## Reader usage
+
+`src/lib/billing/reader-usage.ts` reserves one server-sized chunk at a time.
+Only `reserved` starts synthesis. Renew a slow call before its TTS lease
+expires. Commit valid audio with its measured seconds before delivery;
+release in `finally`, including on silence, failure or cancellation. Never
+synthesize again for `generated` or `pending`. Stable session/chunk IDs
+must identify immutable ranges, never page text or URLs. `monthlyUsage.hours`
+counts completed books and generated chunks. Active holds reduce admission
+capacity only. Propagate usage errors; never substitute zero.
+
+The web quota check is provisional. Before rendering frozen book text, call
+`reserveBookUsage` with the live job lease. Its write batch competes with
+reader holds, excluding the same job's previous reservation. Job triggers
+renew on heartbeat, release on terminal failure, cancellation or deletion,
+and convert to completion in the ready write. A new wave rechecks the UTC
+month; uninterrupted work settles in its admission month. Do not add a
+second post-ready charge or rescan book history on every reader sentence.
+
 ## Schema
 
 `src/lib/tts/schema-migrate.ts` → `ensureTtsJobColumns()` runs on request paths

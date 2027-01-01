@@ -2844,12 +2844,12 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe:
 - `resolvePlan()` returns the active plan from `users.plan_id` /
   `users.plan_renews_at`, falling back to `standard` when missing or expired.
 - `CHARS_PER_AUDIO_HOUR = 54_000`. `refusalForBook()`
-  (`src/lib/billing/guard.ts`) checks the month's finished take-home hours
+  (`src/lib/billing/guard.ts`) checks the month's book and reader hours plus live reader and book holds
   before inserting a job row and refuses with `PLAN_HOURS_EXHAUSTED` if
   exceeded. An unfinished extract has no stored size yet; that create is
   still refused when the month is already full. `monthlyUsage` counts
-  `takehome_complete` only, including rows whose `month_key` was missing,
-  and first attaches older completion rows to ready books before inserting
+  `takehome_complete` and `reader_generated`, including rows whose `month_key` was missing,
+  and first attaches older book completion rows to ready books before inserting
   a missing one. Matching does not use `updated_at`, so a rename cannot
   count the same book twice. A leftover row attaches only in the same
   month, and only when the character count matches the ready book, so a
@@ -3853,7 +3853,37 @@ OpenTelemetry). What exists:
   repairs leftover closed-`started` rows and stale joins in batches, then
   deletes terminal rows older than 14 days in bounded batches. Open calls
   stay.
-- `usage_logs`: telemetry plus one idempotent `takehome_complete` row per finished book.
+- `usage_logs`: telemetry, one `takehome_complete` row per finished book and one
+  `reader_generated` row per generated reader chunk. Billing migration adds a
+  unique partial index on `(user_id, reader_key)` where `reader_key` is the
+  serialized pair of opaque session and chunk IDs. Reader rows leave `job_id` null.
+  `reserveReaderChunk` checks the effective plan and the account reconciliation marker,
+  then one write batch removes expired holds, conditionally inserts a
+  `reader_reserved` row against booked + held characters, and returns the
+  decision. On refusal, retry a sentence prefix fitting `remainingChars` or
+  stop with `PLAN_HOURS_EXHAUSTED` and `/pricing`. Premium has no ceiling.
+  `renewReaderChunk` extends the shared TTS lease. `completeReaderChunk`
+  changes the held row in place, keeping its UTC admission month and storing
+  measured fractional seconds separately from character-based quota. A false
+  result means no new commit: check for replay before delivery. Release deletes
+  only the caller's uncommitted token. No provider call runs inside a transaction.
+- The web guard is a preflight. `reserveBookUsage` makes the final decision on
+  frozen text before synthesis. A single write batch checks the worker lease,
+  removes only that job's old hold, and reserves the full book against the
+  same generated + held character total as readers. A completed job never
+  pays twice. All limits come from the effective plan, including Premium.
+  Database time governs expiration. A heartbeat extends a live hold; yielding
+  keeps the last expiry. Reclaim or another wave checks the current UTC month
+  again. A wave crossing midnight without re-admission still settles in its
+  admission month. A stale month or invalidated reconciliation marker during
+  admission fails closed. Retry after refreshing the ledger.
+- Billing migration installs job triggers: failure, cancellation and soft
+  deletion release `takehome_reserved`; the first ready update converts it
+  to `takehome_complete` atomically, even for sections-only publication.
+  A failed conversion rolls back the ready update. `usage_reconciled` avoids
+  historical book scans on each reader sentence. The first account use repairs
+  missing legacy completions; imports, unmetered ready transitions and owner
+  changes invalidate that marker.
 - Server logs are `console.*` lines with `[takehome-worker]`, `[remote]`,
   `[section-master]`-style prefixes, read through pm2 logs on the VM and
   Vercel function logs.

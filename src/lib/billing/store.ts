@@ -8,7 +8,7 @@ import {
 } from "@/lib/billing/plans";
 import { isLiveSubscriptionStatus, type SubscriptionState } from "@/lib/billing/stripe-events";
 import { isStripeCustomerId, type PaidPlanId } from "@/lib/billing/stripe";
-import { takehomeCharsThisMonth } from "@/lib/billing/usage";
+import { monthlyCharacters } from "@/lib/billing/usage";
 
 const BILLING_COLUMNS = {
   plan_id: "TEXT",
@@ -33,7 +33,9 @@ const BILLING_COLUMNS = {
  * `month_key` makes a month's usage one indexed range read. Without it every
  * quota check scans a person's whole history.
  */
-const USAGE_COLUMNS = { month_key: "TEXT", job_id: "TEXT" };
+const USAGE_COLUMNS = {
+  month_key: "TEXT", job_id: "TEXT", reader_key: "TEXT", expires_at: "INTEGER",
+};
 
 /** `YYYY-MM` in UTC. One definition, so a quota and a read agree. */
 export function monthKey(now = new Date()): string {
@@ -65,6 +67,44 @@ async function migrateBillingSchema(): Promise<void> {
   await ensureTtsJobColumns();
   await ensureColumns("users", BILLING_COLUMNS);
   await ensureColumns("usage_logs", USAGE_COLUMNS);
+  await execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_reader_chunk
+    ON usage_logs (user_id, reader_key) WHERE reader_key IS NOT NULL`);
+  await executeBatch([
+    // A ready transition and its charge must commit (or roll back) together, even
+    // when the worker crashes before a second write. A queue yield keeps the
+    // last expiry; a reclaimed lease must pass admission again before publishing.
+    { sql: `CREATE TRIGGER IF NOT EXISTS usage_book_ready AFTER UPDATE OF status ON jobs
+        WHEN NEW.status = 'ready' AND OLD.status != 'ready' AND NEW.deleted_at IS NULL
+          AND COALESCE(NEW.job_kind, 'takehome') = 'takehome'
+        BEGIN
+          SELECT RAISE(ABORT, 'Expired book reservation') WHERE EXISTS (
+            SELECT 1 FROM usage_logs WHERE job_id = NEW.id AND action = 'takehome_reserved'
+              AND (expires_at <= unixepoch() OR user_id != NEW.user_id)
+          );
+          UPDATE usage_logs SET action = 'takehome_complete', duration_seconds = NEW.duration_seconds,
+            created_at = unixepoch(), expires_at = NULL
+            WHERE job_id = NEW.id AND action = 'takehome_reserved';
+        END` },
+    { sql: `CREATE TRIGGER IF NOT EXISTS usage_book_release AFTER UPDATE OF status, deleted_at ON jobs
+        WHEN NEW.status IN ('failed', 'cancelled') OR NEW.deleted_at IS NOT NULL
+        BEGIN
+          DELETE FROM usage_logs WHERE job_id = NEW.id AND action = 'takehome_reserved';
+        END` },
+    { sql: `CREATE TRIGGER IF NOT EXISTS usage_book_heartbeat AFTER UPDATE OF lease_expires_at ON jobs
+        WHEN NEW.processing_lease_token = OLD.processing_lease_token AND NEW.lease_expires_at IS NOT NULL
+          AND OLD.lease_expires_at > unixepoch() AND NEW.status = 'processing'
+        BEGIN
+          UPDATE usage_logs SET expires_at = NEW.lease_expires_at
+            WHERE job_id = NEW.id AND action = 'takehome_reserved' AND expires_at > unixepoch();
+        END` },
+    { sql: `CREATE TABLE IF NOT EXISTS usage_reconciled (user_id TEXT PRIMARY KEY)` },
+    { sql: `CREATE TRIGGER IF NOT EXISTS usage_import_ready AFTER INSERT ON jobs WHEN NEW.status = 'ready'
+        BEGIN DELETE FROM usage_reconciled WHERE user_id = NEW.user_id; END` },
+    { sql: `CREATE TRIGGER IF NOT EXISTS usage_recheck_ready AFTER UPDATE OF status, user_id ON jobs
+        WHEN NEW.status = 'ready' AND (NEW.user_id != OLD.user_id OR NOT EXISTS (
+          SELECT 1 FROM usage_logs WHERE job_id = NEW.id AND action IN ('takehome_reserved', 'takehome_complete')))
+        BEGIN DELETE FROM usage_reconciled WHERE user_id = NEW.user_id; END` },
+  ]);
   await execute(`CREATE TABLE IF NOT EXISTS billing_events (event_id TEXT PRIMARY KEY)`);
   await execute(`CREATE TABLE IF NOT EXISTS billing_retired_subscriptions (subscription_id TEXT PRIMARY KEY)`);
   await execute(`CREATE TABLE IF NOT EXISTS billing_retired_customers (customer_id TEXT PRIMARY KEY)`);
@@ -154,8 +194,11 @@ export async function getBillingCustomerIdNoMigrate(userId: string): Promise<str
 
 /** Hours this account has generated since the first of the month. */
 export async function monthlyUsage(userId: string, now = new Date()): Promise<UsageThisMonth> {
-  const chars = await takehomeCharsThisMonth(userId, now);
-  return { hours: audioHoursForChars(chars) };
+  const { generated, held } = await monthlyCharacters(userId, now);
+  return {
+    hours: audioHoursForChars(generated),
+    ...(held ? { reservedHours: audioHoursForChars(held) } : {}),
+  };
 }
 
 /** Whether any usage rows exist this month, for a usage display. */
