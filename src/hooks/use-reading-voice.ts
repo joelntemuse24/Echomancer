@@ -2,7 +2,12 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { peekViewerIdentity, useViewerSnapshot, type ViewerSnapshot } from "@/components/viewer-identity";
-import { readStockVoicePick, writeStockVoicePick } from "@/lib/stock-voice-pick";
+import {
+  pendingVoiceImport,
+  readStockVoicePick,
+  setPendingVoiceImport,
+  writeStockVoicePick,
+} from "@/lib/stock-voice-pick";
 import { DREW_CATALOG_VOICE_ID } from "@/lib/tts/drew-voice";
 import { coercePlainCatalogVoiceId } from "@/lib/tts/standard-voice";
 
@@ -20,9 +25,20 @@ function publish(next: typeof empty) {
   for (const notify of listeners) notify();
 }
 
+function retryPendingImport() {
+  const snapshot = peekViewerIdentity();
+  if (snapshot?.signedIn && state.error && pendingVoiceImport(snapshot.key)) {
+    void refresh(snapshot);
+  }
+}
+
 function subscribe(notify: () => void) {
+  if (!listeners.size) window.addEventListener("online", retryPendingImport);
   listeners.add(notify);
-  return () => { listeners.delete(notify); };
+  return () => {
+    listeners.delete(notify);
+    if (!listeners.size) window.removeEventListener("online", retryPendingImport);
+  };
 }
 
 // Match /api/viewer's opaque session key before trusting a GET: the cookie
@@ -79,14 +95,30 @@ async function refresh(snapshot: ViewerSnapshot | null) {
     let result = await preference(await fetch(endpoint, { cache: "no-store" }), key);
     if (!current(key, mine)) return;
     account = result.userId;
-    if (!result.catalogVoiceId && legacy && readStockVoicePick()?.catalogVoiceId === legacy.catalogVoiceId) {
-      // Claim before sending: a later account must never inherit this id.
-      remember(key, legacy.catalogVoiceId);
-      publish({ ...empty, saving: true });
-      result = await preference(await put(result.userId, legacy.catalogVoiceId, true), key);
-      if (!current(key, mine)) return;
+    if (!result.catalogVoiceId) {
+      let pending = pendingVoiceImport(key);
+      if (!pending && legacy && readStockVoicePick()?.catalogVoiceId === legacy.catalogVoiceId) {
+        pending = legacy.catalogVoiceId;
+        setPendingVoiceImport(key, pending);
+        remember(key, pending);
+      }
+      if (pending) {
+        publish({ ...empty, saving: true });
+        const response = await put(result.userId, pending, true);
+        if (!current(key, mine)) return;
+        // Only invalid selections and missing clones are definitive. A
+        // changed session, offline request or server error can be retried.
+        if (response.status === 400 || response.status === 404) {
+          setPendingVoiceImport(key, null);
+          remember(key, pending);
+        }
+        result = await preference(response, key);
+        if (!current(key, mine)) return;
+        if (!result.catalogVoiceId) throw new Error("Import not confirmed");
+      }
     }
     if (result.catalogVoiceId) {
+      setPendingVoiceImport(key, null);
       remember(key, result.catalogVoiceId);
     } else if (readStockVoicePick(undefined, key)?.catalogVoiceId.startsWith("clone:")) {
       // A rejected legacy clone was claimed, but never became an account
@@ -112,6 +144,7 @@ function select(snapshot: ViewerSnapshot | null, id: string) {
   const userId = signedIn ? account : null;
   if (signedIn && !userId) return;
   const mine = ++revision;
+  if (signedIn) setPendingVoiceImport(key, null);
   remember(key, id);
   publish({ ...empty, ready: true, catalogVoiceId: id, saving: signedIn });
   if (!userId) return;

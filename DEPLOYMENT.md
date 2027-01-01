@@ -95,93 +95,109 @@ STORAGE_PATH=./data/storage
 R2_PUBLIC_URL=...
 ```
 
-### Subscriptions (Polar)
+### Subscriptions (Stripe)
 
-Signed-in users buy Go or Premium in Polar-hosted Checkout and manage their
-subscription in the Polar customer portal. Signed webhooks sync the plan to
+Signed-in users buy Go or Premium in Stripe-hosted Checkout and manage their
+subscription in the hosted Customer Portal. Signed webhooks sync the plan to
 their Echomancer account.
 
-#### Polar setup (sandbox and production)
+#### Stripe Dashboard setup (test and live)
 
-- **Products:** create separate Go and Premium subscription products: Go €8
-  per month, Premium €16 per month. Copy each product's UUID into
-  `POLAR_PRODUCT_GO` / `POLAR_PRODUCT_PREMIUM`; leave the free Standard plan
-  in Echomancer. Set up sandbox and production independently.
-- **Checkout and portal:** set the checkout success return through the app
-  (Checkout is created server-side with the signed-in user's id as the
-  Polar external customer id). Enable the customer portal for payment
-  method updates, invoices/subscription changes, and cancellation. Pricing's
-  “Change plan” and “Manage subscription” buttons open this portal.
+- **Products:** create separate Go and Premium products with one recurring EUR
+  monthly price each: Go €8, Premium €16. Copy the `price_…` IDs; leave the free
+  Standard plan in Echomancer. Set up both Stripe modes independently.
+- **Business and Checkout:** set the public business name, support details,
+  terms URL, and privacy URL. Enable cards and the wallets you want to offer
+  (Apple Pay / Google Pay appear on eligible devices). Configure Stripe's
+  customer emails for receipts, failed payments, and card authentication.
+- **Billing recovery:** choose Smart Retries or a custom retry schedule and set
+  the final subscription action when retries are exhausted. Verify the payment
+  recovery emails and final status in test mode.
+- **Customer Portal:** enable payment method updates, invoice history, and
+  cancellation (choose immediate or end of period). Enable subscription
+  updates and allow both Go and Premium prices. Choose and test the proration
+  policy for upgrades and downgrades, including when credits or charges apply.
+  Pricing's “Change plan” and “Manage subscription” buttons open this portal.
+- **Optional Stripe Tax:** set the business origin/address to Ireland and add
+  the tax registrations that apply to your business and sales. Set each price's
+  tax behavior explicitly: inclusive keeps the advertised amount tax-inclusive;
+  exclusive adds applicable tax on top. Match this choice to the prices shown
+  in Echomancer, then test Checkout totals before enabling automatic tax.
 
 #### Vercel environment and webhooks
 
 ```bash
-POLAR_ACCESS_TOKEN=...          # Access token for the target Polar environment
-POLAR_WEBHOOK_SECRET=...        # Signing secret for this mode's endpoint
-POLAR_PRODUCT_GO=...            # Go product UUID, EUR 8/month
-POLAR_PRODUCT_PREMIUM=...       # Premium product UUID, EUR 16/month
-POLAR_SERVER=production         # "production" or "sandbox"; unset defaults to production
+STRIPE_SECRET_KEY=...           # API secret key for the target Stripe mode
+STRIPE_WEBHOOK_SECRET=...      # Signing secret for this mode's endpoint
+STRIPE_PRICE_GO=price_...      # Go, EUR monthly
+STRIPE_PRICE_PREMIUM=price_... # Premium, EUR monthly
+# STRIPE_AUTOMATIC_TAX=1       # Optional; off when unset
 ```
 
-Use a consistent set of token and product IDs per environment. The webhook
-maps products to plans using the configured IDs. Keep secrets in Vercel and
-keep Preview on sandbox with separate billing data: customer IDs stored by
-Echomancer are environment-specific. Set `AUTH_URL` (or
-`NEXT_PUBLIC_APP_URL`) to the deployment's canonical app origin for all
-return URLs. Local development defaults to `http://localhost:3000` when
-neither is set.
+Use a consistent set of keys and price IDs per environment. The webhook maps
+prices to plans using the configured IDs. Keep secrets in Vercel and keep
+Preview on test mode with separate billing data: Stripe customer IDs stored by
+Echomancer are mode-specific. Set `AUTH_URL` (or `NEXT_PUBLIC_APP_URL`)
+to the deployment’s canonical app origin for all Stripe return URLs. Local
+development defaults to `http://localhost:3000` when neither is set.
 
-Create a Polar webhook endpoint at
-`https://sonalit.io/api/billing/webhook` for Production, using webhook API
-version 2026-10, and use the target sandbox deployment's origin plus
-`/api/billing/webhook` for sandbox deliveries. Subscribe to:
+Create a Stripe webhook destination at
+`https://sonalit.io/api/billing/webhook` for Production, and use the target
+test deployment's origin plus `/api/billing/webhook` for test deliveries. Use
+an endpoint reachable by Stripe, pin its API version, and subscribe to:
 
-- `subscription.*`
-- `order.*`
-- `checkout.*`
-- `customer.*` (including `customer.state_changed`)
+- `checkout.session.completed`
+- `customer.subscription.created`, `customer.subscription.updated`,
+  `customer.subscription.deleted`, `customer.subscription.paused`,
+  `customer.subscription.resumed`
+- `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`,
+  `invoice.payment_action_required`
 
-Use each endpoint's own signing secret. Monitor delivery failures and alert
-on `[billing] NO_MATCH`: Polar can receive a 2xx even when an event could
-not be applied to an account. Correct the customer-to-user mapping and
-resend an unmatched event from Polar; the app does not mark it as processed.
+Use each destination's own signing secret. Monitor delivery failures and alert
+on `[billing] NO_MATCH`: Stripe can receive a 2xx even when an event could not
+be applied to an account. Correct the customer-to-user mapping and resend an
+unmatched event from Stripe; the app does not mark it as processed.
 
-Before cutover, check the records of any known manual grants on accounts
-with previous customer, subscription, or event history. If a grant is
-independently confirmed, record its plan and expiry in
-`billing_grant_plan_id` and `billing_grant_renews_at` after the billing
-schema is initialized. Do not infer manual grants from billing-owned plan
-fields alone.
+Stored customer ids must start with `cus_` and subscriptions with `sub_`. A
+leftover customer or subscription id from the Polar period (UUIDs) is treated
+as stale: pricing offers a new Stripe Checkout instead of a portal session, the
+portal returns `NO_BILLING_ACCOUNT` without sending the id to Stripe, and a new
+Stripe subscription replaces the stale rows. An existing paid plan or manual
+grant already stored on the account keeps its entitlement until its own expiry
+while the new Checkout is open. Before
+cutover, check the records of any known manual grants on accounts with
+previous customer, subscription, or event history. If a grant is
+independently confirmed, record its plan and expiry in `billing_grant_plan_id`
+and `billing_grant_renews_at` after the billing schema is initialized. Do not
+infer manual grants from billing-owned plan fields alone.
 
-#### Post-merge QA (sandbox)
+#### Post-merge QA (test mode)
 
-1. On a sandbox-configured deployment of the merged build, sign in with a
-   test account. Start Checkout from `/pricing`, back out, and confirm the
-   account stays on Standard. Complete a new test Checkout and confirm the
-   return to the dashboard, successful webhook delivery, and the plan and
-   quota on the dashboard and pricing page after refresh.
-2. Open the customer portal, update the card, view the invoice, switch
-   Go ↔ Premium, and confirm the expected proration and plan in
-   Echomancer. Cancel and check that access returns to Standard when the
-   subscription ends.
-3. Exercise an authentication-required payment and a failed renewal with
-   sandbox test payment methods. Check retry/recovery behavior and confirm
-   a failed initial payment grants no paid access. Review webhook
-   deliveries and billing logs.
+1. On a test-configured deployment of the merged build, sign in with a test
+   account. Start Checkout from `/pricing`, back out, and confirm the account
+   stays on Standard. Complete a new test Checkout and confirm the return to
+   the dashboard, successful webhook delivery, and the plan and quota on the
+   dashboard and pricing page after refresh.
+2. Open the Customer Portal, update the card, view the invoice, switch Go ↔
+   Premium, and confirm the expected proration and plan in Echomancer. Cancel
+   and check that access returns to Standard when the subscription ends.
+3. Exercise an authentication-required payment and a failed renewal with Stripe
+   test payment methods. Check retry/recovery behavior and confirm a failed
+   initial payment grants no paid access. If tax is enabled, check the displayed
+   tax and total. Review webhook deliveries and billing logs.
 
 #### Manual go-live (Joel only)
 
-1. Activate the Polar organization, finish verification, and confirm payout
-   bank details and payout settings. Set up the live products, portal, and
-   webhook as above.
-2. Switch only the Vercel **Production** Polar environment values
-   (`POLAR_SERVER=production` with the live token, products, and webhook
-   secret) and redeploy the same build. Keep Preview on sandbox. Use a
-   fresh live billing account for the smoke test so stored sandbox customer
-   IDs do not carry over.
-3. Joel alone makes a real purchase and verifies the receipt, invoice,
-   webhook, and plan in Echomancer. Joel then cancels the smoke-test
-   subscription to stop renewals and issues the refund in Polar.
+1. Activate the Stripe account, finish verification, and confirm payout bank
+   details and payout settings. Set up the live products, prices, business and
+   billing settings, portal, webhook, and tax configuration as above.
+2. Switch only the Vercel **Production** Stripe environment values to the live
+   set and redeploy the same build. The cutover is env-only; Preview stays in
+   test mode. Use a fresh live billing account for the smoke test so stored test
+   customer IDs do not carry over.
+3. Joel alone makes a real purchase and verifies the receipt, invoice, webhook,
+   and plan in Echomancer. Joel then cancels the smoke-test subscription to stop
+   renewals and issues the refund in Stripe.
 
 ## Sessions
 
