@@ -1,14 +1,13 @@
-import { execute, query, queryOne, transaction } from "@/lib/turso";
+import { execute, executeBatch, query, queryOne, transaction } from "@/lib/turso";
 import { ensureTtsJobColumns } from "@/lib/tts/schema-migrate";
 import {
   audioHoursForChars,
-  isLiveSubscriptionStatus,
   resolvePlan,
   type Plan,
   type UsageThisMonth,
 } from "@/lib/billing/plans";
-import type { SubscriptionState } from "@/lib/billing/polar-events";
-import type { PaidPlanId } from "@/lib/billing/polar";
+import { isLiveSubscriptionStatus, type SubscriptionState } from "@/lib/billing/stripe-events";
+import { isStripeCustomerId, type PaidPlanId } from "@/lib/billing/stripe";
 import { takehomeCharsThisMonth } from "@/lib/billing/usage";
 
 const BILLING_COLUMNS = {
@@ -21,6 +20,11 @@ const BILLING_COLUMNS = {
   billing_status: "TEXT",
   billing_cancel_at: "INTEGER",
   billing_payment_failed: "INTEGER NOT NULL DEFAULT 0",
+  billing_customer_generation: "INTEGER NOT NULL DEFAULT 0",
+  billing_checkout_attempt: "TEXT",
+  billing_checkout_plan: "TEXT",
+  billing_checkout_origin: "TEXT",
+  billing_checkout_session_id: "TEXT",
   billing_grant_plan_id: "TEXT",
   billing_grant_renews_at: "INTEGER",
 };
@@ -63,6 +67,7 @@ async function migrateBillingSchema(): Promise<void> {
   await ensureColumns("usage_logs", USAGE_COLUMNS);
   await execute(`CREATE TABLE IF NOT EXISTS billing_events (event_id TEXT PRIMARY KEY)`);
   await execute(`CREATE TABLE IF NOT EXISTS billing_retired_subscriptions (subscription_id TEXT PRIMARY KEY)`);
+  await execute(`CREATE TABLE IF NOT EXISTS billing_retired_customers (customer_id TEXT PRIMARY KEY)`);
   await execute(`CREATE INDEX IF NOT EXISTS idx_users_billing_customer ON users (billing_customer_id)`);
   await execute(`CREATE INDEX IF NOT EXISTS idx_usage_logs_month ON usage_logs (user_id, month_key)`);
   await execute(
@@ -98,10 +103,10 @@ const ENTITLEMENT_COLUMNS = `plan_id, plan_renews_at, billing_grant_plan_id,
 function effectivePlan(row: EntitlementRow | null, now: number): Plan {
   if (!row) return resolvePlan(null, now);
   const end = row.plan_renews_at;
-  const paidEnd = end != null && row.billing_cancel_at != null ? Math.min(end, row.billing_cancel_at) : end;
-  const paid = resolvePlan({ planId: row.plan_id, planRenewsAt: paidEnd }, now);
+  const stripeEnd = end != null && row.billing_cancel_at != null ? Math.min(end, row.billing_cancel_at) : end;
+  const stripe = resolvePlan({ planId: row.plan_id, planRenewsAt: stripeEnd }, now);
   const grant = resolvePlan({ planId: row.billing_grant_plan_id, planRenewsAt: row.billing_grant_renews_at }, now);
-  return grant.id === "premium" || paid.id === "standard" ? grant : paid;
+  return grant.id === "premium" || stripe.id === "standard" ? grant : stripe;
 }
 
 export async function getPlan(userId: string, now = Date.now()): Promise<Plan> {
@@ -136,7 +141,7 @@ export async function getPlanIdNoMigrate(
 /**
  * The stored billing customer id without migrating, for the same header
  * reads as `getPlanIdNoMigrate`. Callers decide whether the id names a
- * real Polar customer (`isStaleCustomerId` in `polar.ts`).
+ * real Stripe customer (`isStaleCustomerId` in `stripe.ts`).
  */
 export async function getBillingCustomerIdNoMigrate(userId: string): Promise<string | null> {
   if (!userId) return null;
@@ -170,6 +175,11 @@ export interface BillingAccount {
   status: string | null;
   cancelAt: number | null;
   paymentFailed: boolean;
+  customerGeneration: number;
+  checkoutAttempt: string | null;
+  checkoutPlan: PaidPlanId | null;
+  checkoutOrigin: string | null;
+  checkoutSessionId: string | null;
 }
 
 type AccountRow = Omit<BillingAccount, "paymentFailed"> & { paymentFailed: number };
@@ -177,7 +187,10 @@ type OwnerRow = AccountRow & { eventAt: number | null; eventPriority: number };
 
 const ACCOUNT_COLUMNS = `id AS userId, billing_customer_id AS customerId, email, name,
   plan_id AS planId, plan_renews_at AS renewsAt, billing_subscription_id AS subscriptionId,
-  billing_status AS status, billing_cancel_at AS cancelAt, billing_payment_failed AS paymentFailed`;
+  billing_status AS status, billing_cancel_at AS cancelAt, billing_payment_failed AS paymentFailed,
+  billing_customer_generation AS customerGeneration, billing_checkout_attempt AS checkoutAttempt,
+  billing_checkout_plan AS checkoutPlan, billing_checkout_origin AS checkoutOrigin,
+  billing_checkout_session_id AS checkoutSessionId`;
 
 export async function getBillingAccount(userId: string): Promise<BillingAccount | null> {
   if (!userId) return null;
@@ -186,39 +199,66 @@ export async function getBillingAccount(userId: string): Promise<BillingAccount 
   return row ? { ...row, paymentFailed: Boolean(row.paymentFailed) } : null;
 }
 
-// Legacy grants share the plan columns; only billing events write the event clock.
+// Legacy grants share the plan columns; only Stripe writes the event clock.
 const LEGACY_GRANT = `billing_customer_id IS NULL AND billing_subscription_id IS NULL AND billing_event_at IS NULL
   AND billing_grant_plan_id IS NULL AND plan_id IN ('go', 'premium')`;
-const CAPTURE_GRANT = `billing_grant_plan_id = CASE WHEN ${LEGACY_GRANT} THEN plan_id ELSE billing_grant_plan_id END,
-  billing_grant_renews_at = CASE WHEN ${LEGACY_GRANT} THEN plan_renews_at ELSE billing_grant_renews_at END`;
+const PREVIOUS_PROVIDER_PLAN = `billing_customer_id IS NOT NULL AND substr(billing_customer_id, 1, 4) <> 'cus_'
+  AND billing_grant_plan_id IS NULL AND plan_id IN ('go', 'premium') AND plan_renews_at IS NOT NULL`;
+const CAPTURE_GRANT = `billing_grant_plan_id = CASE WHEN ${LEGACY_GRANT} OR (${PREVIOUS_PROVIDER_PLAN})
+    THEN plan_id ELSE billing_grant_plan_id END,
+  billing_grant_renews_at = CASE WHEN ${LEGACY_GRANT} OR (${PREVIOUS_PROVIDER_PLAN})
+    THEN plan_renews_at ELSE billing_grant_renews_at END`;
+const UNBIND_GRANT_PLAN = `plan_id = CASE WHEN ${LEGACY_GRANT} THEN NULL ELSE plan_id END,
+  plan_renews_at = CASE WHEN ${LEGACY_GRANT} THEN NULL ELSE plan_renews_at END`;
+
+export async function bindBillingCustomer(userId: string, expectedGeneration: number, customerId: string): Promise<void> {
+  await ensureBillingSchema();
+  await execute(
+    `UPDATE users SET ${CAPTURE_GRANT}, ${UNBIND_GRANT_PLAN}, billing_customer_id = ?
+      WHERE id = ? AND billing_customer_generation = ? AND billing_customer_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM billing_retired_customers WHERE customer_id = ?)`,
+    [customerId, userId, expectedGeneration, customerId]
+  );
+}
+
+const CLEAR_CHECKOUT = `billing_checkout_attempt = NULL, billing_checkout_plan = NULL,
+  billing_checkout_origin = NULL, billing_checkout_session_id = NULL`;
+
+export async function clearBillingCustomer(userId: string, customerId: string): Promise<void> {
+  await ensureBillingSchema();
+  await executeBatch([
+    {
+      sql: `INSERT OR IGNORE INTO billing_retired_customers
+              SELECT billing_customer_id FROM users WHERE id = ? AND billing_customer_id = ?`,
+      args: [userId, customerId],
+    },
+    {
+      sql: `UPDATE users SET ${CAPTURE_GRANT}, billing_customer_id = NULL,
+              billing_customer_generation = billing_customer_generation + 1,
+              plan_id = NULL, plan_renews_at = NULL, billing_subscription_id = NULL, billing_event_at = NULL,
+              billing_event_priority = 0, billing_status = NULL, billing_cancel_at = NULL, billing_payment_failed = 0,
+              ${CLEAR_CHECKOUT}
+            WHERE id = ? AND billing_customer_id = ?`,
+      args: [userId, customerId],
+    },
+  ]);
+}
 
 export type ApplySubscriptionResult = "applied" | "duplicate" | "ignored" | "no_match";
 
-/**
- * Lifecycle rank, used only to break a tie at the same ordering clock.
- *
- * Events generated together can share one clock value (Polar sends a
- * `subscription.updated` beside each lifecycle event): a past-due and its
- * active recovery, or a period-end cancellation and its uncancel, may
- * carry identical timestamps, and deliveries can arrive out of order. The
- * rank favours the later-lifecycle, recovered form — a clean active
- * snapshot (recovery, uncancel, resume) outranks the degraded forms it
- * replaces (past-due hold, scheduled cancellation, paused) — so whichever
- * of the pair lands second, the recovered state is the one kept and a
- * stale degraded snapshot cannot regress it. A terminal clear outranks
- * even a clean snapshot, so a stale active cannot re-grant a revoked
- * subscription at the same clock. When the payload timestamp differs the
- * clock decides first and this rank never applies, so a genuinely later
- * past-due or cancellation still lands.
- */
-function eventPriority(state: SubscriptionState): number {
-  // Terminal/revoked clear: every `clear` except the resumable pause.
-  if (state.kind === "clear" && state.status !== "paused") return 5;
-  // Clean active/trialing snapshot: recovery, uncancel and resume all land
-  // here (no payment failure, no scheduled cancellation).
+// Stripe timestamps have one-second resolution. Terminal and payment events
+// take precedence over a same-second subscription snapshot. The invoice and
+// resume ranks sit above a clean subscription snapshot because only those
+// confirm payment or a resumed subscription; a terminal clear outranks even
+// them so a stale active event cannot re-grant a revoked subscription.
+const EVENT_PRIORITY_TERMINAL = 6;
+const EVENT_PRIORITY_PAYMENT = 5;
+
+function eventPriority(state: Exclude<SubscriptionState, { kind: "bind" }>): number {
+  if (state.kind === "clear" && state.status !== "paused") return EVENT_PRIORITY_TERMINAL;
+  if (state.kind === "set" && (state.resumed || state.source === "invoice")) return EVENT_PRIORITY_PAYMENT;
   if (state.kind === "set" && !state.paymentFailed && state.cancelAt == null) return 4;
   if (state.kind === "hold" && state.paymentFailed) return 3;
-  // Scheduled cancellation, and the paused clear a resume replaces.
   if (state.kind === "set" || state.kind === "clear") return 2;
   return 1;
 }
@@ -228,6 +268,9 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
   return transaction(async (tx) => {
     const inserted = await tx.execute(`INSERT OR IGNORE INTO billing_events VALUES (?)`, [state.eventId]);
     if (!inserted.rowsAffected) return "duplicate";
+    if (await tx.queryOne(`SELECT 1 FROM billing_retired_customers WHERE customer_id = ?`, [state.customerId])) {
+      return "ignored";
+    }
 
     const owners = await tx.query<OwnerRow>(
       `SELECT ${ACCOUNT_COLUMNS}, billing_event_at AS eventAt, billing_event_priority AS eventPriority
@@ -235,71 +278,93 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
       [state.userId ?? state.customerId]
     );
     if (!owners.length) {
-      // Do not keep the delivery in the ledger: it matched no account, and
-      // keeping it would make a later manual replay a "duplicate" even once
-      // the account is linked. The webhook route still acknowledges the
-      // delivery with 200, so Polar will not retry it on its own.
+      if (state.userId && await tx.queryOne(`SELECT 1 FROM users WHERE billing_customer_id = ?`, [state.customerId])) {
+        return "ignored";
+      }
       await tx.execute(`DELETE FROM billing_events WHERE event_id = ?`, [state.eventId]);
       return "no_match";
     }
     const owner = owners[0];
     if (owners.length !== 1 || !owner) return "ignored";
-    // The event is identified by the app user id (the external customer id),
-    // so a customer id stored from a previous provider never blocks it: the
-    // apply below simply replaces `billing_customer_id` with the new one.
 
+    // A stored id from another provider is stale: Polar customers were UUIDs
+    // and its subscriptions were UUIDs, so neither can name Stripe state.
+    // A new Stripe customer or subscription replaces them instead of being
+    // rejected as a different live account.
+    const staleCustomer = Boolean(owner.customerId && !isStripeCustomerId(owner.customerId));
+    if (owner.customerId && !staleCustomer && owner.customerId !== state.customerId) return "ignored";
+    if (state.customerGeneration !== null && state.customerGeneration !== owner.customerGeneration) return "ignored";
+    if (!owner.customerId && owner.customerGeneration > 0) return "ignored";
+
+    if (state.kind === "bind") {
+      if (owner.checkoutSessionId && owner.checkoutSessionId !== state.sessionId) return "ignored";
+      if (owner.checkoutAttempt && state.checkoutAttempt && owner.checkoutAttempt !== state.checkoutAttempt) return "ignored";
+      await tx.execute(
+        `UPDATE users SET ${CAPTURE_GRANT}, ${UNBIND_GRANT_PLAN}, billing_customer_id = ? WHERE id = ?`,
+        [state.customerId, owner.userId]
+      );
+      return "applied";
+    }
+
+    const switching = Boolean(owner.subscriptionId && owner.subscriptionId !== state.subscriptionId);
+    const legacySubscription = Boolean(
+      switching && owner.subscriptionId && !owner.subscriptionId.startsWith("sub_")
+    );
+    const previousProvider = staleCustomer || legacySubscription;
     if (await tx.queryOne(`SELECT 1 FROM billing_retired_subscriptions WHERE subscription_id = ?`, [state.subscriptionId])) {
       return "ignored";
     }
+    if (switching && !previousProvider && (isLiveSubscriptionStatus(owner.status) || state.kind === "clear")) {
+      return "ignored";
+    }
+    if (state.kind === "clear" && !state.planId && !owner.subscriptionId) return "ignored";
+    if (state.source === "invoice" && !state.planId && owner.subscriptionId !== state.subscriptionId) return "ignored";
+    if (!previousProvider && owner.checkoutAttempt && owner.subscriptionId !== state.subscriptionId &&
+        state.checkoutAttempt && owner.checkoutAttempt !== state.checkoutAttempt) return "ignored";
+    if (!previousProvider && owner.status === "paused" && state.source === "invoice") return "ignored";
 
-    const differentSubscription = Boolean(
-      owner.subscriptionId && owner.subscriptionId !== state.subscriptionId
-    );
-    // A `sub_…` id is a leftover from the previous provider. It names no
-    // live subscription here, so a new provider's subscription replaces it
-    // instead of being refused as a switch away from a live one.
-    const legacySubscription = Boolean(
-      differentSubscription && owner.subscriptionId?.startsWith("sub_")
-    );
-    const switching = differentSubscription;
-    if (switching && !legacySubscription && (isLiveSubscriptionStatus(owner.status) || state.kind === "clear")) {
+    const priority = eventPriority(state);
+    const ownerEventAt = previousProvider ? null : owner.eventAt;
+    const ownerEventPriority = previousProvider ? 0 : owner.eventPriority;
+    if (ownerEventAt !== null && state.eventAt < ownerEventAt) return "ignored";
+    if (ownerEventAt === state.eventAt && priority <= ownerEventPriority) {
+      // An invoice can arrive first in the same second; it has no cancellation facts.
+      if (!switching && ownerEventPriority === EVENT_PRIORITY_PAYMENT &&
+          state.source === "subscription" && state.cancelAt !== undefined) {
+        await tx.execute(`UPDATE users SET billing_cancel_at = ? WHERE id = ?`, [
+          state.cancelAt ?? (state.cancelAtPeriodEnd ? owner.renewsAt : null), owner.userId,
+        ]);
+        return "applied";
+      }
       return "ignored";
     }
 
-    // Order only by the payload timestamp, for every delivery. The
-    // subscription's `modified_at` is nullable in Polar's model, so a
-    // degraded snapshot carrying it and a legitimate recovery/uncancel at
-    // the same payload timestamp without it would compare different clocks
-    // if `modified_at` were used when present: the recovery's clock would
-    // read older and be dropped before the priority tie-break. Ties at the
-    // same payload timestamp are instead settled by `eventPriority` below,
-    // so mixed `modified_at` presence cannot matter. A genuinely later
-    // payload timestamp still wins outright. `billing_event_at` stores this
-    // ordering clock only.
-    const eventClock = state.eventAt;
-    const priority = eventPriority(state);
-    if (owner.eventAt !== null && eventClock < owner.eventAt) return "ignored";
-    if (owner.eventAt === eventClock && priority <= owner.eventPriority) return "ignored";
-
-    const inherited = !switching && (owner.subscriptionId !== null || owner.eventAt !== null);
+    const inherited = !switching && !previousProvider &&
+      (owner.subscriptionId !== null || owner.eventAt !== null);
     const existingPlan = inherited ? owner.planId : null;
     const existingEnd = inherited ? owner.renewsAt : null;
     const paymentHeld = inherited && Boolean(owner.paymentFailed);
-    const renewsAt =
-      state.kind === "clear" ? null : state.kind === "set" ? state.renewsAt ?? existingEnd : existingEnd;
-    const planId =
-      state.kind === "clear" ? null : state.kind === "set" ? state.planId ?? existingPlan : existingPlan;
-    const cancelAt =
-      state.cancelAt === undefined ? (switching ? null : owner.cancelAt) : state.cancelAt;
-    const paymentFailed =
-      state.paymentFailed ?? (state.kind === "hold" ? paymentHeld : false);
+    const maySet = state.kind === "set" && (!paymentHeld || state.source === "invoice" || state.resumed);
+    // Stripe can roll the subscription's period forward before collecting the
+    // invoice. For an existing paid period, the invoice confirms any extension.
+    const snapshotEnd = state.source === "subscription" && !state.resumed && existingEnd !== null &&
+      state.renewsAt !== null && state.renewsAt > existingEnd ? existingEnd : state.renewsAt;
+    const staleInvoice = state.source === "invoice" && state.kind === "set" && existingEnd !== null &&
+      state.renewsAt !== null && state.renewsAt < existingEnd;
+    if (staleInvoice) return "ignored";
+    const renewsAt = state.kind === "clear" ? null : maySet ? snapshotEnd ?? existingEnd : existingEnd;
+    const planId = state.kind === "clear" ? null : maySet ? state.planId : existingPlan;
+    const cancelAt = state.cancelAt === undefined ? (switching || previousProvider ? null : owner.cancelAt)
+      : state.cancelAt ?? (state.cancelAtPeriodEnd ? owner.cancelAt ?? renewsAt : null);
+    const paymentFailed = state.paymentFailed ?? (state.kind === "clear" || state.resumed ? false : paymentHeld);
 
     await tx.execute(
       `UPDATE users SET ${CAPTURE_GRANT}, plan_id = ?, plan_renews_at = ?, billing_customer_id = ?,
          billing_subscription_id = ?, billing_status = ?, billing_cancel_at = ?, billing_payment_failed = ?,
          billing_event_at = ?, billing_event_priority = ? WHERE id = ?`,
-      [planId, renewsAt, state.customerId, state.subscriptionId, state.status ?? (switching ? null : owner.status),
-         cancelAt, Number(paymentFailed), eventClock, priority, owner.userId]
+      [planId, renewsAt, state.customerId, state.subscriptionId,
+        state.status ?? (switching || previousProvider ? null : owner.status),
+        cancelAt, Number(paymentFailed), state.eventAt, priority, owner.userId]
     );
     if (state.kind === "clear" && !isLiveSubscriptionStatus(state.status)) {
       await tx.execute(`INSERT OR IGNORE INTO billing_retired_subscriptions VALUES (?)`, [state.subscriptionId]);
