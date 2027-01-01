@@ -97,6 +97,15 @@ describe("POST /api/billing/checkout", () => {
     expect(await (await startPortal()).json()).toEqual({ url: portalUrl });
   });
 
+  it("starts checkout again with the same customer after an abandoned checkout", async () => {
+    await seedUser("cus_abandoned", "go");
+    expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
+    expect(stripe.customers.create).not.toHaveBeenCalled();
+    expect(stripe.customers.retrieve).toHaveBeenCalledWith("cus_abandoned");
+    expect(stripe.checkout.sessions.create.mock.calls[0][0]).toMatchObject({ customer: "cus_abandoned" });
+    expect((await getPlan(USER)).id).toBe("go");
+  });
+
   it("reuses an open same-price session, including one created before the reservation", async () => {
     await seedUser("cus_existing");
     stripe.checkout.sessions.list.mockReturnValue([openSession]);
@@ -148,13 +157,13 @@ describe("POST /api/billing/checkout", () => {
     expect((await getPlan(USER)).id).toBe("standard");
   });
 
-  it("replaces a stale-mode customer and enables tax only when opted in", async () => {
+  it("replaces a stale-mode customer without clearing the plan and enables tax only when opted in", async () => {
     await seedUser("cus_stale", "go");
     stripe.customers.retrieve.mockRejectedValueOnce(missing);
     vi.stubEnv("STRIPE_AUTOMATIC_TAX", "1");
     expect(await (await startCheckout()).json()).toEqual({ url: checkoutUrl });
     expect((await getBillingAccount(USER))?.customerId).toBe("cus_created_test");
-    expect((await getPlan(USER)).id).toBe("standard");
+    expect((await getPlan(USER)).id).toBe("go");
     expect(stripe.checkout.sessions.create.mock.calls[0][0]).toMatchObject({
       automatic_tax: { enabled: true },
       billing_address_collection: "required",
@@ -215,5 +224,27 @@ describe("POST /api/billing/portal", () => {
     stripe.customers.retrieve.mockRejectedValueOnce(missing);
     expect((await startPortal()).status).toBe(400);
     expect((await getBillingAccount(USER))?.customerId).toBeNull();
+  });
+
+  it("keeps a legacy plan when a missing Stripe customer is cleared from the portal", async () => {
+    await seedUser("cus_stale", "go");
+    stripe.customers.retrieve.mockRejectedValueOnce(missing);
+    expect((await startPortal()).status).toBe(400);
+    expect((await getBillingAccount(USER))?.customerId).toBeNull();
+    expect((await getPlan(USER)).id).toBe("go");
+  });
+
+  it("caps a cleared legacy plan at its scheduled cancellation time", async () => {
+    await seedUser("cus_stale", "go");
+    const cancelAt = Math.floor(Date.now() / 1000) + 1800;
+    const renewsAt = cancelAt + 1800;
+    await execute(
+      `UPDATE users SET plan_renews_at = ?, billing_cancel_at = ? WHERE id = ?`,
+      [renewsAt, cancelAt, USER]
+    );
+    stripe.customers.retrieve.mockRejectedValueOnce(missing);
+    expect((await startPortal()).status).toBe(400);
+    expect((await getPlan(USER, (cancelAt - 1) * 1000)).id).toBe("go");
+    expect((await getPlan(USER, cancelAt * 1000)).id).toBe("standard");
   });
 });

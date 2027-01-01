@@ -208,6 +208,18 @@ const CAPTURE_GRANT = `billing_grant_plan_id = CASE WHEN ${LEGACY_GRANT} OR (${P
     THEN plan_id ELSE billing_grant_plan_id END,
   billing_grant_renews_at = CASE WHEN ${LEGACY_GRANT} OR (${PREVIOUS_PROVIDER_PLAN})
     THEN plan_renews_at ELSE billing_grant_renews_at END`;
+// Clearing a customer before Checkout must not erase a plan the account
+// already carries, even when the stored id was a Stripe `cus_…` that is gone.
+// A scheduled cancellation still ends that plan at the earlier of the two dates.
+const CAPTURE_CLEAR_GRANT = `billing_grant_plan_id = CASE WHEN billing_grant_plan_id IS NULL
+      AND plan_id IN ('go', 'premium')
+    THEN plan_id ELSE billing_grant_plan_id END,
+  billing_grant_renews_at = CASE WHEN billing_grant_plan_id IS NULL
+      AND plan_id IN ('go', 'premium')
+    THEN CASE WHEN plan_renews_at IS NOT NULL AND billing_cancel_at IS NOT NULL
+        AND billing_cancel_at < plan_renews_at
+      THEN billing_cancel_at ELSE plan_renews_at END
+    ELSE billing_grant_renews_at END`;
 const UNBIND_GRANT_PLAN = `plan_id = CASE WHEN ${LEGACY_GRANT} THEN NULL ELSE plan_id END,
   plan_renews_at = CASE WHEN ${LEGACY_GRANT} THEN NULL ELSE plan_renews_at END`;
 
@@ -233,7 +245,7 @@ export async function clearBillingCustomer(userId: string, customerId: string): 
       args: [userId, customerId],
     },
     {
-      sql: `UPDATE users SET ${CAPTURE_GRANT}, billing_customer_id = NULL,
+      sql: `UPDATE users SET ${CAPTURE_CLEAR_GRANT}, billing_customer_id = NULL,
               billing_customer_generation = billing_customer_generation + 1,
               plan_id = NULL, plan_renews_at = NULL, billing_subscription_id = NULL, billing_event_at = NULL,
               billing_event_priority = 0, billing_status = NULL, billing_cancel_at = NULL, billing_payment_failed = 0,
