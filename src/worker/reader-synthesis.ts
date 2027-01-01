@@ -10,7 +10,8 @@ import { authorizeWorkerRequest } from "@/worker/auth";
 export class ReaderActivity {
   private count = 0;
   private draining = false;
-  private readonly idle = Promise.withResolvers<void>();
+  private resolveIdle!: () => void;
+  private readonly idle = new Promise<void>(resolve => { this.resolveIdle = resolve; });
 
   get inflight() { return this.count; }
 
@@ -22,13 +23,13 @@ export class ReaderActivity {
 
   release() {
     this.count--;
-    if (this.draining && !this.count) this.idle.resolve();
+    if (this.draining && !this.count) this.resolveIdle();
   }
 
   drain() {
     this.draining = true;
-    if (!this.count) this.idle.resolve();
-    return this.idle.promise;
+    if (!this.count) this.resolveIdle();
+    return this.idle;
   }
 }
 

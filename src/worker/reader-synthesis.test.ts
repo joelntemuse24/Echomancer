@@ -10,6 +10,12 @@ import { handleReaderSynthesis, ReaderActivity } from "./reader-synthesis";
 
 vi.mock("@/lib/reader/synthesize", () => ({ synthesizeReaderSentence: vi.fn(), synthesizeReaderPrefix: vi.fn() }));
 const synthesize = vi.mocked(synthesizeReaderSentence);
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 let readers: ReaderActivity;
 const body = { userId: "user_a", catalogVoiceId: "drew", text: "private words" };
 function send(text = JSON.stringify(body), authorization = "Bearer test", delivery?: string) {
@@ -74,7 +80,7 @@ it("only exposes an original-source cursor to an opt-in prefix caller", async ()
 });
 
 it("stops on response close, not on completion of the POST body", async () => {
-  const started = Promise.withResolvers<AbortSignal>();
+  const started = deferred<AbortSignal>();
   synthesize.mockImplementation(({ signal }) => new Promise((_, reject) => {
     started.resolve(signal);
     signal.addEventListener("abort", () => reject(signal.reason));
@@ -102,7 +108,7 @@ it("returns only safe codes, never provider messages or text", async () => {
 });
 
 it("counts readers for deploy health without consuming the only book slot", async () => {
-  const book = Promise.withResolvers<{ status: string }>();
+  const book = deferred<{ status: string }>();
   const loop = new TakehomeWorkerLoop({
     concurrency: 1, budgetMs: 1000,
     runner: {
@@ -116,8 +122,8 @@ it("counts readers for deploy health without consuming the only book slot", asyn
     method: "GET", url, startedAt: Date.now(), loop, readerInflight: readers.inflight, extractInflight: 2,
   })).body;
   const take = { audio: Buffer.from("audio"), mimeType: "audio/mpeg", durationSeconds: 1 };
-  const whole = Promise.withResolvers<typeof take>();
-  const prefix = Promise.withResolvers<typeof take & { sourceEnd: number }>();
+  const whole = deferred<typeof take>();
+  const prefix = deferred<typeof take & { sourceEnd: number }>();
   synthesize.mockReturnValue(whole.promise);
   vi.mocked(synthesizeReaderPrefix).mockReturnValue(prefix.promise);
   const a = send();
@@ -158,8 +164,8 @@ it("holds deploy busy until the MP3 finishes flushing", async () => {
 });
 
 it("waits for cancelled provider cleanup even after its HTTP connection closes", async () => {
-  const cleanup = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<AbortSignal>();
+  const cleanup = deferred<void>();
+  const started = deferred<AbortSignal>();
   synthesize.mockImplementation(async ({ signal }) => {
     started.resolve(signal);
     await cleanup.promise;
