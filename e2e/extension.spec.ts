@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 
 const expect = assertion.configure({ timeout: 30000 });
 
-function wav() {
-  const samples = 8000 * 20;
+function wav(seconds = 20) {
+  const samples = 8000 * seconds;
   const bytes = Buffer.alloc(44 + 2 * samples);
   bytes.write("RIFF");
   bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -31,6 +31,9 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   let failPdf = true;
   const offsets: number[] = [];
   let dropFirst = true;
+  let releaseTail!: () => void;
+  const tailGate = new Promise<void>(resolve => { releaseTail = resolve; });
+  let interrupted = true;
   const server = createServer(async (req, res) => {
     if (req.url === "/text.pdf" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
       failPdf = false;
@@ -74,6 +77,20 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
         return res.end();
       }
     }
+    if (text === "Early tail." || text === "Retry tail.") {
+      const prefix = { type: "audio", sentenceIndex, start, end: start + 5, more: true, mimeType: "audio/wav", durationSeconds: 2 };
+      part(prefix);
+      part(wav(2));
+      if (text === "Early tail.") await tailGate;
+      else if (interrupted) {
+        interrupted = false;
+        return res.end();
+      }
+      part({ ...prefix, start: start + 6, end: start + text.length, more: false, durationSeconds: 12 });
+      part(wav(12));
+      part({ type: "completed" });
+      return res.end("--mock--\r\n");
+    }
     const partial = text === "Quota sample.";
     part({ type: "audio", sentenceIndex, start, end: start + (partial ? 5 : text.length), mimeType: "audio/wav", durationSeconds: 20 });
     part(wav());
@@ -90,8 +107,13 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   for (const entry of ["audio", "worker", "content", "popup"]) {
     const path = join(dir, entry + ".js");
     const clock = entry === "audio" ? `const NativeAudio = Audio;
-      window.Audio = class extends NativeAudio { constructor() { super(); globalThis.player = this; } };
+      const played = [];
+      window.Audio = class extends NativeAudio { constructor() {
+        super(); globalThis.player = this;
+        this.addEventListener("playing", () => played.push(this.duration));
+      } };
       chrome.runtime.onMessage.addListener((message, sender, reply) => {
+        if (message.played) reply(played);
         if (message.clock) reply(globalThis.player?.currentTime ?? 0);
       });` : "";
     writeFileSync(path, clock + readFileSync(path, "utf8").replaceAll("https://sonalit.io", origin).replace('mode: "closed"', 'mode: "open"'));
@@ -106,14 +128,16 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     const page = await context.newPage();
     page.on("pageerror", error => console.warn(error.message));
     await page.goto(origin);
-    await page.bringToFront();
     const dock = page.locator("#dock");
     await expect(dock).toBeVisible({ timeout: test.info().timeout });
+    await page.bringToFront();
+    await expect.poll(() => worker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url)).toBe(origin + "/");
     expect(sent).toEqual([]);
     await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector("p")!));
     await dock.click();
-    await expect(page.locator("#voice")).toHaveText("Arthur");
     await expect.poll(() => sent).toEqual(["Only.", "Next sentence."]);
+    await page.bringToFront();
+    await expect(page.locator("#voice")).toHaveText("Arthur");
     await expect(page.locator("[role=status]")).toBeEmpty();
     expect(await page.evaluate(() => document.querySelector("main")!.innerHTML)).toBe("<p>Only. Next sentence.</p>");
     const clock = () => worker.evaluate(() => chrome.runtime.sendMessage({ clock: true }));
@@ -207,6 +231,36 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
       }, value);
       await dock.click();
     };
+    const played = () => worker.evaluate(() => chrome.runtime.sendMessage({ played: true }).catch(() => []) as Promise<number[]>);
+    const prior = (await played()).length;
+    await selectText("  Early tail. After split.");
+    // The server cannot release the second body until the first WAV is audible.
+    await expect.poll(async () => (await played()).slice(prior)).toEqual([2]);
+    expect(sent).not.toContain("After split.");
+    releaseTail();
+    await expect.poll(async () => (await played()).slice(prior)).toEqual([2, 12]);
+    await expect(page.locator("#sentence")).toHaveText("tail.");
+    await page.locator("#toggle").click();
+    await expect(page.locator("#toggle")).toHaveText("Play");
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await page.locator("#toggle").click();
+    await expect.poll(played).toEqual([12]);
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("After split.");
+    await page.locator("#prev").click();
+    await expect(page.locator("#sentence")).toHaveText("Early");
+    expect(sent.filter(t => t === "Early tail.")).toHaveLength(1);
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    const beforeRetry = (await played()).length;
+    await selectText("Retry tail.");
+    await expect(page.locator("#toggle")).toHaveText("Retry");
+    await page.locator("#toggle").click();
+    await expect.poll(async () => (await played()).slice(beforeRetry)).toEqual([2, 12]);
+    await expect(page.locator("#sentence")).toHaveText("tail.");
+    expect(sent.filter(t => t === "Retry tail.")).toHaveLength(2);
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
     await selectText("  Beginning " + "long ".repeat(500) + "end. Final sentence.");
     await expect(page.locator("#toggle")).toHaveText("Retry");
     await page.locator("#toggle").click();
@@ -262,6 +316,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await expect(popup.locator("#status")).toContainText("Remote revocation was not confirmed");
     expect(await worker.evaluate(() => chrome.storage.local.get("credentials"))).toEqual({});
   } finally {
+    releaseTail();
     await context.close();
     server.close();
     rmSync(dir, { force: true, recursive: true });

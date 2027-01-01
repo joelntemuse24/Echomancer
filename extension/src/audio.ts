@@ -20,12 +20,14 @@ class Read {
   spans;
   sentenceStarts: Set<number>;
   index = 0;
+  fragment = 0;
+  get current() { return this.clips.get(this.index)?.[this.fragment]; }
   session = "";
   voice = "";
   paused = false;
   error = "";
   audio = new Audio();
-  clips = new Map<number, Clip>();
+  clips = new Map<number, Clip[]>();
   pending?: AbortController;
   loadingIndex?: number;
   latency = 0;
@@ -47,7 +49,7 @@ class Read {
     });
   }
   checkpoint() {
-    const cursor = { index: this.index, session: this.session, voice: this.voice, paused: this.paused,
+    const cursor = { index: this.index, fragment: this.fragment, session: this.session, voice: this.voice, paused: this.paused,
       error: this.error, time: this.resumeAt || this.audio.currentTime, speed: this.source.speed };
     queue(async () => save(this.key!, "cursor", cursor));
   }
@@ -73,8 +75,9 @@ class Read {
   report() {
     if (active !== this) return;
     const { title, speed, id, text } = this.source;
-    const { start, end: originalEnd } = this.spans[this.index]!;
-    const end = this.clips.get(this.index)?.quotaEnd ?? originalEnd;
+    const span = this.spans[this.index]!;
+    const start = this.current?.start ?? span.start;
+    const end = this.current?.end ?? this.current?.quotaEnd ?? span.end;
     media.metadata = new MediaMetadata({ title, artist: this.voice });
     media.playbackState = this.paused ? "paused" : "playing";
     this.checkpoint();
@@ -121,11 +124,11 @@ class Read {
     }
     if (this.error && this.audio.error) {
       this.release();
-      this.clips.delete(this.index);
+      this.clips.get(this.index)?.splice(this.fragment);
     }
     this.error = "";
     this.paused = false;
-    const clip = this.clips.get(this.index);
+    const clip = this.current;
     if (clip) {
       if (!this.audio.src) this.audio.src = URL.createObjectURL(clip.blob);
       if (this.resumeAt) {
@@ -173,6 +176,14 @@ class Read {
   }
 
   jump(delta: number, natural = false) {
+    if (this !== active) return;
+    if (natural && this.current?.more) {
+      this.release();
+      this.fragment++;
+      if (this.paused) this.report();
+      else this.play();
+      return;
+    }
     let next = this.index;
     if (natural) next++;
     else if (delta > 0) {
@@ -183,7 +194,7 @@ class Read {
       if (next > 0) next--;
       while (next > 0 && !this.sentenceStarts.has(this.spans[next]!.start)) next--;
     }
-    if (delta > 0 && this.clips.get(this.index)?.quotaEnd !== undefined) return this.fail("Monthly hours exhausted");
+    if (delta > 0 && this.clips.get(this.index)?.at(-1)?.quotaEnd !== undefined) return this.fail("Monthly hours exhausted");
     this.advanceOnPage = false;
     if (!this.spans[next] && this.pages) {
       this.advanceOnPage = true;
@@ -192,12 +203,13 @@ class Read {
     }
     if (!this.spans[next]) return void this.stop();
     if (!this.session && next !== 0) return;
-    if (this.session && this.loadingIndex !== next && !this.clips.has(next)) {
+    if (!natural && this.loadingIndex !== next) {
       this.pending?.abort();
       this.pending = undefined;
     }
     this.release();
     this.index = next;
+    this.fragment = 0;
     this.play();
   }
   fill() {
@@ -205,15 +217,18 @@ class Read {
     let i = this.index;
     let ahead = -this.audio.currentTime;
     while (this.clips.has(i)) {
-      if (this.clips.get(i)?.quotaEnd !== undefined) return;
-      ahead += this.clips.get(i++)!.seconds;
+      const group = this.clips.get(i)!;
+      if (group.at(-1)?.quotaEnd !== undefined) return;
+      if (!group.length || group.at(-1)?.more) break;
+      for (let j = i === this.index ? this.fragment : 0; j < group.length; j++) ahead += group[j]!.seconds;
+      i++;
     }
     if (!this.spans[i]) {
       if (!this.afterFirstPlay && this.clips.has(this.index)) void this.appendPage();
       return;
     }
     if (this.failed?.index === i) {
-      if (i === this.index) {
+      if (i === this.index && !this.current) {
         const { reason } = this.failed;
         this.failed = undefined;
         this.fail(reason);
@@ -227,7 +242,8 @@ class Read {
     const controller = this.pending = new AbortController();
     void this.load(i, controller.signal).catch(error => {
       if (controller.signal.aborted) return;
-      if (i === this.index || error.message === "Connect to Sonalit") this.fail(error.message);
+      // Let already delivered fragments finish before offering retry at the gap.
+      if (i === this.index && !this.current || error.message === "Connect to Sonalit") this.fail(error.message);
       else this.failed = { index: i, reason: error.message };
     }).finally(() => {
       if (controller !== this.pending) return;
@@ -243,6 +259,8 @@ class Read {
       ? await request(`sessions/${encodeURIComponent(this.session)}/seek`, "POST", { sentenceIndex: i, start, text }, signal)
       : await request("sessions", "POST", { idempotencyKey: this.source.key, start, text }, signal);
     let meta;
+    const group = this.clips.get(i) ?? [];
+    let fragment = 0;
     for await (const { json, bytes } of parts(response)) {
       signal.throwIfAborted();
       if (json) {
@@ -252,18 +270,36 @@ class Read {
           this.voice = event.voice;
           this.checkpoint();
         } else if (event.type === "audio" && event.sentenceIndex === i) meta = event;
-        else if (event.type === "completed" && this.clips.has(i) && this.session) return;
-        else if (event.type === "quota_reached" && this.clips.get(i)?.quotaEnd !== undefined) return;
+        else if (event.type === "completed" && fragment && !group.at(-1)?.more && this.session) return;
+        else if (event.type === "quota_reached" && group.at(-1)?.quotaEnd !== undefined) return;
         else throw Error(event.type === "quota_reached" ? "Monthly hours exhausted" : event.error || "Could not read this sentence.");
       } else {
         if (!meta || !this.session) throw Error("Missing sentence details");
         this.latency = (performance.now() - began) / 1000;
-        const length = meta.end - meta.start;
-        const quotaEnd = length > 0 && length < text.length ? start + length : undefined;
-        this.clips.set(i, { blob: new Blob([bytes], { type: meta.mimeType }), seconds: meta.durationSeconds, quotaEnd });
-        const clip = this.clips.get(i)!;
-        queue(async () => save(this.key!, String(i), clip));
-        if (i === this.index && !this.paused) this.play();
+        const from = meta.start ?? start;
+        const to = meta.end ?? end;
+        const more = meta.more === true;
+        if (!Number.isInteger(from) || !Number.isInteger(to) || from < start || to > end || to <= from) {
+          throw Error("Invalid sentence offsets");
+        }
+        // A seek after interruption replays the same index from its beginning.
+        // Match by ordinal as distinct expansions can cover the same source text.
+        const saved = group[fragment];
+        if (saved) {
+          if (saved.start !== from || saved.end !== to || saved.more !== more) throw Error("Sentence changed during retry");
+          fragment++;
+          meta = undefined;
+          continue;
+        }
+        if (fragment && !group[fragment - 1]?.more) throw Error("Unexpected sentence fragment");
+        const clip: Clip = { blob: new Blob([bytes], { type: meta.mimeType }), seconds: meta.durationSeconds,
+          start: from, end: to, more, quotaEnd: !more && to < end ? to : undefined };
+        const ordinal = fragment++;
+        meta = undefined;
+        group.push(clip);
+        this.clips.set(i, group);
+        queue(async () => save(this.key!, `${i}:${ordinal}`, clip));
+        if (i === this.index && ordinal === this.fragment && !this.paused) this.play();
       }
     }
   }
@@ -313,6 +349,7 @@ async function restore() {
   const { source, cursor, clips } = saved;
   const read = active = new Read({ ...source, speed: cursor.speed }, key);
   read.index = cursor.index;
+  read.fragment = cursor.fragment ?? 0;
   read.voice = cursor.voice;
   read.session = cursor.session;
   read.paused = cursor.paused;
