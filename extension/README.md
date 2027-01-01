@@ -1,0 +1,49 @@
+# Browser reader
+
+From the repository root, run `npm ci --ignore-scripts` and `npm run build:extension`.
+Enable developer mode at `chrome://extensions` or `edge://extensions`, choose
+Load unpacked and select `extension/dist`. Reload existing web pages. The
+install opens the permissions explanation and connection page. Add this
+installation's exact extension ID to the server's `COMPANION_EXTENSION_IDS`
+before connecting. Store packages have their own IDs. Never ship a development
+callback or a token. The default shortcut is Alt+Shift+S; edit under Extensions
+→ Keyboard shortcuts. The toolbar can read even when the dock is hidden.
+
+Run `npx playwright install chromium --no-shell` then
+`npm run test:extension` after building. This launches the
+unpacked extension in a disposable profile with a loopback API, artificial WAV,
+mock bearer and an open test shadow root. No service account or cloud speech.
+Run `npm run test:clip-slider -- browser-extraction` separately with installed
+Chrome or set `PLAYWRIGHT_CHANNEL=msedge`. For release, test consent, rotation,
+revocation, playback after a long pause, media keys and cold/warm continuity
+on both browsers with the actual reviewed server. Local mocks are not timing
+or metering evidence.
+
+## Store disclosure copy (review before submission)
+
+Website access lets the floating tab appear as you move between sites. Only
+when you ask to listen do we read your selection or article and send its text
+to Sonalit for speech. No browsing history or page addresses are sent. Reading
+uses your account voice and monthly hours. Hide the tab per site or everywhere
+and restore it from the toolbar. Restricted browser pages cannot be read.
+
+Declare website content and authentication information for the reading and
+account features, encrypted in transit, no advertising, sale or analytics.
+Identity opens consent. Storage remembers the connection, hidden hostnames,
+dock position and speed. Context menus add the selection action. Offscreen
+keeps playback running during navigation. All code ships locally.
+
+## Integration
+
+The HTML entry is `capture` in `content.ts`. A separate PDF change should
+route an explicit toolbar action in `popup.ts` before the unavailable-page
+notice, obtain PDF text locally and reuse the worker's `player("read", ...)`
+contract with a local display title. Do not send the URL to speech. There is
+no PDF worker or file permission in this bundle.
+
+The offscreen document owns the active text and in-memory audio clips. The
+worker keeps a current-sentence snapshot in session storage for new tabs, not
+a durable library. Stop or replacement drops the clips and sends DELETE when
+the session ID is known. Browser shutdown or eviction of a silent offscreen
+document can interrupt an extended pause; server-side cleanup must not depend
+on receiving DELETE. The client expects one complete audio payload per sentence.

@@ -13,6 +13,7 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "workers/**",
+    "extension/dist/**",
     "scripts/oracle/**/*.cjs",
     // A pm2 app file: CommonJS by contract, like scripts/oracle's. It is
     // config, not project source, and `require` is how pm2 loads it.
