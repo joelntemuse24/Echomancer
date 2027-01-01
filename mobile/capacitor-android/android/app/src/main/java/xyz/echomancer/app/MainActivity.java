@@ -52,7 +52,7 @@ public class MainActivity extends BridgeActivity {
         public void run() {
             // A loaded native media session stays visible while paused. Only the
             // fallback keep-alive (pages without PlaybackProvider) uses this timer.
-            if (!webAudioPlaying && !PlaybackKeepAliveService.isSessionActive()) {
+            if (!ReaderPlayback.ownsMedia() && !webAudioPlaying && !PlaybackKeepAliveService.isSessionActive()) {
                 PlaybackKeepAliveService.stop(MainActivity.this);
             }
         }
@@ -599,12 +599,19 @@ public class MainActivity extends BridgeActivity {
             double duration = Math.min(durationSec, 24 * 60 * 60);
             double position = Math.min(positionSec, duration);
             double rate = Math.min(Math.max(playbackRate, 0.25), 4);
-            PlaybackKeepAliveService.setPositionState(MainActivity.this, duration, position, rate);
+            handler.post(() -> {
+                if (!ReaderPlayback.ownsMedia()) {
+                    PlaybackKeepAliveService.setPositionState(MainActivity.this, duration, position, rate);
+                }
+            });
         }
 
         @JavascriptInterface
         public void clearMediaSession() {
-            PlaybackKeepAliveService.clearSession(MainActivity.this);
+            handler.post(() -> {
+                if (ReaderPlayback.ownsMedia()) PlaybackKeepAliveService.suspendForReader(MainActivity.this);
+                else PlaybackKeepAliveService.clearSession(MainActivity.this);
+            });
         }
     }
 

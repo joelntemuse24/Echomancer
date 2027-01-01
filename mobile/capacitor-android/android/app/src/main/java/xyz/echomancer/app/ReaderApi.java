@@ -35,6 +35,7 @@ final class ReaderApi implements ReaderStream.Transport {
     private long accessUntil;
     private volatile Pending pending;
     private final AtomicBoolean disconnecting = new AtomicBoolean();
+    private volatile boolean disconnectMarkerSaved;
 
     private record Pending(String state, String verifier, long expires) {}
 
@@ -150,20 +151,32 @@ final class ReaderApi implements ReaderStream.Transport {
         store.clear();
     }
 
-    boolean disconnect() { return disconnecting.compareAndSet(false, true); }
+    boolean disconnect() {
+        if (!disconnecting.compareAndSet(false, true)) return false;
+        disconnectMarkerSaved = store.beginDisconnect();
+        return true;
+    }
 
     synchronized boolean revoke() {
         try {
             pending = null;
-            if (!store.exists()) return true;
-            if (access == null || SystemClock.elapsedRealtime() >= accessUntil - 30_000) refresh();
-            try (Response response = HTTP.newCall(makeRequest("/api/reader/connection", "DELETE", null, access, false)).execute()) {
-                return response.code() == 204 || response.code() == 401;
+            String refresh = store.loadForRevocation();
+            if (refresh == null && access == null) return disconnectMarkerSaved;
+            String revokeAccess = access;
+            if (revokeAccess == null || SystemClock.elapsedRealtime() >= accessUntil - 30_000) {
+                if (refresh == null) return false;
+                revokeAccess = token(new JSONObject().put("grantType", "refresh_token").put("refreshToken", refresh))
+                    .getString("accessToken");
+                if (!opaque(revokeAccess)) return false;
+            }
+            try (Response response = HTTP.newCall(makeRequest("/api/reader/connection", "DELETE", null, revokeAccess, false)).execute()) {
+                return response.code() == 204;
             }
         } catch (Exception error) {
-            return !store.exists();
+            return error instanceof ReaderStream.ReaderError && !store.hasStoredCredentials();
         } finally {
-            clear();
+            access = null;
+            store.finishDisconnect();
             disconnecting.set(false);
         }
     }

@@ -82,3 +82,8 @@ criteria, n, median and p95 separately. For a cancelled or silent render compare
 existing usage counters before and after; for interruption verify only audible
 validated and committed source ranges are counted, and replay never counts twice.
 No live samples have been collected; fixtures and APK success are not timing data.
+
+For older WebViews without `WEB_MESSAGE_LISTENER`, verify that both audiobook
+Account and menu sign-out disconnect the reader. Reopen Sonalit after killing
+it during a blocked revocation request; it must not restore the reader login.
+Resume the same paused audiobook without seeking and check its media position.
