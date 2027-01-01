@@ -1,4 +1,5 @@
 import { READER_NAME } from "../../src/lib/reader/name";
+import { PLAYBACK_SPEED_PRESETS } from "../../src/lib/player/playback-speed";
 import { request } from "./api";
 
 document.body.innerHTML = `<style>
@@ -8,7 +9,9 @@ button { padding: 10px; border: 0; border-radius: 12px; font: inherit; cursor: p
 </style><h2></h2>
 <p>Website access lets the floating tab appear on web pages. Only when you ask to read do we extract your selection or article. We send its text to Sonalit for speech, never the page address. Reading uses your plan hours.</p>
 <p id="status" role="status"></p><button id="read">Read with Sonalit</button>
-<section id="player" hidden><p id="sentence" role="status"></p>
+<section id="player" hidden><strong id="now"></strong><p id="sentence" role="status"></p>
+<label>Speed <select id="speed"></select></label>
+<button id="retry" hidden>Retry</button>
 <button data-command="previous">Previous</button><button data-command="toggle">Pause</button>
 <button data-command="next">Next</button><button data-command="stop">Stop</button>
 <a target="_blank" href="https://sonalit.io/" hidden id="upload">Upload a PDF on Sonalit</a></section>
@@ -19,8 +22,20 @@ const info = document.querySelector("#status")!;
 const auth = document.querySelector<HTMLButtonElement>("#auth")!;
 const read = document.querySelector<HTMLButtonElement>("#read")!;
 const send = (action: string) => chrome.runtime.sendMessage({ action });
-type Playback = { paused: boolean; error: string; sentence: string; voice: string; title: string };
+const speed = document.querySelector<HTMLSelectElement>("#speed")!;
+const retry = document.querySelector<HTMLButtonElement>("#retry")!;
+for (const rate of PLAYBACK_SPEED_PRESETS) speed.add(new Option(`${rate}\u00d7`, String(rate)));
+speed.onchange = () => void chrome.runtime.sendMessage({ action: "speed", value: Number(speed.value) });
+type Playback = { paused: boolean; buffering: boolean; speed: number; error: string; sentence: string; voice: string; title: string };
 function show(state?: Playback) {
+  document.querySelector("#now")!.textContent = [state?.title, state?.voice, state?.buffering && !state.paused && "Buffering..."].filter(Boolean).join(" - ");
+  speed.value = String(state?.speed ?? 1);
+  retry.hidden = !state?.error;
+  retry.onclick = () => {
+    if (state?.title === "PDF" && !state.sentence) read.click();
+    else void send("retry");
+  };
+  document.querySelector<HTMLElement>('[data-command="toggle"]')!.hidden = !!state?.error;
   document.querySelector<HTMLElement>("#player")!.hidden = !state;
   document.querySelector("#sentence")!.textContent = state?.error || state?.sentence || "";
   document.querySelector<HTMLElement>("#upload")!.hidden = !(state?.error && state.title === "PDF");
@@ -38,7 +53,8 @@ async function setup() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const options = tab?.url === location.href;
   const allowed = tab?.id && await chrome.tabs.sendMessage(tab.id, { probe: true }).catch(() => false);
-  const pdf = tab?.url && /^(https?|file):/.test(tab.url) && /\.pdf(?:[?#]|$)/i.test(tab.url);
+  const pdf = tab?.url && /^(https?|file):/.test(tab.url) &&
+    (/\.pdf(?:[?#]|$)/i.test(tab.url) || (!allowed && !/^https:\/\/(chromewebstore\.google\.com|microsoftedge\.microsoft\.com)\//.test(tab.url)));
   read.hidden = !allowed && !pdf;
   if (pdf) read.textContent = "Read PDF with Sonalit";
   if (!allowed && !pdf && !options) info.textContent = "Your browser blocks reading here. Open a regular web page.";

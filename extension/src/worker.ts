@@ -53,6 +53,10 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     if (!tab || tab.id !== message.tabId) return false;
     return readPdf(tab);
   }
+  if (popup && action === "speed" && typeof value === "number" && PLAYBACK_SPEED_PRESETS.includes(value)) {
+    await local.set({ speed: value });
+    return player("speed", { speed: value });
+  }
   if (popup && typeof action === "string" && ["previous", "next", "toggle", "stop", "retry"].includes(action)) {
     return player(action);
   }

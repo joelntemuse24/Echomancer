@@ -29,12 +29,19 @@ class Read {
   gettingPage = false;
   advanceOnPage = false;
   afterFirstPlay?: () => void;
+  reopen?: (page: number) => ReturnType<typeof extractPdf>;
+  lastPage = 0;
 
   constructor(public source: Source) {
     this.spans = sentenceSpans(source.text);
     this.audio.onended = () => this.jump(1);
     this.audio.ontimeupdate = () => this.fill();
-    this.audio.onplaying = () => { this.afterFirstPlay?.(); this.afterFirstPlay = undefined; this.report(); this.fill(); };
+    this.audio.onplaying = () => {
+      const started = this.afterFirstPlay;
+      this.afterFirstPlay = undefined;
+      started?.();
+      this.report(); this.fill();
+    };
     this.audio.onwaiting = () => this.report();
     this.audio.onerror = () => this.fail("Could not play this sentence.");
   }
@@ -76,6 +83,12 @@ class Read {
   }
   play() {
     if (active !== this) return;
+    if (this.advanceOnPage && !this.gettingPage && !this.afterFirstPlay) {
+      this.paused = false;
+      this.error = "";
+      this.jump(1);
+      return;
+    }
     if (this.error && this.audio.error) {
       this.release();
       this.clips.delete(this.index);
@@ -94,25 +107,31 @@ class Read {
     this.fill();
   }
   async appendPage() {
-    if (!this.pages || this.gettingPage || active !== this) return;
+    if (!this.pages || this.gettingPage || active !== this || this.afterFirstPlay) return;
     this.gettingPage = true;
     try {
       const page = await this.pages.next();
       if (active !== this) return;
       if (page.done) this.pages = undefined;
       else {
+        this.lastPage = page.value.page;
         const offset = this.source.text.length + 2;
         this.source.text += "\n\n" + page.value.text;
         for (const span of sentenceSpans(page.value.text)) {
           this.spans.push({ start: span.start + offset, end: span.end + offset });
         }
       }
-      this.gettingPage = false;
-      if (this.advanceOnPage) this.jump(1);
-      else this.fill();
     } catch {
-      if (active === this) this.fail("Could not read the next PDF page.");
+      if (active !== this) return;
+      this.pages = this.reopen?.(this.lastPage + 1);
+      this.fail("Could not read the next PDF page. Try again.");
+      return;
+    } finally {
+      this.gettingPage = false;
     }
+    if (this.paused) return;
+    if (this.advanceOnPage) this.jump(1);
+    else this.fill();
   }
 
   jump(delta: number) {
@@ -214,6 +233,10 @@ async function startPdf(message: Source & { url: string; fileAccess: boolean }) 
     if (controller.signal.aborted || first.done) return;
     const read = active = new Read({ title, key, id, speed, text: first.value.text });
     read.pages = pages;
+    read.lastPage = first.value.page;
+    read.reopen = currentPage => extractPdf(message.url, {
+      currentPage, signal: controller.signal, hasFileAccess: async () => message.fileAccess,
+    });
     read.afterFirstPlay = () => void read.appendPage();
     read.play();
   } catch (error) {

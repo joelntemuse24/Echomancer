@@ -26,7 +26,12 @@ function wav() {
 test("unpacked reader: explicit capture, cache, navigation, stop and site preferences", async () => {
   test.setTimeout(90000);
   const sent: string[] = [];
+  let failPdf = true;
   const server = createServer(async (req, res) => {
+    if (req.url === "/text.pdf" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
+      failPdf = false;
+      return res.writeHead(503).end();
+    }
     if (req.url === "/text.pdf") {
       res.setHeader("Content-Type", "application/pdf");
       return res.end(readFileSync("extension/fixtures/text.pdf"));
@@ -115,13 +120,15 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.bringToFront();
     await page.goto(origin + "/text.pdf", { waitUntil: "commit" });
     expect(sent).toHaveLength(3);
-    // Invoke the same trusted popup message while the PDF tab is active.
-    const started = await popup.evaluate(async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      return chrome.runtime.sendMessage({ action: "pdf", tabId: tab?.id });
-    });
-    expect(started).toBe(true);
+    await popup.reload();
+    await expect(popup.locator("#read")).toHaveText("Read PDF with Sonalit");
+    await popup.locator("#read").click();
+    await expect(popup.locator("#retry")).toBeVisible();
+    expect(sent).toHaveLength(3);
+    await popup.locator("#retry").click();
     await expect.poll(() => sent.slice(3)).toEqual(["We crossed the international border.", "Then we went home."]);
+    await expect(popup.locator("#now")).toContainText("Arthur");
+    await popup.locator("#speed").selectOption("1");
     await expect(popup.locator("#sentence")).toContainText("We crossed");
     await popup.evaluate(() => chrome.runtime.sendMessage({ action: "stop" }));
     await expect.poll(() => sent.at(-1)).toBe("stop");
