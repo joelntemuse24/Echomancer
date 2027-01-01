@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { nameHintValue, parseNameHintCookie } from "@/lib/auth/auth-hint";
 import { isEmailLoginConfigured } from "@/lib/auth/email-login";
-import { isStaleCustomerId } from "@/lib/billing/polar";
+import { isStaleCustomerId } from "@/lib/billing/stripe";
 import { getBillingCustomerIdNoMigrate, getPlanIdNoMigrate } from "@/lib/billing/store";
 import { isGoogleOAuthConfigured, lookupUserById } from "@/lib/auth/google";
 import { attachNameHint, isDurableUserId, resolveSessionUserId } from "@/lib/auth/session";

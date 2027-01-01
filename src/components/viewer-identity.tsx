@@ -111,7 +111,7 @@ function ensureWatchers(): void {
   }
 }
 
-function useViewerSnapshot(): ViewerSnapshot | null {
+export function useViewerSnapshot(): ViewerSnapshot | null {
   const [snapshot, setSnapshot] = useState<ViewerSnapshot | null>(() =>
     peekViewerIdentity()
   );

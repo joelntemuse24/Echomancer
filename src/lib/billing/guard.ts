@@ -41,14 +41,15 @@ export function refusalForBook(input: {
   /** False while extract has not stored a size yet. A 0-hour check must not admit a book once the month is full. */
   sizeKnown?: boolean;
 }): PlanRefusal | null {
+  const usedHours = input.usage.hours + (input.usage.reservedHours ?? 0);
   const sizeKnown = input.sizeKnown ?? input.charCount > 0;
   if (!sizeKnown) {
     if (input.plan.monthlyHours == null) return null;
-    if (input.usage.hours < input.plan.monthlyHours) return null;
-    return exhaustedRefusal(input.plan, input.usage.hours, input.plan.monthlyHours);
+    if (usedHours < input.plan.monthlyHours) return null;
+    return exhaustedRefusal(input.plan, usedHours, input.plan.monthlyHours);
   }
   const nextHours = audioHoursForChars(input.charCount);
-  const refusal = hoursRefusal(input.plan, input.usage.hours, nextHours);
+  const refusal = hoursRefusal(input.plan, usedHours, nextHours);
   if (!refusal) return null;
   return exhaustedRefusal(input.plan, refusal.used, refusal.limit);
 }

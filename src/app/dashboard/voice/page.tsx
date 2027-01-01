@@ -8,7 +8,7 @@ import {
   Check,
   X,
 } from "lucide-react";
-import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -91,12 +91,7 @@ import {
 import { rowIsPressed, voiceIdAfterRowAction } from "@/lib/voice-row-selection";
 import { cloneUploadLead } from "@/lib/youtube/clone-upload-copy";
 import { CLONE_CONSENT_TEXT } from "@/lib/clone-consent";
-import {
-  clearStockVoicePick,
-  readStockVoicePick,
-  rememberedCloneOnRestore,
-  writeStockVoicePick,
-} from "@/lib/stock-voice-pick";
+import { readingVoiceSelection, useReadingVoice } from "@/hooks/use-reading-voice";
 import { isCuratedFishStockVoice } from "@/lib/tts/curated-fish-stock";
 import { WaitMark } from "@/components/wait-mark";
 import { UX, VOICE_PATH, WAIT } from "@/lib/ux-copy";
@@ -111,12 +106,10 @@ import {
 } from "@/lib/nav/screen-cache";
 import { CloneQualityRiskNotice } from "@/components/clone-quality-risk";
 import { YOUTUBE_COPY } from "@/lib/youtube/messages";
-import { voiceIdAfterPathChange } from "@/lib/voice-path-selection";
 import {
   isPersistableStandardVoiceId,
   isUserCloneVoice,
   parseVoicePath,
-  selectionOnStandardPath,
   voicesForMainList,
   voicesForPath,
   withVoicePathParam,
@@ -314,10 +307,9 @@ export default function VoiceSelectionPage() {
   const [allVoices, setAllVoices] = useState<CatalogVoice[]>(
     cachedVoices?.voices ?? []
   );
-  const [loading, setLoading] = useState(!cachedVoices);
+  const [loading, setLoading] = useState(true);
   const [voicesLoadError, setVoicesLoadError] = useState(false);
-  const [selectedVoiceId, setSelectedVoiceId] = useState<string | null>(null);
-  const [pinnedVoiceId, setPinnedVoiceId] = useState<string | null>(null);
+  const reading = useReadingVoice();
   /** After a clone, show only that voice until they ask for the rest. */
   const [soloVoiceId, setSoloVoiceId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -372,9 +364,6 @@ export default function VoiceSelectionPage() {
   );
   const cloneFileRef = useRef<HTMLInputElement | null>(null);
   const continueLockRef = useRef(false);
-  const narratorTouchedRef = useRef(false);
-  const stockPickRef = useRef<ReturnType<typeof readStockVoicePick>>(null);
-
   // One audio element at a time, and a pause we caused is never an error.
   const getPreviewAudio = (): PreviewAudioController => {
     if (!previewAudioRef.current) {
@@ -383,32 +372,9 @@ export default function VoiceSelectionPage() {
     return previewAudioRef.current;
   };
 
-  useLayoutEffect(() => {
-    const pick = readStockVoicePick();
-    if (!pick) return;
-    if (pick.catalogVoiceId.startsWith("clone:")) {
-      stockPickRef.current = pick;
-      narratorTouchedRef.current = true;
-      return;
-    }
-    if (!isPersistableStandardVoiceId(pick.catalogVoiceId)) return;
-    stockPickRef.current = pick;
-    narratorTouchedRef.current = true;
-    setSelectedVoiceId(pick.catalogVoiceId);
-  }, []);
-
   useEffect(() => {
     setDeliveryPref(loadDeliveryPref());
   }, []);
-
-  useEffect(() => {
-    const pick = readStockVoicePick();
-    if (pick?.catalogVoiceId.startsWith("clone:")) {
-      if (identity?.signedIn) requestOmniVoicePageWarm(pick.catalogVoiceId, true);
-      return;
-    }
-    requestKokoroPageWarm(pick?.catalogVoiceId ?? selectedVoiceId);
-  }, [identity?.signedIn, selectedVoiceId]);
 
   useEffect(() => {
     if (previewCooldownUntil <= Date.now()) return;
@@ -457,6 +423,7 @@ export default function VoiceSelectionPage() {
 
   useEffect(() => {
     return onScreenCacheReset(() => {
+      setSoloVoiceId(null);
       setAllVoices([]);
       setLoading(true);
       setVoicesReloadToken((n) => n + 1);
@@ -509,10 +476,6 @@ export default function VoiceSelectionPage() {
     () => voicesForPath(allVoices, activePath),
     [allVoices, activePath]
   );
-  const stockVoices = useMemo(
-    () => voicesForPath(allVoices, "standard"),
-    [allVoices]
-  );
   const cloneVoices = useMemo(
     () => voicesForPath(allVoices, "clone"),
     [allVoices]
@@ -521,7 +484,9 @@ export default function VoiceSelectionPage() {
     () => voicesForMainList(allVoices),
     [allVoices]
   );
-  const soloVoice = soloVoiceId
+  const selectedVoiceId = loading || voicesLoadError ? null :
+    readingVoiceSelection(reading, mainVoices.map((voice) => voice.id));
+  const soloVoice = soloVoiceId && soloVoiceId === selectedVoiceId
     ? (allVoices.find((voice) => voice.id === soloVoiceId) ?? null)
     : null;
   const selectableVoices = activePath === "clone" ? pathVoices : mainVoices;
@@ -561,63 +526,15 @@ export default function VoiceSelectionPage() {
     activePath === "clone" && fishCloneConfigured === true && cloneFile != null;
 
   useEffect(() => {
-    if (pinnedVoiceId) {
-      if (pathVoices.some((voice) => voice.id === pinnedVoiceId)) {
-        if (selectedVoiceId !== pinnedVoiceId) setSelectedVoiceId(pinnedVoiceId);
-        return;
-      }
-      // Catalog reload hasn't returned the new clone yet. Don't snap back
-      // to whichever saved voice happens to be first.
-      if (loading) return;
-      setPinnedVoiceId(null);
+    if (!selectedVoiceId) return;
+    if (selectedVoiceId.startsWith("clone:")) {
+      if (identity?.signedIn) requestOmniVoicePageWarm(selectedVoiceId, true);
       return;
     }
-    if (loading || voicesLoadError) return;
-    const cloneIds = cloneVoices.map((voice) => voice.id);
-    const restored = rememberedCloneOnRestore({
-      selectedId: selectedVoiceId,
-      rememberedId: stockPickRef.current?.catalogVoiceId ?? null,
-      cloneIds,
-      loaded: !voicesLoadError,
-      loadFailed: voicesLoadError,
-    });
-    if (restored.dropRemembered) {
-      stockPickRef.current = null;
-      clearStockVoicePick();
-    }
-    if (restored.clearTouched) narratorTouchedRef.current = false;
-    const selectedId = restored.selectedId;
-    if (activePath === "clone") {
-      // Opening the clone list does not select the first clone.
-      const next = voiceIdAfterPathChange({
-        path: "clone",
-        selectedId,
-        pathIds: pathVoices.map((voice) => voice.id),
-      });
-      if (next !== selectedVoiceId) setSelectedVoiceId(next);
-      return;
-    }
-    const next = selectionOnStandardPath({
-      selectedId,
-      stockIds: stockVoices.map((voice) => voice.id),
-      cloneIds,
-      explicitStockId: stockPickRef.current?.catalogVoiceId,
-      narratorTouched: narratorTouchedRef.current,
-    });
-    if (next !== selectedVoiceId) setSelectedVoiceId(next);
-  }, [
-    pathVoices,
-    stockVoices,
-    cloneVoices,
-    selectedVoiceId,
-    pinnedVoiceId,
-    loading,
-    voicesLoadError,
-    activePath,
-  ]);
+    requestKokoroPageWarm(selectedVoiceId);
+  }, [identity?.signedIn, selectedVoiceId]);
 
   const setVoicePath = (path: VoicePath | null) => {
-    setPinnedVoiceId(null);
     const q = withVoicePathParam(
       new URLSearchParams(window.location.search),
       path
@@ -644,18 +561,10 @@ export default function VoiceSelectionPage() {
 
   const rememberVoice = (id: string) => {
     if (!isPersistableStandardVoiceId(id) && !id.startsWith("clone:")) return;
-    narratorTouchedRef.current = true;
-    const pick = {
-      catalogVoiceId: id,
-      delivery: "standard" as const,
-    };
-    stockPickRef.current = pick;
-    writeStockVoicePick(pick);
+    reading.select(id);
   };
 
   const selectVoice = (id: string, opts?: { dismissSample?: boolean }) => {
-    setPinnedVoiceId(null);
-    setSelectedVoiceId(id);
     if (opts?.dismissSample) clearPendingSample();
     rememberVoice(id);
     const warm = capacityWarmForVoiceSelect(id);
@@ -1161,11 +1070,7 @@ export default function VoiceSelectionPage() {
     hasSelectedVoice: selectedVoice != null,
     hasBook: Boolean(pdfPath),
     consentGiven: cloneConsentGiven,
-    voicesLoading: loading || voicesLoadError,
-    cloneMissing:
-      !loading &&
-      Boolean(selectedVoiceId?.startsWith("clone:")) &&
-      !cloneVoices.some((voice) => voice.id === selectedVoiceId),
+    voicesLoading: loading || voicesLoadError || !reading.ready,
   });
 
   const continueVoiceStep = async () => {
@@ -1256,8 +1161,7 @@ export default function VoiceSelectionPage() {
 
   const finishClonedVoice = async (clone: UploadedCloneVoice, startBook: boolean) => {
     const clonedVoice = catalogVoiceFromClone(clone);
-    setPinnedVoiceId(clonedVoice.id);
-    setSelectedVoiceId(clonedVoice.id);
+    rememberVoice(clonedVoice.id);
     setSoloVoiceId(clonedVoice.id);
     setAllVoices((prev) =>
       prev.some((voice) => voice.id === clonedVoice.id)
@@ -1275,8 +1179,7 @@ export default function VoiceSelectionPage() {
 
   const adoptClonedVoice = (clone: UploadedCloneVoice) => {
     const clonedVoice = catalogVoiceFromClone(clone);
-    setPinnedVoiceId(clonedVoice.id);
-    setSelectedVoiceId(clonedVoice.id);
+    rememberVoice(clonedVoice.id);
     setSoloVoiceId(clonedVoice.id);
     setAllVoices((prev) =>
       prev.some((voice) => voice.id === clonedVoice.id)
@@ -1329,6 +1232,7 @@ export default function VoiceSelectionPage() {
           <div className="flex items-center gap-1">
             <button
               type="button"
+              disabled={!reading.ready || loading || voicesLoadError}
               aria-pressed={isSelected}
               onClick={selectNarrator}
               className={`flex min-h-11 min-w-0 flex-1 items-center gap-2 px-2 text-left font-serif text-lg tracking-tight transition-colors ${isSelected ? "font-medium text-foreground" : "font-light text-muted-foreground hover:text-foreground"}`}
@@ -1423,6 +1327,17 @@ export default function VoiceSelectionPage() {
         </div>
       ) : null}
 
+      {reading.error ? (
+        <p role="alert" className="mb-8 text-center text-sm text-muted-foreground">
+          {reading.error}{" "}
+          <button type="button" className="underline" onClick={reading.retry}>Try again</button>
+        </p>
+      ) : reading.ready && !loading && !voicesLoadError && !selectedVoiceId ? (
+        <p role="alert" className="mb-8 text-center text-sm text-muted-foreground">
+          Your reading voice is unavailable. Choose another voice or open{" "}
+          <Link className="underline" href="/dashboard/account">voice settings</Link>.
+        </p>
+      ) : null}
       {voicesLoadError ? (
         <p role="alert" className="mb-8 text-center text-sm text-muted-foreground">
           Couldn&apos;t load voices.{" "}

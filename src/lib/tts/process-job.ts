@@ -34,8 +34,7 @@ import { deferWrite, flushDeferredWrites } from "@/lib/async-write";
 import { execute, query, queryOne, describeTursoError } from "@/lib/turso";
 import { isWorkerLoopFatal, withTransientDbRetry } from "@/lib/transient-error";
 import { recordTakehomeUsage } from "@/lib/billing/usage";
-import { getPlan, monthlyUsage } from "@/lib/billing/store";
-import { refusalForBook } from "@/lib/billing/guard";
+import { reserveBookUsage } from "@/lib/billing/book-reservation";
 import { getCatalogVoice } from "@/lib/tts/catalog";
 import { isStockProvider, resolveStockAdapter } from "@/lib/tts/providers";
 import {
@@ -367,10 +366,9 @@ import {
 } from "@/lib/turso/uploads";
 import { estimatePriceEur } from "@/lib/tts/pricing";
 
-/** How long a claim survives without a heartbeat. */
-export const LEASE_TTL_SECONDS = Number(
-  process.env.TTS_LEASE_TTL_SECONDS || "90"
-);
+import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
+
+export { LEASE_TTL_SECONDS };
 
 /**
  * Production default: Library/Player polls are read-only. The VM worker
@@ -1208,7 +1206,7 @@ async function heartbeatLease(
 ): Promise<boolean> {
   const result = await execute(
     `UPDATE jobs SET lease_expires_at = unixepoch() + ?, updated_at = unixepoch()
-     WHERE id = ? AND processing_lease_token = ?
+     WHERE id = ? AND processing_lease_token = ? AND lease_expires_at > unixepoch()
        AND deleted_at IS NULL
        AND status IN ('queued', 'processing', 'waiting')`,
     [ttlSeconds, jobId, token]
@@ -2863,21 +2861,11 @@ async function runClaimedTick(
   }
 
   if (job.job_kind === "takehome" || job.job_kind == null) {
-    const [plan, usage] = await Promise.all([
-      getPlan(job.user_id),
-      monthlyUsage(job.user_id),
-    ]);
-    if (plan.monthlyHours != null) {
-      const refusal = refusalForBook({
-        plan,
-        usage,
-        charCount: text.length,
-        sizeKnown: text.length > 0,
-      });
-      if (refusal) {
-        await failJob(jobId, lease, refusal.message);
-        return { done: true, nextIndex: 0, total };
-      }
+    const admission = await reserveBookUsage(job.user_id, jobId, lease, text.length);
+    if (admission === "lost") throw new LeaseLostError(jobId);
+    if (admission !== "admitted") {
+      await failJob(jobId, lease, admission);
+      return { done: true, nextIndex: 0, total };
     }
   }
 
@@ -5776,23 +5764,15 @@ async function runClaimedTick(
         jobId,
         lease,
         `${readySql}
-         WHERE status != 'cancelled' AND deleted_at IS NULL AND id = ? AND processing_lease_token = ?`,
+         WHERE status != 'cancelled' AND deleted_at IS NULL AND id = ? AND processing_lease_token = ?
+           ${complete ? `AND lease_expires_at > unixepoch() AND EXISTS (
+             SELECT 1 FROM usage_logs WHERE job_id = jobs.id AND user_id = jobs.user_id
+               AND (action = 'takehome_complete' OR (action = 'takehome_reserved' AND expires_at > unixepoch()))
+           )` : ''}`,
         readyArgs
       );
       markedReady = true;
       if (keepLease) readyKeepsLease = true;
-      if (complete) {
-        await recordTakehomeUsage({
-          userId: job.user_id,
-          jobId,
-          charsProcessed: text.length,
-        }).catch((err) => {
-          console.warn(
-            `[Job ${jobId}] usage record failed:`,
-            err instanceof Error ? err.message : err
-          );
-        });
-      }
       console.log(
         keepLease
           ? `[Job ${jobId}] sections ready — joining the full file`
@@ -6094,17 +6074,6 @@ async function runClaimedTick(
         [jobId, lease]
       ).catch(() => undefined);
     }
-
-    await recordTakehomeUsage({
-      userId: job.user_id,
-      jobId,
-      charsProcessed: text.length,
-    }).catch((err) => {
-      console.warn(
-        `[Job ${jobId}] usage record failed:`,
-        err instanceof Error ? err.message : err
-      );
-    });
 
     // Overlay runs here, on the always-on worker, after concat has returned.
     // A Modal concat container has already exited by then.

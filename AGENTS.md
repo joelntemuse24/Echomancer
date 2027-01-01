@@ -100,6 +100,21 @@ variables before a test file loads. Do not put the credentials back.
 
 ## Ownership model — read this first
 
+`/auth/companion` uses browser sign-in for consent only. Set
+`COMPANION_EXTENSION_IDS` to the approved Chrome and Edge extension IDs,
+comma-separated. Empty disables new connections. Never use a wildcard.
+`/api/reader/*` accepts only companion access tokens and must not fall
+back to a cookie. `/api/account/companions` and consent are browser-only.
+Do not send the web session to an extension. Keep the companion code and
+token tables separate from the Android app handoff.
+
+For signed-in users, Account and Voices share the default reading voice
+through `/api/account/reading-voice`. A browser pick is not proof of clone
+ownership. Validate the clone for the current account. Import a legacy
+pick only when the account still has no preference at write time. Never
+replace an unavailable saved clone with a stock voice. A changed preference
+applies to future reads and must not change an existing book.
+
 **Nothing is unowned.** Signed-out visitors get a signed anonymous session
 (`anon_<32 hex>`) from `src/proxy.ts` via `src/lib/auth/session.ts`. Google
 sign-in (Auth.js v5) upgrades the same `ec_session` cookie to a durable
@@ -1717,6 +1732,25 @@ R2_PUBLIC_URL=... # Optional
 NEXT_PUBLIC_APP_URL=https://your-domain.com
 STORAGE_PATH=./data/storage # Dev only — ignored when R2 is configured
 ```
+
+## Reader usage
+
+`src/lib/billing/reader-usage.ts` reserves one server-sized chunk at a time.
+Only `reserved` starts synthesis. Renew a slow call before its TTS lease
+expires. Commit valid audio with its measured seconds before delivery;
+release in `finally`, including on silence, failure or cancellation. Never
+synthesize again for `generated` or `pending`. Stable session/chunk IDs
+must identify immutable ranges, never page text or URLs. `monthlyUsage.hours`
+counts completed books and generated chunks. Active holds reduce admission
+capacity only. Propagate usage errors; never substitute zero.
+
+The web quota check is provisional. Before rendering frozen book text, call
+`reserveBookUsage` with the live job lease. Its write batch competes with
+reader holds, excluding the same job's previous reservation. Job triggers
+renew on heartbeat, release on terminal failure, cancellation or deletion,
+and convert to completion in the ready write. A new wave rechecks the UTC
+month; uninterrupted work settles in its admission month. Do not add a
+second post-ready charge or rescan book history on every reader sentence.
 
 ## Schema
 

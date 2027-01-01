@@ -19,7 +19,7 @@ function cloneName(row: CloneRow): string {
 }
 
 /** Rename and delete for the signed-in account. Same routes as the voice list. */
-export function CloneAccountList() {
+export function CloneAccountList({ onChange }: { onChange?: () => void }) {
   const [clones, setClones] = useState<CloneRow[] | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -62,6 +62,7 @@ export function CloneAccountList() {
         )
       );
       invalidateScreen(SCREEN_VOICES);
+      onChange?.();
     } catch (err) {
       toast.error(
         userFriendlyError(err instanceof Error ? err.message : "Couldn't rename. Try again.")
@@ -84,6 +85,7 @@ export function CloneAccountList() {
       toast.success("Clone removed.");
       setClones((prev) => (prev ?? []).filter((item) => item.id !== row.id));
       invalidateScreen(SCREEN_VOICES);
+      onChange?.();
     } catch (err) {
       toast.error(
         userFriendlyError(

@@ -32,7 +32,7 @@ export function BillingButton(props: BillingButtonProps) {
         code?: string;
       } | null;
       if (body?.code === "NO_BILLING_ACCOUNT") {
-        // No Polar customer stands behind this account, so reloading would
+        // No Stripe customer stands behind this account, so reloading would
         // only return to the same page and the same button. Say so instead.
         setError(body.error || "Choose a plan to set up billing.");
         setPending(false);

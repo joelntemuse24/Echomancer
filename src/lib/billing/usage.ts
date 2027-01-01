@@ -2,7 +2,7 @@
  * Take-home usage is one row per finished book.
  *
  * Clone section logs and live-listen windows stay in `usage_logs` as
- * telemetry. The monthly hour quota counts `takehome_complete` only, so a
+ * telemetry. The monthly hour quota counts `takehome_complete` and `reader_generated`, so a
  * clone book is not billed twice and a missing completion row is not hidden
  * behind section telemetry.
  */
@@ -23,13 +23,6 @@ function monthBounds(now: Date): { start: number; end: number } {
   const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) / 1000;
   const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) / 1000;
   return { start, end };
-}
-
-async function usageHasJobId(): Promise<boolean> {
-  const row = await queryOne<{ n: number }>(
-    `SELECT COUNT(*) AS n FROM pragma_table_info('usage_logs') WHERE name = 'job_id'`
-  ).catch(() => null);
-  return Number(row?.n ?? 0) > 0;
 }
 
 /**
@@ -53,35 +46,25 @@ export async function recordTakehomeUsage(input: {
       ? null
       : Math.max(0, Math.floor(Number(input.durationSeconds) || 0));
 
-  if (await usageHasJobId()) {
-    await execute(
-      `INSERT INTO usage_logs (
-         user_id, action, chars_processed, duration_seconds, month_key, job_id, created_at
-       )
-       SELECT ?, ?, ?, ?, ?, ?, ?
-       WHERE NOT EXISTS (
-         SELECT 1 FROM usage_logs WHERE job_id = ? AND action = ?
-       )`,
-      [
-        input.userId,
-        TAKEHOME_COMPLETE,
-        chars,
-        duration,
-        key,
-        input.jobId,
-        completedAt,
-        input.jobId,
-        TAKEHOME_COMPLETE,
-      ]
-    );
-    return;
-  }
-
   await execute(
     `INSERT INTO usage_logs (
-       user_id, action, chars_processed, duration_seconds, month_key, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?)`,
-    [input.userId, TAKEHOME_COMPLETE, chars, duration, key, completedAt]
+       user_id, action, chars_processed, duration_seconds, month_key, job_id, created_at
+     )
+     SELECT ?, ?, ?, ?, ?, ?, ?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM usage_logs WHERE job_id = ? AND action = ?
+     )`,
+    [
+      input.userId,
+      TAKEHOME_COMPLETE,
+      chars,
+      duration,
+      key,
+      input.jobId,
+      completedAt,
+      input.jobId,
+      TAKEHOME_COMPLETE,
+    ]
   );
 }
 
@@ -95,7 +78,6 @@ export async function recordTakehomeUsage(input: {
 export async function reconcileReadyTakehomeUsage(userId: string): Promise<void> {
   if (!userId) return;
   await ensureBillingSchema();
-  if (!(await usageHasJobId())) return;
 
   const jobs = await query<{
     id: string;
@@ -113,7 +95,7 @@ export async function reconcileReadyTakehomeUsage(userId: string): Promise<void>
         AND deleted_at IS NULL
       ORDER BY created_at ASC, id ASC`,
     [userId]
-  ).catch(() => []);
+  );
 
   if (jobs.length === 0) return;
 
@@ -127,7 +109,7 @@ export async function reconcileReadyTakehomeUsage(userId: string): Promise<void>
        FROM usage_logs
       WHERE user_id = ? AND action = ?`,
     [userId, TAKEHOME_COMPLETE]
-  ).catch(() => []);
+  );
 
   const claimed = new Set(
     existing.map((row) => row.job_id).filter((id): id is string => Boolean(id))
@@ -147,7 +129,7 @@ export async function reconcileReadyTakehomeUsage(userId: string): Promise<void>
                 month_key = COALESCE(NULLIF(month_key, ''), ?)
           WHERE id = ? AND job_id IS NULL`,
         [job.id, utcMonthKeyFromUnix(rowAt), match.id]
-      ).catch(() => undefined);
+      );
       claimed.add(job.id);
       continue;
     }
@@ -262,27 +244,47 @@ function takeClosest(
   return match;
 }
 
-export async function takehomeCharsThisMonth(
-  userId: string,
-  now = new Date()
-): Promise<number> {
+/** Backfill legacy books once per account. New books settle in the ready write. */
+export async function prepareUsageLedger(userId: string) {
   await ensureBillingSchema();
+  if (await queryOne(`SELECT 1 FROM usage_reconciled WHERE user_id = ?`, [userId])) return;
   await reconcileReadyTakehomeUsage(userId);
-  const key = monthKey(now);
+  // Do not mark clean if an import landed during reconciliation.
+  const marked = await execute(`INSERT OR IGNORE INTO usage_reconciled (user_id)
+    SELECT ? WHERE NOT EXISTS (
+      SELECT 1 FROM jobs j WHERE j.user_id = ? AND j.status = 'ready'
+        AND j.job_kind = 'takehome' AND j.deleted_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM usage_logs u WHERE u.job_id = j.id AND u.action = 'takehome_complete'
+        )
+    )`, [userId, userId]);
+  if (!marked.rowsAffected && !(await queryOne(`SELECT 1 FROM usage_reconciled WHERE user_id = ?`, [userId]))) {
+    throw new Error("Usage changed during reconciliation");
+  }
+}
+
+/** Shared by the display and the conditional reservation write. */
+export const MONTHLY_CHARACTERS_SQL = `
+  SELECT COALESCE(SUM(CASE WHEN action IN ('takehome_complete', 'reader_generated') THEN chars_processed END), 0) AS generated,
+         COALESCE(SUM(CASE WHEN action IN ('takehome_reserved', 'reader_reserved') AND expires_at > unixepoch() THEN chars_processed END), 0) AS held
+    FROM usage_logs
+   WHERE user_id = ? AND action IN ('takehome_complete', 'reader_generated', 'reader_reserved', 'takehome_reserved')
+     AND (month_key = ? OR ((month_key IS NULL OR month_key = '') AND created_at >= ? AND created_at < ?))`;
+
+// If a legacy import invalidates the snapshot, or midnight changes the month
+// while the plan is being read, retry admission instead of spending stale capacity.
+export const LEDGER_CURRENT = `EXISTS (SELECT 1 FROM usage_reconciled WHERE user_id = ?)
+  AND strftime('%Y-%m', 'now') = ?`;
+
+export function monthlyCharacterArgs(userId: string, now: Date) {
   const { start, end } = monthBounds(now);
-  const usage = await queryOne<{ chars: number | null }>(
-    `SELECT COALESCE(SUM(chars_processed), 0) AS chars
-       FROM usage_logs
-      WHERE user_id = ?
-        AND action = ?
-        AND (
-          month_key = ?
-          OR (
-            (month_key IS NULL OR month_key = '')
-            AND created_at >= ? AND created_at < ?
-          )
-        )`,
-    [userId, TAKEHOME_COMPLETE, key, start, end]
-  ).catch(() => null);
-  return Number(usage?.chars ?? 0);
+  return [userId, monthKey(now), start, end];
+}
+
+export async function monthlyCharacters(userId: string, now: Date) {
+  await prepareUsageLedger(userId);
+  const totals = await queryOne<{ generated: number; held: number }>(
+    MONTHLY_CHARACTERS_SQL, monthlyCharacterArgs(userId, now)
+  );
+  if (!totals) throw new Error("Monthly usage unavailable");
+  return totals;
 }

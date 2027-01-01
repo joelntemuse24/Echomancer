@@ -330,7 +330,7 @@ src/
   app/
     page.tsx                   # Landing upload / paste (+ homepage JSON-LD)
     layout.tsx                 # Fonts, theme, PlaybackProvider (root <audio>), root search/share metadata
-    pricing/page.tsx           # Standard / Go / Premium plans + Polar checkout
+    pricing/page.tsx           # Standard / Go / Premium plans + Stripe checkout
     about/page.tsx             # What Sonalit is, three steps, why it exists
     privacy/page.tsx           # Standard privacy policy (plain English, no vendor names)
     {pdf,epub,kindle}-to-audiobook/page.tsx # Format landing pages
@@ -367,7 +367,7 @@ src/
       jobs/[id]/bookmarks/[bookmarkId]/
       library/folders/         # List, create, rename, remove, and move books
       pronunciation/           # User-wide pronunciation entries (flag-gated)
-      billing/{checkout,portal,webhook}/  # Polar subscriptions (Go / Premium)
+      billing/{checkout,portal,webhook}/  # Stripe subscriptions (Go / Premium)
       cron/process-jobs/       # Operator fallback drain (no Vercel cron configured)
       storage/[[...path]]/     # Ownership-gated file proxy
       capacity/{warm,kokoro-warm,omnivoice-warm}/  # Shared CPU / Kokoro / OmniVoice warms (cookie required)
@@ -384,7 +384,7 @@ src/
       health/
   lib/
     auth/                      # session, guard, google, authjs, email-login, playback-grant, app-handoff, …
-    billing/                   # plans, guard, store, polar, polar-events
+    billing/                   # plans, guard, store, stripe, stripe-events
     features/                  # studio.ts, studio-gate.ts (NEXT_PUBLIC_STUDIO_ENABLED)
     studio/                    # audition, prefetch
     rate-limit.ts
@@ -548,6 +548,28 @@ export async function proxy(request: NextRequest) {
 Matcher skips Next static assets, favicon, and `/.well-known/` so `assetlinks.json` is a static file with no session cookie.
 
 ---
+
+### Companion connections
+
+`/auth/companion` accepts `client_id`, `redirect_uri`, `code_challenge`,
+`code_challenge_method=S256` and `state`. Only IDs listed in
+`COMPANION_EXTENSION_IDS` and the exact `https://<id>.chromiumapp.org/`
+callback are valid. Browser consent requires sign-in, a confirmed default
+voice, and a same-origin POST. The extension checks the returned state.
+The code uses the Android handoff lifetime (two minutes), but a separate
+table and purpose. The companion tables are created on first use.
+
+POST JSON to `/api/auth/companion/token` from the extension context with
+`grantType: authorization_code`, `code`, `clientId`, `redirectUri`, `state`
+and `verifier`, or `grantType: refresh_token` and `refreshToken`. The
+response has `accessToken`, `refreshToken` and `expiresIn` in seconds.
+Access lasts 15 minutes (email login lifetime). Rotation replaces both
+tokens without extending the original 365-day session lifetime. Store only
+hashes on the server. Serialize refreshes: reusing a spent refresh token
+revokes that connection. GET `/api/reader/me` returns the display voice
+and remaining hours only. DELETE `/api/reader/connection` disconnects
+the caller; Account lists and disconnects individual client families.
+The proxy never mints a web session for token or reader endpoints.
 
 ## 5. Ownership guards
 
@@ -1315,7 +1337,12 @@ Landing page offers **Upload** | **Paste**. Paste is **Text** or **URL**.
 Both continue to
 `/dashboard/voice`. The Voice tab opens on the Standard pile with no book
 required. An explicit tap is stored in `localStorage` (`ec_stock_voice_pick`)
-and kept when a book is uploaded or pasted.
+and kept when a book is uploaded or pasted. For signed-in users, the
+account preference takes precedence. `GET /api/account/reading-voice`
+returns the current user and nullable catalog id. `PUT` checks the user
+against the session, so a stale tab cannot save to another account.
+Legacy imports use `onlyIfUnset` to avoid overwriting a choice made on
+another device. Explicit changes in Account and Voices use the same API.
 Clone stays one tap away.
 
 ---
@@ -2803,10 +2830,10 @@ clamps the change to ±25%. `serializeJob` exposes `eta_seconds`, `eta_label` an
 (`etaLabelSuffix`) and compute no ETA of their own. Stream jobs carry no section
 ETA.
 
-### Plans & Polar billing — `src/lib/billing/`
+### Plans & Stripe billing — `src/lib/billing/`
 
 Coins and per-plan clone limits were removed (#410). Subscriptions are modeled
-as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
+as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe:
 
 | Plan id | Monthly hours | Studio | Price |
 |---------|---------------|--------|-------|
@@ -2817,35 +2844,53 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
 - `resolvePlan()` returns the active plan from `users.plan_id` /
   `users.plan_renews_at`, falling back to `standard` when missing or expired.
 - `CHARS_PER_AUDIO_HOUR = 54_000`. `refusalForBook()`
-  (`src/lib/billing/guard.ts`) checks the month's finished take-home hours
+  (`src/lib/billing/guard.ts`) checks the month's book and reader hours plus live reader and book holds
   before inserting a job row and refuses with `PLAN_HOURS_EXHAUSTED` if
   exceeded. An unfinished extract has no stored size yet; that create is
   still refused when the month is already full. `monthlyUsage` counts
-  `takehome_complete` only, including rows whose `month_key` was missing,
-  and first attaches older completion rows to ready books before inserting
+  `takehome_complete` and `reader_generated`, including rows whose `month_key` was missing,
+  and first attaches older book completion rows to ready books before inserting
   a missing one. Matching does not use `updated_at`, so a rename cannot
   count the same book twice. A leftover row attaches only in the same
   month, and only when the character count matches the ready book, so a
   deleted book's row or another book's row is not stolen. Clone section logs stay
   telemetry and are not added on top of the finished book.
 - `POST /api/billing/checkout`, `POST /api/billing/portal`, and
-  `POST /api/billing/webhook` (`src/lib/billing/polar.ts`,
-  `src/lib/billing/polar-events.ts`) handle Polar Checkout creation (the
-  signed-in user id is the Polar external customer id), customer portal
-  sessions, and subscription lifecycle webhooks (API version 2026-10;
-  delivery ids are the `webhook-id` headers, deduped in `billing_events`).
-  `/pricing` shows plan cards only — a live subscriber changes plan from a
-  card, and a single Manage billing link on the account page (shown only
-  when a stored Polar customer id stands behind the account) opens the
-  portal for payment methods, invoices, and cancellation.
-  Snapshot ordering (`applySubscriptionState`) uses the subscription's own
-  `modified_at` as the clock in `billing_event_at` when carried, else the
-  payload timestamp: lifecycle events and their accompanying
-  `subscription.updated` can share a payload timestamp. At an equal clock a
-  lifecycle rank breaks the tie — terminal clear, then a clean active
-  snapshot (recovery/uncancel/resume), then past-due, then scheduled
-  cancellation/paused — so a same-timestamp recovery or uncancel lands and
-  a stale degraded snapshot delivered after it cannot regress it.
+  `POST /api/billing/webhook` (`src/lib/billing/stripe.ts`,
+  `src/lib/billing/stripe-events.ts`) handle Stripe Checkout creation,
+  customer portal sessions, and subscription lifecycle webhooks. Checkout
+  stores a Stripe customer (`cus_…`) before opening a session and reuses one
+  checkout attempt per reservation. A stored customer with no live stored
+  status (including a paid row with no status and a customer left by an
+  abandoned Checkout) is offered Checkout again; Checkout reuses that Stripe
+  customer and redirects to the portal when Stripe reports a live
+  subscription. Clearing a missing or previous-provider customer moves an
+  existing plan into empty grant columns before the customer row is reset
+  (ending at the earlier of renewal and scheduled cancellation), so opening
+  Checkout or the portal does not erase an existing entitlement; the webhook
+  verifies Stripe's signature,
+  ignores other-mode events, deduplicates event ids in `billing_events`, and
+  maps the configured price ids to plans. Handled events are
+  `checkout.session.completed`, `customer.subscription.created|updated|deleted|paused|resumed`,
+  `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`, and
+  `invoice.payment_action_required`.
+  `/pricing` shows plan cards only and makes no provider call: a live
+  subscriber changes plan from a card, and a single Manage billing link on
+  the account page (shown only when a stored Stripe customer id stands behind
+  the account) opens the portal for payment methods, invoices, and
+  cancellation. A stored customer id that is not `cus_…` (a Polar-era UUID)
+  is stale: pricing offers checkout, the portal answers `NO_BILLING_ACCOUNT`
+  without calling Stripe, and a new Stripe subscription replaces a non-`sub_…`
+  stored subscription id as previous-provider state.
+  Snapshot ordering (`applySubscriptionState`) uses the Stripe event's
+  one-second `created` clock in `billing_event_at`. At an equal clock a
+  lifecycle rank breaks the tie — terminal clear, then invoice-confirmed or
+  resumed set, then a clean active snapshot, then payment failure, then
+  scheduled cancellation/paused — so a same-second recovery or uncancel lands
+  and a stale degraded snapshot delivered after it cannot regress it. The
+  checkout reservation, customer generation, retired customer/subscription
+  guards, manual grants, and invoice-confirmed renewal rules are retained from
+  the Stripe implementation.
 
 ### `src/lib/tts/premium.ts`
 
@@ -3027,8 +3072,9 @@ an unknown address, and it does not invent terms.
   **Voice**. Each row’s preview plays with one tap, with or without an upload.
   A tap, or **Make audiobook** with no book, writes `ec_stock_voice_pick`,
   including a `clone:` id. After upload or paste that id stays selected when
-  it is still in this person's clone list; a deleted clone is cleared and
-  the stock default is used. `POST /api/jobs` rejects an unknown or unowned
+  it is still in this person's clone list. An unavailable account pick needs
+  a new explicit choice, not an automatic switch to the stock default.
+  `POST /api/jobs` rejects an unknown or unowned
   `clone:` id with `CLONE_NOT_FOUND` instead of inserting the default voice. **Clone a voice** is a row under the stock list
   (`?path=clone`, `src/lib/voice-path.ts`). It opens the clone form on the
   same screen. Saved clones (`clone:<uuid>`) are also rows in that main list,
@@ -3751,7 +3797,7 @@ ARTHUR_ENABLED=1 / ARTHUR_URL / ARTHUR_TOKEN     # British male Kokoro voice (st
 ARTHUR_PROSODY_RULES=1       # Opt Arthur into Prosody G on torch; unset/0 leaves him on Track 8 (Drew stays on G)
 OMNIVOICE_TTS_URL / OMNIVOICE_TOKEN              # Default clone GPU when both set
 OMNIVOICE_SECTION_QA=0       # Turns off OmniVoice post-store transcript QA
-POLAR_ACCESS_TOKEN / POLAR_WEBHOOK_SECRET / POLAR_PRODUCT_GO / POLAR_PRODUCT_PREMIUM / POLAR_SERVER
+STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMIUM / STRIPE_AUTOMATIC_TAX
 ```
 
 ### Deploy notes
@@ -3807,7 +3853,37 @@ OpenTelemetry). What exists:
   repairs leftover closed-`started` rows and stale joins in batches, then
   deletes terminal rows older than 14 days in bounded batches. Open calls
   stay.
-- `usage_logs`: telemetry plus one idempotent `takehome_complete` row per finished book.
+- `usage_logs`: telemetry, one `takehome_complete` row per finished book and one
+  `reader_generated` row per generated reader chunk. Billing migration adds a
+  unique partial index on `(user_id, reader_key)` where `reader_key` is the
+  serialized pair of opaque session and chunk IDs. Reader rows leave `job_id` null.
+  `reserveReaderChunk` checks the effective plan and the account reconciliation marker,
+  then one write batch removes expired holds, conditionally inserts a
+  `reader_reserved` row against booked + held characters, and returns the
+  decision. On refusal, retry a sentence prefix fitting `remainingChars` or
+  stop with `PLAN_HOURS_EXHAUSTED` and `/pricing`. Premium has no ceiling.
+  `renewReaderChunk` extends the shared TTS lease. `completeReaderChunk`
+  changes the held row in place, keeping its UTC admission month and storing
+  measured fractional seconds separately from character-based quota. A false
+  result means no new commit: check for replay before delivery. Release deletes
+  only the caller's uncommitted token. No provider call runs inside a transaction.
+- The web guard is a preflight. `reserveBookUsage` makes the final decision on
+  frozen text before synthesis. A single write batch checks the worker lease,
+  removes only that job's old hold, and reserves the full book against the
+  same generated + held character total as readers. A completed job never
+  pays twice. All limits come from the effective plan, including Premium.
+  Database time governs expiration. A heartbeat extends a live hold; yielding
+  keeps the last expiry. Reclaim or another wave checks the current UTC month
+  again. A wave crossing midnight without re-admission still settles in its
+  admission month. A stale month or invalidated reconciliation marker during
+  admission fails closed. Retry after refreshing the ledger.
+- Billing migration installs job triggers: failure, cancellation and soft
+  deletion release `takehome_reserved`; the first ready update converts it
+  to `takehome_complete` atomically, even for sections-only publication.
+  A failed conversion rolls back the ready update. `usage_reconciled` avoids
+  historical book scans on each reader sentence. The first account use repairs
+  missing legacy completions; imports, unmetered ready transitions and owner
+  changes invalidate that marker.
 - Server logs are `console.*` lines with `[takehome-worker]`, `[remote]`,
   `[section-master]`-style prefixes, read through pm2 logs on the VM and
   Vercel function logs.
@@ -4136,7 +4212,7 @@ row per `flight_key`.
 
 *Document tracks Echomancer v2 source as of 2026-12-28 (`d790899a`, #520):
 Next.js on Vercel, Turso + R2, the pm2 take-home worker behind Caddy
-(auto-deployed from `main` via `deploy-contabo.yml`), Polar subscriptions
+(auto-deployed from `main` via `deploy-contabo.yml`), Stripe subscriptions
 (Standard / Go / Premium), Library folders, flag-gated Studio
 (`NEXT_PUBLIC_STUDIO_ENABLED`, default off), the Capacitor Android app
 (`mobile/capacitor-android`, v1.0.3) and TWA asset links, Modal apps
