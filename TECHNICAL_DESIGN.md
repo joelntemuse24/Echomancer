@@ -663,6 +663,10 @@ insert a generated row for the old offset in the same transaction as its MP3.
 The token and heartbeat stay with the suffix. On reconnect, walk the same
 keys from offset zero. Replay committed ranges, never dispatch a held range
 again, and reserve only the missing suffix if its hold has been released.
+The sweep protects the whole chain during an active suffix lease. Renewals,
+completion and interruption refresh the chain's two-minute reconnect window.
+`sequence` orders parts within one response only. Identify each range across
+responses by session, sentence index and its absolute source offset.
 The same expiry sweep and session/family deletion cover both retry tables.
 
 Treat the input as deliberate selection text: do not apply book furniture,

@@ -326,6 +326,9 @@ it("cancels the suffix on disconnect without discarding the prefix charge", asyn
   const key = randomUUID();
   const result = await start("Hello", key);
   await started;
+  await execute("UPDATE reader_prefix_retries SET expires_at = 0");
+  await store.sweepReaderRetries();
+  expect(await query("SELECT source_offset FROM reader_prefix_retries")).toEqual([{ source_offset: 0 }]);
   await result.body!.cancel();
   await vi.waitFor(async () => expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(2) }));
   expect(audioEvents(await (await start("Hello", key)).text())).toMatchObject([{ end: 2, more: true }, { end: 5, more: false }]);

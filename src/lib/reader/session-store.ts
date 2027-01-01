@@ -109,11 +109,31 @@ export async function markStopped(client: ReaderClient, id: string) {
 
 export const reconnectWindow = PLAYBACK_GRANT_TTL_MS;
 
+// Keep the entire chain together while its last committed range has a live suffix.
+const liveSuffix = `EXISTS (
+  SELECT 1 FROM reader_prefix_retries tail
+  JOIN reader_sessions s ON s.id = tail.session_id
+  JOIN companion_families f ON f.family_id = s.family_id
+  JOIN usage_logs u ON u.user_id = f.user_id AND u.reader_key = json_array(
+    tail.session_id, tail.sentence_index || ':' || (tail.source_offset + tail.chars))
+  WHERE tail.session_id = reader_prefix_retries.session_id
+    AND tail.sentence_index = reader_prefix_retries.sentence_index
+    AND u.action = 'reader_reserved' AND u.expires_at > unixepoch()
+)`;
+
+export async function retainPrefixes(key: SentenceKey) {
+  await executeBatch([{
+    sql: `UPDATE reader_prefix_retries SET expires_at = ${nowMs} + ?
+          WHERE session_id = ? AND sentence_index = ? AND fingerprint = ?`,
+    args: [reconnectWindow, key.sessionId, key.index, key.digest],
+  }]);
+}
+
 export async function sweepReaderRetries() {
   await ensureTables();
   await executeBatch([
     { sql: `DELETE FROM reader_retries WHERE expires_at <= ${nowMs}` },
-    { sql: `DELETE FROM reader_prefix_retries WHERE expires_at <= ${nowMs}` },
+    { sql: `DELETE FROM reader_prefix_retries WHERE expires_at <= ${nowMs} AND NOT ${liveSuffix}` },
   ]);
 }
 
@@ -128,7 +148,8 @@ export async function retryAudio(key: SentenceKey, offset: number) {
   const row = await queryOne<{ audio: ArrayBuffer; duration_seconds: number; chars: number; admitted: number }>(
     `SELECT audio, duration_seconds, chars, admitted FROM (
        SELECT audio, duration_seconds, chars, admitted FROM reader_prefix_retries
-       WHERE session_id = ? AND sentence_index = ? AND source_offset = ? AND fingerprint = ? AND expires_at > ${nowMs}
+       WHERE session_id = ? AND sentence_index = ? AND source_offset = ? AND fingerprint = ?
+         AND (expires_at > ${nowMs} OR ${liveSuffix})
        UNION ALL
        SELECT audio, duration_seconds, chars, chars AS admitted FROM reader_retries
        WHERE session_id = ? AND sentence_index = ? AND ? = 0 AND fingerprint = ? AND expires_at > ${nowMs}
@@ -175,6 +196,11 @@ export async function commitAudio(key: SentenceKey, reservation: ReaderReservati
               audio, duration_seconds, chars, expires_at)
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${nowMs} + ? WHERE changes() = 1`, args: [offset, admitted, ...copy],
     },
+    ...(offset ? [{
+      sql: `UPDATE reader_prefix_retries SET expires_at = ${nowMs} + ?
+            WHERE session_id = ? AND sentence_index = ? AND fingerprint = ? AND changes() = 1`,
+      args: [reconnectWindow, key.sessionId, key.index, key.digest],
+    }] : []),
   ], "write");
   return charged?.rowsAffected === 1;
 }

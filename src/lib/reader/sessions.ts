@@ -9,7 +9,7 @@ import { getCatalogVoice } from "@/lib/tts/catalog";
 import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
 import { readerStream, type ReaderAudio } from "./multipart";
 import { trackReaderCall } from "./active";
-import { commitAudio, findSession, fingerprint, markStopped, openSession, readerChunkId, retryAudio } from "./session-store";
+import { commitAudio, findSession, fingerprint, markStopped, openSession, readerChunkId, retainPrefixes, retryAudio } from "./session-store";
 import { ReaderVoiceUnavailable, requestReaderAudio } from "./worker-client";
 
 const sentence = z.object({ text: z.string().refine((s) => !!s.trim()), start: z.number().int().nonnegative().default(0) });
@@ -129,6 +129,7 @@ export async function readSentence(request: NextRequest, id?: string) {
       const heartbeat = setInterval(async () => {
         try {
           if (!(await renewReaderChunk(reservation))) controller.abort();
+          else if (offset) await retainPrefixes(key);
         } catch { controller.abort(); }
       }, Math.floor(LEASE_TTL_SECONDS * 1000 / 3));
       let committed = false;
@@ -155,7 +156,10 @@ export async function readSentence(request: NextRequest, id?: string) {
         clearInterval(poll);
         clearInterval(heartbeat);
         untrack();
-        if (!committed) await releaseReaderChunk(reservation);
+        if (!committed) {
+          try { if (offset) await retainPrefixes(key); }
+          finally { await releaseReaderChunk(reservation); }
+        }
       }
     });
   } catch (error) { return companionError(error); }
