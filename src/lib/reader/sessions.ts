@@ -1,0 +1,129 @@
+import type { NextRequest } from "next/server";
+import { z } from "zod";
+import { authenticateCompanion } from "@/lib/auth/companion";
+import { companionError, jsonBody, reply } from "@/lib/auth/companion-http";
+import { releaseReaderChunk, renewReaderChunk, reserveReaderChunk } from "@/lib/billing/reader-usage";
+import { JOB_POLL_FIRST_AUDIO_MS } from "@/lib/player/poll-schedule";
+import { createRateLimiter } from "@/lib/rate-limit";
+import { getCatalogVoice } from "@/lib/tts/catalog";
+import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
+import { readerStream, type ReaderAudio } from "./multipart";
+import { trackReaderCall } from "./active";
+import { commitAudio, findSession, fingerprint, markStopped, openSession, retryAudio } from "./session-store";
+import { ReaderVoiceUnavailable, requestReaderAudio } from "./worker-client";
+
+const sentence = z.object({ text: z.string().refine((s) => !!s.trim()), start: z.number().int().nonnegative().default(0) });
+const first = sentence.extend({ idempotencyKey: z.string().uuid(), sentenceIndex: z.literal(0).default(0) }).strict();
+const seek = sentence.extend({ sentenceIndex: z.number().int().nonnegative() }).strict();
+// Same admission budget as /api/tts/live, per account and only on new reads.
+const allowStart = createRateLimiter("reader-start", 20, 60_000, { onError: "closed" });
+// A seek is also the normal next sentence, including at 2x. Use the existing
+// clone audio fetch budget (two requests/second), separate from new reads.
+const allowSeek = createRateLimiter("reader-seek", 120, 60_000, { onError: "closed" });
+const unauthorized = () => reply({ error: "Connect to Sonalit." }, 401);
+const missing = () => reply({ error: "Reading not found." }, 404);
+
+function fittingPrefix(text: string, remaining: number) {
+  // Offsets and metering both count original UTF-16 units. Never send half a pair.
+  const end = remaining > 0 && /[\uD800-\uDBFF]/.test(text[remaining - 1]!) ? remaining - 1 : remaining;
+  return text.slice(0, end);
+}
+
+export async function stopReading(request: NextRequest, id: string) {
+  try {
+    const client = await authenticateCompanion(request);
+    if (!client) return unauthorized();
+    if (!(await markStopped(client, id))) return missing();
+    return reply(null, 204);
+  } catch (error) { return companionError(error); }
+}
+
+export async function readSentence(request: NextRequest, id?: string) {
+  try {
+    const client = await authenticateCompanion(request);
+    if (!client) return unauthorized();
+    const { userId } = client;
+    const input = (id === undefined ? first : seek).safeParse(await jsonBody(request));
+    if (!input.success) return reply({ error: "Select some text to read." }, 400);
+    const { sentenceIndex, start, text } = input.data;
+    const allowed = id === undefined ? allowStart : allowSeek;
+    if (!(await allowed(userId))) return reply({ error: "Try again shortly." }, 429);
+    const session = "idempotencyKey" in input.data && typeof input.data.idempotencyKey === "string"
+      ? await openSession(client, input.data.idempotencyKey)
+      : await findSession(client, id!);
+    if (!session) return missing();
+    if (session.stopped) return reply({ error: "Reading stopped." }, 409);
+    const voice = await getCatalogVoice(session.voice_id, { userId });
+    if (!voice) return reply({ error: "Choose another reading voice.", settingsUrl: "/dashboard/voice" }, 409);
+    const sessionId = session.id;
+    const key = { ...client, sessionId, index: sentenceIndex, digest: fingerprint(sessionId, sentenceIndex, start, text) };
+    return readerStream(request, sessionId, voice.displayName, async (emit, signal) => {
+      const quota = () => emit({ type: "quota_reached", code: "PLAN_HOURS_EXHAUSTED", error: "Monthly hours used up. See /pricing." });
+      const cancelled = () => emit({ type: "cancelled", code: "CANCELLED", error: "Reading stopped." });
+      const send = (take: ReaderAudio, chars: number) => {
+        if (signal.aborted) return cancelled();
+        emit({ type: "audio", sentenceIndex, sequence: sentenceIndex, start, end: start + chars,
+          mimeType: take.mimeType, durationSeconds: take.durationSeconds }, take.audio);
+        if (chars < text.length) return quota();
+        emit({ type: "completed" });
+      };
+      const reserve = (chars: number) => reserveReaderChunk({ userId, sessionId, chunkId: String(sentenceIndex), chars });
+      let spoken = text;
+      let hold = await reserve(spoken.length);
+      if (hold.status === "refused") {
+        spoken = fittingPrefix(text, hold.remainingChars);
+        if (!spoken.trim()) return quota();
+        hold = await reserve(spoken.length);
+      }
+      if (hold.status === "refused") return quota();
+      if (hold.status === "generated") {
+        const cached = await retryAudio(key);
+        if (cached) return send(cached, cached.chars);
+        return emit({ type: "failed", code: "ALREADY_GENERATED", error: "Replay the buffered sentence." });
+      }
+      if (hold.status !== "reserved") {
+        return emit({ type: "failed", code: "IN_PROGRESS", error: "Still reading. Try again shortly." });
+      }
+      const { reservation } = hold;
+      const controller = new AbortController();
+      const untrack = trackReaderCall(controller, sessionId, client.familyId);
+      const abort = AbortSignal.any([signal, controller.signal]);
+      const checkSession = async () => {
+        const current = await findSession(client, sessionId);
+        if (!current || current.stopped) controller.abort();
+      };
+      let checking = false;
+      const poll = setInterval(async () => {
+        if (checking || abort.aborted) return;
+        checking = true;
+        try { await checkSession(); } catch { controller.abort(); } finally { checking = false; }
+      }, JOB_POLL_FIRST_AUDIO_MS);
+      const heartbeat = setInterval(async () => {
+        try {
+          if (!(await renewReaderChunk(reservation))) controller.abort();
+        } catch { controller.abort(); }
+      }, Math.floor(LEASE_TTL_SECONDS * 1000 / 3));
+      let committed = false;
+      try {
+        await checkSession();
+        abort.throwIfAborted();
+        const take = await requestReaderAudio(userId, session.voice_id, spoken, abort);
+        abort.throwIfAborted();
+        committed = await commitAudio(key, reservation, take, spoken.length);
+        if (!committed || abort.aborted) return cancelled();
+        send(take, spoken.length);
+      } catch (error) {
+        if (abort.aborted) return cancelled();
+        if (error instanceof ReaderVoiceUnavailable) {
+          return emit({ type: "failed", code: "VOICE_UNAVAILABLE", error: "Choose another reading voice in Sonalit voice settings." });
+        }
+        throw error;
+      } finally {
+        clearInterval(poll);
+        clearInterval(heartbeat);
+        untrack();
+        if (!committed) await releaseReaderChunk(reservation);
+      }
+    });
+  } catch (error) { return companionError(error); }
+}

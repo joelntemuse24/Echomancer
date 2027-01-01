@@ -406,3 +406,24 @@ CREATE TABLE IF NOT EXISTS companion_used_refresh (
   family_id TEXT NOT NULL REFERENCES companion_families(family_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS companion_used_family ON companion_used_refresh(family_id);
+
+CREATE TABLE IF NOT EXISTS reader_sessions (
+  id TEXT PRIMARY KEY,
+  family_id TEXT NOT NULL REFERENCES companion_families(family_id) ON DELETE CASCADE,
+  request_key TEXT NOT NULL,
+  voice_id TEXT NOT NULL,
+  stopped INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(family_id, request_key)
+);
+
+CREATE TABLE IF NOT EXISTS reader_retries (
+  session_id TEXT NOT NULL REFERENCES reader_sessions(id) ON DELETE CASCADE,
+  sentence_index INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  audio BLOB NOT NULL,
+  duration_seconds REAL NOT NULL,
+  chars INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY(session_id, sentence_index)
+);
+CREATE INDEX IF NOT EXISTS reader_retries_expiry ON reader_retries(expires_at);

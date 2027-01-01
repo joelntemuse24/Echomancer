@@ -571,6 +571,41 @@ and remaining hours only. DELETE `/api/reader/connection` disconnects
 the caller; Account lists and disconnects individual client families.
 The proxy never mints a web session for token or reader endpoints.
 
+### Reader sentence transport
+
+The browser sends the opening sentence to `POST /api/reader/sessions`
+with a random UUID `idempotencyKey`. Later sentences use POST to
+`/api/reader/sessions/[id]/seek` with `sentenceIndex`, UTF-16 `start` and
+`text`. Each request returns multipart/mixed: session metadata, audio
+metadata, MP3 and completion, or a terminal error. Each part declares its
+byte length. The browser schedules lookahead and can stop posting on pause.
+The worker receives the pinned catalog ID and the requested sentence at
+`/reader/synthesize`. DELETE stops the session. A new session supersedes
+the previous one on that connection. Admission uses the existing live TTS
+start budget, not the book creation budget.
+
+Seek also fetches each subsequent sentence. Its separate per-account, fail-closed
+budget uses the clone audio fetch limit (120/minute, two sentences per second)
+so continuous reads do not spend the 20/minute new-read budget. If a sentence
+exceeds the remaining allowance, reserve its fitting original UTF-16 prefix
+without splitting a surrogate pair. Send that audio with its shorter end offset
+and terminate with `quota_reached`, including on retry.
+
+Session rows contain identifiers and stop state, never text. The charge and
+private `reader_retries` MP3 commit in one Turso transaction, conditional on
+the same unexpired reservation, live session, family and account. Any instance
+can recover the response for the playback grant lifetime (2 minutes) with the
+same family, session, sentence index and keyed fingerprint of start and text.
+Expiration is enforced on read. The VM drain sweeps expired copies (normally
+every 15 seconds), stop and replacement delete them, and family deletion
+cascades. The browser buffers longer replays. An expired copy never causes a
+second charge or synthesis. No R2 write is involved.
+
+Local stop, replacement and disconnect abort active calls. Recheck after
+reservation and poll while rendering at the player's first-audio cadence
+(350 ms), separately from lease renewal. The transactional check still applies
+if the worker finishes before the next poll.
+
 ### Internal reader synthesis
 
 The web tier authenticates the companion and meters reads. It sends one sentence
