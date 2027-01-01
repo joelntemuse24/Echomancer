@@ -104,8 +104,11 @@ Reader sessions belong to one companion family, not a web cookie. Each
 sentence uses the same pinned catalog ID and a reservation keyed by session
 and sentence index. Commit measured, audible audio once before streaming it.
 Do not put reader text in the library, logs or the shared book cache. The
-browser holds played sentences for replay. A private Turso retry copy expires
-at the two-minute playback grant limit. Commit it with the charge under the
+browser holds played sentences for replay. Private Turso retry audio uses the
+two-minute playback grant as its reconnect window. For multipart speech,
+keep the chain recoverable while its suffix lease is active. Renewals refresh
+the window; completion or interruption starts the final two minutes. A
+single-part copy expires two minutes after commit. Commit audio under the
 live session, family and reservation fence. Stop and replacement delete the
 copy; the VM drain sweeps expired copies even without further web requests.
 

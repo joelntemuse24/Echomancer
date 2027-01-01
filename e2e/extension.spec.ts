@@ -37,6 +37,10 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   const resumed: object[] = [];
   const interrupted = new Set<string>();
   let opening: Promise<void> | undefined;
+  let releaseAhead!: () => void;
+  const aheadGate = new Promise<void>(resolve => { releaseAhead = resolve; });
+  let aheadAborted = false;
+  let skippedAborted = false;
   const server = createServer(async (req, res) => {
     if (req.headers["sec-fetch-dest"] === "empty" && !req.url?.startsWith("/api/")) pdfRequests.push(req.url!);
     if (req.url === "/document" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
@@ -68,6 +72,14 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     const { text, sentenceIndex = 0, start } = input;
     sent.push(text);
     if (sentenceIndex === 0) await opening;
+    if (text === "Held lookahead.") {
+      res.on("close", () => { if (!res.writableEnded) aheadAborted = true; });
+      await aheadGate;
+    }
+    if (text === "Obsolete lookahead.") {
+      res.on("close", () => { skippedAborted = true; });
+      return;
+    }
     res.setHeader("Content-Type", 'multipart/mixed; boundary="mock"');
     function part(value: object) {
       const binary = Buffer.isBuffer(value);
@@ -314,6 +326,33 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
       await dock.click();
     };
     const played = () => worker.evaluate(() => chrome.runtime.sendMessage({ played: true }).catch(() => []) as Promise<number[]>);
+    // Sentence 1 is cached and sentence 2 is still being synthesized when
+    // we return to sentence 0 and press Next again.
+    await selectText("First cached. Second cached. Held lookahead.");
+    await expect.poll(() => sent.at(-1)).toBe("Second cached.");
+    await page.locator("#next").click();
+    await expect.poll(() => sent.at(-1)).toBe("Held lookahead.");
+    await page.locator("#prev").click();
+    await expect(page.locator("#sentence")).toHaveText("First cached.");
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("Second cached.");
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("Held lookahead.");
+    releaseAhead();
+    await expect(page.locator("[role=status]")).toBeEmpty();
+    expect(aheadAborted).toBe(false);
+    expect(sent.filter(text => text === "Held lookahead.")).toHaveLength(1);
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    await selectText("First skip. Obsolete lookahead. Uncached destination.");
+    await expect.poll(() => sent.at(-1)).toBe("Obsolete lookahead.");
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("Obsolete lookahead.");
+    await page.locator("#next").click();
+    await expect.poll(() => sent.at(-1)).toBe("Uncached destination.");
+    await expect.poll(() => skippedAborted).toBe(true);
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
     const prior = (await played()).length;
     await selectText("  Early tail. After split.");
     // The server cannot release the second body until the first WAV is audible.
@@ -438,6 +477,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     expect(await worker.evaluate(() => chrome.storage.local.get("credentials"))).toEqual({});
   } finally {
     releaseTail();
+    releaseAhead();
     await context.close();
     server.close();
     rmSync(dir, { force: true, recursive: true });

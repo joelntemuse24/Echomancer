@@ -202,7 +202,9 @@ class Read {
       return;
     }
     if (!this.spans[next]) return void this.stop();
-    if (this.session && !natural && this.loadingIndex !== next) {
+    // Keep the request at the first gap after the destination. A cached
+    // prefix alone is not enough: its missing suffix takes priority.
+    if (this.session && !natural && this.pending && !this.canReachPending(next)) {
       this.pending?.abort();
       this.pending = undefined;
     }
@@ -210,6 +212,14 @@ class Read {
     this.index = next;
     this.fragment = 0;
     this.play();
+  }
+  canReachPending(next: number) {
+    if (this.loadingIndex === undefined || next > this.loadingIndex) return false;
+    for (let i = next; i < this.loadingIndex; i++) {
+      const last = this.clips.get(i)?.at(-1);
+      if (!last || last.more || last.quotaEnd !== undefined) return false;
+    }
+    return true;
   }
   fill() {
     if (this.paused || this.pending || this !== active) return;
