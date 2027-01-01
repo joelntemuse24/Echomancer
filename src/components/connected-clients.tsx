@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { companionPlatform } from "@/lib/auth/companion-client";
 import { READER_NAME } from "@/lib/reader/name";
 
 type Client = { familyId: string; clientId: string; createdAt: number };
@@ -50,10 +51,10 @@ export function ConnectedClients() {
       {!clients && !error && <p role="status">Loading...</p>}
       {clients?.length === 0 && <p>No connected clients.</p>}
       <ul className="space-y-4">
-        {clients?.map(({ familyId, createdAt }) => (
+        {clients?.map(({ familyId, clientId, createdAt }) => (
           <li key={familyId} className="flex items-center justify-between gap-4">
             <div>
-              {READER_NAME} for Chrome and Edge
+              {READER_NAME} for {companionPlatform(clientId)}
               <p className="text-xs text-muted-foreground">Connected {new Date(createdAt).toLocaleString()}</p>
             </div>
             <button type="button" className="min-h-11 underline underline-offset-4 disabled:opacity-50"

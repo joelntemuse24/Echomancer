@@ -10,6 +10,7 @@ import {
   rotateRefresh,
   validateClient,
 } from "@/lib/auth/companion";
+import { ANDROID_COMPANION_CALLBACK, ANDROID_COMPANION_ID } from "@/lib/auth/companion-client";
 import { EMAIL_LOGIN_TTL_SECONDS } from "@/lib/auth/email-login";
 import { execute, query } from "@/lib/turso";
 import { resetDatabase, SIGNED_IN_A, SIGNED_IN_B, USER_A } from "@/test/harness";
@@ -62,6 +63,28 @@ it("allows only configured extension IDs and the exact callback", async () => {
   vi.stubEnv("COMPANION_EXTENSION_IDS", "");
   expect(validateClient(clientId, redirectUri)).toBe(false);
   expect(await exchange(code)).toBeNull();
+});
+
+it("registers Android separately and binds its grant to one exact HTTPS App Link", async () => {
+  const android = { ...binding, clientId: ANDROID_COMPANION_ID, redirectUri: ANDROID_COMPANION_CALLBACK };
+  vi.stubEnv("COMPANION_ANDROID_ENABLED", "");
+  vi.stubEnv("COMPANION_EXTENSION_IDS", `${clientId},${ANDROID_COMPANION_ID}`);
+  await expect(issueCode({ ...consent, ...android })).rejects.toThrow();
+  vi.stubEnv("COMPANION_ANDROID_ENABLED", "1");
+  for (const bad of [
+    redirectUri, ANDROID_COMPANION_CALLBACK + "?code=x", ANDROID_COMPANION_CALLBACK + "#",
+    ANDROID_COMPANION_CALLBACK + "/", ANDROID_COMPANION_CALLBACK.replace("https", "http"),
+    ANDROID_COMPANION_CALLBACK.replace("sonalit.io", "sonalit.io:443"),
+    "https://sonalit.io/auth/app-callback", "echomancer://auth/callback",
+  ]) expect(validateClient(ANDROID_COMPANION_ID, bad)).toBe(false);
+  expect(validateClient(clientId, ANDROID_COMPANION_CALLBACK)).toBe(false);
+  const code = await issueCode({ ...consent, ...android });
+  expect(await consumeAppHandoff({ code, verifier })).toBeNull();
+  const pair = await exchangeCode({ ...android, code, verifier });
+  expect(await auth(pair!.accessToken)).toMatchObject({ userId: SIGNED_IN_A });
+  expect(await listCompanions(SIGNED_IN_A)).toEqual([
+    { familyId: expect.any(String), clientId: ANDROID_COMPANION_ID, createdAt: now },
+  ]);
 });
 
 it("requires a durable account, a challenge and state", async () => {

@@ -552,9 +552,14 @@ Matcher skips Next static assets, favicon, and `/.well-known/` so `assetlinks.js
 ### Companion connections
 
 `/auth/companion` accepts `client_id`, `redirect_uri`, `code_challenge`,
-`code_challenge_method=S256` and `state`. Only IDs listed in
-`COMPANION_EXTENSION_IDS` and the exact `https://<id>.chromiumapp.org/`
-callback are valid. Browser consent requires sign-in, a confirmed default
+`code_challenge_method=S256` and `state`. Extension IDs must be listed in
+`COMPANION_EXTENSION_IDS` and use the exact `https://<id>.chromiumapp.org/`
+callback. Android is a separate registration, enabled only by
+`COMPANION_ANDROID_ENABLED=1`: public client ID `xyz.echomancer.app`, exact
+verified App Link `https://sonalit.io/auth/companion/android-return`. This is
+not the Capacitor WebView sign-in handoff. Approval presents a tapped return
+link so Android can open the verified app even when a browser would suppress
+an asynchronous redirect. Browser consent requires sign-in, a confirmed default
 voice, and a same-origin POST. The extension checks the returned state.
 The code uses the Android handoff lifetime (two minutes), but a separate
 table and purpose. The companion tables are created on first use.

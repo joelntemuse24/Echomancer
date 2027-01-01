@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useViewerSnapshot } from "@/components/viewer-identity";
 import { readingVoiceSelection, useReadingVoice } from "@/hooks/use-reading-voice";
+import { ANDROID_COMPANION_ID, companionPlatform } from "@/lib/auth/companion-client";
 import { READER_NAME } from "@/lib/reader/name";
 import { voicesForMainList } from "@/lib/voice-path";
 
@@ -23,6 +24,7 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
   const [confirmed, setConfirmed] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [androidCallback, setAndroidCallback] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,6 +59,11 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
       expected.searchParams.set("code", code ?? "");
       expected.searchParams.set("state", request.state);
       if (!code || callback.href !== expected.href) throw new Error();
+      if (request.clientId === ANDROID_COMPANION_ID) {
+        // Browsers can suppress App Links reached by asynchronous navigation.
+        setAndroidCallback(callback.href);
+        return;
+      }
       window.location.replace(callback.href);
     } catch {
       setPending(false);
@@ -78,7 +85,7 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
   const unavailable = !voices?.length || (reading.catalogVoiceId && !voice);
   return (
     <>
-      <p>{READER_NAME} for Chrome and Edge can see your reading voice and remaining hours,
+      <p>{READER_NAME} for {companionPlatform(request.clientId)} can see your reading voice and remaining hours,
         start and control read-aloud sessions, and disconnect itself.</p>
       {viewer?.signedIn && <p className="break-words text-muted-foreground">Signed in as {viewer.email || viewer.name}</p>}
       {reading.error ? (
@@ -102,6 +109,8 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
             setConfirmed(id);
           }}>Confirm voice</button>
         </div>
+      ) : androidCallback ? (
+        <p><a href={androidCallback} className="underline underline-offset-4">Return to the Sonalit Android app</a>{" to finish connecting."}</p>
       ) : (
         <div className="space-y-4">
           <p>Reading voice: {voice?.friendlyName || voice?.displayName}</p>
@@ -113,7 +122,7 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
       )}
       <div className="flex justify-between underline underline-offset-4">
         <Link href="/dashboard/voice">Voice settings</Link>
-        {!pending && cancelLink}
+        {(!pending || androidCallback) && cancelLink}
       </div>
     </>
   );
