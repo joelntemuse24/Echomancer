@@ -92,7 +92,8 @@ export default function PrivacyPage() {
             <p>
               <strong className="text-foreground">Read aloud.</strong>{" "}
               When you ask Sonalit Anywhere to read, we send the requested text to make speech.
-              We do not add it to your library. We briefly keep audio on our servers so an
+              When you share only a public link to the Android reader, we use that link to fetch the page;
+              we do not save it in your library or collect your browsing history. We do not add the text to your library. We briefly keep audio on our servers so an
               interrupted connection can continue. Generated audio counts toward your plan hours;
               replaying buffered audio does not count again. On Android, stopping a read clears
               the text and audio held by the reader on your device.

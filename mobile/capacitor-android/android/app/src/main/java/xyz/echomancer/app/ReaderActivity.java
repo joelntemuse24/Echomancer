@@ -40,8 +40,24 @@ public final class ReaderActivity extends Activity {
             setResult(RESULT_CANCELED);
             if ("text/plain".equals(intent.getType())) {
                 CharSequence selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
-                if (selected != null) read(selected.toString());
+                if (selected != null) read(selected.toString(), false);
             }
+            finish();
+            return;
+        }
+        if (saved == null && Intent.ACTION_SEND.equals(intent.getAction())) {
+            try {
+                CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (!"text/plain".equals(intent.getType()) || intent.hasExtra(Intent.EXTRA_STREAM) || shared == null) {
+                    notice("Share text or a public link to listen. Use Upload for documents.");
+                } else {
+                    String text = shared.toString();
+                    Uri uri = Uri.parse(text.trim());
+                    boolean isLink = !text.trim().chars().anyMatch(c -> ReaderPieces.space((char) c))
+                        && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
+                    read(text, isLink);
+                }
+            } catch (RuntimeException invalid) { notice("Could not read this share."); }
             finish();
             return;
         }
@@ -51,13 +67,13 @@ public final class ReaderActivity extends Activity {
 
     private void notice(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
 
-    private void read(String text) {
+    private void read(String text, boolean link) {
         if (text.isEmpty() || text.chars().allMatch(c -> ReaderPieces.space((char) c))) {
             notice("Select some text to read.");
         } else if (!api.connected()) {
             notice("Open Sonalit Anywhere in the app and connect your account, then try again.");
         } else {
-            ReaderPlayback.start(this, text);
+            ReaderPlayback.start(this, text, link);
         }
     }
 
@@ -114,7 +130,7 @@ public final class ReaderActivity extends Activity {
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         layout.addView(input);
         paste = button(layout, "Read pasted text", () -> {
-            read(input.getText().toString());
+            read(input.getText().toString(), false);
             input.getText().clear();
         });
         button(layout, "Close", this::finish);

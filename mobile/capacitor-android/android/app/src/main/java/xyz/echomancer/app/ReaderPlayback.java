@@ -34,6 +34,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import okhttp3.Call;
+import okhttp3.Response;
+import org.json.JSONObject;
 
 @OptIn(markerClass = UnstableApi.class)
 public final class ReaderPlayback extends Service {
@@ -44,7 +47,7 @@ public final class ReaderPlayback extends Service {
     // Deliver once in this process; never put selected text in a service Intent or on disk.
     private static Source waiting;
     private static Runnable observer;
-    private record Source(String value) {}
+    private record Source(String value, boolean link) {}
 
     static void listen(Runnable next) { observer = next; }
     static void unlisten(Runnable old) { if (observer == old) observer = null; }
@@ -63,7 +66,8 @@ public final class ReaderPlayback extends Service {
     private MediaSessionCompat controls;
     private ReaderApi api;
     private ReaderStream stream;
-    private int generation;
+    private volatile int generation;
+    private volatile Call extraction;
     private int nextIndex;
     private int newestSentence = -1;
     private boolean loading;
@@ -76,8 +80,8 @@ public final class ReaderPlayback extends Service {
     private boolean recoverable;
     private final Runnable tick = this::fill;
 
-    static void start(Context context, String text) {
-        waiting = new Source(text);
+    static void start(Context context, String text, boolean link) {
+        waiting = new Source(text, link);
         try {
             ContextCompat.startForegroundService(context, new Intent(context, ReaderPlayback.class));
         } catch (RuntimeException error) {
@@ -175,7 +179,8 @@ public final class ReaderPlayback extends Service {
         int tag = generation;
         worker.execute(() -> {
             try {
-                ReaderStream next = new ReaderStream(api, source.value());
+                String text = source.link() ? readLink(source.value(), tag) : source.value();
+                ReaderStream next = new ReaderStream(api, text);
                 main.post(() -> {
                     if (tag != generation) return;
                     loading = false;
@@ -185,10 +190,21 @@ public final class ReaderPlayback extends Service {
                     fill();
                 });
             } catch (Exception error) {
-                main.post(() -> { if (tag == generation) { loading = false; fail("Could not prepare this text.", false); } });
+                main.post(() -> { if (tag == generation) { loading = false; fail(source.link() ? "Could not read this public link. Paste the text instead." : "Could not prepare this text.", false); } });
             }
         });
         return START_NOT_STICKY;
+    }
+
+    private String readLink(String url, int tag) throws Exception {
+        Call call = api.call("article", "POST", new JSONObject().put("url", url.trim()), false);
+        extraction = call;
+        if (generation != tag) call.cancel();
+        try (Response response = call.execute()) {
+            if (response.code() == 401) api.rejected();
+            if (!response.isSuccessful() || response.body() == null) throw new java.io.IOException();
+            return new JSONObject(response.body().string()).getString("text");
+        } finally { extraction = null; }
     }
 
     private void pause() { wantsPlay = false; player.pause(); publish(false); }
@@ -325,6 +341,8 @@ public final class ReaderPlayback extends Service {
 
     private void reset() {
         generation++;
+        Call fetch = extraction;
+        if (fetch != null) fetch.cancel();
         main.removeCallbacks(tick);
         ReaderStream old = stream;
         stream = null;

@@ -60,6 +60,7 @@ export type PageRequest = {
   url: URL;
   ip: string;
   family: 4 | 6;
+  signal?: AbortSignal;
 };
 
 export type PageResponse = {
@@ -138,6 +139,7 @@ export function requestPublic(input: PageRequest): Promise<PageResponse> {
 
     const req = lib.request(
       {
+        signal: input.signal,
         host: input.ip,
         port: target.port
           ? Number(target.port)
@@ -340,7 +342,8 @@ function assertNarratable(page: PublicPageText): PublicPageText {
 
 async function textFromResponse(
   response: PageResponse,
-  pageUrl: URL
+  pageUrl: URL,
+  reader = false
 ): Promise<PublicPageText & { html: string | null }> {
   let body = response.body;
   try {
@@ -359,6 +362,9 @@ async function textFromResponse(
     throw new PublicUrlError("URL_UNSUPPORTED", UNSUPPORTED_MESSAGE);
   }
 
+  if (reader && kind === "document") {
+    throw new PublicUrlError("URL_UNSUPPORTED", "Use the Sonalit upload screen for documents.");
+  }
   if (kind === "document") {
     let extracted: Awaited<ReturnType<typeof extractDocument>>;
     try {
@@ -388,12 +394,12 @@ async function textFromResponse(
   if (kind === "html") {
     const article = htmlToArticleBlocks(decoded);
     return {
-      ...shapePage(article.text, article.title, article.blocks),
+      ...(reader ? { text: article.text, title: null } : shapePage(article.text, article.title, article.blocks)),
       html: decoded,
     };
   }
   return {
-    ...shapePage(normalizePageText(decodeHtmlEntities(decoded)), null),
+    ...(reader ? { text: decoded, title: null } : shapePage(normalizePageText(decodeHtmlEntities(decoded)), null)),
     html: null,
   };
 }
@@ -423,8 +429,10 @@ async function resolvePublic(
   return records;
 }
 
-async function fetchOnce(url: URL, deps: PageDeps): Promise<PageResponse> {
+async function fetchOnce(url: URL, deps: PageDeps, signal?: AbortSignal): Promise<PageResponse> {
+  signal?.throwIfAborted();
   const records = await resolvePublic(url.hostname, deps);
+  signal?.throwIfAborted();
   let lastError: PublicUrlError | null = null;
   for (const record of records.slice(0, 2)) {
     try {
@@ -432,11 +440,13 @@ async function fetchOnce(url: URL, deps: PageDeps): Promise<PageResponse> {
         url,
         ip: record.address,
         family: record.family,
+        ...(signal && { signal }),
       });
     } catch (error) {
       if (error instanceof PublicUrlError && error.code === "URL_TOO_LARGE") {
         throw error;
       }
+      signal?.throwIfAborted();
       lastError = unreachable(error);
     }
   }
@@ -446,7 +456,8 @@ async function fetchOnce(url: URL, deps: PageDeps): Promise<PageResponse> {
 export async function readPublicUrl(
   raw: string,
   deps: PageDeps = pageDeps,
-  depth = 0
+  depth = 0,
+  readerSignal?: AbortSignal
 ): Promise<PublicPageText> {
   const first = checkPublicHttpUrl(raw);
   if (!first.ok) throw new PublicUrlError(first.code, first.message);
@@ -460,12 +471,17 @@ export async function readPublicUrl(
     }
     seen.add(current.href);
 
-    const response = await fetchOnce(current, deps);
+    const response = await fetchOnce(current, deps, readerSignal);
+    readerSignal?.throwIfAborted();
     if (!isRedirect(response.status)) {
       if (response.status < 200 || response.status >= 300) {
         throw new PublicUrlError("URL_UNREACHABLE", UNREADABLE_MESSAGE);
       }
-      const page = await textFromResponse(response, current);
+      const page = await textFromResponse(response, current, Boolean(readerSignal));
+      if (readerSignal) {
+        if (!page.text.trim()) throw new PublicUrlError("URL_EMPTY", "No readable text. Paste it instead.");
+        return { text: page.text, title: null };
+      }
       if (depth === 0 && page.html && shouldFollowFullText(page.text)) {
         const link = findFullTextLink(page.html, current);
         if (link) {
@@ -507,4 +523,8 @@ export async function readPublicUrl(
     if (!checked.ok) throw new PublicUrlError(checked.code, checked.message);
     current = checked.url;
   }
+}
+
+export async function readPublicArticle(raw: string, signal: AbortSignal) {
+  return (await readPublicUrl(raw, pageDeps, 0, signal)).text;
 }
