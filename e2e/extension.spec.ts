@@ -36,6 +36,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   const tailGate = new Promise<void>(resolve => { releaseTail = resolve; });
   const resumed: object[] = [];
   const interrupted = new Set<string>();
+  let opening: Promise<void> | undefined;
   const server = createServer(async (req, res) => {
     if (req.headers["sec-fetch-dest"] === "empty" && !req.url?.startsWith("/api/")) pdfRequests.push(req.url!);
     if (req.url === "/document" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
@@ -66,6 +67,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     const input = JSON.parse(body);
     const { text, sentenceIndex = 0, start } = input;
     sent.push(text);
+    if (sentenceIndex === 0) await opening;
     res.setHeader("Content-Type", 'multipart/mixed; boundary="mock"');
     function part(value: object) {
       const binary = Buffer.isBuffer(value);
@@ -133,7 +135,11 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
         super(); globalThis.player = this;
         this.addEventListener("playing", () => played.push(this.duration));
       } };
+      const setAction = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+      const actions = {};
+      navigator.mediaSession.setActionHandler = (name, fn) => { actions[name] = fn; setAction(name, fn); };
       chrome.runtime.onMessage.addListener((message, sender, reply) => {
+        if (message.media) { actions[message.media]({}); reply(true); }
         if (message.played) reply(played);
         if (message.clock) reply(globalThis.player?.currentTime ?? 0);
       });` : "";
@@ -209,10 +215,34 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.bringToFront();
     await popup.reload();
     await expect(popup.locator("#status")).toContainText("Arthur");
+    let release!: () => void;
+    opening = new Promise(resolve => { release = resolve; });
+    const before = sent.length;
     await popup.locator("#read").click();
+    await expect(popup.locator("#sentence")).toHaveText("Fixture");
+    await expect.poll(() => sent.slice(before)).toEqual(["Fixture"]);
+    await popup.locator('[data-command="next"]').click();
+    await expect(popup.locator("#sentence")).toHaveText("Only.");
+    await worker.evaluate(() => chrome.runtime.sendMessage({ media: "nexttrack" }));
+    await expect(popup.locator("#sentence")).toHaveText("Next sentence.");
+    await popup.locator('[data-command="toggle"]').click();
+    await expect(popup.locator('[data-command="toggle"]')).toHaveText("Play");
+    release();
+    await popup.reload();
+    await expect(popup.locator('[data-command="toggle"]')).toHaveText("Play");
+    await popup.locator('[data-command="toggle"]').click();
+    await expect.poll(() => sent.slice(before)).toEqual(["Fixture", "Next sentence."]);
+    await expect.poll(clock).toBeGreaterThan(0);
     await expect(popup.locator("#now")).toContainText("Arthur");
+    await expect(popup.locator("#sentence")).toHaveText("Next sentence.");
+    await popup.locator("#speed").selectOption("1");
+    await expect.poll(() => worker.evaluate(async () => (await chrome.storage.local.get("speed")).speed)).toBe(1);
+    await page.bringToFront();
     await expect(dock).toHaveCount(0);
+    expect(await page.evaluate(() => CSS.highlights.size)).toBe(0);
+    await popup.bringToFront();
     await popup.locator('[data-command="stop"]').click();
+    await expect(popup.locator("#player")).toBeHidden();
     await expect.poll(() => sent.filter(item => item === "stop").length).toBe(2);
     const beforePdf = sent.length;
     await popup.locator("#restore").click();
@@ -374,6 +404,8 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.goto(origin);
     await dock.click();
     await expect(page.locator("#voice")).toHaveText("Arthur");
+    await expect.poll(() => sent.at(-1)).toBe("Only.");
+    await page.locator("#next").click();
     await expect.poll(() => sent.at(-1)).toBe("Next sentence.");
     const firstKey = await worker.evaluate(() => chrome.storage.session.get("recoveryKey"));
     await page.evaluate(() => {

@@ -94,14 +94,6 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     if (!tab || tab.id !== message.tabId || (await target(tab))?.kind !== "pdf") return false;
     return readPdf(tab);
   }
-  if (popup && action === "speed" && typeof value === "number" && PLAYBACK_SPEED_PRESETS.includes(value)) {
-    await local.set({ speed: value });
-    return player("speed", { speed: value });
-  }
-  if (popup && action === "retry") return retryRead(message.id);
-  if (popup && typeof action === "string" && ["previous", "next", "toggle", "stop"].includes(action)) {
-    return player(action);
-  }
   if (action === "token" && (audio || popup)) return token(typeof message.rejected === "string" ? message.rejected : undefined);
   if (audio && action === "confirmRetry") {
     const { state } = await session.get<{ state?: { id: string } }>("state");
@@ -140,7 +132,16 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     return broadcast({ reload: true });
   }
   const tab = sender.tab?.id;
-  if (tab === undefined || sender.frameId !== 0 || !sender.url || !/^https?:/.test(sender.url)) return;
+  const page = tab !== undefined && sender.frameId === 0 && sender.url && /^https?:/.test(sender.url);
+  if (!popup && !page) return;
+  if (action === "speed" && typeof value === "number" && PLAYBACK_SPEED_PRESETS.includes(value)) {
+    await local.set({ speed: value });
+    return player("speed", { speed: value });
+  }
+  if (typeof action === "string" && ["previous", "next", "toggle", "stop"].includes(action)) return player(action);
+  if (action === "retry") return retryRead(message.id);
+
+  if (!page || !sender.url) return;
   const host = new URL(sender.url).hostname;
   const { hidden = [], disabled, position, speed = 1 } = await local.get<{ hidden?: string[]; disabled?: boolean; position?: object; speed?: number }>(["hidden", "disabled", "position", "speed"]);
   const blocked = disabled || hidden.includes(host) || /(^|\.)sonalit\.io$/.test(host);
@@ -164,12 +165,6 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     await session.set({ sourceDocument: { id: message.id, document: sender.documentId ?? null } });
     return player("read", { text: value, id: message.id, key: crypto.randomUUID(), title: message.title, speed });
   }
-  if (action === "speed" && typeof value === "number" && PLAYBACK_SPEED_PRESETS.includes(value)) {
-    await local.set({ speed: value });
-    return player("speed", { speed: value });
-  }
-  if (typeof action === "string" && ["previous", "next", "toggle", "stop"].includes(action)) return player(action);
-  if (action === "retry") return retryRead(message.id);
   if (action === "options") return runtime.openOptionsPage();
 }
 

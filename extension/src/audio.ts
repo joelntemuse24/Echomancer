@@ -202,8 +202,7 @@ class Read {
       return;
     }
     if (!this.spans[next]) return void this.stop();
-    if (!this.session && next !== 0) return;
-    if (!natural && this.loadingIndex !== next) {
+    if (this.session && !natural && this.loadingIndex !== next) {
       this.pending?.abort();
       this.pending = undefined;
     }
@@ -214,7 +213,9 @@ class Read {
   }
   fill() {
     if (this.paused || this.pending || this !== active) return;
-    let i = this.index;
+    // The cursor is also the queued destination. Even after eviction or retry,
+    // create the session with sentence zero before seeking to that cursor.
+    let i = this.session ? this.index : 0;
     let ahead = -this.audio.currentTime;
     while (this.clips.has(i)) {
       const group = this.clips.get(i)!;
@@ -243,7 +244,7 @@ class Read {
     void this.load(i, controller.signal).catch(error => {
       if (controller.signal.aborted) return;
       // Let already delivered fragments finish before offering retry at the gap.
-      if (i === this.index && !this.current || error.message === "Connect to Sonalit") this.fail(error.message);
+      if (!this.session || (i === this.index && !this.current) || error.message === "Connect to Sonalit") this.fail(error.message);
       else this.failed = { index: i, reason: error.message };
     }).finally(() => {
       if (controller !== this.pending) return;
@@ -273,6 +274,7 @@ class Read {
     const last = group.at(-1);
     const resume = this.session && last?.more && last.resumeToken && last.end !== undefined
       ? { resumeOffset: last.end - start, resumeToken: last.resumeToken } : undefined;
+    const opening = !this.session;
     const response = this.session
       ? await request(`sessions/${encodeURIComponent(this.session)}/seek`, "POST", { sentenceIndex: i, start, text, ...resume }, signal)
       : await request("sessions", "POST", { idempotencyKey: this.source.key, start, text }, signal);
@@ -287,6 +289,7 @@ class Read {
           this.session = event.sessionId;
           this.voice = event.voice;
           this.checkpoint();
+          if (opening && i !== this.index) return;
         } else if (event.type === "audio" && event.sentenceIndex === i) meta = event;
         else if (event.type === "completed" && fragment && !group.at(-1)?.more && this.session) return;
         else if (event.type === "quota_reached" && fragment && fragment === group.length) {
