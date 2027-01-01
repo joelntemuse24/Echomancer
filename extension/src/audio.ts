@@ -1,4 +1,5 @@
 import { readerPieceSpans } from "../../src/lib/reader/pieces";
+import { sentenceSpans } from "../../src/lib/player/sentence-spans";
 import { assignPlaybackRate } from "../../src/lib/player/playback-speed";
 import { installMediaSessionActions } from "../../src/lib/player/media-session";
 import { parts } from "./multipart";
@@ -17,6 +18,7 @@ const publish = (value: object | null) => chrome.runtime.sendMessage({ action: "
 
 class Read {
   spans;
+  sentenceStarts: Set<number>;
   index = 0;
   session = "";
   voice = "";
@@ -56,7 +58,8 @@ class Read {
       this.persistSource();
     }
     this.spans = readerPieceSpans(source.text);
-    this.audio.onended = () => this.jump(1);
+    this.sentenceStarts = new Set(sentenceSpans(source.text).map(span => span.start));
+    this.audio.onended = () => this.jump(1, true);
     this.audio.ontimeupdate = () => this.fill();
     this.audio.onplaying = () => {
       const started = this.afterFirstPlay;
@@ -151,6 +154,7 @@ class Read {
         const offset = this.source.text.length + 2;
         this.source.text += "\n\n" + page.value.text;
         this.persistSource();
+        for (const span of sentenceSpans(page.value.text)) this.sentenceStarts.add(span.start + offset);
         for (const span of readerPieceSpans(page.value.text)) {
           this.spans.push({ start: span.start + offset, end: span.end + offset });
         }
@@ -168,8 +172,17 @@ class Read {
     else this.fill();
   }
 
-  jump(delta: number) {
-    const next = Math.max(0, this.index + delta);
+  jump(delta: number, natural = false) {
+    let next = this.index;
+    if (natural) next++;
+    else if (delta > 0) {
+      next++;
+      while (this.spans[next] && !this.sentenceStarts.has(this.spans[next]!.start)) next++;
+    } else if (delta < 0) {
+      while (next > 0 && !this.sentenceStarts.has(this.spans[next]!.start)) next--;
+      if (next > 0) next--;
+      while (next > 0 && !this.sentenceStarts.has(this.spans[next]!.start)) next--;
+    }
     if (delta > 0 && this.clips.get(this.index)?.quotaEnd !== undefined) return this.fail("Monthly hours exhausted");
     this.advanceOnPage = false;
     if (!this.spans[next] && this.pages) {
@@ -228,7 +241,7 @@ class Read {
     const began = performance.now();
     const response = this.session
       ? await request(`sessions/${encodeURIComponent(this.session)}/seek`, "POST", { sentenceIndex: i, start, text }, signal)
-      : await request("sessions", "POST", { idempotencyKey: this.source.key, text }, signal);
+      : await request("sessions", "POST", { idempotencyKey: this.source.key, start, text }, signal);
     let meta;
     for await (const { json, bytes } of parts(response)) {
       signal.throwIfAborted();

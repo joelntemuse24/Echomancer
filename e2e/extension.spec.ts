@@ -29,6 +29,8 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   test.setTimeout(180000);
   const sent: string[] = [];
   let failPdf = true;
+  const offsets: number[] = [];
+  let dropFirst = true;
   const server = createServer(async (req, res) => {
     if (req.url === "/text.pdf" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
       failPdf = false;
@@ -54,7 +56,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     if (req.method === "DELETE") { sent.push("stop"); return res.end(); }
     let body = "";
     for await (const data of req) body += data;
-    const { text, sentenceIndex = 0 } = JSON.parse(body);
+    const { text, sentenceIndex = 0, start } = JSON.parse(body);
     sent.push(text);
     res.setHeader("Content-Type", 'multipart/mixed; boundary="mock"');
     function part(value: object) {
@@ -65,9 +67,17 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
       res.write("\r\n");
     }
     part({ type: "session", sessionId: "fixture", voice: "Arthur" });
-    part({ type: "audio", sentenceIndex, mimeType: "audio/wav", durationSeconds: 20 });
+    if (text.startsWith("Beginning")) {
+      offsets.push(start);
+      if (dropFirst) {
+        dropFirst = false;
+        return res.end();
+      }
+    }
+    const partial = text === "Quota sample.";
+    part({ type: "audio", sentenceIndex, start, end: start + (partial ? 5 : text.length), mimeType: "audio/wav", durationSeconds: 20 });
     part(wav());
-    part({ type: "completed" });
+    part({ type: partial ? "quota_reached" : "completed" });
     res.end("--mock--\r\n");
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -188,6 +198,37 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     });
     await expect.poll(clean).toBe(true);
     await page.bringToFront();
+    const selectText = async (value: string) => {
+      await page.evaluate(text => {
+        const p = document.querySelector("main p")!;
+        p.setAttribute("style", "white-space: pre-wrap");
+        p.textContent = text;
+        window.getSelection()!.selectAllChildren(p);
+      }, value);
+      await dock.click();
+    };
+    await selectText("  Beginning " + "long ".repeat(500) + "end. Final sentence.");
+    await expect(page.locator("#toggle")).toHaveText("Retry");
+    await page.locator("#toggle").click();
+    await expect.poll(() => offsets).toEqual([2, 2]);
+    await expect(page.locator("#toggle")).toHaveText("Pause");
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("Final sentence.");
+    await page.locator("#prev").click();
+    await expect(page.locator("#sentence")).toContainText("Beginning");
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    await selectText("Quota sample. Must not render.");
+    await expect(page.locator("#sentence")).toHaveText("Quota");
+    await page.locator("#toggle").click();
+    await expect(page.locator("#toggle")).toHaveText("Play");
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await page.locator("#next").click();
+    await expect(page.locator("[role=status]")).toHaveText("Monthly hours exhausted");
+    expect(sent).not.toContain("Must not render.");
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    await page.goto(origin);
     await dock.click();
     await expect(page.locator("#voice")).toHaveText("Arthur");
     await expect.poll(() => sent.at(-1)).toBe("Next sentence.");
