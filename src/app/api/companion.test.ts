@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computePkceChallenge } from "@/lib/auth/app-handoff";
+import { CHARS_PER_AUDIO_HOUR } from "@/lib/billing/plans";
+import { completeReaderChunk, releaseReaderChunk, reserveReaderChunk } from "@/lib/billing/reader-usage";
 import { execute } from "@/lib/turso";
 import { proxy } from "@/proxy";
 import { buildRequest, resetDatabase, SIGNED_IN_A, SIGNED_IN_B, USER_A } from "@/test/harness";
@@ -67,6 +69,26 @@ describe("companion consent and scope", () => {
     }
     expect((await me(await buildRequest("/api/reader/me", { userId }))).status).toBe(401);
     expect((await read("invalid")).status).toBe(401);
+  });
+
+  it("subtracts active holds and generated hours once, restoring released capacity and keeping Premium unlimited", async () => {
+    const { accessToken } = await connect();
+    const remaining = async () => (await (await read(accessToken)).json()).remainingHours;
+    const reserve = async (chunkId: string) => {
+      const hold = await reserveReaderChunk({ userId, sessionId: "read", chunkId, chars: CHARS_PER_AUDIO_HOUR });
+      if (hold.status !== "reserved") throw new Error(hold.status);
+      return hold.reservation;
+    };
+    const first = await reserve("0");
+    expect(await remaining()).toBe(24);
+    await releaseReaderChunk(first);
+    expect(await remaining()).toBe(25);
+    expect(await completeReaderChunk(await reserve("0"), 3600)).toBe(true);
+    expect(await remaining()).toBe(24);
+    await reserve("1");
+    expect(await remaining()).toBe(23);
+    await execute("UPDATE users SET plan_id = 'premium', plan_renews_at = unixepoch() + 3600 WHERE id = ?", [userId]);
+    expect(await remaining()).toBeNull();
   });
 
   it("limits the response to voice and allowance and revokes only the chosen connection", async () => {
