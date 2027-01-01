@@ -4,20 +4,27 @@ import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppError } from "@/lib/errors";
 import { synthesizeReaderPrefix, synthesizeReaderSentence } from "@/lib/reader/synthesize";
-import { handleReaderSynthesis } from "./reader-synthesis";
+import { routeTakehomeWorkerRequest } from "./takehome-http";
+import { TakehomeWorkerLoop } from "./takehome-loop";
+import { handleReaderSynthesis, ReaderActivity } from "./reader-synthesis";
 
 vi.mock("@/lib/reader/synthesize", () => ({ synthesizeReaderSentence: vi.fn(), synthesizeReaderPrefix: vi.fn() }));
 const synthesize = vi.mocked(synthesizeReaderSentence);
+let readers: ReaderActivity;
 const body = { userId: "user_a", catalogVoiceId: "drew", text: "private words" };
 function send(text = JSON.stringify(body), authorization = "Bearer test", delivery?: string) {
   const req = Object.assign(Readable.from([Buffer.from(text)]), { headers: { authorization, "x-reader-delivery": delivery } });
   const res = Object.assign(new EventEmitter(), { setHeader: vi.fn(), writeHead: vi.fn(), end: vi.fn() });
-  const done = handleReaderSynthesis(req as IncomingMessage, res as unknown as ServerResponse);
+  const done = handleReaderSynthesis(req as IncomingMessage, res as unknown as ServerResponse, readers);
   return { res, done };
 }
 
-beforeEach(() => { vi.stubEnv("WORKER_SECRET", "test"); });
+beforeEach(() => {
+  readers = new ReaderActivity();
+  vi.stubEnv("WORKER_SECRET", "test");
+});
 afterEach(() => {
+  expect(readers.inflight).toBe(0);
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   synthesize.mockReset();
@@ -92,4 +99,82 @@ it("returns only safe codes, never provider messages or text", async () => {
     expect(res.end).toHaveBeenCalledWith(JSON.stringify({ code }));
   }
   expect(log).not.toHaveBeenCalled();
+});
+
+it("counts readers for deploy health without consuming the only book slot", async () => {
+  const book = Promise.withResolvers<{ status: string }>();
+  const loop = new TakehomeWorkerLoop({
+    concurrency: 1, budgetMs: 1000,
+    runner: {
+      runUntilSettled: () => book.promise,
+      listDrainable: async () => ["book", "next"],
+      releaseExpired: async () => 0,
+    },
+    log: { info: vi.fn(), error: vi.fn() },
+  });
+  const health = async (url = "/health") => (await routeTakehomeWorkerRequest({
+    method: "GET", url, startedAt: Date.now(), loop, readerInflight: readers.inflight, extractInflight: 2,
+  })).body;
+  const take = { audio: Buffer.from("audio"), mimeType: "audio/mpeg", durationSeconds: 1 };
+  const whole = Promise.withResolvers<typeof take>();
+  const prefix = Promise.withResolvers<typeof take & { sourceEnd: number }>();
+  synthesize.mockReturnValue(whole.promise);
+  vi.mocked(synthesizeReaderPrefix).mockReturnValue(prefix.promise);
+  const a = send();
+  const b = send(JSON.stringify(body), "Bearer test", "prefix");
+  await vi.waitFor(() => expect(synthesizeReaderPrefix).toHaveBeenCalledOnce());
+  expect(await health()).toMatchObject({ inflight: 2, concurrency: 1, extractInflight: 2 });
+  expect(loop.inflightCount).toBe(0);
+  expect((await loop.drain()).started).toEqual(["book"]);
+  expect(loop.inflightCount).toBe(1);
+  expect(await health("/")).toMatchObject({ inflight: 3, concurrency: 1 });
+  loop.stop();
+  book.resolve({ status: "ready" });
+  await loop.waitIdle();
+  const drained = vi.fn();
+  const idle = readers.drain().then(drained);
+  const late = send();
+  await late.done;
+  expect(late.res.writeHead.mock.calls[0]![0]).toBe(503);
+  expect(synthesize).toHaveBeenCalledOnce();
+  whole.resolve(take);
+  await a.done;
+  expect(await health()).toMatchObject({ inflight: 1 });
+  expect(drained).not.toHaveBeenCalled();
+  prefix.resolve({ ...take, sourceEnd: body.text.length });
+  await Promise.all([idle, b.done]);
+  expect(b.res.end).toHaveBeenCalledWith(take.audio);
+  expect(await health()).toMatchObject({ inflight: 0 });
+});
+
+it("holds deploy busy until the MP3 finishes flushing", async () => {
+  synthesize.mockResolvedValue({ audio: Buffer.from("audio"), mimeType: "audio/mpeg", durationSeconds: 1 });
+  const { res, done } = send();
+  res.end.mockImplementation(() => Object.assign(res, { writableEnded: true, writableFinished: false }));
+  await vi.waitFor(() => expect(res.end).toHaveBeenCalledOnce());
+  expect(readers.inflight).toBe(1);
+  res.emit("finish");
+  await done;
+});
+
+it("waits for cancelled provider cleanup even after its HTTP connection closes", async () => {
+  const cleanup = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<AbortSignal>();
+  synthesize.mockImplementation(async ({ signal }) => {
+    started.resolve(signal);
+    await cleanup.promise;
+    throw signal.reason;
+  });
+  const { res, done } = send();
+  const signal = await started.promise;
+  res.emit("close");
+  expect(signal.aborted).toBe(true);
+  const drained = vi.fn();
+  const idle = readers.drain().then(drained);
+  await Promise.resolve();
+  expect(drained).not.toHaveBeenCalled();
+  expect(readers.inflight).toBe(1);
+  cleanup.resolve();
+  await Promise.all([done, idle]);
+  expect(drained).toHaveBeenCalledOnce();
 });

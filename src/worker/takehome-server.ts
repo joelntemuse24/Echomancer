@@ -38,7 +38,7 @@ import {
   stopKokoroPrewarm,
 } from "@/lib/tts/kokoro-prewarm";
 import { prepareOwnedOmniVoiceReference } from "@/lib/tts/omnivoice-reference";
-import { handleReaderSynthesis } from "@/worker/reader-synthesis";
+import { handleReaderSynthesis, ReaderActivity } from "@/worker/reader-synthesis";
 import { authorizeWorkerRequest, workerSharedSecret } from "@/worker/auth";
 import { refreshMissingChapterOverlays } from "@/lib/tts/chapter-overlay";
 import { requestTranscriptTiming } from "@/worker/transcript-timing";
@@ -210,26 +210,9 @@ async function main(): Promise<void> {
     })();
   });
 
+  const readers = new ReaderActivity();
   const server = createServer((req, res) => {
-    const pathOnly = (req.url || "/").split("?")[0];
-    if ((req.method || "GET").toUpperCase() === "GET" && (pathOnly === "/health" || pathOnly === "/")) {
-      const body = JSON.stringify({
-        ok: true,
-        service: "echomancer-takehome",
-        inflight: loop.inflightCount,
-        concurrency: loop.concurrency,
-        uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-        clipProvider: process.env.APIFY_TOKEN?.trim() ? "apify" : null,
-        extractInflight: extractInflightCount(),
-      });
-      res.writeHead(200, {
-        "content-type": "application/json; charset=utf-8",
-        "content-length": Buffer.byteLength(body),
-      });
-      res.end(body);
-      return;
-    }
-    void handle(req, res, loop, startedAt);
+    void handle(req, res, loop, startedAt, readers);
   });
 
   watchLoop("scratch sweep", sweepStaleJobScratch());
@@ -269,15 +252,22 @@ async function main(): Promise<void> {
   const retryAbort = new AbortController();
   setTursoRetrySignal(retryAbort.signal);
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.info(`[takehome-worker] ${signal} — draining in-flight jobs`);
-    retryAbort.abort();
+    const readersIdle = readers.drain();
     loop.stop();
     stopNodeExtracts();
     clearInterval(drainTimer);
     clearInterval(clipTimer);
     clearInterval(scratchTimer);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    // The shared Turso signal also gates voice and pronunciation lookups.
+    await readersIdle;
+    retryAbort.abort();
+    await closed;
     await loop.waitIdle(30_000);
     // A job still inside a hung synthesize would otherwise exit with a live
     // token. Release only the tokens this process still holds so the row
@@ -329,11 +319,12 @@ async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   loop: TakehomeWorkerLoop,
-  startedAt: number
+  startedAt: number,
+  readers: ReaderActivity
 ): Promise<void> {
   try {
     if (req.method === "POST" && req.url === "/reader/synthesize") {
-      await handleReaderSynthesis(req, res);
+      await handleReaderSynthesis(req, res, readers);
       return;
     }
     let bodyText = "";
@@ -382,6 +373,7 @@ async function handle(
         const { checkCloneReference } = await import("@/lib/tts/reference-quality/check");
         return checkCloneReference(ref);
       },
+      readerInflight: readers.inflight,
       extractInflight: extractInflightCount(),
       startExtract: async (uploadId) => {
         const accepted = await acceptDocumentExtract(uploadId, () => {

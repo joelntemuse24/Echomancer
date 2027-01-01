@@ -594,6 +594,11 @@ never between UTF-16 surrogates. The worker checks the expanded pronunciation
 script again against the actual voice limit. An ordinary request still returns
 one MP3. A caller passing a longer sentence directly gets a single joined MP3.
 
+Worker health counts both whole-book jobs and authenticated reader requests
+in `inflight`; extraction remains separate. Reader requests never occupy book
+slots. On SIGINT/SIGTERM the worker stops admitting reads, waits for response
+flush or cancelled provider cleanup, then aborts shared database retries.
+
 **Opt-in prefix delivery.** A saved pronunciation can expand one browser piece
 into several provider requests. `X-Reader-Delivery: prefix` on the same internal
 POST asks for just one playable source prefix. The response is the same MP3
