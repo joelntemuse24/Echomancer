@@ -3,6 +3,7 @@
  * Navigation does not wait on it.
  */
 
+import { peekViewerIdentity } from "@/components/viewer-identity";
 import { readStockVoicePick } from "@/lib/stock-voice-pick";
 import { isKokoroCpuVoiceId, kokoroWarmVoiceId } from "@/lib/tts/kokoro-voice-ids";
 import { omnivoiceWarmShouldStop } from "@/lib/tts/omnivoice-warm-tab";
@@ -226,7 +227,7 @@ function watchKokoroWarmTab(): void {
       document.visibilityState === "visible" &&
       lastKokoroVoiceId
     ) {
-      const pick = readStockVoicePick();
+      const pick = readStockVoicePick(undefined, peekViewerIdentity()?.key);
       const activeId = pick ? kokoroWarmVoiceId(pick.catalogVoiceId) : lastKokoroVoiceId;
       if (!activeId) {
         lastKokoroVoiceId = null;
@@ -294,7 +295,7 @@ export function requestCapacityWarm(input: {
  * Navigation does not wait on it.
  */
 export function prepareNewAudiobook(): void {
-  const pick = readStockVoicePick();
+  const pick = readStockVoicePick(undefined, peekViewerIdentity()?.key);
   requestCapacityWarm({
     voiceId: pick?.catalogVoiceId ?? null,
     reason: "create",

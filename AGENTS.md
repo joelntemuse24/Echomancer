@@ -100,6 +100,13 @@ variables before a test file loads. Do not put the credentials back.
 
 ## Ownership model — read this first
 
+For signed-in users, Account and Voices share the default reading voice
+through `/api/account/reading-voice`. A browser pick is not proof of clone
+ownership. Validate the clone for the current account. Import a legacy
+pick only when the account still has no preference at write time. Never
+replace an unavailable saved clone with a stock voice. A changed preference
+applies to future reads and must not change an existing book.
+
 **Nothing is unowned.** Signed-out visitors get a signed anonymous session
 (`anon_<32 hex>`) from `src/proxy.ts` via `src/lib/auth/session.ts`. Google
 sign-in (Auth.js v5) upgrades the same `ec_session` cookie to a durable

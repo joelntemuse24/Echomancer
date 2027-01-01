@@ -1292,7 +1292,12 @@ Landing page offers **Upload** | **Paste**. Paste is **Text** or **URL**.
 Both continue to
 `/dashboard/voice`. The Voice tab opens on the Standard pile with no book
 required. An explicit tap is stored in `localStorage` (`ec_stock_voice_pick`)
-and kept when a book is uploaded or pasted.
+and kept when a book is uploaded or pasted. For signed-in users, the
+account preference takes precedence. `GET /api/account/reading-voice`
+returns the current user and nullable catalog id. `PUT` checks the user
+against the session, so a stale tab cannot save to another account.
+Legacy imports use `onlyIfUnset` to avoid overwriting a choice made on
+another device. Explicit changes in Account and Voices use the same API.
 Clone stays one tap away.
 
 ---
@@ -3022,8 +3027,9 @@ an unknown address, and it does not invent terms.
   **Voice**. Each row’s preview plays with one tap, with or without an upload.
   A tap, or **Make audiobook** with no book, writes `ec_stock_voice_pick`,
   including a `clone:` id. After upload or paste that id stays selected when
-  it is still in this person's clone list; a deleted clone is cleared and
-  the stock default is used. `POST /api/jobs` rejects an unknown or unowned
+  it is still in this person's clone list. An unavailable account pick needs
+  a new explicit choice, not an automatic switch to the stock default.
+  `POST /api/jobs` rejects an unknown or unowned
   `clone:` id with `CLONE_NOT_FOUND` instead of inserting the default voice. **Clone a voice** is a row under the stock list
   (`?path=clone`, `src/lib/voice-path.ts`). It opens the clone form on the
   same screen. Saved clones (`clone:<uuid>`) are also rows in that main list,

@@ -28,18 +28,46 @@ function isCloneCatalogId(id: string): boolean {
 
 function browserStorage(): KeyValueStore | null {
   if (typeof window === "undefined") return null;
-  return window.localStorage;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+// The current browser pick is shared. A pending import must survive another
+// account saving its own browser pick before the original account returns.
+export function pendingVoiceImport(owner: string): string | null {
+  try {
+    return browserStorage()?.getItem(`${STORAGE_KEY}:pending:${owner}`) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setPendingVoiceImport(owner: string, id: string | null): void {
+  const key = `${STORAGE_KEY}:pending:${owner}`;
+  try {
+    const storage = browserStorage();
+    if (id) storage?.setItem(key, id);
+    else storage?.removeItem?.(key);
+  } catch {
+    // Don't claim a legacy pick if we can't preserve it across a failed PUT.
+    if (id) throw new Error("Couldn't persist the pending reading voice.");
+  }
 }
 
 export function readStockVoicePick(
-  storage: KeyValueStore | null = browserStorage()
+  storage: KeyValueStore | null = browserStorage(),
+  owner?: string
 ): RememberedStockPick | null {
   if (!storage) return null;
   try {
     const raw = storage.getItem(STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<RememberedStockPick>;
-    if (typeof parsed.catalogVoiceId !== "string" || !parsed.catalogVoiceId) {
+    const parsed = JSON.parse(raw) as Partial<RememberedStockPick> & { owner?: string };
+    if (parsed.owner !== owner) return null;
+    if (typeof parsed.catalogVoiceId !== "string" || !parsed.catalogVoiceId.trim()) {
       return null;
     }
     // Andrew and Echomancer Andrew land on Drew. Ava, Libby, Clara, and
@@ -58,18 +86,17 @@ export function readStockVoicePick(
 
 export function writeStockVoicePick(
   pick: RememberedStockPick,
-  storage: KeyValueStore | null = browserStorage()
+  storage: KeyValueStore | null = browserStorage(),
+  owner?: string
 ): void {
   const catalogVoiceId = isCloneCatalogId(pick.catalogVoiceId)
     ? pick.catalogVoiceId
     : coerceRememberedStockId(pick.catalogVoiceId);
-  storage?.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      catalogVoiceId,
-      delivery: "standard",
-    })
-  );
+  try {
+    storage?.setItem(STORAGE_KEY, JSON.stringify({ catalogVoiceId, delivery: "standard", owner }));
+  } catch {
+    // The account still works with browser storage disabled.
+  }
 }
 
 export function clearStockVoicePick(

@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { ReadingVoiceSetting } from "@/components/reading-voice-setting";
 import { AuthControls } from "@/components/auth-controls";
 import { CloneAccountList } from "@/components/clone-account-list";
 import { BillingButton } from "@/components/pricing-actions";
@@ -8,6 +10,7 @@ import type { ViewerIdentity } from "@/lib/auth/identity";
 import { NAV } from "@/lib/ux-copy";
 
 export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
+  const [catalogRevision, setCatalogRevision] = useState(0);
   if (!identity.signedIn) {
     return (
       <div className="mx-auto max-w-lg space-y-12 pt-6">
@@ -49,7 +52,9 @@ export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
         </div>
       ) : null}
 
-      <CloneAccountList />
+      <ReadingVoiceSetting key={catalogRevision} />
+
+      <CloneAccountList onChange={() => setCatalogRevision((n) => n + 1)} />
 
       <DarkModeToggle className="flex w-full items-center justify-between text-sm text-foreground" />
 
