@@ -70,7 +70,8 @@ class Read {
   report() {
     if (active !== this) return;
     const { title, speed, id, text } = this.source;
-    const { start, end } = this.spans[this.index]!;
+    const { start, end: originalEnd } = this.spans[this.index]!;
+    const end = this.clips.get(this.index)?.quotaEnd ?? originalEnd;
     media.metadata = new MediaMetadata({ title, artist: this.voice });
     media.playbackState = this.paused ? "paused" : "playing";
     this.checkpoint();
@@ -169,6 +170,7 @@ class Read {
 
   jump(delta: number) {
     const next = Math.max(0, this.index + delta);
+    if (delta > 0 && this.clips.get(this.index)?.quotaEnd !== undefined) return this.fail("Monthly hours exhausted");
     this.advanceOnPage = false;
     if (!this.spans[next] && this.pages) {
       this.advanceOnPage = true;
@@ -189,7 +191,10 @@ class Read {
     if (this.paused || this.pending || this !== active) return;
     let i = this.index;
     let ahead = -this.audio.currentTime;
-    while (this.clips.has(i)) ahead += this.clips.get(i++)!.seconds;
+    while (this.clips.has(i)) {
+      if (this.clips.get(i)?.quotaEnd !== undefined) return;
+      ahead += this.clips.get(i++)!.seconds;
+    }
     if (!this.spans[i]) {
       if (!this.afterFirstPlay && this.clips.has(this.index)) void this.appendPage();
       return;
@@ -235,11 +240,14 @@ class Read {
           this.checkpoint();
         } else if (event.type === "audio" && event.sentenceIndex === i) meta = event;
         else if (event.type === "completed" && this.clips.has(i) && this.session) return;
+        else if (event.type === "quota_reached" && this.clips.get(i)?.quotaEnd !== undefined) return;
         else throw Error(event.type === "quota_reached" ? "Monthly hours exhausted" : event.error || "Could not read this sentence.");
       } else {
         if (!meta || !this.session) throw Error("Missing sentence details");
         this.latency = (performance.now() - began) / 1000;
-        this.clips.set(i, { blob: new Blob([bytes], { type: meta.mimeType }), seconds: meta.durationSeconds });
+        const length = meta.end - meta.start;
+        const quotaEnd = length > 0 && length < text.length ? start + length : undefined;
+        this.clips.set(i, { blob: new Blob([bytes], { type: meta.mimeType }), seconds: meta.durationSeconds, quotaEnd });
         const clip = this.clips.get(i)!;
         queue(async () => save(this.key!, String(i), clip));
         if (i === this.index && !this.paused) this.play();
