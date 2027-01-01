@@ -104,8 +104,10 @@ Reader sessions belong to one companion family, not a web cookie. Each
 sentence uses the same pinned catalog ID and a reservation keyed by session
 and sentence index. Commit measured, audible audio once before streaming it.
 Do not put reader text in the library, logs or the shared book cache. The
-browser holds played sentences for replay; the web process only holds a
-short, private retry copy.
+browser holds played sentences for replay. A private Turso retry copy expires
+at the two-minute playback grant limit. Commit it with the charge under the
+live session, family and reservation fence. Stop and replacement delete the
+copy; the VM drain sweeps expired copies even without further web requests.
 
 `/auth/companion` uses browser sign-in for consent only. Set
 `COMPANION_EXTENSION_IDS` to the approved Chrome and Edge extension IDs,

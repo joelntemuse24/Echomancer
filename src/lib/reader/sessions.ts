@@ -2,12 +2,14 @@ import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { authenticateCompanion } from "@/lib/auth/companion";
 import { companionError, jsonBody, reply } from "@/lib/auth/companion-http";
-import { completeReaderChunk, releaseReaderChunk, renewReaderChunk, reserveReaderChunk } from "@/lib/billing/reader-usage";
+import { releaseReaderChunk, renewReaderChunk, reserveReaderChunk } from "@/lib/billing/reader-usage";
+import { JOB_POLL_FIRST_AUDIO_MS } from "@/lib/player/poll-schedule";
 import { createRateLimiter } from "@/lib/rate-limit";
 import { getCatalogVoice } from "@/lib/tts/catalog";
 import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
 import { readerStream, type ReaderAudio } from "./multipart";
-import { findSession, fingerprint, markStopped, openSession, reconnectWindow } from "./session-store";
+import { trackReaderCall } from "./active";
+import { commitAudio, findSession, fingerprint, markStopped, openSession, retryAudio } from "./session-store";
 import { ReaderVoiceUnavailable, requestReaderAudio } from "./worker-client";
 
 const sentence = z.object({ text: z.string().refine((s) => !!s.trim()), start: z.number().int().nonnegative().default(0) });
@@ -15,19 +17,16 @@ const first = sentence.extend({ idempotencyKey: z.string().uuid(), sentenceIndex
 const seek = sentence.extend({ sentenceIndex: z.number().int().nonnegative() }).strict();
 // Same admission budget as /api/tts/live, per account and only on new reads.
 const allowStart = createRateLimiter("reader-start", 20, 60_000, { onError: "closed" });
-const active = new Map<string, Set<AbortController>>();
-const recent = new Map<string, Map<string, ReaderAudio>>();
+// A seek is also the normal next sentence, including at 2x. Use the existing
+// clone audio fetch budget (two requests/second), separate from new reads.
+const allowSeek = createRateLimiter("reader-seek", 120, 60_000, { onError: "closed" });
 const unauthorized = () => reply({ error: "Connect to Sonalit." }, 401);
 const missing = () => reply({ error: "Reading not found." }, 404);
 
-function remember(id: string, key: string, take: ReaderAudio) {
-  const cache = recent.get(id) ?? new Map<string, ReaderAudio>();
-  cache.set(key, take);
-  recent.set(id, cache);
-  setTimeout(() => {
-    cache.delete(key);
-    if (!cache.size && recent.get(id) === cache) recent.delete(id);
-  }, reconnectWindow).unref();
+function fittingPrefix(text: string, remaining: number) {
+  // Offsets and metering both count original UTF-16 units. Never send half a pair.
+  const end = remaining > 0 && /[\uD800-\uDBFF]/.test(text[remaining - 1]!) ? remaining - 1 : remaining;
+  return text.slice(0, end);
 }
 
 export async function stopReading(request: NextRequest, id: string) {
@@ -35,8 +34,6 @@ export async function stopReading(request: NextRequest, id: string) {
     const client = await authenticateCompanion(request);
     if (!client) return unauthorized();
     if (!(await markStopped(client, id))) return missing();
-    for (const controller of active.get(id) ?? []) controller.abort();
-    recent.delete(id);
     return reply(null, 204);
   } catch (error) { return companionError(error); }
 }
@@ -49,7 +46,8 @@ export async function readSentence(request: NextRequest, id?: string) {
     const input = (id === undefined ? first : seek).safeParse(await jsonBody(request));
     if (!input.success) return reply({ error: "Select some text to read." }, 400);
     const { sentenceIndex, start, text } = input.data;
-    if (id === undefined && !(await allowStart(userId))) return reply({ error: "Try again shortly." }, 429);
+    const allowed = id === undefined ? allowStart : allowSeek;
+    if (!(await allowed(userId))) return reply({ error: "Try again shortly." }, 429);
     const session = "idempotencyKey" in input.data && typeof input.data.idempotencyKey === "string"
       ? await openSession(client, input.data.idempotencyKey)
       : await findSession(client, id!);
@@ -58,57 +56,73 @@ export async function readSentence(request: NextRequest, id?: string) {
     const voice = await getCatalogVoice(session.voice_id, { userId });
     if (!voice) return reply({ error: "Choose another reading voice.", settingsUrl: "/dashboard/voice" }, 409);
     const sessionId = session.id;
-    const key = fingerprint(sessionId, sentenceIndex, text);
+    const key = { ...client, sessionId, index: sentenceIndex, digest: fingerprint(sessionId, sentenceIndex, start, text) };
     return readerStream(request, sessionId, voice.displayName, async (emit, signal) => {
-      const send = (take: ReaderAudio) => {
-        emit({ type: "audio", sentenceIndex, sequence: sentenceIndex, start, end: start + text.length,
+      const quota = () => emit({ type: "quota_reached", code: "PLAN_HOURS_EXHAUSTED", error: "Monthly hours used up. See /pricing." });
+      const cancelled = () => emit({ type: "cancelled", code: "CANCELLED", error: "Reading stopped." });
+      const send = (take: ReaderAudio, chars: number) => {
+        if (signal.aborted) return cancelled();
+        emit({ type: "audio", sentenceIndex, sequence: sentenceIndex, start, end: start + chars,
           mimeType: take.mimeType, durationSeconds: take.durationSeconds }, take.audio);
+        if (chars < text.length) return quota();
         emit({ type: "completed" });
       };
-      const cached = recent.get(sessionId)?.get(key);
-      if (cached) return send(cached);
-      const hold = await reserveReaderChunk({ userId, sessionId, chunkId: String(sentenceIndex), chars: text.length });
+      const reserve = (chars: number) => reserveReaderChunk({ userId, sessionId, chunkId: String(sentenceIndex), chars });
+      let spoken = text;
+      let hold = await reserve(spoken.length);
       if (hold.status === "refused") {
-        return emit({ type: "quota_reached", code: hold.code, error: "Monthly hours used up. See /pricing." });
+        spoken = fittingPrefix(text, hold.remainingChars);
+        if (!spoken.trim()) return quota();
+        hold = await reserve(spoken.length);
+      }
+      if (hold.status === "refused") return quota();
+      if (hold.status === "generated") {
+        const cached = await retryAudio(key);
+        if (cached) return send(cached, cached.chars);
+        return emit({ type: "failed", code: "ALREADY_GENERATED", error: "Replay the buffered sentence." });
       }
       if (hold.status !== "reserved") {
-        return emit({ type: "failed", code: hold.status === "pending" ? "IN_PROGRESS" : "ALREADY_GENERATED",
-          error: hold.status === "pending" ? "Still reading. Try again shortly." : "Replay the buffered sentence." });
+        return emit({ type: "failed", code: "IN_PROGRESS", error: "Still reading. Try again shortly." });
       }
+      const { reservation } = hold;
       const controller = new AbortController();
-      const calls = active.get(sessionId) ?? new Set<AbortController>();
-      calls.add(controller);
-      active.set(sessionId, calls);
+      const untrack = trackReaderCall(controller, sessionId, client.familyId);
       const abort = AbortSignal.any([signal, controller.signal]);
+      const checkSession = async () => {
+        const current = await findSession(client, sessionId);
+        if (!current || current.stopped) controller.abort();
+      };
+      let checking = false;
+      const poll = setInterval(async () => {
+        if (checking || abort.aborted) return;
+        checking = true;
+        try { await checkSession(); } catch { controller.abort(); } finally { checking = false; }
+      }, JOB_POLL_FIRST_AUDIO_MS);
       const heartbeat = setInterval(async () => {
         try {
-          const current = await findSession(client, sessionId);
-          if (!current || current.stopped || !(await renewReaderChunk(hold.reservation))) controller.abort();
+          if (!(await renewReaderChunk(reservation))) controller.abort();
         } catch { controller.abort(); }
       }, Math.floor(LEASE_TTL_SECONDS * 1000 / 3));
       let committed = false;
       try {
+        await checkSession();
         abort.throwIfAborted();
-        const take = await requestReaderAudio(userId, session.voice_id, text, abort);
-        const current = await findSession(client, sessionId);
-        if (!current || current.stopped || abort.aborted) {
-          return emit({ type: "cancelled", code: "CANCELLED", error: "Reading stopped." });
-        }
-        committed = await completeReaderChunk(hold.reservation, take.durationSeconds);
-        if (!committed) throw new Error("Lost reader reservation");
-        remember(sessionId, key, take);
-        send(take);
+        const take = await requestReaderAudio(userId, session.voice_id, spoken, abort);
+        abort.throwIfAborted();
+        committed = await commitAudio(key, reservation, take, spoken.length);
+        if (!committed || abort.aborted) return cancelled();
+        send(take, spoken.length);
       } catch (error) {
+        if (abort.aborted) return cancelled();
         if (error instanceof ReaderVoiceUnavailable) {
           return emit({ type: "failed", code: "VOICE_UNAVAILABLE", error: "Choose another reading voice in Sonalit voice settings." });
         }
-        if (!abort.aborted) throw error;
-        emit({ type: "cancelled", code: "CANCELLED", error: "Reading stopped." });
+        throw error;
       } finally {
+        clearInterval(poll);
         clearInterval(heartbeat);
-        calls.delete(controller);
-        if (!calls.size) active.delete(sessionId);
-        if (!committed) await releaseReaderChunk(hold.reservation);
+        untrack();
+        if (!committed) await releaseReaderChunk(reservation);
       }
     });
   } catch (error) { return companionError(error); }

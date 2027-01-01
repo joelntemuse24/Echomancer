@@ -58,6 +58,7 @@ import { getUploadById } from "@/lib/turso/uploads";
 import { redispatchQueuedCpuTasks } from "@/lib/cpu/runner";
 import { queueWaitingAfterExtract } from "@/lib/jobs/release-waiting-takehomes";
 import { TakehomeWorkerLoop } from "@/worker/takehome-loop";
+import { sweepReaderRetries } from "@/lib/reader/session-store";
 import { scratchSweepIntervalMs, sweepStaleJobScratch } from "@/lib/tts/job-scratch";
 import { isWorkerLoopFatal } from "@/lib/transient-error";
 import {
@@ -246,6 +247,7 @@ async function main(): Promise<void> {
   clipTimer.unref?.();
 
   const drainTimer = setInterval(() => {
+    watchLoop("reader retry sweep", sweepReaderRetries());
     watchLoop(
       "drain",
       loop.drain().then((result) => {

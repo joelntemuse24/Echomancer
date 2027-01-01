@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { computePkceChallenge } from "@/lib/auth/app-handoff";
-import { exchangeCode, issueCode } from "@/lib/auth/companion";
+import { exchangeCode, issueCode, listCompanions, revokeCompanion } from "@/lib/auth/companion";
 import { audioHoursForChars, CHARS_PER_AUDIO_HOUR, PLANS } from "@/lib/billing/plans";
 import { monthlyUsage } from "@/lib/billing/store";
 import { recordTakehomeUsage } from "@/lib/billing/usage";
+import { JOB_POLL_FIRST_AUDIO_MS } from "@/lib/player/poll-schedule";
+import * as store from "@/lib/reader/session-store";
+import * as turso from "@/lib/turso";
 import { execute, query } from "@/lib/turso";
 import { buildRequest, fakeMp3, resetDatabase, routeParams, SIGNED_IN_A, SIGNED_IN_B } from "@/test/harness";
 import { POST } from "./route";
@@ -56,7 +59,7 @@ beforeEach(async () => {
   headers = await connect(userId);
   vi.stubGlobal("fetch", worker.mockReset().mockImplementation(async () => response()));
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 it("streams a single word, replays bytes without charging, and pins the voice until the next read", async () => {
   const key = randomUUID();
@@ -120,4 +123,103 @@ it("flushes metadata before worker audio and aborts synthesis on stop", async ()
   expect(signal?.aborted).toBe(true);
   expect(data).toContain('"type":"cancelled"');
   expect(await monthlyUsage(userId)).toEqual({ hours: 0 });
+});
+
+
+it("replays a lost partial response on a fresh instance at the original UTF-16 offsets", async () => {
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 6 });
+  const body = { idempotencyKey: randomUUID(), start: 41, text: "Hello\u{1F600} world" };
+  const lost = await POST(await buildRequest(path, { headers, body }));
+  await vi.waitFor(async () => expect(await query("SELECT chars FROM reader_retries")).toEqual([{ chars: 5 }]));
+  await lost.body!.cancel();
+  expect(JSON.parse(String(worker.mock.calls[0]![1]!.body)).text).toBe("Hello");
+
+  // Fresh route/module state, sharing only the harness's in-memory database.
+  vi.resetModules();
+  vi.doMock("@/lib/turso", () => turso);
+  try {
+    const fresh = await vi.importActual<{ POST: typeof POST }>("./route");
+    const replay = await fresh.POST(await buildRequest(path, { headers, body }));
+    const raw = Buffer.from(await replay.arrayBuffer());
+    expect(raw.includes(audio)).toBe(true);
+    expect(raw.toString()).toContain('"start":41,"end":46');
+    expect(raw.indexOf("PLAN_HOURS_EXHAUSTED")).toBeGreaterThan(raw.indexOf(audio));
+    expect(raw.toString()).not.toContain('"type":"completed"');
+    const changed = await fresh.POST(await buildRequest(path, { headers, body: { ...body, text: "Hello different" } }));
+    expect(await changed.text()).toContain("ALREADY_GENERATED");
+  } finally { vi.doUnmock("@/lib/turso"); }
+  expect(worker).toHaveBeenCalledTimes(1);
+  expect(await query("SELECT chars_processed FROM usage_logs WHERE action = 'reader_generated'")).toEqual([{ chars_processed: 5 }]);
+});
+
+it("rejects expired copies before the worker sweep, then deletes them", async () => {
+  const key = randomUUID();
+  await (await start("Hello", key)).text();
+  await execute("UPDATE reader_retries SET expires_at = 0");
+  expect(await (await start("Hello", key)).text()).toContain("ALREADY_GENERATED");
+  await store.sweepReaderRetries();
+  expect(await query("SELECT * FROM reader_retries")).toHaveLength(0);
+  expect(worker).toHaveBeenCalledTimes(1);
+});
+
+it.each(["stop", "revoke"])("fences a remote %s at the last instant before commit", async (operation) => {
+  const commit = store.commitAudio;
+  vi.spyOn(store, "commitAudio").mockImplementationOnce(async (...args) => {
+    await execute(operation === "stop" ? "UPDATE reader_sessions SET stopped = 1" : "DELETE FROM companion_families");
+    return commit(...args);
+  });
+  expect(await (await start()).text()).toContain('"type":"cancelled"');
+  expect(worker).toHaveBeenCalledTimes(1);
+  expect(await query("SELECT * FROM reader_retries")).toHaveLength(0);
+  expect(await query("SELECT * FROM usage_logs")).toHaveLength(0);
+});
+
+it("rolls the charge back if the private copy cannot be written", async () => {
+  const id = sessionId(await (await start()).text());
+  await execute(`CREATE TRIGGER fail_copy BEFORE INSERT ON reader_retries BEGIN SELECT RAISE(ABORT, 'full'); END`);
+  expect(await (await next(id)).text()).toContain('"type":"failed"');
+  expect((await monthlyUsage(userId)).hours).toBe(audioHoursForChars(5));
+  expect(await query("SELECT * FROM usage_logs WHERE action = 'reader_reserved'")).toHaveLength(0);
+});
+
+it("checks again after reservation and before dispatch", async () => {
+  const find = store.findSession;
+  vi.spyOn(store, "findSession").mockImplementationOnce(async (...args) => {
+    await execute("DELETE FROM companion_families");
+    return find(...args);
+  });
+  expect(await (await start()).text()).toContain('"type":"cancelled"');
+  expect(worker).not.toHaveBeenCalled();
+  expect(await query("SELECT * FROM usage_logs")).toHaveLength(0);
+});
+
+it.each(["replace", "disconnect", "remote revoke"])("aborts outstanding work on %s", async (operation) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let notify!: (signal: AbortSignal) => void;
+  const dispatched = new Promise<AbortSignal>((resolve) => { notify = resolve; });
+  worker.mockImplementationOnce((_, init) => new Promise((_, reject) => {
+    const signal = init!.signal!;
+    signal.addEventListener("abort", () => reject(signal.reason));
+    notify(signal);
+  }));
+  const pending = await start();
+  const signal = await dispatched;
+  if (operation === "replace") {
+    expect(await (await start("New")).text()).toContain('"type":"completed"');
+  } else if (operation === "disconnect") {
+    await revokeCompanion(userId, (await listCompanions(userId))[0]!.familyId);
+  } else {
+    await execute("DELETE FROM companion_families");
+    await vi.advanceTimersByTimeAsync(JOB_POLL_FIRST_AUDIO_MS);
+  }
+  expect(signal.aborted).toBe(true);
+  expect(await pending.text()).toContain('"type":"cancelled"');
+  expect((await monthlyUsage(userId)).hours).toBe(audioHoursForChars(operation === "replace" ? 3 : 0));
+});
+
+it("fails closed on seek when the counter is unavailable", async () => {
+  const id = sessionId(await (await start()).text());
+  await execute("DROP TABLE rate_limits");
+  expect((await next(id)).status).toBe(429);
+  expect(worker).toHaveBeenCalledTimes(1);
 });
