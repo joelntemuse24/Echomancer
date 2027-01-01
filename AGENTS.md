@@ -118,6 +118,11 @@ in both web and extension; dispatch each source range independently. Never
 run selections through book cleanup. Check decoded MP3 samples for silence
 without replacing the provider's mastered bytes.
 
+`X-Reader-Delivery: prefix` opts the worker into source-counted pulls. Use it
+only with a caller that commits each returned `X-Reader-Source-End` range and
+retry bytes before playback. Never count pronunciation-expanded characters or
+charge the entire input for the first prefix. See TECHNICAL_DESIGN.md.
+
 For signed-in users, Account and Voices share the default reading voice
 through `/api/account/reading-voice`. A browser pick is not proof of clone
 ownership. Validate the clone for the current account. Import a legacy
