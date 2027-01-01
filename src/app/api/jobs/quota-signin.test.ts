@@ -1,3 +1,6 @@
+import { reserveBookUsage } from "@/lib/billing/book-reservation";
+import { recordTakehomeUsage } from "@/lib/billing/usage";
+import { claimTakehomeLease } from "@/lib/tts/process-job";
 import { CHARS_PER_AUDIO_HOUR, PLANS } from "@/lib/billing/plans";
 import { completeReaderChunk, reserveReaderChunk } from "@/lib/billing/reader-usage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,6 +9,7 @@ import { execute, queryOne } from "@/lib/turso";
 import {
   SIGNED_IN_A,
   UPLOAD_ID_A,
+  UPLOAD_ID_B,
   USER_A,
   buildRequest,
   jobRow,
@@ -165,4 +169,34 @@ it("refuses book creation while reader quota is held and after it is generated",
   await completeReaderChunk(result.reservation, 10);
   await attempt();
   expect(await queryOne(`SELECT COUNT(*) AS n FROM jobs`)).toEqual({ n: 0 });
+});
+
+it("reuses the admitted book at full quota but refuses a different upload without reserving a key", async () => {
+  const userId = SIGNED_IN_A;
+  const text = "One last book. ".repeat(50);
+  const first = await seedUpload({ id: UPLOAD_ID_A, userId, text });
+  const other = await seedUpload({ id: UPLOAD_ID_B, userId, text: "Another book. ".repeat(50) });
+  await recordTakehomeUsage({
+    userId, jobId: "prior", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - text.length,
+  });
+  async function create(pdfStoragePath: string) {
+    return POST(await buildRequest("/api/jobs", {
+      userId, body: { mode: "stock", jobKind: "takehome", pdfStoragePath, bookTitle: "Last read" },
+    }));
+  }
+  const created = await create(first);
+  expect(created.status).toBe(200);
+  const { jobId } = await created.json();
+  const lease = await claimTakehomeLease(jobId);
+  if (!lease) throw new Error("Expected a worker lease");
+  expect(await reserveBookUsage(userId, jobId, lease, text.length)).toBe("admitted");
+
+  const duplicate = await create(first);
+  expect(duplicate.status).toBe(200);
+  expect(await duplicate.json()).toMatchObject({ jobId, status: "processing", duplicate: true });
+  const refused = await create(other);
+  expect(refused.status).toBe(402);
+  expect((await refused.json()).code).toBe("PLAN_HOURS_EXHAUSTED");
+  expect(await queryOne(`SELECT COUNT(*) AS n FROM jobs`)).toEqual({ n: 1 });
+  expect(await queryOne(`SELECT COUNT(*) AS n FROM takehome_create_keys`)).toEqual({ n: 1 });
 });
