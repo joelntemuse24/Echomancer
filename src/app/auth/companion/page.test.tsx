@@ -1,7 +1,8 @@
 /** @vitest-environment jsdom */
 import { createHash, webcrypto } from "node:crypto";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ANDROID_COMPANION_CALLBACK, ANDROID_COMPANION_ID, COMPANION_CODE_TTL_MS } from "@/lib/auth/companion-client";
 import CompanionPage from "./page";
 
 const userId = "user_ada";
@@ -10,14 +11,17 @@ const query = {
   client_id: "a".repeat(32), redirect_uri: `https://${"a".repeat(32)}.chromiumapp.org/`,
   code_challenge: "b".repeat(43), code_challenge_method: "S256", state: "request_1",
 };
+const androidQuery = { ...query, client_id: ANDROID_COMPANION_ID, redirect_uri: ANDROID_COMPANION_CALLBACK };
 let viewer = { signedIn: true, key, email: "ada@example.org" };
 let voice: string | null;
 const writes = vi.fn();
+const approvalResponse = vi.fn<() => Response>();
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
 vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error(url); } }));
 vi.mock("@/components/sonalit-logo", () => ({ SonalitHomeCorner: () => null }));
 vi.mock("@/lib/auth/companion", () => ({
-  validateClient: (id: string, uri: string) => id === query.client_id && uri === query.redirect_uri,
+  validateClient: (id: string, uri: string) => [query, androidQuery].some((input) =>
+    id === input.client_id && uri === input.redirect_uri),
 }));
 vi.mock("@/lib/auth/session", () => ({
   SESSION_COOKIE: "ec_session", verifySessionToken: async () => ({ userId: viewer.signedIn ? userId : "anon_one" }),
@@ -29,6 +33,7 @@ vi.mock("@/components/viewer-identity", () => ({ useViewerSnapshot: () => viewer
 beforeEach(() => {
   viewer = { signedIn: true, key, email: "ada@example.org" };
   voice = null;
+  approvalResponse.mockReset().mockImplementation(() => Response.json({ error: "Account changed" }, { status: 409 }));
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     if (url === "/api/tts/voices") return Response.json({ voices: [
@@ -39,7 +44,7 @@ beforeEach(() => {
       if (init.body) voice = JSON.parse(String(init.body)).catalogVoiceId;
       return Response.json({ userId, catalogVoiceId: voice });
     }
-    return Response.json({ error: "Account changed" }, { status: 409 });
+    return approvalResponse();
   });
 });
 afterEach(() => {
@@ -47,6 +52,7 @@ afterEach(() => {
   localStorage.clear();
   writes.mockClear();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 it("returns through the shared sign-in page with every connection parameter intact", async () => {
@@ -83,6 +89,42 @@ it("shows the saved voice without approving", async () => {
   render(await CompanionPage({ searchParams: Promise.resolve(query) }));
   expect(await screen.findByText("Reading voice: One")).toBeTruthy();
   expect(writes).not.toHaveBeenCalled();
+});
+
+it.each(["timer", "click"])("reissues the Android link after expiry detected by %s", async (trigger) => {
+  voice = "drew";
+  const callback = (code: string) => `${ANDROID_COMPANION_CALLBACK}?code=${code}&state=${androidQuery.state}`;
+  approvalResponse
+    .mockImplementationOnce(() => Response.json({ redirectUrl: callback("first") }))
+    .mockImplementationOnce(() => Response.json({ error: "Could not connect." }, { status: 503 }))
+    .mockImplementationOnce(() => Response.json({ redirectUrl: callback("replacement") }));
+  render(await CompanionPage({ searchParams: Promise.resolve(androidQuery) }));
+  const connect = await screen.findByRole("button", { name: "Connect" });
+  vi.useFakeTimers();
+  const start = Date.now();
+  const returnLink = () => screen.getByRole("link", { name: "Return to the Sonalit Android app" });
+  await act(async () => { fireEvent.click(connect); });
+  expect(returnLink().getAttribute("href")).toBe(callback("first"));
+  if (trigger === "timer") {
+    act(() => { vi.advanceTimersByTime(COMPANION_CODE_TTL_MS - 1); });
+    expect(returnLink().getAttribute("href")).toBe(callback("first"));
+    act(() => { vi.advanceTimersByTime(1); });
+  } else {
+    // Simulate returning to a backgrounded tab before its timer runs.
+    vi.setSystemTime(start + COMPANION_CODE_TTL_MS);
+    expect(fireEvent.click(returnLink())).toBe(false);
+  }
+  expect(screen.queryByRole("link", { name: "Return to the Sonalit Android app" })).toBeNull();
+  const reissue = () => screen.getByRole("button", { name: "Get a new return link" });
+  await act(async () => { fireEvent.click(reissue()); });
+  expect(screen.getByRole("alert").textContent).toBe("Could not connect.");
+  await act(async () => { fireEvent.click(reissue()); });
+  expect(returnLink().getAttribute("href")).toBe(callback("replacement"));
+  const approval = ["/api/auth/companion/approve", "POST", {
+    userId, clientId: androidQuery.client_id, redirectUri: androidQuery.redirect_uri,
+    state: androidQuery.state, challenge: androidQuery.code_challenge,
+  }];
+  expect(writes.mock.calls).toEqual([approval, approval, approval]);
 });
 
 it("blocks unavailable saved clones without substituting Drew", async () => {
