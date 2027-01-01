@@ -75,6 +75,7 @@ import {
 import {
   abortTakehomeCreate,
   beginTakehomeCreate,
+  oldestLiveJob,
   TakehomeCreateBusyError,
 } from "@/lib/jobs/takehome-identity";
 
@@ -465,12 +466,22 @@ export async function POST(request: NextRequest) {
     const price = estimatePriceEur({ charCount, voice: voiceForPrice });
 
     const jobKind = parsed.jobKind;
+    const takehomeIdentity = {
+      userId: session.userId,
+      pdfStoragePath: parsed.pdfStoragePath,
+      ttsProvider,
+      catalogVoiceId,
+      providerVoiceId,
+    };
+    const duplicateResponse = (jobId: string, status: string) => NextResponse.json({
+      jobId,
+      status,
+      duplicate: true,
+      message: "Take-home audiobook already exists",
+      priceEstimate: price,
+    });
     if (jobKind === "takehome") {
       assertCanDispatchTakehome();
-    }
-    // A take-home book is what a monthly allowance counts. Refused here, before
-    // a row exists, so an over-limit request cannot leave a parked book behind.
-    if (jobKind === "takehome") {
       const [plan, usage] = await Promise.all([
         getPlan(session.userId),
         monthlyUsage(session.userId),
@@ -483,6 +494,10 @@ export async function POST(request: NextRequest) {
           sizeKnown: charCount > 0,
         });
         if (refusal) {
+          // The matching book may itself hold the last hours. Look it up
+          // without reserving a create key for a genuinely new book.
+          const existing = await oldestLiveJob(takehomeIdentity);
+          if (existing) return duplicateResponse(existing.id, existing.status);
           return NextResponse.json(
             {
               error: refusal.message,
@@ -521,14 +536,7 @@ export async function POST(request: NextRequest) {
     if (jobKind === "takehome") {
       let opened: Awaited<ReturnType<typeof beginTakehomeCreate>>;
       try {
-        opened = await beginTakehomeCreate({
-          userId: session.userId,
-          pdfStoragePath: parsed.pdfStoragePath,
-          ttsProvider,
-          catalogVoiceId,
-          providerVoiceId,
-          jobId,
-        });
+        opened = await beginTakehomeCreate({ ...takehomeIdentity, jobId });
       } catch (err) {
         if (err instanceof TakehomeCreateBusyError) {
           return NextResponse.json({ error: err.message }, { status: 409 });
@@ -536,13 +544,7 @@ export async function POST(request: NextRequest) {
         throw err;
       }
       if (opened.action === "use") {
-        return NextResponse.json({
-          jobId: opened.jobId,
-          status: opened.status,
-          duplicate: true,
-          message: "Take-home audiobook already exists",
-          priceEstimate: price,
-        });
+        return duplicateResponse(opened.jobId, opened.status);
       }
       jobId = opened.jobId;
       takehomeKey = opened.idemKey;
