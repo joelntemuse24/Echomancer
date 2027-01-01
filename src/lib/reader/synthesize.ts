@@ -177,7 +177,7 @@ async function render(input: ReaderInput, prefix: boolean) {
 // a source offset. Only accept cuts that reproduce the entire prepared script.
 function prefixBoundary(raw: string, spoken: string, max: number, prepare: (s: string) => string) {
   const ends: number[] = [];
-  for (const match of raw.matchAll(/(?:\S\s+|[,;:!?.…\/—-])(?=\S)/gu)) ends.push(match.index + match[0].length);
+  for (const match of raw.matchAll(/(?:\S\s+|[\p{P}\p{Sm}])(?=\S)/gu)) ends.push(match.index + match[0].length);
   let lo = 0;
   let hi = ends.length;
   while (lo < hi) {
