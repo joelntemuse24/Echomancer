@@ -191,7 +191,6 @@ class Read {
       return;
     }
     if (!this.spans[next]) return void this.stop();
-    if (!this.session && next !== 0) return;
     if (this.session && this.loadingIndex !== next && !this.clips.has(next)) {
       this.pending?.abort();
       this.pending = undefined;
@@ -202,7 +201,9 @@ class Read {
   }
   fill() {
     if (this.paused || this.pending || this !== active) return;
-    let i = this.index;
+    // The cursor is also the queued destination. Even after eviction or retry,
+    // create the session with sentence zero before seeking to that cursor.
+    let i = this.session ? this.index : 0;
     let ahead = -this.audio.currentTime;
     while (this.clips.has(i)) {
       if (this.clips.get(i)?.quotaEnd !== undefined) return;
@@ -227,7 +228,7 @@ class Read {
     const controller = this.pending = new AbortController();
     void this.load(i, controller.signal).catch(error => {
       if (controller.signal.aborted) return;
-      if (i === this.index || error.message === "Connect to Sonalit") this.fail(error.message);
+      if (!this.session || i === this.index || error.message === "Connect to Sonalit") this.fail(error.message);
       else this.failed = { index: i, reason: error.message };
     }).finally(() => {
       if (controller !== this.pending) return;
@@ -239,6 +240,7 @@ class Read {
     const { start, end } = this.spans[i]!;
     const text = this.source.text.slice(start, end);
     const began = performance.now();
+    const opening = !this.session;
     const response = this.session
       ? await request(`sessions/${encodeURIComponent(this.session)}/seek`, "POST", { sentenceIndex: i, start, text }, signal)
       : await request("sessions", "POST", { idempotencyKey: this.source.key, start, text }, signal);
@@ -251,6 +253,7 @@ class Read {
           this.session = event.sessionId;
           this.voice = event.voice;
           this.checkpoint();
+          if (opening && i !== this.index) return;
         } else if (event.type === "audio" && event.sentenceIndex === i) meta = event;
         else if (event.type === "completed" && this.clips.has(i) && this.session) return;
         else if (event.type === "quota_reached" && this.clips.get(i)?.quotaEnd !== undefined) return;

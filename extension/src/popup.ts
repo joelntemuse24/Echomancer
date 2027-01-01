@@ -5,10 +5,10 @@ import { request } from "./api";
 document.body.innerHTML = `<style>
 :root { color-scheme: light dark } body { margin: 24px auto; padding: 0 20px; width: 300px; font: 15px/1.5 system-ui }
 button { padding: 10px; border: 0; border-radius: 12px; font: inherit; cursor: pointer; margin: 4px }
+#player { overflow-wrap: anywhere }
+#now, #sentence { display: block; max-height: 4.5em; overflow: auto }
 #read { background: #ffd875; color: #141314 } a { color: inherit }
 </style><h2></h2>
-<p>Website access lets the floating tab appear on web pages. Only when you ask to read do we extract your selection or article. We send its text to Sonalit for speech, never the page address. Reading uses your plan hours.</p>
-<p id="status" role="status"></p><button id="read">Read with Sonalit</button>
 <section id="player" hidden><strong id="now"></strong><p id="sentence" role="status"></p>
 <label>Speed <select id="speed"></select></label>
 <button id="retry" hidden>Retry</button>
@@ -16,6 +16,8 @@ button { padding: 10px; border: 0; border-radius: 12px; font: inherit; cursor: p
 <button data-command="next">Next</button><button data-command="stop">Stop</button>
 <a target="_blank" rel="noreferrer" href="https://sonalit.io/pricing" hidden id="plans">Plans</a>
 <a target="_blank" href="https://sonalit.io/" hidden id="upload">Upload a PDF on Sonalit</a></section>
+<p>Website access lets the floating tab appear on web pages. Only when you ask to read do we extract your selection or article. We send its text to Sonalit for speech, never the page address. Reading uses your plan hours.</p>
+<p id="status" role="status"></p><button id="read">Read with Sonalit</button>
 <button id="auth">Connect to Sonalit</button><button id="restore">Restore all hidden tabs</button>
 <p><a target="_blank" href="https://sonalit.io/dashboard/voice">Change reading voice</a> · <a target="_blank" href="https://sonalit.io/privacy">Privacy</a></p>`;
 document.querySelector("h2")!.textContent = READER_NAME;
@@ -69,8 +71,10 @@ async function setup() {
       info.textContent = ok ? "" : "Could not open this PDF. Check file access or upload it on Sonalit.";
       return;
     }
-    await chrome.tabs.sendMessage(tab.id, { capture: "page" });
-    if (!source.hidden) window.close();
+    read.disabled = true;
+    const ok = await chrome.tabs.sendMessage(tab.id, { capture: "page" }).catch(() => false);
+    read.disabled = false;
+    if (!ok) info.textContent = "Could not start. Select some readable text and try again.";
   };
   let connected = !!(await chrome.storage.local.get("credentials")).credentials;
   auth.textContent = connected ? "Disconnect" : "Connect to Sonalit";
