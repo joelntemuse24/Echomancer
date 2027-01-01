@@ -8,7 +8,10 @@ import Link from "next/link";
 const LINKS = [
   { href: "/about", label: "About" },
   { href: "/pricing", label: "Pricing" },
+  { href: "/terms", label: "Terms" },
   { href: "/privacy", label: "Privacy" },
+  { href: "/refund", label: "Refunds" },
+  { href: "/contact", label: "Contact" },
   { href: "/pdf-to-audiobook", label: "PDF to audiobook" },
   { href: "/epub-to-audiobook", label: "EPUB to audiobook" },
   { href: "/kindle-to-audiobook", label: "Kindle to audiobook" },

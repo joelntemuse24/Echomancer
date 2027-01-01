@@ -10,6 +10,9 @@ Canonical site: https://sonalit.io
 - [Pricing](https://sonalit.io/pricing): Standard, Go, and Premium plans.
 - [About](https://sonalit.io/about): What Sonalit does and how it works.
 - [Privacy](https://sonalit.io/privacy): How Sonalit handles account data and uploaded files.
+- [Terms](https://sonalit.io/terms): Terms of service, plans, payments, and cancellation.
+- [Refunds](https://sonalit.io/refund): Refund and cancellation policy.
+- [Contact](https://sonalit.io/contact): How to reach Sonalit support.
 - [PDF to audiobook](https://sonalit.io/pdf-to-audiobook): Turn a text-based PDF into an audiobook.
 - [EPUB to audiobook](https://sonalit.io/epub-to-audiobook): Turn a DRM-free EPUB into an audiobook with chapters from its table of contents.
 - [Kindle to audiobook](https://sonalit.io/kindle-to-audiobook): Turn a DRM-free MOBI, AZW, or AZW3 file into an audiobook.
