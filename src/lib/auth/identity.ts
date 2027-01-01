@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { isStaleCustomerId } from "@/lib/billing/polar";
+import { isStaleCustomerId } from "@/lib/billing/stripe";
 import { getBillingCustomerIdNoMigrate, getPlanIdNoMigrate } from "@/lib/billing/store";
 import { isEmailLoginConfigured } from "@/lib/auth/email-login";
 import { getUserById, isGoogleOAuthConfigured } from "@/lib/auth/google";
@@ -20,7 +20,7 @@ export type ViewerIdentity =
       image: string | null;
       /** The resolved plan id, when the reader could compute one. */
       planId?: string | null;
-      /** A stored Polar customer id stands behind this account. */
+      /** A stored Stripe customer id stands behind this account. */
       hasBillingCustomer?: boolean;
     };
 

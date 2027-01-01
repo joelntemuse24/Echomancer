@@ -81,8 +81,6 @@ export default async function PricingPage() {
                   </Link>
                 ) : hasLiveSubscription ? (
                   <BillingButton action="portal" flow="subscription_update" label="Change plan" className={ctaClass} />
-                ) : subscriptionState === "legacy" ? (
-                  <BillingButton action="portal" label="Manage subscription" className={ctaClass} />
                 ) : signedIn && subscriptionState === "none" && price ? (
                   <BillingButton action="checkout" plan={id} label={`Choose ${tier.name}`} className={ctaClass} />
                 ) : !signedIn && price ? (
