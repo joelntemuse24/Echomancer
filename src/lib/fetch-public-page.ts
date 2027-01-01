@@ -46,6 +46,7 @@ const USER_AGENT =
 
 const EMPTY_MESSAGE = "Not enough text. Paste it instead.";
 const CHROME_MESSAGE = "Not a page to read. Paste the text.";
+const BROWSER_CHALLENGE = /^(?:just a moment[.!…]*\s+)?(?:enable javascript and cookies to continue|checking your browser before accessing|please verify (?:that )?you are human to continue)[.!]?$/i;
 const TOO_LARGE_MESSAGE = "That page is too long. Paste the text.";
 const UNREACHABLE_MESSAGE = "Couldn't reach that page. Check the link.";
 const UNREADABLE_MESSAGE = "Couldn't read that page. Paste the text.";
@@ -479,7 +480,12 @@ export async function readPublicUrl(
       }
       const page = await textFromResponse(response, current, Boolean(readerSignal));
       if (readerSignal) {
-        if (!page.text.trim()) throw new PublicUrlError("URL_EMPTY", "No readable text. Paste it instead.");
+        if (!page.text.trim()) {
+          throw new PublicUrlError("URL_EMPTY", "No readable text. Paste it instead.");
+        }
+        if (page.html !== null && (isFrontendChrome(page.text) || BROWSER_CHALLENGE.test(page.text.trim()))) {
+          throw new PublicUrlError("URL_EMPTY", CHROME_MESSAGE);
+        }
         return { text: page.text, title: null };
       }
       if (depth === 0 && page.html && shouldFollowFullText(page.text)) {

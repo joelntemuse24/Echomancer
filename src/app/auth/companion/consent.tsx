@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useViewerSnapshot } from "@/components/viewer-identity";
 import { readingVoiceSelection, useReadingVoice } from "@/hooks/use-reading-voice";
-import { ANDROID_COMPANION_ID, companionPlatform } from "@/lib/auth/companion-client";
+import { ANDROID_COMPANION_ID, COMPANION_CODE_TTL_MS, companionPlatform } from "@/lib/auth/companion-client";
 import { READER_NAME } from "@/lib/reader/name";
 import { voicesForMainList } from "@/lib/voice-path";
 
@@ -24,7 +24,7 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
   const [confirmed, setConfirmed] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [androidCallback, setAndroidCallback] = useState("");
+  const [androidCallback, setAndroidCallback] = useState<{ href: string | null; expiresAt: number } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -38,7 +38,17 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
     return () => controller.abort();
   }, []);
 
+  useEffect(() => {
+    if (!androidCallback?.href) return;
+    const timer = window.setTimeout(() => {
+      setAndroidCallback((current) => current === androidCallback ? { ...current, href: null } : current);
+    }, Math.max(0, androidCallback.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [androidCallback]);
+
   async function approve() {
+    // Start before issuance so network delay cannot extend the link's lifetime.
+    const expiresAt = Date.now() + COMPANION_CODE_TTL_MS;
     setPending(true);
     setError("");
     try {
@@ -61,7 +71,8 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
       if (!code || callback.href !== expected.href) throw new Error();
       if (request.clientId === ANDROID_COMPANION_ID) {
         // Browsers can suppress App Links reached by asynchronous navigation.
-        setAndroidCallback(callback.href);
+        setAndroidCallback({ href: Date.now() < expiresAt ? callback.href : null, expiresAt });
+        setPending(false);
         return;
       }
       window.location.replace(callback.href);
@@ -110,7 +121,24 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
           }}>Confirm voice</button>
         </div>
       ) : androidCallback ? (
-        <p><a href={androidCallback} className="underline underline-offset-4">Return to the Sonalit Android app</a>{" to finish connecting."}</p>
+        <div className="space-y-3">
+          {androidCallback.href ? (
+            <p><a href={androidCallback.href} className="underline underline-offset-4" onClick={(event) => {
+              // A background tab may not have run the expiry timer yet.
+              if (Date.now() < androidCallback.expiresAt) return;
+              event.preventDefault();
+              setAndroidCallback({ ...androidCallback, href: null });
+            }}>Return to the Sonalit Android app</a>{" to finish connecting."}</p>
+          ) : (
+            <>
+              <p role="status">This return link expired. Get a new link or start again from the Android app.</p>
+              <button type="button" className={action} disabled={pending} onClick={approve}>
+                {pending ? "Getting a new link..." : "Get a new return link"}
+              </button>
+            </>
+          )}
+          {error && <p role="alert">{error}</p>}
+        </div>
       ) : (
         <div className="space-y-4">
           <p>Reading voice: {voice?.friendlyName || voice?.displayName}</p>

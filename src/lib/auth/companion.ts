@@ -1,12 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
-  APP_HANDOFF_TTL_MS,
   computePkceChallenge,
   isValidChallenge,
   isValidCode,
   isValidVerifier,
 } from "@/lib/auth/app-handoff";
-import { ANDROID_COMPANION_CALLBACK, ANDROID_COMPANION_ID } from "@/lib/auth/companion-client";
+import { ANDROID_COMPANION_CALLBACK, ANDROID_COMPANION_ID, COMPANION_CODE_TTL_MS } from "@/lib/auth/companion-client";
 import { EMAIL_LOGIN_TTL_SECONDS } from "@/lib/auth/email-login";
 import { isDurableUserId, sessionCookieOptions } from "@/lib/auth/session";
 import { cancelLocalFamily } from "@/lib/reader/active";
@@ -98,7 +97,7 @@ export async function issueCode(input: ClientBinding & { userId: string; challen
       sql: `INSERT INTO companion_codes
               (code_hash, user_id, client_id, redirect_uri, challenge, state_hash, expires_at)
             SELECT ?, id, ?, ?, ?, ?, ? FROM users WHERE id = ?`,
-      args: [hash(code), clientId, redirectUri, challenge, hash(state), now + APP_HANDOFF_TTL_MS, userId],
+      args: [hash(code), clientId, redirectUri, challenge, hash(state), now + COMPANION_CODE_TTL_MS, userId],
     },
   ]);
   if (!inserted?.rowsAffected) throw new Error("Companion authorization requires an account.");

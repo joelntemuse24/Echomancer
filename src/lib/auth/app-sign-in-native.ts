@@ -9,7 +9,6 @@ export const NATIVE_SIGN_IN_START_ERROR = "Could not start sign-in. Try again.";
 
 export type EchomancerNativeBridge = {
   openSignIn?: (url: string) => void;
-  openReaderSettings?: () => void;
   setMediaMetadata?: (
     title: string,
     artist: string,
@@ -32,6 +31,7 @@ export type NativeGoogleSignInResult =
 declare global {
   interface Window {
     EchomancerNative?: EchomancerNativeBridge;
+    SonalitReaderNative?: { postMessage(command: "settings"): void };
   }
 }
 
