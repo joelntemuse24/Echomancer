@@ -100,6 +100,14 @@ variables before a test file loads. Do not put the credentials back.
 
 ## Ownership model — read this first
 
+`/auth/companion` uses browser sign-in for consent only. Set
+`COMPANION_EXTENSION_IDS` to the approved Chrome and Edge extension IDs,
+comma-separated. Empty disables new connections. Never use a wildcard.
+`/api/reader/*` accepts only companion access tokens and must not fall
+back to a cookie. `/api/account/companions` and consent are browser-only.
+Do not send the web session to an extension. Keep the companion code and
+token tables separate from the Android app handoff.
+
 For signed-in users, Account and Voices share the default reading voice
 through `/api/account/reading-voice`. A browser pick is not proof of clone
 ownership. Validate the clone for the current account. Import a legacy

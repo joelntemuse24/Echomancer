@@ -377,3 +377,32 @@ CREATE TABLE IF NOT EXISTS job_studio_state (
   music_duck_ratio REAL NOT NULL DEFAULT 8,
   updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+
+-- Companion PKCE and device grants; all timestamps in milliseconds.
+CREATE TABLE IF NOT EXISTS companion_codes (
+  code_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  challenge TEXT NOT NULL,
+  state_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS companion_codes_expiry ON companion_codes(expires_at);
+CREATE TABLE IF NOT EXISTS companion_families (
+  family_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  access_hash TEXT NOT NULL UNIQUE,
+  access_expires_at INTEGER NOT NULL,
+  refresh_hash TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS companion_families_owner ON companion_families(user_id);
+CREATE INDEX IF NOT EXISTS companion_families_expiry ON companion_families(expires_at);
+CREATE TABLE IF NOT EXISTS companion_used_refresh (
+  refresh_hash TEXT PRIMARY KEY,
+  family_id TEXT NOT NULL REFERENCES companion_families(family_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS companion_used_family ON companion_used_refresh(family_id);
