@@ -399,6 +399,15 @@ public class MainActivity extends BridgeActivity {
         super.onDestroy();
     }
 
+    static void pauseForReader() {
+        MainActivity activity = current.get();
+        if (activity == null) return;
+        activity.webAudioPlaying = false;
+        activity.getBridge().getWebView().evaluateJavascript(
+            "document.querySelectorAll('audio,video').forEach(function(m){m.pause();});", null);
+        PlaybackKeepAliveService.clearSession(activity);
+    }
+
     /** Stop action on the playback notification: pause whatever the page is playing. */
     static void requestPauseFromNotification() {
         requestMediaAction("pause", 0);
@@ -478,6 +487,7 @@ public class MainActivity extends BridgeActivity {
         handler.post(new Runnable() {
             @Override
             public void run() {
+                if (playing) ReaderPlayback.stopReader();
                 webAudioPlaying = playing;
                 handler.removeCallbacks(idleStop);
                 if (PlaybackKeepAliveService.isSessionActive()) {
@@ -536,20 +546,41 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void setMediaMetadata(String title, String artist, String album, String artworkUrl) {
-            PlaybackKeepAliveService.setMetadata(
-                MainActivity.this,
-                clip(title, 200),
-                clip(artist, 200),
-                clip(album, 200),
-                httpsArtwork(artworkUrl)
-            );
+            handler.post(() -> {
+                if (!ReaderPlayback.ownsMedia()) PlaybackKeepAliveService.setMetadata(MainActivity.this,
+                    clip(title, 200), clip(artist, 200), clip(album, 200), httpsArtwork(artworkUrl));
+            });
+        }
+
+        @JavascriptInterface
+        public void openReaderSettings() {
+            runOnUiThread(() -> {
+                if (trustedReaderPage()) startActivity(new Intent(MainActivity.this, ReaderActivity.class));
+            });
+        }
+
+        @JavascriptInterface
+        public void disconnectReader() {
+            runOnUiThread(() -> {
+                if (trustedReaderPage()) ReaderPlayback.disconnect(MainActivity.this);
+            });
+        }
+
+        private boolean trustedReaderPage() {
+            String url = getBridge().getWebView().getUrl();
+            if (url == null) return false;
+            Uri page = Uri.parse(url);
+            return "https".equals(page.getScheme()) && APP_HOST.equals(page.getEncodedAuthority());
         }
 
         @JavascriptInterface
         public void setMediaPlaybackState(String state) {
             String next = state == null ? "" : state.trim();
             if (!"playing".equals(next) && !"paused".equals(next) && !"none".equals(next)) return;
-            PlaybackKeepAliveService.setPlaybackState(MainActivity.this, next);
+            handler.post(() -> {
+                if ("playing".equals(next)) ReaderPlayback.stopReader();
+                if (!ReaderPlayback.ownsMedia()) PlaybackKeepAliveService.setPlaybackState(MainActivity.this, next);
+            });
             if ("playing".equals(next)) {
                 handler.post(new Runnable() {
                     @Override
@@ -586,6 +617,10 @@ public class MainActivity extends BridgeActivity {
         "(function(){" +
         "if(!/(^|\\.)(echomancer\\.xyz|sonalit\\.io)$/.test(location.hostname))return;" +
         "var N=window.EchomancerNative;if(!N)return;" +
+        "if(!window.__sonalitReaderLogout){window.__sonalitReaderLogout=true;" +
+        "document.addEventListener('submit',function(e){try{var u=new URL(e.target.action);" +
+        "if(u.origin===location.origin&&u.pathname==='/api/auth/logout')N.disconnectReader();}catch(err){}},true);}" +
+        "window.dispatchEvent(new Event('sonalit-native-ready'));" +
         "function isPlaying(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){var e=m[i];if(!e.paused&&!e.ended&&e.readyState>0)return true;}return false;}" +
         "var last=null;function report(){if(window.__echomancerNativeMediaActive)return;var p=isPlaying();if(p!==last){last=p;try{N.setPlaying(p);}catch(e){}}}" +
         "if(!window.__echomancerNativeHooked){window.__echomancerNativeHooked=true;" +

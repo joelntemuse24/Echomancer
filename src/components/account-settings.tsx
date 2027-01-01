@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { ReadingVoiceSetting } from "@/components/reading-voice-setting";
 import { AuthControls } from "@/components/auth-controls";
 import { ConnectedClients } from "@/components/connected-clients";
@@ -9,6 +9,18 @@ import { BillingButton } from "@/components/pricing-actions";
 import { DarkModeToggle } from "@/components/dark-mode-toggle";
 import type { ViewerIdentity } from "@/lib/auth/identity";
 import { NAV } from "@/lib/ux-copy";
+
+function subscribeNativeReady(listener: () => void) {
+  window.addEventListener("sonalit-native-ready", listener);
+  return () => window.removeEventListener("sonalit-native-ready", listener);
+}
+
+function AndroidReaderSettings() {
+  const available = useSyncExternalStore(subscribeNativeReady,
+    () => typeof window.EchomancerNative?.openReaderSettings === "function", () => false);
+  return available ? <button type="button" className="min-h-11 text-sm underline underline-offset-4"
+    onClick={() => window.EchomancerNative?.openReaderSettings?.()}>Sonalit Anywhere settings</button> : null;
+}
 
 export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
   const [catalogRevision, setCatalogRevision] = useState(0);
@@ -22,6 +34,7 @@ export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
           Sign in to see your account.
         </p>
         <AuthControls identity={identity} callbackUrl="/dashboard/account" menu={false} />
+        <AndroidReaderSettings />
       </div>
     );
   }
@@ -58,6 +71,7 @@ export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
       <CloneAccountList onChange={() => setCatalogRevision((n) => n + 1)} />
 
       <ConnectedClients />
+      <AndroidReaderSettings />
 
       <DarkModeToggle className="flex w-full items-center justify-between text-sm text-foreground" />
 

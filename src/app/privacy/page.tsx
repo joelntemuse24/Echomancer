@@ -84,10 +84,18 @@ export default function PrivacyPage() {
             </p>
             <p>
               <strong className="text-foreground">Connected clients.</strong>{" "}
-              If you connect a browser extension, we keep its identifier and the
+              If you connect a browser extension or the Android reader, we keep its identifier and the
               date you connected it. It can see your reading voice and remaining
               hours. You can disconnect it in Account without signing out of
               Sonalit on your other devices.
+            </p>
+            <p>
+              <strong className="text-foreground">Read aloud.</strong>{" "}
+              When you ask Sonalit Anywhere to read, we send the requested text to make speech.
+              We do not add it to your library. We briefly keep audio on our servers so an
+              interrupted connection can continue. Generated audio counts toward your plan hours;
+              replaying buffered audio does not count again. On Android, stopping a read clears
+              the text and audio held by the reader on your device.
             </p>
             <p>
               <strong className="text-foreground">Basic usage data and cookies.</strong>{" "}
