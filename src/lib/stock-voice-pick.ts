@@ -35,6 +35,28 @@ function browserStorage(): KeyValueStore | null {
   }
 }
 
+// The current browser pick is shared. A pending import must survive another
+// account saving its own browser pick before the original account returns.
+export function pendingVoiceImport(owner: string): string | null {
+  try {
+    return browserStorage()?.getItem(`${STORAGE_KEY}:pending:${owner}`) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setPendingVoiceImport(owner: string, id: string | null): void {
+  const key = `${STORAGE_KEY}:pending:${owner}`;
+  try {
+    const storage = browserStorage();
+    if (id) storage?.setItem(key, id);
+    else storage?.removeItem?.(key);
+  } catch {
+    // Don't claim a legacy pick if we can't preserve it across a failed PUT.
+    if (id) throw new Error("Couldn't persist the pending reading voice.");
+  }
+}
+
 export function readStockVoicePick(
   storage: KeyValueStore | null = browserStorage(),
   owner?: string
