@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, isDurableUserId, verifySessionToken } from "@/lib/auth/session";
 import { PLANS, isLiveSubscriptionStatus, resolvePlan } from "@/lib/billing/plans";
-import { isStaleCustomerId } from "@/lib/billing/polar";
+import { isStaleCustomerId } from "@/lib/billing/stripe";
 import { getBillingAccount, getPlan, type BillingAccount } from "@/lib/billing/store";
 
 /** What the plan cards need to know about a paid subscription. */
@@ -14,11 +14,11 @@ export type SubscriptionState = "live" | "none" | "legacy" | "unknown";
  * is a subscription this page cannot confirm — `legacy`, which keeps the
  * generic portal action — and a bare customer id is `unknown`.
  *
- * A stored id from before the Polar switch (`cus_…`) names no Polar
- * customer or subscription, so it is treated like no customer at all: the
- * page offers Polar checkout for another plan instead of a portal session
- * Polar would refuse, while `getPlan` still reports any granted or legacy
- * entitlement those columns carry.
+ * A stored id from another provider (Polar used UUIDs rather than `cus_…`)
+ * names no Stripe customer or subscription, so it is treated like no customer
+ * at all: the page offers Stripe checkout for another plan instead of a
+ * portal session Stripe would refuse, while `getPlan` still reports any
+ * granted or legacy entitlement those columns carry.
  */
 function subscriptionStateFor(account: BillingAccount | null): SubscriptionState {
   if (!account?.customerId || isStaleCustomerId(account.customerId)) return "none";
