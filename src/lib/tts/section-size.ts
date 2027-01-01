@@ -7,6 +7,9 @@
  * sent a whole chapter.
  */
 
+/** Smallest allowed OmniVoice section, also safe before the reader knows the voice. */
+export const OMNIVOICE_SECTION_CHARS_MIN = 800;
+
 /** Hosted Fish S2 target. Tagged script must stay under Fish’s ~10k limit. */
 export const FISH_TARGET_CHARS = 8000;
 /** Hard ceiling so `[break]` / emotion tags still fit under ~10k. */

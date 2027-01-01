@@ -606,6 +606,73 @@ reservation and poll while rendering at the player's first-audio cadence
 (350 ms), separately from lease renewal. The transactional check still applies
 if the worker finishes before the next poll.
 
+### Internal reader synthesis
+
+The web tier authenticates the companion and meters reads. It sends one sentence
+as JSON `{ userId, catalogVoiceId, text }` to `POST $WORKER_URL/reader/synthesize`
+with `Authorization: Bearer $WORKER_SECRET` and `Content-Type: application/json`.
+The VM uses the existing worker secret check before consuming the body. This
+route uses the Vercel body limit, not the smaller job notification envelope.
+Success is `audio/mpeg` with `x-audio-duration-seconds` measured from MP3 frames.
+Responses are `private, no-store`. Error JSON has only `code`: `VOICE_NOT_FOUND`
+(404), `VOICE_UNAVAILABLE` (503), `SYNTHESIS_FAILED` (502), or request errors
+(400, 401, 413). Never forward a companion credential or web cookie here.
+
+For shared seek, highlight, and billing boundaries, both the browser and web
+API import `readerPieceSpans(text)` from `src/lib/reader/pieces.ts`. Its array
+index is the piece index; each `{ start, end }` is a half-open UTF-16 range
+in the original text. Dispatch `text.slice(start, end)` independently so an
+oversized sentence does not delay its first playable piece. This uses the
+player sentence rules and the smaller of the Kokoro request ceiling and the
+minimum configured OmniVoice section size. Cut at whitespace if possible,
+never between UTF-16 surrogates. The worker checks the expanded pronunciation
+script again against the actual voice limit. An ordinary request still returns
+one MP3. A caller passing a longer sentence directly gets a single joined MP3.
+
+Worker health counts both whole-book jobs and authenticated reader requests
+in `inflight`; extraction remains separate. Reader requests never occupy book
+slots. On SIGINT/SIGTERM the worker stops admitting reads, waits for response
+flush or cancelled provider cleanup, then aborts shared database retries.
+
+**Opt-in prefix delivery.** A saved pronunciation can expand one browser piece
+into several provider requests. `X-Reader-Delivery: prefix` on the same internal
+POST asks for just one playable source prefix. The response is the same MP3
+and duration, plus `X-Reader-Source-End: N`, an exclusive UTF-16 offset relative
+to the submitted text, including consumed whitespace. Only cut where separately
+preparing the two sides preserves the full spoken script. If there is no safe
+cut, render the full input using normal provider splitting. No text is dropped.
+Without the request header, existing whole-sentence delivery is unchanged.
+
+The web caller must opt in only after supporting incremental commits:
+
+- Reserve the quota-fitting original text as before. Validate `N` as a positive
+  integer no larger than the submitted length, not inside a surrogate pair.
+  A legacy worker without this header returns the whole submitted text.
+- In one transaction verify the active session and lease, debit **N original
+  units** and measured seconds, persist the private retry bytes keyed by session,
+  sentence and source offset, and keep only the remaining original units held.
+  Keep the original request fingerprint and admission month. Never charge the
+  expanded string or commit the whole reservation for a partial response.
+- Emit only after commit, using the same sentence index, a distinct ordered part
+  sequence, and absolute range `[start + offset, start + offset + N)`. Advance by
+  N and POST the untouched suffix with the same voice and header. Retry committed
+  ranges from their stored bytes. On stop/failure release only the unused hold.
+  Complete or report a quota boundary only after all admitted units are sent.
+  This is a worker capability, not a change to the web billing or client protocol.
+
+Treat the input as deliberate selection text: do not apply book furniture,
+link or affiliation removal. Validate each final MP3 by decoding mono PCM with
+ffmpeg. Reject silent or undecodable bytes before responding; the validation
+pass does not re-encode the audio or change the duration used for metering.
+
+The worker validates the exact listed voice or owned clone on every call. It
+applies account pronunciations after speech normalization and splits long
+sentences at provider limits. Kokoro uses the existing GPU hedge and only
+falls back to compatible same-voice CPU paths. OmniVoice consumes the owner's
+prepared reference and pace; missing cuts are prepared transiently. A closed
+response cancels provider fetches and prevents subsequent pieces. No reader
+job, upload, section cache, or usage row is written by this endpoint.
+
 ## 5. Ownership guards
 
 ### `src/lib/auth/guard.ts`
@@ -1002,6 +1069,30 @@ use a constructed stylesheet, never wrapping live text. URL changes, pagehide
 or removal of the highlighted text retire the mapping without affecting audio.
 Call `dispose()` on stop/replacement and release the passage. Browser tests
 bundle the library locally and intercept fixture requests in Playwright.
+
+**Browser PDF extraction (Phase 1 library).**
+
+Bundle `extension/src/pdf-worker.ts` separately to the extension root as
+`pdf-worker.js` (esbuild `bundle: true, platform: "browser", format: "esm"`,
+root tsconfig aliases). This dedicated module worker contains `unpdf/pdfjs`
+including its inline worker and the shared layout and PDF block cleanup.
+No external scripts or viewer DOM are needed.
+
+After an explicit action call `extractPdf(url, { currentPage, hasFileAccess,
+signal })` from `extension/src/pdf.ts` in a trusted extension document,
+not a service worker or content script. Use the active tab URL. Supply
+`hasFileAccess: () => chrome.extension.isAllowedFileSchemeAccess()` and
+request file host access for local files. A one-based `currentPage` wins
+over `#page=N`, otherwise start at 1. The first `next()` fetches the file
+with browser credentials and transfers the full buffer to the local worker.
+Each yield is `{ page, totalPages, text }`, skipping empty pages. Start
+playing the first text before requesting another page. Abort pending work
+with the signal and close the iterator on stop (`break` or `return()`).
+
+Show `PdfError.message` locally. For `file`, `fetch` or `parse` offer the
+existing Sonalit upload UI (`/api/pdf/upload`), never automatically upload.
+`unreadable` means no readable text from the starting page through EOF.
+Only send text for speech; never pass the file URL or browser credentials.
 
 **One pass for every source.** `normalizeSourceText` (`src/lib/source-text.ts`)
 is the single paragraph pass. `normalizeExtractedText` (document extract),
@@ -4262,3 +4353,27 @@ Kokoro voices; George is retired. Edge serves stored legacy books (and
 Ava/Libby until Esther is configured); Paradee serves stored Echomancer
 Andrew books only. Live deploy overrides and unverified gaps are in "How to
 read claims" at the top. Job `75944dc9` was not regenerated.*
+
+### Browser reader playback (Manifest V3)
+
+`extension/build.ts` bundles four local entry points. The content script owns
+DOM ranges and the closed shadow dock. The popup supplies toolbar actions,
+permission disclosure and account controls. The worker uses the exact identity
+callback, PKCE S256 and rotating credentials, restricts local storage to trusted
+contexts, and only supplies access tokens to the popup and offscreen document.
+One AUDIO_PLAYBACK document owns playback across navigation and service-worker
+restarts. It splits with `sentenceSpans`, POSTs the opening sentence with a
+UUID, then sends original offsets and text to `/seek` on demand. Multipart
+payloads use byte lengths, not text scanning. Only the current read retains
+clips; the queue targets one successor plus measured synthesis latency at the
+selected playback rate. See `extension/README.md` for testing and limitations.
+
+On pause, the extension saves the sentence index and element playhead before
+publishing paused state. `checkpoint.ts` keeps only the current read in
+extension-origin IndexedDB, using Web Crypto AES-GCM with a fresh IV per
+record and a session-only key. The offscreen document rebuilds the source,
+voice, server session, playback rate and clips on its first command after
+eviction. The worker broadcasts only an opaque ID. Content scripts request
+text only while visible and discard stale responses on visibility changes.
+Disconnect invalidates earlier rotations and clears credentials locally before
+attempting remote revocation; failure is disclosed in the popup.

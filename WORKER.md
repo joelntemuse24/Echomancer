@@ -132,6 +132,12 @@ sudo -u echomancer bash scripts/install-reference-quality.sh
 sudo -u echomancer pm2 restart echomancer-takehome --update-env
 ```
 
+Before restarting, wait for `/health` to report `ok: true`, `inflight: 0`
+and `extractInflight: 0`. `inflight` includes active reader requests as well
+as books, so it may exceed the book-only `concurrency`. During shutdown the
+worker refuses new reads and lets admitted reads finish, including MP3 flush
+or cancellation cleanup. `POST /drain` still wakes book scheduling only.
+
 `kill_timeout: 120000` in `scripts/oracle/ecosystem.config.cjs` lets an
 in-flight section finish before SIGKILL.
 
