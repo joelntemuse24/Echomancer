@@ -34,7 +34,8 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   let dropFirst = true;
   let releaseTail!: () => void;
   const tailGate = new Promise<void>(resolve => { releaseTail = resolve; });
-  let interrupted = true;
+  const resumed: object[] = [];
+  const interrupted = new Set<string>();
   const server = createServer(async (req, res) => {
     if (req.headers["sec-fetch-dest"] === "empty" && !req.url?.startsWith("/api/")) pdfRequests.push(req.url!);
     if (req.url === "/document" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
@@ -61,7 +62,9 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     if (req.method === "DELETE") { sent.push("stop"); return res.end(); }
     let body = "";
     for await (const data of req) body += data;
-    const { text, sentenceIndex = 0, start } = JSON.parse(body);
+    if (req.headers["x-reader-delivery"] !== "prefix") return res.writeHead(400).end();
+    const input = JSON.parse(body);
+    const { text, sentenceIndex = 0, start } = input;
     sent.push(text);
     res.setHeader("Content-Type", 'multipart/mixed; boundary="mock"');
     function part(value: object) {
@@ -79,16 +82,31 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
         return res.end();
       }
     }
-    if (text === "Early tail." || text === "Retry tail.") {
-      const prefix = { type: "audio", sentenceIndex, start, end: start + 5, more: true, mimeType: "audio/wav", durationSeconds: 2 };
-      part(prefix);
-      part(wav(2));
+    if (["Early tail.", "Retry tail.", "Proof tail.", "Spent tail.", "Older tail.", "Gapxx tail."].includes(text)) {
+      const legacy = text === "Retry tail." || text === "Older tail.";
+      const prefix = { type: "audio", sentenceIndex, start, end: start + 5, mimeType: "audio/wav", durationSeconds: 2 };
+      const retry = interrupted.has(text);
+      if (retry) {
+        resumed.push({ url: req.url, ...input });
+        if (legacy ? input.resumeToken || input.resumeOffset : input.resumeToken !== "mock-proof" || input.resumeOffset !== 5) {
+          return res.end();
+        }
+      }
+      if (!retry || legacy) {
+        const more = !(retry && text === "Older tail.");
+        part({ ...prefix, more, resumeToken: legacy ? undefined : "mock-proof" });
+        part(wav(2));
+      }
       if (text === "Early tail.") await tailGate;
-      else if (interrupted) {
-        interrupted = false;
+      else if (!retry) {
+        interrupted.add(text);
         return res.end();
       }
-      part({ ...prefix, start: start + 6, end: start + text.length, more: false, durationSeconds: 12 });
+      if (text === "Spent tail." || text === "Older tail.") {
+        part({ type: "quota_reached" });
+        return res.end("--mock--\r\n");
+      }
+      part({ ...prefix, start: prefix.end + (text === "Gapxx tail." ? 1 : 0), end: start + text.length, more: false, durationSeconds: 12 });
       part(wav(12));
       part({ type: "completed" });
       return res.end("--mock--\r\n");
@@ -295,6 +313,35 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     expect(sent.filter(t => t === "Retry tail.")).toHaveLength(2);
     await page.locator("#stop").click();
     await expect.poll(clean).toBe(true);
+    const seek = { url: "/api/reader/sessions/fixture/seek", sentenceIndex: 0 };
+    expect(resumed).toEqual([{ ...seek, start: 0, text: "Retry tail." }]);
+    await selectText("  Proof tail.");
+    await expect(page.locator("#toggle")).toHaveText("Retry");
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await page.locator("#toggle").click();
+    await expect.poll(played).toEqual([12]);
+    await expect(page.locator("#sentence")).toHaveText("tail.");
+    expect(resumed.at(-1)).toEqual({ ...seek, start: 2, text: "Proof tail.", resumeOffset: 5, resumeToken: "mock-proof" });
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    for (const text of ["Spent tail.", "Older tail.", "Gapxx tail."]) {
+      const count = (await played()).length;
+      await selectText(text + " Must not render.");
+      await expect(page.locator("#toggle")).toHaveText("Retry");
+      await page.locator("#toggle").click();
+      const gap = text === "Gapxx tail.";
+      await expect(page.locator("[role=status]")).toHaveText(gap ? "Invalid sentence offsets" : "Monthly hours exhausted");
+      expect((await played()).slice(count)).toEqual([2]);
+      if (!gap) {
+        await expect(page.locator("#sentence")).toHaveText(text.slice(0, 5));
+        await worker.evaluate(() => chrome.offscreen.closeDocument());
+        await page.locator("#next").click();
+        await expect(page.locator("[role=status]")).toHaveText("Monthly hours exhausted");
+        expect(sent).not.toContain("Must not render.");
+      }
+      await page.locator("#stop").click();
+      await expect.poll(clean).toBe(true);
+    }
     await selectText("  Beginning " + "long ".repeat(500) + "end. Final sentence.");
     await expect(page.locator("#toggle")).toHaveText("Retry");
     await page.locator("#toggle").click();

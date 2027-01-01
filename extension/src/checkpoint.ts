@@ -1,7 +1,7 @@
 // Offscreen pages cannot use chrome.storage. Keep the recovery key only in
 // trusted session memory; IndexedDB handles blobs larger than the session quota.
 type RecordValue = { iv: Uint8Array<ArrayBuffer>; bytes: ArrayBuffer };
-export type Clip = { blob: Blob; seconds: number; start?: number; end?: number; more?: boolean; quotaEnd?: number };
+export type Clip = { blob: Blob; seconds: number; start?: number; end?: number; more?: boolean; resumeToken?: string; quotaEnd?: number };
 export type Source = { pdf?: { url: string; fileAccess: boolean; page: number }; key: string; id: string; text: string; title: string; speed: number };
 export type Cursor = { index: number; fragment?: number; session: string; voice: string; paused: boolean; error: string; time: number; speed: number };
 
@@ -33,7 +33,7 @@ const decoder = new TextDecoder();
 export async function save(key: CryptoKey, name: string, value: Source | Cursor | Clip) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const payload = "blob" in value
-    ? await new Blob([JSON.stringify([value.seconds, value.blob.type, value.quotaEnd, value.start, value.end, value.more]), "\n", value.blob]).arrayBuffer()
+    ? await new Blob([JSON.stringify([value.seconds, value.blob.type, value.quotaEnd, value.start, value.end, value.more, value.resumeToken]), "\n", value.blob]).arrayBuffer()
     : encoder.encode(JSON.stringify(value));
   const bytes = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: encoder.encode(name) }, key, payload);
   await update(store => store.put({ iv, bytes }, name));
@@ -59,9 +59,9 @@ export async function recover(key: CryptoKey) {
       const split = payload.indexOf(10);
       // Legacy one-part checkpoints use a plain index and omit offsets.
       const [index, fragment = 0] = String(name).split(":").map(Number);
-      const [seconds, type, quotaEnd, start, end, more] = JSON.parse(decoder.decode(payload.subarray(0, split)));
+      const [seconds, type, quotaEnd, start, end, more, resumeToken] = JSON.parse(decoder.decode(payload.subarray(0, split)));
       const group = clips.get(index!) ?? [];
-      group[fragment] = { seconds, quotaEnd: quotaEnd ?? undefined, start, end, more,
+      group[fragment] = { seconds, quotaEnd: quotaEnd ?? undefined, start, end, more, resumeToken: resumeToken ?? undefined,
         blob: new Blob([payload.subarray(split + 1)], { type }) };
       clips.set(index!, group);
     }

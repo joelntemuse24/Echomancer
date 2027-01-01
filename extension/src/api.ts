@@ -5,7 +5,10 @@ export async function request(path: string, method = "GET", body?: object, signa
     if (!token || typeof token !== "string") throw Error("Connect to Sonalit");
     const response = await fetch(`https://sonalit.io/api/reader/${path}`, {
       method, signal, credentials: "omit", redirect: "error", cache: "no-store",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${token}`, "Content-Type": "application/json",
+        ...(method === "POST" ? { "X-Reader-Delivery": "prefix" } : {}),
+      },
       body: JSON.stringify(body),
     });
     if (response.ok) return response;

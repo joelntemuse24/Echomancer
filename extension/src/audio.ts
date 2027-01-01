@@ -251,16 +251,34 @@ class Read {
       this.fill();
     });
   }
+  // A retry can exhaust the allowance exactly at the last cached boundary.
+  // Retire the continuation without replaying the prefix or skipping ahead.
+  endAtQuota(i: number, group: Clip[]) {
+    const last = group.at(-1);
+    if (!last?.more || last.end === undefined) return;
+    const final = { ...last, more: false, resumeToken: undefined, quotaEnd: last.end };
+    const ordinal = group.length - 1;
+    group[ordinal] = final;
+    queue(async () => save(this.key!, `${i}:${ordinal}`, final));
+    if (this.index === i && this.fragment > ordinal) {
+      this.fragment = ordinal;
+      this.fail("Monthly hours exhausted");
+    }
+  }
   async load(i: number, signal: AbortSignal) {
     const { start, end } = this.spans[i]!;
     const text = this.source.text.slice(start, end);
     const began = performance.now();
+    const group = this.clips.get(i) ?? [];
+    const last = group.at(-1);
+    const resume = this.session && last?.more && last.resumeToken && last.end !== undefined
+      ? { resumeOffset: last.end - start, resumeToken: last.resumeToken } : undefined;
     const response = this.session
-      ? await request(`sessions/${encodeURIComponent(this.session)}/seek`, "POST", { sentenceIndex: i, start, text }, signal)
+      ? await request(`sessions/${encodeURIComponent(this.session)}/seek`, "POST", { sentenceIndex: i, start, text, ...resume }, signal)
       : await request("sessions", "POST", { idempotencyKey: this.source.key, start, text }, signal);
     let meta;
-    const group = this.clips.get(i) ?? [];
-    let fragment = 0;
+    let fragment = resume ? group.length : 0;
+    let expected = start + (resume?.resumeOffset ?? 0);
     for await (const { json, bytes } of parts(response)) {
       signal.throwIfAborted();
       if (json) {
@@ -271,29 +289,42 @@ class Read {
           this.checkpoint();
         } else if (event.type === "audio" && event.sentenceIndex === i) meta = event;
         else if (event.type === "completed" && fragment && !group.at(-1)?.more && this.session) return;
-        else if (event.type === "quota_reached" && group.at(-1)?.quotaEnd !== undefined) return;
+        else if (event.type === "quota_reached" && fragment && fragment === group.length) {
+          this.endAtQuota(i, group);
+          return;
+        }
         else throw Error(event.type === "quota_reached" ? "Monthly hours exhausted" : event.error || "Could not read this sentence.");
       } else {
         if (!meta || !this.session) throw Error("Missing sentence details");
         this.latency = (performance.now() - began) / 1000;
-        const from = meta.start ?? start;
-        const to = meta.end ?? end;
+        const from = meta.start;
+        const to = meta.end;
         const more = meta.more === true;
-        if (!Number.isInteger(from) || !Number.isInteger(to) || from < start || to > end || to <= from) {
+        if (!Number.isInteger(from) || !Number.isInteger(to) || from !== expected || to > end || to <= from || (more && to === end)) {
           throw Error("Invalid sentence offsets");
         }
-        // A seek after interruption replays the same index from its beginning.
-        // Match by ordinal as distinct expansions can cover the same source text.
+        expected = to;
+        const resumeToken = more && typeof meta.resumeToken === "string" ? meta.resumeToken : undefined;
+        // Older checkpoints lack a proof: verify and skip the replayed ranges.
         const saved = group[fragment];
         if (saved) {
-          if (saved.start !== from || saved.end !== to || saved.more !== more) throw Error("Sentence changed during retry");
+          if (saved.start !== from || saved.end !== to || !saved.more || (!more && fragment !== group.length - 1)) {
+            throw Error("Sentence changed during retry");
+          }
+          if (!more) this.endAtQuota(i, group);
+          else if (resumeToken && saved.resumeToken !== resumeToken) {
+            const updated = { ...saved, resumeToken };
+            const ordinal = fragment;
+            group[ordinal] = updated;
+            queue(async () => save(this.key!, `${i}:${ordinal}`, updated));
+          }
           fragment++;
           meta = undefined;
           continue;
         }
         if (fragment && !group[fragment - 1]?.more) throw Error("Unexpected sentence fragment");
         const clip: Clip = { blob: new Blob([bytes], { type: meta.mimeType }), seconds: meta.durationSeconds,
-          start: from, end: to, more, quotaEnd: !more && to < end ? to : undefined };
+          start: from, end: to, more, resumeToken, quotaEnd: !more && to < end ? to : undefined };
         const ordinal = fragment++;
         meta = undefined;
         group.push(clip);
@@ -360,6 +391,13 @@ async function restore() {
   read.resumeAt = cursor.time;
   read.error = cursor.error;
   read.clips = clips;
+  const group = clips.get(read.index);
+  if (group && group.at(-1)?.quotaEnd !== undefined && read.fragment >= group.length) {
+    read.fragment = group.length - 1;
+    read.error = "Monthly hours exhausted";
+    read.paused = true;
+    read.resumeAt = 0;
+  }
   const pdf = source.pdf;
   if (pdf) {
     const controller = documentRead = new AbortController();
