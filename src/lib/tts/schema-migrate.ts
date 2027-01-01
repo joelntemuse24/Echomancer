@@ -307,6 +307,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT,
   name TEXT,
   image TEXT,
+  reading_voice_id TEXT,
   created_at INTEGER DEFAULT (unixepoch())
 )`;
 
@@ -380,6 +381,7 @@ const USER_COLUMNS: { name: string; def: string }[] = [
   { name: "email", def: "TEXT" },
   { name: "name", def: "TEXT" },
   { name: "image", def: "TEXT" },
+  { name: "reading_voice_id", def: "TEXT" },
   { name: "created_at", def: "INTEGER" },
   { name: "email_verified", def: "INTEGER" },
 ];

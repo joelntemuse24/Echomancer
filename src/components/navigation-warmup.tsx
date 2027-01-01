@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
-import { loadViewerIdentity } from "@/components/viewer-identity";
+import { useReadingVoice } from "@/hooks/use-reading-voice";
 
 /**
  * Start the header read once per document. Jobs and voices are not warmed
@@ -9,8 +8,6 @@ import { loadViewerIdentity } from "@/components/viewer-identity";
  * Privacy, sign-in, and the player.
  */
 export function NavigationWarmup() {
-  useEffect(() => {
-    void loadViewerIdentity().catch(() => {});
-  }, []);
+  useReadingVoice();
   return null;
 }

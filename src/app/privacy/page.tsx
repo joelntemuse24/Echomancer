@@ -83,6 +83,13 @@ export default function PrivacyPage() {
               and payment status, but we do not store your full card number.
             </p>
             <p>
+              <strong className="text-foreground">Connected clients.</strong>{" "}
+              If you connect a browser extension, we keep its identifier and the
+              date you connected it. It can see your reading voice and remaining
+              hours. You can disconnect it in Account without signing out of
+              Sonalit on your other devices.
+            </p>
+            <p>
               <strong className="text-foreground">Basic usage data and cookies.</strong>{" "}
               Small amounts of information about how you use the service — for
               example, which pages you visit and how playback progresses — so

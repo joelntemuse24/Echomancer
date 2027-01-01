@@ -48,6 +48,15 @@ export async function proxy(request: NextRequest) {
     });
   }
 
+  // Companion APIs never issue a browser session. Consent remains cookie-only.
+  const path = request.nextUrl.pathname;
+  if (path === "/api/auth/companion/token" || path.startsWith("/api/reader/")) {
+    const headers = new Headers(request.headers);
+    headers.delete(SESSION_HEADER);
+    headers.delete("cookie");
+    return NextResponse.next({ request: { headers } });
+  }
+
   // Signed clone-preview bytes are cached at the edge. A session cookie on
   // this response would make that cache refuse the entry, and minting one
   // for a cookieless fetch would do the same.
