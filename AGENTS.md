@@ -1763,6 +1763,14 @@ database and a temp storage directory; only the speech provider is faked
 (`src/test/harness.ts`). Before finishing work, `npm run lint`,
 `npm run typecheck`, `npm run test:run` and `npm run build` must all pass.
 
+## Browser HTML reader
+
+`extension/src/extract-html.ts` is an inert content-script library. Only call
+`extractHtml(document)` on an explicit read action, before focus changes.
+Keep ranges local, pass only the returned text for speech, and call `dispose()`
+on stop or replacement. Run `npm run test:clip-slider -- browser-extraction`
+with Chrome or set `PLAYWRIGHT_CHANNEL=msedge` for Edge.
+
 ## Docs
 
 - `TECHNICAL_DESIGN.md` — **code-level walkthrough** of every important module
