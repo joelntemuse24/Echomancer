@@ -19,6 +19,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class ReaderActivity extends Activity {
+    private static final String PENDING_OVERLAY_PERMISSION = "pendingOverlayPermission";
+    private static final int OVERLAY_PERMISSION_REQUEST = 1;
     private static final ExecutorService CONNECTION = Executors.newSingleThreadExecutor();
     private ReaderApi api;
     private final Runnable update = this::updateControls;
@@ -40,6 +42,7 @@ public final class ReaderActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        requestedOverlay = saved != null && saved.getBoolean(PENDING_OVERLAY_PERMISSION);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         api = ReaderApi.get(this);
         long actionMs = SystemClock.elapsedRealtime();
@@ -173,6 +176,7 @@ public final class ReaderActivity extends Activity {
     }
 
     private void toggleOverlay() {
+        if (requestedOverlay) return;
         if (ReaderOverlay.enabled(this)) {
             ReaderOverlay.setEnabled(this, false);
         } else if (Settings.canDrawOverlays(this)) {
@@ -180,7 +184,8 @@ public final class ReaderActivity extends Activity {
         } else {
             requestedOverlay = true;
             try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())), OVERLAY_PERMISSION_REQUEST);
             } catch (RuntimeException error) {
                 requestedOverlay = false;
                 notice("This device does not allow the floating tab. Use selection, sharing, or paste.");
@@ -227,17 +232,28 @@ public final class ReaderActivity extends Activity {
         speed.setText("Speed: " + ReaderPlayback.speed() + "x");
         paste.setEnabled(api.connected());
         overlay.setText(ReaderOverlay.enabled(this) ? "Turn off floating tab" : "Enable floating tab");
+        overlay.setEnabled(!requestedOverlay);
         accessibility.setText(ReaderAccessibility.available() ? "Screen reading settings" : "Optional screen reading");
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean(PENDING_OVERLAY_PERMISSION, requestedOverlay);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != OVERLAY_PERMISSION_REQUEST || !requestedOverlay) return;
+        requestedOverlay = false;
+        // Settings doesn't report the grant via its result code.
+        boolean allowed = Settings.canDrawOverlays(this);
+        ReaderOverlay.setEnabled(this, allowed);
+        if (!allowed) notice("Floating tab is off. You can select, share, or paste text instead.");
+        updateControls();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (requestedOverlay) {
-            requestedOverlay = false;
-            boolean allowed = Settings.canDrawOverlays(this);
-            ReaderOverlay.setEnabled(this, allowed);
-            if (!allowed) notice("Floating tab is off. You can select, share, or paste text instead.");
-        }
         ReaderOverlay.sync(this);
         updateControls();
         ReaderPlayback.listen(update);
