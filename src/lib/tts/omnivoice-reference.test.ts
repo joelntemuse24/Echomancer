@@ -108,6 +108,24 @@ function sentencesFrom(count: number): TimedWord[] {
 }
 
 describe("stored OmniVoice reference", () => {
+  it("prepares a missing reader cut without uploading or retaining it", async () => {
+    await resetDatabase();
+    await seed("reader-clone", "sample.wav", toneWav(12), "source transcript");
+    const upload = vi.spyOn(storage, "uploadFile");
+    const transcribe = vi.fn(async () => ({
+      text: timedWords().map((word) => word.word).join(" "), words: timedWords(),
+    }));
+    setOmniVoiceWordTranscriberForTests(transcribe);
+    const request = {
+      catalogVoiceId: "clone:reader-clone", voiceId: VOICE,
+      reader: { userId: "user_a", signal: new AbortController().signal },
+    };
+    await expect(ensureOmniVoiceReference(request)).resolves.toMatchObject({ userId: "user_a" });
+    expect(upload).not.toHaveBeenCalled();
+    expect(await queryOne("SELECT omnivoice_ref_path FROM cloned_voices WHERE id = 'reader-clone'"))
+      .toMatchObject({ omnivoice_ref_path: null });
+  }, 30_000);
+
   it("shares selection preparation with the book and persists it for later use", async () => {
     await resetDatabase();
     await seed("selected-clone", "sample.wav", toneWav(12), "source transcript");

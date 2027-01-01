@@ -23,7 +23,8 @@ export async function measureOmniVoicePace(
   clip: PaceAudio,
   sample: PaceAudio,
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<number | null> {
   try {
     const url = omnivoiceBatchUrl(env);
@@ -43,7 +44,9 @@ export async function measureOmniVoicePace(
         sample_audio_base64: sample.audio.toString("base64"),
         sample_transcript: sample.transcript,
       }),
-      signal: AbortSignal.timeout(omnivoiceTimeoutMs(env)),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(omnivoiceTimeoutMs(env))])
+        : AbortSignal.timeout(omnivoiceTimeoutMs(env)),
     });
     if (!response.ok) {
       console.warn(`[omnivoice-pace] HTTP ${response.status}`);

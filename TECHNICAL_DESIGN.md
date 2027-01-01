@@ -571,6 +571,26 @@ and remaining hours only. DELETE `/api/reader/connection` disconnects
 the caller; Account lists and disconnects individual client families.
 The proxy never mints a web session for token or reader endpoints.
 
+### Internal reader synthesis
+
+The web tier authenticates the companion and meters reads. It sends one sentence
+as JSON `{ userId, catalogVoiceId, text }` to `POST $WORKER_URL/reader/synthesize`
+with `Authorization: Bearer $WORKER_SECRET` and `Content-Type: application/json`.
+The VM uses the existing worker secret check before consuming the body. This
+route uses the Vercel body limit, not the smaller job notification envelope.
+Success is `audio/mpeg` with `x-audio-duration-seconds` measured from MP3 frames.
+Responses are `private, no-store`. Error JSON has only `code`: `VOICE_NOT_FOUND`
+(404), `VOICE_UNAVAILABLE` (503), `SYNTHESIS_FAILED` (502), or request errors
+(400, 401, 413). Never forward a companion credential or web cookie here.
+
+The worker validates the exact listed voice or owned clone on every call. It
+applies account pronunciations after speech normalization and splits long
+sentences at provider limits. Kokoro uses the existing GPU hedge and only
+falls back to compatible same-voice CPU paths. OmniVoice consumes the owner's
+prepared reference and pace; missing cuts are prepared transiently. A closed
+response cancels provider fetches and prevents subsequent pieces. No reader
+job, upload, section cache, or usage row is written by this endpoint.
+
 ## 5. Ownership guards
 
 ### `src/lib/auth/guard.ts`

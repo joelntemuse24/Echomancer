@@ -51,6 +51,7 @@ import {
 import { kokoroLocalEnabled } from "@/lib/tts/kokoro-local";
 import { kokoroHostInFlightCap } from "@/lib/tts/kokoro-inflight";
 import { remoteFetch, remoteSectionKey } from "@/lib/remote/http";
+import { kokoroGpuFetch } from "@/lib/tts/kokoro-gpu-fetch";
 import { joinKokoroGpuWarm } from "@/lib/tts/kokoro-gpu-warm";
 import { concatWav, splitSowellText } from "@/lib/tts/providers/sowell";
 import { SOWELL_MAX_CHARS } from "@/lib/tts/sowell-voice";
@@ -552,6 +553,9 @@ async function speakGpuOnce(
   init: RequestInit
 ): Promise<Response> {
   const key = gpuSpeakKey(opts);
+  // Only a book can resume a flight. An independent request owns its fetch
+  // through body consumption, including cancellation on client disconnect.
+  if (!key && !opts.jobId) return (opts.fetchImpl ?? kokoroGpuFetch)(opts.url, init);
   const existing = key ? gpuSpeakFlights.get(key) : undefined;
   const flight =
     existing ??
