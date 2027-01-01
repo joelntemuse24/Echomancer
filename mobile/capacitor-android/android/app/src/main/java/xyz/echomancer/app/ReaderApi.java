@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -32,8 +33,8 @@ final class ReaderApi {
     private final ReaderCredentials store;
     private String access;
     private long accessUntil;
-    private Pending pending;
-    private volatile boolean disconnecting;
+    private volatile Pending pending;
+    private final AtomicBoolean disconnecting = new AtomicBoolean();
 
     private record Pending(String state, String verifier, long expires) {}
 
@@ -54,12 +55,12 @@ final class ReaderApi {
         return encode(bytes);
     }
 
-    boolean disconnecting() { return disconnecting; }
+    boolean disconnecting() { return disconnecting.get(); }
 
-    boolean connected() { return !disconnecting && store.exists(); }
+    boolean connected() { return !disconnecting.get() && store.exists(); }
 
     synchronized Uri consent() throws Exception {
-        if (connected() || disconnecting) throw new IOException("Already connected or signing out.");
+        if (connected() || disconnecting.get()) throw new IOException("Already connected or signing out.");
         String verifier = random();
         String state = random();
         pending = new Pending(state, verifier, SystemClock.elapsedRealtime() + 15 * 60_000);
@@ -73,7 +74,7 @@ final class ReaderApi {
     synchronized boolean complete(Uri uri) throws Exception {
         if (uri == null || !uri.isHierarchical() || uri.getFragment() != null ||
             !CALLBACK.equals(uri.buildUpon().clearQuery().build().toString()) ||
-            uri.getQueryParameters("state").size() != 1 || pending == null || disconnecting ||
+            uri.getQueryParameters("state").size() != 1 || pending == null || disconnecting.get() ||
             pending.expires() <= SystemClock.elapsedRealtime() || !pending.state().equals(uri.getQueryParameter("state"))) {
             throw new IOException("Start connecting again from Sonalit.");
         }
@@ -105,7 +106,7 @@ final class ReaderApi {
             if (response.code() == 401) {
                 access = null;
                 store.clear();
-                throw new IOException("Connect the Android reader again.");
+                throw ReaderStream.httpFailure(401);
             }
             if (!response.isSuccessful() || response.body() == null) throw new IOException("Could not connect to Sonalit.");
             return new JSONObject(response.body().string());
@@ -123,7 +124,7 @@ final class ReaderApi {
     }
 
     private synchronized String currentAccess() throws IOException, JSONException {
-        if (disconnecting) throw new IOException("Connect the Android reader again.");
+        if (disconnecting.get()) throw new IOException("Connect the Android reader again.");
         if (access != null && SystemClock.elapsedRealtime() < accessUntil - 30_000) return access;
         refresh();
         return access;
@@ -131,7 +132,7 @@ final class ReaderApi {
 
     private void refresh() throws IOException, JSONException {
         String refresh = store.load();
-        if (refresh == null) throw new IOException("Connect the Android reader again.");
+        if (refresh == null) throw ReaderStream.httpFailure(401);
         install(token(new JSONObject().put("grantType", "refresh_token").put("refreshToken", refresh)));
     }
 
@@ -149,7 +150,7 @@ final class ReaderApi {
         store.clear();
     }
 
-    void disconnect() { disconnecting = true; }
+    boolean disconnect() { return disconnecting.compareAndSet(false, true); }
 
     synchronized boolean revoke() {
         try {
@@ -163,7 +164,7 @@ final class ReaderApi {
             return !store.exists();
         } finally {
             clear();
-            disconnecting = false;
+            disconnecting.set(false);
         }
     }
 }

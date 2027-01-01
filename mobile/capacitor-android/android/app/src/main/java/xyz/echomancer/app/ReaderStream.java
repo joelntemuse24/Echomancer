@@ -13,7 +13,7 @@ import org.json.JSONObject;
 final class ReaderStream {
     interface Listener {
         void session(String voice);
-        void audio(int sentence, int start, int end, double duration, byte[] bytes);
+        void audio(int sentence, int start, int end, double duration, byte[] bytes) throws IOException;
     }
     private final ReaderApi api;
     private final String key = UUID.randomUUID().toString();
@@ -56,12 +56,7 @@ final class ReaderStream {
             ResponseBody body = response.body();
             if (response.code() == 401) api.rejected(call);
             if (!response.isSuccessful() || body == null) {
-                throw new ReaderError(switch (response.code()) {
-                    case 401 -> "Connect the Android reader again.";
-                    case 409 -> "Reading stopped or your reading voice is unavailable. Check Sonalit voice settings.";
-                    case 429 -> "Reading is busy. Try again shortly.";
-                    default -> "Could not start this part. Try again.";
-                });
+                throw httpFailure(response.code());
             }
             var multipart = new ReaderMultipart(response.header("Content-Type", ""), body.byteStream());
             boolean sawSession = false;
@@ -102,11 +97,7 @@ final class ReaderStream {
                     }
                     case "quota_reached" -> throw new ReaderError("Monthly reading hours used up.");
                     case "cancelled" -> throw new ReaderError("Reading stopped.");
-                    case "failed" -> {
-                        if ("IN_PROGRESS".equals(event.optString("code"))) throw new EOFException();
-                        if ("VOICE_UNAVAILABLE".equals(event.optString("code"))) throw new ReaderError("Your reading voice is unavailable. Check Sonalit voice settings.");
-                        throw new ReaderError("Could not read this part. Try again.");
-                    }
+                    case "failed" -> throw streamFailure(event.optString("code"));
                     default -> throw new IOException("Unexpected reader response.");
                 }
             }
@@ -127,7 +118,29 @@ final class ReaderStream {
         } catch (Exception ignored) { }
     }
 
+    static ReaderError httpFailure(int status) {
+        return switch (status) {
+            case 401 -> new ReaderError("Connect the Android reader again.");
+            case 409 -> new ReaderError("Reading stopped or your reading voice is unavailable. Check Sonalit voice settings.");
+            case 429 -> new ReaderError("Reading is busy. Tap Play to retry.", true);
+            default -> status >= 500 ? new ReaderError("Could not start this part. Tap Play to retry.", true)
+                : new ReaderError("Could not start this part.");
+        };
+    }
+
+    static ReaderError streamFailure(String code) {
+        return switch (code) {
+            case "IN_PROGRESS", "RATE_LIMITED" -> new ReaderError("Reading is busy. Tap Play to retry.", true);
+            case "READER_FAILED" -> new ReaderError("Could not read this part. Tap Play to retry.", true);
+            case "VOICE_UNAVAILABLE" -> new ReaderError("Your reading voice is unavailable. Check Sonalit voice settings.");
+            case "ALREADY_GENERATED" -> new ReaderError("This part was already generated but is no longer available.");
+            default -> new ReaderError("Could not read this part.");
+        };
+    }
+
     static final class ReaderError extends IOException {
-        ReaderError(String message) { super(message); }
+        final boolean retryable;
+        ReaderError(String message) { this(message, false); }
+        ReaderError(String message, boolean retryable) { super(message); this.retryable = retryable; }
     }
 }

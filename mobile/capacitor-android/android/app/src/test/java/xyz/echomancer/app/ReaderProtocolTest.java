@@ -8,6 +8,34 @@ import java.util.List;
 import org.junit.Test;
 
 public class ReaderProtocolTest {
+    @Test public void onlyRetryableFailuresPreserveTheContinuation() {
+        assertTrue(ReaderStream.httpFailure(429).retryable);
+        assertTrue(ReaderStream.httpFailure(503).retryable);
+        assertTrue(ReaderStream.streamFailure("IN_PROGRESS").retryable);
+        assertTrue(ReaderStream.streamFailure("RATE_LIMITED").retryable);
+        assertTrue(ReaderStream.streamFailure("READER_FAILED").retryable);
+        assertFalse(ReaderStream.httpFailure(401).retryable);
+        assertFalse(ReaderStream.streamFailure("VOICE_UNAVAILABLE").retryable);
+        assertFalse(ReaderStream.streamFailure("ALREADY_GENERATED").retryable);
+    }
+
+    @Test public void replayUsesPrivateCiphertextAndAnEphemeralKey() throws Exception {
+        java.io.File root = java.nio.file.Files.createTempDirectory("reader-replay-test").toFile();
+        try {
+            ReaderReplay replay = new ReaderReplay(root);
+            byte[] audio = "fake audio bytes".getBytes(StandardCharsets.UTF_8);
+            java.io.File clip = replay.save(audio);
+            assertArrayEquals(audio, replay.load(clip));
+            assertFalse(new String(java.nio.file.Files.readAllBytes(clip.toPath()), StandardCharsets.ISO_8859_1)
+                .contains("fake audio bytes"));
+            replay.invalidate();
+            assertThrows(java.io.IOException.class, () -> replay.load(clip));
+            assertThrows(java.io.IOException.class, () -> replay.save(audio));
+            replay.delete();
+            assertFalse(clip.exists());
+        } finally { ReaderReplay.clearOrphans(root); }
+    }
+
     @Test public void sameBoundariesAsWeb() {
         assertEquals(List.of(new ReaderPieces.Span(2, 18), new ReaderPieces.Span(20, 26)),
             ReaderPieces.split("  Dr. King speaks.\n\nHello!  "));

@@ -224,17 +224,20 @@ public class PlaybackKeepAliveService extends Service {
         String title,
         String artist,
         String album,
-        String artworkUrl
+        String artworkUrl,
+        boolean publish
     ) {
         synchronized (SNAPSHOT_LOCK) {
             metaTitle = title == null || title.isEmpty() ? "Echomancer" : title;
             metaArtist = artist == null ? "" : artist;
             metaAlbum = album == null ? "" : album;
             metaArtworkUrl = artworkUrl == null ? "" : artworkUrl;
-            sessionActive = true;
-            if ("none".equals(playbackState)) playbackState = "paused";
+            if (publish) {
+                sessionActive = true;
+                if ("none".equals(playbackState)) playbackState = "paused";
+            }
         }
-        startService(context, ACTION_SYNC);
+        if (publish) startService(context, ACTION_SYNC);
     }
 
     public static void setPlaybackState(Context context, String state) {
@@ -266,14 +269,20 @@ public class PlaybackKeepAliveService extends Service {
         }
     }
 
-    public static void clearSession(Context context) {
+    public static void clearSession(Context context) { clearSession(context, false); }
+
+    static void suspendForReader(Context context) { clearSession(context, true); }
+
+    private static void clearSession(Context context, boolean preservePosition) {
         synchronized (SNAPSHOT_LOCK) {
             sessionActive = false;
             fallbackPlaying = false;
             playbackState = "none";
-            durationSec = 0;
-            positionSec = 0;
-            playbackRate = 1;
+            if (!preservePosition) {
+                durationSec = 0;
+                positionSec = 0;
+                playbackRate = 1;
+            }
         }
         PlaybackKeepAliveService service = instance.get();
         if (service != null) {

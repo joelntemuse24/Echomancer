@@ -27,10 +27,11 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.datasource.ByteArrayDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -67,6 +68,9 @@ public final class ReaderPlayback extends Service {
     private MediaSessionCompat controls;
     private ReaderApi api;
     private ReaderStream stream;
+    private ReaderReplay replay;
+    private File replayRoot;
+    private static boolean sweptReplay;
     private ReaderTiming timing;
     private volatile int generation;
     private volatile Call extraction;
@@ -75,6 +79,8 @@ public final class ReaderPlayback extends Service {
     private boolean loading;
     private boolean hasNext;
     private boolean wantsPlay;
+    private boolean bookPaused;
+    private int handoff;
     private boolean foreground;
     private double latency;
     private String voice = "Sonalit Anywhere";
@@ -110,7 +116,7 @@ public final class ReaderPlayback extends Service {
         stopReader();
         Context app = context.getApplicationContext();
         ReaderApi reader = ReaderApi.get(app);
-        reader.disconnect();
+        if (!reader.disconnect()) return;
         CLEANUP.execute(() -> {
             boolean revoked = reader.revoke();
             new Handler(Looper.getMainLooper()).post(ReaderPlayback::changed);
@@ -123,6 +129,11 @@ public final class ReaderPlayback extends Service {
         super.onCreate();
         current = this;
         api = ReaderApi.get(this);
+        replayRoot = new File(getCacheDir(), "reader-replay");
+        if (!sweptReplay) {
+            sweptReplay = true;
+            worker.execute(() -> ReaderReplay.clearOrphans(replayRoot));
+        }
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager.class).createNotificationChannel(
                 new NotificationChannel(CHANNEL, "Sonalit Anywhere playback", NotificationManager.IMPORTANCE_LOW));
@@ -139,6 +150,7 @@ public final class ReaderPlayback extends Service {
         player.addListener(new Player.Listener() {
             @Override public void onEvents(Player ignored, Player.Events events) {
                 if (stream != null || loading) {
+                    settleEnd();
                     publish(false);
                     fill();
                 }
@@ -174,6 +186,11 @@ public final class ReaderPlayback extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         String action = intent == null ? null : intent.getAction();
         if (action != null) {
+            if (stream == null && !loading && failure == null) {
+                getSystemService(NotificationManager.class).cancel(NOTIFICATION);
+                if (waiting == null) stopSelf(id);
+                return START_NOT_STICKY;
+            }
             switch (action) {
                 case "play" -> play();
                 case "pause" -> pause();
@@ -186,14 +203,15 @@ public final class ReaderPlayback extends Service {
         waiting = null;
         if (source == null) { if (stream == null && !loading) stopSelf(); return START_NOT_STICKY; }
         reset();
+        replay = new ReaderReplay(replayRoot);
         wantsPlay = true;
         loading = true;
         timing = new ReaderTiming(this, source.actionMs());
-        MainActivity.pauseForReader();
         controls.setActive(true);
         publish(true);
         if (!wantsPlay) return START_NOT_STICKY;
         int tag = generation;
+        pauseBook();
         worker.execute(() -> {
             try {
                 String text = source.link() ? readLink(source.value(), tag) : source.value();
@@ -205,10 +223,13 @@ public final class ReaderPlayback extends Service {
                     if (timing != null) timing.extracted();
                     stream = next;
                     hasNext = true;
+                    publish(false);
                     fill();
                 });
             } catch (Exception error) {
-                main.post(() -> { if (tag == generation) { loading = false; fail(source.link() ? "Could not read this public link. Paste the text instead." : "Could not prepare this text.", false); } });
+                String message = error instanceof ReaderStream.ReaderError ? error.getMessage()
+                    : source.link() ? "Could not read this public link. Paste the text instead." : "Could not prepare this text.";
+                main.post(() -> { if (tag == generation) { loading = false; fail(message, false); } });
             }
         });
         return START_NOT_STICKY;
@@ -219,7 +240,10 @@ public final class ReaderPlayback extends Service {
         extraction = call;
         if (generation != tag) call.cancel();
         try (Response response = call.execute()) {
-            if (response.code() == 401) api.rejected(call);
+            if (response.code() == 401) {
+                api.rejected(call);
+                throw ReaderStream.httpFailure(401);
+            }
             if (!response.isSuccessful() || response.body() == null) throw new java.io.IOException();
             return new JSONObject(response.body().string()).getString("text");
         } finally { extraction = null; }
@@ -228,22 +252,38 @@ public final class ReaderPlayback extends Service {
     private void pause() { wantsPlay = false; player.pause(); publish(false); }
 
     private void play() {
+        if (stream == null && !loading) return;
         if (failure != null) {
             if (!recoverable) return;
             failure = null;
         }
-        MainActivity.pauseForReader();
         wantsPlay = true;
         publish(true);
-        if (!wantsPlay) return;
-        if (player.getMediaItemCount() > 0) {
-            if (player.getPlaybackState() == Player.STATE_ENDED) {
-                if (!hasNext && player.getMediaItemCount() > 0) player.seekTo(0, 0);
-                // If a suffix is still needed, addAudio will advance only to that suffix.
+        if (wantsPlay) pauseBook();
+    }
+
+    private void pauseBook() {
+        bookPaused = false;
+        int attempt = ++handoff;
+        MainActivity.pauseForReader(() -> {
+            if (attempt != handoff) return;
+            bookPaused = true;
+            if (!wantsPlay) return;
+            if (player.getMediaItemCount() > 0) {
+                if (player.getPlaybackState() == Player.STATE_ENDED && !hasNext) player.seekTo(0, 0);
+                player.play();
             }
-            player.play();
-        }
-        fill();
+            fill();
+        });
+        main.postDelayed(() -> {
+            if (attempt != handoff || bookPaused || !wantsPlay) return;
+            wantsPlay = false;
+            fail("Could not pause audiobook playback. Tap Play to retry.", true);
+        }, 5_000L);
+    }
+
+    private void settleEnd() {
+        if (player.getPlaybackState() == Player.STATE_ENDED && (!hasNext || failure != null)) wantsPlay = false;
     }
 
     private void fail(String message, boolean retry) {
@@ -255,7 +295,7 @@ public final class ReaderPlayback extends Service {
 
     private void fill() {
         main.removeCallbacks(tick);
-        if (!wantsPlay || loading || stream == null || failure != null || !hasNext) return;
+        if (!wantsPlay || !bookPaused || loading || stream == null || failure != null || !hasNext) return;
         if (nextIndex > newestSentence || player.getMediaItemCount() == 0) {
             int item = player.getCurrentMediaItemIndex();
             int sentence = player.getMediaItemCount() == 0 ? -1 : Integer.parseInt(player.getMediaItemAt(item).mediaId);
@@ -269,6 +309,7 @@ public final class ReaderPlayback extends Service {
             }
         }
         ReaderStream read = stream;
+        ReaderReplay store = replay;
         int tag = generation;
         loading = true;
         worker.execute(() -> {
@@ -276,9 +317,10 @@ public final class ReaderPlayback extends Service {
             try {
                 read.next(new ReaderStream.Listener() {
                     @Override public void session(String name) { main.post(() -> { if (tag == generation) voice = name; }); }
-                    @Override public void audio(int index, int start, int end, double duration, byte[] bytes) {
+                    @Override public void audio(int index, int start, int end, double duration, byte[] bytes) throws IOException {
                         double elapsed = (SystemClock.elapsedRealtime() - began) / 1000.0;
-                        main.post(() -> { if (tag == generation) addAudio(index, duration, bytes, elapsed); });
+                        File clip = store.save(bytes);
+                        main.post(() -> { if (tag == generation) addAudio(index, duration, store, clip, elapsed); });
                     }
                 });
                 if (!read.hasNext()) read.releaseSource();
@@ -287,24 +329,26 @@ public final class ReaderPlayback extends Service {
                     loading = false;
                     nextIndex = read.nextIndex();
                     hasNext = read.hasNext();
+                    settleEnd();
                     publish(false);
                     fill();
                 });
             } catch (Exception error) {
-                if (error instanceof ReaderStream.ReaderError) read.releaseSource();
+                boolean retry = !(error instanceof ReaderStream.ReaderError readerError) || readerError.retryable;
+                if (!retry) read.releaseSource();
                 main.post(() -> {
                     if (tag != generation) return;
                     loading = false;
                     nextIndex = read.nextIndex();
                     hasNext = read.hasNext();
-                    if (error instanceof ReaderStream.ReaderError) fail(error.getMessage(), false);
+                    if (error instanceof ReaderStream.ReaderError) fail(error.getMessage(), retry);
                     else fail("Audio interrupted. Tap Play to retry.", true);
                 });
             }
         });
     }
 
-    private void addAudio(int index, double duration, byte[] bytes, double elapsed) {
+    private void addAudio(int index, double duration, ReaderReplay store, File clip, double elapsed) {
         if (timing != null) timing.audio();
         newestSentence = index;
         latency = elapsed;
@@ -312,11 +356,11 @@ public final class ReaderPlayback extends Service {
         boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
         MediaItem item = new MediaItem.Builder().setMediaId(Integer.toString(index)).setUri("memory:reader").setMimeType("audio/mpeg").build();
         seconds.add(duration);
-        player.addMediaSource(new ProgressiveMediaSource.Factory(() -> new ByteArrayDataSource(bytes)).createMediaSource(item));
+        player.addMediaSource(new ProgressiveMediaSource.Factory(() -> new ReaderReplayDataSource(store, clip)).createMediaSource(item));
         if (ended) player.seekTo(existing, 0);
         if (ended && !wantsPlay) player.pause();
         if (existing == 0) player.prepare();
-        if (wantsPlay) player.play();
+        if (wantsPlay && bookPaused) player.play();
         publish(false);
     }
 
@@ -357,7 +401,6 @@ public final class ReaderPlayback extends Service {
                 return;
             }
         } else getSystemService(NotificationManager.class).notify(NOTIFICATION, notification);
-        if (ended && (!hasNext || failure != null)) wantsPlay = false;
         changed();
         main.removeCallbacks(leaveForeground);
         if (!wantsPlay && !loading && foreground) {
@@ -369,6 +412,8 @@ public final class ReaderPlayback extends Service {
 
     private void reset() {
         generation++;
+        handoff++;
+        bookPaused = false;
         main.removeCallbacks(leaveForeground);
         Call fetch = extraction;
         if (fetch != null) fetch.cancel();
@@ -386,6 +431,12 @@ public final class ReaderPlayback extends Service {
         seconds.clear();
         player.stop();
         player.clearMediaItems();
+        ReaderReplay oldReplay = replay;
+        replay = null;
+        if (oldReplay != null) {
+            oldReplay.invalidate();
+            CLEANUP.execute(oldReplay::delete);
+        }
     }
 
     private void closeRead() {

@@ -29,8 +29,9 @@ Sonalit Account when back online.
   reading is enabled. Hidden app IDs are local only. Without screen reading,
   use selection, sharing, or paste into the focused reader input and tap
   **Paste and read**. This does not poll or request clipboard access.
-- Stop ends the session and releases reader text and audio. Reader audio never
-  goes into the download library. If Android kills the app process, the tab
+- Stop ends the session and releases reader text and audio. While reading, audio
+  buffered for replay is encrypted in the app's private cache with a key held
+  only in memory. It never goes into the download library. If Android kills the app process, the tab
   returns only when the app (or enabled accessibility service) starts again.
 
 See [Android release checks](release-checklist.md) for device coverage,
