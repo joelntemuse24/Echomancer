@@ -929,7 +929,9 @@ loses its local part.
 No listeners or page reads at import. Invoke before the trigger takes focus.
 A null result means ask for a selection. `mode` is `selection`, `article` or
 `fallback`. Native selection text preserves Chromium paragraph breaks, including
-in same-origin frames. A focused password input blocks extraction. Selected
+in the visible, focused same-origin frame chain. Inactive frames may retain stale
+selections and are ignored. Closed details expose only their first direct summary.
+A focused password input blocks extraction. Selected
 plain input text has no DOM ranges. Whole-page extraction uses the top document
 only, filtering the clone against live computed styles and shared `html-rules`
 before Readability. Only the detached clone gets source markers. A short or
