@@ -1,3 +1,4 @@
+import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { authenticateCompanion } from "@/lib/auth/companion";
 import { companionError, jsonBody, reply } from "@/lib/auth/companion-http";
@@ -10,7 +11,7 @@ const link = z.object({ url: z.string() }).strict();
 
 export const maxDuration = 60;
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
     const client = await authenticateCompanion(request);
     if (!client) return reply({ error: "Connect to Sonalit." }, 401);

@@ -2,16 +2,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { computePkceChallenge } from "@/lib/auth/app-handoff";
 import { exchangeCode, issueCode } from "@/lib/auth/companion";
 import { ANDROID_COMPANION_CALLBACK, ANDROID_COMPANION_ID } from "@/lib/auth/companion-client";
-import { setPageDepsForTests, type PageRequest, type PageResponse } from "@/lib/fetch-public-page";
+import { setPageDepsForTests, type PageDeps, type PageResponse } from "@/lib/fetch-public-page";
 import { execute, query } from "@/lib/turso";
 import { buildRequest, resetDatabase, SIGNED_IN_A } from "@/test/harness";
 import { POST } from "./route";
 
 const path = "/api/reader/article";
 const url = "https://public.example/article";
-const fetchPage = vi.fn(async (_request: PageRequest): Promise<PageResponse> => ({ status: 200,
+const fetchPage = vi.fn<PageDeps["request"]>(async (): Promise<PageResponse> => ({ status: 200,
   headers: { "content-type": "text/plain" }, body: Buffer.from("  Hello  \n") }));
-const lookup = vi.fn(async (_hostname: string) => [{ address: "93.184.216.34", family: 4 as const }]);
+const lookup = vi.fn<PageDeps["lookup"]>(async () => [{ address: "93.184.216.34", family: 4 as const }]);
 let access: string;
 
 beforeEach(async () => {
