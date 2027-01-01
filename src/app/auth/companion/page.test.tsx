@@ -59,6 +59,7 @@ it.each([{ state: "" }, { state: ["one", "two"] }, { code_challenge_method: "pla
   { code_challenge: "bad" }, { redirect_uri: "https://example.org/" }])("rejects malformed connections %j", async (invalid) => {
   render(await CompanionPage({ searchParams: Promise.resolve({ ...query, ...invalid }) }));
   expect(screen.getByRole("alert").textContent).toContain("Invalid connection");
+  expect(screen.queryByText("Cancel")).toBeNull();
   expect(writes).not.toHaveBeenCalled();
 });
 
@@ -89,5 +90,13 @@ it("blocks unavailable saved clones without substituting Drew", async () => {
   render(await CompanionPage({ searchParams: Promise.resolve(query) }));
   expect((await screen.findByRole("alert")).textContent).toMatch(/unavailable/);
   expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it("cancels to the validated extension callback with just the denial and original state", async () => {
+  render(await CompanionPage({ searchParams: Promise.resolve(query) }));
+  await screen.findByLabelText("Default reading voice");
+  const cancel = screen.getByRole("link", { name: "Cancel" });
+  expect(cancel.getAttribute("href")).toBe(`${query.redirect_uri}?error=access_denied&state=${query.state}`);
   expect(writes).not.toHaveBeenCalled();
 });

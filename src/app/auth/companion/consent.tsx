@@ -64,8 +64,12 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
     }
   }
 
+  const cancel = new URL(request.redirectUri);
+  cancel.searchParams.set("error", "access_denied");
+  cancel.searchParams.set("state", request.state);
+  const cancelLink = <a href={cancel.href} className="underline underline-offset-4">Cancel</a>;
   if (viewer && (!viewer.signedIn || viewer.key !== viewerKey)) {
-    return <p role="alert">Account changed. Reload to try again.</p>;
+    return <p role="alert">Account changed. Reload to try again. {cancelLink}</p>;
   }
   const selected = readingVoiceSelection(reading, voices?.map((voice) => voice.id) ?? []);
   const voice = voices?.find((item) => item.id === selected);
@@ -109,7 +113,7 @@ export function CompanionConsent({ request, viewerKey, needsConfirmation }: Prop
       )}
       <div className="flex justify-between underline underline-offset-4">
         <Link href="/dashboard/voice">Voice settings</Link>
-        <Link href="/dashboard/account" replace>Cancel</Link>
+        {!pending && cancelLink}
       </div>
     </>
   );
