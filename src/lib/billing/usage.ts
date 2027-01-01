@@ -244,21 +244,44 @@ function takeClosest(
   return match;
 }
 
+/** Backfill legacy books once per account. New books settle in the ready write. */
+export async function prepareUsageLedger(userId: string) {
+  await ensureBillingSchema();
+  if (await queryOne(`SELECT 1 FROM usage_reconciled WHERE user_id = ?`, [userId])) return;
+  await reconcileReadyTakehomeUsage(userId);
+  // Do not mark clean if an import landed during reconciliation.
+  const marked = await execute(`INSERT OR IGNORE INTO usage_reconciled (user_id)
+    SELECT ? WHERE NOT EXISTS (
+      SELECT 1 FROM jobs j WHERE j.user_id = ? AND j.status = 'ready'
+        AND j.job_kind = 'takehome' AND j.deleted_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM usage_logs u WHERE u.job_id = j.id AND u.action = 'takehome_complete'
+        )
+    )`, [userId, userId]);
+  if (!marked.rowsAffected && !(await queryOne(`SELECT 1 FROM usage_reconciled WHERE user_id = ?`, [userId]))) {
+    throw new Error("Usage changed during reconciliation");
+  }
+}
+
 /** Shared by the display and the conditional reservation write. */
 export const MONTHLY_CHARACTERS_SQL = `
-  SELECT COALESCE(SUM(CASE WHEN action != 'reader_reserved' THEN chars_processed END), 0) AS generated,
-         COALESCE(SUM(CASE WHEN action = 'reader_reserved' AND expires_at > ? THEN chars_processed END), 0) AS held
+  SELECT COALESCE(SUM(CASE WHEN action IN ('takehome_complete', 'reader_generated') THEN chars_processed END), 0) AS generated,
+         COALESCE(SUM(CASE WHEN action IN ('takehome_reserved', 'reader_reserved') AND expires_at > unixepoch() THEN chars_processed END), 0) AS held
     FROM usage_logs
-   WHERE user_id = ? AND action IN ('takehome_complete', 'reader_generated', 'reader_reserved')
+   WHERE user_id = ? AND action IN ('takehome_complete', 'reader_generated', 'reader_reserved', 'takehome_reserved')
      AND (month_key = ? OR ((month_key IS NULL OR month_key = '') AND created_at >= ? AND created_at < ?))`;
+
+// If a legacy import invalidates the snapshot, or midnight changes the month
+// while the plan is being read, retry admission instead of spending stale capacity.
+export const LEDGER_CURRENT = `EXISTS (SELECT 1 FROM usage_reconciled WHERE user_id = ?)
+  AND strftime('%Y-%m', 'now') = ?`;
 
 export function monthlyCharacterArgs(userId: string, now: Date) {
   const { start, end } = monthBounds(now);
-  return [Math.floor(now.getTime() / 1000), userId, monthKey(now), start, end];
+  return [userId, monthKey(now), start, end];
 }
 
 export async function monthlyCharacters(userId: string, now: Date) {
-  await reconcileReadyTakehomeUsage(userId);
+  await prepareUsageLedger(userId);
   const totals = await queryOne<{ generated: number; held: number }>(
     MONTHLY_CHARACTERS_SQL, monthlyCharacterArgs(userId, now)
   );

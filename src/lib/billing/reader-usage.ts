@@ -3,9 +3,10 @@ import { isDurableUserId } from "@/lib/auth/session";
 import { CHARS_PER_AUDIO_HOUR } from "@/lib/billing/plans";
 import { getPlan, monthKey } from "@/lib/billing/store";
 import {
+  LEDGER_CURRENT,
   MONTHLY_CHARACTERS_SQL,
   monthlyCharacterArgs,
-  reconcileReadyTakehomeUsage,
+  prepareUsageLedger,
 } from "@/lib/billing/usage";
 import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
 import { execute, executeBatch } from "@/lib/turso";
@@ -31,38 +32,38 @@ export async function reserveReaderChunk(input: {
   if (!Number.isSafeInteger(LEASE_TTL_SECONDS) || LEASE_TTL_SECONDS <= 0) {
     throw new Error("Invalid synthesis lease TTL");
   }
-  await reconcileReadyTakehomeUsage(userId);
+  await prepareUsageLedger(userId);
   const now = new Date();
   const { monthlyHours } = await getPlan(userId, now.getTime());
   const limit = monthlyHours == null ? null : monthlyHours * CHARS_PER_AUDIO_HOUR;
   const key = JSON.stringify([sessionId, chunkId]);
   const token = randomUUID();
-  const at = Math.floor(now.getTime() / 1000);
-  const expiresAt = at + LEASE_TTL_SECONDS;
+  const month = monthKey(now);
   const args = monthlyCharacterArgs(userId, now);
 
   // One write transaction: no competing chunk can spend the same remaining characters.
   const [, , result] = await executeBatch([
     {
-      sql: `DELETE FROM usage_logs WHERE user_id = ? AND action = 'reader_reserved' AND expires_at <= ?`,
-      args: [userId, at],
+      sql: `DELETE FROM usage_logs WHERE user_id = ? AND action = 'reader_reserved' AND expires_at <= unixepoch()`,
+      args: [userId],
     },
     {
       sql: `INSERT INTO usage_logs (id, user_id, reader_key, action, chars_processed, month_key, created_at, expires_at)
-            SELECT ?, ?, ?, 'reader_reserved', ?, ?, ?, ? FROM (${MONTHLY_CHARACTERS_SQL})
-             WHERE ? IS NULL OR generated + held + ? <= ?
+            SELECT ?, ?, ?, 'reader_reserved', ?, ?, unixepoch(), unixepoch() + ? FROM (${MONTHLY_CHARACTERS_SQL})
+             WHERE (${LEDGER_CURRENT}) AND (? IS NULL OR generated + held + ? <= ?)
             ON CONFLICT(user_id, reader_key) WHERE reader_key IS NOT NULL DO NOTHING`,
-      args: [token, userId, key, chars, monthKey(now), at, expiresAt, ...args, limit, chars, limit],
+      args: [token, userId, key, chars, month, LEASE_TTL_SECONDS, ...args, userId, month, limit, chars, limit],
     },
     {
-      sql: `SELECT id, action, ? - generated - held AS remaining FROM (${MONTHLY_CHARACTERS_SQL})
-            LEFT JOIN usage_logs ON user_id = ? AND reader_key = ?`,
-      args: [limit, ...args, userId, key],
+      sql: `SELECT id, action, expires_at, ? - generated - held AS remaining FROM (${MONTHLY_CHARACTERS_SQL})
+            LEFT JOIN usage_logs ON user_id = ? AND reader_key = ?
+            WHERE ${LEDGER_CURRENT}`,
+      args: [limit, ...args, userId, key, userId, month],
     },
   ]);
   const row = result?.rows[0];
   if (!row) throw new Error("Missing reservation result");
-  if (row.id === token) return { status: "reserved", reservation: { userId, token }, expiresAt };
+  if (row.id === token) return { status: "reserved", reservation: { userId, token }, expiresAt: Number(row.expires_at) };
   if (row.action === "reader_generated") return { status: "generated" };
   if (row.action === "reader_reserved") return { status: "pending" };
   if (row.remaining == null) throw new Error("Reader quota unavailable");
