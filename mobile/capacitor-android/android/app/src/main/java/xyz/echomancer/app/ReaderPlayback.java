@@ -29,6 +29,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.ByteArrayDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,7 +48,7 @@ public final class ReaderPlayback extends Service {
     // Deliver once in this process; never put selected text in a service Intent or on disk.
     private static Source waiting;
     private static Runnable observer;
-    private record Source(String value, boolean link) {}
+    private record Source(String value, boolean link, long actionMs) {}
 
     static void listen(Runnable next) { observer = next; }
     static void unlisten(Runnable old) { if (observer == old) observer = null; }
@@ -66,6 +67,7 @@ public final class ReaderPlayback extends Service {
     private MediaSessionCompat controls;
     private ReaderApi api;
     private ReaderStream stream;
+    private ReaderTiming timing;
     private volatile int generation;
     private volatile Call extraction;
     private int nextIndex;
@@ -79,9 +81,15 @@ public final class ReaderPlayback extends Service {
     private String failure;
     private boolean recoverable;
     private final Runnable tick = this::fill;
+    private final Runnable leaveForeground = () -> {
+        if (!wantsPlay && !loading && foreground) {
+            stopForeground(STOP_FOREGROUND_DETACH);
+            foreground = false;
+        }
+    };
 
-    static void start(Context context, String text, boolean link) {
-        waiting = new Source(text, link);
+    static void start(Context context, String text, boolean link, long actionMs) {
+        waiting = new Source(text, link, actionMs);
         try {
             ContextCompat.startForegroundService(context, new Intent(context, ReaderPlayback.class));
         } catch (RuntimeException error) {
@@ -123,12 +131,20 @@ public final class ReaderPlayback extends Service {
         player.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true);
         player.setHandleAudioBecomingNoisy(true);
         player.setWakeMode(C.WAKE_MODE_LOCAL);
+        player.addAnalyticsListener(new AnalyticsListener() {
+            @Override public void onAudioPositionAdvancing(EventTime event, long startMs) {
+                if (timing != null) { timing.playout(startMs); timing = null; }
+            }
+        });
         player.addListener(new Player.Listener() {
             @Override public void onEvents(Player ignored, Player.Events events) {
                 if (stream != null || loading) {
                     publish(false);
                     fill();
                 }
+            }
+            @Override public void onPlayWhenReadyChanged(boolean ready, int reason) {
+                if (!ready && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) wantsPlay = false;
             }
             @Override public void onPlayerError(PlaybackException error) {
                 if (stream == null) return;
@@ -172,6 +188,7 @@ public final class ReaderPlayback extends Service {
         reset();
         wantsPlay = true;
         loading = true;
+        timing = new ReaderTiming(this, source.actionMs());
         MainActivity.pauseForReader();
         controls.setActive(true);
         publish(true);
@@ -185,6 +202,7 @@ public final class ReaderPlayback extends Service {
                     if (tag != generation) return;
                     loading = false;
                     if (!next.hasNext()) { fail("No readable text.", false); return; }
+                    if (timing != null) timing.extracted();
                     stream = next;
                     hasNext = true;
                     fill();
@@ -201,7 +219,7 @@ public final class ReaderPlayback extends Service {
         extraction = call;
         if (generation != tag) call.cancel();
         try (Response response = call.execute()) {
-            if (response.code() == 401) api.rejected();
+            if (response.code() == 401) api.rejected(call);
             if (!response.isSuccessful() || response.body() == null) throw new java.io.IOException();
             return new JSONObject(response.body().string()).getString("text");
         } finally { extraction = null; }
@@ -219,7 +237,10 @@ public final class ReaderPlayback extends Service {
         publish(true);
         if (!wantsPlay) return;
         if (player.getMediaItemCount() > 0) {
-            if (player.getPlaybackState() == Player.STATE_ENDED && !hasNext) player.seekTo(0, 0);
+            if (player.getPlaybackState() == Player.STATE_ENDED) {
+                if (!hasNext && player.getMediaItemCount() > 0) player.seekTo(0, 0);
+                // If a suffix is still needed, addAudio will advance only to that suffix.
+            }
             player.play();
         }
         fill();
@@ -260,18 +281,22 @@ public final class ReaderPlayback extends Service {
                         main.post(() -> { if (tag == generation) addAudio(index, duration, bytes, elapsed); });
                     }
                 });
+                if (!read.hasNext()) read.releaseSource();
                 main.post(() -> {
                     if (tag != generation) return;
                     loading = false;
                     nextIndex = read.nextIndex();
                     hasNext = read.hasNext();
+                    publish(false);
                     fill();
                 });
             } catch (Exception error) {
+                if (error instanceof ReaderStream.ReaderError) read.releaseSource();
                 main.post(() -> {
                     if (tag != generation) return;
                     loading = false;
                     nextIndex = read.nextIndex();
+                    hasNext = read.hasNext();
                     if (error instanceof ReaderStream.ReaderError) fail(error.getMessage(), false);
                     else fail("Audio interrupted. Tap Play to retry.", true);
                 });
@@ -280,6 +305,7 @@ public final class ReaderPlayback extends Service {
     }
 
     private void addAudio(int index, double duration, byte[] bytes, double elapsed) {
+        if (timing != null) timing.audio();
         newestSentence = index;
         latency = elapsed;
         int existing = player.getMediaItemCount();
@@ -288,6 +314,7 @@ public final class ReaderPlayback extends Service {
         seconds.add(duration);
         player.addMediaSource(new ProgressiveMediaSource.Factory(() -> new ByteArrayDataSource(bytes)).createMediaSource(item));
         if (ended) player.seekTo(existing, 0);
+        if (ended && !wantsPlay) player.pause();
         if (existing == 0) player.prepare();
         if (wantsPlay) player.play();
         publish(false);
@@ -332,20 +359,23 @@ public final class ReaderPlayback extends Service {
         } else getSystemService(NotificationManager.class).notify(NOTIFICATION, notification);
         if (ended && (!hasNext || failure != null)) wantsPlay = false;
         changed();
-        if ((!wantsPlay && !loading) || (ended && (!hasNext || failure != null))) {
-            // Leave controls for local replay, but no foreground service while idle.
-            stopForeground(STOP_FOREGROUND_DETACH);
-            foreground = false;
+        main.removeCallbacks(leaveForeground);
+        if (!wantsPlay && !loading && foreground) {
+            // Keep lock-screen pause/resume working for a normal pause; later
+            // leave the notification available without an idle foreground service.
+            main.postDelayed(leaveForeground, 10 * 60_000L);
         }
     }
 
     private void reset() {
         generation++;
+        main.removeCallbacks(leaveForeground);
         Call fetch = extraction;
         if (fetch != null) fetch.cancel();
         main.removeCallbacks(tick);
         ReaderStream old = stream;
         stream = null;
+        timing = null;
         if (old != null) { old.cancel(); CLEANUP.execute(old::delete); }
         wantsPlay = loading = hasNext = recoverable = false;
         failure = null;

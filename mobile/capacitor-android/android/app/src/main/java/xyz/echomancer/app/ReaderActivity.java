@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
@@ -34,54 +35,72 @@ public final class ReaderActivity extends Activity {
     private EditText input;
     private boolean connecting;
     private String message;
+    private Intent delivery;
+    private long receivedAt;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         api = ReaderApi.get(this);
+        long actionMs = SystemClock.elapsedRealtime();
         Intent intent = getIntent();
         // Remove delivered data from this Activity immediately; never save it across recreation.
         setIntent(new Intent(this, ReaderActivity.class));
-        if (saved == null && Intent.ACTION_PROCESS_TEXT.equals(intent.getAction())) {
-            setResult(RESULT_CANCELED);
-            if ("text/plain".equals(intent.getType())) {
-                try {
-                    CharSequence selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
-                    if (selected != null) read(selected.toString(), false);
-                } catch (RuntimeException invalid) { notice("Could not read this selection."); }
-            }
-            finish();
-            return;
-        }
-        if (saved == null && Intent.ACTION_SEND.equals(intent.getAction())) {
-            try {
-                CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-                if (!"text/plain".equals(intent.getType()) || intent.hasExtra(Intent.EXTRA_STREAM) || shared == null) {
-                    notice("Share text or a public link to listen. Use Upload for documents.");
-                } else {
-                    String text = shared.toString();
-                    Uri uri = Uri.parse(text.trim());
-                    boolean isLink = !text.trim().chars().anyMatch(c -> ReaderPieces.space((char) c))
-                        && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
-                    read(text, isLink);
-                }
-            } catch (RuntimeException invalid) { notice("Could not read this share."); }
-            finish();
+        boolean ingress = Intent.ACTION_PROCESS_TEXT.equals(intent.getAction()) || Intent.ACTION_SEND.equals(intent.getAction());
+        if (ingress) {
+            if (saved != null) { finish(); return; }
+            delivery = intent;
+            receivedAt = actionMs;
             return;
         }
         showControls();
         if (saved == null && Intent.ACTION_VIEW.equals(intent.getAction())) complete(intent.getData());
     }
 
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused || delivery == null) return;
+        Intent intent = delivery;
+        delivery = null;
+        long actionMs = receivedAt;
+        if (Intent.ACTION_PROCESS_TEXT.equals(intent.getAction())) {
+            setResult(RESULT_CANCELED);
+            if ("text/plain".equals(intent.getType())) {
+                try {
+                    CharSequence selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
+                    if (selected != null) read(selected.toString(), false, actionMs);
+                } catch (RuntimeException invalid) { notice("Could not read this selection."); }
+            }
+            finish();
+            return;
+        }
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            try {
+                CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (!"text/plain".equals(intent.getType()) || intent.hasExtra(Intent.EXTRA_STREAM) || shared == null) {
+                    notice("Share text or a public link to listen. Use Upload for documents.");
+                } else {
+                    String text = shared.toString();
+                    String trimmed = text.trim();
+                    Uri uri = Uri.parse(trimmed);
+                    boolean isLink = !trimmed.chars().anyMatch(c -> ReaderPieces.space((char) c))
+                        && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
+                    read(text, isLink, actionMs);
+                }
+            } catch (RuntimeException invalid) { notice("Could not read this share."); }
+            finish();
+        }
+    }
+
     private void notice(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
 
-    private void read(String text, boolean link) {
+    private void read(String text, boolean link, long actionMs) {
         if (text.isEmpty() || text.chars().allMatch(c -> ReaderPieces.space((char) c))) {
             notice("Select some text to read.");
         } else if (!api.connected()) {
             notice("Open Sonalit Anywhere in the app and connect your account, then try again.");
         } else {
-            ReaderPlayback.start(this, text, link);
+            ReaderPlayback.start(this, text, link, actionMs);
         }
     }
 
@@ -138,7 +157,7 @@ public final class ReaderActivity extends Activity {
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         layout.addView(input);
         paste = button(layout, "Paste and read", () -> {
-            read(input.getText().toString(), false);
+            read(input.getText().toString(), false, SystemClock.elapsedRealtime());
             input.getText().clear();
         });
         overlay = button(layout, "Enable floating tab", this::toggleOverlay);

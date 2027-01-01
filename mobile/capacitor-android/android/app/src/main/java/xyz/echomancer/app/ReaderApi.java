@@ -139,7 +139,12 @@ final class ReaderApi {
         return HTTP.newCall(makeRequest("/api/reader/" + path, method, body, currentAccess(), prefix));
     }
 
-    synchronized void rejected() {
+    synchronized void rejected(Call failed) {
+        String sent = failed.request().header("Authorization");
+        if (sent != null && sent.equals("Bearer " + access)) clear();
+    }
+
+    private void clear() {
         access = null;
         store.clear();
     }
@@ -157,7 +162,7 @@ final class ReaderApi {
         } catch (Exception error) {
             return !store.exists();
         } finally {
-            rejected();
+            clear();
             disconnecting = false;
         }
     }

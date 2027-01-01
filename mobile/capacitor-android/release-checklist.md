@@ -67,6 +67,12 @@ Modal/GPU endpoint without explicit owner approval for those calls. Do not warm
 or restart Contabo to manufacture a cold start. Use the same benign test inputs
 across device runs; never capture user text or URLs in logs or traces.
 
+On a debug build, `adb logcat -s SonalitReaderTiming:I` reports stage durations
+only. For selection/sharing the action timestamp starts at activity delivery;
+include system chooser/dispatch latency separately if measuring tap to sound.
+The Media3 audio-position callback estimates output time; cross-check audible
+start and continuity with an external audio recording on the device.
+
 Record per sample: explicit action; selection/extraction complete; first HTTP
 MP3 part fully received; first audible output (use an external recording or the
 platform audio timestamp, not merely `play()` or `STATE_READY`); and any audible

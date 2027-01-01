@@ -17,8 +17,8 @@ final class ReaderStream {
     }
     private final ReaderApi api;
     private final String key = UUID.randomUUID().toString();
-    private final String text;
-    private final List<ReaderPieces.Span> pieces;
+    private String text;
+    private List<ReaderPieces.Span> pieces;
     private volatile boolean cancelled;
     private volatile Call active;
     private volatile String session;
@@ -33,7 +33,13 @@ final class ReaderStream {
     }
 
     int nextIndex() { return index; }
-    boolean hasNext() { return index < pieces.size(); }
+    boolean hasNext() { return pieces != null && index < pieces.size(); }
+
+    void releaseSource() {
+        text = null;
+        pieces = null;
+        proof = null;
+    }
 
     void next(Listener listener) throws Exception {
         if (!hasNext() || cancelled) return;
@@ -48,7 +54,7 @@ final class ReaderStream {
         if (cancelled) call.cancel();
         try (Response response = call.execute()) {
             ResponseBody body = response.body();
-            if (response.code() == 401) api.rejected();
+            if (response.code() == 401) api.rejected(call);
             if (!response.isSuccessful() || body == null) {
                 throw new ReaderError(switch (response.code()) {
                     case 401 -> "Connect the Android reader again.";
