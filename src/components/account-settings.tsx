@@ -17,9 +17,9 @@ function subscribeNativeReady(listener: () => void) {
 
 function AndroidReaderSettings() {
   const available = useSyncExternalStore(subscribeNativeReady,
-    () => typeof window.EchomancerNative?.openReaderSettings === "function", () => false);
+    () => typeof window.SonalitReaderNative?.postMessage === "function", () => false);
   return available ? <button type="button" className="min-h-11 text-sm underline underline-offset-4"
-    onClick={() => window.EchomancerNative?.openReaderSettings?.()}>Sonalit Anywhere settings</button> : null;
+    onClick={() => window.SonalitReaderNative?.postMessage("settings")}>Sonalit Anywhere settings</button> : null;
 }
 
 export function AccountSettings({ identity }: { identity: ViewerIdentity }) {
