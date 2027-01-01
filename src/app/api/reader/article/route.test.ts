@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { computePkceChallenge } from "@/lib/auth/app-handoff";
-import { exchangeCode, issueCode } from "@/lib/auth/companion";
+import { exchangeCode, issueCode, listCompanions, revokeCompanion } from "@/lib/auth/companion";
 import { ANDROID_COMPANION_CALLBACK, ANDROID_COMPANION_ID } from "@/lib/auth/companion-client";
 import { setPageDepsForTests, type PageDeps, type PageResponse } from "@/lib/fetch-public-page";
 import { execute, query } from "@/lib/turso";
@@ -40,7 +40,8 @@ it("returns readable text without charging or adding an upload", async () => {
   const response = await share(url);
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("private, no-store");
-  expect(await response.json()).toEqual({ text: "  Hello  \n" });
+  expect(response.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  expect(await response.text()).toBe("  Hello  \n");
   expect(await query("SELECT * FROM uploads")).toEqual([]);
   expect(await query("SELECT * FROM usage_logs")).toEqual([]);
 });
@@ -58,4 +59,56 @@ it("does not import public PDFs or new file types into the reader", async () => 
   fetchPage.mockResolvedValueOnce({ status: 200, headers: { "content-type": "application/pdf" }, body: Buffer.from("%PDF-1.4") });
   expect(await (await share(url)).json()).toMatchObject({ code: "URL_UNSUPPORTED" });
   expect(await query("SELECT * FROM uploads")).toEqual([]);
+});
+
+it("returns the whole UTF-8 article across chunks beyond the buffered response limit", async () => {
+  // Put the emoji astride the first chunk's UTF-16 boundary.
+  const text = "a".repeat(64 * 1024 - 1) + "\u{1F30A}\n" + '"Quoted" shoreline.\n'.repeat(270_000);
+  const source = Buffer.from(text);
+  expect(source.length).toBeGreaterThan(5 * 1024 * 1024);
+  fetchPage.mockResolvedValueOnce({ status: 200, headers: { "content-type": "text/plain" }, body: source });
+
+  const response = await share(url);
+  expect(response.status).toBe(200);
+  expect(response.headers.has("content-length")).toBe(false);
+  const [inspection, full] = response.body!.tee();
+  const received = new Response(full).text();
+  const reader = inspection.getReader();
+  try {
+    const opening = await reader.read();
+    expect(opening.done).toBe(false);
+    expect(opening.value!.byteLength).toBeLessThan(source.length);
+  } finally {
+    await reader.cancel();
+  }
+  expect(await received).toBe(text);
+});
+
+it.each([
+  "<h1>Just a moment...</h1><p>Enable JavaScript and cookies to continue</p>",
+  "<div>Log in</div><div>Sign up</div><div>My Books</div><div>Subjects</div>" +
+    "<div>Trending</div><p>Verification failed. Please try again.</p>",
+])("rejects HTML challenge or navigation chrome delivered with status 200", async (html) => {
+  fetchPage.mockResolvedValueOnce({ status: 200, headers: { "content-type": "text/html" },
+    body: Buffer.from(`<html><body>${html}</body></html>`) });
+  const response = await share(url);
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ code: "URL_EMPTY" });
+});
+
+it("accepts a real HTML article shorter than the book extraction minimum", async () => {
+  fetchPage.mockResolvedValueOnce({ status: 200, headers: { "content-type": "text/html" },
+    body: Buffer.from("<html><body><nav>Log in</nav><article><p>The tide turned at dawn.</p></article></body></html>") });
+  const response = await share(url);
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe("The tide turned at dawn.");
+});
+
+it("returns an auth error for a revoked connection without requesting the page", async () => {
+  const [connection] = await listCompanions(SIGNED_IN_A);
+  await revokeCompanion(SIGNED_IN_A, connection!.familyId);
+  const response = await share(url);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: "Connect to Sonalit." });
+  expect(fetchPage).not.toHaveBeenCalled();
 });

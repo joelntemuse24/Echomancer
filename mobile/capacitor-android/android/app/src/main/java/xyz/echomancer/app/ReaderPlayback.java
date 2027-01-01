@@ -245,7 +245,7 @@ public final class ReaderPlayback extends Service {
                 throw ReaderStream.httpFailure(401);
             }
             if (!response.isSuccessful() || response.body() == null) throw new java.io.IOException();
-            return new JSONObject(response.body().string()).getString("text");
+            return response.body().string();
         } finally { extraction = null; }
     }
 
