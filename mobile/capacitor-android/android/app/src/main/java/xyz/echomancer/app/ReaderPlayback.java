@@ -203,7 +203,7 @@ public final class ReaderPlayback extends Service {
         try (Response response = call.execute()) {
             if (response.code() == 401) api.rejected();
             if (!response.isSuccessful() || response.body() == null) throw new java.io.IOException();
-            return new JSONObject(response.body().string()).getString("text");
+            return response.body().string();
         } finally { extraction = null; }
     }
 
