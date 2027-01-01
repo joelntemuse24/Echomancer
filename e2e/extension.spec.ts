@@ -263,13 +263,16 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.goto(origin + "/document");
     expect(sent).toHaveLength(beforePdf);
     await popup.reload();
+    // A real toolbar popup does not activate a browser tab. Keep the PDF
+    // tab active when dispatching clicks in this test-only popup page.
+    const clickPdfControl = (selector: string) => popup.locator(selector).evaluate((button: HTMLButtonElement) => button.click());
     await expect(popup.locator("#read")).toHaveText("Read PDF with Sonalit");
-    await popup.locator("#read").click();
+    await clickPdfControl("#read");
     await expect(popup.locator("#retry")).toBeVisible();
     expect(sent).toHaveLength(beforePdf);
     const refused = async () => {
       await popup.reload();
-      await popup.locator("#retry").click();
+      await clickPdfControl("#retry");
       await expect(popup.locator("#status")).toContainText("original PDF tab");
       expect(pdfRequests).toEqual(["/document"]);
       expect(sent).toHaveLength(beforePdf);
@@ -284,10 +287,10 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.goto(origin + "/document");
     await refused();
     failPdf = true;
-    await popup.locator("#read").click();
+    await clickPdfControl("#read");
     await expect.poll(() => pdfRequests.length).toBe(2);
     await expect(popup.locator("#retry")).toBeVisible();
-    await popup.locator("#retry").click();
+    await clickPdfControl("#retry");
     await expect.poll(() => sent.slice(beforePdf)).toEqual(["We crossed the international border.", "Then we went home."]);
     await expect(popup.locator("#now")).toContainText("Arthur");
     await popup.locator("#speed").selectOption("1");
