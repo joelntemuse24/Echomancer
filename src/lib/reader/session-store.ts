@@ -29,7 +29,20 @@ CREATE TABLE IF NOT EXISTS reader_retries (
   expires_at INTEGER NOT NULL,
   PRIMARY KEY(session_id, sentence_index)
 );
-CREATE INDEX IF NOT EXISTS reader_retries_expiry ON reader_retries(expires_at);`;
+CREATE INDEX IF NOT EXISTS reader_retries_expiry ON reader_retries(expires_at);
+CREATE TABLE IF NOT EXISTS reader_prefix_retries (
+  session_id TEXT NOT NULL REFERENCES reader_sessions(id) ON DELETE CASCADE,
+  sentence_index INTEGER NOT NULL,
+  source_offset INTEGER NOT NULL,
+  admitted INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  audio BLOB NOT NULL,
+  duration_seconds REAL NOT NULL,
+  chars INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY(session_id, sentence_index, source_offset)
+);
+CREATE INDEX IF NOT EXISTS reader_prefix_expiry ON reader_prefix_retries(expires_at);`;
 let initialized: ReturnType<typeof getTursoClient> | undefined;
 
 async function ensureTables() {
@@ -49,7 +62,7 @@ export async function openSession(client: ReaderClient, key: string) {
   const voice = (await getReadingVoice(client.userId)) ?? DEFAULT_VOICE_ID;
   // The first insert pins the voice. A replay must not stop a newer read.
   const id = randomUUID();
-  const [, stopped, , result] = await executeBatch([
+  const [, stopped, , , result] = await executeBatch([
     { sql: `INSERT INTO reader_sessions (id, family_id, request_key, voice_id)
             SELECT ?, family_id, ?, ? FROM companion_families WHERE family_id = ? AND user_id = ?
             AND expires_at > ${nowMs} ON CONFLICT(family_id, request_key) DO NOTHING`,
@@ -58,6 +71,8 @@ export async function openSession(client: ReaderClient, key: string) {
             AND id <> ? AND EXISTS (SELECT 1 FROM reader_sessions WHERE id = ?) RETURNING id`,
       args: [client.familyId, id, id] },
     { sql: `DELETE FROM reader_retries WHERE session_id IN
+            (SELECT id FROM reader_sessions WHERE family_id = ? AND stopped = 1)`, args: [client.familyId] },
+    { sql: `DELETE FROM reader_prefix_retries WHERE session_id IN
             (SELECT id FROM reader_sessions WHERE family_id = ? AND stopped = 1)`, args: [client.familyId] },
     { sql: `SELECT id, voice_id, stopped FROM reader_sessions WHERE family_id = ? AND request_key = ?`,
       args: [client.familyId, key] },
@@ -84,6 +99,8 @@ export async function markStopped(client: ReaderClient, id: string) {
     { sql: `UPDATE reader_sessions SET stopped = 1 WHERE id IN (SELECT s.id ${liveSession})`,
       args: [id, client.familyId, client.userId] },
     { sql: `DELETE FROM reader_retries WHERE session_id = ? AND changes() = 1`, args: [id] },
+    { sql: `DELETE FROM reader_prefix_retries WHERE session_id = ? AND EXISTS
+            (SELECT 1 ${liveSession} AND s.stopped = 1)`, args: [id, id, client.familyId, client.userId] },
   ]);
   if (!stopped?.rowsAffected) return false;
   cancelLocalSession(id);
@@ -94,35 +111,70 @@ export const reconnectWindow = PLAYBACK_GRANT_TTL_MS;
 
 export async function sweepReaderRetries() {
   await ensureTables();
-  await getTursoClient().execute(`DELETE FROM reader_retries WHERE expires_at <= ${nowMs}`);
+  await executeBatch([
+    { sql: `DELETE FROM reader_retries WHERE expires_at <= ${nowMs}` },
+    { sql: `DELETE FROM reader_prefix_retries WHERE expires_at <= ${nowMs}` },
+  ]);
 }
 
 export type SentenceKey = ReaderClient & { sessionId: string; index: number; digest: string };
 
-export async function retryAudio(key: SentenceKey) {
-  const row = await queryOne<{ audio: ArrayBuffer; duration_seconds: number; chars: number }>(
-    `SELECT audio, duration_seconds, chars FROM reader_retries
-     WHERE session_id = ? AND sentence_index = ? AND fingerprint = ? AND expires_at > ${nowMs}
-       AND EXISTS (SELECT 1 ${liveSession} AND s.stopped = 0)`,
-    [key.sessionId, key.index, key.digest, key.sessionId, key.familyId, key.userId]);
-  return row && { audio: new Uint8Array(row.audio), durationSeconds: row.duration_seconds,
-    mimeType: "audio/mpeg", chars: row.chars };
+// Offset zero retains the original key, including for pre-prefix deliveries.
+export function readerChunkId(index: number, offset: number) {
+  return offset === 0 ? String(index) : `${index}:${offset}`;
 }
 
-// One write transaction serializes with stop, replacement and family deletion.
-// changes() ties the private copy to this exact successful charge. A failed BLOB
-// write rolls back the charge; a lost response leaves both records recoverable.
-export async function commitAudio(key: SentenceKey, reservation: ReaderReservation, take: ReaderAudio, chars: number) {
-  if (reservation.userId !== key.userId || !Number.isFinite(take.durationSeconds) || take.durationSeconds <= 0) return false;
+export async function retryAudio(key: SentenceKey, offset: number) {
+  const row = await queryOne<{ audio: ArrayBuffer; duration_seconds: number; chars: number; admitted: number }>(
+    `SELECT audio, duration_seconds, chars, admitted FROM (
+       SELECT audio, duration_seconds, chars, admitted FROM reader_prefix_retries
+       WHERE session_id = ? AND sentence_index = ? AND source_offset = ? AND fingerprint = ? AND expires_at > ${nowMs}
+       UNION ALL
+       SELECT audio, duration_seconds, chars, chars AS admitted FROM reader_retries
+       WHERE session_id = ? AND sentence_index = ? AND ? = 0 AND fingerprint = ? AND expires_at > ${nowMs}
+     ) WHERE EXISTS (SELECT 1 ${liveSession} AND s.stopped = 0)`,
+    [key.sessionId, key.index, offset, key.digest, key.sessionId, key.index, offset, key.digest,
+      key.sessionId, key.familyId, key.userId]);
+  return row && { audio: new Uint8Array(row.audio), durationSeconds: row.duration_seconds,
+    mimeType: "audio/mpeg", chars: row.chars, admitted: row.admitted };
+}
+
+// Split the hold in place: move its key to the next offset, then insert the
+// charge at the old key. The token, expiry and admission month stay with the
+// suffix. The last part converts the hold itself, as for a single response.
+export async function commitAudio(key: SentenceKey, reservation: ReaderReservation, take: ReaderAudio,
+  offset: number, chars: number, admitted: number) {
+  const remaining = admitted - offset;
+  if (reservation.userId !== key.userId || !Number.isFinite(take.durationSeconds) || take.durationSeconds <= 0 ||
+      !Number.isSafeInteger(chars) || chars <= 0 || chars > remaining) return false;
+  const more = chars < remaining;
+  const chunkKey = (at: number) => JSON.stringify([key.sessionId, readerChunkId(key.index, at)]);
+  const fence = `WHERE user_id = ? AND id = ? AND action = 'reader_reserved' AND expires_at > unixepoch()
+    AND reader_key = ? AND chars_processed = ? AND EXISTS (SELECT 1 ${liveSession} AND s.stopped = 0)`;
+  const args = [key.userId, reservation.token, chunkKey(offset), remaining, key.sessionId, key.familyId, key.userId];
+  const charge = more ? [
+    { sql: `UPDATE usage_logs SET reader_key = ?, chars_processed = chars_processed - ? ${fence}`,
+      args: [chunkKey(offset + chars), chars, ...args] },
+    { sql: `INSERT INTO usage_logs (id, user_id, reader_key, action, chars_processed, duration_seconds, month_key, created_at)
+            SELECT ?, user_id, ?, 'reader_generated', ?, ?, month_key, created_at FROM usage_logs
+            WHERE id = ? AND changes() = 1`,
+      args: [randomUUID(), chunkKey(offset), chars, take.durationSeconds, reservation.token] },
+  ] : [
+    { sql: `UPDATE usage_logs SET action = 'reader_generated', duration_seconds = ?, expires_at = NULL ${fence}`,
+      args: [take.durationSeconds, ...args] },
+  ];
+  // Keep the single-MP3 table readable by older instances during rollout.
+  const copy = [key.sessionId, key.index, key.digest, take.audio, take.durationSeconds, chars, reconnectWindow];
   const [charged] = await getTursoClient().batch([
-    { sql: `UPDATE usage_logs SET action = 'reader_generated', duration_seconds = ?, expires_at = NULL
-            WHERE user_id = ? AND id = ? AND action = 'reader_reserved' AND expires_at > unixepoch()
-              AND reader_key = ? AND chars_processed = ? AND EXISTS (SELECT 1 ${liveSession} AND s.stopped = 0)`,
-      args: [take.durationSeconds, key.userId, reservation.token, JSON.stringify([key.sessionId, String(key.index)]),
-        chars, key.sessionId, key.familyId, key.userId] },
-    { sql: `INSERT INTO reader_retries (session_id, sentence_index, fingerprint, audio, duration_seconds, chars, expires_at)
-            SELECT ?, ?, ?, ?, ?, ?, ${nowMs} + ? WHERE changes() = 1`,
-      args: [key.sessionId, key.index, key.digest, take.audio, take.durationSeconds, chars, reconnectWindow] },
+    ...charge,
+    offset === 0 && !more ? {
+      sql: `INSERT INTO reader_retries (session_id, sentence_index, fingerprint, audio, duration_seconds, chars, expires_at)
+            SELECT ?, ?, ?, ?, ?, ?, ${nowMs} + ? WHERE changes() = 1`, args: copy,
+    } : {
+      sql: `INSERT INTO reader_prefix_retries (source_offset, admitted, session_id, sentence_index, fingerprint,
+              audio, duration_seconds, chars, expires_at)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${nowMs} + ? WHERE changes() = 1`, args: [offset, admitted, ...copy],
+    },
   ], "write");
   return charged?.rowsAffected === 1;
 }

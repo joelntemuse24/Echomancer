@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 export type ReaderAudio = { audio: Uint8Array; durationSeconds: number; mimeType: string };
 export type ReaderEvent =
   | { type: "session"; sessionId: string; voice: string; audioFormat: "audio/mpeg" }
-  | { type: "audio"; sequence: number; sentenceIndex: number; start: number; end: number; durationSeconds: number; mimeType: string }
+  | { type: "audio"; sequence: number; sentenceIndex: number; start: number; end: number; more: boolean; durationSeconds: number; mimeType: string }
   | { type: "completed" }
   | { type: "failed" | "quota_reached" | "cancelled"; error: string; code: string };
 

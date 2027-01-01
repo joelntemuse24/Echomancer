@@ -9,7 +9,7 @@ import { getCatalogVoice } from "@/lib/tts/catalog";
 import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
 import { readerStream, type ReaderAudio } from "./multipart";
 import { trackReaderCall } from "./active";
-import { commitAudio, findSession, fingerprint, markStopped, openSession, retryAudio } from "./session-store";
+import { commitAudio, findSession, fingerprint, markStopped, openSession, readerChunkId, retryAudio } from "./session-store";
 import { ReaderVoiceUnavailable, requestReaderAudio } from "./worker-client";
 
 const sentence = z.object({ text: z.string().refine((s) => !!s.trim()), start: z.number().int().nonnegative().default(0) });
@@ -60,26 +60,54 @@ export async function readSentence(request: NextRequest, id?: string) {
     return readerStream(request, sessionId, voice.displayName, async (emit, signal) => {
       const quota = () => emit({ type: "quota_reached", code: "PLAN_HOURS_EXHAUSTED", error: "Monthly hours used up. See /pricing." });
       const cancelled = () => emit({ type: "cancelled", code: "CANCELLED", error: "Reading stopped." });
+      let offset = 0;
+      let sequence = sentenceIndex;
+      let admitted = text.length;
       const send = (take: ReaderAudio, chars: number) => {
-        if (signal.aborted) return cancelled();
-        emit({ type: "audio", sentenceIndex, sequence: sentenceIndex, start, end: start + chars,
-          mimeType: take.mimeType, durationSeconds: take.durationSeconds }, take.audio);
-        if (chars < text.length) return quota();
-        emit({ type: "completed" });
+        signal.throwIfAborted();
+        const from = offset;
+        offset += chars;
+        emit({ type: "audio", sentenceIndex, sequence: sequence++, start: start + from, end: start + offset,
+          more: offset < admitted, mimeType: take.mimeType, durationSeconds: take.durationSeconds }, take.audio);
       };
-      const reserve = (chars: number) => reserveReaderChunk({ userId, sessionId, chunkId: String(sentenceIndex), chars });
-      let spoken = text;
-      let hold = await reserve(spoken.length);
-      if (hold.status === "refused") {
-        spoken = fittingPrefix(text, hold.remainingChars);
-        if (!spoken.trim()) return quota();
-        hold = await reserve(spoken.length);
-      }
+      const finish = () => admitted < text.length ? quota() : emit({ type: "completed" });
+      const reserve = async (from: number) => {
+        const claim = () => reserveReaderChunk({ userId, sessionId,
+          chunkId: readerChunkId(sentenceIndex, from), chars: admitted - from });
+        let result = await claim();
+        while (result.status === "refused") {
+          const prefix = fittingPrefix(text.slice(from, admitted), result.remainingChars);
+          if (!prefix.trim() || prefix.length >= admitted - from) return result;
+          admitted = from + prefix.length;
+          result = await claim();
+        }
+        return result;
+      };
+      let hold = await reserve(0);
+      // Follow committed ranges in order. A live suffix lease is pending; a
+      // released or expired one can be reclaimed without paying for the head.
       if (hold.status === "refused") return quota();
-      if (hold.status === "generated") {
-        const cached = await retryAudio(key);
-        if (cached) return send(cached, cached.chars);
-        return emit({ type: "failed", code: "ALREADY_GENERATED", error: "Replay the buffered sentence." });
+      while (hold.status === "generated") {
+        const cached = await retryAudio(key, offset);
+        if (!cached) return emit({ type: "failed", code: "ALREADY_GENERATED", error: "Replay the buffered sentence." });
+        admitted = cached.admitted;
+        const end = offset + cached.chars;
+        if (end === admitted) {
+          send(cached, cached.chars);
+          return finish();
+        }
+        // Capacity may have changed after an interrupted suffix was released.
+        // Resolve it before promising another part in the replay metadata.
+        signal.throwIfAborted();
+        hold = await reserve(end);
+        if (hold.status === "refused") admitted = end;
+        try {
+          if (hold.status !== "pending") send(cached, cached.chars);
+        } catch (error) {
+          if (hold.status === "reserved") await releaseReaderChunk(hold.reservation);
+          throw error;
+        }
+        if (hold.status === "refused") return quota();
       }
       if (hold.status !== "reserved") {
         return emit({ type: "failed", code: "IN_PROGRESS", error: "Still reading. Try again shortly." });
@@ -105,13 +133,18 @@ export async function readSentence(request: NextRequest, id?: string) {
       }, Math.floor(LEASE_TTL_SECONDS * 1000 / 3));
       let committed = false;
       try {
-        await checkSession();
-        abort.throwIfAborted();
-        const take = await requestReaderAudio(userId, session.voice_id, spoken, abort);
-        abort.throwIfAborted();
-        committed = await commitAudio(key, reservation, take, spoken.length);
-        if (!committed || abort.aborted) return cancelled();
-        send(take, spoken.length);
+        while (offset < admitted) {
+          abort.throwIfAborted();
+          await checkSession();
+          abort.throwIfAborted();
+          const take = await requestReaderAudio(userId, session.voice_id, text.slice(offset, admitted), abort);
+          abort.throwIfAborted();
+          const charged = await commitAudio(key, reservation, take, offset, take.sourceEnd, admitted);
+          if (!charged || abort.aborted) return cancelled();
+          send(take, take.sourceEnd);
+        }
+        committed = true;
+        finish();
       } catch (error) {
         if (abort.aborted) return cancelled();
         if (error instanceof ReaderVoiceUnavailable) {

@@ -427,3 +427,17 @@ CREATE TABLE IF NOT EXISTS reader_retries (
   PRIMARY KEY(session_id, sentence_index)
 );
 CREATE INDEX IF NOT EXISTS reader_retries_expiry ON reader_retries(expires_at);
+
+CREATE TABLE IF NOT EXISTS reader_prefix_retries (
+  session_id TEXT NOT NULL REFERENCES reader_sessions(id) ON DELETE CASCADE,
+  sentence_index INTEGER NOT NULL,
+  source_offset INTEGER NOT NULL,
+  admitted INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  audio BLOB NOT NULL,
+  duration_seconds REAL NOT NULL,
+  chars INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY(session_id, sentence_index, source_offset)
+);
+CREATE INDEX IF NOT EXISTS reader_prefix_expiry ON reader_prefix_retries(expires_at);

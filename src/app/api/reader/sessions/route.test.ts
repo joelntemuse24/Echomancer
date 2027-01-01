@@ -245,3 +245,121 @@ it("fails closed on seek when the counter is unavailable", async () => {
   expect((await next(id)).status).toBe(429);
   expect(worker).toHaveBeenCalledTimes(1);
 });
+
+
+function prefix(end: string, bytes = audio) {
+  const result = response(bytes);
+  result.headers.set("x-reader-source-end", end);
+  return result;
+}
+
+function audioEvents(raw: string) {
+  return raw.split("\r\n").filter(line => line.startsWith('{"type":"audio"')).map(line => JSON.parse(line));
+}
+
+it("flushes a measured prefix while the suffix is held and replays both in source order", async () => {
+  const id = sessionId(await (await start()).text());
+  const second = Buffer.from(audio);
+  second[second.length - 1] = second[second.length - 1]! ^ 1;
+  let resolve!: (res: Response) => void;
+  const pending = new Promise<Response>(done => { resolve = done; });
+  worker.mockResolvedValueOnce(prefix("3")).mockImplementationOnce(() => pending);
+  const reader = (await next(id)).body!.getReader();
+  let raw = "";
+  while (!raw.includes(audio.toString())) {
+    const chunk = await reader.read();
+    if (chunk.done) throw new Error("No opening audio");
+    raw += Buffer.from(chunk.value).toString();
+  }
+  expect(audioEvents(raw)).toMatchObject([{ sentenceIndex: 1, sequence: 1, start: 6, end: 9, more: true }]);
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(8), reservedHours: audioHoursForChars(3) });
+  expect(await (await next(id)).text()).toContain("IN_PROGRESS");
+  resolve(prefix("3", second));
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    raw += Buffer.from(chunk.value).toString();
+  }
+  expect(raw).toContain('"type":"completed"');
+  expect(audioEvents(raw)[1]).toMatchObject({ sentenceIndex: 1, sequence: 2, start: 9, end: 12, more: false });
+  expect(worker.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).text)).toEqual(["Hello", "World.", "ld."]);
+  for (const [, init] of worker.mock.calls) expect(new Headers(init!.headers).get("X-Reader-Delivery")).toBe("prefix");
+  const replay = Buffer.from(await (await next(id)).arrayBuffer());
+  expect(replay.indexOf(audio)).toBeGreaterThan(0);
+  expect(replay.indexOf(second)).toBeGreaterThan(replay.indexOf(audio));
+  expect(audioEvents(replay.toString())).toEqual(audioEvents(raw));
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(11) });
+  expect(worker).toHaveBeenCalledTimes(3);
+  expect(await query("SELECT source_offset, chars, duration_seconds FROM reader_prefix_retries ORDER BY source_offset"))
+    .toEqual([0, 3].map(source_offset => ({ source_offset, chars: 3, duration_seconds: 1.5 })));
+  await stop(id);
+  expect(await query("SELECT * FROM reader_prefix_retries")).toHaveLength(0);
+});
+
+it("keeps only the audible prefix on failure and resumes the untouched UTF-16 suffix once", async () => {
+  const key = randomUUID();
+  const text = "A\u{1F600} next word";
+  worker.mockResolvedValueOnce(prefix("4")).mockRejectedValueOnce(new Error("interrupted"));
+  const failed = await (await start(text, key)).text();
+  expect(failed).toContain('"type":"failed"');
+  expect(audioEvents(failed)).toMatchObject([{ start: 0, end: 4, more: true }]);
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(4) });
+  expect(await (await start("different", key)).text()).toContain("ALREADY_GENERATED");
+  worker.mockResolvedValueOnce(prefix("5"));
+  const recovered = await (await start(text, key)).text();
+  expect(audioEvents(recovered)).toMatchObject([
+    { start: 0, end: 4, more: true }, { start: 4, end: 9, more: true }, { start: 9, end: 13, more: false },
+  ]);
+  expect(recovered).toContain('"type":"completed"');
+  expect(audioEvents(await (await start(text, key)).text())).toEqual(audioEvents(recovered));
+  expect(worker.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).text)).toEqual([text, "next word", "next word", "word"]);
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(text.length) });
+});
+
+it("cancels the suffix on disconnect without discarding the prefix charge", async () => {
+  let notify!: () => void;
+  const started = new Promise<void>(done => { notify = done; });
+  worker.mockResolvedValueOnce(prefix("2")).mockImplementationOnce((_, init) => new Promise((_, reject) => {
+    init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
+    notify();
+  }));
+  const key = randomUUID();
+  const result = await start("Hello", key);
+  await started;
+  await result.body!.cancel();
+  await vi.waitFor(async () => expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(2) }));
+  expect(audioEvents(await (await start("Hello", key)).text())).toMatchObject([{ end: 2, more: true }, { end: 5, more: false }]);
+  expect(worker).toHaveBeenCalledTimes(3);
+});
+
+it("reports quota only after the last admitted prefix, including on retry", async () => {
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 4 });
+  const key = randomUUID();
+  worker.mockResolvedValueOnce(prefix("2"));
+  for (let i = 0; i < 2; i++) {
+    const raw = await (await start("Hello", key)).text();
+    expect(audioEvents(raw)).toMatchObject([{ end: 2, more: true }, { end: 4, more: false }]);
+    expect(raw.indexOf("quota_reached")).toBeGreaterThan(raw.lastIndexOf(audio.toString()));
+    expect(raw).not.toContain('"type":"completed"');
+  }
+  expect(worker).toHaveBeenCalledTimes(2);
+});
+
+it.each(["0", "-1", "1.5", "2", "6", "1e0", ""])("rejects invalid prefix count %s without charging", async end => {
+  worker.mockResolvedValueOnce(prefix(end));
+  const raw = await (await start("A\u{1F600} B")).text();
+  expect(raw).toContain('"type":"failed"');
+  expect(audioEvents(raw)).toHaveLength(0);
+  expect(await monthlyUsage(userId)).toEqual({ hours: 0 });
+});
+
+it("marks a replayed prefix final if the released suffix no longer fits", async () => {
+  const key = randomUUID();
+  worker.mockResolvedValueOnce(prefix("2")).mockRejectedValueOnce(new Error("interrupted"));
+  expect(await (await start("Hello", key)).text()).toContain('"type":"failed"');
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 2 });
+  const raw = await (await start("Hello", key)).text();
+  expect(audioEvents(raw)).toMatchObject([{ start: 0, end: 2, more: false }]);
+  expect(raw).toContain("quota_reached");
+  expect(worker).toHaveBeenCalledTimes(2);
+});

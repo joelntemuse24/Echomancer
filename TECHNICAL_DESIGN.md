@@ -577,8 +577,8 @@ The browser sends the opening sentence to `POST /api/reader/sessions`
 with a random UUID `idempotencyKey`. Later sentences use POST to
 `/api/reader/sessions/[id]/seek` with `sentenceIndex`, UTF-16 `start` and
 `text`. Each request returns multipart/mixed: session metadata, audio
-metadata, MP3 and completion, or a terminal error. Each part declares its
-byte length. The browser schedules lookahead and can stop posting on pause.
+metadata and an MP3 for each source range, then completion or a terminal error.
+Each part declares its byte length. The browser schedules lookahead and can stop posting on pause.
 The worker receives the pinned catalog ID and the requested sentence at
 `/reader/synthesize`. DELETE stops the session. A new session supersedes
 the previous one on that connection. Admission uses the existing live TTS
@@ -638,7 +638,7 @@ preparing the two sides preserves the full spoken script. If there is no safe
 cut, render the full input using normal provider splitting. No text is dropped.
 Without the request header, existing whole-sentence delivery is unchanged.
 
-The web caller must opt in only after supporting incremental commits:
+The web caller opts in on every request, including suffixes:
 
 - Reserve the quota-fitting original text as before. Validate `N` as a positive
   integer no larger than the submitted length, not inside a surrogate pair.
@@ -653,7 +653,17 @@ The web caller must opt in only after supporting incremental commits:
   N and POST the untouched suffix with the same voice and header. Retry committed
   ranges from their stored bytes. On stop/failure release only the unused hold.
   Complete or report a quota boundary only after all admitted units are sent.
-  This is a worker capability, not a change to the web billing or client protocol.
+  Each audio event has `more: true` until the last admitted range for its
+  sentence, then `more: false`. Only a final short range implies a quota cut.
+
+Single-part audio keeps the existing `reader_retries` table and sentence key.
+For multipart audio `reader_prefix_retries` adds the relative source offset
+and admitted end. Move the existing reservation key to the next offset and
+insert a generated row for the old offset in the same transaction as its MP3.
+The token and heartbeat stay with the suffix. On reconnect, walk the same
+keys from offset zero. Replay committed ranges, never dispatch a held range
+again, and reserve only the missing suffix if its hold has been released.
+The same expiry sweep and session/family deletion cover both retry tables.
 
 Treat the input as deliberate selection text: do not apply book furniture,
 link or affiliation removal. Validate each final MP3 by decoding mono PCM with
