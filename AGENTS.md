@@ -120,6 +120,10 @@ an extension token). Pass the pinned catalog id, not a preference lookup.
 Recheck ownership and availability on each sentence. Never log the selection,
 store reader audio in a job or cache, or substitute another narrator. The web
 caller owns metering. Keep the provider request tied to response close.
+Use `readerPieceSpans` from `src/lib/reader/pieces.ts` on the original text
+in both web and extension; dispatch each source range independently. Never
+run selections through book cleanup. Check decoded MP3 samples for silence
+without replacing the provider's mastered bytes.
 
 For signed-in users, Account and Voices share the default reading voice
 through `/api/account/reading-voice`. A browser pick is not proof of clone

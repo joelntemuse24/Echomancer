@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { isEmptyOrSilentAudio } from "@/lib/tts/audio-guard";
+import { mp3DurationSeconds } from "@/lib/tts/mp3-duration";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as storage from "@/lib/storage";
 import { OMNIVOICE_REFERENCE_VERSION } from "@/lib/tts/omnivoice-reference";
@@ -14,9 +17,14 @@ vi.mock("@/lib/tts/providers", () => ({
   resolveStockAdapter: ({ provider }: { provider: string }) => ({ id: provider, synthesize: mocks.stock }),
 }));
 vi.mock("@/lib/tts/kokoro-fast-encode", () => ({ encodeKokoroWavFast: vi.fn() }));
-const frame = Buffer.alloc(417, 5);
-frame.set([0xff, 0xfb, 0x90, 0xc0]);
-const audio = Buffer.concat([frame, frame, frame]);
+function encodeFixture(source: string) {
+  return execFileSync(process.env.FFMPEG_PATH || process.env.TTS_FFMPEG_PATH || "ffmpeg", [
+    "-loglevel", "error", "-f", "lavfi", "-i", source, "-t", "0.25", "-ac", "1",
+    "-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3", "pipe:1",
+  ]);
+}
+const audio = encodeFixture("sine=frequency=440:sample_rate=44100");
+const seconds = mp3DurationSeconds(audio)!;
 const take = { audio, mastered: audio, contentType: "audio/mpeg" };
 const userId = SIGNED_IN_A;
 const read = (catalogVoiceId: string, text = "Hello", signal = new AbortController().signal) =>
@@ -45,9 +53,27 @@ describe("reader sentences", () => {
   it.each(["drew", "heart", "arthur", "sowell"])("delivers the exact %s master for one word", async (id) => {
     const result = await read(id);
     expect(result.audio).toBe(audio);
-    expect(result.durationSeconds).toBeCloseTo(3456 / 44100);
+    expect(result.durationSeconds).toBeCloseTo(seconds);
     expect(mocks.stock).toHaveBeenCalledWith(expect.objectContaining({ catalogVoiceId: id, text: "Hello" }));
     expect(encodeKokoroWavFast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "I work at Stanford University in California.",
+    "Stanford University, Stanford, California, USA.",
+    "Write to team42@stanford.edu or visit https://stanford.edu/42?view=2 today.",
+    "Mail to Main Street, Palo Alto, California.",
+  ])("keeps selected words: %s", async (text) => {
+    await read("drew", text);
+    expect(mocks.stock.mock.calls[0]![0].text).toBe(text);
+  });
+
+  it("rejects an encoded silent MP3 even though the byte guard accepts it", async () => {
+    const silent = encodeFixture("anullsrc=r=44100:cl=mono");
+    expect(isEmptyOrSilentAudio(silent)).toBe(false);
+    expect(mp3DurationSeconds(silent)).toBeGreaterThan(0);
+    mocks.stock.mockResolvedValueOnce({ ...take, mastered: silent });
+    await expect(read("heart")).rejects.toThrow(/Silent reader audio/);
   });
 
   it("normalizes before account-only pronunciation and uses Arthur's local curve on WAV", async () => {
@@ -68,7 +94,7 @@ describe("reader sentences", () => {
     expect(parts.join(" ")).toBe(text);
     expect(parts.every((part) => part.length <= 2000)).toBe(true);
     expect(result.audio.length).toBe(parts.length * audio.length);
-    expect(result.durationSeconds).toBeCloseTo(parts.length * 3456 / 44100);
+    expect(result.durationSeconds).toBeCloseTo(parts.length * seconds);
     expect(await queryOne("SELECT id FROM jobs LIMIT 1")).toBeFalsy();
   });
 
@@ -99,7 +125,7 @@ describe("reader sentences", () => {
       pauses_capped: true, premastered: true, edge_trim: "edge55",
     }));
     const result = await read(catalogVoiceId);
-    expect(result.durationSeconds).toBeCloseTo(3456 / 44100);
+    expect(result.durationSeconds).toBeCloseTo(seconds);
     const [url, init] = vi.mocked(fetch).mock.calls[0]!;
     expect(String(url)).toContain("omni.example.com");
     expect(JSON.parse(String(init?.body))).toMatchObject({
