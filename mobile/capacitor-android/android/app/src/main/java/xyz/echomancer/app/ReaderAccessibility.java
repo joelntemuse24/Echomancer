@@ -43,6 +43,9 @@ public final class ReaderAccessibility extends AccessibilityService {
                 if ((changes & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0) {
                     ReaderOverlay.onWindowRemoved(event.getWindowId());
                 }
+                if ((changes & AccessibilityEvent.WINDOWS_CHANGE_FOCUSED) != 0) {
+                    ReaderOverlay.onFocusedWindowChanged(event.getWindowId());
+                }
             }
         } else return;
         if (screenReadingAllowed(this)) ReaderOverlay.sync(this);

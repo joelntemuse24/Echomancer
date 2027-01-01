@@ -19,7 +19,13 @@ final class ReaderOverlayGesture {
     }
 
     boolean acceptsWindowTransition(int windowId) {
-        return target == null || target.windowId() == windowId;
+        if (target == null || target.windowId() == windowId) return true;
+        cancel();
+        return false;
+    }
+
+    boolean focusedWindowChanged(int windowId) {
+        return acceptsWindowTransition(windowId);
     }
 
     boolean targetsWindow(int windowId) {
