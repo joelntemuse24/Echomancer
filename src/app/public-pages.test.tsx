@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PublicFooter } from "@/components/public-footer";
 import AboutPage from "@/app/about/page";
 import PrivacyPage from "@/app/privacy/page";
+import TermsPage from "@/app/terms/page";
+import RefundPage from "@/app/refund/page";
+import ContactPage from "@/app/contact/page";
 import PdfPage, { metadata as pdfMeta } from "@/app/pdf-to-audiobook/page";
 import EpubPage, { metadata as epubMeta } from "@/app/epub-to-audiobook/page";
 import KindlePage, { metadata as kindleMeta } from "@/app/kindle-to-audiobook/page";
@@ -83,6 +86,49 @@ describe("privacy page", () => {
     const { container } = render(<PrivacyPage />);
     expect(container.textContent ?? "").not.toMatch(VENDOR_NAMES);
     expect(container.textContent ?? "").not.toContain("echomancer.xyz");
+  });
+});
+
+describe("terms page", () => {
+  it("lists the plans, merchant of record, and support contact", () => {
+    const { container } = render(<TermsPage />);
+    expect(headings(container, "h1")).toEqual(["Terms of service"]);
+    const text = container.textContent ?? "";
+    expect(text).toContain("EUR 8 per month");
+    expect(text).toContain("120 hours");
+    expect(text).toContain("EUR 16 per month");
+    expect(text).toContain("Dodo Payments");
+    expect(text).toContain("merchant of record");
+    expect(text).toContain("support@sonalit.io");
+    expect(
+      container.querySelector('a[href="mailto:support@sonalit.io"]')
+    ).not.toBeNull();
+  });
+});
+
+describe("refund page", () => {
+  it("states the 7-day request window and cancellation until the paid period ends", () => {
+    const { container } = render(<RefundPage />);
+    expect(headings(container, "h1")).toEqual([
+      "Refund and cancellation policy",
+    ]);
+    const text = container.textContent ?? "";
+    expect(text).toContain("7 days of purchase");
+    expect(text).toContain("cancel your subscription at any time");
+    expect(text).toContain("end of the period you have already paid for");
+    expect(text).toContain("Dodo Payments");
+    expect(
+      container.querySelector('a[href="mailto:support@sonalit.io"]')
+    ).not.toBeNull();
+  });
+});
+
+describe("contact page", () => {
+  it("shows the support email", () => {
+    const { container } = render(<ContactPage />);
+    expect(headings(container, "h1")).toEqual(["Contact"]);
+    const mail = container.querySelector('a[href="mailto:support@sonalit.io"]');
+    expect(mail?.textContent).toBe("support@sonalit.io");
   });
 });
 
@@ -267,7 +313,7 @@ describe("format landing pages", () => {
 });
 
 describe("public footer", () => {
-  it("links About, Pricing, Privacy, and the three landing pages", () => {
+  it("links About, Pricing, Terms, Privacy, Refunds, Contact, and the three landing pages", () => {
     render(<PublicFooter />);
     const hrefs = screen
       .getAllByRole("link")
@@ -275,7 +321,10 @@ describe("public footer", () => {
     expect(hrefs).toEqual([
       "/about",
       "/pricing",
+      "/terms",
       "/privacy",
+      "/refund",
+      "/contact",
       "/pdf-to-audiobook",
       "/epub-to-audiobook",
       "/kindle-to-audiobook",

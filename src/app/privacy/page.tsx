@@ -344,6 +344,14 @@ export default function PrivacyPage() {
               </a>
               .
             </p>
+            <p>
+              For general support, including billing, cancellations, and
+              refunds, contact{" "}
+              <a className={linkClass} href="mailto:support@sonalit.io">
+                support@sonalit.io
+              </a>{" "}
+              or visit the contact page.
+            </p>
           </div>
         </section>
       </article>
