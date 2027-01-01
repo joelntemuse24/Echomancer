@@ -91,7 +91,6 @@ public class MainActivity extends BridgeActivity {
                     if (!mainFrame) return;
                     String command = message.getData();
                     if ("settings".equals(command)) startActivity(new Intent(this, ReaderActivity.class));
-                    if ("disconnect".equals(command)) ReaderPlayback.disconnect(this);
                 });
         }
     }
@@ -100,6 +99,9 @@ public class MainActivity extends BridgeActivity {
         getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request.isForMainFrame() && "POST".equals(request.getMethod()) && isSonalitLogout(request.getUrl())) {
+                    handler.post(() -> ReaderPlayback.disconnect(MainActivity.this));
+                }
                 WebResourceResponse shared = ShareStore.intercept(request.getUrl());
                 if (shared != null) return shared;
                 return super.shouldInterceptRequest(view, request);
@@ -135,6 +137,11 @@ public class MainActivity extends BridgeActivity {
                 firstPageLoaded = true;
             }
         });
+    }
+
+    static boolean isSonalitLogout(Uri url) {
+        return url != null && "https".equals(url.getScheme()) && APP_HOST.equals(url.getEncodedAuthority())
+            && "/api/auth/logout".equals(url.getEncodedPath());
     }
 
     private static boolean isAppHost(String host) {
@@ -608,9 +615,6 @@ public class MainActivity extends BridgeActivity {
         "(function(){" +
         "if(!/(^|\\.)(echomancer\\.xyz|sonalit\\.io)$/.test(location.hostname))return;" +
         "var N=window.EchomancerNative;if(!N)return;" +
-        "if(!window.__sonalitReaderLogout){window.__sonalitReaderLogout=true;" +
-        "document.addEventListener('submit',function(e){try{var u=new URL(e.target.action);" +
-        "if(u.origin===location.origin&&u.pathname==='/api/auth/logout'&&window.SonalitReaderNative)window.SonalitReaderNative.postMessage('disconnect');}catch(err){}},true);}" +
         "window.dispatchEvent(new Event('sonalit-native-ready'));" +
         "function isPlaying(){var m=document.querySelectorAll('audio,video');for(var i=0;i<m.length;i++){var e=m[i];if(!e.paused&&!e.ended&&e.readyState>0)return true;}return false;}" +
         "var last=null;function report(){if(window.__echomancerNativeMediaActive)return;var p=isPlaying();if(p!==last){last=p;try{N.setPlaying(p);}catch(e){}}}" +
