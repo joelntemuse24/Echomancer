@@ -100,6 +100,13 @@ variables before a test file loads. Do not put the credentials back.
 
 ## Ownership model — read this first
 
+Reader sessions belong to one companion family, not a web cookie. Each
+sentence uses the same pinned catalog ID and a reservation keyed by session
+and sentence index. Commit measured, audible audio once before streaming it.
+Do not put reader text in the library, logs or the shared book cache. The
+browser holds played sentences for replay; the web process only holds a
+short, private retry copy.
+
 `/auth/companion` uses browser sign-in for consent only. Set
 `COMPANION_EXTENSION_IDS` to the approved Chrome and Edge extension IDs,
 comma-separated. Empty disables new connections. Never use a wildcard.
@@ -1732,6 +1739,17 @@ R2_PUBLIC_URL=... # Optional
 NEXT_PUBLIC_APP_URL=https://your-domain.com
 STORAGE_PATH=./data/storage # Dev only — ignored when R2 is configured
 ```
+
+## Reader usage
+
+`src/lib/billing/reader-usage.ts` reserves one server-sized chunk at a time.
+Only `reserved` starts synthesis. Renew a slow call before its TTS lease
+expires. Commit valid audio with its measured seconds before delivery;
+release in `finally`, including on silence, failure or cancellation. Never
+synthesize again for `generated` or `pending`. Stable session/chunk IDs
+must identify immutable ranges, never page text or URLs. `monthlyUsage.hours`
+counts completed books and generated chunks. Active holds reduce admission
+capacity only. Propagate usage errors; never substitute zero.
 
 ## Schema
 

@@ -75,6 +75,8 @@ export function audioHoursForChars(charCount: number): number {
 }
 
 export interface UsageThisMonth {
+  /** In flight: unavailable for another generation, not charged. */
+  reservedHours?: number;
   hours: number;
 }
 

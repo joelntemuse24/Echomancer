@@ -406,3 +406,12 @@ CREATE TABLE IF NOT EXISTS companion_used_refresh (
   family_id TEXT NOT NULL REFERENCES companion_families(family_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS companion_used_family ON companion_used_refresh(family_id);
+
+CREATE TABLE IF NOT EXISTS reader_sessions (
+  id TEXT PRIMARY KEY,
+  family_id TEXT NOT NULL REFERENCES companion_families(family_id) ON DELETE CASCADE,
+  request_key TEXT NOT NULL,
+  voice_id TEXT NOT NULL,
+  stopped INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(family_id, request_key)
+);

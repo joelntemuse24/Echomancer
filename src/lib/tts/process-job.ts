@@ -367,10 +367,9 @@ import {
 } from "@/lib/turso/uploads";
 import { estimatePriceEur } from "@/lib/tts/pricing";
 
-/** How long a claim survives without a heartbeat. */
-export const LEASE_TTL_SECONDS = Number(
-  process.env.TTS_LEASE_TTL_SECONDS || "90"
-);
+import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
+
+export { LEASE_TTL_SECONDS };
 
 /**
  * Production default: Library/Player polls are read-only. The VM worker
