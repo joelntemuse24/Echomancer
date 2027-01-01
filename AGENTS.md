@@ -1782,6 +1782,10 @@ read. Use the active tab URL, never a page-supplied URL. Package
 Run `npm run test:clip-slider -- browser-pdf` with Chrome or set
 `PLAYWRIGHT_CHANNEL=msedge` for Edge.
 
+Build the unpacked MV3 reader with `npm run build:extension` before
+`npm run test:extension`. Keep credentials in trusted
+extension contexts and do not add page reads on load. See `extension/README.md`.
+
 ## Docs
 
 - `TECHNICAL_DESIGN.md` — **code-level walkthrough** of every important module

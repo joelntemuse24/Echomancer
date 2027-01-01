@@ -4251,3 +4251,17 @@ Kokoro voices; George is retired. Edge serves stored legacy books (and
 Ava/Libby until Esther is configured); Paradee serves stored Echomancer
 Andrew books only. Live deploy overrides and unverified gaps are in "How to
 read claims" at the top. Job `75944dc9` was not regenerated.*
+
+### Browser reader playback (Manifest V3)
+
+`extension/build.ts` bundles four local entry points. The content script owns
+DOM ranges and the closed shadow dock. The popup supplies toolbar actions,
+permission disclosure and account controls. The worker uses the exact identity
+callback, PKCE S256 and rotating credentials, restricts local storage to trusted
+contexts, and only supplies access tokens to the popup and offscreen document.
+One AUDIO_PLAYBACK document owns playback across navigation and service-worker
+restarts. It splits with `sentenceSpans`, POSTs the opening sentence with a
+UUID, then sends original offsets and text to `/seek` on demand. Multipart
+payloads use byte lengths, not text scanning. Only the current read retains
+clips; the queue targets one successor plus measured synthesis latency at the
+selected playback rate. See `extension/README.md` for testing and limitations.
