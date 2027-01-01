@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { isStaleCustomerId } from "@/lib/billing/polar";
+import { isDodoCustomerId } from "@/lib/billing/dodo";
 import { getBillingCustomerIdNoMigrate, getPlanIdNoMigrate } from "@/lib/billing/store";
 import { isEmailLoginConfigured } from "@/lib/auth/email-login";
 import { getUserById, isGoogleOAuthConfigured } from "@/lib/auth/google";
@@ -20,7 +20,7 @@ export type ViewerIdentity =
       image: string | null;
       /** The resolved plan id, when the reader could compute one. */
       planId?: string | null;
-      /** A stored Polar customer id stands behind this account. */
+      /** A stored Dodo customer id stands behind this account. */
       hasBillingCustomer?: boolean;
     };
 
@@ -56,7 +56,7 @@ export async function getViewerIdentity(): Promise<ViewerIdentity> {
       email: user?.email ?? null,
       image: user?.image ?? null,
       planId,
-      hasBillingCustomer: Boolean(customerId && !isStaleCustomerId(customerId)),
+      hasBillingCustomer: Boolean(customerId && isDodoCustomerId(customerId)),
     };
   } catch {
     return { signedIn: false, googleEnabled, emailEnabled };

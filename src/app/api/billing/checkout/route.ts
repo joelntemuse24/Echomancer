@@ -9,10 +9,11 @@ import {
   billingReturnOrigin,
   createBillingCheckoutUrl,
   createCustomerPortalUrl,
-  livePolarSubscription,
-  missingPolarCustomer,
+  isDodoCustomerId,
+  liveDodoSubscription,
+  missingDodoCustomer,
   PAID_PLAN_IDS,
-} from "@/lib/billing/polar";
+} from "@/lib/billing/dodo";
 
 export const runtime = "nodejs";
 
@@ -37,41 +38,28 @@ export async function POST(request: NextRequest) {
     if (!account) throw new AppError("SIGN_IN_REQUIRED", "Sign in to choose a plan.", 401);
     const origin = billingReturnOrigin();
 
-    // A user who already has a live subscription manages it in the customer
-    // portal instead of opening a second checkout.
-    let live = null;
-    try {
-      live = await livePolarSubscription(session.userId);
-    } catch (error) {
-      if (!missingPolarCustomer(error)) throw error;
-    }
-    if (live) {
-      // A live subscription was just found by external customer id, so a
-      // missing-customer error (404, or Polar's 422 "Customer does not
-      // exist.") for the stored customer id means that id is stale rather
-      // than that no customer exists: retry once by external customer id.
-      // Still missing there is the portal route's NO_BILLING_ACCOUNT, not a 502.
-      let url: string;
+    // A user who already has a live Dodo subscription manages it in the
+    // customer portal instead of opening a second checkout. Only a stored
+    // Dodo customer id can be queried; an older Polar UUID cannot.
+    if (isDodoCustomerId(account.customerId)) {
+      let live = null;
       try {
-        url = await createCustomerPortalUrl({
-          userId: session.userId,
-          customerId: account.customerId,
-          returnUrl: `${origin}/pricing`,
-        });
+        live = await liveDodoSubscription(account.customerId);
       } catch (error) {
-        if (!missingPolarCustomer(error)) throw error;
+        if (!missingDodoCustomer(error)) throw error;
+      }
+      if (live) {
         try {
-          url = await createCustomerPortalUrl({
-            userId: session.userId,
-            customerId: null,
+          const url = await createCustomerPortalUrl({
+            customerId: account.customerId,
             returnUrl: `${origin}/pricing`,
           });
-        } catch (retryError) {
-          if (missingPolarCustomer(retryError)) throw noBillingAccount();
-          throw retryError;
+          return NextResponse.json({ url });
+        } catch (error) {
+          if (missingDodoCustomer(error)) throw noBillingAccount();
+          throw error;
         }
       }
-      return NextResponse.json({ url });
     }
 
     const url = await createBillingCheckoutUrl({

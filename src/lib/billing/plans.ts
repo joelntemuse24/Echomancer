@@ -101,9 +101,20 @@ export function studioAllowed(plan: Plan): boolean {
 
 /**
  * Whether a stored subscription status still entitles (or still owes a
- * renewal attempt). Terminal statuses — canceled, incomplete_expired,
- * trial_ended, ended — are the only ones that do not.
+ * renewal attempt). Terminal statuses — Dodo's cancelled, failed, expired,
+ * plus the earlier provider's terminal values — are the only ones that do not.
  */
 export function isLiveSubscriptionStatus(status: string | null | undefined): boolean {
-  return Boolean(status && !["canceled", "incomplete_expired", "trial_ended", "ended"].includes(status));
+  return Boolean(
+    status &&
+      ![
+        "canceled",
+        "incomplete_expired",
+        "trial_ended",
+        "ended",
+        "cancelled",
+        "failed",
+        "expired",
+      ].includes(status)
+  );
 }

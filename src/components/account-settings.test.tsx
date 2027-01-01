@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe("AccountSettings billing", () => {
-  it("shows a single Manage billing portal button for a Polar customer", async () => {
+  it("shows a single Manage billing portal button for a Dodo customer", async () => {
     const request = vi.fn(async () => new Response(
       JSON.stringify({ error: "Retry Manage billing" }),
       { status: 503, headers: { "content-type": "application/json" } },
@@ -41,7 +41,7 @@ describe("AccountSettings billing", () => {
     await waitFor(() => expect(button.disabled).toBe(false));
   });
 
-  it("shows no billing button without a Polar customer", () => {
+  it("shows no billing button without a Dodo customer", () => {
     render(<AccountSettings identity={identity(false)} />);
     expect(screen.queryByRole("button", { name: "Manage billing" })).toBeNull();
   });

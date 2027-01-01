@@ -330,7 +330,7 @@ src/
   app/
     page.tsx                   # Landing upload / paste (+ homepage JSON-LD)
     layout.tsx                 # Fonts, theme, PlaybackProvider (root <audio>), root search/share metadata
-    pricing/page.tsx           # Standard / Go / Premium plans + Polar checkout
+    pricing/page.tsx           # Standard / Go / Premium plans + Dodo checkout
     about/page.tsx             # What Sonalit is, three steps, why it exists
     privacy/page.tsx           # Standard privacy policy (plain English, no vendor names)
     {pdf,epub,kindle}-to-audiobook/page.tsx # Format landing pages
@@ -367,7 +367,7 @@ src/
       jobs/[id]/bookmarks/[bookmarkId]/
       library/folders/         # List, create, rename, remove, and move books
       pronunciation/           # User-wide pronunciation entries (flag-gated)
-      billing/{checkout,portal,webhook}/  # Polar subscriptions (Go / Premium)
+      billing/{checkout,portal,webhook}/  # Dodo Payments subscriptions (Go / Premium)
       cron/process-jobs/       # Operator fallback drain (no Vercel cron configured)
       storage/[[...path]]/     # Ownership-gated file proxy
       capacity/{warm,kokoro-warm,omnivoice-warm}/  # Shared CPU / Kokoro / OmniVoice warms (cookie required)
@@ -384,7 +384,7 @@ src/
       health/
   lib/
     auth/                      # session, guard, google, authjs, email-login, playback-grant, app-handoff, …
-    billing/                   # plans, guard, store, polar, polar-events
+    billing/                   # plans, guard, store, dodo, dodo-events
     features/                  # studio.ts, studio-gate.ts (NEXT_PUBLIC_STUDIO_ENABLED)
     studio/                    # audition, prefetch
     rate-limit.ts
@@ -2780,10 +2780,10 @@ clamps the change to ±25%. `serializeJob` exposes `eta_seconds`, `eta_label` an
 (`etaLabelSuffix`) and compute no ETA of their own. Stream jobs carry no section
 ETA.
 
-### Plans & Polar billing — `src/lib/billing/`
+### Plans & Dodo Payments billing — `src/lib/billing/`
 
 Coins and per-plan clone limits were removed (#410). Subscriptions are modeled
-as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
+as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Dodo Payments:
 
 | Plan id | Monthly hours | Studio | Price |
 |---------|---------------|--------|-------|
@@ -2806,23 +2806,40 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
   deleted book's row or another book's row is not stolen. Clone section logs stay
   telemetry and are not added on top of the finished book.
 - `POST /api/billing/checkout`, `POST /api/billing/portal`, and
-  `POST /api/billing/webhook` (`src/lib/billing/polar.ts`,
-  `src/lib/billing/polar-events.ts`) handle Polar Checkout creation (the
-  signed-in user id is the Polar external customer id), customer portal
-  sessions, and subscription lifecycle webhooks (API version 2026-10;
-  delivery ids are the `webhook-id` headers, deduped in `billing_events`).
+  `POST /api/billing/webhook` (`src/lib/billing/dodo.ts`,
+  `src/lib/billing/dodo-events.ts`) use the official `dodopayments` SDK for
+  Dodo Payments Checkout creation (`metadata.user_id` is the signed-in user
+  id; `product_cart` carries the configured Go or Premium product id),
+  customer portal sessions (`/customers/{id}/customer-portal/session`), and
+  subscription lifecycle webhooks. `DODO_PAYMENTS_ENVIRONMENT` selects
+  `test_mode` or `live_mode` (unset defaults to live mode);
+  `DODO_PAYMENTS_BASE_URL` overrides the SDK base URL. Customer ids are
+  `cus_…` and subscription ids are `sub_…`; an older Polar UUID is not a Dodo
+  customer, so the pricing page offers checkout and the portal reports
+  `NO_BILLING_ACCOUNT` without calling Dodo.
+  The webhook verifies Standard Webhooks signatures directly with the
+  `standardwebhooks` package and `DODO_PAYMENTS_WEBHOOK_KEY` (missing key
+  503, bad signature 403, signed malformed JSON 400). Delivery ids are the
+  `webhook-id` headers, deduped in `billing_events`, and no Dodo API key is
+  needed for verification. Products map to plans by the configured
+  `DODO_PRODUCT_GO` / `DODO_PRODUCT_PREMIUM` ids; unknown products are
+  ignored. Dodo errors with HTTP 404 identify a missing customer; other
+  billing API errors surface as 502.
   `/pricing` shows plan cards only — a live subscriber changes plan from a
   card, and a single Manage billing link on the account page (shown only
-  when a stored Polar customer id stands behind the account) opens the
+  when a stored Dodo customer id stands behind the account) opens the
   portal for payment methods, invoices, and cancellation.
-  Snapshot ordering (`applySubscriptionState`) uses the subscription's own
-  `modified_at` as the clock in `billing_event_at` when carried, else the
-  payload timestamp: lifecycle events and their accompanying
-  `subscription.updated` can share a payload timestamp. At an equal clock a
-  lifecycle rank breaks the tie — terminal clear, then a clean active
-  snapshot (recovery/uncancel/resume), then past-due, then scheduled
-  cancellation/paused — so a same-timestamp recovery or uncancel lands and
-  a stale degraded snapshot delivered after it cannot regress it.
+  Snapshot ordering (`applySubscriptionState`) uses the payload `timestamp`
+  only. Dodo sends a `subscription.updated` beside each lifecycle event, so
+  snapshots can share one timestamp and arrive out of order. At an equal
+  timestamp a lifecycle rank breaks the tie — terminal clear, then a clean
+  active snapshot (recovery/reactivation/unpause), then payment-failure
+  hold, then scheduled cancellation/paused, then pending — so a
+  same-timestamp recovery lands and a stale degraded snapshot delivered
+  after it cannot regress it. Terminal statuses (`cancelled`, `failed`,
+  `expired`) clear the plan and retire the subscription; `paused` clears the
+  plan but keeps it resumable; `past_due`/`on_hold`/`pending` hold
+  paid-through access.
 
 ### `src/lib/tts/premium.ts`
 
@@ -3728,7 +3745,9 @@ ARTHUR_ENABLED=1 / ARTHUR_URL / ARTHUR_TOKEN     # British male Kokoro voice (st
 ARTHUR_PROSODY_RULES=1       # Opt Arthur into Prosody G on torch; unset/0 leaves him on Track 8 (Drew stays on G)
 OMNIVOICE_TTS_URL / OMNIVOICE_TOKEN              # Default clone GPU when both set
 OMNIVOICE_SECTION_QA=0       # Turns off OmniVoice post-store transcript QA
-POLAR_ACCESS_TOKEN / POLAR_WEBHOOK_SECRET / POLAR_PRODUCT_GO / POLAR_PRODUCT_PREMIUM / POLAR_SERVER
+DODO_PAYMENTS_API_KEY / DODO_PAYMENTS_WEBHOOK_KEY / DODO_PAYMENTS_ENVIRONMENT
+DODO_PRODUCT_GO / DODO_PRODUCT_PREMIUM / DODO_PAYMENTS_BASE_URL
+DODO_PAYMENTS_LOG            # optional SDK log level override
 ```
 
 ### Deploy notes
@@ -4113,7 +4132,7 @@ row per `flight_key`.
 
 *Document tracks Echomancer v2 source as of 2026-12-28 (`d790899a`, #520):
 Next.js on Vercel, Turso + R2, the pm2 take-home worker behind Caddy
-(auto-deployed from `main` via `deploy-contabo.yml`), Polar subscriptions
+(auto-deployed from `main` via `deploy-contabo.yml`), Dodo Payments subscriptions
 (Standard / Go / Premium), Library folders, flag-gated Studio
 (`NEXT_PUBLIC_STUDIO_ENABLED`, default off), the Capacitor Android app
 (`mobile/capacitor-android`, v1.0.3) and TWA asset links, Modal apps

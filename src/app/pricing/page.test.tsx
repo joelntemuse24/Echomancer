@@ -15,8 +15,9 @@ vi.mock("next/headers", () => ({ cookies: vi.fn() }));
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
 
 const USER = "user_" + "a".repeat(32);
+const DODO_CUSTOMER = "cus_live_test";
+const DODO_SUBSCRIPTION = "sub_live_test";
 const POLAR_CUSTOMER = "11111111-2222-4333-8444-555555555555";
-const POLAR_SUBSCRIPTION = "22222222-3333-4444-8555-666666666666";
 const FUTURE = Math.floor(Date.now() / 1000) + 86_400;
 const PAST = FUTURE - 2 * 86_400;
 
@@ -34,7 +35,7 @@ async function seed({
        billing_payment_failed, billing_grant_plan_id, billing_grant_renews_at)
      VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [USER, `sub-${USER}`, "ada@example.com", "Ada", plan, renewsAt, customer,
-      status ? POLAR_SUBSCRIPTION : null, status, cancelAt, Number(paymentFailed), grant, grant ? FUTURE : null],
+      status ? DODO_SUBSCRIPTION : null, status, cancelAt, Number(paymentFailed), grant, grant ? FUTURE : null],
   );
 }
 
@@ -91,7 +92,7 @@ describe("pricing", () => {
   });
 
   it("shows only plan cards, with Current plan and a plan-change portal flow for a live subscriber", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active" });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: DODO_CUSTOMER, status: "active" });
     await show();
     expect(screen.queryByRole("region", { name: "Your billing" })).toBeNull();
     expect(screen.queryByText("Your billing")).toBeNull();
@@ -104,7 +105,7 @@ describe("pricing", () => {
   });
 
   it("shows only plan cards for a subscription scheduled to cancel", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active", cancelAt: FUTURE });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: DODO_CUSTOMER, status: "active", cancelAt: FUTURE });
     await show();
     expect(screen.queryByRole("region", { name: "Your billing" })).toBeNull();
     expect(screen.queryByText(/Cancels on/)).toBeNull();
@@ -113,7 +114,7 @@ describe("pricing", () => {
   });
 
   it("keeps plan-change actions for a lapsed, live subscription", async () => {
-    await seed({ plan: "go", renewsAt: PAST, customer: POLAR_CUSTOMER, status: "past_due", paymentFailed: true });
+    await seed({ plan: "go", renewsAt: PAST, customer: DODO_CUSTOMER, status: "past_due", paymentFailed: true });
     await show();
     expect(screen.queryByRole("region", { name: "Your billing" })).toBeNull();
     expect(screen.queryByText(/Your payment failed/)).toBeNull();
@@ -123,8 +124,8 @@ describe("pricing", () => {
     expect(screen.queryByRole("button", { name: "Update payment method" })).toBeNull();
   });
 
-  it("offers checkout to a past Polar customer when stored status confirms termination", async () => {
-    await seed({ customer: POLAR_CUSTOMER, status: "canceled" });
+  it("offers checkout to a past Dodo customer when stored status confirms termination", async () => {
+    await seed({ customer: DODO_CUSTOMER, status: "cancelled" });
     await show();
     expect(screen.queryByRole("region", { name: "Your billing" })).toBeNull();
     standardCheckout();
@@ -134,8 +135,8 @@ describe("pricing", () => {
     await clickBilling("Choose Go", "/api/billing/checkout", { plan: "go" });
   });
 
-  it("treats a legacy paid row with only an old Stripe customer as having no Polar subscription", async () => {
-    await seed({ plan: "go", renewsAt: PAST, customer: "cus_legacy_live" });
+  it("treats a legacy paid row with only a Polar customer as having no Dodo subscription", async () => {
+    await seed({ plan: "go", renewsAt: PAST, customer: POLAR_CUSTOMER, status: "active" });
     await show();
     standardCheckout();
     expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
@@ -150,8 +151,8 @@ describe("pricing", () => {
     standardCheckout();
   });
 
-  it("does not offer checkout for a customer with no stored status", async () => {
-    await seed({ customer: "polar-customer-1" });
+  it("does not offer checkout for a Dodo customer with no stored status", async () => {
+    await seed({ customer: DODO_CUSTOMER });
     await show();
     expect(screen.getAllByText("Billing temporarily unavailable")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
@@ -168,8 +169,19 @@ describe("pricing", () => {
     expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
   });
 
-  it("keeps an existing Go plan with only an old Stripe customer and offers Premium through checkout", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_old_stripe" });
+  it("keeps the generic portal action for a Dodo-shaped paid row with no stored status", async () => {
+    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_legacy_live" });
+    await show();
+    expect(paidCard("Go").getByText("Current plan")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Manage subscription" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Choose Premium" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Change plan" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel subscription" })).toBeNull();
+    await clickBilling("Manage subscription", "/api/billing/portal", {});
+  });
+
+  it("keeps an existing Go plan with only a Polar customer and offers Premium through checkout", async () => {
+    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active" });
     await show();
     expect(paidCard("Go").getByText("Current plan")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
@@ -179,8 +191,8 @@ describe("pricing", () => {
     await clickBilling("Choose Premium", "/api/billing/checkout", { plan: "premium" });
   });
 
-  it("keeps a manual grant with only an old Stripe customer and offers the other plan through checkout", async () => {
-    await seed({ grant: "premium", customer: "cus_old_stripe" });
+  it("keeps a manual grant with only a Polar customer and offers the other plan through checkout", async () => {
+    await seed({ grant: "premium", customer: POLAR_CUSTOMER, status: "active" });
     await show();
     expect(paidCard("Premium").getByText("Current plan")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
@@ -191,7 +203,7 @@ describe("pricing", () => {
   });
 
   it("clears the signed-in pricing actions when the same session cookie is replaced at logout", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active" });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: DODO_CUSTOMER, status: "active" });
     const token = await signSessionToken(USER);
     setCookie(token);
     const view = render(await PricingPage());

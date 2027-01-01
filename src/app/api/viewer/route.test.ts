@@ -79,12 +79,12 @@ describe("GET /api/viewer", () => {
     expect(body.key).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  it("reports a stored Polar customer for the account billing link", async () => {
+  it("reports a stored Dodo customer for the account billing link", async () => {
     await ensureBillingSchema();
     await execute(
       `INSERT INTO users (id, google_sub, email, name, image, email_verified, billing_customer_id)
        VALUES (?, ?, ?, ?, NULL, 1, ?)`,
-      [USER, "sub-polar", "ada@example.com", "Ada", "11111111-2222-4333-8444-555555555555"]
+      [USER, "sub-dodo", "ada@example.com", "Ada", "cus_dodo_test"]
     );
     const { GET } = await import("./route");
 
@@ -96,12 +96,12 @@ describe("GET /api/viewer", () => {
     expect((await response.json()).hasBillingCustomer).toBe(true);
   });
 
-  it("does not report an old Stripe customer id as a Polar customer", async () => {
+  it("does not report a Polar customer UUID as a Dodo customer", async () => {
     await ensureBillingSchema();
     await execute(
       `INSERT INTO users (id, google_sub, email, name, image, email_verified, billing_customer_id)
        VALUES (?, ?, ?, ?, NULL, 1, ?)`,
-      [USER, "sub-stripe", "ada@example.com", "Ada", "cus_old_stripe"]
+      [USER, "sub-polar", "ada@example.com", "Ada", "11111111-2222-4333-8444-555555555555"]
     );
     const { GET } = await import("./route");
 

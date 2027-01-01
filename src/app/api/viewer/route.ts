@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { nameHintValue, parseNameHintCookie } from "@/lib/auth/auth-hint";
 import { isEmailLoginConfigured } from "@/lib/auth/email-login";
-import { isStaleCustomerId } from "@/lib/billing/polar";
+import { isDodoCustomerId } from "@/lib/billing/dodo";
 import { getBillingCustomerIdNoMigrate, getPlanIdNoMigrate } from "@/lib/billing/store";
 import { isGoogleOAuthConfigured, lookupUserById } from "@/lib/auth/google";
 import { attachNameHint, isDurableUserId, resolveSessionUserId } from "@/lib/auth/session";
@@ -63,7 +63,7 @@ export async function GET(request: NextRequest) {
       email: user?.email ?? null,
       image: user?.image ?? null,
       planId,
-      hasBillingCustomer: Boolean(customerId && !isStaleCustomerId(customerId)),
+      hasBillingCustomer: Boolean(customerId && isDodoCustomerId(customerId)),
       markup: markupAllowed(userId, user),
       key,
     });

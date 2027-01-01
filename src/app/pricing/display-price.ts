@@ -1,4 +1,4 @@
-import type { PaidPlanId } from "@/lib/billing/polar";
+import type { PaidPlanId } from "@/lib/billing/dodo";
 
 export type DisplayPrice = { amount: string; interval: string };
 

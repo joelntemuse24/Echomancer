@@ -7,8 +7,8 @@ import {
   type Plan,
   type UsageThisMonth,
 } from "@/lib/billing/plans";
-import type { SubscriptionState } from "@/lib/billing/polar-events";
-import type { PaidPlanId } from "@/lib/billing/polar";
+import type { SubscriptionState } from "@/lib/billing/dodo-events";
+import { isDodoSubscriptionId, type PaidPlanId } from "@/lib/billing/dodo";
 import { takehomeCharsThisMonth } from "@/lib/billing/usage";
 
 const BILLING_COLUMNS = {
@@ -136,7 +136,7 @@ export async function getPlanIdNoMigrate(
 /**
  * The stored billing customer id without migrating, for the same header
  * reads as `getPlanIdNoMigrate`. Callers decide whether the id names a
- * real Polar customer (`isStaleCustomerId` in `polar.ts`).
+ * real Dodo customer (`isDodoCustomerId` in `dodo.ts`).
  */
 export async function getBillingCustomerIdNoMigrate(userId: string): Promise<string | null> {
   if (!userId) return null;
@@ -197,7 +197,7 @@ export type ApplySubscriptionResult = "applied" | "duplicate" | "ignored" | "no_
 /**
  * Lifecycle rank, used only to break a tie at the same ordering clock.
  *
- * Events generated together can share one clock value (Polar sends a
+ * Events generated together can share one clock value (Dodo sends a
  * `subscription.updated` beside each lifecycle event): a past-due and its
  * active recovery, or a period-end cancellation and its uncancel, may
  * carry identical timestamps, and deliveries can arrive out of order. The
@@ -238,7 +238,7 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
       // Do not keep the delivery in the ledger: it matched no account, and
       // keeping it would make a later manual replay a "duplicate" even once
       // the account is linked. The webhook route still acknowledges the
-      // delivery with 200, so Polar will not retry it on its own.
+      // delivery with 200, so Dodo will not retry it on its own.
       await tx.execute(`DELETE FROM billing_events WHERE event_id = ?`, [state.eventId]);
       return "no_match";
     }
@@ -255,26 +255,23 @@ export async function applySubscriptionState(state: SubscriptionState): Promise<
     const differentSubscription = Boolean(
       owner.subscriptionId && owner.subscriptionId !== state.subscriptionId
     );
-    // A `sub_…` id is a leftover from the previous provider. It names no
-    // live subscription here, so a new provider's subscription replaces it
-    // instead of being refused as a switch away from a live one.
+    // Dodo subscription ids are `sub_…`; a stored id from the previous
+    // provider (a Polar UUID) names no live Dodo subscription, so a new Dodo
+    // subscription replaces it instead of being refused as a switch away from
+    // a live one.
     const legacySubscription = Boolean(
-      differentSubscription && owner.subscriptionId?.startsWith("sub_")
+      differentSubscription && !isDodoSubscriptionId(owner.subscriptionId)
     );
     const switching = differentSubscription;
     if (switching && !legacySubscription && (isLiveSubscriptionStatus(owner.status) || state.kind === "clear")) {
       return "ignored";
     }
 
-    // Order only by the payload timestamp, for every delivery. The
-    // subscription's `modified_at` is nullable in Polar's model, so a
-    // degraded snapshot carrying it and a legitimate recovery/uncancel at
-    // the same payload timestamp without it would compare different clocks
-    // if `modified_at` were used when present: the recovery's clock would
-    // read older and be dropped before the priority tie-break. Ties at the
-    // same payload timestamp are instead settled by `eventPriority` below,
-    // so mixed `modified_at` presence cannot matter. A genuinely later
-    // payload timestamp still wins outright. `billing_event_at` stores this
+    // Order only by the payload timestamp, for every delivery. Dodo sends a
+    // `subscription.updated` beside each lifecycle event, so two snapshots can
+    // share one timestamp and arrive out of order. Ties at the same payload
+    // timestamp are settled by `eventPriority` below; a genuinely later
+    // payload timestamp wins outright. `billing_event_at` stores this
     // ordering clock only.
     const eventClock = state.eventAt;
     const priority = eventPriority(state);

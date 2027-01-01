@@ -1,7 +1,7 @@
 /**
- * The webhook is the only thing that turns money into a plan, and Polar
+ * The webhook is the only thing that turns money into a plan, and Dodo
  * calls it more than once. These go through the real handler with a real
- * standard-webhooks signature, against a shared in-memory database, so the
+ * Standard Webhooks signature, against a shared in-memory database, so the
  * ordering rule and the signature wall are both exercised where they run.
  */
 
@@ -11,22 +11,21 @@ import { closeTursoClient, execute, queryOne } from "@/lib/turso";
 import { ensureBillingSchema, getBillingAccount, getPlan, getPlanIdNoMigrate } from "@/lib/billing/store";
 import { resetDatabase, buildRequest } from "@/test/harness";
 
-const SECRET = "whsec_test_webhook_secret";
-const GO_PRODUCT = "product-go-test";
-const PREMIUM_PRODUCT = "product-premium-test";
+const SECRET = `whsec_${Buffer.from("test-webhook-secret").toString("base64")}`;
+const GO_PRODUCT = "pdt_go_test";
+const PREMIUM_PRODUCT = "pdt_premium_test";
 const USER = "user_" + "a".repeat(32);
-const CUSTOMER = "polar-customer-1";
-const SUBSCRIPTION = "polar-subscription-1";
+const CUSTOMER = "cus_test_customer";
+const SUBSCRIPTION = "sub_test_subscription";
 const BASE_MS = 1_700_000_000_000;
 
 const databaseUrl = process.env.TURSO_DATABASE_URL;
 
 beforeEach(async () => {
   process.env.TURSO_DATABASE_URL = "file::memory:?cache=shared";
-  process.env.POLAR_ACCESS_TOKEN = "test-token";
-  process.env.POLAR_WEBHOOK_SECRET = SECRET;
-  process.env.POLAR_PRODUCT_GO = GO_PRODUCT;
-  process.env.POLAR_PRODUCT_PREMIUM = PREMIUM_PRODUCT;
+  process.env.DODO_PAYMENTS_WEBHOOK_KEY = SECRET;
+  process.env.DODO_PRODUCT_GO = GO_PRODUCT;
+  process.env.DODO_PRODUCT_PREMIUM = PREMIUM_PRODUCT;
   await resetDatabase();
   await ensureBillingSchema();
   await execute("DROP TRIGGER IF EXISTS fail_billing");
@@ -44,10 +43,9 @@ afterEach(async () => {
   await closeTursoClient();
   if (databaseUrl === undefined) delete process.env.TURSO_DATABASE_URL;
   else process.env.TURSO_DATABASE_URL = databaseUrl;
-  delete process.env.POLAR_ACCESS_TOKEN;
-  delete process.env.POLAR_WEBHOOK_SECRET;
-  delete process.env.POLAR_PRODUCT_GO;
-  delete process.env.POLAR_PRODUCT_PREMIUM;
+  delete process.env.DODO_PAYMENTS_WEBHOOK_KEY;
+  delete process.env.DODO_PRODUCT_GO;
+  delete process.env.DODO_PRODUCT_PREMIUM;
 });
 
 function subscriptionPayload(
@@ -57,38 +55,29 @@ function subscriptionPayload(
     product?: string;
     atMs?: number;
     periodEndMs?: number;
-    cancelAtPeriodEnd?: boolean;
-    endsAtMs?: number | null;
+    cancelAtNextBillingDate?: boolean;
     customerId?: string;
-    externalId?: string | null;
     subscriptionId?: string;
-    modifiedAtMs?: number | null;
+    userId?: string | null;
   } = {}
 ) {
   const atMs = opts.atMs ?? BASE_MS;
   const customerId = opts.customerId ?? CUSTOMER;
   return {
     type,
+    business_id: "bus_test",
     timestamp: new Date(atMs).toISOString(),
-    api_version: "2026-10",
     data: {
-      id: opts.subscriptionId ?? SUBSCRIPTION,
-      modified_at:
-        opts.modifiedAtMs == null ? null : new Date(opts.modifiedAtMs).toISOString(),
+      subscription_id: opts.subscriptionId ?? SUBSCRIPTION,
       status: opts.status ?? "active",
-      current_period_start: new Date(atMs).toISOString(),
-      current_period_end: new Date(opts.periodEndMs ?? atMs + 86_400_000).toISOString(),
-      cancel_at_period_end: opts.cancelAtPeriodEnd ?? false,
-      canceled_at: null,
-      ends_at: opts.endsAtMs == null ? null : new Date(opts.endsAtMs).toISOString(),
-      ended_at: null,
-      customer_id: customerId,
       product_id: opts.product ?? GO_PRODUCT,
-      metadata: { user_id: USER },
+      next_billing_date: new Date(opts.periodEndMs ?? atMs + 86_400_000).toISOString(),
+      cancel_at_next_billing_date: opts.cancelAtNextBillingDate ?? false,
+      metadata: opts.userId === null ? {} : { user_id: opts.userId ?? USER },
       customer: {
-        id: customerId,
-        external_id: opts.externalId === undefined ? USER : opts.externalId,
+        customer_id: customerId,
         email: "ada@example.com",
+        name: "Ada",
         metadata: {},
       },
     },
@@ -96,7 +85,8 @@ function subscriptionPayload(
 }
 
 function sign(body: string, deliveryId: string, secret: string, timestampSec: number): string {
-  const signature = createHmac("sha256", secret)
+  const key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
+  const signature = createHmac("sha256", key)
     .update(`${deliveryId}.${timestampSec}.${body}`)
     .digest("base64");
   return `v1,${signature}`;
@@ -144,7 +134,8 @@ async function planRow() {
 }
 
 describe("POST /api/billing/webhook", () => {
-  it("writes the plan and the renewal onto the account", async () => {
+  it("writes the plan and the renewal onto the account without needing an API key", async () => {
+    delete process.env.DODO_PAYMENTS_API_KEY;
     const response = await deliver(subscriptionPayload("subscription.active"));
     expect(response.status).toBe(200);
     expect(await planRow()).toMatchObject({
@@ -180,23 +171,30 @@ describe("POST /api/billing/webhook", () => {
   });
 
   it("rejects a payload signed with the wrong secret", async () => {
-    const response = await deliver(subscriptionPayload("subscription.active"), { secret: "whsec_wrong_secret" });
+    const wrong = `whsec_${Buffer.from("wrong-secret").toString("base64")}`;
+    const response = await deliver(subscriptionPayload("subscription.active"), { secret: wrong });
     expect(response.status).toBe(403);
     expect((await planRow())?.plan_id).toBeNull();
   });
 
-  it("is a 503 when the webhook secret is not configured", async () => {
-    delete process.env.POLAR_WEBHOOK_SECRET;
+  it("rejects a signed payload that is not valid JSON", async () => {
+    const response = await deliver("{not json");
+    expect(response.status).toBe(400);
+    expect((await planRow())?.plan_id).toBeNull();
+  });
+
+  it("is a 503 when the webhook key is not configured", async () => {
+    delete process.env.DODO_PAYMENTS_WEBHOOK_KEY;
     const response = await deliver(subscriptionPayload("subscription.active"));
     expect(response.status).toBe(503);
   });
 
-  it("answers 2xx for an event it does not handle, so Polar stops retrying", async () => {
+  it("answers 2xx for an event it does not handle, so Dodo stops retrying", async () => {
     const response = await deliver({
-      type: "order.paid",
+      type: "payment.succeeded",
+      business_id: "bus_test",
       timestamp: new Date(BASE_MS).toISOString(),
-      api_version: "2026-10",
-      data: { id: "order_1" },
+      data: { payment_id: "pay_1" },
     });
     expect(response.status).toBe(200);
     expect((await planRow())?.plan_id).toBeNull();
@@ -205,21 +203,21 @@ describe("POST /api/billing/webhook", () => {
   it("answers 2xx when the customer belongs to no account here", async () => {
     const response = await deliver(
       subscriptionPayload("subscription.active", {
-        customerId: "polar-customer-else",
-        externalId: "user_" + "z".repeat(32),
+        customerId: "cus_else",
+        userId: "user_" + "z".repeat(32),
       })
     );
     expect(response.status).toBe(200);
     expect((await planRow())?.plan_id).toBeNull();
   });
 
-  it("keeps access until the period end on a scheduled cancellation, then uncancels", async () => {
+  it("keeps access until the period end on a scheduled cancellation, then reactivates", async () => {
     const endMs = BASE_MS + 86_400_000;
     await deliver(subscriptionPayload("subscription.active"));
     await deliver(
-      subscriptionPayload("subscription.canceled", {
-        cancelAtPeriodEnd: true,
-        endsAtMs: endMs,
+      subscriptionPayload("subscription.updated", {
+        cancelAtNextBillingDate: true,
+        periodEndMs: endMs,
         atMs: BASE_MS + 1000,
       })
     );
@@ -230,15 +228,15 @@ describe("POST /api/billing/webhook", () => {
     expect((await getPlan(USER, endMs - 1)).id).toBe("go");
     expect((await getPlan(USER, endMs)).id).toBe("standard");
     await deliver(
-      subscriptionPayload("subscription.uncanceled", { atMs: BASE_MS + 2000 })
+      subscriptionPayload("subscription.reactivated", { cancelAtNextBillingDate: false, atMs: BASE_MS + 2000 })
     );
     expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", cancelAt: null });
   });
 
-  it("removes the plan when the subscription is revoked", async () => {
+  it("removes the plan when the subscription is cancelled", async () => {
     await deliver(subscriptionPayload("subscription.active"));
     const response = await deliver(
-      subscriptionPayload("subscription.revoked", { status: "canceled", atMs: BASE_MS + 1000 })
+      subscriptionPayload("subscription.cancelled", { status: "cancelled", atMs: BASE_MS + 1000 })
     );
     expect(response.status).toBe(200);
     expect(await planRow()).toMatchObject({
@@ -248,8 +246,23 @@ describe("POST /api/billing/webhook", () => {
     });
   });
 
+  it("clears and retires a failed subscription", async () => {
+    await deliver(subscriptionPayload("subscription.active"));
+    const response = await deliver(
+      subscriptionPayload("subscription.failed", { status: "failed", atMs: BASE_MS + 1000 })
+    );
+    expect(response.status).toBe(200);
+    expect(await planRow()).toMatchObject({
+      plan_id: null,
+      billing_status: "failed",
+      billing_payment_failed: 1,
+    });
+    await deliver(subscriptionPayload("subscription.active", { atMs: BASE_MS + 2000 }));
+    expect((await planRow())?.plan_id).toBeNull();
+  });
+
   it("does not let an older active event re-grant a revoked subscription", async () => {
-    await deliver(subscriptionPayload("subscription.revoked", { status: "canceled", atMs: BASE_MS + 2000 }));
+    await deliver(subscriptionPayload("subscription.cancelled", { status: "cancelled", atMs: BASE_MS + 2000 }));
     await deliver(subscriptionPayload("subscription.active", { atMs: BASE_MS + 1000 }));
     expect((await planRow())?.plan_id).toBeNull();
     // The retired subscription cannot be restored by a later event either.
@@ -287,7 +300,7 @@ describe("POST /api/billing/webhook", () => {
       status: "past_due", paymentFailed: true,
     });
     await deliver(
-      subscriptionPayload("subscription.active", {
+      subscriptionPayload("subscription.updated", {
         atMs,
         periodEndMs: BASE_MS + 2 * 86_400_000,
       })
@@ -305,7 +318,7 @@ describe("POST /api/billing/webhook", () => {
     const atMs = BASE_MS + 1000;
     await deliver(subscriptionPayload("subscription.active"));
     await deliver(subscriptionPayload("subscription.past_due", { status: "past_due", atMs }));
-    await deliver(subscriptionPayload("subscription.active", { atMs }));
+    await deliver(subscriptionPayload("subscription.updated", { atMs }));
     expect(await getBillingAccount(USER)).toMatchObject({ status: "active", paymentFailed: false });
     // Same timestamp, delivered after the recovery: still the stale snapshot.
     await deliver(subscriptionPayload("subscription.past_due", { status: "past_due", atMs }));
@@ -317,178 +330,86 @@ describe("POST /api/billing/webhook", () => {
     expect(await getBillingAccount(USER)).toMatchObject({ status: "active", paymentFailed: false });
   });
 
-  it("applies an uncancel delivered at the same timestamp as a period-end cancellation", async () => {
+  it("applies a reactivation delivered at the same timestamp as a period-end cancellation", async () => {
     const atMs = BASE_MS + 1000;
     const endMs = BASE_MS + 86_400_000;
     await deliver(subscriptionPayload("subscription.active"));
     await deliver(
-      subscriptionPayload("subscription.canceled", { atMs, cancelAtPeriodEnd: true, endsAtMs: endMs })
+      subscriptionPayload("subscription.updated", { atMs, cancelAtNextBillingDate: true, periodEndMs: endMs })
     );
     expect(await getBillingAccount(USER)).toMatchObject({ cancelAt: endMs / 1000 });
-    await deliver(subscriptionPayload("subscription.uncanceled", { atMs }));
+    await deliver(subscriptionPayload("subscription.reactivated", { atMs, cancelAtNextBillingDate: false }));
     expect(await getBillingAccount(USER)).toMatchObject({
       planId: "go", status: "active", cancelAt: null, paymentFailed: false,
     });
   });
 
-  it("does not let a stale period-end cancellation at the same or an older timestamp regress an uncancel", async () => {
+  it("does not let a stale period-end cancellation at the same or an older timestamp regress a reactivation", async () => {
     const atMs = BASE_MS + 1000;
     const endMs = BASE_MS + 86_400_000;
     await deliver(subscriptionPayload("subscription.active"));
     await deliver(
-      subscriptionPayload("subscription.canceled", { atMs, cancelAtPeriodEnd: true, endsAtMs: endMs })
+      subscriptionPayload("subscription.updated", { atMs, cancelAtNextBillingDate: true, periodEndMs: endMs })
     );
-    await deliver(subscriptionPayload("subscription.uncanceled", { atMs }));
+    await deliver(subscriptionPayload("subscription.reactivated", { atMs, cancelAtNextBillingDate: false }));
     expect(await getBillingAccount(USER)).toMatchObject({ cancelAt: null });
-    // Same timestamp, delivered after the uncancel: still the stale snapshot.
+    // Same timestamp, delivered after the reactivation: still the stale snapshot.
     await deliver(
-      subscriptionPayload("subscription.canceled", { atMs, cancelAtPeriodEnd: true, endsAtMs: endMs })
+      subscriptionPayload("subscription.updated", { atMs, cancelAtNextBillingDate: true, periodEndMs: endMs })
     );
     expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", cancelAt: null });
     // An older timestamp cannot regress it either.
     await deliver(
-      subscriptionPayload("subscription.canceled", {
+      subscriptionPayload("subscription.updated", {
         atMs: BASE_MS + 500,
-        cancelAtPeriodEnd: true,
-        endsAtMs: endMs,
+        cancelAtNextBillingDate: true,
+        periodEndMs: endMs,
       })
     );
     expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", cancelAt: null });
-  });
-
-  // `modified_at` is nullable in Polar's Subscription model, so ordering by
-  // it when present compares different clocks for mixed payloads: a degraded
-  // snapshot carrying `modified_at` stores a later clock than a recovery at
-  // the same payload timestamp without it, and the recovery would be dropped
-  // as older before the priority tie-break. Ordering uses the payload
-  // timestamp only; ties are settled by lifecycle priority.
-  it("applies a recovery without modified_at over a past_due carrying it at the same timestamp", async () => {
-    const atMs = BASE_MS + 1000;
-    const endSec = (BASE_MS + 86_400_000) / 1000;
-    await deliver(subscriptionPayload("subscription.active"));
-    await deliver(
-      subscriptionPayload("subscription.past_due", {
-        status: "past_due",
-        atMs,
-        modifiedAtMs: atMs + 5,
-      })
-    );
-    expect(await getBillingAccount(USER)).toMatchObject({
-      status: "past_due", paymentFailed: true, renewsAt: endSec,
-    });
-    // Same payload timestamp, no `modified_at`: the recovery must apply.
-    await deliver(
-      subscriptionPayload("subscription.active", {
-        atMs,
-        periodEndMs: BASE_MS + 2 * 86_400_000,
-      })
-    );
-    expect(await getBillingAccount(USER)).toMatchObject({
-      planId: "go",
-      renewsAt: (BASE_MS + 2 * 86_400_000) / 1000,
-      status: "active",
-      paymentFailed: false,
-      cancelAt: null,
-    });
-  });
-
-  it("does not let a stale past_due carrying modified_at regress a recovery without it at the same timestamp", async () => {
-    const atMs = BASE_MS + 1000;
-    const newEndSec = (BASE_MS + 2 * 86_400_000) / 1000;
-    await deliver(subscriptionPayload("subscription.active"));
-    // Reverse arrival order: the recovery (no `modified_at`) lands first.
-    await deliver(
-      subscriptionPayload("subscription.active", {
-        atMs,
-        periodEndMs: BASE_MS + 2 * 86_400_000,
-      })
-    );
-    expect(await getBillingAccount(USER)).toMatchObject({
-      status: "active", paymentFailed: false, renewsAt: newEndSec,
-    });
-    // The stale degraded snapshot arrives second, at the same payload
-    // timestamp but carrying `modified_at`: it must not regress the recovery.
-    await deliver(
-      subscriptionPayload("subscription.past_due", {
-        status: "past_due",
-        atMs,
-        modifiedAtMs: atMs + 5,
-      })
-    );
-    expect(await getBillingAccount(USER)).toMatchObject({
-      planId: "go", status: "active", paymentFailed: false, renewsAt: newEndSec,
-    });
-  });
-
-  it("applies an uncancel without modified_at over a period-end cancellation carrying it at the same timestamp", async () => {
-    const atMs = BASE_MS + 1000;
-    const endMs = BASE_MS + 86_400_000;
-    await deliver(subscriptionPayload("subscription.active"));
-    await deliver(
-      subscriptionPayload("subscription.canceled", {
-        atMs,
-        cancelAtPeriodEnd: true,
-        endsAtMs: endMs,
-        modifiedAtMs: atMs + 5,
-      })
-    );
-    expect(await getBillingAccount(USER)).toMatchObject({ cancelAt: endMs / 1000 });
-    // Same payload timestamp, no `modified_at`: the uncancel must apply.
-    await deliver(subscriptionPayload("subscription.uncanceled", { atMs }));
-    expect(await getBillingAccount(USER)).toMatchObject({
-      planId: "go", status: "active", cancelAt: null, paymentFailed: false,
-    });
   });
 
   it("applies a genuinely later past_due after a recovery", async () => {
     const atMs = BASE_MS + 1000;
     await deliver(subscriptionPayload("subscription.active"));
+    await deliver(subscriptionPayload("subscription.past_due", { status: "past_due", atMs }));
     await deliver(
-      subscriptionPayload("subscription.past_due", {
-        status: "past_due",
-        atMs,
-        modifiedAtMs: atMs + 5,
-      })
-    );
-    await deliver(
-      subscriptionPayload("subscription.active", {
+      subscriptionPayload("subscription.updated", {
         atMs,
         periodEndMs: BASE_MS + 2 * 86_400_000,
       })
     );
     expect(await getBillingAccount(USER)).toMatchObject({ status: "active", paymentFailed: false });
-    // A later payload timestamp wins outright, whatever `modified_at` says.
+    // A later payload timestamp wins outright.
     await deliver(
-      subscriptionPayload("subscription.past_due", {
-        status: "past_due",
-        atMs: BASE_MS + 2000,
-      })
+      subscriptionPayload("subscription.past_due", { status: "past_due", atMs: BASE_MS + 2000 })
     );
     expect(await getBillingAccount(USER)).toMatchObject({
       status: "past_due", paymentFailed: true,
     });
   });
 
-  it("removes paid access while paused and restores it on resume", async () => {
+  it("removes paid access while paused and restores it on unpause", async () => {
     await deliver(subscriptionPayload("subscription.active"));
     await deliver(subscriptionPayload("subscription.paused", { status: "paused", atMs: BASE_MS + 1000 }));
     expect(await getBillingAccount(USER)).toMatchObject({ planId: null, status: "paused" });
     expect((await getPlan(USER, BASE_MS)).id).toBe("standard");
-    await deliver(subscriptionPayload("subscription.resumed", { atMs: BASE_MS + 2000 }));
+    await deliver(subscriptionPayload("subscription.unpaused", { status: "active", atMs: BASE_MS + 2000 }));
     expect(await getBillingAccount(USER)).toMatchObject({ planId: "go", status: "active" });
   });
 
   it("ignores a subscription for a product this app does not sell", async () => {
     const response = await deliver(
-      subscriptionPayload("subscription.active", { product: "product-other-test" })
+      subscriptionPayload("subscription.active", { product: "pdt_other_test" })
     );
     expect(response.status).toBe(200);
     expect((await planRow())?.plan_id).toBeNull();
   });
 
-  it("applies a Polar subscription over a stale previous-provider customer", async () => {
+  it("applies a Dodo subscription over a stale previous-provider customer", async () => {
     await execute(
-      `UPDATE users SET billing_customer_id = 'cus_stale_old', billing_subscription_id = 'sub_stale_old',
+      `UPDATE users SET billing_customer_id = '11111111-2222-4333-8444-555555555555',
+         billing_subscription_id = '22222222-3333-4444-8555-666666666666',
          billing_status = 'active', plan_id = 'premium', plan_renews_at = ? WHERE id = ?`,
       [Math.floor(Date.now() / 1000) + 3600, USER]
     );
@@ -501,6 +422,21 @@ describe("POST /api/billing/webhook", () => {
     });
   });
 
+  it("does not let a second live Dodo subscription replace the stored one", async () => {
+    await deliver(subscriptionPayload("subscription.active"));
+    const response = await deliver(
+      subscriptionPayload("subscription.active", {
+        subscriptionId: "sub_second",
+        atMs: BASE_MS + 1000,
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await planRow()).toMatchObject({
+      plan_id: "go",
+      billing_subscription_id: SUBSCRIPTION,
+    });
+  });
+
   it("preserves a manual grant through subscription termination", async () => {
     const atSec = BASE_MS / 1000;
     await execute("UPDATE users SET plan_id = 'premium', plan_renews_at = ? WHERE id = ?", [atSec + 500, USER]);
@@ -509,7 +445,7 @@ describe("POST /api/billing/webhook", () => {
     expect((await getPlan(USER, BASE_MS)).id).toBe("premium");
     expect((await getPlan(USER, (atSec + 500) * 1000)).id).toBe("go");
     await deliver(
-      subscriptionPayload("subscription.revoked", { status: "canceled", atMs: BASE_MS + 1000 })
+      subscriptionPayload("subscription.cancelled", { status: "cancelled", atMs: BASE_MS + 1000 })
     );
     expect((await getPlan(USER, BASE_MS)).id).toBe("premium");
     expect(await getPlanIdNoMigrate(USER, BASE_MS)).toBe("premium");

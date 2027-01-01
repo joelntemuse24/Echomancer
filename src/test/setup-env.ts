@@ -41,11 +41,12 @@ process.env.STORAGE_PATH = mkdtempSync(path.join(tmpdir(), "echomancer-test-"));
 delete process.env.OPENROUTER_API_KEY;
 delete process.env.FISH_API_KEY;
 // Billing is opt-in per test; a host key must never reach the billing provider.
-delete process.env.POLAR_ACCESS_TOKEN;
-delete process.env.POLAR_WEBHOOK_SECRET;
-delete process.env.POLAR_PRODUCT_GO;
-delete process.env.POLAR_PRODUCT_PREMIUM;
-delete process.env.POLAR_SERVER;
+delete process.env.DODO_PAYMENTS_API_KEY;
+delete process.env.DODO_PAYMENTS_WEBHOOK_KEY;
+delete process.env.DODO_PAYMENTS_ENVIRONMENT;
+delete process.env.DODO_PAYMENTS_BASE_URL;
+delete process.env.DODO_PRODUCT_GO;
+delete process.env.DODO_PRODUCT_PREMIUM;
 delete process.env.MODAL_TOKEN_ID;
 delete process.env.MODAL_TOKEN_SECRET;
 delete process.env.MODAL_PROFILE;

@@ -8,9 +8,9 @@ import {
   billingApiError,
   billingReturnOrigin,
   createCustomerPortalUrl,
-  isStaleCustomerId,
-  missingPolarCustomer,
-} from "@/lib/billing/polar";
+  isDodoCustomerId,
+  missingDodoCustomer,
+} from "@/lib/billing/dodo";
 
 export const runtime = "nodejs";
 
@@ -37,32 +37,20 @@ export async function POST(request: NextRequest) {
 
     const account = await getBillingAccount(session.userId);
     if (!account) throw noBillingAccount();
+    // Dodo's portal needs a real Dodo customer id. A missing id or an older
+    // Polar UUID cannot be resolved by an external id here, so do not call
+    // Dodo with it.
+    if (!isDodoCustomerId(account.customerId)) throw noBillingAccount();
 
     try {
       const url = await createCustomerPortalUrl({
-        userId: session.userId,
         customerId: account.customerId,
         returnUrl: `${billingReturnOrigin()}/pricing`,
       });
       return NextResponse.json({ url });
     } catch (error) {
-      if (!missingPolarCustomer(error)) throw error;
-      // A stored Polar id Polar no longer has may be stale while the customer
-      // still exists by external customer id: retry once that way, as the
-      // checkout route does, before reporting no billing account. An external
-      // attempt (no stored id, or a stale `cus_…` id) has already had its try.
-      if (!account.customerId || isStaleCustomerId(account.customerId)) throw noBillingAccount();
-      try {
-        const url = await createCustomerPortalUrl({
-          userId: session.userId,
-          customerId: null,
-          returnUrl: `${billingReturnOrigin()}/pricing`,
-        });
-        return NextResponse.json({ url });
-      } catch (retryError) {
-        if (missingPolarCustomer(retryError)) throw noBillingAccount();
-        throw retryError;
-      }
+      if (missingDodoCustomer(error)) throw noBillingAccount();
+      throw error;
     }
   } catch (error) {
     return handleApiError(error instanceof SyntaxError

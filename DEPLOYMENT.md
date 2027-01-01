@@ -95,67 +95,80 @@ STORAGE_PATH=./data/storage
 R2_PUBLIC_URL=...
 ```
 
-### Subscriptions (Polar)
+### Subscriptions (Dodo Payments)
 
-Signed-in users buy Go or Premium in Polar-hosted Checkout and manage their
-subscription in the Polar customer portal. Signed webhooks sync the plan to
-their Echomancer account.
+Signed-in users buy Go or Premium in Dodo Payments-hosted Checkout and manage
+their subscription in the Dodo customer portal. Signed webhooks sync the plan
+to their Echomancer account. Checkout and portal calls use the official
+`dodopayments` Node SDK; the webhook uses the `standardwebhooks` package.
 
-#### Polar setup (sandbox and production)
+#### Dodo setup (test and live)
 
-- **Products:** create separate Go and Premium subscription products: Go €8
-  per month, Premium €16 per month. Copy each product's UUID into
-  `POLAR_PRODUCT_GO` / `POLAR_PRODUCT_PREMIUM`; leave the free Standard plan
-  in Echomancer. Set up sandbox and production independently.
-- **Checkout and portal:** set the checkout success return through the app
-  (Checkout is created server-side with the signed-in user's id as the
-  Polar external customer id). Enable the customer portal for payment
-  method updates, invoices/subscription changes, and cancellation. Pricing's
-  “Change plan” and “Manage subscription” buttons open this portal.
+- **Products:** create separate Go and Premium subscription products in Dodo:
+  Go €8 per month and Premium €16 per month. Copy each product id (`pdt_...`)
+  into `DODO_PRODUCT_GO` / `DODO_PRODUCT_PREMIUM`; leave the free Standard
+  plan in Echomancer. Set up test and live products independently.
+- **Checkout and portal:** Checkout is created server-side with the signed-in
+  user id in `metadata.user_id` and an app return URL
+  (`<origin>/dashboard?upgraded=1`). Enable the Dodo customer portal for
+  payment method updates, invoices/subscription changes, and cancellation.
+  Pricing's “Change plan” and “Manage subscription” buttons open this portal.
+  Dodo customer ids are `cus_...` and subscription ids are `sub_...`; they are
+  environment-specific.
+- **Environment:** `DODO_PAYMENTS_API_KEY` is the SDK API key for the target
+  Dodo environment. `DODO_PAYMENTS_ENVIRONMENT` is `test_mode` or `live_mode`
+  (unset defaults to live mode). `DODO_PAYMENTS_BASE_URL` is an optional API
+  base URL override.
 
 #### Vercel environment and webhooks
 
 ```bash
-POLAR_ACCESS_TOKEN=...          # Access token for the target Polar environment
-POLAR_WEBHOOK_SECRET=...        # Signing secret for this mode's endpoint
-POLAR_PRODUCT_GO=...            # Go product UUID, EUR 8/month
-POLAR_PRODUCT_PREMIUM=...       # Premium product UUID, EUR 16/month
-POLAR_SERVER=production         # "production" or "sandbox"; unset defaults to production
+DODO_PAYMENTS_API_KEY=...       # API key for the target Dodo environment
+DODO_PAYMENTS_WEBHOOK_KEY=...   # whsec_... signing key from the webhook endpoint
+DODO_PAYMENTS_ENVIRONMENT=test_mode  # or "live_mode"; unset defaults to live_mode
+DODO_PRODUCT_GO=...             # Go product id, EUR 8/month
+DODO_PRODUCT_PREMIUM=...        # Premium product id, EUR 16/month
+# DODO_PAYMENTS_BASE_URL=...    # optional API base URL override
 ```
 
-Use a consistent set of token and product IDs per environment. The webhook
-maps products to plans using the configured IDs. Keep secrets in Vercel and
-keep Preview on sandbox with separate billing data: customer IDs stored by
+Use a consistent set of API key and product ids per environment. The webhook
+maps products to plans using the configured ids. Keep secrets in Vercel and
+keep Preview on `test_mode` with separate billing data: customer ids stored by
 Echomancer are environment-specific. Set `AUTH_URL` (or
 `NEXT_PUBLIC_APP_URL`) to the deployment's canonical app origin for all
 return URLs. Local development defaults to `http://localhost:3000` when
 neither is set.
 
-Create a Polar webhook endpoint at
-`https://sonalit.io/api/billing/webhook` for Production, using webhook API
-version 2026-10, and use the target sandbox deployment's origin plus
-`/api/billing/webhook` for sandbox deliveries. Subscribe to:
+Create a Dodo webhook endpoint at
+`https://sonalit.io/api/billing/webhook` for Production and the test
+deployment's origin plus `/api/billing/webhook` for test deliveries. Subscribe
+to the subscription lifecycle events your Dodo account exposes, including
+`subscription.active`, `subscription.updated`, `subscription.renewed`,
+`subscription.past_due`, `subscription.on_hold`, `subscription.paused`,
+`subscription.unpaused`, `subscription.reactivated`, `subscription.plan_changed`,
+`subscription.cancelled`, `subscription.failed`, and `subscription.expired`.
+Dodo signs each delivery with Standard Webhooks; copy the endpoint's signing
+secret into `DODO_PAYMENTS_WEBHOOK_KEY`. Webhook verification does not need
+`DODO_PAYMENTS_API_KEY`.
 
-- `subscription.*`
-- `order.*`
-- `checkout.*`
-- `customer.*` (including `customer.state_changed`)
-
-Use each endpoint's own signing secret. Monitor delivery failures and alert
-on `[billing] NO_MATCH`: Polar can receive a 2xx even when an event could
-not be applied to an account. Correct the customer-to-user mapping and
-resend an unmatched event from Polar; the app does not mark it as processed.
+Monitor delivery failures and alert on `[billing] NO_MATCH`: Dodo can receive
+a 2xx even when an event could not be applied to an account. Correct the
+customer-to-user mapping and resend an unmatched event from Dodo; the app
+does not mark it as processed. A missing webhook key answers 503, a bad
+signature 403, and signed malformed JSON 400.
 
 Before cutover, check the records of any known manual grants on accounts
 with previous customer, subscription, or event history. If a grant is
 independently confirmed, record its plan and expiry in
 `billing_grant_plan_id` and `billing_grant_renews_at` after the billing
 schema is initialized. Do not infer manual grants from billing-owned plan
-fields alone.
+fields alone. A stored Polar UUID is not a Dodo customer id; the pricing page
+offers Dodo checkout and the portal reports `NO_BILLING_ACCOUNT` rather than
+calling Dodo with it.
 
-#### Post-merge QA (sandbox)
+#### Post-merge QA (test mode)
 
-1. On a sandbox-configured deployment of the merged build, sign in with a
+1. On a test-mode-configured deployment of the merged build, sign in with a
    test account. Start Checkout from `/pricing`, back out, and confirm the
    account stays on Standard. Complete a new test Checkout and confirm the
    return to the dashboard, successful webhook delivery, and the plan and
@@ -165,23 +178,23 @@ fields alone.
    Echomancer. Cancel and check that access returns to Standard when the
    subscription ends.
 3. Exercise an authentication-required payment and a failed renewal with
-   sandbox test payment methods. Check retry/recovery behavior and confirm
-   a failed initial payment grants no paid access. Review webhook
-   deliveries and billing logs.
+   Dodo test payment methods. Check retry/recovery behavior and confirm a
+   failed initial payment grants no paid access. Review webhook deliveries
+   and billing logs.
 
 #### Manual go-live (Joel only)
 
-1. Activate the Polar organization, finish verification, and confirm payout
-   bank details and payout settings. Set up the live products, portal, and
-   webhook as above.
-2. Switch only the Vercel **Production** Polar environment values
-   (`POLAR_SERVER=production` with the live token, products, and webhook
-   secret) and redeploy the same build. Keep Preview on sandbox. Use a
-   fresh live billing account for the smoke test so stored sandbox customer
-   IDs do not carry over.
+1. Activate the Dodo Payments business, finish verification, and confirm
+   payout bank details and payout settings. Set up the live products, portal,
+   and webhook as above.
+2. Switch only the Vercel **Production** Dodo environment values
+   (`DODO_PAYMENTS_ENVIRONMENT=live_mode` with the live API key, products,
+   and webhook secret) and redeploy the same build. Keep Preview on
+   `test_mode`. Use a fresh live billing account for the smoke test so stored
+   test customer ids do not carry over.
 3. Joel alone makes a real purchase and verifies the receipt, invoice,
    webhook, and plan in Echomancer. Joel then cancels the smoke-test
-   subscription to stop renewals and issues the refund in Polar.
+   subscription to stop renewals and issues the refund in Dodo Payments.
 
 ## Sessions
 
