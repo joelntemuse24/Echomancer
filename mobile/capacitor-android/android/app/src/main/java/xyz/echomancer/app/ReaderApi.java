@@ -19,7 +19,7 @@ import okhttp3.Response;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-final class ReaderApi {
+final class ReaderApi implements ReaderStream.Transport {
     static final String ORIGIN = "https://sonalit.io";
     static final String CALLBACK = ORIGIN + "/auth/companion/android-return";
     private static final String CLIENT = "xyz.echomancer.app";
@@ -136,11 +136,11 @@ final class ReaderApi {
         install(token(new JSONObject().put("grantType", "refresh_token").put("refreshToken", refresh)));
     }
 
-    Call call(String path, String method, JSONObject body, boolean prefix) throws IOException, JSONException {
+    @Override public Call call(String path, String method, JSONObject body, boolean prefix) throws IOException, JSONException {
         return HTTP.newCall(makeRequest("/api/reader/" + path, method, body, currentAccess(), prefix));
     }
 
-    synchronized void rejected(Call failed) {
+    @Override public synchronized void rejected(Call failed) {
         String sent = failed.request().header("Authorization");
         if (sent != null && sent.equals("Bearer " + access)) clear();
     }

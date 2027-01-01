@@ -15,7 +15,12 @@ final class ReaderStream {
         void session(String voice);
         void audio(int sentence, int start, int end, double duration, byte[] bytes) throws IOException;
     }
-    private final ReaderApi api;
+    interface Transport {
+        Call call(String path, String method, JSONObject body, boolean prefix) throws Exception;
+        void rejected(Call call);
+    }
+
+    private final Transport api;
     private final String key = UUID.randomUUID().toString();
     private String text;
     private List<ReaderPieces.Span> pieces;
@@ -26,7 +31,7 @@ final class ReaderStream {
     private int offset;
     private String proof;
 
-    ReaderStream(ReaderApi api, String text) {
+    ReaderStream(Transport api, String text) {
         this.api = api;
         this.text = text;
         pieces = ReaderPieces.split(text);
