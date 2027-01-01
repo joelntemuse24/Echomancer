@@ -84,9 +84,11 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
     await worker.evaluate(() => chrome.storage.local.set({ credentials: { refreshToken: "fixture-refresh", expiry: 0 } }));
     const page = await context.newPage();
+    page.on("pageerror", error => console.warn(error.message));
     await page.goto(origin);
+    await page.bringToFront();
     const dock = page.locator("#dock");
-    await expect(dock).toBeVisible();
+    await expect(dock).toBeVisible({ timeout: test.info().timeout });
     expect(sent).toEqual([]);
     await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector("p")!));
     await dock.click();

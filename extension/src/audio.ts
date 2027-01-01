@@ -1,4 +1,4 @@
-import { sentenceSpans } from "../../src/lib/player/read-along";
+import { readerPieceSpans } from "../../src/lib/reader/pieces";
 import { assignPlaybackRate } from "../../src/lib/player/playback-speed";
 import { installMediaSessionActions } from "../../src/lib/player/media-session";
 import { parts } from "./multipart";
@@ -33,7 +33,7 @@ class Read {
   lastPage = 0;
 
   constructor(public source: Source) {
-    this.spans = sentenceSpans(source.text);
+    this.spans = readerPieceSpans(source.text);
     this.audio.onended = () => this.jump(1);
     this.audio.ontimeupdate = () => this.fill();
     this.audio.onplaying = () => {
@@ -117,7 +117,7 @@ class Read {
         this.lastPage = page.value.page;
         const offset = this.source.text.length + 2;
         this.source.text += "\n\n" + page.value.text;
-        for (const span of sentenceSpans(page.value.text)) {
+        for (const span of readerPieceSpans(page.value.text)) {
           this.spans.push({ start: span.start + offset, end: span.end + offset });
         }
       }
