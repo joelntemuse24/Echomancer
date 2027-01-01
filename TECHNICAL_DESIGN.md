@@ -2810,7 +2810,15 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe:
   `src/lib/billing/stripe-events.ts`) handle Stripe Checkout creation,
   customer portal sessions, and subscription lifecycle webhooks. Checkout
   stores a Stripe customer (`cus_…`) before opening a session and reuses one
-  checkout attempt per reservation; the webhook verifies Stripe's signature,
+  checkout attempt per reservation. A stored customer with no live stored
+  status (including a paid row with no status and a customer left by an
+  abandoned Checkout) is offered Checkout again; Checkout reuses that Stripe
+  customer and redirects to the portal when Stripe reports a live
+  subscription. Clearing a missing or previous-provider customer moves an
+  existing plan into empty grant columns before the customer row is reset
+  (ending at the earlier of renewal and scheduled cancellation), so opening
+  Checkout or the portal does not erase an existing entitlement; the webhook
+  verifies Stripe's signature,
   ignores other-mode events, deduplicates event ids in `billing_events`, and
   maps the configured price ids to plans. Handled events are
   `checkout.session.completed`, `customer.subscription.created|updated|deleted|paused|resumed`,

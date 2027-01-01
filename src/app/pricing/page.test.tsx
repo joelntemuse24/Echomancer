@@ -150,12 +150,28 @@ describe("pricing", () => {
     standardCheckout();
   });
 
-  it("does not offer checkout for a Stripe customer with no stored status", async () => {
+  it("offers checkout to a Stripe customer with no subscription, such as after abandoned checkout", async () => {
     await seed({ customer: "cus_no_status" });
     await show();
-    expect(screen.getAllByText("Billing temporarily unavailable")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Choose Go" })).toBeNull();
+    standardCheckout();
+    expect(screen.queryByText("Billing temporarily unavailable")).toBeNull();
+    await clickBilling("Choose Go", "/api/billing/checkout", { plan: "go" });
+  });
+
+  it("offers checkout instead of the portal for a legacy plan with no Stripe customer", async () => {
+    await seed({ plan: "go", renewsAt: FUTURE, customer: null });
+    await show();
+    expect(paidCard("Go").getByText("Current plan")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    await clickBilling("Choose Premium", "/api/billing/checkout", { plan: "premium" });
+  });
+
+  it("offers checkout for a legacy paid row with a Stripe customer and no stored status", async () => {
+    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_old_stripe" });
+    await show();
+    expect(paidCard("Go").getByText("Current plan")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    await clickBilling("Choose Premium", "/api/billing/checkout", { plan: "premium" });
   });
 
   it("uses effective manual-grant entitlements and keeps checkout separate from the portal", async () => {
