@@ -4274,7 +4274,11 @@ read claims" at the top. Job `75944dc9` was not regenerated.*
 
 ### Browser reader playback (Manifest V3)
 
-`extension/build.ts` bundles four local entry points. The content script owns
+`extension/build.ts` bundles four UI/runtime entry points and the local PDF
+worker. On an explicit PDF request the service worker gets the active tab URL,
+checks file access and passes it only to the offscreen document. Page one (or
+the requested page) begins playback before the next page is requested.
+The content script owns
 DOM ranges and the closed shadow dock. The popup supplies toolbar actions,
 permission disclosure and account controls. The worker uses the exact identity
 callback, PKCE S256 and rotating credentials, restricts local storage to trusted
