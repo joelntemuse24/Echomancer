@@ -24,7 +24,7 @@ const response = (bytes = audio) => new Response(Uint8Array.from(bytes), {
   headers: { "content-type": "audio/mpeg", "x-audio-duration-seconds": "1.5" },
 });
 const worker = vi.fn<typeof fetch>();
-let headers: { authorization: string };
+let headers: { authorization: string; "X-Reader-Delivery"?: string };
 async function connect(owner: string) {
   const code = await issueCode({ ...binding, userId: owner, challenge: computePkceChallenge(verifier) });
   const tokens = await exchangeCode({ ...binding, code, verifier });
@@ -56,7 +56,7 @@ beforeEach(async () => {
     vi.stubEnv(`${voice}_TOKEN`, "test");
   }
   await execute("INSERT INTO users (id, google_sub) VALUES (?, 'a'), (?, 'b')", [userId, SIGNED_IN_B]);
-  headers = await connect(userId);
+  headers = { ...await connect(userId), "X-Reader-Delivery": "prefix" };
   vi.stubGlobal("fetch", worker.mockReset().mockImplementation(async () => response()));
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
@@ -365,4 +365,94 @@ it("marks a replayed prefix final if the released suffix no longer fits", async 
   expect(audioEvents(raw)).toMatchObject([{ start: 0, end: 2, more: false }]);
   expect(raw).toContain("quota_reached");
   expect(worker).toHaveBeenCalledTimes(2);
+});
+
+it("keeps legacy POST and seek single-part, even on a retry of an opted-in request", async () => {
+  const legacy = { authorization: headers.authorization };
+  const key = randomUUID();
+  const post = () => postWithHeaders(legacy, key);
+  const raw = await (await post()).text();
+  expect(audioEvents(raw)).toMatchObject([{ more: false, end: 5 }]);
+  expect(audioEvents(raw)[0]).not.toHaveProperty("resumeToken");
+  expect(audioEvents(await (await next(sessionId(raw), legacy)).text())).toMatchObject([{ more: false, end: 12 }]);
+  for (const [, init] of worker.mock.calls) expect(new Headers(init!.headers).has("x-reader-delivery")).toBe(false);
+  worker.mockResolvedValueOnce(prefix("2"));
+  const unexpected = await (await postWithHeaders(legacy, randomUUID())).text();
+  expect(audioEvents(unexpected)).toHaveLength(0);
+  expect(unexpected).toContain('"type":"failed"');
+  const multipartKey = randomUUID();
+  worker.mockResolvedValueOnce(prefix("2"));
+  expect(audioEvents(await (await start("Hello", multipartKey)).text())).toHaveLength(2);
+  expect(audioEvents(await (await postWithHeaders(legacy, multipartKey)).text())).toHaveLength(0);
+  expect(worker).toHaveBeenCalledTimes(5);
+});
+
+async function postWithHeaders(auth: typeof headers, idempotencyKey: string) {
+  return POST(await buildRequest(path, { headers: auth, body: { text: "Hello", idempotencyKey } }));
+}
+
+async function interruptedRead() {
+  const body = { start: 17, text: "A\u{1F600} next word", sentenceIndex: 0 };
+  worker.mockResolvedValueOnce(prefix("4")).mockResolvedValueOnce(prefix("5")).mockRejectedValueOnce(new Error("lost"));
+  const raw = await (await POST(await buildRequest(path, { headers, body: { ...body, idempotencyKey: randomUUID() } }))).text();
+  const id = sessionId(raw);
+  const events = audioEvents(raw);
+  expect(events).toMatchObject([{ more: true, end: 21, resumeToken: expect.any(String) },
+    { more: true, end: 26, resumeToken: expect.any(String) }]);
+  await execute("UPDATE reader_prefix_retries SET expires_at = 0");
+  await store.sweepReaderRetries();
+  expect(await query("SELECT * FROM reader_prefix_retries")).toHaveLength(0);
+  const resume = async (overrides: Record<string, unknown> = {}, auth = headers) =>
+    seek(await buildRequest(`${path}/${id}/seek`, { headers: auth,
+      body: { ...body, resumeOffset: 9, resumeToken: events[1].resumeToken, ...overrides },
+    }), routeParams({ id }));
+  return { resume, events };
+}
+
+it("resumes after swept prefixes using the original UTF-16 text and proof, charging only the missing suffix", async () => {
+  const { resume } = await interruptedRead();
+  for (let i = 0; i < 2; i++) {
+    const raw = await (await resume()).text();
+    expect(audioEvents(raw)).toMatchObject([{ start: 26, end: 30, more: false, sequence: 2 }]);
+    expect(raw).toContain('"type":"completed"');
+  }
+  expect(worker).toHaveBeenCalledTimes(4);
+  expect(JSON.parse(String(worker.mock.calls[3]![1]!.body)).text).toBe("word");
+  expect(await monthlyUsage(userId)).toEqual({ hours: audioHoursForChars(13) });
+});
+
+it("rejects mismatched proofs and missing committed ranges before claiming a suffix", async () => {
+  const { resume, events } = await interruptedRead();
+  for (const resumeOffset of [undefined, 0, -1, 2, 4, 8, 9.5, 10, 13, 14]) {
+    expect((await resume({ resumeOffset })).status).toBe(400);
+  }
+  for (const overrides of [{ resumeToken: undefined }, { resumeToken: events[0].resumeToken },
+    { resumeToken: events[1].resumeToken + "x" }, { start: 18 }, { sentenceIndex: 1 }, { text: "different content" }]) {
+    expect((await resume(overrides)).status).toBe(400);
+  }
+  expect((await resume({}, { authorization: headers.authorization })).status).toBe(400);
+  expect((await resume({}, { ...headers, ...await connect(userId) })).status).toBe(404);
+  await execute("DELETE FROM usage_logs WHERE chars_processed = 4 AND action = 'reader_generated'");
+  expect((await resume()).status).toBe(400);
+  expect(worker).toHaveBeenCalledTimes(3);
+  expect(await query("SELECT id FROM usage_logs WHERE action = 'reader_reserved'")).toHaveLength(0);
+});
+
+it.each([0, 2])("limits a proven resume to the remaining %i source units", async remaining => {
+  const { resume } = await interruptedRead();
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 9 - remaining });
+  const raw = await (await resume()).text();
+  expect(raw).toContain('"type":"quota_reached"');
+  expect(audioEvents(raw)).toMatchObject(remaining ? [{ start: 26, end: 28, more: false }] : []);
+  expect(worker).toHaveBeenCalledTimes(remaining ? 4 : 3);
+});
+
+it("keeps the signed original admission even when more hours become available", async () => {
+  await recordTakehomeUsage({ userId, jobId: "book", charsProcessed: PLANS.standard.monthlyHours! * CHARS_PER_AUDIO_HOUR - 11 });
+  const { resume } = await interruptedRead();
+  await execute("UPDATE users SET plan_id = 'premium', plan_renews_at = unixepoch() + 3600 WHERE id = ?", [userId]);
+  const raw = await (await resume()).text();
+  expect(audioEvents(raw)).toMatchObject([{ start: 26, end: 28, more: false }]);
+  expect(raw).toContain('"type":"quota_reached"');
+  expect(JSON.parse(String(worker.mock.calls[3]![1]!.body)).text).toBe("wo");
 });

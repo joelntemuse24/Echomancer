@@ -638,7 +638,10 @@ preparing the two sides preserves the full spoken script. If there is no safe
 cut, render the full input using normal provider splitting. No text is dropped.
 Without the request header, existing whole-sentence delivery is unchanged.
 
-The web caller opts in on every request, including suffixes:
+Clients opt in with `X-Reader-Delivery: prefix` on both session creation and
+seek. Only then does the web tier forward that header on each worker pull.
+Legacy calls receive one MP3 and never receive a partial multipart replay.
+For opted-in calls:
 
 - Reserve the quota-fitting original text as before. Validate `N` as a positive
   integer no larger than the submitted length, not inside a surrogate pair.
@@ -668,6 +671,17 @@ completion and interruption refresh the chain's two-minute reconnect window.
 `sequence` orders parts within one response only. Identify each range across
 responses by session, sentence index and its absolute source offset.
 The same expiry sweep and session/family deletion cover both retry tables.
+
+A client that buffered a `more: true` part can seek after the retry bytes
+expire. Keep its opaque `resumeToken` with the audio. POST the full original
+`text`, `start`, `sentenceIndex`, plus `resumeOffset` (part end minus the
+original start, in UTF-16 units) and `resumeToken` together. The token signs
+the authenticated family, account, session, index, original fingerprint,
+committed boundary and admitted length. The server verifies continuous
+`reader_generated` rows from zero through that exact boundary before skipping
+any audio. Invalid proofs return 400. This does not extend audio retention.
+The suffix still needs admission; zero remaining capacity sends `quota_reached`
+without another audio part or worker call.
 
 Treat the input as deliberate selection text: do not apply book furniture,
 link or affiliation removal. Validate each final MP3 by decoding mono PCM with

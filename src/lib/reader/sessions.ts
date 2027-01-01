@@ -9,12 +9,16 @@ import { getCatalogVoice } from "@/lib/tts/catalog";
 import { LEASE_TTL_SECONDS } from "@/lib/tts/lease-ttl";
 import { readerStream, type ReaderAudio } from "./multipart";
 import { trackReaderCall } from "./active";
-import { commitAudio, findSession, fingerprint, markStopped, openSession, readerChunkId, retainPrefixes, retryAudio } from "./session-store";
+import { commitAudio, findSession, fingerprint, markStopped, openSession, readerChunkId, retainPrefixes, retryAudio, signReaderResume, verifyReaderResume } from "./session-store";
 import { ReaderVoiceUnavailable, requestReaderAudio } from "./worker-client";
 
 const sentence = z.object({ text: z.string().refine((s) => !!s.trim()), start: z.number().int().nonnegative().default(0) });
 const first = sentence.extend({ idempotencyKey: z.string().uuid(), sentenceIndex: z.literal(0).default(0) }).strict();
-const seek = sentence.extend({ sentenceIndex: z.number().int().nonnegative() }).strict();
+const seek = sentence.extend({
+  sentenceIndex: z.number().int().nonnegative(),
+  resumeOffset: z.number().int().positive().optional(),
+  resumeToken: z.string().min(1).optional(),
+}).strict();
 // Same admission budget as /api/tts/live, per account and only on new reads.
 const allowStart = createRateLimiter("reader-start", 20, 60_000, { onError: "closed" });
 // A seek is also the normal next sentence, including at 2x. Use the existing
@@ -43,9 +47,14 @@ export async function readSentence(request: NextRequest, id?: string) {
     const client = await authenticateCompanion(request);
     if (!client) return unauthorized();
     const { userId } = client;
+    const prefix = request.headers.get("x-reader-delivery") === "prefix";
     const input = (id === undefined ? first : seek).safeParse(await jsonBody(request));
     if (!input.success) return reply({ error: "Select some text to read." }, 400);
     const { sentenceIndex, start, text } = input.data;
+    const resumeOffset = "resumeOffset" in input.data ? input.data.resumeOffset : undefined;
+    const token = "resumeToken" in input.data ? input.data.resumeToken : undefined;
+    const invalidResume = () => reply({ error: "Invalid sentence resume point." }, 400);
+    if ((resumeOffset !== undefined || token !== undefined) && (!prefix || !resumeOffset || !token)) return invalidResume();
     const allowed = id === undefined ? allowStart : allowSeek;
     if (!(await allowed(userId))) return reply({ error: "Try again shortly." }, 429);
     const session = "idempotencyKey" in input.data && typeof input.data.idempotencyKey === "string"
@@ -57,18 +66,22 @@ export async function readSentence(request: NextRequest, id?: string) {
     if (!voice) return reply({ error: "Choose another reading voice.", settingsUrl: "/dashboard/voice" }, 409);
     const sessionId = session.id;
     const key = { ...client, sessionId, index: sentenceIndex, digest: fingerprint(sessionId, sentenceIndex, start, text) };
+    const resume = resumeOffset && token ? await verifyReaderResume(key, resumeOffset, token, text) : null;
+    if (resumeOffset && !resume) return invalidResume();
     return readerStream(request, sessionId, voice.displayName, async (emit, signal) => {
       const quota = () => emit({ type: "quota_reached", code: "PLAN_HOURS_EXHAUSTED", error: "Monthly hours used up. See /pricing." });
       const cancelled = () => emit({ type: "cancelled", code: "CANCELLED", error: "Reading stopped." });
-      let offset = 0;
-      let sequence = sentenceIndex;
-      let admitted = text.length;
+      let offset = resumeOffset ?? 0;
+      let sequence = sentenceIndex + (resume?.parts ?? 0);
+      let admitted = resume?.admitted ?? text.length;
       const send = (take: ReaderAudio, chars: number) => {
         signal.throwIfAborted();
         const from = offset;
         offset += chars;
         emit({ type: "audio", sentenceIndex, sequence: sequence++, start: start + from, end: start + offset,
-          more: offset < admitted, mimeType: take.mimeType, durationSeconds: take.durationSeconds }, take.audio);
+          more: offset < admitted,
+          ...(offset < admitted ? { resumeToken: signReaderResume(key, offset, admitted) } : {}),
+          mimeType: take.mimeType, durationSeconds: take.durationSeconds }, take.audio);
       };
       const finish = () => admitted < text.length ? quota() : emit({ type: "completed" });
       const reserve = async (from: number) => {
@@ -83,13 +96,13 @@ export async function readSentence(request: NextRequest, id?: string) {
         }
         return result;
       };
-      let hold = await reserve(0);
+      let hold = await reserve(offset);
       // Follow committed ranges in order. A live suffix lease is pending; a
       // released or expired one can be reclaimed without paying for the head.
       if (hold.status === "refused") return quota();
       while (hold.status === "generated") {
         const cached = await retryAudio(key, offset);
-        if (!cached) return emit({ type: "failed", code: "ALREADY_GENERATED", error: "Replay the buffered sentence." });
+        if (!cached || (!prefix && cached.chars < cached.admitted)) return emit({ type: "failed", code: "ALREADY_GENERATED", error: "Replay the buffered sentence." });
         admitted = cached.admitted;
         const end = offset + cached.chars;
         if (end === admitted) {
@@ -138,7 +151,7 @@ export async function readSentence(request: NextRequest, id?: string) {
           abort.throwIfAborted();
           await checkSession();
           abort.throwIfAborted();
-          const take = await requestReaderAudio(userId, session.voice_id, text.slice(offset, admitted), abort);
+          const take = await requestReaderAudio(userId, session.voice_id, text.slice(offset, admitted), abort, prefix);
           abort.throwIfAborted();
           const charged = await commitAudio(key, reservation, take, offset, take.sourceEnd, admitted);
           if (!charged || abort.aborted) return cancelled();

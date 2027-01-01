@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { PLAYBACK_GRANT_TTL_MS } from "@/lib/auth/playback-grant";
 import { getSessionSecret } from "@/lib/auth/session";
 import { executeBatch, getTursoClient, queryOne } from "@/lib/turso";
@@ -142,6 +142,38 @@ export type SentenceKey = ReaderClient & { sessionId: string; index: number; dig
 // Offset zero retains the original key, including for pre-prefix deliveries.
 export function readerChunkId(index: number, offset: number) {
   return offset === 0 ? String(index) : `${index}:${offset}`;
+}
+
+// Only the admitted length needs to travel with the MAC. All other fields
+// come from the authenticated seek and its original (unsliced) sentence.
+export function signReaderResume(key: SentenceKey, offset: number, admitted: number) {
+  const signature = createHmac("sha256", getSessionSecret()).update(JSON.stringify([
+    "reader-resume-v1", key.userId, key.familyId, key.sessionId, key.index, key.digest, offset, admitted,
+  ])).digest("base64url");
+  return `${admitted.toString(36)}~${signature}`;
+}
+
+export async function verifyReaderResume(key: SentenceKey, offset: number, token: string, text: string) {
+  const admitted = Number.parseInt(token.split("~", 1)[0]!, 36);
+  if (!Number.isSafeInteger(admitted) || admitted > text.length || offset <= 0 || offset >= admitted ||
+      /[\uD800-\uDBFF]/.test(text[offset - 1]!) && /[\uDC00-\uDFFF]/.test(text[offset]!)) return null;
+  const expected = Buffer.from(signReaderResume(key, offset, admitted));
+  const supplied = Buffer.from(token);
+  if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return null;
+
+  // Follow indexed ledger keys from zero, not a sum: a gap, a live hold, or
+  // a charge ending past the requested boundary cannot authorize a skip.
+  const row = await queryOne<{ parts: number }>(`WITH RECURSIVE paid(pos, parts) AS (
+      VALUES (0, 0)
+      UNION ALL
+      SELECT paid.pos + u.chars_processed, paid.parts + 1 FROM paid
+      JOIN usage_logs u ON u.user_id = ? AND u.reader_key = json_array(?,
+        CASE WHEN paid.pos = 0 THEN ? ELSE ? || ':' || paid.pos END)
+      WHERE u.action = 'reader_generated' AND u.chars_processed > 0 AND paid.pos < ?
+    ) SELECT parts FROM paid WHERE pos = ? AND EXISTS (SELECT 1 ${liveSession} AND s.stopped = 0)`,
+    [key.userId, key.sessionId, String(key.index), String(key.index), offset, offset,
+      key.sessionId, key.familyId, key.userId]);
+  return row && { admitted, parts: row.parts };
 }
 
 export async function retryAudio(key: SentenceKey, offset: number) {

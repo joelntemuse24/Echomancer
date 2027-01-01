@@ -4,13 +4,14 @@ import type { ReaderAudio } from "./multipart";
 
 export class ReaderVoiceUnavailable extends Error {}
 
-export async function requestReaderAudio(userId: string, catalogVoiceId: string, text: string, signal: AbortSignal): Promise<ReaderAudio & { sourceEnd: number }> {
+export async function requestReaderAudio(userId: string, catalogVoiceId: string, text: string, signal: AbortSignal, prefix: boolean): Promise<ReaderAudio & { sourceEnd: number }> {
   const url = takehomeWorkerUrl();
   const secret = takehomeWorkerSecret();
   if (!url || !secret) throw new Error("Reader worker unavailable");
   const response = await fetch(`${url}/reader/synthesize`, {
     method: "POST", redirect: "error", cache: "no-store", signal,
-    headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json", "X-Reader-Delivery": "prefix" },
+    headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json",
+      ...(prefix ? { "X-Reader-Delivery": "prefix" } : {}) },
     body: JSON.stringify({ userId, catalogVoiceId, text }),
   });
   if (!response.ok && response.headers.get("content-type")?.startsWith("application/json")) {
@@ -29,7 +30,7 @@ export async function requestReaderAudio(userId: string, catalogVoiceId: string,
   const count = response.headers.get("x-reader-source-end");
   const sourceEnd = count === null ? text.length : Number(count);
   if ((count !== null && !/^[1-9]\d*$/.test(count)) || !Number.isSafeInteger(sourceEnd) ||
-      sourceEnd > text.length || !text.slice(0, sourceEnd).trim() ||
+      (!prefix && sourceEnd !== text.length) || sourceEnd > text.length || !text.slice(0, sourceEnd).trim() ||
       (sourceEnd < text.length && (!text.slice(sourceEnd).trim() ||
         /[\uD800-\uDBFF]/.test(text[sourceEnd - 1]!) && /[\uDC00-\uDFFF]/.test(text[sourceEnd]!)))) {
     await response.body?.cancel();

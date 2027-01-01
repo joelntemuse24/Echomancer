@@ -127,10 +127,12 @@ in both web and extension; dispatch each source range independently. Never
 run selections through book cleanup. Check decoded MP3 samples for silence
 without replacing the provider's mastered bytes.
 
-The web caller sends `X-Reader-Delivery: prefix` and commits each returned
+Only forward `X-Reader-Delivery: prefix` on explicit client opt-in. Commit each
 `X-Reader-Source-End` range and private retry bytes before playback. Keep the
 suffix held and emit `more: true` until the last admitted range. Reconnect
-from the original sentence and replay committed offsets before resuming.
+with the original sentence and replay committed offsets, or seek with the
+relative `resumeOffset` and `resumeToken` from the last buffered prefix.
+Verify the signed boundary and continuous generated ledger before skipping.
 Never count pronunciation-expanded characters or charge the entire input for
 the first prefix. See TECHNICAL_DESIGN.md.
 
