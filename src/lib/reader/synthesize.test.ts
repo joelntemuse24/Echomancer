@@ -119,15 +119,15 @@ describe("reader sentences", () => {
     expect(await queryOne("SELECT action FROM usage_logs LIMIT 1")).toBeFalsy();
   }, 60_000);
 
-  it("does not need whitespace between expanded terms to deliver the first take", async () => {
+  it.each([",", "|", "+", "\u3001"])("delivers one prefix for expanded terms separated by %s", async (separator) => {
     const spoken = "explanation ".repeat(9).trim();
     await upsertPronunciationEntry({ userId, phrase: "X", spoken });
-    const text = "X,".repeat(60) + "X";
+    const text = `X${separator}`.repeat(60) + "X";
     const result = await synthesizeReaderPrefix({
       userId, catalogVoiceId: "drew", text, signal: new AbortController().signal,
     });
     expect(result.sourceEnd).toBeLessThan(text.length);
-    expect(text[result.sourceEnd - 1]).toBe(",");
+    expect(text[result.sourceEnd - 1]).toBe(separator);
     expect(mocks.stock).toHaveBeenCalledTimes(1);
     expect(mocks.stock.mock.calls[0]![0].text).toBe(text.slice(0, result.sourceEnd).replaceAll("X", spoken));
   });

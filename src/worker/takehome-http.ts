@@ -22,7 +22,9 @@ export interface RouteTakehomeWorkerInput {
   bodyText?: string;
   loop: TakehomeWorkerLoop;
   startedAt: number;
-  /** Node extract children, separate from Whole-book `inflight`. */
+  /** Reader requests count for deployment idleness, never book admission. */
+  readerInflight?: number;
+  /** Node extract children are reported separately. */
   extractInflight?: number;
   ready?: () => Promise<boolean>;
   acceptJob?: (
@@ -134,7 +136,7 @@ export async function routeTakehomeWorkerRequest(
     return json(200, {
       ok: true,
       service: "echomancer-takehome",
-      inflight: input.loop.inflightCount,
+      inflight: input.loop.inflightCount + (input.readerInflight ?? 0),
       concurrency: input.loop.concurrency,
       uptimeSec: Math.floor((Date.now() - input.startedAt) / 1000),
       clipProvider: process.env.APIFY_TOKEN?.trim() ? "apify" : null,
@@ -147,7 +149,7 @@ export async function routeTakehomeWorkerRequest(
     return json(ready ? 200 : 503, {
       ok: ready,
       service: "echomancer-takehome",
-      inflight: input.loop.inflightCount,
+      inflight: input.loop.inflightCount + (input.readerInflight ?? 0),
     });
   }
 

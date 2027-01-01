@@ -5,7 +5,35 @@ import { AppError } from "@/lib/errors";
 import { synthesizeReaderPrefix, synthesizeReaderSentence } from "@/lib/reader/synthesize";
 import { authorizeWorkerRequest } from "@/worker/auth";
 
-export async function handleReaderSynthesis(req: IncomingMessage, res: ServerResponse) {
+/** Separate from book slots: shutdown must also wait for disconnected calls
+ * whose provider is still unwinding after cancellation. */
+export class ReaderActivity {
+  private count = 0;
+  private draining = false;
+  private resolveIdle!: () => void;
+  private readonly idle = new Promise<void>(resolve => { this.resolveIdle = resolve; });
+
+  get inflight() { return this.count; }
+
+  admit() {
+    if (this.draining) return false;
+    this.count++;
+    return true;
+  }
+
+  release() {
+    this.count--;
+    if (this.draining && !this.count) this.resolveIdle();
+  }
+
+  drain() {
+    this.draining = true;
+    if (!this.count) this.resolveIdle();
+    return this.idle;
+  }
+}
+
+export async function handleReaderSynthesis(req: IncomingMessage, res: ServerResponse, readers: ReaderActivity) {
   res.setHeader("cache-control", "private, no-store");
   function fail(status: number, code: string) {
     if (res.destroyed) return;
@@ -19,6 +47,7 @@ export async function handleReaderSynthesis(req: IncomingMessage, res: ServerRes
     internalSecret: first(req.headers["x-internal-secret"]),
   })) return fail(401, "UNAUTHORIZED");
 
+  if (!readers.admit()) return fail(503, "WORKER_DRAINING");
   const controller = new AbortController();
   const cancel = () => controller.abort();
   res.once("close", cancel);
@@ -66,5 +95,18 @@ export async function handleReaderSynthesis(req: IncomingMessage, res: ServerRes
     fail(502, "SYNTHESIS_FAILED");
   } finally {
     res.off("close", cancel);
+    // res.end() can return before a large MP3 has flushed to the socket.
+    if (res.writableEnded && !res.writableFinished && !res.destroyed) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          res.off("finish", done);
+          res.off("close", done);
+          resolve();
+        };
+        res.once("finish", done);
+        res.once("close", done);
+      });
+    }
+    readers.release();
   }
 }
