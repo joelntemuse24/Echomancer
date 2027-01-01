@@ -68,11 +68,17 @@ async function setup() {
     await chrome.tabs.sendMessage(tab!.id!, { capture: "page" });
     window.close();
   };
-  const connected = !!(await chrome.storage.local.get("credentials")).credentials;
+  let connected = !!(await chrome.storage.local.get("credentials")).credentials;
   auth.textContent = connected ? "Disconnect" : "Connect to Sonalit";
   auth.onclick = async () => {
     auth.disabled = true;
-    if (await send(connected ? "disconnect" : "connect")) location.reload();
+    const result = await send(connected ? "disconnect" : "connect");
+    if (connected && !result?.revoked && !(await chrome.storage.local.get("credentials")).credentials) {
+      connected = false;
+      auth.textContent = "Connect to Sonalit";
+      auth.disabled = false;
+      info.textContent = "Disconnected on this device. Remote revocation was not confirmed. Remove this connection in Sonalit Account.";
+    } else if (result) location.reload();
     else {
       info.textContent = "Connection could not be changed. Try again.";
       auth.disabled = false;

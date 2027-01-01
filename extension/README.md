@@ -43,9 +43,16 @@ File access is optional: enable Allow access to file URLs in extension
 settings for local PDFs. If the document cannot be opened, the upload link
 opens Sonalit; it does not transfer the PDF automatically.
 
-The offscreen document owns the active text and in-memory audio clips. The
-worker keeps a current-sentence snapshot in session storage for new tabs, not
-a durable library. Stop or replacement drops the clips and sends DELETE when
-the session ID is known. Browser shutdown or eviction of a silent offscreen
-document can interrupt an extended pause; server-side cleanup must not depend
-on receiving DELETE. The client expects one complete audio payload per sentence.
+The offscreen document owns playback. During a read it checkpoints the source,
+session, position and individual audio clips in extension IndexedDB, encrypted
+with a per-read key held only in trusted browser-session memory. The next
+control after silent-document eviction reopens the player and reuses the clips.
+Stop, replacement and disconnect clear this checkpoint. Browser restart loses
+the key; startup also clears orphaned ciphertext. No permanent offline library.
+The server must still clean up sessions if DELETE cannot be delivered.
+
+Tabs receive an opaque read ID, not text or a title. A visible source or an
+explicitly expanded player requests details; a hidden page clears the display.
+Disconnect removes local credentials before any remote call. If revocation
+cannot be confirmed, remove the connection from Sonalit Account when online.
+The client expects one complete audio payload per sentence.

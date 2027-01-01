@@ -4307,3 +4307,13 @@ UUID, then sends original offsets and text to `/seek` on demand. Multipart
 payloads use byte lengths, not text scanning. Only the current read retains
 clips; the queue targets one successor plus measured synthesis latency at the
 selected playback rate. See `extension/README.md` for testing and limitations.
+
+On pause, the extension saves the sentence index and element playhead before
+publishing paused state. `checkpoint.ts` keeps only the current read in
+extension-origin IndexedDB, using Web Crypto AES-GCM with a fresh IV per
+record and a session-only key. The offscreen document rebuilds the source,
+voice, server session, playback rate and clips on its first command after
+eviction. The worker broadcasts only an opaque ID. Content scripts request
+text only while visible and discard stale responses on visibility changes.
+Disconnect invalidates earlier rotations and clears credentials locally before
+attempting remote revocation; failure is disclosed in the popup.
