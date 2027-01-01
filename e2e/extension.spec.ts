@@ -1,0 +1,239 @@
+import { chromium, expect as assertion, test } from "@playwright/test";
+import { createServer } from "node:http";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+const expect = assertion.configure({ timeout: 30000 });
+
+function wav() {
+  const samples = 8000 * 20;
+  const bytes = Buffer.alloc(44 + 2 * samples);
+  bytes.write("RIFF");
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20);
+  bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8000, 24);
+  bytes.writeUInt32LE(16000, 28);
+  bytes.writeUInt16LE(2, 32);
+  bytes.writeUInt16LE(16, 34);
+  bytes.write("data", 36);
+  bytes.writeUInt32LE(samples * 2, 40);
+  for (let i = 0; i < samples; i++) bytes.writeInt16LE(Math.sin(i / 4) * 1000, 44 + 2 * i);
+  return bytes;
+}
+
+test("unpacked reader: explicit capture, cache, navigation, stop and site preferences", async () => {
+  test.setTimeout(180000);
+  const sent: string[] = [];
+  let opening: Promise<void> | undefined;
+  const server = createServer(async (req, res) => {
+    if (!req.url?.startsWith("/api/")) {
+      res.setHeader("Content-Type", "text/html");
+      return res.end("<title>Fixture</title><main><p>Only. Next sentence.</p></main>");
+    }
+    if (req.url === "/api/auth/companion/token") {
+      let data = "";
+      for await (const chunk of req) data += chunk;
+      if (JSON.parse(data).refreshToken !== "fixture-refresh" || req.headers.cookie) return res.writeHead(401).end();
+      return res.end(JSON.stringify({ accessToken: "mock", refreshToken: "rotated", expiresIn: 900 }));
+    }
+    if (req.headers.authorization !== "Bearer mock" || req.headers.cookie) return res.writeHead(401).end();
+    if (req.url === "/api/reader/me") return res.end(JSON.stringify({ voice: "Arthur", remainingHours: 3 }));
+    if (req.url === "/api/reader/connection") return req.socket.destroy();
+    if (req.method === "DELETE") { sent.push("stop"); return res.end(); }
+    let body = "";
+    for await (const data of req) body += data;
+    const { text, sentenceIndex = 0 } = JSON.parse(body);
+    sent.push(text);
+    if (sentenceIndex === 0) await opening;
+    res.setHeader("Content-Type", 'multipart/mixed; boundary="mock"');
+    function part(value: object) {
+      const binary = Buffer.isBuffer(value);
+      const bytes = binary ? value : Buffer.from(JSON.stringify(value));
+      res.write(`--mock\r\nContent-Type: ${binary ? "audio/wav" : "application/json"}\r\nContent-Length: ${bytes.length}\r\n\r\n`);
+      res.write(bytes);
+      res.write("\r\n");
+    }
+    part({ type: "session", sessionId: "fixture", voice: "Arthur" });
+    part({ type: "audio", sentenceIndex, mimeType: "audio/wav", durationSeconds: 20 });
+    part(wav());
+    part({ type: "completed" });
+    res.end("--mock--\r\n");
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw Error();
+  const origin = `http://127.0.0.1:${address.port}`;
+  const dir = mkdtempSync(join(tmpdir(), "sonalit-"));
+  cpSync("extension/dist", dir, { recursive: true });
+  // Inspect the test copy only. Production uses a closed root and fixed HTTPS origin.
+  for (const entry of ["audio", "worker", "content", "popup"]) {
+    const path = join(dir, entry + ".js");
+    const clock = entry === "audio" ? `const NativeAudio = Audio;
+      window.Audio = class extends NativeAudio { constructor() { super(); globalThis.player = this; } };
+      const setAction = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+      const actions = {};
+      navigator.mediaSession.setActionHandler = (name, fn) => { actions[name] = fn; setAction(name, fn); };
+      chrome.runtime.onMessage.addListener((message, sender, reply) => {
+        if (message.media) { actions[message.media]({}); reply(true); }
+        if (message.clock) reply(globalThis.player?.currentTime ?? 0);
+      });` : "";
+    writeFileSync(path, clock + readFileSync(path, "utf8").replaceAll("https://sonalit.io", origin).replace('mode: "closed"', 'mode: "open"'));
+  }
+  const context = await chromium.launchPersistentContext("", { channel: "chromium", headless: true,
+    args: [`--load-extension=${dir}`, `--disable-extensions-except=${dir}`] });
+  try {
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    await worker.evaluate(() => chrome.storage.local.set({ credentials: { refreshToken: "fixture-refresh", expiry: 0 } }));
+    const other = await context.newPage();
+    await other.goto(origin + "/other");
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.bringToFront();
+    const dock = page.locator("#dock");
+    await expect(dock).toBeVisible();
+    expect(sent).toEqual([]);
+    await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector("p")!));
+    await dock.click();
+    await expect(page.locator("#voice")).toHaveText("Arthur");
+    await expect.poll(() => sent).toEqual(["Only.", "Next sentence."]);
+    await expect(page.locator("[role=status]")).toBeEmpty();
+    expect(await page.evaluate(() => document.querySelector("main")!.innerHTML)).toBe("<p>Only. Next sentence.</p>");
+    const clock = () => worker.evaluate(() => chrome.runtime.sendMessage({ clock: true }));
+    await expect.poll(clock).toBeGreaterThan(1);
+    await page.locator("#toggle").click();
+    await expect(page.locator("#toggle")).toHaveText("Play");
+    const getCursor = () => worker.evaluate(async () => (await chrome.storage.session.get("state")).state as { time: number; paused: boolean });
+    const paused = await getCursor();
+    expect(paused.paused).toBe(true);
+    expect(paused.time).toBeGreaterThan(0);
+    await expect(other.locator("#sentence")).toBeEmpty();
+    await expect(other.locator("strong")).not.toHaveText("Selected text");
+    await other.bringToFront();
+    await expect(page.locator("#sentence")).toBeEmpty();
+    await expect(other.locator("#sentence")).toBeEmpty();
+    await other.locator("#dock").click();
+    await expect(other.locator("#sentence")).toHaveText("Only.");
+    await page.bringToFront();
+    await expect(other.locator("#sentence")).toBeEmpty();
+    await expect(page.locator("#sentence")).toHaveText("Only.");
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await page.locator("#toggle").click();
+    await expect(page.locator("#toggle")).toHaveText("Pause");
+    await expect(page.locator("[role=status]")).toBeEmpty();
+    expect(await clock()).toBeGreaterThanOrEqual(paused.time - 0.01);
+    await page.locator("select").selectOption("2");
+    await page.locator("#next").click();
+    await expect(page.locator("#sentence")).toHaveText("Next sentence.");
+    await page.locator("#prev").click();
+    await expect(page.locator("#sentence")).toHaveText("Only.");
+    await page.goto(origin + "/next");
+    await expect(page.locator("#sentence")).toBeEmpty();
+    await dock.click();
+    await expect(page.locator("#sentence")).toHaveText("Only.");
+    await page.locator("#stop").click();
+    await expect.poll(() => sent).toEqual(["Only.", "Next sentence.", "stop"]);
+    await dock.dragTo(page.locator("main p"), { targetPosition: { x: 20, y: 5 } });
+    await expect.poll(async () => (await dock.boundingBox())?.x).toBeLessThan(10);
+    await page.locator("#menu").click();
+    await page.locator("#site").click();
+    await expect(dock).toHaveCount(0);
+    await page.reload();
+    await expect.poll(() => worker.evaluate(async () => (await chrome.storage.local.get("hidden")).hidden)).toEqual(["127.0.0.1"]);
+    const popup = await context.newPage();
+    // The toolbar popup is an extension tab in headless Chromium. Point its
+    // active-tab lookup at the hidden fixture, keeping real extension messaging.
+    const tabId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url)!.id!, page.url());
+    await popup.addInitScript(id => {
+      chrome.tabs.query = (async () => [await chrome.tabs.get(id)]) as typeof chrome.tabs.query;
+    }, tabId);
+    await popup.goto(worker.url().replace("worker.js", "popup.html"));
+    await expect(popup.locator("#status")).toContainText("Arthur");
+    let release!: () => void;
+    opening = new Promise(resolve => { release = resolve; });
+    const before = sent.length;
+    await popup.locator("#read").click();
+    await expect(popup.locator("#sentence")).toHaveText("Fixture");
+    await expect.poll(() => sent.slice(before)).toEqual(["Fixture"]);
+    await popup.locator('[data-command="next"]').click();
+    await expect(popup.locator("#sentence")).toHaveText("Only.");
+    await worker.evaluate(() => chrome.runtime.sendMessage({ media: "nexttrack" }));
+    await expect(popup.locator("#sentence")).toHaveText("Next sentence.");
+    await popup.locator('[data-command="toggle"]').click();
+    await expect(popup.locator('[data-command="toggle"]')).toHaveText("Play");
+    release();
+    await popup.reload();
+    await expect(popup.locator('[data-command="toggle"]')).toHaveText("Play");
+    await popup.locator('[data-command="toggle"]').click();
+    await expect.poll(() => sent.slice(before)).toEqual(["Fixture", "Next sentence."]);
+    await expect.poll(clock).toBeGreaterThan(0);
+    await expect(popup.locator("#now")).toContainText("Arthur");
+    await expect(popup.locator("#sentence")).toHaveText("Next sentence.");
+    await popup.locator("#speed").selectOption("1");
+    await expect.poll(() => worker.evaluate(async () => (await chrome.storage.local.get("speed")).speed)).toBe(1);
+    await page.bringToFront();
+    await expect(dock).toHaveCount(0);
+    expect(await page.evaluate(() => CSS.highlights.size)).toBe(0);
+    await popup.bringToFront();
+    await popup.locator('[data-command="stop"]').click();
+    await expect(popup.locator("#player")).toBeHidden();
+    await popup.locator("#restore").click();
+    await expect(dock).toBeVisible();
+    const clean = () => worker.evaluate(async () => {
+      const { state, recoveryKey } = await chrome.storage.session.get(["state", "recoveryKey"]);
+      const db = await new Promise<IDBDatabase>(resolve => {
+        const open = indexedDB.open("reader");
+        open.onsuccess = () => resolve(open.result);
+      });
+      const count = await new Promise<number>(resolve => {
+        const query = db.transaction("current").objectStore("current").count();
+        query.onsuccess = () => resolve(query.result);
+      });
+      db.close();
+      return !state && !recoveryKey && count === 0;
+    });
+    await expect.poll(clean).toBe(true);
+    await page.bringToFront();
+    await dock.click();
+    await expect(page.locator("#voice")).toHaveText("Arthur");
+    await expect.poll(() => sent.at(-1)).toBe("Only.");
+    await page.locator("#next").click();
+    await expect.poll(() => sent.at(-1)).toBe("Next sentence.");
+    const firstKey = await worker.evaluate(() => chrome.storage.session.get("recoveryKey"));
+    await page.evaluate(() => {
+      const range = document.createRange();
+      const text = document.querySelector("main p")!.firstChild!;
+      range.setStart(text, 0);
+      range.setEnd(text, 4);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+    });
+    await worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      await chrome.tabs.sendMessage(tab.id!, { capture: "selection" });
+    });
+    await expect(page.locator("#sentence")).toHaveText("Only");
+    await expect(page.locator("#voice")).toHaveText("Arthur");
+    expect(await worker.evaluate(() => chrome.storage.session.get("recoveryKey"))).not.toEqual(firstKey);
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await popup.bringToFront();
+    await popup.locator("#auth").click();
+    await expect(popup.locator("#status")).toContainText("Remote revocation was not confirmed");
+    expect(await worker.evaluate(() => chrome.storage.local.get("credentials"))).toEqual({});
+    await expect.poll(clean).toBe(true);
+    await worker.evaluate(() => chrome.storage.local.set({ credentials: { accessToken: "mock", refreshToken: "invalid", expiry: Date.now() + 60000 } }));
+    await popup.reload();
+    await expect(popup.locator("#status")).toContainText("Arthur");
+    await worker.evaluate(() => chrome.storage.local.set({ credentials: { refreshToken: "invalid", expiry: 0 } }));
+    await popup.locator("#auth").click();
+    await expect(popup.locator("#status")).toContainText("Remote revocation was not confirmed");
+    expect(await worker.evaluate(() => chrome.storage.local.get("credentials"))).toEqual({});
+  } finally {
+    await context.close();
+    server.close();
+    rmSync(dir, { force: true, recursive: true });
+  }
+});

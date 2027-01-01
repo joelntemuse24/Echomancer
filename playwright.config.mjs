@@ -2,7 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "e2e",
-  testIgnore: "**/name-hint-flicker.spec.ts",
+  testIgnore: ["**/name-hint-flicker.spec.ts", "**/extension.spec.ts"],
   timeout: 30_000,
   expect: { timeout: 5_000 },
   use: {
