@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReadingVoiceSetting } from "@/components/reading-voice-setting";
 import { resetScreenCache } from "@/lib/nav/screen-cache";
-import { readStockVoicePick, writeStockVoicePick } from "@/lib/stock-voice-pick";
+import { pendingVoiceImport, readStockVoicePick, writeStockVoicePick } from "@/lib/stock-voice-pick";
 
 function viewer(id: string, signedIn = true) {
   return { key: createHash("sha256").update(id).digest("hex").slice(0, 16), signedIn };
@@ -132,4 +132,62 @@ it("does not retry a rejected legacy clone or silently switch to Drew on refocus
   await screen.findByText(/saved clone is unavailable/);
   expect(control().value).toBe("");
   expect(api).toHaveBeenCalledTimes(3);
+});
+
+it.each(["arthur", "clone:one"])("retries a pending %s only for its original account", async (id) => {
+  writeStockVoicePick({ catalogVoiceId: id, delivery: "standard" });
+  api.mockResolvedValueOnce(reply(null))
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValueOnce(reply("drew", "user_b"))
+    .mockResolvedValueOnce(reply(null))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(reply(null))
+    .mockResolvedValueOnce(reply(id));
+  const view = render(<ReadingVoiceSetting />);
+  await screen.findByRole("alert");
+  expect(readStockVoicePick()).toBeNull();
+
+  expect(pendingVoiceImport(session.key)).toBe(id);
+  // B replaces the shared browser pick. A's import must survive separately.
+  session = viewer("user_b");
+  view.rerender(<ReadingVoiceSetting />);
+  await waitFor(() => expect(control().value).toBe("drew"));
+  view.unmount();
+  session = viewer("user_a");
+  render(<ReadingVoiceSetting />);
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByText("Try again"));
+  await waitFor(() => expect(control().value).toBe(id));
+  const put = [{ userId: "user_a", catalogVoiceId: id, onlyIfUnset: true }];
+  expect(api.mock.calls).toEqual([["GET"], put, ["GET"], ["GET"], put, ["GET"], put]);
+  expect(readStockVoicePick(undefined, session.key)?.catalogVoiceId).toBe(id);
+  expect(pendingVoiceImport(session.key)).toBeNull();
+});
+
+it("accepts a server pick made while an import was offline without replaying the PUT", async () => {
+  legacy();
+  api.mockResolvedValueOnce(reply(null))
+    .mockResolvedValueOnce(new Response(null, { status: 502 }))
+    .mockResolvedValueOnce(reply("clone:one"));
+  render(<ReadingVoiceSetting />);
+  await screen.findByRole("alert");
+  fireEvent(window, new Event("online"));
+  await waitFor(() => expect(control().value).toBe("clone:one"));
+  expect(pendingVoiceImport(session.key)).toBeNull();
+  expect(api.mock.calls).toEqual([
+    ["GET"], [{ userId: "user_a", catalogVoiceId: "arthur", onlyIfUnset: true }], ["GET"],
+  ]);
+});
+
+it("cancels an offline legacy import when the user explicitly picks another voice", async () => {
+  legacy();
+  api.mockResolvedValueOnce(reply(null))
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValueOnce(reply("clone:one"));
+  render(<ReadingVoiceSetting />);
+  await screen.findByRole("alert");
+  fireEvent.change(control(), { target: { value: "clone:one" } });
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  expect(pendingVoiceImport(session.key)).toBeNull();
+  expect(api).toHaveBeenLastCalledWith({ userId: "user_a", catalogVoiceId: "clone:one", onlyIfUnset: false });
 });

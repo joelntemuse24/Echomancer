@@ -1,11 +1,27 @@
 "use client";
 
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useViewerSnapshot } from "@/components/viewer-identity";
 import { SIGN_IN } from "@/lib/ux-copy";
 
 type Status = "idle" | "sending" | "sent";
 
+// The existing auth channel and focus handler only trigger a fresh /api/viewer
+// read. Neither the emailed link nor a message carries the extension request.
+function ResumeCompanion({ email, next }: { email: string; next: string }) {
+  const viewer = useViewerSnapshot();
+  const router = useRouter();
+  useEffect(() => {
+    if (viewer?.signedIn && viewer.email?.toLowerCase() === email.trim().toLowerCase()) {
+      router.replace(next);
+    }
+  }, [viewer, email, next, router]);
+  return null;
+}
+
 export function EmailSignInForm({ next }: { next: string }) {
+  const companion = next.startsWith("/auth/companion?");
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -19,7 +35,7 @@ export function EmailSignInForm({ next }: { next: string }) {
       const response = await fetch("/api/auth/email", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email, next }),
+        body: JSON.stringify({ email, next: companion ? "/sign-in/companion-return" : next }),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => null)) as {
@@ -39,6 +55,7 @@ export function EmailSignInForm({ next }: { next: string }) {
   if (status === "sent") {
     return (
       <div className="space-y-4" role="status">
+        {companion && <ResumeCompanion email={email} next={next} />}
         <p className="text-foreground">{SIGN_IN.sentTitle}</p>
         <p className="text-sm text-muted-foreground">{SIGN_IN.sentBody}</p>
         <button
@@ -66,6 +83,7 @@ export function EmailSignInForm({ next }: { next: string }) {
           autoComplete="email"
           autoCapitalize="none"
           spellCheck={false}
+          disabled={status === "sending"}
           value={email}
           onChange={(event) => setEmail(event.target.value)}
           placeholder={SIGN_IN.emailPlaceholder}
