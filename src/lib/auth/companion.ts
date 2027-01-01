@@ -8,6 +8,7 @@ import {
 } from "@/lib/auth/app-handoff";
 import { EMAIL_LOGIN_TTL_SECONDS } from "@/lib/auth/email-login";
 import { isDurableUserId, sessionCookieOptions } from "@/lib/auth/session";
+import { cancelLocalFamily } from "@/lib/reader/active";
 import { execute, executeBatch, getTursoClient, query, queryOne } from "@/lib/turso";
 
 // Companion-only grants: never accepted as a web session or Android handoff.
@@ -133,10 +134,10 @@ export async function rotateRefresh(refreshToken: string) {
   const tokens = credentials();
   // One write transaction serializes all contenders. A second use sees the
   // first rotation's history and deletes the family, including its new pair.
-  const [, , rotated] = await executeBatch([
+  const [revoked, , rotated] = await executeBatch([
     {
       sql: `DELETE FROM companion_families WHERE family_id =
-              (SELECT family_id FROM companion_used_refresh WHERE refresh_hash = ?)`,
+              (SELECT family_id FROM companion_used_refresh WHERE refresh_hash = ?) RETURNING family_id`,
       args: [previous],
     },
     {
@@ -152,6 +153,7 @@ export async function rotateRefresh(refreshToken: string) {
       args: [hash(tokens.accessToken), now + tokens.expiresIn * 1000, hash(tokens.refreshToken), previous, now],
     },
   ]);
+  for (const row of revoked!.rows) cancelLocalFamily(String(row.family_id));
   return rotated?.rowsAffected === 1 ? tokens : null;
 }
 
@@ -180,5 +182,6 @@ export async function listCompanions(userId: string) {
 
 export async function revokeCompanion(userId: string, familyId: string): Promise<void> {
   await ensureTables();
-  await execute(`DELETE FROM companion_families WHERE user_id = ? AND family_id = ?`, [userId, familyId]);
+  const result = await execute(`DELETE FROM companion_families WHERE user_id = ? AND family_id = ?`, [userId, familyId]);
+  if (result.rowsAffected) cancelLocalFamily(familyId);
 }
