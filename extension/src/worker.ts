@@ -39,17 +39,45 @@ runtime.onInstalled.addListener(({ reason }) => {
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "read" && tab?.id !== undefined) void send(tab.id, { capture: "selection" });
 });
-async function readPdf(tab: chrome.tabs.Tab) {
-  if (!tab.url || !/^(https?|file):/.test(tab.url)) return false;
-  const fileAccess = !tab.url.startsWith("file:") || await chrome.extension.isAllowedFileSchemeAccess();
-  const { speed = 1 } = await local.get<{ speed?: number }>("speed");
-  return player("pdf", { url: tab.url, fileAccess, key: crypto.randomUUID(), id: crypto.randomUUID(), title: "PDF", speed });
+async function target(tab: chrome.tabs.Tab) {
+  if (tab.id === undefined || !tab.url || !/^(https?|file):/.test(tab.url)) return null;
+  const { hostname, pathname } = new URL(tab.url);
+  if (["chromewebstore.google.com", "microsoftedge.microsoft.com"].includes(hostname) ||
+      (hostname === "chrome.google.com" && pathname.startsWith("/webstore"))) return null;
+  const probe = await send(tab.id, { probe: true });
+  if (probe && !probe.pdf) return { kind: "page", hidden: probe.hidden };
+  if (tab.url.startsWith("file:") && !/\.pdf$/i.test(pathname)) return null;
+  return { kind: "pdf", hidden: true };
 }
 
-chrome.commands.onCommand.addListener((name, tab) => {
+// Keep the address out of session state. A reload changes documentId even at the same URL.
+async function readPdf(tab: chrome.tabs.Tab, retry?: { id: string; binding: string }) {
+  if (tab.id === undefined || !tab.url || !tab.active || tab.pendingUrl) return false;
+  const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+  if (!frame?.documentId || frame.url !== tab.url) return false;
+  const identity = JSON.stringify([tab.id, frame.documentId, tab.url]);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+  const binding = btoa(String.fromCharCode(...new Uint8Array(hash)));
+  if (retry && binding !== retry.binding) return false;
+  const fileAccess = !tab.url.startsWith("file:") || await chrome.extension.isAllowedFileSchemeAccess();
+  const { speed = 1 } = await local.get<{ speed?: number }>("speed");
+  return player("pdf", { url: tab.url, fileAccess, binding, retryId: retry?.id,
+    key: crypto.randomUUID(), id: crypto.randomUUID(), title: "PDF", speed });
+}
+
+async function retryRead(id: unknown) {
+  const { state } = await session.get<{ state?: { id: string; pdfBinding?: string } }>("state");
+  if (!state || state.id !== id) return false;
+  if (!state.pdfBinding) return player("retry", { id });
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return !!tab && readPdf(tab, { id: state.id, binding: state.pdfBinding });
+}
+
+chrome.commands.onCommand.addListener(async (name, tab) => {
   if (name !== "read" || tab?.id === undefined) return;
-  if (tab.url && /\.pdf(?:[?#]|$)/i.test(tab.url)) void readPdf(tab);
-  else void send(tab.id, { capture: "page" });
+  const source = await target(tab);
+  if (source?.kind === "pdf") await readPdf(tab);
+  else if (source) await send(tab.id, { capture: "page" });
 });
 
 async function handle(message: Record<string, unknown>, sender: chrome.runtime.MessageSender) {
@@ -57,19 +85,28 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
   const { action, value } = message;
   const popup = sender.url === runtime.getURL("popup.html");
   const audio = sender.url === audioUrl;
+  if (popup && action === "target") {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab && tab.id === message.tabId ? target(tab) : null;
+  }
   if (popup && action === "pdf") {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || tab.id !== message.tabId) return false;
+    if (!tab || tab.id !== message.tabId || (await target(tab))?.kind !== "pdf") return false;
     return readPdf(tab);
   }
   if (popup && action === "speed" && typeof value === "number" && PLAYBACK_SPEED_PRESETS.includes(value)) {
     await local.set({ speed: value });
     return player("speed", { speed: value });
   }
-  if (popup && typeof action === "string" && ["previous", "next", "toggle", "stop", "retry"].includes(action)) {
+  if (popup && action === "retry") return retryRead(message.id);
+  if (popup && typeof action === "string" && ["previous", "next", "toggle", "stop"].includes(action)) {
     return player(action);
   }
   if (action === "token" && (audio || popup)) return token(typeof message.rejected === "string" ? message.rejected : undefined);
+  if (audio && action === "confirmRetry") {
+    const { state } = await session.get<{ state?: { id: string } }>("state");
+    return state?.id === message.id;
+  }
   if (audio && action === "recoveryKey") {
     if (!message.create) return (await session.get("recoveryKey")).recoveryKey;
     const recoveryKey = Array.from(crypto.getRandomValues(new Uint8Array(32)));
@@ -113,7 +150,7 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     if (!state || state.id !== message.id || blocked || !sender.tab?.active || sender.tab.discarded) return null;
     const { sourceDocument } = await session.get<{ sourceDocument?: { id: string; document: string } }>("sourceDocument");
     const source = sourceDocument?.id === state.id && sender.documentId === sourceDocument.document;
-    if (message.expanded === true || source) return state;
+    if (message.expanded === true || source) return { ...state, pdfBinding: undefined };
     return null;
   }
   if (action === "position" && typeof value === "number" && value >= 0 && value <= 1 && typeof message.left === "boolean") {
@@ -131,7 +168,8 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     await local.set({ speed: value });
     return player("speed", { speed: value });
   }
-  if (typeof action === "string" && ["previous", "next", "toggle", "stop", "retry"].includes(action)) return player(action);
+  if (typeof action === "string" && ["previous", "next", "toggle", "stop"].includes(action)) return player(action);
+  if (action === "retry") return retryRead(message.id);
   if (action === "options") return runtime.openOptionsPage();
 }
 

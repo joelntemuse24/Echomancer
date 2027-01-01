@@ -279,9 +279,11 @@ installMediaSessionActions({
 }, { chapterSkip: true, skipSeconds: 10 });
 media.setActionHandler("stop", () => void active?.stop());
 
-async function startPdf(message: Source & { url: string; fileAccess: boolean }) {
+async function startPdf(message: Source & { url: string; fileAccess: boolean; binding: string }) {
   documentRead?.abort();
   void active?.stop(true);
+  queue(clearCheckpoint);
+  queue(async () => { await publish(null); });
   const controller = documentRead = new AbortController();
   const pages = extractPdf(message.url, { signal: controller.signal, hasFileAccess: async () => message.fileAccess });
   const { title, key, id, speed } = message;
@@ -299,8 +301,10 @@ async function startPdf(message: Source & { url: string; fileAccess: boolean }) 
     read.afterFirstPlay = () => void read.appendPage();
     read.play();
   } catch (error) {
-    if (!controller.signal.aborted) void publish({ id, title, paused: true, speed, sentence: "", voice: "",
-      error: error instanceof PdfError ? error.message : "Could not read the PDF." });
+    queue(async () => {
+      if (!controller.signal.aborted) await publish({ id, title, pdfBinding: message.binding, paused: true, speed, sentence: "", voice: "",
+        error: error instanceof PdfError ? error.message : "Could not read the PDF." });
+    });
   }
 }
 
@@ -330,7 +334,7 @@ async function restore() {
   }
 }
 
-async function dispatch(message: Source & { command: string; url?: string; fileAccess?: boolean }) {
+async function dispatch(message: Source & { command: string; url?: string; fileAccess?: boolean; binding?: string; retryId?: string }) {
   const { command } = message;
   if (!active) {
     try { await restore(); }
@@ -340,8 +344,12 @@ async function dispatch(message: Source & { command: string; url?: string; fileA
       if (command !== "read" && command !== "pdf" && command !== "stop") return;
     }
   }
-  if (command === "pdf" && message.url) {
-    void startPdf({ ...message, url: message.url, fileAccess: !!message.fileAccess });
+  if (command === "pdf" && message.url && message.binding) {
+    if (message.retryId) {
+      await writes;
+      if (active || !await chrome.runtime.sendMessage({ action: "confirmRetry", id: message.retryId })) return;
+    }
+    void startPdf({ ...message, url: message.url, binding: message.binding, fileAccess: !!message.fileAccess });
   } else if (command === "read") {
     documentRead?.abort();
     void active?.stop(true);
@@ -360,7 +368,7 @@ async function dispatch(message: Source & { command: string; url?: string; fileA
       if (active.paused) active.play();
       else active.pause();
     }
-    if (command === "retry") active.play();
+    if (command === "retry" && active.source.id === message.id) active.play();
     if (command === "previous") active.jump(-1);
     if (command === "next") active.jump(1);
     if (command === "speed") {

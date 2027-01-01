@@ -107,7 +107,7 @@ function render(next: State | null, notice = "") {
 }
 function capture(selectionOnly = false) {
   const next = extractHtml(document);
-  panel.hidden = false;
+  panel.hidden = hidden;
   if (!next || (selectionOnly && next.mode !== "selection")) {
     next?.dispose();
     render(state, "Select some readable text and try again.");
@@ -157,7 +157,7 @@ click("#site", () => { el("#hide").hidden = true; void send("hide"); });
 click("#all", () => { el("#hide").hidden = true; void send("disable"); });
 click("#prev", () => void send("previous"));
 click("#next", () => void send("next"));
-click("#toggle", () => void send(state?.error ? "retry" : "toggle"));
+click("#toggle", () => void send(state?.error ? "retry" : "toggle", undefined, { id: state?.id }));
 click("#connect", () => void send("options"));
 click("#stop", () => { refresh(null); void send("stop"); });
 click("#follow", () => { following = true; el("#follow").hidden = true; follow(); });
@@ -174,6 +174,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     foreground = message.foreground;
     refresh(playback);
   }
+  if (message.probe) return reply({ pdf: document.contentType === "application/pdf", hidden });
   if (message.capture) capture(message.capture === "selection");
   if ("playback" in message) refresh(message.playback);
   if (message.reload) void init();

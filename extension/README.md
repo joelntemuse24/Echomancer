@@ -35,7 +35,10 @@ keeps playback running during navigation. All code ships locally.
 
 ## Integration
 
-The toolbar or shortcut can open `.pdf` tabs. The service worker supplies
+The toolbar and shortcut can open PDF tabs, including extensionless web URLs.
+Web Navigation supplies the active top-frame document ID on an explicit PDF read.
+A failed open keeps a digest of the tab ID, document ID and URL in trusted
+session state only. Retry requires the same active document and address. The service worker supplies
 the active tab URL only to the offscreen document. The local PDF.js worker
 reads the first page with text at or after `#page=N`, then advances once
 audio starts. The toolbar provides controls on restricted viewer pages.

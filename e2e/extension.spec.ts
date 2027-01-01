@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 
 const expect = assertion.configure({ timeout: 30000 });
 
-function wav() {
-  const samples = 8000 * 20;
+function wav(seconds = 20) {
+  const samples = 8000 * seconds;
   const bytes = Buffer.alloc(44 + 2 * samples);
   bytes.write("RIFF");
   bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -29,14 +29,16 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   test.setTimeout(180000);
   const sent: string[] = [];
   let failPdf = true;
+  const pdfRequests: string[] = [];
   const offsets: number[] = [];
   let dropFirst = true;
   const server = createServer(async (req, res) => {
-    if (req.url === "/text.pdf" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
+    if (req.headers["sec-fetch-dest"] === "empty" && !req.url?.startsWith("/api/")) pdfRequests.push(req.url!);
+    if (req.url === "/document" && req.headers["sec-fetch-dest"] === "empty" && failPdf) {
       failPdf = false;
       return res.writeHead(503).end();
     }
-    if (req.url === "/text.pdf") {
+    if (req.url === "/text.pdf" || req.url === "/document") {
       res.setHeader("Content-Type", "application/pdf");
       return res.end(readFileSync("extension/fixtures/text.pdf"));
     }
@@ -74,9 +76,10 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
         return res.end();
       }
     }
-    const partial = text === "Quota sample.";
-    part({ type: "audio", sentenceIndex, start, end: start + (partial ? 5 : text.length), mimeType: "audio/wav", durationSeconds: 20 });
-    part(wav());
+    const natural = text === "Limit sample.";
+    const partial = natural || text === "Quota sample.";
+    part({ type: "audio", sentenceIndex, start, end: start + (partial ? 5 : text.length), mimeType: "audio/wav", durationSeconds: natural ? 1 : 20 });
+    part(wav(natural ? 1 : 20));
     part({ type: partial ? "quota_reached" : "completed" });
     res.end("--mock--\r\n");
   });
@@ -100,6 +103,8 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     args: [`--load-extension=${dir}`, `--disable-extensions-except=${dir}`] });
   try {
     const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    const optionsUrl = worker.url().replace("worker.js", "popup.html");
+    await expect.poll(() => context.pages().some(tab => tab.url() === optionsUrl)).toBe(true);
     await worker.evaluate(() => chrome.storage.local.set({ credentials: { refreshToken: "fixture-refresh", expiry: 0 } }));
     const other = await context.newPage();
     await other.goto(origin + "/other");
@@ -158,19 +163,48 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.reload();
     await expect.poll(() => worker.evaluate(async () => (await chrome.storage.local.get("hidden")).hidden)).toEqual(["127.0.0.1"]);
     const popup = await context.newPage();
-    await popup.goto(worker.url().replace("worker.js", "popup.html"));
+    await popup.goto(optionsUrl);
+    await page.bringToFront();
+    await popup.reload();
+    await expect(popup.locator("#status")).toContainText("Arthur");
+    await popup.locator("#read").click();
+    await expect(popup.locator("#now")).toContainText("Arthur");
+    await expect(dock).toHaveCount(0);
+    await popup.locator('[data-command="stop"]').click();
+    await expect.poll(() => sent.filter(item => item === "stop").length).toBe(2);
+    const beforePdf = sent.length;
     await popup.locator("#restore").click();
     await expect(dock).toBeVisible();
     await page.bringToFront();
-    await page.goto(origin + "/text.pdf", { waitUntil: "commit" });
-    expect(sent).toHaveLength(3);
+    await page.goto(origin + "/document");
+    expect(sent).toHaveLength(beforePdf);
     await popup.reload();
     await expect(popup.locator("#read")).toHaveText("Read PDF with Sonalit");
     await popup.locator("#read").click();
     await expect(popup.locator("#retry")).toBeVisible();
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(beforePdf);
+    const refused = async () => {
+      await popup.reload();
+      await popup.locator("#retry").click();
+      await expect(popup.locator("#status")).toContainText("original PDF tab");
+      expect(pdfRequests).toEqual(["/document"]);
+      expect(sent).toHaveLength(beforePdf);
+    };
+    await other.bringToFront();
+    await refused();
+    await other.goto(origin + "/document");
+    await refused();
+    await page.bringToFront();
+    await page.goto(origin + "/text.pdf");
+    await refused();
+    await page.goto(origin + "/document");
+    await refused();
+    failPdf = true;
+    await popup.locator("#read").click();
+    await expect.poll(() => pdfRequests.length).toBe(2);
+    await expect(popup.locator("#retry")).toBeVisible();
     await popup.locator("#retry").click();
-    await expect.poll(() => sent.slice(3)).toEqual(["We crossed the international border.", "Then we went home."]);
+    await expect.poll(() => sent.slice(beforePdf)).toEqual(["We crossed the international border.", "Then we went home."]);
     await expect(popup.locator("#now")).toContainText("Arthur");
     await popup.locator("#speed").selectOption("1");
     await expect(popup.locator("#sentence")).toContainText("We crossed");
@@ -179,7 +213,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await worker.evaluate(() => chrome.offscreen.closeDocument());
     await popup.locator('[data-command="next"]').click();
     await expect(popup.locator("#sentence")).toContainText("Then we went home");
-    expect(sent).toHaveLength(5);
+    expect(sent).toHaveLength(beforePdf + 2);
     await popup.evaluate(() => chrome.runtime.sendMessage({ action: "stop" }));
     await expect.poll(() => sent.at(-1)).toBe("stop");
     await page.goto(origin);
@@ -225,6 +259,14 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await worker.evaluate(() => chrome.offscreen.closeDocument());
     await page.locator("#next").click();
     await expect(page.locator("[role=status]")).toHaveText("Monthly hours exhausted");
+    expect(sent).not.toContain("Must not render.");
+    await page.locator("#stop").click();
+    await expect.poll(clean).toBe(true);
+    await selectText("Limit sample. Must not render.");
+    await expect(page.locator("#sentence")).toHaveText("Limit");
+    await expect(page.locator("[role=status]")).toHaveText("Monthly hours exhausted");
+    await expect(popup.locator("#plans")).toBeVisible();
+    await expect(popup.locator("#plans")).toHaveAttribute("href", origin + "/pricing");
     expect(sent).not.toContain("Must not render.");
     await page.locator("#stop").click();
     await expect.poll(clean).toBe(true);
