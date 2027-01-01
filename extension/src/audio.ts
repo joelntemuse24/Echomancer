@@ -3,9 +3,12 @@ import { assignPlaybackRate } from "../../src/lib/player/playback-speed";
 import { installMediaSessionActions } from "../../src/lib/player/media-session";
 import { parts } from "./multipart";
 import { request } from "./api";
+import { clearCheckpoint, recover, recoveryKey, save, type Clip, type Source } from "./checkpoint";
 
-type Source = { key: string; id: string; text: string; title: string; speed: number };
-type Clip = { blob: Blob; seconds: number };
+let writes = Promise.resolve();
+function queue(write: () => Promise<void>) {
+  writes = writes.then(write).catch(() => { if (active) active.error = "Could not save playback on this device."; });
+}
 const media = navigator.mediaSession;
 let active: Read | undefined;
 const publish = (value: object | null) => chrome.runtime.sendMessage({ action: "state", value });
@@ -23,7 +26,26 @@ class Read {
   loadingIndex?: number;
   latency = 0;
   failed?: { index: number; reason: string };
-  constructor(public source: Source) {
+  resumeAt = 0;
+  key?: CryptoKey;
+  persistSource() {
+    const snapshot = { ...this.source };
+    queue(async () => {
+      this.key ??= await recoveryKey(await chrome.runtime.sendMessage({ action: "recoveryKey", create: true }));
+      await save(this.key, "source", snapshot);
+    });
+  }
+  checkpoint() {
+    const cursor = { index: this.index, session: this.session, voice: this.voice, paused: this.paused,
+      error: this.error, time: this.resumeAt || this.audio.currentTime, speed: this.source.speed };
+    queue(async () => save(this.key!, "cursor", cursor));
+  }
+  constructor(public source: Source, key?: CryptoKey) {
+    this.key = key;
+    if (!key) {
+      queue(clearCheckpoint);
+      this.persistSource();
+    }
     this.spans = sentenceSpans(source.text);
     this.audio.onended = () => this.jump(1);
     this.audio.ontimeupdate = () => this.fill();
@@ -37,10 +59,13 @@ class Read {
     const { start, end } = this.spans[this.index]!;
     media.metadata = new MediaMetadata({ title, artist: this.voice });
     media.playbackState = this.paused ? "paused" : "playing";
-    void publish({ title, speed, id, start, end, sentence: text.slice(start, end), voice: this.voice,
-      paused: this.paused, error: this.error, buffering: this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA });
+    this.checkpoint();
+    const state = { title, speed, id, start, end, time: this.resumeAt || this.audio.currentTime, sentence: text.slice(start, end), voice: this.voice,
+      paused: this.paused, error: this.error, buffering: this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA };
+    queue(async () => { if (active === this) await publish(state); });
   }
   release() {
+    this.resumeAt = 0;
     this.audio.pause();
     if (this.audio.src) URL.revokeObjectURL(this.audio.src);
     this.audio.removeAttribute("src");
@@ -53,7 +78,8 @@ class Read {
     this.clips.clear();
     media.metadata = null;
     media.playbackState = "none";
-    if (!replacing) void publish(null);
+    queue(clearCheckpoint);
+    if (!replacing) queue(async () => { await publish(null); });
     if (this.session) await request(`sessions/${encodeURIComponent(this.session)}`, "DELETE").catch(() => {});
   }
   fail(reason: string) {
@@ -76,6 +102,10 @@ class Read {
     const clip = this.clips.get(this.index);
     if (clip) {
       if (!this.audio.src) this.audio.src = URL.createObjectURL(clip.blob);
+      if (this.resumeAt) {
+        this.audio.currentTime = this.resumeAt;
+        this.resumeAt = 0;
+      }
       assignPlaybackRate(this.audio, this.source.speed);
       void this.audio.play().catch(error => {
         if (error.name !== "AbortError") this.fail("Could not play. Try again.");
@@ -140,6 +170,7 @@ class Read {
         if (event.type === "session") {
           this.session = event.sessionId;
           this.voice = event.voice;
+          this.checkpoint();
         } else if (event.type === "audio" && event.sentenceIndex === i) meta = event;
         else if (event.type === "completed" && this.clips.has(i) && this.session) return;
         else throw Error(event.type === "quota_reached" ? "Monthly hours exhausted" : event.error || "Could not read this sentence.");
@@ -147,6 +178,8 @@ class Read {
         if (!meta || !this.session) throw Error("Missing sentence details");
         this.latency = (performance.now() - began) / 1000;
         this.clips.set(i, { blob: new Blob([bytes], { type: meta.mimeType }), seconds: meta.durationSeconds });
+        const clip = this.clips.get(i)!;
+        queue(async () => save(this.key!, String(i), clip));
         if (i === this.index && !this.paused) this.play();
       }
     }
@@ -163,16 +196,44 @@ installMediaSessionActions({
 }, { chapterSkip: true, skipSeconds: 10 });
 media.setActionHandler("stop", () => void active?.stop());
 
-chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (sender.id !== chrome.runtime.id || sender.tab || message?.target !== "audio") return;
+async function restore() {
+  const raw = await chrome.runtime.sendMessage({ action: "recoveryKey" });
+  if (!raw) return;
+  const key = await recoveryKey(raw);
+  const saved = await recover(key);
+  if (!saved) return;
+  const { source, cursor, clips } = saved;
+  const read = active = new Read({ ...source, speed: cursor.speed }, key);
+  read.index = cursor.index;
+  read.voice = cursor.voice;
+  read.session = cursor.session;
+  read.paused = cursor.paused;
+  read.resumeAt = cursor.time;
+  read.error = cursor.error;
+  read.clips = clips;
+}
+
+async function dispatch(message: Source & { command: string }) {
   const { command } = message;
+  if (!active) {
+    try { await restore(); }
+    catch {
+      await clearCheckpoint();
+      await publish(null);
+      if (command !== "read" && command !== "stop") return;
+    }
+  }
   if (command === "read") {
     void active?.stop(true);
     active = new Read(message);
     active.play();
   } else if (command === "stop") {
-    void (active?.stop() ?? publish(null)).then(() => reply(true));
-    return true;
+    if (active) void active.stop();
+    else {
+      queue(clearCheckpoint);
+      queue(async () => { await publish(null); });
+    }
+    await writes;
   } else if (active) {
     if (command === "toggle") {
       if (active.paused) active.play();
@@ -188,5 +249,11 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       active.fill();
     }
   }
-  reply(true);
+}
+
+let commands = Promise.resolve();
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || sender.tab || message?.target !== "audio") return;
+  commands = commands.then(() => dispatch(message)).then(() => reply(true), () => reply(false));
+  return true;
 });

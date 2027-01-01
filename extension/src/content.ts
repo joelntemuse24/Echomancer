@@ -32,6 +32,25 @@ const panel = el("#panel");
 let state: State | null = null;
 let passage: Passage | undefined;
 let sourceId = "";
+let playback: string | null = null;
+let revision = 0;
+let foreground = true;
+function refresh(id: string | null) {
+  playback = id;
+  const current = ++revision;
+  if (!id) return render(null);
+  const expanded = !panel.hidden;
+  const placeholder = { id, title: "", sentence: "", voice: "", error: "", start: 0, end: 0, speed: 1, paused: false, buffering: true };
+  if (hidden || !foreground || document.hidden || (!expanded && sourceId !== id)) {
+    if (hidden) panel.hidden = true;
+    render(placeholder);
+    return;
+  }
+  void send("details", undefined, { id, expanded }).then(details => {
+    if (revision === current && !document.hidden && !hidden) render(details ?? placeholder);
+  });
+}
+document.addEventListener("visibilitychange", () => refresh(playback));
 let hidden = false;
 let following = true;
 let position = { y: 0.5, left: false };
@@ -98,6 +117,8 @@ function capture(selectionOnly = false) {
   passage = next;
   following = true;
   sourceId = crypto.getRandomValues(new Uint8Array(16)).reduce((s,b) => s+b.toString(16).padStart(2,"0"), "");
+  playback = sourceId;
+  revision++;
   const title = next.mode === "selection" ? "Selected text" : document.title;
   render({ id: sourceId, title, voice: "", sentence: "", start: 0, end: 0, paused: false, speed: 1, buffering: true, error: "" });
   void send("read", next.text, { title, id: sourceId }).then(ok => { if (!ok) render(null, "Could not start. Try again."); });
@@ -125,7 +146,7 @@ dock.onpointerup = e => {
 };
 function activate() {
   if (!state) capture();
-  else { panel.hidden = !panel.hidden; render(state); }
+  else { panel.hidden = !panel.hidden; refresh(state.id); }
 }
 function click(selector: string, fn: () => void) {
   el(selector).onclick = event => { if (event.isTrusted) fn(); };
@@ -138,19 +159,23 @@ click("#prev", () => void send("previous"));
 click("#next", () => void send("next"));
 click("#toggle", () => void send(state?.error ? "retry" : "toggle"));
 click("#connect", () => void send("options"));
-click("#stop", () => { render(null); void send("stop"); });
+click("#stop", () => { refresh(null); void send("stop"); });
 click("#follow", () => { following = true; el("#follow").hidden = true; follow(); });
 speed.onchange = () => void send("speed", Number(speed.value));
 async function init() {
   const prefs = await send("init");
   hidden = prefs.hidden;
   position = prefs.position ?? position;
-  render(prefs.state ?? null);
+  refresh(prefs.playback);
 }
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
+  if (typeof message.foreground === "boolean") {
+    foreground = message.foreground;
+    refresh(playback);
+  }
   if (message.capture) capture(message.capture === "selection");
-  if ("state" in message) render(message.state);
+  if ("playback" in message) refresh(message.playback);
   if (message.reload) void init();
   reply(true);
 });
