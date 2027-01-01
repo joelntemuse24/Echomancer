@@ -77,7 +77,7 @@ async function liveJob(id: string): Promise<LiveJob | null> {
   );
 }
 
-async function oldestLiveJob(input: {
+export async function oldestLiveJob(input: {
   userId: string;
   pdfStoragePath: string;
   ttsProvider: string;
