@@ -1,11 +1,11 @@
 "use client";
 
 import { AccountSettings } from "@/components/account-settings";
-import { useViewerIdentity } from "@/components/viewer-identity";
+import { useViewerSnapshot } from "@/components/viewer-identity";
 import { NAV } from "@/lib/ux-copy";
 
 export default function AccountPage() {
-  const identity = useViewerIdentity();
+  const identity = useViewerSnapshot();
   if (!identity) {
     return (
       <div className="mx-auto max-w-lg pt-6" aria-busy="true">
@@ -18,5 +18,5 @@ export default function AccountPage() {
       </div>
     );
   }
-  return <AccountSettings identity={identity} />;
+  return <AccountSettings key={identity.key} identity={identity} />;
 }

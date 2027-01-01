@@ -28,18 +28,24 @@ function isCloneCatalogId(id: string): boolean {
 
 function browserStorage(): KeyValueStore | null {
   if (typeof window === "undefined") return null;
-  return window.localStorage;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
 }
 
 export function readStockVoicePick(
-  storage: KeyValueStore | null = browserStorage()
+  storage: KeyValueStore | null = browserStorage(),
+  owner?: string
 ): RememberedStockPick | null {
   if (!storage) return null;
   try {
     const raw = storage.getItem(STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<RememberedStockPick>;
-    if (typeof parsed.catalogVoiceId !== "string" || !parsed.catalogVoiceId) {
+    const parsed = JSON.parse(raw) as Partial<RememberedStockPick> & { owner?: string };
+    if (parsed.owner !== owner) return null;
+    if (typeof parsed.catalogVoiceId !== "string" || !parsed.catalogVoiceId.trim()) {
       return null;
     }
     // Andrew and Echomancer Andrew land on Drew. Ava, Libby, Clara, and
@@ -58,18 +64,17 @@ export function readStockVoicePick(
 
 export function writeStockVoicePick(
   pick: RememberedStockPick,
-  storage: KeyValueStore | null = browserStorage()
+  storage: KeyValueStore | null = browserStorage(),
+  owner?: string
 ): void {
   const catalogVoiceId = isCloneCatalogId(pick.catalogVoiceId)
     ? pick.catalogVoiceId
     : coerceRememberedStockId(pick.catalogVoiceId);
-  storage?.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      catalogVoiceId,
-      delivery: "standard",
-    })
-  );
+  try {
+    storage?.setItem(STORAGE_KEY, JSON.stringify({ catalogVoiceId, delivery: "standard", owner }));
+  } catch {
+    // The account still works with browser storage disabled.
+  }
 }
 
 export function clearStockVoicePick(

@@ -24,7 +24,7 @@ import {
   requestOmniVoicePageWarm,
   requestOmniVoicePrewarm,
 } from "@/lib/capacity/client";
-import { readStockVoicePick } from "@/lib/stock-voice-pick";
+import { useReadingVoice } from "@/hooks/use-reading-voice";
 import { networkOrParseError, uploadBookFile } from "@/lib/upload-client";
 import { warmJobs } from "@/lib/nav/screen-cache";
 import { LANDING } from "@/lib/ux-copy";
@@ -35,6 +35,7 @@ type PasteKind = "text" | "url";
 export function LandingPage() {
   const router = useRouter();
   const identity = useViewerIdentity();
+  const { ready, error, catalogVoiceId } = useReadingVoice();
   const [mode, setMode] = useState<IntakeMode>("document");
   const [bookFile, setBookFile] = useState<File | null>(null);
   const [bookReading, setBookReading] = useState(false);
@@ -53,16 +54,16 @@ export function LandingPage() {
   }, []);
 
   useEffect(() => {
-    const pick = readStockVoicePick();
+    if (!ready || error) return;
     // A signed-in saved clone starts its GPU while the file is still being
     // chosen. The hold is the short page-open one. Upload lengthens it.
-    if (pick?.catalogVoiceId.startsWith("clone:")) {
-      if (identity?.signedIn) requestOmniVoicePageWarm(pick.catalogVoiceId, true);
+    if (catalogVoiceId?.startsWith("clone:")) {
+      if (identity?.signedIn) requestOmniVoicePageWarm(catalogVoiceId, true);
       return;
     }
     // Stock Kokoro, including the Drew default when nothing is saved.
-    requestKokoroPageWarm(pick?.catalogVoiceId ?? null);
-  }, [identity?.signedIn]);
+    requestKokoroPageWarm(catalogVoiceId ?? null);
+  }, [identity?.signedIn, ready, error, catalogVoiceId]);
 
   const pasteLen = pastedText.trim().length;
   const urlCheck = checkPublicHttpUrl(pasteUrl);
@@ -195,11 +196,11 @@ export function LandingPage() {
   const handleSubmit = async () => {
     // Upload is an explicit start. It lengthens a page-open warm to the
     // full hold. Drew and the other stock voices do not.
-    const pick = readStockVoicePick();
-    if (pick?.catalogVoiceId.startsWith("clone:")) {
-      requestOmniVoicePrewarm(pick.catalogVoiceId);
+
+    if (catalogVoiceId?.startsWith("clone:")) {
+      requestOmniVoicePrewarm(catalogVoiceId);
     } else {
-      requestKokoroPrewarm(pick?.catalogVoiceId ?? "", "action");
+      requestKokoroPrewarm(catalogVoiceId ?? "", "action");
     }
     // A file, pasted text, and a link all confirm on this page, then open
     // the voice step. Paste does not skip a review the others have.

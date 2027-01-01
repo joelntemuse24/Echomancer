@@ -231,6 +231,7 @@ CREATE TABLE IF NOT EXISTS users (
   email TEXT,
   name TEXT,
   image TEXT,
+  reading_voice_id TEXT,
   created_at INTEGER DEFAULT (unixepoch())
 );
 
