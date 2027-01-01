@@ -1779,6 +1779,14 @@ Build the unpacked MV3 reader with `npm run build:extension` before
 `npm run test:extension`. Keep credentials in trusted
 extension contexts and do not add page reads on load. See `extension/README.md`.
 
+## Browser PDF reader
+
+Only iterate `extractPdf` in a trusted extension document on an explicit
+read. Use the active tab URL, never a page-supplied URL. Package
+`extension/src/pdf-worker.ts` as `/pdf-worker.js` (see TECHNICAL_DESIGN).
+Run `npm run test:clip-slider -- browser-pdf` with Chrome or set
+`PLAYWRIGHT_CHANNEL=msedge` for Edge.
+
 ## Docs
 
 - `TECHNICAL_DESIGN.md` — **code-level walkthrough** of every important module
