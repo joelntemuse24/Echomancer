@@ -34,14 +34,15 @@ public final class ReaderAccessibility extends AccessibilityService {
         int type = event.getEventType();
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             // Sonalit's non-focusable overlay can emit its own window event.
-            if (!getPackageName().contentEquals(event.getPackageName() == null ? "" : event.getPackageName())) {
+            CharSequence owner = event.getPackageName();
+            if (owner == null || !getPackageName().contentEquals(owner)) {
                 ReaderOverlay.onWindowTransition(event.getWindowId());
             }
         } else if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             if (Build.VERSION.SDK_INT >= 28) {
                 int changes = event.getWindowChanges();
-                if ((changes & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0) {
-                    ReaderOverlay.onWindowRemoved(event.getWindowId());
+                if ((changes & (AccessibilityEvent.WINDOWS_CHANGE_REMOVED | AccessibilityEvent.WINDOWS_CHANGE_FOCUSED)) != 0) {
+                    ReaderOverlay.onTargetWindowChanged(event.getWindowId());
                 }
             }
         } else return;
@@ -70,15 +71,18 @@ public final class ReaderAccessibility extends AccessibilityService {
     }
 
     static ReaderOverlayGesture.Target foreground(Context context, int displayId) {
-        if (running == null || !screenReadingAllowed(context)) return null;
+        if (running == null || !screenReadingAllowed(context) || keyguardLocked(context)) return null;
         return running.captureForeground(displayId);
     }
 
     static Excerpt readForeground(Context context, ReaderOverlayGesture.Target target) {
-        if (target == null || running == null || !screenReadingAllowed(context)) return null;
-        var lock = context.getSystemService(KeyguardManager.class);
-        if (lock != null && lock.isKeyguardLocked()) return null;
+        if (target == null || running == null || !screenReadingAllowed(context) || keyguardLocked(context)) return null;
         return running.extract(target);
+    }
+
+    private static boolean keyguardLocked(Context context) {
+        var lock = context.getSystemService(KeyguardManager.class);
+        return lock != null && lock.isKeyguardLocked();
     }
 
     // Input focus stays on the app during a touch on the non-focusable floating tab.

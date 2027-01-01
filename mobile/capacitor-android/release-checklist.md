@@ -55,7 +55,11 @@
   headset, pause/resume, Stop during synthesis, retry without extra usage, rate
   change at 1×/2×, account disconnect, WebView sign-out, unavailable voice, quota
   exhaustion, denied overlay, denied/revoked accessibility, and per-app hide.
-  Exercise API 24–25 and API 26+, including notification denial on API 33+.
+  Recreate the reader activity while overlay permission settings are open;
+  return after both granting and denying. Switch apps, same-app windows, or
+  displays during a tap/hold; do not read or hide in either window after the
+  switch. Verify app exclusions and consent do not survive backup/restore or
+  device transfer. Exercise API 24–25 and API 26+, including notification denial on API 33+.
   Device coverage is pending until an authorized physical device is attached.
 - **Store:** no submissions or approvals recorded. Keep desktop gated on passing
   the Android release checks. No iOS in this assignment.

@@ -67,6 +67,7 @@ final class ReaderOverlay {
         }
         ReaderAccessibility.Excerpt excerpt = ReaderAccessibility.readForeground(context, target);
         if (excerpt == null) {
+            if (target != null && !target.equals(ReaderAccessibility.foreground(context, target.displayId()))) return;
             openSettings(context);
             Toast.makeText(context, "No readable selection. Paste text or use the selection menu or share sheet.", Toast.LENGTH_LONG).show();
             return;
@@ -76,11 +77,11 @@ final class ReaderOverlay {
     }
 
     static void onWindowTransition(int windowId) {
-        if (tab != null && !tab.gesture.acceptsWindowTransition(windowId)) tab.cancelTouch();
+        if (tab != null && tab.gesture.windowTransition(windowId)) tab.cancelTouch();
     }
 
-    static void onWindowRemoved(int windowId) {
-        if (tab != null && tab.gesture.targetsWindow(windowId)) tab.cancelTouch();
+    static void onTargetWindowChanged(int windowId) {
+        if (tab != null && tab.gesture.targetWindowChanged(windowId)) tab.cancelTouch();
     }
 
     static void cancelGesture() {

@@ -1,6 +1,7 @@
 package xyz.echomancer.app;
 
 import android.content.Context;
+import android.text.TextUtils;
 import android.util.AtomicFile;
 import java.io.File;
 import java.io.FileInputStream;
@@ -39,7 +40,7 @@ final class ReaderOverlaySettings {
 
     void setEnabled(boolean enabled) { set("enabled", Boolean.toString(enabled)); }
     void consent() { set("consented", "true"); }
-    void setHidden(Set<String> apps) { set("hidden", String.join("\n", apps)); }
+    void setHidden(Set<String> apps) { set("hidden", TextUtils.join("\n", apps)); }
 
     private void set(String key, String value) {
         values.setProperty(key, value);

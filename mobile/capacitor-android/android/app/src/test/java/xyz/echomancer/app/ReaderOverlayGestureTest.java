@@ -11,7 +11,7 @@ public class ReaderOverlayGestureTest {
 
     @Test public void matchingWindowFinishesOnlyOnce() {
         gesture.begin(ORIGINAL);
-        assertTrue(gesture.acceptsWindowTransition(10));
+        assertFalse(gesture.windowTransition(10));
         assertTrue(gesture.finish(new ReaderOverlayGesture.Target("example.notes", 10, 0)));
         assertFalse(gesture.finish(ORIGINAL));
     }
@@ -30,8 +30,13 @@ public class ReaderOverlayGestureTest {
 
     @Test public void cannotResumeWhenOriginalWindowComesBack() {
         gesture.begin(ORIGINAL);
-        assertFalse(gesture.acceptsWindowTransition(11));
-        assertTrue(gesture.targetsWindow(10));
+        assertTrue(gesture.windowTransition(11));
+        assertFalse(gesture.finish(ORIGINAL));
+        gesture.begin(ORIGINAL);
+        assertFalse(gesture.targetWindowChanged(11));
+        assertTrue(gesture.targetWindowChanged(10));
+        assertFalse(gesture.finish(ORIGINAL));
+        gesture.begin(ORIGINAL);
         assertFalse(gesture.matches(null));
         gesture.cancel();
         assertFalse(gesture.finish(ORIGINAL));
