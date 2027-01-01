@@ -9,7 +9,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
-import android.widget.Button;
+import androidx.appcompat.widget.AppCompatButton;
 import android.widget.Toast;
 import java.util.HashSet;
 import java.util.Set;
@@ -119,7 +119,7 @@ final class ReaderOverlay {
         catch (RuntimeException denied) { tab = null; }
     }
 
-    private static final class Tab extends Button {
+    private static final class Tab extends AppCompatButton {
         private final ReaderOverlayGesture gesture = new ReaderOverlayGesture();
         private final Runnable hold = this::hold;
         private final int slop;
@@ -184,7 +184,7 @@ final class ReaderOverlay {
             return true;
         }
 
-        @Override public CharSequence getAccessibilityClassName() { return Button.class.getName(); }
+        @Override public CharSequence getAccessibilityClassName() { return android.widget.Button.class.getName(); }
 
         private boolean withinTab(MotionEvent event) {
             float x = event.getX(), y = event.getY();
