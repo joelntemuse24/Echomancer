@@ -1,8 +1,10 @@
-import { sentenceSpans } from "../../src/lib/player/read-along";
+import { readerPieceSpans } from "../../src/lib/reader/pieces";
+import { sentenceSpans } from "../../src/lib/player/sentence-spans";
 import { assignPlaybackRate } from "../../src/lib/player/playback-speed";
 import { installMediaSessionActions } from "../../src/lib/player/media-session";
 import { parts } from "./multipart";
 import { request } from "./api";
+import { extractPdf, PdfError } from "./pdf";
 import { clearCheckpoint, recover, recoveryKey, save, type Clip, type Source } from "./checkpoint";
 
 let writes = Promise.resolve();
@@ -11,10 +13,12 @@ function queue(write: () => Promise<void>) {
 }
 const media = navigator.mediaSession;
 let active: Read | undefined;
+let documentRead: AbortController | undefined;
 const publish = (value: object | null) => chrome.runtime.sendMessage({ action: "state", value });
 
 class Read {
   spans;
+  sentenceStarts: Set<number>;
   index = 0;
   session = "";
   voice = "";
@@ -26,6 +30,13 @@ class Read {
   loadingIndex?: number;
   latency = 0;
   failed?: { index: number; reason: string };
+  pages?: ReturnType<typeof extractPdf>;
+  gettingPage = false;
+  advanceOnPage = false;
+  afterFirstPlay?: () => void;
+  reopen?: (page: number) => ReturnType<typeof extractPdf>;
+  lastPage = 0;
+
   resumeAt = 0;
   key?: CryptoKey;
   persistSource() {
@@ -46,17 +57,24 @@ class Read {
       queue(clearCheckpoint);
       this.persistSource();
     }
-    this.spans = sentenceSpans(source.text);
-    this.audio.onended = () => this.jump(1);
+    this.spans = readerPieceSpans(source.text);
+    this.sentenceStarts = new Set(sentenceSpans(source.text).map(span => span.start));
+    this.audio.onended = () => this.jump(1, true);
     this.audio.ontimeupdate = () => this.fill();
-    this.audio.onplaying = () => { this.report(); this.fill(); };
+    this.audio.onplaying = () => {
+      const started = this.afterFirstPlay;
+      this.afterFirstPlay = undefined;
+      started?.();
+      this.report(); this.fill();
+    };
     this.audio.onwaiting = () => this.report();
     this.audio.onerror = () => this.fail("Could not play this sentence.");
   }
   report() {
     if (active !== this) return;
     const { title, speed, id, text } = this.source;
-    const { start, end } = this.spans[this.index]!;
+    const { start, end: originalEnd } = this.spans[this.index]!;
+    const end = this.clips.get(this.index)?.quotaEnd ?? originalEnd;
     media.metadata = new MediaMetadata({ title, artist: this.voice });
     media.playbackState = this.paused ? "paused" : "playing";
     this.checkpoint();
@@ -73,6 +91,8 @@ class Read {
   }
   async stop(replacing = false) {
     active = undefined;
+    documentRead?.abort();
+    void this.pages?.return(undefined);
     this.pending?.abort();
     this.release();
     this.clips.clear();
@@ -93,6 +113,12 @@ class Read {
   }
   play() {
     if (active !== this) return;
+    if (this.advanceOnPage && !this.gettingPage && !this.afterFirstPlay) {
+      this.paused = false;
+      this.error = "";
+      this.jump(1);
+      return;
+    }
     if (this.error && this.audio.error) {
       this.release();
       this.clips.delete(this.index);
@@ -114,8 +140,56 @@ class Read {
     this.report();
     this.fill();
   }
-  jump(delta: number) {
-    const next = Math.max(0, this.index + delta);
+  async appendPage() {
+    if (!this.pages || this.gettingPage || active !== this || this.afterFirstPlay) return;
+    this.gettingPage = true;
+    try {
+      const page = await this.pages.next();
+      if (active !== this) return;
+      if (page.done) this.pages = undefined;
+      else {
+        this.lastPage = page.value.page;
+        if (this.source.pdf) this.source.pdf = this.lastPage < page.value.totalPages
+          ? { ...this.source.pdf, page: this.lastPage } : undefined;
+        const offset = this.source.text.length + 2;
+        this.source.text += "\n\n" + page.value.text;
+        this.persistSource();
+        for (const span of sentenceSpans(page.value.text)) this.sentenceStarts.add(span.start + offset);
+        for (const span of readerPieceSpans(page.value.text)) {
+          this.spans.push({ start: span.start + offset, end: span.end + offset });
+        }
+      }
+    } catch {
+      if (active !== this) return;
+      this.pages = this.reopen?.(this.lastPage + 1);
+      this.fail("Could not read the next PDF page. Try again.");
+      return;
+    } finally {
+      this.gettingPage = false;
+    }
+    if (this.paused) return;
+    if (this.advanceOnPage) this.jump(1);
+    else this.fill();
+  }
+
+  jump(delta: number, natural = false) {
+    let next = this.index;
+    if (natural) next++;
+    else if (delta > 0) {
+      next++;
+      while (this.spans[next] && !this.sentenceStarts.has(this.spans[next]!.start)) next++;
+    } else if (delta < 0) {
+      while (next > 0 && !this.sentenceStarts.has(this.spans[next]!.start)) next--;
+      if (next > 0) next--;
+      while (next > 0 && !this.sentenceStarts.has(this.spans[next]!.start)) next--;
+    }
+    if (delta > 0 && this.clips.get(this.index)?.quotaEnd !== undefined) return this.fail("Monthly hours exhausted");
+    this.advanceOnPage = false;
+    if (!this.spans[next] && this.pages) {
+      this.advanceOnPage = true;
+      void this.appendPage();
+      return;
+    }
     if (!this.spans[next]) return void this.stop();
     if (this.session && this.loadingIndex !== next && !this.clips.has(next)) {
       this.pending?.abort();
@@ -131,8 +205,14 @@ class Read {
     // create the session with sentence zero before seeking to that cursor.
     let i = this.session ? this.index : 0;
     let ahead = -this.audio.currentTime;
-    while (this.clips.has(i)) ahead += this.clips.get(i++)!.seconds;
-    if (!this.spans[i]) return;
+    while (this.clips.has(i)) {
+      if (this.clips.get(i)?.quotaEnd !== undefined) return;
+      ahead += this.clips.get(i++)!.seconds;
+    }
+    if (!this.spans[i]) {
+      if (!this.afterFirstPlay && this.clips.has(this.index)) void this.appendPage();
+      return;
+    }
     if (this.failed?.index === i) {
       if (i === this.index) {
         const { reason } = this.failed;
@@ -163,7 +243,7 @@ class Read {
     const opening = !this.session;
     const response = this.session
       ? await request(`sessions/${encodeURIComponent(this.session)}/seek`, "POST", { sentenceIndex: i, start, text }, signal)
-      : await request("sessions", "POST", { idempotencyKey: this.source.key, text }, signal);
+      : await request("sessions", "POST", { idempotencyKey: this.source.key, start, text }, signal);
     let meta;
     for await (const { json, bytes } of parts(response)) {
       signal.throwIfAborted();
@@ -176,11 +256,14 @@ class Read {
           if (opening && i !== this.index) return;
         } else if (event.type === "audio" && event.sentenceIndex === i) meta = event;
         else if (event.type === "completed" && this.clips.has(i) && this.session) return;
+        else if (event.type === "quota_reached" && this.clips.get(i)?.quotaEnd !== undefined) return;
         else throw Error(event.type === "quota_reached" ? "Monthly hours exhausted" : event.error || "Could not read this sentence.");
       } else {
         if (!meta || !this.session) throw Error("Missing sentence details");
         this.latency = (performance.now() - began) / 1000;
-        this.clips.set(i, { blob: new Blob([bytes], { type: meta.mimeType }), seconds: meta.durationSeconds });
+        const length = meta.end - meta.start;
+        const quotaEnd = length > 0 && length < text.length ? start + length : undefined;
+        this.clips.set(i, { blob: new Blob([bytes], { type: meta.mimeType }), seconds: meta.durationSeconds, quotaEnd });
         const clip = this.clips.get(i)!;
         queue(async () => save(this.key!, String(i), clip));
         if (i === this.index && !this.paused) this.play();
@@ -199,6 +282,35 @@ installMediaSessionActions({
 }, { chapterSkip: true, skipSeconds: 10 });
 media.setActionHandler("stop", () => void active?.stop());
 
+async function startPdf(message: Source & { url: string; fileAccess: boolean; binding: string }) {
+  documentRead?.abort();
+  void active?.stop(true);
+  queue(clearCheckpoint);
+  queue(async () => { await publish(null); });
+  const controller = documentRead = new AbortController();
+  const pages = extractPdf(message.url, { signal: controller.signal, hasFileAccess: async () => message.fileAccess });
+  const { title, key, id, speed } = message;
+  try {
+    const first = await pages.next();
+    if (controller.signal.aborted || first.done) return;
+    const pdf = first.value.page < first.value.totalPages
+      ? { url: message.url, fileAccess: message.fileAccess, page: first.value.page } : undefined;
+    const read = active = new Read({ title, key, id, speed, text: first.value.text, pdf });
+    read.pages = pages;
+    read.lastPage = first.value.page;
+    read.reopen = currentPage => extractPdf(message.url, {
+      currentPage, signal: controller.signal, hasFileAccess: async () => message.fileAccess,
+    });
+    read.afterFirstPlay = () => void read.appendPage();
+    read.play();
+  } catch (error) {
+    queue(async () => {
+      if (!controller.signal.aborted) await publish({ id, title, pdfBinding: message.binding, paused: true, speed, sentence: "", voice: "",
+        error: error instanceof PdfError ? error.message : "Could not read the PDF." });
+    });
+  }
+}
+
 async function restore() {
   const raw = await chrome.runtime.sendMessage({ action: "recoveryKey" });
   if (!raw) return;
@@ -214,23 +326,40 @@ async function restore() {
   read.resumeAt = cursor.time;
   read.error = cursor.error;
   read.clips = clips;
+  const pdf = source.pdf;
+  if (pdf) {
+    const controller = documentRead = new AbortController();
+    read.lastPage = pdf.page;
+    read.reopen = currentPage => extractPdf(pdf.url, {
+      currentPage, signal: controller.signal, hasFileAccess: async () => pdf.fileAccess,
+    });
+    read.pages = read.reopen(pdf.page + 1);
+  }
 }
 
-async function dispatch(message: Source & { command: string }) {
+async function dispatch(message: Source & { command: string; url?: string; fileAccess?: boolean; binding?: string; retryId?: string }) {
   const { command } = message;
   if (!active) {
     try { await restore(); }
     catch {
       await clearCheckpoint();
       await publish(null);
-      if (command !== "read" && command !== "stop") return;
+      if (command !== "read" && command !== "pdf" && command !== "stop") return;
     }
   }
-  if (command === "read") {
+  if (command === "pdf" && message.url && message.binding) {
+    if (message.retryId) {
+      await writes;
+      if (active || !await chrome.runtime.sendMessage({ action: "confirmRetry", id: message.retryId })) return;
+    }
+    void startPdf({ ...message, url: message.url, binding: message.binding, fileAccess: !!message.fileAccess });
+  } else if (command === "read") {
+    documentRead?.abort();
     void active?.stop(true);
     active = new Read(message);
     active.play();
   } else if (command === "stop") {
+    documentRead?.abort();
     if (active) void active.stop();
     else {
       queue(clearCheckpoint);
@@ -242,7 +371,7 @@ async function dispatch(message: Source & { command: string }) {
       if (active.paused) active.play();
       else active.pause();
     }
-    if (command === "retry") active.play();
+    if (command === "retry" && active.source.id === message.id) active.play();
     if (command === "previous") active.jump(-1);
     if (command === "next") active.jump(1);
     if (command === "speed") {

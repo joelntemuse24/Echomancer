@@ -1799,10 +1799,6 @@ Keep ranges local, pass only the returned text for speech, and call `dispose()`
 on stop or replacement. Run `npm run test:clip-slider -- browser-extraction`
 with Chrome or set `PLAYWRIGHT_CHANNEL=msedge` for Edge.
 
-Build the unpacked MV3 reader with `npm run build:extension` before
-`npm run test:extension`. Keep credentials in trusted
-extension contexts and do not add page reads on load. See `extension/README.md`.
-
 ## Browser PDF reader
 
 Only iterate `extractPdf` in a trusted extension document on an explicit
@@ -1810,6 +1806,12 @@ read. Use the active tab URL, never a page-supplied URL. Package
 `extension/src/pdf-worker.ts` as `/pdf-worker.js` (see TECHNICAL_DESIGN).
 Run `npm run test:clip-slider -- browser-pdf` with Chrome or set
 `PLAYWRIGHT_CHANNEL=msedge` for Edge.
+
+Build the unpacked MV3 reader with `npm run build:extension` before
+`npm run test:extension`. This includes PDF fixtures and the toolbar-to-audio
+path. The browser checks use mock speech, not production timing data.
+Keep credentials in trusted
+extension contexts and do not add page reads on load. See `extension/README.md`.
 
 ## Docs
 

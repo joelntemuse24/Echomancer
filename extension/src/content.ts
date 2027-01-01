@@ -160,7 +160,7 @@ click("#site", () => { el("#hide").hidden = true; void send("hide"); });
 click("#all", () => { el("#hide").hidden = true; void send("disable"); });
 click("#prev", () => void send("previous"));
 click("#next", () => void send("next"));
-click("#toggle", () => void send(state?.error ? "retry" : "toggle"));
+click("#toggle", () => void send(state?.error ? "retry" : "toggle", undefined, { id: state?.id }));
 click("#connect", () => void send("options"));
 click("#stop", () => { refresh(null); void send("stop"); });
 click("#follow", () => { following = true; el("#follow").hidden = true; follow(); });
@@ -182,6 +182,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     foreground = message.foreground;
     refresh(playback);
   }
+  if (message.probe) return reply({ pdf: document.contentType === "application/pdf", hidden });
   if (message.capture) {
     void capture(message.capture === "selection").then(reply, () => reply(false));
     return true;
