@@ -984,6 +984,30 @@ or removal of the highlighted text retire the mapping without affecting audio.
 Call `dispose()` on stop/replacement and release the passage. Browser tests
 bundle the library locally and intercept fixture requests in Playwright.
 
+**Browser PDF extraction (Phase 1 library).**
+
+Bundle `extension/src/pdf-worker.ts` separately to the extension root as
+`pdf-worker.js` (esbuild `bundle: true, platform: "browser", format: "esm"`,
+root tsconfig aliases). This dedicated module worker contains `unpdf/pdfjs`
+including its inline worker and the shared layout and PDF block cleanup.
+No external scripts or viewer DOM are needed.
+
+After an explicit action call `extractPdf(url, { currentPage, hasFileAccess,
+signal })` from `extension/src/pdf.ts` in a trusted extension document,
+not a service worker or content script. Use the active tab URL. Supply
+`hasFileAccess: () => chrome.extension.isAllowedFileSchemeAccess()` and
+request file host access for local files. A one-based `currentPage` wins
+over `#page=N`, otherwise start at 1. The first `next()` fetches the file
+with browser credentials and transfers the full buffer to the local worker.
+Each yield is `{ page, totalPages, text }`, skipping empty pages. Start
+playing the first text before requesting another page. Abort pending work
+with the signal and close the iterator on stop (`break` or `return()`).
+
+Show `PdfError.message` locally. For `file`, `fetch` or `parse` offer the
+existing Sonalit upload UI (`/api/pdf/upload`), never automatically upload.
+`unreadable` means no readable text from the starting page through EOF.
+Only send text for speech; never pass the file URL or browser credentials.
+
 **One pass for every source.** `normalizeSourceText` (`src/lib/source-text.ts`)
 is the single paragraph pass. `normalizeExtractedText` (document extract),
 `POST /api/text/upload` (paste or fetched page), and `readPublicUrl` all call
