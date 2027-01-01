@@ -3,14 +3,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppError } from "@/lib/errors";
-import { synthesizeReaderSentence } from "@/lib/reader/synthesize";
+import { synthesizeReaderPrefix, synthesizeReaderSentence } from "@/lib/reader/synthesize";
 import { handleReaderSynthesis } from "./reader-synthesis";
 
-vi.mock("@/lib/reader/synthesize", () => ({ synthesizeReaderSentence: vi.fn() }));
+vi.mock("@/lib/reader/synthesize", () => ({ synthesizeReaderSentence: vi.fn(), synthesizeReaderPrefix: vi.fn() }));
 const synthesize = vi.mocked(synthesizeReaderSentence);
 const body = { userId: "user_a", catalogVoiceId: "drew", text: "private words" };
-function send(text = JSON.stringify(body), authorization = "Bearer test") {
-  const req = Object.assign(Readable.from([Buffer.from(text)]), { headers: { authorization } });
+function send(text = JSON.stringify(body), authorization = "Bearer test", delivery?: string) {
+  const req = Object.assign(Readable.from([Buffer.from(text)]), { headers: { authorization, "x-reader-delivery": delivery } });
   const res = Object.assign(new EventEmitter(), { setHeader: vi.fn(), writeHead: vi.fn(), end: vi.fn() });
   const done = handleReaderSynthesis(req as IncomingMessage, res as unknown as ServerResponse);
   return { res, done };
@@ -21,6 +21,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   synthesize.mockReset();
+  vi.mocked(synthesizeReaderPrefix).mockReset();
 });
 
 it("authenticates before parsing and accepts only account requests", async () => {
@@ -45,6 +46,22 @@ it("returns uncached bytes with duration, including for a large sentence", async
   expect(res.setHeader).toHaveBeenCalledWith("cache-control", "private, no-store");
   expect(res.writeHead).toHaveBeenCalledWith(200, {
     "content-type": "audio/mpeg", "content-length": audio.length, "x-audio-duration-seconds": "2.1",
+  });
+  expect(res.end).toHaveBeenCalledWith(audio);
+});
+
+it("only exposes an original-source cursor to an opt-in prefix caller", async () => {
+  const audio = Buffer.from("prefix");
+  vi.mocked(synthesizeReaderPrefix).mockResolvedValue({
+    audio, mimeType: "audio/mpeg", durationSeconds: 1.5, sourceEnd: 8,
+  });
+  const { res, done } = send(JSON.stringify(body), "Bearer test", "prefix");
+  await done;
+  expect(synthesize).not.toHaveBeenCalled();
+  expect(synthesizeReaderPrefix).toHaveBeenCalledWith(expect.objectContaining(body));
+  expect(res.writeHead).toHaveBeenCalledWith(200, {
+    "content-type": "audio/mpeg", "content-length": audio.length,
+    "x-audio-duration-seconds": "1.5", "x-reader-source-end": "8",
   });
   expect(res.end).toHaveBeenCalledWith(audio);
 });

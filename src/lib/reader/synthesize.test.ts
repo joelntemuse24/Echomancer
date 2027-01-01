@@ -10,7 +10,8 @@ import { insertClonedVoice } from "@/lib/turso/cloned-voices";
 import { upsertPronunciationEntry } from "@/lib/tts/pronunciation-dict";
 import { encodeKokoroWavFast } from "@/lib/tts/kokoro-fast-encode";
 import { resetDatabase, SIGNED_IN_A, SIGNED_IN_B } from "@/test/harness";
-import { synthesizeReaderSentence } from "./synthesize";
+import { readerPieceSpans } from "./pieces";
+import { synthesizeReaderPrefix, synthesizeReaderSentence } from "./synthesize";
 
 const mocks = vi.hoisted(() => ({ stock: vi.fn() }));
 vi.mock("@/lib/tts/providers", () => ({
@@ -84,6 +85,51 @@ describe("reader sentences", () => {
     await read("arthur", "Sonalit reads 42 pages.");
     expect(mocks.stock.mock.calls[0]![0].text).toBe("Son ah lit reads forty-two pages.");
     expect(encodeKokoroWavFast).toHaveBeenCalledWith(audio, "arthur");
+  });
+
+  it("returns a playable prefix before the remaining dictionary expansion is requested", async () => {
+    const phrase = "AI lab";
+    const spoken = "artificial intelligence research laboratory ".repeat(2).trim();
+    await upsertPronunciationEntry({ userId, phrase, spoken });
+    const text = "🌍  " + `${phrase} `.repeat(80).trim() + ".";
+    expect(readerPieceSpans(text)).toEqual([{ start: 0, end: text.length }]);
+    const expected = text.replaceAll(phrase, spoken);
+    expect(expected.length).toBeGreaterThan(6000);
+    let offset = 0;
+    const rendered: string[] = [];
+    while (offset < text.length) {
+      const rest = text.slice(offset);
+      const result = await synthesizeReaderPrefix({
+        userId, catalogVoiceId: "drew", text: rest, signal: new AbortController().signal,
+      });
+      expect(mocks.stock).toHaveBeenCalledTimes(rendered.length + 1);
+      expect(result.audio).toBe(audio);
+      expect(result.durationSeconds).toBeCloseTo(seconds);
+      expect(result.sourceEnd).toBeGreaterThan(0);
+      expect(result.sourceEnd).toBeLessThanOrEqual(rest.length);
+      const sent = mocks.stock.mock.calls.at(-1)![0].text;
+      expect(sent).toBe(rest.slice(0, result.sourceEnd).trim().replaceAll(phrase, spoken));
+      expect(sent.length).toBeLessThanOrEqual(2000);
+      rendered.push(sent);
+      offset += result.sourceEnd;
+    }
+    expect(offset).toBe(text.length);
+    expect(rendered.length).toBeGreaterThan(3);
+    expect(rendered.join(" ")).toBe(expected);
+    expect(await queryOne("SELECT action FROM usage_logs LIMIT 1")).toBeFalsy();
+  }, 60_000);
+
+  it("does not need whitespace between expanded terms to deliver the first take", async () => {
+    const spoken = "explanation ".repeat(9).trim();
+    await upsertPronunciationEntry({ userId, phrase: "X", spoken });
+    const text = "X,".repeat(60) + "X";
+    const result = await synthesizeReaderPrefix({
+      userId, catalogVoiceId: "drew", text, signal: new AbortController().signal,
+    });
+    expect(result.sourceEnd).toBeLessThan(text.length);
+    expect(text[result.sourceEnd - 1]).toBe(",");
+    expect(mocks.stock).toHaveBeenCalledTimes(1);
+    expect(mocks.stock.mock.calls[0]![0].text).toBe(text.slice(0, result.sourceEnd).replaceAll("X", spoken));
   });
 
   it("splits an overlong sentence without losing words or adding jobs", async () => {
