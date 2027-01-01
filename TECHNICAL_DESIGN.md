@@ -330,7 +330,7 @@ src/
   app/
     page.tsx                   # Landing upload / paste (+ homepage JSON-LD)
     layout.tsx                 # Fonts, theme, PlaybackProvider (root <audio>), root search/share metadata
-    pricing/page.tsx           # Standard / Go / Premium plans + Polar checkout
+    pricing/page.tsx           # Standard / Go / Premium plans + Stripe checkout
     about/page.tsx             # What Sonalit is, three steps, why it exists
     privacy/page.tsx           # Standard privacy policy (plain English, no vendor names)
     {pdf,epub,kindle}-to-audiobook/page.tsx # Format landing pages
@@ -367,7 +367,7 @@ src/
       jobs/[id]/bookmarks/[bookmarkId]/
       library/folders/         # List, create, rename, remove, and move books
       pronunciation/           # User-wide pronunciation entries (flag-gated)
-      billing/{checkout,portal,webhook}/  # Polar subscriptions (Go / Premium)
+      billing/{checkout,portal,webhook}/  # Stripe subscriptions (Go / Premium)
       cron/process-jobs/       # Operator fallback drain (no Vercel cron configured)
       storage/[[...path]]/     # Ownership-gated file proxy
       capacity/{warm,kokoro-warm,omnivoice-warm}/  # Shared CPU / Kokoro / OmniVoice warms (cookie required)
@@ -384,7 +384,7 @@ src/
       health/
   lib/
     auth/                      # session, guard, google, authjs, email-login, playback-grant, app-handoff, …
-    billing/                   # plans, guard, store, polar, polar-events
+    billing/                   # plans, guard, store, stripe, stripe-events
     features/                  # studio.ts, studio-gate.ts (NEXT_PUBLIC_STUDIO_ENABLED)
     studio/                    # audition, prefetch
     rate-limit.ts
@@ -2780,10 +2780,10 @@ clamps the change to ±25%. `serializeJob` exposes `eta_seconds`, `eta_label` an
 (`etaLabelSuffix`) and compute no ETA of their own. Stream jobs carry no section
 ETA.
 
-### Plans & Polar billing — `src/lib/billing/`
+### Plans & Stripe billing — `src/lib/billing/`
 
 Coins and per-plan clone limits were removed (#410). Subscriptions are modeled
-as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
+as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Stripe:
 
 | Plan id | Monthly hours | Studio | Price |
 |---------|---------------|--------|-------|
@@ -2806,23 +2806,41 @@ as data in `src/lib/billing/plans.ts` (`PLANS`) and sold via Polar (#416):
   deleted book's row or another book's row is not stolen. Clone section logs stay
   telemetry and are not added on top of the finished book.
 - `POST /api/billing/checkout`, `POST /api/billing/portal`, and
-  `POST /api/billing/webhook` (`src/lib/billing/polar.ts`,
-  `src/lib/billing/polar-events.ts`) handle Polar Checkout creation (the
-  signed-in user id is the Polar external customer id), customer portal
-  sessions, and subscription lifecycle webhooks (API version 2026-10;
-  delivery ids are the `webhook-id` headers, deduped in `billing_events`).
-  `/pricing` shows plan cards only — a live subscriber changes plan from a
-  card, and a single Manage billing link on the account page (shown only
-  when a stored Polar customer id stands behind the account) opens the
-  portal for payment methods, invoices, and cancellation.
-  Snapshot ordering (`applySubscriptionState`) uses the subscription's own
-  `modified_at` as the clock in `billing_event_at` when carried, else the
-  payload timestamp: lifecycle events and their accompanying
-  `subscription.updated` can share a payload timestamp. At an equal clock a
-  lifecycle rank breaks the tie — terminal clear, then a clean active
-  snapshot (recovery/uncancel/resume), then past-due, then scheduled
-  cancellation/paused — so a same-timestamp recovery or uncancel lands and
-  a stale degraded snapshot delivered after it cannot regress it.
+  `POST /api/billing/webhook` (`src/lib/billing/stripe.ts`,
+  `src/lib/billing/stripe-events.ts`) handle Stripe Checkout creation,
+  customer portal sessions, and subscription lifecycle webhooks. Checkout
+  stores a Stripe customer (`cus_…`) before opening a session and reuses one
+  checkout attempt per reservation. A stored customer with no live stored
+  status (including a paid row with no status and a customer left by an
+  abandoned Checkout) is offered Checkout again; Checkout reuses that Stripe
+  customer and redirects to the portal when Stripe reports a live
+  subscription. Clearing a missing or previous-provider customer moves an
+  existing plan into empty grant columns before the customer row is reset
+  (ending at the earlier of renewal and scheduled cancellation), so opening
+  Checkout or the portal does not erase an existing entitlement; the webhook
+  verifies Stripe's signature,
+  ignores other-mode events, deduplicates event ids in `billing_events`, and
+  maps the configured price ids to plans. Handled events are
+  `checkout.session.completed`, `customer.subscription.created|updated|deleted|paused|resumed`,
+  `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`, and
+  `invoice.payment_action_required`.
+  `/pricing` shows plan cards only and makes no provider call: a live
+  subscriber changes plan from a card, and a single Manage billing link on
+  the account page (shown only when a stored Stripe customer id stands behind
+  the account) opens the portal for payment methods, invoices, and
+  cancellation. A stored customer id that is not `cus_…` (a Polar-era UUID)
+  is stale: pricing offers checkout, the portal answers `NO_BILLING_ACCOUNT`
+  without calling Stripe, and a new Stripe subscription replaces a non-`sub_…`
+  stored subscription id as previous-provider state.
+  Snapshot ordering (`applySubscriptionState`) uses the Stripe event's
+  one-second `created` clock in `billing_event_at`. At an equal clock a
+  lifecycle rank breaks the tie — terminal clear, then invoice-confirmed or
+  resumed set, then a clean active snapshot, then payment failure, then
+  scheduled cancellation/paused — so a same-second recovery or uncancel lands
+  and a stale degraded snapshot delivered after it cannot regress it. The
+  checkout reservation, customer generation, retired customer/subscription
+  guards, manual grants, and invoice-confirmed renewal rules are retained from
+  the Stripe implementation.
 
 ### `src/lib/tts/premium.ts`
 
@@ -3728,7 +3746,7 @@ ARTHUR_ENABLED=1 / ARTHUR_URL / ARTHUR_TOKEN     # British male Kokoro voice (st
 ARTHUR_PROSODY_RULES=1       # Opt Arthur into Prosody G on torch; unset/0 leaves him on Track 8 (Drew stays on G)
 OMNIVOICE_TTS_URL / OMNIVOICE_TOKEN              # Default clone GPU when both set
 OMNIVOICE_SECTION_QA=0       # Turns off OmniVoice post-store transcript QA
-POLAR_ACCESS_TOKEN / POLAR_WEBHOOK_SECRET / POLAR_PRODUCT_GO / POLAR_PRODUCT_PREMIUM / POLAR_SERVER
+STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PRICE_GO / STRIPE_PRICE_PREMIUM / STRIPE_AUTOMATIC_TAX
 ```
 
 ### Deploy notes
@@ -4127,7 +4145,7 @@ row per `flight_key`.
 
 *Document tracks Echomancer v2 source as of 2026-12-28 (`d790899a`, #520):
 Next.js on Vercel, Turso + R2, the pm2 take-home worker behind Caddy
-(auto-deployed from `main` via `deploy-contabo.yml`), Polar subscriptions
+(auto-deployed from `main` via `deploy-contabo.yml`), Stripe subscriptions
 (Standard / Go / Premium), Library folders, flag-gated Studio
 (`NEXT_PUBLIC_STUDIO_ENABLED`, default off), the Capacitor Android app
 (`mobile/capacitor-android`, v1.0.3) and TWA asset links, Modal apps
