@@ -55,6 +55,7 @@ test("one word inside an accessible frame, even with an opaque sibling", async (
   await page.frameLocator("iframe").last().locator("p").waitFor();
   expect(await page.evaluate(() => {
     const child = document.querySelectorAll("iframe")[1]!.contentDocument!;
+    child.defaultView!.focus();
     const node = child.querySelector("p")!.firstChild!;
     child.getSelection()!.setBaseAndExtent(node, 5, node, 8);
     const read = reader.extractHtml(document)!;
@@ -92,3 +93,24 @@ test("import is inert, and a same-document URL change retires the mapping", asyn
     return [before, shown, CSS.highlights.size, read.ranges(0, 6).length, read.text];
   })).toEqual([[0, 0], true, 0, 0, "Garden notes\n\nToday I planted beans.\n\nTomorrow I will water them."]);
 });
+
+test("closed details only expose the first summary, open details keep direct text", async ({ page }) => {
+  await fixture(page, "disclosures");
+  const text = await page.evaluate(() => reader.extractHtml(document)?.text);
+  expect(text).toBe("Visitor information.\n\nOpening hours\n\nDirections\n\nTake the train.");
+});
+
+for (const state of ["inactive", "hidden ancestor"]) {
+  test(`ignore a retained selection when frame state is ${state}`, async ({ page }) => {
+    await fixture(page, "frames");
+    expect(await page.evaluate(state => {
+      const frame = document.querySelector("iframe")!;
+      const child = frame.contentDocument!;
+      frame.contentWindow!.focus();
+      child.getSelection()!.selectAllChildren(child.querySelector("p")!);
+      if (state === "inactive") document.querySelector("main")!.focus();
+      else document.querySelector("section")!.style.opacity = "0";
+      return [document.activeElement === frame, child.getSelection()!.toString(), reader.extractHtml(document)?.text];
+    }, state)).toEqual([state !== "inactive", "Previous issue.", "Current issue."]);
+  });
+}
