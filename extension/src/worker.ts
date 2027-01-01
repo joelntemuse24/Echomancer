@@ -1,4 +1,5 @@
-import { connect, ready, token } from "./auth";
+import { clearCheckpoint } from "./checkpoint";
+import { connect, disconnect, ready, token } from "./auth";
 import { PLAYBACK_SPEED_PRESETS } from "../../src/lib/player/playback-speed";
 
 const runtime = chrome.runtime;
@@ -23,6 +24,14 @@ async function broadcast(data: object) {
   const tabs = await chrome.tabs.query({});
   await Promise.all(tabs.map(tab => tab.id === undefined ? null : send(tab.id, data)));
 }
+chrome.tabs.onActivated.addListener(({ windowId, tabId }) => {
+  void chrome.tabs.query({ windowId }).then(tabs => {
+    for (const tab of tabs) {
+      if (tab.id !== undefined) void send(tab.id, { foreground: tab.id === tabId });
+    }
+  });
+});
+runtime.onStartup.addListener(() => { void clearCheckpoint(); });
 runtime.onInstalled.addListener(({ reason }) => {
   chrome.contextMenus.removeAll(() => chrome.contextMenus.create({ id: "read", title: "Read with Sonalit", contexts: ["selection"] }));
   if (reason === "install") void runtime.openOptionsPage();
@@ -40,25 +49,33 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
   const popup = sender.url === runtime.getURL("popup.html");
   const audio = sender.url === audioUrl;
   if (action === "token" && (audio || popup)) return token(typeof message.rejected === "string" ? message.rejected : undefined);
+  if (audio && action === "recoveryKey") {
+    if (!message.create) return (await session.get("recoveryKey")).recoveryKey;
+    const recoveryKey = Array.from(crypto.getRandomValues(new Uint8Array(32)));
+    await session.set({ recoveryKey });
+    return recoveryKey;
+  }
   if (audio && action === "state") {
-    await session.set({ state: value });
-    return broadcast({ state: value });
+    if (value) await session.set({ state: value });
+    else await session.remove(["state", "recoveryKey", "sourceDocument"]);
+    void broadcast({ playback: (value as { id: string } | null)?.id ?? null });
+    return true;
   }
   if (popup && action === "connect") {
     await connect();
     return true;
   }
   if (popup && action === "disconnect") {
-    await player("stop");
-    const access = await token();
-    if (access) {
-      const reply = await fetch("https://sonalit.io/api/reader/connection", {
-        method: "DELETE", headers: { Authorization: `Bearer ${access}` }, credentials: "omit", redirect: "error",
-      });
-      if (!reply.ok && reply.status !== 401) throw Error();
+    const revoked = disconnect().catch(() => false);
+    try {
+      await player("stop");
+    } finally {
+      await chrome.offscreen.closeDocument().catch(() => {});
+      await session.remove(["state", "recoveryKey", "sourceDocument"]);
+      await clearCheckpoint();
+      await broadcast({ playback: null });
     }
-    await local.remove("credentials");
-    return true;
+    return { revoked: await revoked };
   }
   if (popup && action === "restore") {
     await local.remove(["disabled", "hidden"]);
@@ -68,8 +85,16 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
   if (tab === undefined || sender.frameId !== 0 || !sender.url || !/^https?:/.test(sender.url)) return;
   const host = new URL(sender.url).hostname;
   const { hidden = [], disabled, position, speed = 1 } = await local.get<{ hidden?: string[]; disabled?: boolean; position?: object; speed?: number }>(["hidden", "disabled", "position", "speed"]);
-  if (action === "init") return { hidden: disabled || hidden.includes(host) || /(^|\.)sonalit\.io$/.test(host), position,
-    state: (await session.get("state")).state };
+  const blocked = disabled || hidden.includes(host) || /(^|\.)sonalit\.io$/.test(host);
+  if (action === "init" || action === "details") {
+    const { state } = await session.get<{ state?: { id: string } }>("state");
+    if (action === "init") return { hidden: blocked, position, playback: state?.id ?? null };
+    if (!state || state.id !== message.id || blocked || !sender.tab?.active || sender.tab.discarded) return null;
+    const { sourceDocument } = await session.get<{ sourceDocument?: { id: string; document: string } }>("sourceDocument");
+    const source = sourceDocument?.id === state.id && sender.documentId === sourceDocument.document;
+    if (message.expanded === true || source) return state;
+    return null;
+  }
   if (action === "position" && typeof value === "number" && value >= 0 && value <= 1 && typeof message.left === "boolean") {
     return local.set({ position: { y: value, left: message.left } });
   }
@@ -78,6 +103,7 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     return broadcast({ reload: true });
   }
   if (action === "read" && typeof value === "string" && value.trim() && typeof message.id === "string" && typeof message.title === "string") {
+    await session.set({ sourceDocument: { id: message.id, document: sender.documentId ?? null } });
     return player("read", { text: value, id: message.id, key: crypto.randomUUID(), title: message.title, speed });
   }
   if (action === "speed" && typeof value === "number" && PLAYBACK_SPEED_PRESETS.includes(value)) {

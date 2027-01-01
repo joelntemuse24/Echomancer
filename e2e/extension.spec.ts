@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 function wav() {
-  const samples = 8000 * 5;
+  const samples = 8000 * 20;
   const bytes = Buffer.alloc(44 + 2 * samples);
   bytes.write("RIFF");
   bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -24,7 +24,7 @@ function wav() {
 }
 
 test("unpacked reader: explicit capture, cache, navigation, stop and site preferences", async () => {
-  test.setTimeout(90000);
+  test.setTimeout(180000);
   const sent: string[] = [];
   const server = createServer(async (req, res) => {
     if (!req.url?.startsWith("/api/")) {
@@ -39,6 +39,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     }
     if (req.headers.authorization !== "Bearer mock" || req.headers.cookie) return res.writeHead(401).end();
     if (req.url === "/api/reader/me") return res.end(JSON.stringify({ voice: "Arthur", remainingHours: 3 }));
+    if (req.url === "/api/reader/connection") return req.socket.destroy();
     if (req.method === "DELETE") { sent.push("stop"); return res.end(); }
     let body = "";
     for await (const data of req) body += data;
@@ -53,7 +54,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
       res.write("\r\n");
     }
     part({ type: "session", sessionId: "fixture", voice: "Arthur" });
-    part({ type: "audio", sentenceIndex, mimeType: "audio/wav", durationSeconds: 5 });
+    part({ type: "audio", sentenceIndex, mimeType: "audio/wav", durationSeconds: 20 });
     part(wav());
     part({ type: "completed" });
     res.end("--mock--\r\n");
@@ -67,17 +68,25 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
   // Inspect the test copy only. Production uses a closed root and fixed HTTPS origin.
   for (const entry of ["audio", "worker", "content", "popup"]) {
     const path = join(dir, entry + ".js");
-    writeFileSync(path, readFileSync(path, "utf8").replaceAll("https://sonalit.io", origin).replace('mode: "closed"', 'mode: "open"'));
+    const clock = entry === "audio" ? `const NativeAudio = Audio;
+      window.Audio = class extends NativeAudio { constructor() { super(); globalThis.player = this; } };
+      chrome.runtime.onMessage.addListener((message, sender, reply) => {
+        if (message.clock) reply(globalThis.player?.currentTime ?? 0);
+      });` : "";
+    writeFileSync(path, clock + readFileSync(path, "utf8").replaceAll("https://sonalit.io", origin).replace('mode: "closed"', 'mode: "open"'));
   }
   const context = await chromium.launchPersistentContext("", { channel: "chromium", headless: true,
     args: [`--load-extension=${dir}`, `--disable-extensions-except=${dir}`] });
   try {
     const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
     await worker.evaluate(() => chrome.storage.local.set({ credentials: { refreshToken: "fixture-refresh", expiry: 0 } }));
+    const other = await context.newPage();
+    await other.goto(origin + "/other");
     const page = await context.newPage();
     await page.goto(origin);
+    await page.bringToFront();
     const dock = page.locator("#dock");
-    await expect(dock).toBeVisible();
+    await expect(dock).toBeVisible({ timeout: 30000 });
     expect(sent).toEqual([]);
     await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector("p")!));
     await dock.click();
@@ -85,14 +94,36 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await expect.poll(() => sent).toEqual(["Only.", "Next sentence."]);
     await expect(page.locator("[role=status]")).toBeEmpty();
     expect(await page.evaluate(() => document.querySelector("main")!.innerHTML)).toBe("<p>Only. Next sentence.</p>");
+    const clock = () => worker.evaluate(() => chrome.runtime.sendMessage({ clock: true }));
+    await expect.poll(clock).toBeGreaterThan(1);
     await page.locator("#toggle").click();
     await expect(page.locator("#toggle")).toHaveText("Play");
+    const getCursor = () => worker.evaluate(async () => (await chrome.storage.session.get("state")).state as { time: number; paused: boolean });
+    const paused = await getCursor();
+    expect(paused.paused).toBe(true);
+    expect(paused.time).toBeGreaterThan(0);
+    await expect(other.locator("#sentence")).toBeEmpty();
+    await expect(other.locator("strong")).not.toHaveText("Selected text");
+    await other.bringToFront();
+    await expect(page.locator("#sentence")).toBeEmpty();
+    await expect(other.locator("#sentence")).toBeEmpty();
+    await other.locator("#dock").click();
+    await expect(other.locator("#sentence")).toHaveText("Only.");
+    await page.bringToFront();
+    await expect(other.locator("#sentence")).toBeEmpty();
+    await expect(page.locator("#sentence")).toHaveText("Only.");
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await page.locator("#toggle").click();
+    await expect(page.locator("#toggle")).toHaveText("Pause");
+    await expect(page.locator("[role=status]")).toBeEmpty();
+    expect(await clock()).toBeGreaterThanOrEqual(paused.time - 0.01);
     await page.locator("select").selectOption("2");
     await page.locator("#next").click();
     await expect(page.locator("#sentence")).toHaveText("Next sentence.");
     await page.locator("#prev").click();
     await expect(page.locator("#sentence")).toHaveText("Only.");
     await page.goto(origin + "/next");
+    await expect(page.locator("#sentence")).toBeEmpty();
     await dock.click();
     await expect(page.locator("#sentence")).toHaveText("Only.");
     await page.locator("#stop").click();
@@ -107,7 +138,54 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     const popup = await context.newPage();
     await popup.goto(worker.url().replace("worker.js", "popup.html"));
     await popup.locator("#restore").click();
-    await expect(dock).toBeVisible();
+    await expect(dock).toBeVisible({ timeout: 30000 });
+    const clean = () => worker.evaluate(async () => {
+      const { state, recoveryKey } = await chrome.storage.session.get(["state", "recoveryKey"]);
+      const db = await new Promise<IDBDatabase>(resolve => {
+        const open = indexedDB.open("reader");
+        open.onsuccess = () => resolve(open.result);
+      });
+      const count = await new Promise<number>(resolve => {
+        const query = db.transaction("current").objectStore("current").count();
+        query.onsuccess = () => resolve(query.result);
+      });
+      db.close();
+      return !state && !recoveryKey && count === 0;
+    });
+    await expect.poll(clean).toBe(true);
+    await page.bringToFront();
+    await dock.click();
+    await expect(page.locator("#voice")).toHaveText("Arthur");
+    await expect.poll(() => sent.at(-1)).toBe("Next sentence.");
+    const firstKey = await worker.evaluate(() => chrome.storage.session.get("recoveryKey"));
+    await page.evaluate(() => {
+      const range = document.createRange();
+      const text = document.querySelector("main p")!.firstChild!;
+      range.setStart(text, 0);
+      range.setEnd(text, 4);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(range);
+    });
+    await worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      await chrome.tabs.sendMessage(tab.id!, { capture: "selection" });
+    });
+    await expect(page.locator("#sentence")).toHaveText("Only");
+    await expect(page.locator("#voice")).toHaveText("Arthur");
+    expect(await worker.evaluate(() => chrome.storage.session.get("recoveryKey"))).not.toEqual(firstKey);
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await popup.bringToFront();
+    await popup.locator("#auth").click();
+    await expect(popup.locator("#status")).toContainText("Remote revocation was not confirmed");
+    expect(await worker.evaluate(() => chrome.storage.local.get("credentials"))).toEqual({});
+    await expect.poll(clean).toBe(true);
+    await worker.evaluate(() => chrome.storage.local.set({ credentials: { accessToken: "mock", refreshToken: "invalid", expiry: Date.now() + 60000 } }));
+    await popup.reload();
+    await expect(popup.locator("#status")).toContainText("Arthur");
+    await worker.evaluate(() => chrome.storage.local.set({ credentials: { refreshToken: "invalid", expiry: 0 } }));
+    await popup.locator("#auth").click();
+    await expect(popup.locator("#status")).toContainText("Remote revocation was not confirmed");
+    expect(await worker.evaluate(() => chrome.storage.local.get("credentials"))).toEqual({});
   } finally {
     await context.close();
     server.close();
