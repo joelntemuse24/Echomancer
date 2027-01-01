@@ -1,8 +1,10 @@
-import { chromium, expect, test } from "@playwright/test";
+import { chromium, expect as assertion, test } from "@playwright/test";
 import { createServer } from "node:http";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+
+const expect = assertion.configure({ timeout: 30000 });
 
 function wav() {
   const samples = 8000 * 20;
@@ -86,7 +88,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     await page.goto(origin);
     await page.bringToFront();
     const dock = page.locator("#dock");
-    await expect(dock).toBeVisible({ timeout: 30000 });
+    await expect(dock).toBeVisible();
     expect(sent).toEqual([]);
     await page.evaluate(() => window.getSelection()!.selectAllChildren(document.querySelector("p")!));
     await dock.click();
@@ -138,7 +140,7 @@ test("unpacked reader: explicit capture, cache, navigation, stop and site prefer
     const popup = await context.newPage();
     await popup.goto(worker.url().replace("worker.js", "popup.html"));
     await popup.locator("#restore").click();
-    await expect(dock).toBeVisible({ timeout: 30000 });
+    await expect(dock).toBeVisible();
     const clean = () => worker.evaluate(async () => {
       const { state, recoveryKey } = await chrome.storage.session.get(["state", "recoveryKey"]);
       const db = await new Promise<IDBDatabase>(resolve => {
