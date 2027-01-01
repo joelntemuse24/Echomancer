@@ -15,8 +15,8 @@ vi.mock("next/headers", () => ({ cookies: vi.fn() }));
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
 
 const USER = "user_" + "a".repeat(32);
-const POLAR_CUSTOMER = "11111111-2222-4333-8444-555555555555";
-const POLAR_SUBSCRIPTION = "22222222-3333-4444-8555-666666666666";
+const STRIPE_CUSTOMER = "cus_live";
+const STRIPE_SUBSCRIPTION = "sub_live";
 const FUTURE = Math.floor(Date.now() / 1000) + 86_400;
 const PAST = FUTURE - 2 * 86_400;
 
@@ -34,7 +34,7 @@ async function seed({
        billing_payment_failed, billing_grant_plan_id, billing_grant_renews_at)
      VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [USER, `sub-${USER}`, "ada@example.com", "Ada", plan, renewsAt, customer,
-      status ? POLAR_SUBSCRIPTION : null, status, cancelAt, Number(paymentFailed), grant, grant ? FUTURE : null],
+      status ? STRIPE_SUBSCRIPTION : null, status, cancelAt, Number(paymentFailed), grant, grant ? FUTURE : null],
   );
 }
 
@@ -91,7 +91,7 @@ describe("pricing", () => {
   });
 
   it("shows only plan cards, with Current plan and a plan-change portal flow for a live subscriber", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active" });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: STRIPE_CUSTOMER, status: "active" });
     await show();
     expect(screen.queryByRole("region", { name: "Your billing" })).toBeNull();
     expect(screen.queryByText("Your billing")).toBeNull();
@@ -104,7 +104,7 @@ describe("pricing", () => {
   });
 
   it("shows only plan cards for a subscription scheduled to cancel", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active", cancelAt: FUTURE });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: STRIPE_CUSTOMER, status: "active", cancelAt: FUTURE });
     await show();
     expect(screen.queryByRole("region", { name: "Your billing" })).toBeNull();
     expect(screen.queryByText(/Cancels on/)).toBeNull();
@@ -113,7 +113,7 @@ describe("pricing", () => {
   });
 
   it("keeps plan-change actions for a lapsed, live subscription", async () => {
-    await seed({ plan: "go", renewsAt: PAST, customer: POLAR_CUSTOMER, status: "past_due", paymentFailed: true });
+    await seed({ plan: "go", renewsAt: PAST, customer: STRIPE_CUSTOMER, status: "past_due", paymentFailed: true });
     await show();
     expect(screen.queryByRole("region", { name: "Your billing" })).toBeNull();
     expect(screen.queryByText(/Your payment failed/)).toBeNull();
@@ -124,7 +124,7 @@ describe("pricing", () => {
   });
 
   it("offers checkout to a past Polar customer when stored status confirms termination", async () => {
-    await seed({ customer: POLAR_CUSTOMER, status: "canceled" });
+    await seed({ customer: STRIPE_CUSTOMER, status: "canceled" });
     await show();
     expect(screen.queryByRole("region", { name: "Your billing" })).toBeNull();
     standardCheckout();
@@ -134,8 +134,8 @@ describe("pricing", () => {
     await clickBilling("Choose Go", "/api/billing/checkout", { plan: "go" });
   });
 
-  it("treats a legacy paid row with only an old Stripe customer as having no Polar subscription", async () => {
-    await seed({ plan: "go", renewsAt: PAST, customer: "cus_legacy_live" });
+  it("treats a legacy paid row with only an old Polar customer as having no Stripe subscription", async () => {
+    await seed({ plan: "go", renewsAt: PAST, customer: "11111111-2222-4333-8444-555555555555" });
     await show();
     standardCheckout();
     expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
@@ -150,12 +150,28 @@ describe("pricing", () => {
     standardCheckout();
   });
 
-  it("does not offer checkout for a customer with no stored status", async () => {
-    await seed({ customer: "polar-customer-1" });
+  it("offers checkout to a Stripe customer with no subscription, such as after abandoned checkout", async () => {
+    await seed({ customer: "cus_no_status" });
     await show();
-    expect(screen.getAllByText("Billing temporarily unavailable")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Choose Go" })).toBeNull();
+    standardCheckout();
+    expect(screen.queryByText("Billing temporarily unavailable")).toBeNull();
+    await clickBilling("Choose Go", "/api/billing/checkout", { plan: "go" });
+  });
+
+  it("offers checkout instead of the portal for a legacy plan with no Stripe customer", async () => {
+    await seed({ plan: "go", renewsAt: FUTURE, customer: null });
+    await show();
+    expect(paidCard("Go").getByText("Current plan")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    await clickBilling("Choose Premium", "/api/billing/checkout", { plan: "premium" });
+  });
+
+  it("offers checkout for a legacy paid row with a Stripe customer and no stored status", async () => {
+    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_old_stripe" });
+    await show();
+    expect(paidCard("Go").getByText("Current plan")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+    await clickBilling("Choose Premium", "/api/billing/checkout", { plan: "premium" });
   });
 
   it("uses effective manual-grant entitlements and keeps checkout separate from the portal", async () => {
@@ -168,8 +184,8 @@ describe("pricing", () => {
     expect(screen.queryByRole("button", { name: "Invoices" })).toBeNull();
   });
 
-  it("keeps an existing Go plan with only an old Stripe customer and offers Premium through checkout", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: "cus_old_stripe" });
+  it("keeps an existing Go plan with only an old Polar customer and offers Premium through checkout", async () => {
+    await seed({ plan: "go", renewsAt: FUTURE, customer: "11111111-2222-4333-8444-555555555555" });
     await show();
     expect(paidCard("Go").getByText("Current plan")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
@@ -179,8 +195,8 @@ describe("pricing", () => {
     await clickBilling("Choose Premium", "/api/billing/checkout", { plan: "premium" });
   });
 
-  it("keeps a manual grant with only an old Stripe customer and offers the other plan through checkout", async () => {
-    await seed({ grant: "premium", customer: "cus_old_stripe" });
+  it("keeps a manual grant with only an old Polar customer and offers the other plan through checkout", async () => {
+    await seed({ grant: "premium", customer: "11111111-2222-4333-8444-555555555555" });
     await show();
     expect(paidCard("Premium").getByText("Current plan")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
@@ -191,7 +207,7 @@ describe("pricing", () => {
   });
 
   it("clears the signed-in pricing actions when the same session cookie is replaced at logout", async () => {
-    await seed({ plan: "go", renewsAt: FUTURE, customer: POLAR_CUSTOMER, status: "active" });
+    await seed({ plan: "go", renewsAt: FUTURE, customer: STRIPE_CUSTOMER, status: "active" });
     const token = await signSessionToken(USER);
     setCookie(token);
     const view = render(await PricingPage());
