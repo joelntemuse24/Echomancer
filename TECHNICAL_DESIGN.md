@@ -576,6 +576,26 @@ and remaining hours only. DELETE `/api/reader/connection` disconnects
 the caller; Account lists and disconnects individual client families.
 The proxy never mints a web session for token or reader endpoints.
 
+### Android reader
+
+The native Android activity handles `ACTION_PROCESS_TEXT` and a separate
+`ACTION_SEND` target. A public URL-only share goes to `POST /api/reader/article`
+with companion bearer authentication, using the same DNS pinning, redirect
+validation, and HTML article extractor as the upload path. It does not create
+an upload, charge extraction, run book cleanup or accept shared documents.
+Android slices original UTF-16 spans, negotiates prefix delivery, keeps the
+acknowledged resume proof and buffered MP3 in process memory, and uses Media3
+ExoPlayer with a scoped foreground MediaSessionCompat. Native and WebView
+playback hand off on explicit playback. Only rotating refresh credentials
+persist, sealed by Android Keystore in no-backup storage.
+
+Overlay permission is separate from optional accessibility access. Selected or
+visible text is inspected only in the active window on an explicit tap. The
+service uses window-state package IDs only to enforce the local hide list; no
+app history is collected. The overlay uses `TYPE_APPLICATION_OVERLAY` from API
+26, `TYPE_PHONE` on supported API 24–25 devices, and no persistent foreground
+service just to hold the tab open. See the Android runbook for release checks.
+
 ### Reader sentence transport
 
 The browser sends the opening sentence to `POST /api/reader/sessions`

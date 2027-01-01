@@ -138,6 +138,11 @@ as books, so it may exceed the book-only `concurrency`. During shutdown the
 worker refuses new reads and lets admitted reads finish, including MP3 flush
 or cancellation cleanup. `POST /drain` still wakes book scheduling only.
 
+Android uses the same `/reader/synthesize` and metering contract as the
+browser reader. Native client or companion-registration changes alone do not
+need a worker restart or a new provider. URL-only share extraction runs on the
+web host through the existing public-page fetch, not this worker.
+
 `kill_timeout: 120000` in `scripts/oracle/ecosystem.config.cjs` lets an
 in-flight section finish before SIGKILL.
 

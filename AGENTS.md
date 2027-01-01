@@ -124,6 +124,13 @@ back to a cookie. `/api/account/companions` and consent are browser-only.
 Do not send the web session to an extension. Keep the companion code and
 token tables separate from the Android app handoff.
 
+Android selection/share entry points finish without editing the source or
+opening the WebView upload route. The Android tab is off by default; keep tap
+extraction gated on separate disclosure and accessibility permission. Never
+read an accessibility event's text, persist foreground history, or access the
+clipboard without a user action. URL-only shares use the bearer-only
+`/api/reader/article` public fetch and do not create upload or usage rows.
+
 The VM's `POST /reader/synthesize` is internal only (`WORKER_SECRET`, never
 an extension token). Pass the pinned catalog id, not a preference lookup.
 Recheck ownership and availability on each sentence. Never log the selection,
