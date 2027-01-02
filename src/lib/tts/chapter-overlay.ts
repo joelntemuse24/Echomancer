@@ -420,10 +420,13 @@ export function refreshChapterOverlayForJob(jobId: string): Promise<void> {
  * book does not await its overlay, so a short-lived caller (a test worker)
  * drains them here instead of logging past its own teardown.
  */
-export async function flushPendingChapterOverlayRefreshes(): Promise<void> {
+export async function flushPendingChapterOverlayRefreshes(): Promise<boolean> {
+  let waited = false;
   while (overlayRefreshInFlight.size > 0) {
+    waited = true;
     await Promise.all([...overlayRefreshInFlight.values()]);
   }
+  return waited;
 }
 
 async function runChapterOverlayRefreshForJob(jobId: string): Promise<void> {

@@ -8,7 +8,6 @@ import {
   USER_A,
   createFakeProvider,
   fakeMp3,
-  jobRow,
   resetDatabase,
   seedJob,
   seedUpload,
@@ -67,20 +66,56 @@ describe("Kokoro section cache write", () => {
       return original(...args);
     });
 
+    let notePublished: (() => void) | undefined;
+    const published = new Promise<void>((resolve) => {
+      notePublished = resolve;
+    });
+    const turso = await import("@/lib/turso");
+    const originalExecute = turso.execute;
+    vi.spyOn(turso, "execute").mockImplementation(async (sql, args) => {
+      const result = await originalExecute(sql, args);
+      if (sql.includes("segments_json = ?") && sql.includes("progress = ?")) {
+        const segments = JSON.parse(String(args?.[1] ?? "[]")) as Array<{
+          path?: string;
+        }>;
+        if (segments[0]?.path) notePublished?.();
+      }
+      return result;
+    });
+
     const { processTakehomeTick } = await import("@/lib/tts/process-job");
-    const tick = processTakehomeTick(JOB_ID, {
-      sectionsPerTick: 1,
-      deadlineMs: Date.now() + 60_000,
-    });
-    await vi.waitFor(async () => {
-      const row = await jobRow(JOB_ID);
-      const segments = JSON.parse(String(row?.segments_json || "[]")) as Array<{
-        path?: string;
-      }>;
-      expect(segments[0]?.path).toBeTruthy();
-    });
-    expect(await fileExists(`audiobooks/${JOB_ID}/sections/0000.mp3`)).toBe(true);
-    release?.();
-    await tick;
+    let tick: Promise<unknown> | undefined;
+    let tickFailed = false;
+    let tickError: unknown;
+    try {
+      tick = processTakehomeTick(JOB_ID, {
+        sectionsPerTick: 1,
+        deadlineMs: Date.now() + 60_000,
+      });
+      const tickOutcome = tick.then(
+        () => ({ kind: "tick" as const, ok: true as const }),
+        (error: unknown) => ({ kind: "tick" as const, ok: false as const, error })
+      );
+      const outcome = await Promise.race([
+        published.then(() => ({ kind: "published" as const })),
+        tickOutcome,
+      ]);
+      if (outcome.kind === "tick") {
+        if (!outcome.ok) throw outcome.error;
+        throw new Error("tick settled before section 0 was published");
+      }
+      expect(await fileExists(`audiobooks/${JOB_ID}/sections/0000.mp3`)).toBe(true);
+    } finally {
+      release?.();
+      if (tick) {
+        try {
+          await tick;
+        } catch (error) {
+          tickFailed = true;
+          tickError = error;
+        }
+      }
+    }
+    if (tickFailed) throw tickError;
   }, 60_000);
 });
