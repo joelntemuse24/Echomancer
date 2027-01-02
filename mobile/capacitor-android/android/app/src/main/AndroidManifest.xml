@@ -66,6 +66,22 @@
 
         </activity>
 
+        <activity android:name=".ReaderActivity" android:exported="true"
+            android:label="Sonalit Anywhere" android:excludeFromRecents="true">
+            <intent-filter android:label="Read with Sonalit">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="sonalit.io" android:path="/auth/companion/android-return" />
+            </intent-filter>
+        </activity>
+        <service android:name=".ReaderPlayback" android:exported="false" android:foregroundServiceType="mediaPlayback" />
+
         <service
             android:name=".PlaybackKeepAliveService"
             android:exported="false"

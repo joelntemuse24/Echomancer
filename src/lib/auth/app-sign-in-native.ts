@@ -31,6 +31,7 @@ export type NativeGoogleSignInResult =
 declare global {
   interface Window {
     EchomancerNative?: EchomancerNativeBridge;
+    SonalitReaderNative?: { postMessage(command: "settings"): void };
   }
 }
 

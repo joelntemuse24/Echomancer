@@ -47,6 +47,10 @@ jobs:
           test -n "${ANDROID_HOME:-}"
           test -d "$ANDROID_HOME/platforms/android-36"
 
+      - name: Test native reader protocol
+        working-directory: mobile/capacitor-android/android
+        run: ./gradlew testDebugUnitTest --no-daemon
+
       - name: Decode release keystore
         id: keystore
         env:
