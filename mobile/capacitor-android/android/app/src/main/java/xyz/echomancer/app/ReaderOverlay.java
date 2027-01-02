@@ -46,7 +46,7 @@ final class ReaderOverlay {
     }
 
     private static void hideHere(Context context, ReaderOverlayGesture.Target target) {
-        if (target == null) {
+        if (target == null || target.packageName() == null) {
             Toast.makeText(context, "Turn on optional screen reading to hide the tab by app.", Toast.LENGTH_LONG).show();
             return;
         }
@@ -75,8 +75,8 @@ final class ReaderOverlay {
         ReaderPlayback.start(context, excerpt.text(), false);
     }
 
-    static void onWindowTransition(int windowId) {
-        if (tab != null && tab.tracking && !tab.gesture.onWindowTransition(windowId)) tab.cancelTouch();
+    static void onWindowTransition(int windowId, int displayId) {
+        if (tab != null && tab.tracking && !tab.gesture.onWindowTransition(windowId, displayId)) tab.cancelTouch();
     }
 
     static void onWindowRemoved(int windowId) {
@@ -96,7 +96,7 @@ final class ReaderOverlay {
         if (tab != null) {
             ReaderOverlayGesture.Target foreground = allowed && (tab.tracking || !hidden.isEmpty()) ? tab.foreground() : null;
             if (tab.tracking && !tab.gesture.matches(foreground)) tab.cancelTouch();
-            if (allowed && (hidden.isEmpty() || foreground != null && !hidden.contains(foreground.packageName()))) return;
+            if (allowed && (hidden.isEmpty() || foreground != null && foreground.packageName() != null && !hidden.contains(foreground.packageName()))) return;
             cancelGesture();
             try { wm.removeViewImmediate(tab); } catch (RuntimeException ignored) { }
             tab = null;
@@ -105,7 +105,7 @@ final class ReaderOverlay {
         if (!allowed) return;
         if (!hidden.isEmpty()) {
             var foreground = ReaderAccessibility.foreground(context, wm.getDefaultDisplay().getDisplayId());
-            if (foreground == null || hidden.contains(foreground.packageName())) return;
+            if (foreground == null || foreground.packageName() == null || hidden.contains(foreground.packageName())) return;
         }
         Tab next = new Tab(context);
         int type = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
