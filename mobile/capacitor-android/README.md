@@ -4,6 +4,38 @@ This folder is the Capacitor Android shell for https://sonalit.io (`xyz.echomanc
 
 The older Trusted Web Activity project, `echomancer-twa`, stays separate and is not part of this folder.
 
+## Sonalit Anywhere on Android
+
+Open **Sonalit Anywhere settings** in Account in the Android app. Connect in a
+system Custom Tab, confirm the reading voice, and tap **Return to the Sonalit
+Android app**. This connection only reads aloud; the WebView login, library,
+and audiobook player stay separate. Signing out in the app disconnects the
+reader. If offline revocation cannot be confirmed, remove this device in
+Sonalit Account when back online.
+
+- Select text in another app and tap **Read with Sonalit**. The action returns
+  to the source without editing it. Apps decide whether to offer Android's
+  selection actions. Sonalit cannot inspect the sender's field from a
+  `PROCESS_TEXT` intent; verify browsers and notes suppress the action on
+  password inputs. The accessibility path checks password nodes independently.
+- **Listen with Sonalit** from Share reads text or a public page. A link-only
+  payload is fetched on Sonalit (no sender cookies). Keep using the original
+  Sonalit upload target for files and to prefill an audiobook. The listen
+  target doesn't accept PDFs or other files.
+- The floating tab is off by default. Enable it from settings, then grant the
+  separate display-over-other-apps permission. Tab display alone cannot read
+  anything. Optional screen reading has a separate disclosure and Android
+  settings step. Tap to read; hold to hide in the current app when screen
+  reading is enabled. Hidden app IDs are local only. Without screen reading,
+  use selection, sharing, or paste into the focused reader input and tap
+  **Paste and read**. This does not poll or request clipboard access.
+- Stop ends the session and releases reader text and audio. Reader audio never
+  goes into the download library. If Android kills the app process, the tab
+  returns only when the app (or enabled accessibility service) starts again.
+
+See [Android release checks](release-checklist.md) for device coverage,
+measurement, and Play requirements.
+
 ## Local build
 
 Requirements: Node 20+, JDK 17, and an Android SDK with platform 36.

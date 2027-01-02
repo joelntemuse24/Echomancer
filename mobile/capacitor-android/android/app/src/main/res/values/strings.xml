@@ -4,4 +4,5 @@
     <string name="title_activity_main">Sonalit</string>
     <string name="package_name">xyz.echomancer.app</string>
     <string name="custom_url_scheme">xyz.echomancer.app</string>
+    <string name="reader_accessibility_description">Read the foreground app only when you tap the Sonalit floating tab.</string>
 </resources>

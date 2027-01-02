@@ -96,7 +96,10 @@ export default function PrivacyPage() {
               we do not save it in your library or collect your browsing history. We do not add the text to your library. We briefly keep audio on our servers so an
               interrupted connection can continue. Generated audio counts toward your plan hours;
               replaying buffered audio does not count again. On Android, stopping a read clears
-              the text and audio held by the reader on your device.
+              the text and audio held by the reader on your device. The Android floating tab is off by
+              default. If you also allow screen reading, the tab reads selected or visible text only
+              after you tap it. It skips password fields. Apps you hide the tab in are remembered on
+              your device; we do not send that list to Sonalit.
             </p>
             <p>
               <strong className="text-foreground">Basic usage data and cookies.</strong>{" "}

@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -18,6 +19,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class ReaderActivity extends Activity {
+    private static final String PENDING_OVERLAY_PERMISSION = "pendingOverlayPermission";
+    private static final int OVERLAY_PERMISSION_REQUEST = 1;
     private static final String INCOMING_READ = "incomingRead";
     private static final ExecutorService CONNECTION = Executors.newSingleThreadExecutor();
     private ReaderApi api;
@@ -28,6 +31,10 @@ public final class ReaderActivity extends Activity {
     private Button stop;
     private Button speed;
     private Button paste;
+    private Button overlay;
+    private Button accessibility;
+    private Button hidden;
+    private boolean requestedOverlay;
     private EditText input;
     private boolean connecting;
     private String message;
@@ -36,6 +43,7 @@ public final class ReaderActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        requestedOverlay = saved != null && saved.getBoolean(PENDING_OVERLAY_PERMISSION);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         api = ReaderApi.get(this);
         Intent intent = getIntent();
@@ -55,11 +63,6 @@ public final class ReaderActivity extends Activity {
         confirmIncoming(intent);
     }
 
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        state.putBoolean(INCOMING_READ, incomingRead);
-    }
-
     private void forgetIntent() {
         // The payload lives only in the current confirmation, never in saved state.
         setIntent(new Intent(this, ReaderActivity.class));
@@ -77,7 +80,7 @@ public final class ReaderActivity extends Activity {
                 if (payload != null) {
                     String text = payload.toString();
                     boolean link = !selection && isSharedLink(text);
-                    confirmRead(text, link, () -> read(text, link));
+                    confirmRead(text, link, () -> read(text, link, SystemClock.elapsedRealtime()));
                     return true;
                 }
             }
@@ -158,13 +161,13 @@ public final class ReaderActivity extends Activity {
 
     private void notice(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
 
-    private void read(String text, boolean link) {
+    private void read(String text, boolean link, long actionMs) {
         if (blank(text)) {
             notice("Select some text to read.");
         } else if (!api.connected()) {
             notice("Open Sonalit Anywhere in the app and connect your account, then try again.");
         } else {
-            ReaderPlayback.start(this, text, link, SystemClock.elapsedRealtime());
+            ReaderPlayback.start(this, text, link, actionMs);
         }
     }
 
@@ -220,10 +223,13 @@ public final class ReaderActivity extends Activity {
         input.setSaveEnabled(false);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         layout.addView(input);
-        paste = button(layout, "Read pasted text", () -> {
-            read(input.getText().toString(), false);
+        paste = button(layout, "Paste and read", () -> {
+            read(input.getText().toString(), false, SystemClock.elapsedRealtime());
             input.getText().clear();
         });
+        overlay = button(layout, "Enable floating tab", this::toggleOverlay);
+        accessibility = button(layout, "Optional screen reading", this::screenReading);
+        hidden = button(layout, "Manage hidden apps", this::hiddenApps);
         button(layout, "Close", this::finish);
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(layout);
@@ -231,6 +237,49 @@ public final class ReaderActivity extends Activity {
         layout.setFocusableInTouchMode(true);
         layout.requestFocus();
         updateControls();
+    }
+
+    private void toggleOverlay() {
+        if (requestedOverlay) return;
+        if (ReaderOverlay.enabled(this)) {
+            ReaderOverlay.setEnabled(this, false);
+        } else if (Settings.canDrawOverlays(this)) {
+            ReaderOverlay.setEnabled(this, true);
+        } else {
+            requestedOverlay = true;
+            try {
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())), OVERLAY_PERMISSION_REQUEST);
+            } catch (RuntimeException error) {
+                requestedOverlay = false;
+                notice("This device does not allow the floating tab. Use selection, sharing, or paste.");
+            }
+        }
+        updateControls();
+    }
+
+    private void screenReading() {
+        new AlertDialog.Builder(this)
+            .setTitle("Allow Sonalit to read from the foreground app?")
+            .setMessage("Only when you tap Listen, Sonalit can access selected text or readable text that the foreground app exposes. "
+                + "That text is sent to Sonalit to make speech using your account voice and plan hours. "
+                + "Sonalit skips password fields, does not read in the background, and does not keep app history. "
+                + "Selection, the share sheet and Paste and read work without this access.")
+            .setNegativeButton("Not now", null)
+            .setPositiveButton("Continue to Android settings", (dialog, choice) -> {
+                try { ReaderOverlay.enableAccessibility(this); }
+                catch (RuntimeException error) { notice("Screen-reading settings are unavailable on this device."); }
+            }).show();
+    }
+
+    private void hiddenApps() {
+        String[] apps = ReaderOverlay.hidden(this).stream().sorted().toArray(String[]::new);
+        if (apps.length == 0) {
+            notice("Hold the floating tab in an app to hide it there. This needs optional screen reading.");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Show tab again in an app")
+            .setItems(apps, (dialog, i) -> ReaderOverlay.showIn(this, apps[i])).setNegativeButton("Close", null).show();
     }
 
     private void updateControls() {
@@ -242,12 +291,37 @@ public final class ReaderActivity extends Activity {
         connection.setEnabled(!connecting && !api.disconnecting());
         play.setText(ReaderPlayback.active() ? "Pause" : "Play / retry");
         play.setEnabled(text != null);
-        stop.setEnabled(text != null);
+        stop.setEnabled(text != null || ReaderPlayback.hasQueuedRead());
         speed.setEnabled(text != null);
         speed.setText("Speed: " + ReaderPlayback.speed() + "x");
         paste.setEnabled(api.connected());
+        overlay.setText(ReaderOverlay.enabled(this) ? "Turn off floating tab" : "Enable floating tab");
+        overlay.setEnabled(!requestedOverlay);
+        accessibility.setText(ReaderAccessibility.available() ? "Screen reading settings" : "Optional screen reading");
     }
 
-    @Override protected void onResume() { super.onResume(); updateControls(); ReaderPlayback.listen(update); }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean(PENDING_OVERLAY_PERMISSION, requestedOverlay);
+        state.putBoolean(INCOMING_READ, incomingRead);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != OVERLAY_PERMISSION_REQUEST || !requestedOverlay) return;
+        requestedOverlay = false;
+        // Settings doesn't report the grant via its result code.
+        boolean allowed = Settings.canDrawOverlays(this);
+        ReaderOverlay.setEnabled(this, allowed);
+        if (!allowed) notice("Floating tab is off. You can select, share, or paste text instead.");
+        updateControls();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        ReaderOverlay.sync(this);
+        updateControls();
+        ReaderPlayback.listen(update);
+    }
     @Override protected void onPause() { ReaderPlayback.unlisten(update); if (input != null) input.getText().clear(); super.onPause(); }
 }

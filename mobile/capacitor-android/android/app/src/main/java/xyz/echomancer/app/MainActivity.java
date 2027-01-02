@@ -384,6 +384,7 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         inForeground = true;
+        ReaderOverlay.sync(this);
         keepWebViewRunning();
         if (webAudioPlaying) PlaybackKeepAliveService.start(this);
         if (ShareStore.hasPending()) getBridge().getWebView().evaluateJavascript(BRIDGE_JS, null);
