@@ -106,7 +106,14 @@ async function ensureDirectories() {
 }
 
 // Initialize on module load
-ensureDirectories().catch(console.error);
+const storageDirectoriesReady = ensureDirectories().catch((err) => {
+  console.error(err);
+});
+
+/** Wait for module-load directory setup before tests wipe storage. */
+export function awaitStorageDirectoriesForTests(): Promise<void> {
+  return storageDirectoriesReady;
+}
 
 /**
  * Get the full filesystem path for a storage path

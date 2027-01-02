@@ -106,10 +106,13 @@ const inflightFrozenPersists = new Set<Promise<void>>();
  * test's first tick. Draining before the wipe keeps each test's frozen
  * script its own. Production job ids are unique, so this is test-only.
  */
-export async function awaitFrozenPersistsForTests(): Promise<void> {
+export async function awaitFrozenPersistsForTests(): Promise<boolean> {
+  let waited = false;
   while (inflightFrozenPersists.size > 0) {
+    waited = true;
     await Promise.allSettled([...inflightFrozenPersists]);
   }
+  return waited;
 }
 
 export function frozenScriptPrefix(jobId: string): string {
@@ -1023,6 +1026,21 @@ export function playbackChaptersPath(jobId: string, audioPath?: unknown): string
 type PlaybackAnchorToken = object;
 const playbackAnchorToken = new Map<string, PlaybackAnchorToken>();
 const playbackAnchorInflight = new Map<string, Promise<void>>();
+const inflightPlaybackAnchors = new Set<Promise<void>>();
+const inflightPlaybackSchedules = new Set<Promise<void>>();
+
+/** Wait for detached playback-chapter walks before storage is wiped. */
+export async function awaitPlaybackChapterWalksForTests(): Promise<boolean> {
+  let waited = false;
+  while (inflightPlaybackAnchors.size > 0 || inflightPlaybackSchedules.size > 0) {
+    waited = true;
+    await Promise.allSettled([
+      ...inflightPlaybackAnchors,
+      ...inflightPlaybackSchedules,
+    ]);
+  }
+  return waited;
+}
 
 /** Drop the in-memory walk, as a worker restart would. The stored file stays. */
 export function dropPlaybackChapterWalkForTests(jobId?: string): void {
@@ -1081,6 +1099,8 @@ function schedulePlaybackChapters(
       }
     });
   playbackAnchorInflight.set(jobId, pending);
+  inflightPlaybackAnchors.add(pending);
+  void pending.then(() => inflightPlaybackAnchors.delete(pending));
   return pending;
 }
 
@@ -1161,6 +1181,8 @@ export function ensurePlaybackChapters(
       }
     });
   playbackAnchorInflight.set(jobId, pending);
+  inflightPlaybackAnchors.add(pending);
+  void pending.then(() => inflightPlaybackAnchors.delete(pending));
   return pending;
 }
 
@@ -1379,7 +1401,7 @@ export async function buildAndPersistFrozenScript(
   if (!input.deferPlaybackChapters) {
     const ready = finishPack ?? Promise.resolve(built);
     if (input.deferPersist || finishPack) {
-      void ready
+      const scheduleWork = ready
         .then(async (script) => {
           if (persistFailure !== undefined) return;
           // A windowed opening anchors only window 0; once the full pack
@@ -1399,6 +1421,8 @@ export async function buildAndPersistFrozenScript(
           schedule(script.sections);
         })
         .catch(() => undefined);
+      inflightPlaybackSchedules.add(scheduleWork);
+      void scheduleWork.then(() => inflightPlaybackSchedules.delete(scheduleWork));
     } else schedule(built.sections);
   }
   const deferred = input.deferPersist || Boolean(finishPack);
