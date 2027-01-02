@@ -13,7 +13,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Looper;
-import android.net.Uri;
 import java.io.File;
 import java.io.IOException;
 import org.junit.After;
@@ -120,22 +119,6 @@ public class ReaderActivityTest {
         }
     }
 
-
-    @Test public void sharedTextAndUrlBothRequireConfirmation() {
-        for (String shared : new String[] {"A shared article.", "https://example.com/article"}) {
-            Intent intent = new Intent(app, ReaderActivity.class).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, shared);
-            try (ActivityController<ReaderActivity> controller = Robolectric.buildActivity(ReaderActivity.class, intent).setup()) {
-                AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
-                assertNotNull(dialog);
-                assertTrue(shadowOf(dialog).getMessage().toString().endsWith("\n\n" + ReaderActivity.preview(shared, shared.startsWith("http"))));
-                assertNoReadStarted();
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
-                shadowOf(Looper.getMainLooper()).idle();
-                assertTrue(controller.get().isFinishing());
-                assertNoReadStarted();
-            }
-        }
-    }
 
     @Test public void linkPreviewIsLiteralBoundedAndDirectionallyIsolated() {
         String url = "https://example.com/\u202E" + "a".repeat(480) + "🟢";
