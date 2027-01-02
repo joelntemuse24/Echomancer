@@ -109,7 +109,7 @@ public final class ReaderPlayback extends Service {
 
     static boolean hasQueuedRead() { return starts.hasSource(); }
     static boolean active() { return current != null && current.wantsPlay; }
-    static boolean ownsMedia() { return waiting != null || current != null && (current.stream != null || current.loading); }
+    static boolean ownsMedia() { return starts.hasSource() || current != null && (current.stream != null || current.loading); }
 
     static void stopReader() {
         boolean hadSource = starts.cancel();
@@ -175,13 +175,13 @@ public final class ReaderPlayback extends Service {
         controls.setCallback(new MediaSessionCompat.Callback() {
             @Override public void onPlay() { play(); }
             @Override public void onPause() { pause(); }
-            @Override public void onStop() { closeRead(); }
+            @Override public void onStop() { stopReader(); }
             @Override public void onSeekTo(long ms) { player.seekTo(ms); }
             @Override public void onSkipToPrevious() { player.seekToPreviousMediaItem(); }
             @Override public void onSkipToNext() { player.seekToNextMediaItem(); }
             @Override public void onSetPlaybackSpeed(float rate) { if (rate >= 0.8f && rate <= 2f) player.setPlaybackSpeed(rate); }
             @Override public void onCustomAction(String action, android.os.Bundle extras) {
-                if ("stop".equals(action)) closeRead();
+                if ("stop".equals(action)) stopReader();
             }
         });
     }
@@ -190,38 +190,26 @@ public final class ReaderPlayback extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         String action = intent == null ? null : intent.getAction();
-        if (action == null) {
-            if (!starts.awaitingDelivery() && stream == null && !loading && failure == null) stopSelf(id);
-            return START_NOT_STICKY;
-        }
         if (!START_READ.equals(action)) {
-            if (stream == null && !loading && failure == null) {
-                if (!starts.awaitingDelivery()) {
-                    removeNotification();
-                    stopSelf(id);
-                }
-                return START_NOT_STICKY;
-            }
-            switch (action) {
-                case "play" -> play();
-                case "pause" -> pause();
-                case "stop" -> closeRead();
-                default -> { }
+            if ("stop".equals(action)) {
+                stopReader();
+            } else if (stream != null || loading || failure != null) {
+                if ("play".equals(action)) play();
+                if ("pause".equals(action)) pause();
+            } else if (!starts.awaitingDelivery()) {
+                removeNotification();
+                stopSelf(id);
             }
             return START_NOT_STICKY;
         }
         Source source = starts.deliver();
         if (source == null) {
-            if (stream == null && !loading && failure == null) {
-                // A canceled start still owes Android a foreground promotion. Do not activate
-                // media controls or pause the audiobook just to satisfy that contract.
-                promote(new NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-                    .setContentTitle("Sonalit Anywhere").setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build());
-                if (!starts.awaitingDelivery()) {
-                    removeNotification();
-                    stopSelf(id);
-                }
-            }
+            // A canceled start still owes Android a foreground promotion. Do not activate
+            // media controls or pause the audiobook just to satisfy that contract.
+            promote(new NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle("Sonalit Anywhere").setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build());
+            removeNotification();
+            stopSelf(id);
             return START_NOT_STICKY;
         }
         reset();

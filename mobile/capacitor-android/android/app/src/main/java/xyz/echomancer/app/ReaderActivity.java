@@ -227,7 +227,7 @@ public final class ReaderActivity extends Activity {
         connection.setEnabled(!connecting && !api.disconnecting());
         play.setText(ReaderPlayback.active() ? "Pause" : "Play / retry");
         play.setEnabled(text != null);
-        stop.setEnabled(text != null);
+        stop.setEnabled(text != null || ReaderPlayback.hasQueuedRead());
         speed.setEnabled(text != null);
         speed.setText("Speed: " + ReaderPlayback.speed() + "x");
         paste.setEnabled(api.connected());
