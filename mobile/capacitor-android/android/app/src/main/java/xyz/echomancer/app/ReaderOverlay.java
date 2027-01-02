@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.PixelFormat;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -61,6 +62,7 @@ final class ReaderOverlay {
     }
 
     private static void tap(Context context, ReaderOverlayGesture.Target target) {
+        long actionMs = SystemClock.elapsedRealtime();
         if (!ReaderApi.get(context).connected()) {
             openSettings(context);
             return;
@@ -72,7 +74,7 @@ final class ReaderOverlay {
             return;
         }
         if (excerpt.partial()) Toast.makeText(context, "Reading only the visible text this app makes available.", Toast.LENGTH_LONG).show();
-        ReaderPlayback.start(context, excerpt.text(), false);
+        ReaderPlayback.start(context, excerpt.text(), false, actionMs);
     }
 
     static void onWindowTransition(int windowId, int displayId) {
