@@ -584,8 +584,10 @@ with companion bearer authentication, using the same DNS pinning, redirect
 validation, and HTML article extractor as the upload path. It does not create
 an upload, charge extraction, run book cleanup or accept shared documents.
 Android slices original UTF-16 spans, negotiates prefix delivery, keeps the
-acknowledged resume proof and buffered MP3 in process memory, and uses Media3
-ExoPlayer with a scoped foreground MediaSessionCompat. Native and WebView
+acknowledged resume proof and text in process memory, and uses Media3 ExoPlayer
+with a scoped foreground MediaSessionCompat. Replay audio is encrypted in the
+app cache with a per-read memory-only key. Stop and replacement invalidate the
+key and delete the files; a new process removes unreadable orphaned files. Native and WebView
 playback hand off on explicit playback. Only rotating refresh credentials
 persist, sealed by Android Keystore in no-backup storage.
 

@@ -50,6 +50,8 @@
   browser and notes selection (one word, long passage, original selection
   unchanged/return to source), password field (no read), plain text/public link
   sharing, rejected private URL, and legacy upload targets (including PDF).
+  Dismiss the Sonalit confirmation for each external input and verify that it
+  starts neither article fetch nor synthesis.
   Verify Google/email WebView sign-in, audiobook play/pause and lock screen; then
   switch both directions between reader and audiobook. Test reader lock screen,
   headset, pause/resume, Stop during synthesis, retry without extra usage, rate
@@ -67,6 +69,13 @@ Modal/GPU endpoint without explicit owner approval for those calls. Do not warm
 or restart Contabo to manufacture a cold start. Use the same benign test inputs
 across device runs; never capture user text or URLs in logs or traces.
 
+On a debug build, `adb logcat -s SonalitReaderTiming:I` reports stage durations
+only. For selection/sharing the action timestamp starts at **Read aloud** in
+Sonalit; report chooser/dispatch and manual confirmation time separately if
+measuring end-to-end from the other app.
+The Media3 audio-position callback estimates output time; cross-check audible
+start and continuity with an external audio recording on the device.
+
 Record per sample: explicit action; selection/extraction complete; first HTTP
 MP3 part fully received; first audible output (use an external recording or the
 platform audio timestamp, not merely `play()` or `STATE_READY`); and any audible
@@ -76,3 +85,8 @@ criteria, n, median and p95 separately. For a cancelled or silent render compare
 existing usage counters before and after; for interruption verify only audible
 validated and committed source ranges are counted, and replay never counts twice.
 No live samples have been collected; fixtures and APK success are not timing data.
+
+For older WebViews without `WEB_MESSAGE_LISTENER`, verify that both audiobook
+Account and menu sign-out disconnect the reader. Reopen Sonalit after killing
+it during a blocked revocation request; it must not restore the reader login.
+Resume the same paused audiobook without seeking and check its media position.
