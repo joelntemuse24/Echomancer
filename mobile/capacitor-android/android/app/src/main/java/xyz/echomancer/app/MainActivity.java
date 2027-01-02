@@ -52,7 +52,7 @@ public class MainActivity extends BridgeActivity {
         public void run() {
             // A loaded native media session stays visible while paused. Only the
             // fallback keep-alive (pages without PlaybackProvider) uses this timer.
-            if (!webAudioPlaying && !PlaybackKeepAliveService.isSessionActive()) {
+            if (!ReaderPlayback.ownsMedia() && !webAudioPlaying && !PlaybackKeepAliveService.isSessionActive()) {
                 PlaybackKeepAliveService.stop(MainActivity.this);
             }
         }
@@ -99,10 +99,12 @@ public class MainActivity extends BridgeActivity {
         getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (request.isForMainFrame() && "POST".equals(request.getMethod()) && isSonalitLogout(request.getUrl())) {
+                Uri url = request.getUrl();
+                if (url != null && isSonalitLogout(request.isForMainFrame(), request.getMethod(),
+                        url.getScheme(), url.getEncodedAuthority(), url.getEncodedPath())) {
                     handler.post(() -> ReaderPlayback.disconnect(MainActivity.this));
                 }
-                WebResourceResponse shared = ShareStore.intercept(request.getUrl());
+                WebResourceResponse shared = ShareStore.intercept(url);
                 if (shared != null) return shared;
                 return super.shouldInterceptRequest(view, request);
             }
@@ -139,9 +141,10 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    static boolean isSonalitLogout(Uri url) {
-        return url != null && "https".equals(url.getScheme()) && APP_HOST.equals(url.getEncodedAuthority())
-            && "/api/auth/logout".equals(url.getEncodedPath());
+    static boolean isSonalitLogout(boolean mainFrame, String method, String scheme, String authority, String path) {
+        return mainFrame && "POST".equals(method) && "https".equals(scheme)
+            && (APP_HOST.equals(authority) || ("www." + APP_HOST).equals(authority))
+            && "/api/auth/logout".equals(path);
     }
 
     private static boolean isAppHost(String host) {
@@ -381,6 +384,7 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         inForeground = true;
+        ReaderOverlay.sync(this);
         keepWebViewRunning();
         if (webAudioPlaying) PlaybackKeepAliveService.start(this);
         if (ShareStore.hasPending()) getBridge().getWebView().evaluateJavascript(BRIDGE_JS, null);
@@ -418,13 +422,13 @@ public class MainActivity extends BridgeActivity {
         super.onDestroy();
     }
 
-    static void pauseForReader() {
+    static void pauseForReader(Runnable paused) {
         MainActivity activity = current.get();
-        if (activity == null) return;
+        if (activity == null || activity.isDestroyed()) { paused.run(); return; }
         activity.webAudioPlaying = false;
         activity.getBridge().getWebView().evaluateJavascript(
-            "document.querySelectorAll('audio,video').forEach(function(m){m.pause();});", null);
-        PlaybackKeepAliveService.clearSession(activity);
+            "(function(){document.querySelectorAll('audio,video').forEach(function(m){m.pause();});return true;})()",
+            result -> { if ("true".equals(result)) paused.run(); });
     }
 
     /** Stop action on the playback notification: pause whatever the page is playing. */
@@ -445,6 +449,8 @@ public class MainActivity extends BridgeActivity {
         activity.handler.post(new Runnable() {
             @Override
             public void run() {
+                // Reader can claim media after the notification callback but before this task runs.
+                if (ReaderPlayback.ownsMedia() || ("play".equals(action) && !PlaybackKeepAliveService.canResumeAudiobook())) return;
                 try {
                     String js =
                         "(function(){var a=" + jsonString(action) + ";var v=" + safeValue + ";" +
@@ -566,8 +572,8 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void setMediaMetadata(String title, String artist, String album, String artworkUrl) {
             handler.post(() -> {
-                if (!ReaderPlayback.ownsMedia()) PlaybackKeepAliveService.setMetadata(MainActivity.this,
-                    clip(title, 200), clip(artist, 200), clip(album, 200), httpsArtwork(artworkUrl));
+                PlaybackKeepAliveService.setMetadata(MainActivity.this, clip(title, 200), clip(artist, 200),
+                    clip(album, 200), httpsArtwork(artworkUrl), !ReaderPlayback.ownsMedia());
             });
         }
 
@@ -597,12 +603,19 @@ public class MainActivity extends BridgeActivity {
             double duration = Math.min(durationSec, 24 * 60 * 60);
             double position = Math.min(positionSec, duration);
             double rate = Math.min(Math.max(playbackRate, 0.25), 4);
-            PlaybackKeepAliveService.setPositionState(MainActivity.this, duration, position, rate);
+            handler.post(() -> {
+                if (!ReaderPlayback.ownsMedia()) {
+                    PlaybackKeepAliveService.setPositionState(MainActivity.this, duration, position, rate);
+                }
+            });
         }
 
         @JavascriptInterface
         public void clearMediaSession() {
-            PlaybackKeepAliveService.clearSession(MainActivity.this);
+            handler.post(() -> {
+                if (ReaderPlayback.ownsMedia()) PlaybackKeepAliveService.suspendForReader(MainActivity.this);
+                else PlaybackKeepAliveService.clearSession(MainActivity.this);
+            });
         }
     }
 

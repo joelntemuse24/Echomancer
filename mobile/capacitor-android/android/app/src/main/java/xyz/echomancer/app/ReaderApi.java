@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -18,7 +19,7 @@ import okhttp3.Response;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-final class ReaderApi {
+final class ReaderApi implements ReaderStream.Transport {
     static final String ORIGIN = "https://sonalit.io";
     static final String CALLBACK = ORIGIN + "/auth/companion/android-return";
     private static final String CLIENT = "xyz.echomancer.app";
@@ -33,7 +34,8 @@ final class ReaderApi {
     private String access;
     private long accessUntil;
     private final ReaderConsent pending = new ReaderConsent();
-    private volatile boolean disconnecting;
+    private final AtomicBoolean disconnecting = new AtomicBoolean();
+    private volatile boolean disconnectMarkerSaved;
 
     static synchronized ReaderApi get(Context context) {
         if (instance == null) instance = new ReaderApi(context.getApplicationContext());
@@ -52,12 +54,12 @@ final class ReaderApi {
         return encode(bytes);
     }
 
-    boolean disconnecting() { return disconnecting; }
+    boolean disconnecting() { return disconnecting.get(); }
 
-    boolean connected() { return !disconnecting && store.exists(); }
+    boolean connected() { return !disconnecting.get() && store.exists(); }
 
     synchronized Uri consent() throws Exception {
-        if (connected() || disconnecting) throw new IOException("Already connected or signing out.");
+        if (connected() || disconnecting.get()) throw new IOException("Already connected or signing out.");
         String verifier = random();
         String state = random();
         pending.begin(state, verifier, SystemClock.elapsedRealtime());
@@ -71,7 +73,7 @@ final class ReaderApi {
     synchronized boolean complete(Uri uri) throws Exception {
         if (uri == null || !uri.isHierarchical() || uri.getFragment() != null ||
             !CALLBACK.equals(uri.buildUpon().clearQuery().build().toString()) ||
-            uri.getQueryParameters("state").size() != 1 || disconnecting) {
+            uri.getQueryParameters("state").size() != 1 || disconnecting.get()) {
             throw new IOException("Start connecting again from Sonalit.");
         }
         if (uri.getQueryParameterNames().size() != 2) throw new IOException("Invalid reader callback.");
@@ -101,7 +103,7 @@ final class ReaderApi {
             if (response.code() == 401) {
                 access = null;
                 store.clear();
-                throw new IOException("Connect the Android reader again.");
+                throw ReaderStream.httpFailure(401);
             }
             if (!response.isSuccessful() || response.body() == null) throw new IOException("Could not connect to Sonalit.");
             return new JSONObject(response.body().string());
@@ -119,7 +121,7 @@ final class ReaderApi {
     }
 
     private synchronized String currentAccess() throws IOException, JSONException {
-        if (disconnecting) throw new IOException("Connect the Android reader again.");
+        if (disconnecting.get()) throw new IOException("Connect the Android reader again.");
         if (access != null && SystemClock.elapsedRealtime() < accessUntil - 30_000) return access;
         refresh();
         return access;
@@ -127,34 +129,51 @@ final class ReaderApi {
 
     private void refresh() throws IOException, JSONException {
         String refresh = store.load();
-        if (refresh == null) throw new IOException("Connect the Android reader again.");
+        if (refresh == null) throw ReaderStream.httpFailure(401);
         install(token(new JSONObject().put("grantType", "refresh_token").put("refreshToken", refresh)));
     }
 
-    Call call(String path, String method, JSONObject body, boolean prefix) throws IOException, JSONException {
+    @Override public Call call(String path, String method, JSONObject body, boolean prefix) throws IOException, JSONException {
         return HTTP.newCall(makeRequest("/api/reader/" + path, method, body, currentAccess(), prefix));
     }
 
-    synchronized void rejected() {
+    @Override public synchronized void rejected(Call failed) {
+        String sent = failed.request().header("Authorization");
+        if (sent != null && sent.equals("Bearer " + access)) clear();
+    }
+
+    private void clear() {
         access = null;
         store.clear();
     }
 
-    void disconnect() { disconnecting = true; }
+    boolean disconnect() {
+        if (!disconnecting.compareAndSet(false, true)) return false;
+        disconnectMarkerSaved = store.beginDisconnect();
+        return true;
+    }
 
     synchronized boolean revoke() {
         try {
             pending.clear();
-            if (!store.exists()) return true;
-            if (access == null || SystemClock.elapsedRealtime() >= accessUntil - 30_000) refresh();
-            try (Response response = HTTP.newCall(makeRequest("/api/reader/connection", "DELETE", null, access, false)).execute()) {
-                return response.code() == 204 || response.code() == 401;
+            String refresh = store.loadForRevocation();
+            if (refresh == null && access == null) return disconnectMarkerSaved;
+            String revokeAccess = access;
+            if (revokeAccess == null || SystemClock.elapsedRealtime() >= accessUntil - 30_000) {
+                if (refresh == null) return false;
+                revokeAccess = token(new JSONObject().put("grantType", "refresh_token").put("refreshToken", refresh))
+                    .getString("accessToken");
+                if (!opaque(revokeAccess)) return false;
+            }
+            try (Response response = HTTP.newCall(makeRequest("/api/reader/connection", "DELETE", null, revokeAccess, false)).execute()) {
+                return response.code() == 204;
             }
         } catch (Exception error) {
-            return !store.exists();
+            return error instanceof ReaderStream.ReaderError && !store.hasStoredCredentials();
         } finally {
-            rejected();
-            disconnecting = false;
+            access = null;
+            store.finishDisconnect();
+            disconnecting.set(false);
         }
     }
 }

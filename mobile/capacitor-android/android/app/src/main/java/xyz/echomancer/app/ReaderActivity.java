@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -153,7 +154,7 @@ public final class ReaderActivity extends Activity {
         } else if (!api.connected()) {
             notice("Open Sonalit Anywhere in the app and connect your account, then try again.");
         } else {
-            ReaderPlayback.start(this, text);
+            ReaderPlayback.start(this, text, SystemClock.elapsedRealtime());
         }
     }
 

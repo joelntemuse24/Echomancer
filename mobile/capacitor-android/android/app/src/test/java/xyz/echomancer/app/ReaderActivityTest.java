@@ -86,7 +86,8 @@ public class ReaderActivityTest {
             assertNotNull(service);
             assertEquals(ReaderPlayback.class.getName(), service.getComponent().getClassName());
             assertNull(service.getExtras());
-            Object pending = ReflectionHelpers.getStaticField(ReaderPlayback.class, "waiting");
+            ReaderStartQueue<?> queue = ReflectionHelpers.getStaticField(ReaderPlayback.class, "starts");
+            Object pending = ReflectionHelpers.getField(queue, "source");
             assertEquals(word, ReflectionHelpers.callInstanceMethod(pending, "value"));
             assertNull(shadowOf(app).getNextStartedService());
             assertTrue(activity.isFinishing());
@@ -139,6 +140,6 @@ public class ReaderActivityTest {
 
     private void assertNoReadStarted() {
         assertNull(shadowOf(app).getNextStartedService());
-        assertNull(ReflectionHelpers.getStaticField(ReaderPlayback.class, "waiting"));
+        assertFalse(ReaderPlayback.hasQueuedRead());
     }
 }

@@ -20,9 +20,30 @@ final class ReaderCredentials {
     private static final String KEY = "sonalit-reader-credentials";
     private static final int IV_BYTES = 12;
     private final AtomicFile file;
+    private final File disconnectMarker;
 
-    ReaderCredentials(Context context) {
-        file = new AtomicFile(new File(context.getNoBackupFilesDir(), KEY));
+    ReaderCredentials(Context context) { this(context.getNoBackupFilesDir()); }
+
+    ReaderCredentials(File directory) {
+        file = new AtomicFile(new File(directory, KEY));
+        disconnectMarker = new File(directory, KEY + ".disconnected");
+        // A killed process cannot resume a locally disconnected family.
+        if (disconnectMarker.exists()) finishDisconnect();
+    }
+
+    synchronized boolean beginDisconnect() {
+        try (FileOutputStream marker = new FileOutputStream(disconnectMarker)) {
+            marker.getFD().sync();
+            return true;
+        } catch (IOException failure) {
+            file.delete();
+            return false;
+        }
+    }
+
+    synchronized void finishDisconnect() {
+        file.delete();
+        if (!file.getBaseFile().exists()) disconnectMarker.delete();
     }
 
     private SecretKey key() throws Exception {
@@ -38,10 +59,14 @@ final class ReaderCredentials {
         return generator.generateKey();
     }
 
-    boolean exists() { return file.getBaseFile().isFile(); }
+    boolean exists() { return !disconnectMarker.exists() && hasStoredCredentials(); }
 
-    String load() throws IOException {
-        if (!exists()) return null;
+    boolean hasStoredCredentials() { return file.getBaseFile().isFile(); }
+
+    String load() throws IOException { return exists() ? loadForRevocation() : null; }
+
+    synchronized String loadForRevocation() throws IOException {
+        if (!hasStoredCredentials()) return null;
         try {
             byte[] data = Base64.decode(file.readFully(), Base64.NO_WRAP);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -53,7 +78,7 @@ final class ReaderCredentials {
         }
     }
 
-    void save(String refresh) throws IOException {
+    synchronized void save(String refresh) throws IOException {
         FileOutputStream output = null;
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -72,5 +97,5 @@ final class ReaderCredentials {
         }
     }
 
-    void clear() { file.delete(); }
+    synchronized void clear() { file.delete(); }
 }
