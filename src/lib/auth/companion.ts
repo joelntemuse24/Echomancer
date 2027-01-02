@@ -1,11 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
-  APP_HANDOFF_TTL_MS,
   computePkceChallenge,
   isValidChallenge,
   isValidCode,
   isValidVerifier,
 } from "@/lib/auth/app-handoff";
+import { ANDROID_COMPANION_CALLBACK, ANDROID_COMPANION_ID, COMPANION_CODE_TTL_MS } from "@/lib/auth/companion-client";
 import { EMAIL_LOGIN_TTL_SECONDS } from "@/lib/auth/email-login";
 import { isDurableUserId, sessionCookieOptions } from "@/lib/auth/session";
 import { cancelLocalFamily } from "@/lib/reader/active";
@@ -67,6 +67,9 @@ function credentials() {
 }
 
 export function validateClient(clientId: string, redirectUri: string): boolean {
+  if (clientId === ANDROID_COMPANION_ID) {
+    return process.env.COMPANION_ANDROID_ENABLED === "1" && redirectUri === ANDROID_COMPANION_CALLBACK;
+  }
   return typeof clientId === "string" && /^[a-p]{32}$/.test(clientId) &&
     redirectUri === `https://${clientId}.chromiumapp.org/` &&
     (process.env.COMPANION_EXTENSION_IDS ?? "").split(",").some((id) => id.trim() === clientId);
@@ -76,7 +79,7 @@ type ClientBinding = { clientId: string; redirectUri: string; state: string };
 
 function validBinding({ clientId, redirectUri, state }: ClientBinding) {
   return validateClient(clientId, redirectUri) && typeof state === "string" &&
-    /^[A-Za-z0-9_-]+$/.test(state);
+    /^[A-Za-z0-9_-]{1,512}$/.test(state);
 }
 
 export async function issueCode(input: ClientBinding & { userId: string; challenge: string }) {
@@ -94,7 +97,7 @@ export async function issueCode(input: ClientBinding & { userId: string; challen
       sql: `INSERT INTO companion_codes
               (code_hash, user_id, client_id, redirect_uri, challenge, state_hash, expires_at)
             SELECT ?, id, ?, ?, ?, ?, ? FROM users WHERE id = ?`,
-      args: [hash(code), clientId, redirectUri, challenge, hash(state), now + APP_HANDOFF_TTL_MS, userId],
+      args: [hash(code), clientId, redirectUri, challenge, hash(state), now + COMPANION_CODE_TTL_MS, userId],
     },
   ]);
   if (!inserted?.rowsAffected) throw new Error("Companion authorization requires an account.");

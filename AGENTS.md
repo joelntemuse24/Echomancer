@@ -114,7 +114,11 @@ copy; the VM drain sweeps expired copies even without further web requests.
 
 `/auth/companion` uses browser sign-in for consent only. Set
 `COMPANION_EXTENSION_IDS` to the approved Chrome and Edge extension IDs,
-comma-separated. Empty disables new connections. Never use a wildcard.
+comma-separated. Empty disables new extension connections. Never use a wildcard.
+Android registration is separate (`COMPANION_ANDROID_ENABLED=1`), with the
+exact `https://sonalit.io/auth/companion/android-return` App Link and client ID
+`xyz.echomancer.app`. Do not enable it for a release until the signed build
+verifies that link on-device. Companion grants never create a WebView session.
 `/api/reader/*` accepts only companion access tokens and must not fall
 back to a cookie. `/api/account/companions` and consent are browser-only.
 Do not send the web session to an extension. Keep the companion code and

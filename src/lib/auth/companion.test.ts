@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { APP_HANDOFF_TTL_MS, computePkceChallenge, consumeAppHandoff, issueAppHandoff } from "@/lib/auth/app-handoff";
+import { computePkceChallenge, consumeAppHandoff, issueAppHandoff } from "@/lib/auth/app-handoff";
 import {
   authenticateCompanion,
   exchangeCode,
@@ -10,6 +10,7 @@ import {
   rotateRefresh,
   validateClient,
 } from "@/lib/auth/companion";
+import { ANDROID_COMPANION_CALLBACK, ANDROID_COMPANION_ID, COMPANION_CODE_TTL_MS } from "@/lib/auth/companion-client";
 import { EMAIL_LOGIN_TTL_SECONDS } from "@/lib/auth/email-login";
 import { execute, query } from "@/lib/turso";
 import { resetDatabase, SIGNED_IN_A, SIGNED_IN_B, USER_A } from "@/test/harness";
@@ -64,6 +65,40 @@ it("allows only configured extension IDs and the exact callback", async () => {
   expect(await exchange(code)).toBeNull();
 });
 
+it("registers Android separately and binds its grant to one exact HTTPS App Link", async () => {
+  const android = { ...binding, clientId: ANDROID_COMPANION_ID, redirectUri: ANDROID_COMPANION_CALLBACK };
+  vi.stubEnv("COMPANION_ANDROID_ENABLED", "");
+  vi.stubEnv("COMPANION_EXTENSION_IDS", `${clientId},${ANDROID_COMPANION_ID}`);
+  await expect(issueCode({ ...consent, ...android })).rejects.toThrow();
+  vi.stubEnv("COMPANION_ANDROID_ENABLED", "1");
+  for (const bad of [
+    redirectUri, ANDROID_COMPANION_CALLBACK + "?code=x", ANDROID_COMPANION_CALLBACK + "#",
+    ANDROID_COMPANION_CALLBACK + "/", ANDROID_COMPANION_CALLBACK.replace("https", "http"),
+    ANDROID_COMPANION_CALLBACK.replace("sonalit.io", "sonalit.io:443"),
+    "https://sonalit.io/auth/app-callback", "echomancer://auth/callback",
+  ]) expect(validateClient(ANDROID_COMPANION_ID, bad)).toBe(false);
+  expect(validateClient(clientId, ANDROID_COMPANION_CALLBACK)).toBe(false);
+  const code = await issueCode({ ...consent, ...android });
+  expect(await consumeAppHandoff({ code, verifier })).toBeNull();
+  const pair = await exchangeCode({ ...android, code, verifier });
+  expect(await auth(pair!.accessToken)).toMatchObject({ userId: SIGNED_IN_A });
+  expect(await listCompanions(SIGNED_IN_A)).toEqual([
+    { familyId: expect.any(String), clientId: ANDROID_COMPANION_ID, createdAt: now },
+  ]);
+});
+
+it("reissues an expired Android code for the same state and challenge", async () => {
+  vi.stubEnv("COMPANION_ANDROID_ENABLED", "1");
+  const input = { ...consent, clientId: ANDROID_COMPANION_ID, redirectUri: ANDROID_COMPANION_CALLBACK };
+  const oldCode = await issueCode(input);
+  vi.mocked(Date.now).mockReturnValue(now + COMPANION_CODE_TTL_MS);
+  expect(await exchangeCode({ ...input, code: oldCode, verifier })).toBeNull();
+  const newCode = await issueCode(input);
+  expect(newCode).not.toBe(oldCode);
+  expect(await exchangeCode({ ...input, code: newCode, verifier })).not.toBeNull();
+  expect(await exchangeCode({ ...input, code: newCode, verifier })).toBeNull();
+});
+
 it("requires a durable account, a challenge and state", async () => {
   for (const invalid of [{ userId: USER_A }, { userId: "user_missing" }, { challenge: "bad" }, { state: "" }]) {
     await expect(issueCode({ ...consent, ...invalid })).rejects.toThrow();
@@ -113,7 +148,7 @@ it("stores only hashes and authenticates only a current bearer access token", as
 it("expires codes and access, and does not extend family expiry on refresh", async () => {
   const code = await issueCode(consent);
   const pair = await connect();
-  vi.mocked(Date.now).mockReturnValue(now + APP_HANDOFF_TTL_MS);
+  vi.mocked(Date.now).mockReturnValue(now + COMPANION_CODE_TTL_MS);
   expect(await exchange(code)).toBeNull();
   vi.mocked(Date.now).mockReturnValue(now + pair.expiresIn * 1000);
   expect(await auth(pair.accessToken)).toBeNull();
