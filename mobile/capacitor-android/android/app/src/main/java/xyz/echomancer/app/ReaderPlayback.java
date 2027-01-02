@@ -206,10 +206,18 @@ public final class ReaderPlayback extends Service {
         if (source == null) {
             // A canceled start still owes Android a foreground promotion. Do not activate
             // media controls or pause the audiobook just to satisfy that contract.
-            promote(new NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("Sonalit Anywhere").setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build());
-            removeNotification();
-            stopSelf(id);
+            if (stream != null || loading || failure != null) {
+                // An earlier callback can already have picked up the newest source.
+                // The redundant delivery must not remove its notification or stop it.
+                publish(true);
+            } else {
+                promote(new NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle("Sonalit Anywhere").setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build());
+                if (!starts.awaitingDelivery()) {
+                    removeNotification();
+                    stopSelf(id);
+                }
+            }
             return START_NOT_STICKY;
         }
         reset();
