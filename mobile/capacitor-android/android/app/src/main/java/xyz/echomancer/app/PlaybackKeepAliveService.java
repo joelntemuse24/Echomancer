@@ -105,7 +105,7 @@ public class PlaybackKeepAliveService extends Service {
     private final MediaSessionCompat.Callback sessionCallback = new MediaSessionCompat.Callback() {
         @Override
         public void onPlay() {
-            MainActivity.requestMediaAction("play", 0);
+            if (canResumeAudiobook()) MainActivity.requestMediaAction("play", 0);
         }
 
         @Override
@@ -205,8 +205,18 @@ public class PlaybackKeepAliveService extends Service {
         return sessionActive;
     }
 
+    static boolean isStaleCommand(String action, boolean readerOwnsMedia, boolean audiobookSessionLive) {
+        return readerOwnsMedia || (!audiobookSessionLive
+            && (ACTION_PLAY.equals(action) || Intent.ACTION_MEDIA_BUTTON.equals(action)));
+    }
+
+    static boolean canResumeAudiobook() {
+        return !isStaleCommand(ACTION_PLAY, ReaderPlayback.ownsMedia(), sessionActive || fallbackPlaying);
+    }
+
     /** Start while the app is in the foreground (called when web audio starts playing). */
     public static void start(Context context) {
+        if (ReaderPlayback.ownsMedia()) return;
         if (sessionActive) {
             sync(context);
             return;
@@ -224,17 +234,20 @@ public class PlaybackKeepAliveService extends Service {
         String title,
         String artist,
         String album,
-        String artworkUrl
+        String artworkUrl,
+        boolean publish
     ) {
         synchronized (SNAPSHOT_LOCK) {
             metaTitle = title == null || title.isEmpty() ? "Echomancer" : title;
             metaArtist = artist == null ? "" : artist;
             metaAlbum = album == null ? "" : album;
             metaArtworkUrl = artworkUrl == null ? "" : artworkUrl;
-            sessionActive = true;
-            if ("none".equals(playbackState)) playbackState = "paused";
+            if (publish) {
+                sessionActive = true;
+                if ("none".equals(playbackState)) playbackState = "paused";
+            }
         }
-        startService(context, ACTION_SYNC);
+        if (publish) startService(context, ACTION_SYNC);
     }
 
     public static void setPlaybackState(Context context, String state) {
@@ -266,14 +279,20 @@ public class PlaybackKeepAliveService extends Service {
         }
     }
 
-    public static void clearSession(Context context) {
+    public static void clearSession(Context context) { clearSession(context, false); }
+
+    static void suspendForReader(Context context) { clearSession(context, true); }
+
+    private static void clearSession(Context context, boolean preservePosition) {
         synchronized (SNAPSHOT_LOCK) {
             sessionActive = false;
             fallbackPlaying = false;
             playbackState = "none";
-            durationSec = 0;
-            positionSec = 0;
-            playbackRate = 1;
+            if (!preservePosition) {
+                durationSec = 0;
+                positionSec = 0;
+                playbackRate = 1;
+            }
         }
         PlaybackKeepAliveService service = instance.get();
         if (service != null) {
@@ -307,7 +326,6 @@ public class PlaybackKeepAliveService extends Service {
         super.onCreate();
         instance = new WeakReference<>(this);
         fallbackArtwork = decodeLauncher();
-        ensureSession();
     }
 
     @Override
@@ -318,6 +336,10 @@ public class PlaybackKeepAliveService extends Service {
             shutdown();
             return START_STICKY;
         }
+        if (isStaleCommand(action, ReaderPlayback.ownsMedia(), sessionActive || fallbackPlaying)) {
+            shutdown();
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP.equals(action) || ACTION_DISMISS.equals(action)) {
             if (ACTION_STOP.equals(action)) {
                 MainActivity.requestMediaAction("pause", 0);
@@ -325,7 +347,8 @@ public class PlaybackKeepAliveService extends Service {
             shutdown();
             return START_STICKY;
         }
-        if (Intent.ACTION_MEDIA_BUTTON.equals(action) && mediaSession != null) {
+        if (Intent.ACTION_MEDIA_BUTTON.equals(action)) {
+            ensureSession();
             MediaButtonReceiver.handleIntent(mediaSession, intent);
             return START_STICKY;
         }

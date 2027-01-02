@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
@@ -79,7 +80,7 @@ public final class ReaderActivity extends Activity {
                 if (payload != null) {
                     String text = payload.toString();
                     boolean link = !selection && isSharedLink(text);
-                    confirmRead(text, link, () -> read(text, link));
+                    confirmRead(text, link, () -> read(text, link, SystemClock.elapsedRealtime()));
                     return true;
                 }
             }
@@ -160,13 +161,13 @@ public final class ReaderActivity extends Activity {
 
     private void notice(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
 
-    private void read(String text, boolean link) {
+    private void read(String text, boolean link, long actionMs) {
         if (blank(text)) {
             notice("Select some text to read.");
         } else if (!api.connected()) {
             notice("Open Sonalit Anywhere in the app and connect your account, then try again.");
         } else {
-            ReaderPlayback.start(this, text, link);
+            ReaderPlayback.start(this, text, link, actionMs);
         }
     }
 
@@ -223,7 +224,7 @@ public final class ReaderActivity extends Activity {
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         layout.addView(input);
         paste = button(layout, "Paste and read", () -> {
-            read(input.getText().toString(), false);
+            read(input.getText().toString(), false, SystemClock.elapsedRealtime());
             input.getText().clear();
         });
         overlay = button(layout, "Enable floating tab", this::toggleOverlay);
@@ -290,7 +291,7 @@ public final class ReaderActivity extends Activity {
         connection.setEnabled(!connecting && !api.disconnecting());
         play.setText(ReaderPlayback.active() ? "Pause" : "Play / retry");
         play.setEnabled(text != null);
-        stop.setEnabled(text != null);
+        stop.setEnabled(text != null || ReaderPlayback.hasQueuedRead());
         speed.setEnabled(text != null);
         speed.setText("Speed: " + ReaderPlayback.speed() + "x");
         paste.setEnabled(api.connected());
