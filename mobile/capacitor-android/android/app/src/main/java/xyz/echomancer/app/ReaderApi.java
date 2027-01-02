@@ -32,10 +32,8 @@ final class ReaderApi {
     private final ReaderCredentials store;
     private String access;
     private long accessUntil;
-    private Pending pending;
+    private final ReaderConsent pending = new ReaderConsent();
     private volatile boolean disconnecting;
-
-    private record Pending(String state, String verifier, long expires) {}
 
     static synchronized ReaderApi get(Context context) {
         if (instance == null) instance = new ReaderApi(context.getApplicationContext());
@@ -62,7 +60,7 @@ final class ReaderApi {
         if (connected() || disconnecting) throw new IOException("Already connected or signing out.");
         String verifier = random();
         String state = random();
-        pending = new Pending(state, verifier, SystemClock.elapsedRealtime() + 15 * 60_000);
+        pending.begin(state, verifier, SystemClock.elapsedRealtime());
         String challenge = encode(MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII)));
         return Uri.parse(ORIGIN + "/auth/companion").buildUpon()
             .appendQueryParameter("client_id", CLIENT).appendQueryParameter("redirect_uri", CALLBACK)
@@ -73,26 +71,20 @@ final class ReaderApi {
     synchronized boolean complete(Uri uri) throws Exception {
         if (uri == null || !uri.isHierarchical() || uri.getFragment() != null ||
             !CALLBACK.equals(uri.buildUpon().clearQuery().build().toString()) ||
-            uri.getQueryParameters("state").size() != 1 || pending == null || disconnecting ||
-            pending.expires() <= SystemClock.elapsedRealtime() || !pending.state().equals(uri.getQueryParameter("state"))) {
+            uri.getQueryParameters("state").size() != 1 || disconnecting) {
             throw new IOException("Start connecting again from Sonalit.");
         }
-        Pending proof = pending;
         if (uri.getQueryParameterNames().size() != 2) throw new IOException("Invalid reader callback.");
-        if (uri.getQueryParameters("error").size() == 1 && "access_denied".equals(uri.getQueryParameter("error"))) {
-            pending = null;
-            return false;
-        }
+        boolean cancelled = uri.getQueryParameters("error").size() == 1 &&
+            "access_denied".equals(uri.getQueryParameter("error"));
         String code = uri.getQueryParameter("code");
-        if (uri.getQueryParameters("code").size() != 1 || !opaque(code)) throw new IOException("Invalid reader callback.");
-        // Keep the proof until the new credentials have been durably installed.
-        // A network failure or an expired single-use code can then be retried
-        // with a freshly issued code from the same consent page.
-        JSONObject credentials = token(new JSONObject().put("grantType", "authorization_code").put("clientId", CLIENT)
-            .put("redirectUri", CALLBACK).put("code", code).put("state", proof.state()).put("verifier", proof.verifier()));
-        install(credentials);
-        if (pending == proof) pending = null;
-        return true;
+        if (!cancelled && (uri.getQueryParameters("code").size() != 1 || !opaque(code))) {
+            throw new IOException("Invalid reader callback.");
+        }
+        String state = uri.getQueryParameter("state");
+        return pending.complete(state, SystemClock.elapsedRealtime(), cancelled, verifier ->
+            install(token(new JSONObject().put("grantType", "authorization_code").put("clientId", CLIENT)
+                .put("redirectUri", CALLBACK).put("code", code).put("state", state).put("verifier", verifier))));
     }
 
     private static boolean opaque(String value) { return value != null && OPAQUE.matcher(value).matches(); }
@@ -152,7 +144,7 @@ final class ReaderApi {
 
     synchronized boolean revoke() {
         try {
-            pending = null;
+            pending.clear();
             if (!store.exists()) return true;
             if (access == null || SystemClock.elapsedRealtime() >= accessUntil - 30_000) refresh();
             try (Response response = HTTP.newCall(makeRequest("/api/reader/connection", "DELETE", null, access, false)).execute()) {
