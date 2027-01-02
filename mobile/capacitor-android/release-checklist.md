@@ -50,6 +50,8 @@
   browser and notes selection (one word, long passage, original selection
   unchanged/return to source), password field (no read), plain text/public link
   sharing, rejected private URL, and legacy upload targets (including PDF).
+  Dismiss the Sonalit confirmation for each external input and verify that it
+  starts neither article fetch nor synthesis.
   Verify Google/email WebView sign-in, audiobook play/pause and lock screen; then
   switch both directions between reader and audiobook. Test reader lock screen,
   headset, pause/resume, Stop during synthesis, retry without extra usage, rate
@@ -68,8 +70,9 @@ or restart Contabo to manufacture a cold start. Use the same benign test inputs
 across device runs; never capture user text or URLs in logs or traces.
 
 On a debug build, `adb logcat -s SonalitReaderTiming:I` reports stage durations
-only. For selection/sharing the action timestamp starts at activity delivery;
-include system chooser/dispatch latency separately if measuring tap to sound.
+only. For selection/sharing the action timestamp starts at **Read aloud** in
+Sonalit; report chooser/dispatch and manual confirmation time separately if
+measuring end-to-end from the other app.
 The Media3 audio-position callback estimates output time; cross-check audible
 start and continuity with an external audio recording on the device.
 

@@ -13,13 +13,15 @@ and audiobook player stay separate. Signing out in the app disconnects the
 reader. If offline revocation cannot be confirmed, remove this device in
 Sonalit Account when back online.
 
-- Select text in another app and tap **Read with Sonalit**. The action returns
-  to the source without editing it. Apps decide whether to offer Android's
+- Select text in another app and tap **Read with Sonalit**. Confirm **Read aloud** in
+  Sonalit before it sends the text. The action returns to the source without
+  editing it. Apps decide whether to offer Android's
   selection actions. Sonalit cannot inspect the sender's field from a
   `PROCESS_TEXT` intent; verify browsers and notes suppress the action on
   password inputs. The accessibility path checks password nodes independently.
-- **Listen with Sonalit** from Share reads text or a public page. A link-only
-  payload is fetched on Sonalit (no sender cookies). Keep using the original
+- **Listen with Sonalit** from Share opens a local confirmation. After **Read
+  aloud**, Sonalit reads the shared text or fetches a public link (no sender
+  cookies). Cancelling either prompt sends nothing. Keep using the original
   Sonalit upload target for files and to prefill an audiobook. The listen
   target doesn't accept PDFs or other files.
 - The floating tab is off by default. Enable it from settings, then grant the
