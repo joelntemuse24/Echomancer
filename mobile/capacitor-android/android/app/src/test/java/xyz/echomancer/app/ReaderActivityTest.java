@@ -9,7 +9,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Context;
+import android.app.Application;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Looper;
@@ -30,7 +30,7 @@ import org.robolectric.util.ReflectionHelpers;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public class ReaderActivityTest {
-    private Context app;
+    private Application app;
     private File credentials;
 
     @Before public void connectReaderLocally() throws IOException {
