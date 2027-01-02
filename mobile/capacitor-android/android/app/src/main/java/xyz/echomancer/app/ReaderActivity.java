@@ -1,6 +1,7 @@
 package xyz.echomancer.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,6 +17,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class ReaderActivity extends Activity {
+    private static final String INCOMING_READ = "incomingRead";
     private static final ExecutorService CONNECTION = Executors.newSingleThreadExecutor();
     private ReaderApi api;
     private final Runnable update = this::updateControls;
@@ -28,47 +30,130 @@ public final class ReaderActivity extends Activity {
     private EditText input;
     private boolean connecting;
     private String message;
+    private boolean incomingRead;
+    private AlertDialog confirmation;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         api = ReaderApi.get(this);
         Intent intent = getIntent();
-        // Remove delivered data from this Activity immediately; never save it across recreation.
-        setIntent(new Intent(this, ReaderActivity.class));
-        if (saved == null && Intent.ACTION_PROCESS_TEXT.equals(intent.getAction())) {
-            setResult(RESULT_CANCELED);
-            if ("text/plain".equals(intent.getType())) {
-                CharSequence selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
-                if (selected != null) read(selected.toString(), false);
-            }
+        forgetIntent();
+        if (saved != null && saved.getBoolean(INCOMING_READ)) {
             finish();
             return;
         }
-        if (saved == null && Intent.ACTION_SEND.equals(intent.getAction())) {
-            try {
-                CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-                if (!"text/plain".equals(intent.getType()) || intent.hasExtra(Intent.EXTRA_STREAM) || shared == null) {
-                    notice("Share text or a public link to listen. Use Upload for documents.");
-                } else {
-                    String text = shared.toString();
-                    Uri uri = Uri.parse(text.trim());
-                    boolean isLink = !text.trim().chars().anyMatch(c -> ReaderPieces.space((char) c))
-                        && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
-                    read(text, isLink);
-                }
-            } catch (RuntimeException invalid) { notice("Could not read this share."); }
-            finish();
-            return;
-        }
+        if (saved == null && confirmIncoming(intent)) return;
         showControls();
         if (saved == null && Intent.ACTION_VIEW.equals(intent.getAction())) complete(intent.getData());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        forgetIntent();
+        confirmIncoming(intent);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean(INCOMING_READ, incomingRead);
+    }
+
+    private void forgetIntent() {
+        // The payload lives only in the current confirmation, never in saved state.
+        setIntent(new Intent(this, ReaderActivity.class));
+    }
+
+    private boolean confirmIncoming(Intent intent) {
+        boolean selection = Intent.ACTION_PROCESS_TEXT.equals(intent.getAction());
+        if (!selection && !Intent.ACTION_SEND.equals(intent.getAction())) return false;
+        incomingRead = true;
+        dismissConfirmation();
+        setResult(RESULT_CANCELED); // Read aloud, never replace the source app's selection.
+        try {
+            if ("text/plain".equals(intent.getType()) && (selection || !intent.hasExtra(Intent.EXTRA_STREAM))) {
+                CharSequence payload = intent.getCharSequenceExtra(selection ? Intent.EXTRA_PROCESS_TEXT : Intent.EXTRA_TEXT);
+                if (payload != null) {
+                    String text = payload.toString();
+                    boolean link = !selection && isSharedLink(text);
+                    confirmRead(text, link, () -> read(text, link));
+                    return true;
+                }
+            }
+        } catch (RuntimeException invalid) {
+            // Malformed external extras are rejected without logging their contents.
+        }
+        notice(selection ? "Select some text to read." : "Share text or a public link to listen. Use Upload for documents.");
+        finish();
+        return true;
+    }
+
+    private static boolean isSharedLink(String text) {
+        String trimmed = text.trim();
+        Uri uri = Uri.parse(trimmed);
+        return !trimmed.chars().anyMatch(c -> ReaderPieces.space((char) c))
+            && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
+    }
+
+    private void confirmRead(String text, boolean link, Runnable start) {
+        if (blank(text)) {
+            notice("Select some text to read.");
+            finish();
+            return;
+        }
+        String disclosure = link
+            ? "Sonalit will fetch this public link and read it aloud. Listening uses your reader allowance."
+            : "Sonalit will send this text to read it aloud. Listening uses your reader allowance.";
+        confirmation = new AlertDialog.Builder(this)
+            .setTitle(link ? "Read this link?" : "Read this text?")
+            .setMessage(disclosure + "\n\n" + preview(text, link))
+            .setNegativeButton("Cancel", (dialog, which) -> finish())
+            .setPositiveButton("Read aloud", (dialog, which) -> {
+                if (!isFinishing() && confirmation == dialog) {
+                    try { start.run(); } finally { finish(); }
+                }
+            })
+            .setOnCancelListener(dialog -> finish())
+            .show();
+    }
+
+    static String preview(String text, boolean link) {
+        int limit = 500;
+        StringBuilder preview = new StringBuilder();
+        int end = text.length() > limit && Character.isHighSurrogate(text.charAt(limit - 1)) ? limit - 1 : Math.min(limit, text.length());
+        for (int i = 0; i < end; ) {
+            int c = text.codePointAt(i);
+            i += Character.charCount(c);
+            if (link && (Character.isISOControl(c) || Character.getType(c) == Character.FORMAT)) {
+                preview.append("\\u{").append(Integer.toHexString(c)).append('}');
+            } else {
+                preview.appendCodePoint(c);
+            }
+        }
+        if (end < text.length()) preview.append('…');
+        // Isolate URL direction from the rest of the dialog; the displayed copy is never submitted.
+        return link ? "\u2066" + preview + "\u2069" : preview.toString();
+    }
+
+    private void dismissConfirmation() {
+        if (confirmation == null) return;
+        confirmation.dismiss();
+        confirmation = null;
+    }
+
+    @Override protected void onDestroy() {
+        dismissConfirmation();
+        super.onDestroy();
+    }
+
+    private static boolean blank(String text) {
+        return text.chars().allMatch(c -> ReaderPieces.space((char) c));
     }
 
     private void notice(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
 
     private void read(String text, boolean link) {
-        if (text.isEmpty() || text.chars().allMatch(c -> ReaderPieces.space((char) c))) {
+        if (blank(text)) {
             notice("Select some text to read.");
         } else if (!api.connected()) {
             notice("Open Sonalit Anywhere in the app and connect your account, then try again.");
