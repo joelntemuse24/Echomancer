@@ -85,9 +85,13 @@ final class ReaderApi {
         }
         String code = uri.getQueryParameter("code");
         if (uri.getQueryParameters("code").size() != 1 || !opaque(code)) throw new IOException("Invalid reader callback.");
-        pending = null;
-        install(token(new JSONObject().put("grantType", "authorization_code").put("clientId", CLIENT)
-            .put("redirectUri", CALLBACK).put("code", code).put("state", proof.state()).put("verifier", proof.verifier())));
+        // Keep the proof until the new credentials have been durably installed.
+        // A network failure or an expired single-use code can then be retried
+        // with a freshly issued code from the same consent page.
+        JSONObject credentials = token(new JSONObject().put("grantType", "authorization_code").put("clientId", CLIENT)
+            .put("redirectUri", CALLBACK).put("code", code).put("state", proof.state()).put("verifier", proof.verifier()));
+        install(credentials);
+        if (pending == proof) pending = null;
         return true;
     }
 
