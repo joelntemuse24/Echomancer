@@ -9,7 +9,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Context;
+import android.app.Application;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Looper;
@@ -30,7 +30,7 @@ import org.robolectric.util.ReflectionHelpers;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
 public class ReaderActivityTest {
-    private Context app;
+    private Application app;
     private File credentials;
 
     @Before public void connectReaderLocally() throws IOException {
@@ -72,7 +72,7 @@ public class ReaderActivityTest {
     }
 
     @Test public void acceptingStartsReaderWithExactOneWordAndDoesNotReplaceSelection() {
-        String word = "Résumé";
+        String word = "Re\u0301sume\u0301";
         try (ActivityController<ReaderActivity> controller = openSelection(word)) {
             ReaderActivity activity = controller.get();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
@@ -119,7 +119,6 @@ public class ReaderActivityTest {
         }
     }
 
-
     @Test public void sharedTextAndUrlBothRequireConfirmation() {
         for (String shared : new String[] {"A shared article.", "https://example.com/article"}) {
             Intent intent = new Intent(app, ReaderActivity.class).setAction(Intent.ACTION_SEND).setType("text/plain")
@@ -138,7 +137,7 @@ public class ReaderActivityTest {
     }
 
     @Test public void linkPreviewIsLiteralBoundedAndDirectionallyIsolated() {
-        String url = "https://example.com/\u202E" + "a".repeat(480) + "🟢";
+        String url = "https://example.com/\u202E" + "a".repeat(479) + "🟢";
         String preview = ReaderActivity.preview(url, true);
         assertTrue(preview.startsWith("\u2066https://example.com/\\u{202e}"));
         assertTrue(preview.endsWith("…\u2069"));
