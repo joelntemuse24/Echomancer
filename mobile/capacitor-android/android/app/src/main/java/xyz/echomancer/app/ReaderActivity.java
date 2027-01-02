@@ -66,24 +66,34 @@ public final class ReaderActivity extends Activity {
     }
 
     private boolean confirmIncoming(Intent intent) {
-        if (!Intent.ACTION_PROCESS_TEXT.equals(intent.getAction())) return false;
+        boolean selection = Intent.ACTION_PROCESS_TEXT.equals(intent.getAction());
+        if (!selection && !Intent.ACTION_SEND.equals(intent.getAction())) return false;
         incomingRead = true;
         dismissConfirmation();
         setResult(RESULT_CANCELED); // Read aloud, never replace the source app's selection.
         try {
-            CharSequence selection = "text/plain".equals(intent.getType())
-                ? intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT) : null;
-            if (selection != null) {
-                String text = selection.toString();
-                confirmRead(text, false, () -> read(text));
-                return true;
+            if ("text/plain".equals(intent.getType()) && (selection || !intent.hasExtra(Intent.EXTRA_STREAM))) {
+                CharSequence payload = intent.getCharSequenceExtra(selection ? Intent.EXTRA_PROCESS_TEXT : Intent.EXTRA_TEXT);
+                if (payload != null) {
+                    String text = payload.toString();
+                    boolean link = !selection && isSharedLink(text);
+                    confirmRead(text, link, () -> read(text, link));
+                    return true;
+                }
             }
         } catch (RuntimeException invalid) {
-            // Malformed external extras are rejected without including their contents in logs.
+            // Malformed external extras are rejected without logging their contents.
         }
-        notice("Select some text to read.");
+        notice(selection ? "Select some text to read." : "Share text or a public link to listen. Use Upload for documents.");
         finish();
         return true;
+    }
+
+    private static boolean isSharedLink(String text) {
+        String trimmed = text.trim();
+        Uri uri = Uri.parse(trimmed);
+        return !trimmed.chars().anyMatch(c -> ReaderPieces.space((char) c))
+            && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()));
     }
 
     private void confirmRead(String text, boolean link, Runnable start) {
@@ -148,13 +158,13 @@ public final class ReaderActivity extends Activity {
 
     private void notice(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
 
-    private void read(String text) {
+    private void read(String text, boolean link) {
         if (blank(text)) {
             notice("Select some text to read.");
         } else if (!api.connected()) {
             notice("Open Sonalit Anywhere in the app and connect your account, then try again.");
         } else {
-            ReaderPlayback.start(this, text, SystemClock.elapsedRealtime());
+            ReaderPlayback.start(this, text, link, SystemClock.elapsedRealtime());
         }
     }
 
@@ -211,7 +221,7 @@ public final class ReaderActivity extends Activity {
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         layout.addView(input);
         paste = button(layout, "Read pasted text", () -> {
-            read(input.getText().toString());
+            read(input.getText().toString(), false);
             input.getText().clear();
         });
         button(layout, "Close", this::finish);

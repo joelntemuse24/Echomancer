@@ -10,6 +10,8 @@ import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import { isIP } from "node:net";
+import { Readable, Writable, type Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import {
   decodeHtmlEntities,
@@ -46,6 +48,17 @@ const USER_AGENT =
 
 const EMPTY_MESSAGE = "Not enough text. Paste it instead.";
 const CHROME_MESSAGE = "Not a page to read. Paste the text.";
+const CHALLENGE_INSTRUCTION = /^(?:enable javascript and cookies to continue|checking your browser before accessing|please verify (?:that )?you are human to continue)[.!]?$/i;
+const CHALLENGE_DECORATION = /^(?:just a moment[.!…]*|performance (?:&|and) security by cloudflare|(?:cloudflare )?ray id:\s*[a-f0-9]+)$/i;
+const READER_NAV_LABEL = /^(?:log in|sign up|sign in|my books|subjects|trending|main menu|skip to content|subscribe)$/i;
+
+function isReaderInterstitial(text: string): boolean {
+  const lines = text.trim().split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  if (lines.some((line) => CHALLENGE_INSTRUCTION.test(line)) &&
+      lines.every((line) => CHALLENGE_INSTRUCTION.test(line) || CHALLENGE_DECORATION.test(line))) return true;
+  const navigation = lines.filter((line) => READER_NAV_LABEL.test(line));
+  return navigation.length >= 4 && lines.every((line) => READER_NAV_LABEL.test(line) || /^verification failed\.?(?: please try again\.?)?$/i.test(line));
+}
 const TOO_LARGE_MESSAGE = "That page is too long. Paste the text.";
 const UNREACHABLE_MESSAGE = "Couldn't reach that page. Check the link.";
 const UNREADABLE_MESSAGE = "Couldn't read that page. Paste the text.";
@@ -60,6 +73,7 @@ export type PageRequest = {
   url: URL;
   ip: string;
   family: 4 | 6;
+  signal?: AbortSignal;
 };
 
 export type PageResponse = {
@@ -138,6 +152,7 @@ export function requestPublic(input: PageRequest): Promise<PageResponse> {
 
     const req = lib.request(
       {
+        signal: input.signal,
         host: input.ip,
         port: target.port
           ? Number(target.port)
@@ -205,18 +220,38 @@ export function setPageDepsForTests(next: PageDeps | null): void {
   pageDeps = next ?? defaultPageDeps;
 }
 
-function inflate(body: Buffer, encoding: string): Buffer {
+async function decodeCompressed(body: Buffer, decoder: Transform, signal?: AbortSignal): Promise<Buffer> {
+  const output: Buffer[] = [];
+  let bytes = 0;
+  await pipeline(Readable.from([body]), decoder, new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      bytes += chunk.length;
+      if (bytes > URL_MAX_BYTES) {
+        done(new PublicUrlError("URL_TOO_LARGE", TOO_LARGE_MESSAGE));
+        return;
+      }
+      output.push(chunk);
+      done();
+    },
+  }), { signal });
+  return Buffer.concat(output, bytes);
+}
+
+async function inflate(body: Buffer, encoding: string, signal?: AbortSignal): Promise<Buffer> {
+  signal?.throwIfAborted();
   const enc = encoding.toLowerCase().trim();
   if (!enc || enc === "identity") return body;
-  if (enc === "gzip" || enc === "x-gzip") return zlib.gunzipSync(body);
+  if (enc === "gzip" || enc === "x-gzip") return decodeCompressed(body, zlib.createGunzip(), signal);
+  if (enc === "br") return decodeCompressed(body, zlib.createBrotliDecompress(), signal);
   if (enc === "deflate") {
     try {
-      return zlib.inflateSync(body);
-    } catch {
-      return zlib.inflateRawSync(body);
+      return await decodeCompressed(body, zlib.createInflate(), signal);
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "Z_DATA_ERROR") throw error;
+      signal?.throwIfAborted();
+      return decodeCompressed(body, zlib.createInflateRaw(), signal);
     }
   }
-  if (enc === "br") return zlib.brotliDecompressSync(body);
   throw new PublicUrlError("URL_UNSUPPORTED", UNSUPPORTED_MESSAGE);
 }
 
@@ -340,13 +375,16 @@ function assertNarratable(page: PublicPageText): PublicPageText {
 
 async function textFromResponse(
   response: PageResponse,
-  pageUrl: URL
+  pageUrl: URL,
+  reader = false,
+  signal?: AbortSignal
 ): Promise<PublicPageText & { html: string | null }> {
   let body = response.body;
+  if (body.length > URL_MAX_BYTES) throw new PublicUrlError("URL_TOO_LARGE", TOO_LARGE_MESSAGE);
   try {
-    body = inflate(body, headerValue(response.headers, "content-encoding"));
+    body = await inflate(body, headerValue(response.headers, "content-encoding"), signal);
   } catch (error) {
-    if (error instanceof PublicUrlError) throw error;
+    if (error instanceof PublicUrlError || signal?.aborted) throw error;
     throw new PublicUrlError("URL_UNSUPPORTED", UNSUPPORTED_MESSAGE);
   }
   if (body.length > URL_MAX_BYTES) {
@@ -359,6 +397,9 @@ async function textFromResponse(
     throw new PublicUrlError("URL_UNSUPPORTED", UNSUPPORTED_MESSAGE);
   }
 
+  if (reader && kind === "document") {
+    throw new PublicUrlError("URL_UNSUPPORTED", "Use the Sonalit upload screen for documents.");
+  }
   if (kind === "document") {
     let extracted: Awaited<ReturnType<typeof extractDocument>>;
     try {
@@ -388,12 +429,12 @@ async function textFromResponse(
   if (kind === "html") {
     const article = htmlToArticleBlocks(decoded);
     return {
-      ...shapePage(article.text, article.title, article.blocks),
+      ...(reader ? { text: article.text, title: null } : shapePage(article.text, article.title, article.blocks)),
       html: decoded,
     };
   }
   return {
-    ...shapePage(normalizePageText(decodeHtmlEntities(decoded)), null),
+    ...(reader ? { text: decoded, title: null } : shapePage(normalizePageText(decodeHtmlEntities(decoded)), null)),
     html: null,
   };
 }
@@ -423,8 +464,10 @@ async function resolvePublic(
   return records;
 }
 
-async function fetchOnce(url: URL, deps: PageDeps): Promise<PageResponse> {
+async function fetchOnce(url: URL, deps: PageDeps, signal?: AbortSignal): Promise<PageResponse> {
+  signal?.throwIfAborted();
   const records = await resolvePublic(url.hostname, deps);
+  signal?.throwIfAborted();
   let lastError: PublicUrlError | null = null;
   for (const record of records.slice(0, 2)) {
     try {
@@ -432,11 +475,13 @@ async function fetchOnce(url: URL, deps: PageDeps): Promise<PageResponse> {
         url,
         ip: record.address,
         family: record.family,
+        ...(signal && { signal }),
       });
     } catch (error) {
       if (error instanceof PublicUrlError && error.code === "URL_TOO_LARGE") {
         throw error;
       }
+      signal?.throwIfAborted();
       lastError = unreachable(error);
     }
   }
@@ -446,7 +491,8 @@ async function fetchOnce(url: URL, deps: PageDeps): Promise<PageResponse> {
 export async function readPublicUrl(
   raw: string,
   deps: PageDeps = pageDeps,
-  depth = 0
+  depth = 0,
+  readerSignal?: AbortSignal
 ): Promise<PublicPageText> {
   const first = checkPublicHttpUrl(raw);
   if (!first.ok) throw new PublicUrlError(first.code, first.message);
@@ -460,12 +506,22 @@ export async function readPublicUrl(
     }
     seen.add(current.href);
 
-    const response = await fetchOnce(current, deps);
+    const response = await fetchOnce(current, deps, readerSignal);
+    readerSignal?.throwIfAborted();
     if (!isRedirect(response.status)) {
       if (response.status < 200 || response.status >= 300) {
         throw new PublicUrlError("URL_UNREACHABLE", UNREADABLE_MESSAGE);
       }
-      const page = await textFromResponse(response, current);
+      const page = await textFromResponse(response, current, Boolean(readerSignal), readerSignal);
+      if (readerSignal) {
+        if (!page.text.trim()) {
+          throw new PublicUrlError("URL_EMPTY", "No readable text. Paste it instead.");
+        }
+        if (page.html !== null && isReaderInterstitial(page.text)) {
+          throw new PublicUrlError("URL_EMPTY", CHROME_MESSAGE);
+        }
+        return { text: page.text, title: null };
+      }
       if (depth === 0 && page.html && shouldFollowFullText(page.text)) {
         const link = findFullTextLink(page.html, current);
         if (link) {
@@ -507,4 +563,8 @@ export async function readPublicUrl(
     if (!checked.ok) throw new PublicUrlError(checked.code, checked.message);
     current = checked.url;
   }
+}
+
+export async function readPublicArticle(raw: string, signal: AbortSignal) {
+  return (await readPublicUrl(raw, pageDeps, 0, signal)).text;
 }

@@ -37,6 +37,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import okhttp3.Call;
+import okhttp3.Response;
+import org.json.JSONObject;
 
 @OptIn(markerClass = UnstableApi.class)
 public final class ReaderPlayback extends Service {
@@ -48,7 +51,7 @@ public final class ReaderPlayback extends Service {
     // Deliver once in this process; never put selected text in a service Intent or on disk.
     private static final ReaderStartQueue<Source> starts = new ReaderStartQueue<>();
     private static Runnable observer;
-    private record Source(String value, long actionMs) {}
+    private record Source(String value, boolean link, long actionMs) {}
 
     static void listen(Runnable next) { observer = next; }
     static void unlisten(Runnable old) { if (observer == old) observer = null; }
@@ -72,6 +75,7 @@ public final class ReaderPlayback extends Service {
     private static boolean sweptReplay;
     private ReaderTiming timing;
     private volatile int generation;
+    private volatile Call extraction;
     private int nextIndex;
     private int newestSentence = -1;
     private boolean loading;
@@ -92,9 +96,9 @@ public final class ReaderPlayback extends Service {
         }
     };
 
-    static void start(Context context, String text, long actionMs) {
+    static void start(Context context, String text, boolean link, long actionMs) {
         try {
-            starts.request(new Source(text, actionMs), () -> ContextCompat.startForegroundService(
+            starts.request(new Source(text, link, actionMs), () -> ContextCompat.startForegroundService(
                 context, new Intent(context, ReaderPlayback.class).setAction(START_READ)));
         } catch (RuntimeException error) {
             Toast.makeText(context, "Could not start Sonalit playback.", Toast.LENGTH_LONG).show();
@@ -228,7 +232,8 @@ public final class ReaderPlayback extends Service {
         pauseBook();
         worker.execute(() -> {
             try {
-                ReaderStream next = new ReaderStream(api, source.value());
+                String text = source.link() ? readLink(source.value(), tag) : source.value();
+                ReaderStream next = new ReaderStream(api, text);
                 main.post(() -> {
                     if (tag != generation) return;
                     loading = false;
@@ -240,11 +245,26 @@ public final class ReaderPlayback extends Service {
                     fill();
                 });
             } catch (Exception error) {
-                String message = "Could not prepare this text.";
+                String message = error instanceof ReaderStream.ReaderError ? error.getMessage()
+                    : source.link() ? "Could not read this public link. Paste the text instead." : "Could not prepare this text.";
                 main.post(() -> { if (tag == generation) { loading = false; fail(message, false); } });
             }
         });
         return START_NOT_STICKY;
+    }
+
+    private String readLink(String url, int tag) throws Exception {
+        Call call = api.call("article", "POST", new JSONObject().put("url", url.trim()), false);
+        extraction = call;
+        if (generation != tag) call.cancel();
+        try (Response response = call.execute()) {
+            if (response.code() == 401) {
+                api.rejected(call);
+                throw ReaderStream.httpFailure(401);
+            }
+            if (!response.isSuccessful() || response.body() == null) throw new java.io.IOException();
+            return response.body().string();
+        } finally { extraction = null; }
     }
 
     private void pause() { wantsPlay = false; player.pause(); publish(false); }
@@ -421,6 +441,8 @@ public final class ReaderPlayback extends Service {
         handoff++;
         bookPaused = false;
         main.removeCallbacks(leaveForeground);
+        Call fetch = extraction;
+        if (fetch != null) fetch.cancel();
         main.removeCallbacks(tick);
         ReaderStream old = stream;
         stream = null;
