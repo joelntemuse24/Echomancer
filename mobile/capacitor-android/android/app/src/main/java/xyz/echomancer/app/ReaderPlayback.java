@@ -1,5 +1,6 @@
 package xyz.echomancer.app;
 
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -43,11 +44,12 @@ import org.json.JSONObject;
 @OptIn(markerClass = UnstableApi.class)
 public final class ReaderPlayback extends Service {
     private static final String CHANNEL = "sonalit_reader";
+    private static final String START_READ = "xyz.echomancer.app.START_READ";
     private static final int NOTIFICATION = 1002;
     private static final ExecutorService CLEANUP = Executors.newCachedThreadPool();
     private static ReaderPlayback current;
     // Deliver once in this process; never put selected text in a service Intent or on disk.
-    private static Source waiting;
+    private static final ReaderStartQueue<Source> starts = new ReaderStartQueue<>();
     private static Runnable observer;
     private record Source(String value, boolean link, long actionMs) {}
 
@@ -88,28 +90,31 @@ public final class ReaderPlayback extends Service {
     private boolean recoverable;
     private final Runnable tick = this::fill;
     private final Runnable leaveForeground = () -> {
-        if (!wantsPlay && !loading && foreground) {
+        if (!wantsPlay && !loading && foreground && !starts.awaitingDelivery()) {
             stopForeground(STOP_FOREGROUND_DETACH);
             foreground = false;
         }
     };
 
     static void start(Context context, String text, boolean link, long actionMs) {
-        waiting = new Source(text, link, actionMs);
         try {
-            ContextCompat.startForegroundService(context, new Intent(context, ReaderPlayback.class));
+            starts.request(new Source(text, link, actionMs), () -> ContextCompat.startForegroundService(
+                context, new Intent(context, ReaderPlayback.class).setAction(START_READ)));
         } catch (RuntimeException error) {
-            waiting = null;
             Toast.makeText(context, "Could not start Sonalit playback.", Toast.LENGTH_LONG).show();
+            return;
         }
+        changed();
     }
 
+    static boolean hasQueuedRead() { return starts.hasSource(); }
     static boolean active() { return current != null && current.wantsPlay; }
-    static boolean ownsMedia() { return current != null && (current.stream != null || current.loading); }
+    static boolean ownsMedia() { return waiting != null || current != null && (current.stream != null || current.loading); }
 
     static void stopReader() {
-        waiting = null;
+        boolean hadSource = starts.cancel();
         if (current != null) current.closeRead();
+        else if (hadSource) changed();
     }
 
     static void disconnect(Context context) {
@@ -185,10 +190,16 @@ public final class ReaderPlayback extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         String action = intent == null ? null : intent.getAction();
-        if (action != null) {
+        if (action == null) {
+            if (!starts.awaitingDelivery() && stream == null && !loading && failure == null) stopSelf(id);
+            return START_NOT_STICKY;
+        }
+        if (!START_READ.equals(action)) {
             if (stream == null && !loading && failure == null) {
-                getSystemService(NotificationManager.class).cancel(NOTIFICATION);
-                if (waiting == null) stopSelf(id);
+                if (!starts.awaitingDelivery()) {
+                    removeNotification();
+                    stopSelf(id);
+                }
                 return START_NOT_STICKY;
             }
             switch (action) {
@@ -199,9 +210,20 @@ public final class ReaderPlayback extends Service {
             }
             return START_NOT_STICKY;
         }
-        Source source = waiting;
-        waiting = null;
-        if (source == null) { if (stream == null && !loading) stopSelf(); return START_NOT_STICKY; }
+        Source source = starts.deliver();
+        if (source == null) {
+            if (stream == null && !loading && failure == null) {
+                // A canceled start still owes Android a foreground promotion. Do not activate
+                // media controls or pause the audiobook just to satisfy that contract.
+                promote(new NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle("Sonalit Anywhere").setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build());
+                if (!starts.awaitingDelivery()) {
+                    removeNotification();
+                    stopSelf(id);
+                }
+            }
+            return START_NOT_STICKY;
+        }
         reset();
         replay = new ReaderReplay(replayRoot);
         wantsPlay = true;
@@ -263,6 +285,7 @@ public final class ReaderPlayback extends Service {
     }
 
     private void pauseBook() {
+        PlaybackKeepAliveService.suspendForReader(this);
         bookPaused = false;
         int attempt = ++handoff;
         MainActivity.pauseForReader(() -> {
@@ -368,15 +391,26 @@ public final class ReaderPlayback extends Service {
         return PendingIntent.getService(this, id, new Intent(this, ReaderPlayback.class).setAction(name), PendingIntent.FLAG_IMMUTABLE);
     }
 
+    static long clipDurationMs(int item, long playerDurationMs, List<Double> clipSeconds) {
+        if (item < 0 || item >= clipSeconds.size()) return 0;
+        if (playerDurationMs > 0) return playerDurationMs;
+        return Math.round(clipSeconds.get(item) * 1000);
+    }
+
     private void publish(boolean startForeground) {
         boolean ended = player.getPlaybackState() == Player.STATE_ENDED;
         boolean playing = wantsPlay && !ended && (loading || player.getPlayWhenReady());
         boolean buffering = (loading || hasNext) && (ended || player.getPlaybackState() != Player.STATE_READY) && failure == null;
-        controls.setMetadata(new MediaMetadataCompat.Builder().putString(MediaMetadataCompat.METADATA_KEY_TITLE,
-            failure == null ? "Sonalit Anywhere" : failure).putString(MediaMetadataCompat.METADATA_KEY_ARTIST, voice).build());
+        // ExoPlayer's position and seekTo(ms) are both relative to this clip.
+        long durationMs = clipDurationMs(player.getCurrentMediaItemIndex(), player.getDuration(), seconds);
+        var metadata = new MediaMetadataCompat.Builder().putString(MediaMetadataCompat.METADATA_KEY_TITLE,
+            failure == null ? "Sonalit Anywhere" : failure).putString(MediaMetadataCompat.METADATA_KEY_ARTIST, voice);
+        if (durationMs > 0) metadata.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs);
+        controls.setMetadata(metadata.build());
         controls.setPlaybackState(new PlaybackStateCompat.Builder().setActions(PlaybackStateCompat.ACTION_PLAY_PAUSE
             | PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE | PlaybackStateCompat.ACTION_STOP
-            | PlaybackStateCompat.ACTION_SEEK_TO | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+            | (durationMs > 0 ? PlaybackStateCompat.ACTION_SEEK_TO : 0)
+            | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
             | PlaybackStateCompat.ACTION_SET_PLAYBACK_SPEED)
             .addCustomAction("stop", "Stop", android.R.drawable.ic_menu_close_clear_cancel)
             .setState(buffering && wantsPlay ? PlaybackStateCompat.STATE_BUFFERING : playing ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
@@ -391,11 +425,7 @@ public final class ReaderPlayback extends Service {
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", action("stop", 13))
             .setStyle(new MediaStyle().setMediaSession(controls.getSessionToken()).setShowActionsInCompactView(0, 1)).build();
         if (startForeground && !foreground) {
-            try {
-                ServiceCompat.startForeground(this, NOTIFICATION, notification,
-                    Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0);
-                foreground = true;
-            } catch (RuntimeException blocked) {
+            if (!promote(notification)) {
                 closeRead();
                 Toast.makeText(this, "Open Sonalit Anywhere to resume playback.", Toast.LENGTH_LONG).show();
                 return;
@@ -439,13 +469,31 @@ public final class ReaderPlayback extends Service {
         }
     }
 
-    private void closeRead() {
-        reset();
-        controls.setActive(false);
+    private boolean promote(Notification notification) {
+        if (foreground) return true;
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION, notification,
+                Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK : 0);
+            foreground = true;
+            return true;
+        } catch (RuntimeException blocked) {
+            return false;
+        }
+    }
+
+    private void removeNotification() {
         stopForeground(STOP_FOREGROUND_REMOVE);
         foreground = false;
         getSystemService(NotificationManager.class).cancel(NOTIFICATION);
-        stopSelf();
+    }
+
+    private void closeRead() {
+        reset();
+        controls.setActive(false);
+        if (!starts.awaitingDelivery()) {
+            removeNotification();
+            stopSelf();
+        }
         changed();
     }
 

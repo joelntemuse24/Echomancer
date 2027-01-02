@@ -105,7 +105,7 @@ public class PlaybackKeepAliveService extends Service {
     private final MediaSessionCompat.Callback sessionCallback = new MediaSessionCompat.Callback() {
         @Override
         public void onPlay() {
-            MainActivity.requestMediaAction("play", 0);
+            if (canResumeAudiobook()) MainActivity.requestMediaAction("play", 0);
         }
 
         @Override
@@ -205,8 +205,18 @@ public class PlaybackKeepAliveService extends Service {
         return sessionActive;
     }
 
+    static boolean isStaleCommand(String action, boolean readerOwnsMedia, boolean audiobookSessionLive) {
+        return readerOwnsMedia || (!audiobookSessionLive
+            && (ACTION_PLAY.equals(action) || Intent.ACTION_MEDIA_BUTTON.equals(action)));
+    }
+
+    static boolean canResumeAudiobook() {
+        return !isStaleCommand(ACTION_PLAY, ReaderPlayback.ownsMedia(), sessionActive || fallbackPlaying);
+    }
+
     /** Start while the app is in the foreground (called when web audio starts playing). */
     public static void start(Context context) {
+        if (ReaderPlayback.ownsMedia()) return;
         if (sessionActive) {
             sync(context);
             return;
@@ -316,7 +326,6 @@ public class PlaybackKeepAliveService extends Service {
         super.onCreate();
         instance = new WeakReference<>(this);
         fallbackArtwork = decodeLauncher();
-        ensureSession();
     }
 
     @Override
@@ -327,6 +336,10 @@ public class PlaybackKeepAliveService extends Service {
             shutdown();
             return START_STICKY;
         }
+        if (isStaleCommand(action, ReaderPlayback.ownsMedia(), sessionActive || fallbackPlaying)) {
+            shutdown();
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP.equals(action) || ACTION_DISMISS.equals(action)) {
             if (ACTION_STOP.equals(action)) {
                 MainActivity.requestMediaAction("pause", 0);
@@ -334,7 +347,8 @@ public class PlaybackKeepAliveService extends Service {
             shutdown();
             return START_STICKY;
         }
-        if (Intent.ACTION_MEDIA_BUTTON.equals(action) && mediaSession != null) {
+        if (Intent.ACTION_MEDIA_BUTTON.equals(action)) {
+            ensureSession();
             MediaButtonReceiver.handleIntent(mediaSession, intent);
             return START_STICKY;
         }
