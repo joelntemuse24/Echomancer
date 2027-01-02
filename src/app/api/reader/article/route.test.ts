@@ -89,6 +89,8 @@ it("returns the whole UTF-8 article across chunks beyond the buffered response l
 it.each([
   "<h1>Just a moment...</h1><p>Enable JavaScript and cookies to continue</p>",
   "<h1>Just a moment...</h1><p>Enable JavaScript and cookies to continue</p><p>Performance &amp; security by Cloudflare</p>",
+  '<h1>Just a moment...</h1><p>Enable JavaScript and cookies to continue</p>' +
+    '<div>Ray ID: <code>9c62ad04e1a44ed2</code></div><p>Performance &amp; security by Cloudflare</p>',
   "<div>Log in</div><div>Sign up</div><div>My Books</div><div>Subjects</div>" +
     "<div>Trending</div><p>Verification failed. Please try again.</p>",
 ])("rejects HTML challenge or navigation chrome delivered with status 200", async (html) => {
@@ -97,6 +99,18 @@ it.each([
   const response = await share(url);
   expect(response.status).toBe(422);
   expect(await response.json()).toMatchObject({ code: "URL_EMPTY" });
+});
+
+it.each([
+  "<article><p>Ray ID: 9c62ad04e1a44ed2</p></article>",
+  "<article><p>Enable JavaScript and cookies to continue</p><p>Ray ID: 9c62ad04e1a44ed2</p>" +
+    "<p>Include this identifier when contacting our support team.</p></article>",
+])("accepts Ray ID outside a standalone challenge", async (html) => {
+  fetchPage.mockResolvedValueOnce({ status: 200, headers: { "content-type": "text/html" },
+    body: Buffer.from(html) });
+  const response = await share(url);
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain("Ray ID: 9c62ad04e1a44ed2");
 });
 
 it("accepts a real HTML article shorter than the book extraction minimum", async () => {
