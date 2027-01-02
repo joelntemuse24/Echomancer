@@ -10,7 +10,7 @@ import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import { isIP } from "node:net";
-import { Readable, Writable } from "node:stream";
+import { Readable, Writable, type Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import {
@@ -220,7 +220,7 @@ export function setPageDepsForTests(next: PageDeps | null): void {
   pageDeps = next ?? defaultPageDeps;
 }
 
-async function decodeCompressed(body: Buffer, decoder: zlib.Zlib, signal?: AbortSignal): Promise<Buffer> {
+async function decodeCompressed(body: Buffer, decoder: Transform, signal?: AbortSignal): Promise<Buffer> {
   const output: Buffer[] = [];
   let bytes = 0;
   await pipeline(Readable.from([body]), decoder, new Writable({
