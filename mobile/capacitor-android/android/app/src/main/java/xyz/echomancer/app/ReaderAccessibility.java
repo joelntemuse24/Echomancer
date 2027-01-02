@@ -8,6 +8,8 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.SparseArray;
+import java.util.Objects;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -20,6 +22,8 @@ import java.util.Set;
 /** No event text, no background traversal, no gesture automation. */
 public final class ReaderAccessibility extends AccessibilityService {
     private static ReaderAccessibility running;
+    private static final int UNKNOWN_DISPLAY = -1;
+    private final SparseArray<ReaderOverlayGesture.Target> foregroundPackages = new SparseArray<>();
     record Excerpt(String text, boolean partial) {}
 
     static boolean available() { return running != null; }
@@ -33,19 +37,32 @@ public final class ReaderAccessibility extends AccessibilityService {
         if (running != this) return;
         int type = event.getEventType();
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            // Sonalit's non-focusable overlay can emit its own window event.
-            if (!getPackageName().contentEquals(event.getPackageName() == null ? "" : event.getPackageName())) {
-                ReaderOverlay.onWindowTransition(event.getWindowId());
+            // Only package/window identifiers, never the event source or its text.
+            CharSequence name = event.getPackageName();
+            if (name != null && !getPackageName().contentEquals(name)) {
+                int windowId = event.getWindowId();
+                int display = displayForWindow(windowId);
+                if (display != UNKNOWN_DISPLAY && focusedWindow(display) == windowId) {
+                    foregroundPackages.put(display, new ReaderOverlayGesture.Target(name.toString(), windowId, display));
+                }
+                ReaderOverlay.onWindowTransition(windowId, display);
             }
         } else if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             if (Build.VERSION.SDK_INT >= 28) {
                 int changes = event.getWindowChanges();
+                int windowId = event.getWindowId();
                 if ((changes & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0) {
-                    ReaderOverlay.onWindowRemoved(event.getWindowId());
+                    for (int i = foregroundPackages.size() - 1; i >= 0; i--) {
+                        if (foregroundPackages.valueAt(i).windowId() == windowId) foregroundPackages.removeAt(i);
+                    }
+                    ReaderOverlay.onWindowRemoved(windowId);
                 }
                 if ((changes & AccessibilityEvent.WINDOWS_CHANGE_FOCUSED) != 0) {
-                    ReaderOverlay.onWindowTransition(event.getWindowId());
+                    ReaderOverlay.onWindowTransition(windowId, displayForWindow(windowId));
                 }
+            } else {
+                // Older Android supplies no change flags; a resample alone misses A→B→A.
+                ReaderOverlay.cancelGesture();
             }
         } else return;
         if (screenReadingAllowed(this)) ReaderOverlay.sync(this);
@@ -105,7 +122,7 @@ public final class ReaderAccessibility extends AccessibilityService {
 
     @SuppressWarnings("deprecation")
     private static void recycleWindows(List<AccessibilityWindowInfo> windows) {
-        for (AccessibilityWindowInfo window : windows) window.recycle();
+        if (windows != null) for (AccessibilityWindowInfo window : windows) window.recycle();
     }
 
     @SuppressWarnings("deprecation")
@@ -122,29 +139,65 @@ public final class ReaderAccessibility extends AccessibilityService {
         return null;
     }
 
-    private ReaderOverlayGesture.Target captureForeground(int displayId) {
-        return captureForeground(displayId, -1);
+    @SuppressWarnings("deprecation")
+    private int displayForWindow(int windowId) {
+        if (Build.VERSION.SDK_INT < 30) return Display.DEFAULT_DISPLAY;
+        var displays = getWindowsOnAllDisplays();
+        try {
+            for (int i = 0; i < displays.size(); i++) {
+                for (var window : displays.valueAt(i)) {
+                    if (window.getId() == windowId) return displays.keyAt(i);
+                }
+            }
+            return UNKNOWN_DISPLAY;
+        } finally {
+            for (int i = 0; i < displays.size(); i++) recycleWindows(displays.valueAt(i));
+        }
     }
 
     @SuppressWarnings("deprecation")
-    private ReaderOverlayGesture.Target captureForeground(int displayId, int expectedWindow) {
-        AccessibilityNodeInfo root = foregroundRoot(displayId, expectedWindow);
-        if (root == null) return null;
-        try {
-            CharSequence owner = root.getPackageName();
-            return owner == null ? null : new ReaderOverlayGesture.Target(owner.toString(), root.getWindowId(), displayId);
-        } finally { root.recycle(); }
+    private int focusedWindow(int displayId) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            var displays = getWindowsOnAllDisplays();
+            try { return focusedWindowId(displays.get(displayId)); }
+            finally { for (int i = 0; i < displays.size(); i++) recycleWindows(displays.valueAt(i)); }
+        }
+        if (displayId != Display.DEFAULT_DISPLAY) return -1;
+        var windows = getWindows();
+        try { return focusedWindowId(windows); }
+        finally { recycleWindows(windows); }
+    }
+
+    private static int focusedWindowId(List<AccessibilityWindowInfo> windows) {
+        if (windows != null) for (var window : windows) {
+            if (window.isFocused() && window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) return window.getId();
+        }
+        return -1;
+    }
+
+    private ReaderOverlayGesture.Target captureForeground(int displayId) {
+        int windowId = focusedWindow(displayId);
+        var known = foregroundPackages.get(displayId);
+        if (known != null && known.windowId() != windowId) {
+            foregroundPackages.remove(displayId);
+            known = null;
+        }
+        if (windowId < 0) return null;
+        return known != null ? known : new ReaderOverlayGesture.Target(null, windowId, displayId);
     }
 
     @SuppressWarnings("deprecation")
     private Excerpt extract(ReaderOverlayGesture.Target target) {
-        String foreground = target.packageName();
-        // Do not read Sonalit's own, system UI, keyboard or a hidden application's windows.
-        if (foreground.equals(getPackageName()) || foreground.equals("android") || foreground.equals("com.android.systemui")
-            || foreground.equals("com.android.settings") || ReaderOverlay.hidden(this).contains(foreground)) return null;
+        if (focusedWindow(target.displayId()) != target.windowId()) return null;
+        // Retrieve a content node only after an explicit read.
         AccessibilityNodeInfo root = foregroundRoot(target.displayId(), target.windowId());
         if (root == null) return null;
-        if (root.getPackageName() == null || !foreground.contentEquals(root.getPackageName())) {
+        CharSequence owner = root.getPackageName();
+        String foreground = owner == null ? null : owner.toString();
+        if (foreground == null || (target.packageName() != null && !target.packageName().equals(foreground))
+            || foreground.equals(getPackageName()) || foreground.equals("android")
+            || foreground.equals("com.android.systemui") || foreground.equals("com.android.settings")
+            || ReaderOverlay.hidden(this).contains(foreground)) {
             root.recycle();
             return null;
         }
@@ -191,7 +244,9 @@ public final class ReaderAccessibility extends AccessibilityService {
                 } finally { node.recycle(); }
             }
         } finally { for (AccessibilityNodeInfo node : nodes) node.recycle(); }
-        if (!target.equals(captureForeground(target.displayId(), target.windowId()))) return null;
+        var current = captureForeground(target.displayId());
+        if (current == null || current.windowId() != target.windowId()
+            || (current.packageName() != null && !Objects.equals(current.packageName(), foreground))) return null;
         return selected != null ? new Excerpt(selected, false)
             : visible.isEmpty() ? null : new Excerpt(String.join("\n", visible), true);
     }
