@@ -19,11 +19,23 @@ import { resetCpuTaskTableCache } from "@/lib/cpu/tasks";
 import { resetProviderSlotTableCache } from "@/lib/tts/provider-slots";
 import { resetRateLimitTableCache } from "@/lib/rate-limit";
 import { resetBillingSchemaCache } from "@/lib/billing/store";
-import { resetLiveJoinCachesForTests } from "@/lib/tts/live-join";
-import { resetChapterOverlayCacheForTests } from "@/lib/tts/chapter-overlay";
+import {
+  awaitLiveJoinWorkForTests,
+  resetLiveJoinCachesForTests,
+} from "@/lib/tts/live-join";
+import {
+  flushPendingChapterOverlayRefreshes,
+  resetChapterOverlayCacheForTests,
+} from "@/lib/tts/chapter-overlay";
 import { resetChapterServeCachesForTests } from "@/lib/player/chapter-serve-cache";
 import { resetOmniVoiceReferenceCacheForTests } from "@/lib/tts/omnivoice-reference";
-import { awaitFrozenPersistsForTests } from "@/lib/tts/frozen-script";
+import {
+  awaitFrozenPersistsForTests,
+  awaitPlaybackChapterWalksForTests,
+} from "@/lib/tts/frozen-script";
+import { flushPendingDialogueDetections } from "@/lib/tts/studio-detect";
+import { flushDeferredWrites } from "@/lib/async-write";
+import { awaitStorageDirectoriesForTests } from "@/lib/storage";
 import { resetAppHandoffTableCache } from "@/lib/auth/app-handoff";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/session";
 import type {
@@ -43,6 +55,13 @@ export const SIGNED_IN_B = "user_" + "b".repeat(32);
  * singleton is enough to guarantee isolation.
  */
 export async function resetDatabase(): Promise<void> {
+  // A detached upload, playlist, pack persist, or chapter walk from the
+  // previous test must land before the database is closed and the storage
+  // root is wiped. Draining before clearing the in-memory caches also keeps
+  // that work from writing through state the reset just dropped.
+  await awaitStorageDirectoriesForTests();
+  await drainBackgroundStorageWorkForTests();
+
   await closeTursoClient().catch(() => {});
   resetSchemaMigrationCache();
   resetRateLimitTableCache();
@@ -56,12 +75,22 @@ export async function resetDatabase(): Promise<void> {
   resetChapterServeCachesForTests();
   resetOmniVoiceReferenceCacheForTests();
   resetAppHandoffTableCache();
-  // A detached pack persist from the previous test must land before the
-  // wipe below, or it recreates that test's sections.json afterwards
-  // and the next test's tick loads it as its own frozen script.
-  await awaitFrozenPersistsForTests();
   await resetLocalStorageRoot();
   await ensureTtsJobColumns();
+}
+
+async function drainBackgroundStorageWorkForTests(): Promise<void> {
+  let drained = false;
+  while (!drained) {
+    let worked = false;
+    if (await flushDeferredWrites()) worked = true;
+    if (await awaitFrozenPersistsForTests()) worked = true;
+    if (await awaitPlaybackChapterWalksForTests()) worked = true;
+    if (await awaitLiveJoinWorkForTests()) worked = true;
+    if (await flushPendingChapterOverlayRefreshes()) worked = true;
+    if (await flushPendingDialogueDetections()) worked = true;
+    drained = !worked;
+  }
 }
 
 /** Isolate frozen-script / section objects between tests that reuse job ids. */

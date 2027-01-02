@@ -60,8 +60,11 @@ export function scheduleDialogueDetection(jobId: string): void {
 }
 
 /** Wait for detached dialogue detection to settle before a caller tears down. */
-export async function flushPendingDialogueDetections(): Promise<void> {
+export async function flushPendingDialogueDetections(): Promise<boolean> {
+  let waited = false;
   while (dialogueDetections.size > 0) {
+    waited = true;
     await Promise.all([...dialogueDetections]);
   }
+  return waited;
 }

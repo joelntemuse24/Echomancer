@@ -101,6 +101,31 @@ type UploadSlot = {
 };
 
 const uploads = new Map<string, UploadSlot>();
+const inflightLiveJoins = new Set<Promise<unknown>>();
+const inflightPlaylists = new Set<Promise<unknown>>();
+
+/** Wait for detached live-join and playlist writes before storage is wiped. */
+export async function awaitLiveJoinWorkForTests(): Promise<boolean> {
+  let waited = false;
+  while (true) {
+    const pendingUploads = [...uploads.values()]
+      .map((slot) => slot.pending)
+      .filter((promise): promise is Promise<void> => promise != null);
+    if (
+      inflightLiveJoins.size === 0 &&
+      inflightPlaylists.size === 0 &&
+      pendingUploads.length === 0
+    ) {
+      return waited;
+    }
+    waited = true;
+    await Promise.allSettled([
+      ...inflightLiveJoins,
+      ...inflightPlaylists,
+      ...pendingUploads,
+    ]);
+  }
+}
 
 function uploadSlot(jobId: string): UploadSlot {
   let slot = uploads.get(jobId);
@@ -192,13 +217,13 @@ export async function withDeadline<T>(
 function enqueue<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
   const prev = queues.get(jobId) ?? Promise.resolve();
   const run = prev.then(fn, fn);
-  queues.set(
-    jobId,
-    run.then(
-      () => undefined,
-      () => undefined
-    )
+  const tracked = run.then(
+    () => undefined,
+    () => undefined
   );
+  queues.set(jobId, tracked);
+  inflightLiveJoins.add(tracked);
+  void tracked.then(() => inflightLiveJoins.delete(tracked));
   return run;
 }
 
@@ -690,13 +715,13 @@ const playlistQueues = new Map<string, Promise<unknown>>();
 function enqueuePlaylist<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
   const prev = playlistQueues.get(jobId) ?? Promise.resolve();
   const run = prev.then(fn, fn);
-  playlistQueues.set(
-    jobId,
-    run.then(
-      () => undefined,
-      () => undefined
-    )
+  const tracked = run.then(
+    () => undefined,
+    () => undefined
   );
+  playlistQueues.set(jobId, tracked);
+  inflightPlaylists.add(tracked);
+  void tracked.then(() => inflightPlaylists.delete(tracked));
   return run;
 }
 

@@ -21,8 +21,11 @@ export function deferWrite(label: string, work: Promise<unknown>): void {
 }
 
 /** Wait until every deferred write started so far has settled. */
-export async function flushDeferredWrites(): Promise<void> {
+export async function flushDeferredWrites(): Promise<boolean> {
+  let waited = false;
   while (pending.size > 0) {
+    waited = true;
     await Promise.all([...pending]);
   }
+  return waited;
 }
