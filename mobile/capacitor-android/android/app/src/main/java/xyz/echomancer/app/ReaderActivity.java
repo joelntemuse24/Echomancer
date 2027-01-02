@@ -111,20 +111,25 @@ public final class ReaderActivity extends Activity {
         confirmation = new AlertDialog.Builder(this)
             .setTitle(link ? "Read this link?" : "Read this text?")
             .setMessage(disclosure + "\n\n" + preview(text, link))
-            .setNegativeButton("Cancel", (dialog, which) -> finish())
+            .setNegativeButton("Cancel", (dialog, which) -> {
+                if (confirmation == dialog) finish();
+            })
             .setPositiveButton("Read aloud", (dialog, which) -> {
                 if (!isFinishing() && confirmation == dialog) {
                     try { start.run(); } finally { finish(); }
                 }
             })
-            .setOnCancelListener(dialog -> finish())
+            .setOnCancelListener(dialog -> {
+                if (confirmation == dialog) finish();
+            })
             .show();
     }
 
     static String preview(String text, boolean link) {
         int limit = 500;
         StringBuilder preview = new StringBuilder();
-        int end = text.length() > limit && Character.isHighSurrogate(text.charAt(limit - 1)) ? limit - 1 : Math.min(limit, text.length());
+        int end = Math.min(limit, text.length());
+        if (end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) end--;
         for (int i = 0; i < end; ) {
             int c = text.codePointAt(i);
             i += Character.charCount(c);

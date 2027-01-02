@@ -72,7 +72,7 @@ public class ReaderActivityTest {
     }
 
     @Test public void acceptingStartsReaderWithExactOneWordAndDoesNotReplaceSelection() {
-        String word = "Résumé";
+        String word = "Re\u0301sume\u0301";
         try (ActivityController<ReaderActivity> controller = openSelection(word)) {
             ReaderActivity activity = controller.get();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
@@ -120,7 +120,6 @@ public class ReaderActivityTest {
         }
     }
 
-
     @Test public void sharedTextAndUrlBothRequireConfirmation() {
         for (String shared : new String[] {"A shared article.", "https://example.com/article"}) {
             Intent intent = new Intent(app, ReaderActivity.class).setAction(Intent.ACTION_SEND).setType("text/plain")
@@ -139,7 +138,7 @@ public class ReaderActivityTest {
     }
 
     @Test public void linkPreviewIsLiteralBoundedAndDirectionallyIsolated() {
-        String url = "https://example.com/\u202E" + "a".repeat(480) + "🟢";
+        String url = "https://example.com/\u202E" + "a".repeat(479) + "🟢";
         String preview = ReaderActivity.preview(url, true);
         assertTrue(preview.startsWith("\u2066https://example.com/\\u{202e}"));
         assertTrue(preview.endsWith("…\u2069"));
